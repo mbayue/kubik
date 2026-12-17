@@ -1,0 +1,1206 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api, internal } from "./_generated/api";
+import { clampSessionTtlSeconds } from "./guardrails";
+import { sha256Hex } from "./ownership";
+import { packSessionOutputChunks } from "./sessions";
+import {
+  ProviderAdapterError,
+  type ProviderRegistry,
+  type SessionSandboxHandle,
+} from "./providers/adapter";
+import { createTarGz, extractTarGz } from "./providers/archive";
+import {
+  PROVIDER_CATALOG,
+  resetProviderRegistryForTests,
+  setProviderRegistryForTests,
+} from "./providers/registry";
+import {
+  createKubikConvexTest,
+  createMockProviderRegistry,
+} from "./test.setup";
+
+function createTestRegistry(
+  overrides: Partial<ProviderRegistry> = {},
+): ProviderRegistry {
+  return createMockProviderRegistry({
+    configured: ["blaxel", "instabox"],
+    adapters: overrides,
+  });
+}
+
+describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settlement (Tickets 03-04)", () => {
+  beforeEach(() => {
+    setProviderRegistryForTests(createTestRegistry());
+  });
+
+  afterEach(() => {
+    resetProviderRegistryForTests();
+    vi.useRealTimers();
+  });
+
+  it("enforces three-tier API key scopes, legacy fallback, and zero keyHash exposure", async () => {
+    const t = createKubikConvexTest();
+    const ownerSecret = "session-test-owner-secret-1";
+    const ownerId = `anon:${await sha256Hex(ownerSecret)}`;
+
+    const pub = await t.mutation(api.apiKeys.createApiKey, {
+      name: "judge-key",
+      ownerSecret,
+    });
+    expect(pub.scopes).toEqual(["runs", "sessions:demo"]);
+
+    const internalKey = await t.mutation(
+      internal.apiKeys.internalCreateApiKey,
+      { name: "ops-agent" },
+    );
+    expect(internalKey.scopes).toEqual(["runs", "sessions"]);
+
+    // Insert legacy document omitting scopes
+    await t.run(async (ctx) => {
+      await ctx.db.insert("apiKeys", {
+        name: "legacy-week1",
+        prefix: "kbk_legacy12",
+        keyHash: "deadbeef".repeat(8),
+        ownerId,
+        createdAt: Date.now() - 10_000,
+        lastUsedAt: null,
+        revokedAt: null,
+      });
+    });
+
+    const listed = await t.query(api.apiKeys.listApiKeys, { ownerSecret });
+    expect(listed).toHaveLength(2);
+    expect(listed.some((k) => k.name === "ops-agent")).toBe(false);
+    for (const row of listed) {
+      expect("keyHash" in row).toBe(false);
+    }
+    const legacyListed = listed.find((k) => k.name === "legacy-week1");
+    expect(legacyListed?.scopes).toEqual(["runs", "sessions:demo"]);
+
+    const verifiedInternal = await t.mutation(
+      internal.apiKeys.internalVerifyApiKey,
+      { keyHash: await sha256Hex(internalKey.rawKey) },
+    );
+    expect(verifiedInternal?.scopes).toEqual(["runs", "sessions"]);
+  });
+
+  it("enforces Session TTL clamping, MAX_ACTIVE_REAL_SESSIONS limit, and isolated sessionBudgetLedger", async () => {
+    expect(clampSessionTtlSeconds(undefined)).toBe(3600);
+    expect(clampSessionTtlSeconds(10)).toBe(60);
+    expect(clampSessionTtlSeconds(99_999)).toBe(14400);
+
+    const instaboxDesc = PROVIDER_CATALOG.find((p) => p.id === "instabox")!;
+    const createSessionSandbox = vi.fn(
+      async (spec): Promise<SessionSandboxHandle> => ({
+        nativeId: `ib-sess-${spec.sessionId}`,
+        async exec() {
+          return { exitCode: 0, stdout: "ok\n", stderr: "", durationMs: 5 };
+        },
+        async startDetached() {
+          return { remoteCommandRef: "j1:1" };
+        },
+        async pollDetached(_ref, opts) {
+          return {
+            status: "exited",
+            exitCode: 0,
+            stdoutChunk: "",
+            stderrChunk: "",
+            nextStdoutOffset: opts.stdoutOffset,
+            nextStderrOffset: opts.stderrOffset,
+          };
+        },
+        async killDetached() {},
+        async writeFile() {},
+        async readFile() {
+          return new Uint8Array(0);
+        },
+        async uploadArchive() {},
+        async downloadArchive() {
+          return new Uint8Array(0);
+        },
+        async renewTtl(ttlSeconds) {
+          return { providerRenewed: true, note: `${ttlSeconds}s` };
+        },
+        async kill() {},
+      }),
+    );
+
+    setProviderRegistryForTests(
+      createTestRegistry({
+        instabox: {
+          descriptor: instaboxDesc,
+          configured: () => true,
+          create: vi.fn(),
+          killByRef: vi.fn(async () => {}),
+          createSessionSandbox,
+        },
+      }),
+    );
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    // Boot 3 active real sessions (DEFAULT_MAX_ACTIVE_REAL_SESSIONS = 3)
+    const createdIds = [];
+    for (let i = 0; i < 3; i++) {
+      const plan = await t.mutation(
+        internal.sessions.internalPlanAndCreateSession,
+        {
+          source: "sdk",
+          providerId: "instabox",
+          isByok: false,
+          demoOnly: false,
+        },
+      );
+      createdIds.push(plan.sessionId);
+    }
+
+    // 4th real session is rejected with concurrency_limit
+    await expect(
+      t.mutation(internal.sessions.internalPlanAndCreateSession, {
+        source: "sdk",
+        providerId: "instabox",
+        isByok: false,
+        demoOnly: false,
+      }),
+    ).rejects.toMatchObject({
+      data: expect.objectContaining({ code: "concurrency_limit" }),
+    });
+
+    // Stateless BYOK session still allowed even at shared real concurrency limit
+    const byokPlan = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      {
+        source: "sdk",
+        providerId: "instabox",
+        isByok: true,
+        byokProviders: ["instabox"],
+        demoOnly: false,
+      },
+    );
+    expect(byokPlan.candidateProviders).toEqual(["instabox"]);
+
+    // Exhaust ephemeral run budgetLedger ($2.00) -> Session budget ($5.00) remains open once a real slot frees
+    await t.mutation(internal.guardrails.internalRecordSpend, {
+      costUsd: 2.5,
+    });
+    const runBudget = await t.query(api.guardrails.getBudgetStatus, {});
+    const sessBudget = await t.query(api.guardrails.getSessionBudgetStatus, {});
+    expect(runBudget.tripped).toBe(true);
+    expect(sessBudget.tripped).toBe(false);
+
+    // Exhaust Session budget -> subsequent real session hits budget_exceeded
+    await t.action(internal.sessionRunner.closeOrKillSessionAction, {
+      sessionId: createdIds[0],
+      mode: "close",
+    });
+    await t.mutation(internal.guardrails.internalRecordSessionSpend, {
+      costUsd: 5.5,
+    });
+    await expect(
+      t.mutation(internal.sessions.internalPlanAndCreateSession, {
+        source: "sdk",
+        providerId: "instabox",
+        isByok: false,
+        demoOnly: false,
+      }),
+    ).rejects.toMatchObject({
+      data: expect.objectContaining({ code: "budget_exceeded" }),
+    });
+  });
+
+  it("shares atomic leaseCounters and guards internalReapExpiredLease with expectedExpiresAt after renewTtl", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-16T12:00:00.000Z"));
+
+    const killByRefCalls: string[] = [];
+    const renewCalls: number[] = [];
+    const daytonaDesc = PROVIDER_CATALOG.find((p) => p.id === "daytona")!;
+
+    setProviderRegistryForTests(
+      createTestRegistry({
+        daytona: {
+          descriptor: daytonaDesc,
+          configured: () => true,
+          create: vi.fn(),
+          killByRef: async (ref) => {
+            killByRefCalls.push(ref);
+          },
+          createSessionSandbox: async (spec) => ({
+            nativeId: `dt-reap-${spec.sessionId}`,
+            async exec() {
+              return { exitCode: 0, stdout: "", stderr: "", durationMs: 1 };
+            },
+            async startDetached() {
+              return { remoteCommandRef: "d:1" };
+            },
+            async pollDetached(_r, opts) {
+              return {
+                status: "exited",
+                exitCode: 0,
+                stdoutChunk: "",
+                stderrChunk: "",
+                nextStdoutOffset: opts.stdoutOffset,
+                nextStderrOffset: opts.stderrOffset,
+              };
+            },
+            async killDetached() {},
+            async writeFile() {},
+            async readFile() {
+              return new Uint8Array(0);
+            },
+            async uploadArchive() {},
+            async downloadArchive() {
+              return new Uint8Array(0);
+            },
+            async renewTtl(ttlSeconds) {
+              renewCalls.push(ttlSeconds);
+              return { providerRenewed: true };
+            },
+            async kill() {},
+          }),
+          connectSessionSandbox: async (ref) => ({
+            nativeId: ref,
+            async exec() {
+              return { exitCode: 0, stdout: "", stderr: "", durationMs: 1 };
+            },
+            async startDetached() {
+              return { remoteCommandRef: "d:1" };
+            },
+            async pollDetached(_r, opts) {
+              return {
+                status: "exited",
+                exitCode: 0,
+                stdoutChunk: "",
+                stderrChunk: "",
+                nextStdoutOffset: opts.stdoutOffset,
+                nextStderrOffset: opts.stderrOffset,
+              };
+            },
+            async killDetached() {},
+            async writeFile() {},
+            async readFile() {
+              return new Uint8Array(0);
+            },
+            async uploadArchive() {},
+            async downloadArchive() {
+              return new Uint8Array(0);
+            },
+            async renewTtl(ttlSeconds) {
+              renewCalls.push(ttlSeconds);
+              return { providerRenewed: true };
+            },
+            async kill() {},
+          }),
+        },
+      }),
+    );
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const ownerSecret = "session-test-owner-secret-3";
+    const ownerId = `anon:${await sha256Hex(ownerSecret)}`;
+
+    // Plan & boot a 60s Session
+    const plan = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      {
+        source: "sdk",
+        ownerId,
+        providerId: "daytona",
+        ttlSeconds: 60,
+        isByok: false,
+        demoOnly: false,
+      },
+    );
+    await t.action(internal.sessionRunner.bootSession, {
+      sessionId: plan.sessionId,
+      candidateProviders: plan.candidateProviders,
+      quickFallbackMs: plan.quickFallbackMs,
+      ttlSeconds: plan.ttlSeconds,
+      maxTtlSeconds: 14400,
+    });
+
+    const summaryBefore = await t.query(api.runs.getLeaseSummary, {});
+    expect(summaryBefore.active).toBe(1);
+
+    // Renew TTL to 180s at t+20s
+    await vi.advanceTimersByTimeAsync(20_000);
+    const renewed = await t.action(internal.sessionRunner.renewSessionTtlAction, {
+      sessionId: plan.sessionId,
+      ttlSeconds: 180,
+    });
+    expect(renewed.ttlSeconds).toBe(180);
+    expect(renewCalls).toContain(180);
+
+    // Advance past original 60s deadline -> stale reaper fires, MUST NO-OP!
+    await vi.advanceTimersByTimeAsync(50_000);
+    const midDetail = await t.query(api.sessions.getSessionDetail, {
+      sessionId: plan.sessionId,
+      ownerSecret,
+    });
+    expect(midDetail?.session.status).toBe("ready");
+    expect(midDetail?.leases[0].status).toBe("active");
+    expect(killByRefCalls).toHaveLength(0);
+
+    // Advance past renewed 180s deadline -> new reaper fires cleanly!
+    await vi.advanceTimersByTimeAsync(150_000);
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    const finalDetail = await t.query(api.sessions.getSessionDetail, {
+      sessionId: plan.sessionId,
+      ownerSecret,
+    });
+    expect(finalDetail?.session.status).toBe("timed_out");
+    expect(finalDetail?.leases[0].status).toBe("reaped");
+    expect(killByRefCalls).toEqual([`dt-reap-${plan.sessionId}`]);
+
+    const summaryAfter = await t.query(api.runs.getLeaseSummary, {});
+    expect(summaryAfter.active).toBe(0);
+    expect(summaryAfter.reaped).toBe(1);
+  });
+
+  it("performs boot-only failover on infra errors, forbids mid-session failover, and kills aborted boot handles immediately", async () => {
+    const primaryKillMock = vi.fn(async () => {});
+    let backupExecInfraError = false;
+    const backupCreateCount = { count: 0 };
+
+    const daytonaDesc = PROVIDER_CATALOG.find((p) => p.id === "daytona")!;
+    const boxdDesc = PROVIDER_CATALOG.find((p) => p.id === "boxd")!;
+
+    setProviderRegistryForTests(
+      createTestRegistry({
+        daytona: {
+          descriptor: daytonaDesc,
+          configured: () => true,
+          create: vi.fn(),
+          killByRef: primaryKillMock,
+          createSessionSandbox: async () => {
+            throw new ProviderAdapterError(
+              "daytona",
+              "infra",
+              "Daytona boot capacity exhausted",
+              503,
+            );
+          },
+        },
+        boxd: {
+          descriptor: boxdDesc,
+          configured: () => true,
+          create: vi.fn(),
+          killByRef: vi.fn(async () => {}),
+          createSessionSandbox: async () => {
+            backupCreateCount.count += 1;
+            return {
+              nativeId: "bx-pinned-session-1",
+              async exec() {
+                return { exitCode: 0, stdout: "ok\n", stderr: "", durationMs: 1 };
+              },
+              async startDetached() {
+                return { remoteCommandRef: "bx:1" };
+              },
+              async pollDetached(_r, opts) {
+                return {
+                  status: "exited",
+                  exitCode: 0,
+                  stdoutChunk: "",
+                  stderrChunk: "",
+                  nextStdoutOffset: opts.stdoutOffset,
+                  nextStderrOffset: opts.stderrOffset,
+                };
+              },
+              async killDetached() {},
+              async writeFile() {},
+              async readFile() {
+                return new Uint8Array(0);
+              },
+              async uploadArchive() {},
+              async downloadArchive() {
+                return new Uint8Array(0);
+              },
+              async renewTtl() {
+                return { providerRenewed: true };
+              },
+              async kill() {},
+            };
+          },
+          connectSessionSandbox: async (ref) => ({
+            nativeId: ref,
+            async exec() {
+              if (backupExecInfraError) {
+                throw new ProviderAdapterError(
+                  "boxd",
+                  "infra",
+                  "Mid-session gRPC connection reset",
+                  503,
+                );
+              }
+              return { exitCode: 0, stdout: "ok\n", stderr: "", durationMs: 1 };
+            },
+            async startDetached() {
+              return { remoteCommandRef: "bx:1" };
+            },
+            async pollDetached(_r, opts) {
+              return {
+                status: "exited",
+                exitCode: 0,
+                stdoutChunk: "",
+                stderrChunk: "",
+                nextStdoutOffset: opts.stdoutOffset,
+                nextStderrOffset: opts.stderrOffset,
+              };
+            },
+            async killDetached() {},
+            async writeFile() {},
+            async readFile() {
+              return new Uint8Array(0);
+            },
+            async uploadArchive() {},
+            async downloadArchive() {
+              return new Uint8Array(0);
+            },
+            async renewTtl() {
+              return { providerRenewed: true };
+            },
+            async kill() {},
+          }),
+        },
+      }),
+    );
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const ownerSecret = "session-test-owner-secret-4";
+    const ownerId = `anon:${await sha256Hex(ownerSecret)}`;
+
+    // Boot fails over Daytona -> Boxd cleanly
+    const plan = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      {
+        source: "sdk",
+        ownerId,
+        policyOverride: "failover_chain",
+        isByok: false,
+        demoOnly: false,
+      },
+    );
+    const bootRes = await t.action(internal.sessionRunner.bootSession, {
+      sessionId: plan.sessionId,
+      candidateProviders: ["daytona", "boxd"],
+      quickFallbackMs: 2_000,
+      ttlSeconds: 3600,
+      maxTtlSeconds: 14400,
+      skipReaper: true,
+    });
+    expect(bootRes.status).toBe("ready");
+    expect(bootRes.selectedProvider).toBe("boxd");
+    expect(backupCreateCount.count).toBe(1);
+
+    // Mid-session infra failure must NOT replace sandbox
+    backupExecInfraError = true;
+    const execRes = await t.action(internal.sessionRunner.execInSession, {
+      sessionId: plan.sessionId,
+      command: "echo should-fail-without-swap",
+      runtime: "bash",
+    });
+    expect(execRes.status).toBe("failed");
+    expect(execRes.failureClass).toBe("infra");
+    expect(backupCreateCount.count).toBe(1);
+
+    const detail = await t.query(api.sessions.getSessionDetail, {
+      sessionId: plan.sessionId,
+      ownerSecret,
+    });
+    expect(detail?.session.status).toBe("ready");
+    expect(detail?.session.sandboxRef).toBe("bx-pinned-session-1");
+
+    // If Session is cancelled mid-boot before internalMarkSessionReady runs, remote handle is killed immediately
+    const slowKillMock = vi.fn(async () => {});
+    const instaboxDesc = PROVIDER_CATALOG.find((p) => p.id === "instabox")!;
+    setProviderRegistryForTests(
+      createTestRegistry({
+        instabox: {
+          descriptor: instaboxDesc,
+          configured: () => true,
+          create: vi.fn(),
+          killByRef: vi.fn(async () => {}),
+          createSessionSandbox: async (spec) => {
+            // Simulate operator cancelling the session while VM was booting
+            await t.mutation(api.sessions.killSession, {
+              sessionId: spec.sessionId as never,
+              ownerSecret,
+            });
+            return {
+              nativeId: "ib-aborted-mid-boot",
+              async exec() {
+                return { exitCode: 0, stdout: "", stderr: "", durationMs: 1 };
+              },
+              async startDetached() {
+                return { remoteCommandRef: "j:1" };
+              },
+              async pollDetached(_r, opts) {
+                return {
+                  status: "exited",
+                  exitCode: 0,
+                  stdoutChunk: "",
+                  stderrChunk: "",
+                  nextStdoutOffset: opts.stdoutOffset,
+                  nextStderrOffset: opts.stderrOffset,
+                };
+              },
+              async killDetached() {},
+              async writeFile() {},
+              async readFile() {
+                return new Uint8Array(0);
+              },
+              async uploadArchive() {},
+              async downloadArchive() {
+                return new Uint8Array(0);
+              },
+              async renewTtl() {
+                return { providerRenewed: true };
+              },
+              kill: slowKillMock,
+            };
+          },
+        },
+      }),
+    );
+
+    await t.mutation(internal.providers.seedProviders, {});
+
+    const abortedPlan = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      {
+        source: "sdk",
+        ownerId,
+        providerId: "instabox",
+        isByok: false,
+        demoOnly: false,
+      },
+    );
+    const abortedBoot = await t.action(internal.sessionRunner.bootSession, {
+      sessionId: abortedPlan.sessionId,
+      candidateProviders: ["instabox"],
+      quickFallbackMs: null,
+      ttlSeconds: 3600,
+      maxTtlSeconds: 14400,
+      skipReaper: true,
+    });
+    expect(abortedBoot.status).toBe("killed");
+    expect(slowKillMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("drives adaptive detached poller across active/quiet backoff ticks, enforces 4-command concurrency cap, and settles exact post-delete usage", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-16T14:00:00.000Z"));
+
+    const killDetachedMock = vi.fn(async () => {});
+    const pollTicksByCmd = new Map<string, number>();
+
+    const instaboxDesc = PROVIDER_CATALOG.find((p) => p.id === "instabox")!;
+    const createHandle = (ref: string): SessionSandboxHandle => ({
+      nativeId: ref,
+      async exec() {
+        return { exitCode: 0, stdout: "", stderr: "", durationMs: 1 };
+      },
+      async startDetached(command, opts) {
+        return { remoteCommandRef: `job-${opts?.cmdId}:${command.slice(0, 8)}` };
+      },
+      async pollDetached(remoteRef, opts) {
+        const tick = (pollTicksByCmd.get(remoteRef) ?? 0) + 1;
+        pollTicksByCmd.set(remoteRef, tick);
+
+        // Adaptive sequence:
+        // Tick 1 (at 2s): active stdout chunk -> schedules 2s
+        // Tick 2 (at 4s): quiet -> backs off to 5s
+        // Tick 3 (at 9s): quiet -> backs off to 10s
+        // Tick 4 (at 19s): exited + stderr + stdout -> terminates cleanly!
+        if (tick === 1) {
+          return {
+            status: "running",
+            stdoutChunk: "line 1\n",
+            stderrChunk: "",
+            nextStdoutOffset: opts.stdoutOffset + 7,
+            nextStderrOffset: opts.stderrOffset,
+          };
+        }
+        if (tick === 2 || tick === 3) {
+          return {
+            status: "running",
+            stdoutChunk: "",
+            stderrChunk: "",
+            nextStdoutOffset: opts.stdoutOffset,
+            nextStderrOffset: opts.stderrOffset,
+          };
+        }
+        return {
+          status: "exited",
+          exitCode: 0,
+          stdoutChunk: "final line\n",
+          stderrChunk: "diag\n",
+          nextStdoutOffset: opts.stdoutOffset + 11,
+          nextStderrOffset: opts.stderrOffset + 5,
+        };
+      },
+      killDetached: killDetachedMock,
+      async writeFile() {},
+      async readFile() {
+        return new Uint8Array(0);
+      },
+      async uploadArchive() {},
+      async downloadArchive() {
+        return new Uint8Array(0);
+      },
+      async renewTtl() {
+        return { providerRenewed: true };
+      },
+      async kill() {},
+    });
+
+    setProviderRegistryForTests(
+      createTestRegistry({
+        instabox: {
+          descriptor: instaboxDesc,
+          configured: () => true,
+          create: vi.fn(),
+          killByRef: vi.fn(async () => {}),
+          createSessionSandbox: async (spec) =>
+            createHandle(`ib-poll-${spec.sessionId}`),
+          connectSessionSandbox: async (ref) => createHandle(ref),
+          getUsageByRef: async () => ({
+            costUsd: 0.123456,
+            exact: true,
+            vcpuSeconds: 3600,
+            memGiBSeconds: 7200,
+            runningSeconds: 900,
+            currency: "usd",
+          }),
+        },
+      }),
+    );
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    const plan = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      {
+        source: "sdk",
+        providerId: "instabox",
+        ttlSeconds: 3600,
+        isByok: false,
+        demoOnly: false,
+      },
+    );
+    await t.action(internal.sessionRunner.bootSession, {
+      sessionId: plan.sessionId,
+      candidateProviders: ["instabox"],
+      quickFallbackMs: null,
+      ttlSeconds: 3600,
+      maxTtlSeconds: 14400,
+      skipReaper: true,
+    });
+
+    // Launch primary long detached command (runs across ticks via scheduler)
+    const cmd1 = await t.action(internal.sessionRunner.startDetachedCommand, {
+      sessionId: plan.sessionId,
+      command: "playwright test --long",
+      runtime: "bash",
+    });
+
+    // Start 3 more concurrent active commands without polling them yet -> hits 4/4 active cap
+    const extraCmds = [];
+    for (let i = 0; i < 3; i++) {
+      const cmd = await t.action(internal.sessionRunner.startDetachedCommand, {
+        sessionId: plan.sessionId,
+        command: `worker-${i}`,
+        runtime: "bash",
+        skipBackgroundPoller: true,
+      });
+      extraCmds.push(cmd);
+    }
+
+    // 5th concurrent active command MUST throw concurrency_limit
+    await expect(
+      t.action(internal.sessionRunner.startDetachedCommand, {
+        sessionId: plan.sessionId,
+        command: "overflow-cmd",
+        runtime: "bash",
+        skipBackgroundPoller: true,
+      }),
+    ).rejects.toMatchObject({
+      data: expect.objectContaining({ code: "concurrency_limit" }),
+    });
+
+    // Kill one command individually -> Session stays ready & frees concurrency slot
+    const killedOne = await t.action(internal.sessionRunner.killSessionCommand, {
+      sessionId: plan.sessionId,
+      commandId: extraCmds[0].commandId,
+    });
+    expect(killedOne.status).toBe("killed");
+    expect(killDetachedMock).toHaveBeenCalledTimes(1);
+
+    // Advance virtual clock cleanly through 2s -> 5s -> 10s adaptive poll schedule
+    await vi.advanceTimersByTimeAsync(2_100);
+    let cmd1Detail = await t.query(
+      internal.sessions.internalGetSessionCommandDetailWithCursor,
+      {
+        sessionId: String(plan.sessionId),
+        commandId: String(cmd1.commandId),
+      },
+    );
+    expect(cmd1Detail?.command.pollIntervalMs).toBe(2_000);
+    expect(cmd1Detail?.logs.some((l) => l.text === "line 1")).toBe(true);
+
+    // After quiet tick at +2s -> backs off to 5000ms
+    await vi.advanceTimersByTimeAsync(2_100);
+    cmd1Detail = await t.query(
+      internal.sessions.internalGetSessionCommandDetailWithCursor,
+      {
+        sessionId: String(plan.sessionId),
+        commandId: String(cmd1.commandId),
+      },
+    );
+    expect(cmd1Detail?.command.pollIntervalMs).toBe(5_000);
+
+    // After quiet tick at +5s -> backs off to 10000ms
+    await vi.advanceTimersByTimeAsync(5_100);
+    cmd1Detail = await t.query(
+      internal.sessions.internalGetSessionCommandDetailWithCursor,
+      {
+        sessionId: String(plan.sessionId),
+        commandId: String(cmd1.commandId),
+      },
+    );
+    expect(cmd1Detail?.command.pollIntervalMs).toBe(10_000);
+
+    // Final tick at +10s -> completes cleanly with exitCode 0 & separated stdout/stderr
+    await vi.advanceTimersByTimeAsync(10_100);
+    cmd1Detail = await t.query(
+      internal.sessions.internalGetSessionCommandDetailWithCursor,
+      {
+        sessionId: String(plan.sessionId),
+        commandId: String(cmd1.commandId),
+      },
+    );
+    expect(cmd1Detail?.command.status).toBe("succeeded");
+    expect(cmd1Detail?.command.exitCode).toBe(0);
+    expect(cmd1Detail?.logs.some((l) => l.stream === "stdout" && l.text === "final line")).toBe(true);
+    expect(cmd1Detail?.logs.some((l) => l.stream === "stderr" && l.text === "diag")).toBe(true);
+
+    // Close session and verify exact USD usage settlement
+    const closed = await t.action(internal.sessionRunner.closeOrKillSessionAction, {
+      sessionId: plan.sessionId,
+      mode: "close",
+    });
+    expect(closed.status).toBe("closed");
+    expect(closed.settledCostUsd).toBe(0.123456);
+    expect(closed.costSettled).toBe(true);
+
+    const budget = await t.query(api.guardrails.getSessionBudgetStatus, {});
+    expect(budget.spentUsd).toBe(0.123456);
+  });
+
+  it("creates and extracts tar.gz archives cleanly while rejecting traversal paths", async () => {
+    const tgz = await createTarGz([
+      { path: "src/index.ts", bytes: new TextEncoder().encode("export const x = 1;\n") },
+      { path: "README.md", bytes: new TextEncoder().encode("# Demo\n") },
+    ]);
+    const extracted = await extractTarGz(tgz, 1024 * 1024);
+    expect(extracted).toHaveLength(2);
+    expect(extracted[0].path).toBe("src/index.ts");
+    expect(new TextDecoder().decode(extracted[1].bytes)).toBe("# Demo\n");
+
+    await expect(
+      createTarGz([{ path: "../etc/passwd", bytes: new Uint8Array([1]) }]),
+    ).rejects.toThrow(/traversal/i);
+  });
+
+  it("launches a 120s real-provider demo session on the cheapest healthy provider and executes workspace commands", async () => {
+    vi.useFakeTimers();
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    const ownerSecret = "demo-session-owner-secret-1";
+    const sessionId = await t.mutation(api.sessions.launchDemoSession, {
+      ownerSecret,
+    });
+
+    await vi.advanceTimersByTimeAsync(100);
+    await t.finishInProgressScheduledFunctions();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await t.finishInProgressScheduledFunctions();
+
+    const detail = await t.query(api.sessions.getSessionDetail, {
+      sessionId,
+      ownerSecret,
+    });
+    expect(detail).not.toBeNull();
+    expect(detail!.session.selectedProvider).toBe("instabox");
+    expect(detail!.session.ttlSeconds).toBe(120);
+    expect(detail!.session.isByok).toBe(false);
+    expect(
+      detail!.logs.some((l) => l.text.includes("Wrote /tmp/kubik-demo.txt")),
+    ).toBe(true);
+    expect(
+      detail!.logs.some((l) =>
+        l.text.includes("kubik stateful session demo workspace"),
+      ),
+    ).toBe(true);
+
+    // Cleanly reap/teardown the 120s lease
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+  });
+
+  it("rejects unsafe tar entry types (symlink, hardlink, PAX) and leading slashes during extractTarGz", async () => {
+    const buildSyntheticTarGz = async (
+      typeFlag: string,
+      entryName: string,
+    ): Promise<Uint8Array> => {
+      const header = new Uint8Array(512);
+      const enc = new TextEncoder();
+      header.set(enc.encode(entryName).subarray(0, 100), 0);
+      header.set(enc.encode("0000644\0"), 100);
+      header.set(enc.encode("0000000\0"), 108);
+      header.set(enc.encode("0000000\0"), 116);
+      header.set(enc.encode("00000000000\0"), 124);
+      header.set(enc.encode("00000000000\0"), 136);
+      header.fill(0x20, 148, 156);
+      header[156] = typeFlag.charCodeAt(0);
+      header.set(enc.encode("ustar\0"), 257);
+      header.set(enc.encode("00"), 263);
+
+      const tar = new Uint8Array(512 + 1024);
+      tar.set(header, 0);
+      const compressed = await new Response(
+        new Blob([tar]).stream().pipeThrough(new CompressionStream("gzip")),
+      ).arrayBuffer();
+      return new Uint8Array(compressed);
+    };
+
+    await expect(
+      extractTarGz(await buildSyntheticTarGz("2", "evil-symlink"), 1024 * 1024),
+    ).rejects.toThrow(/Unsupported or unsafe tar entry type/i);
+    await expect(
+      extractTarGz(await buildSyntheticTarGz("1", "evil-hardlink"), 1024 * 1024),
+    ).rejects.toThrow(/Unsupported or unsafe tar entry type/i);
+    await expect(
+      extractTarGz(await buildSyntheticTarGz("x", "PaxHeader/foo"), 1024 * 1024),
+    ).rejects.toThrow(/Unsupported or unsafe tar entry type/i);
+    await expect(
+      extractTarGz(await buildSyntheticTarGz("0", "/etc/passwd"), 1024 * 1024),
+    ).rejects.toThrow(/Absolute archive entry path/i);
+  });
+
+  it("packs massive multi-line and ultra-long outputs safely in packSessionOutputChunks", () => {
+    const tenThousandLines = Array.from(
+      { length: 10_000 },
+      (_, i) => `line-${i}: output payload`,
+    ).join("\n");
+    const packedMany = packSessionOutputChunks(tenThousandLines);
+    expect(packedMany.length).toBeLessThanOrEqual(64);
+    expect(packedMany[packedMany.length - 1]).toContain("truncated");
+    for (const chunk of packedMany) {
+      expect(chunk.length).toBeLessThanOrEqual(4096);
+    }
+
+    const hugeLine = "x".repeat(12_000);
+    const packedLong = packSessionOutputChunks(hugeLine);
+    expect(packedLong).toHaveLength(3);
+    expect(packedLong.join("").length).toBe(12_000);
+    for (const chunk of packedLong) {
+      expect(chunk.length).toBeLessThanOrEqual(4096);
+    }
+  });
+
+  it("enforces shared:ui:demo rate limit across rotating secrets without starving operator sessions", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-16T13:00:00.000Z"));
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    const s1 = await t.mutation(api.sessions.launchDemoSession, {
+      ownerSecret: "demo-rate-limit-owner-secret-1",
+    });
+    await t.mutation(api.sessions.killSession, {
+      sessionId: s1,
+      ownerSecret: "demo-rate-limit-owner-secret-1",
+    });
+    vi.advanceTimersByTime(100);
+    await t.finishInProgressScheduledFunctions();
+
+    const s2 = await t.mutation(api.sessions.launchDemoSession, {
+      ownerSecret: "demo-rate-limit-owner-secret-2",
+    });
+    await t.mutation(api.sessions.killSession, {
+      sessionId: s2,
+      ownerSecret: "demo-rate-limit-owner-secret-2",
+    });
+    vi.advanceTimersByTime(100);
+    await t.finishInProgressScheduledFunctions();
+
+    await expect(
+      t.mutation(api.sessions.launchDemoSession, {
+        ownerSecret: "demo-rate-limit-owner-secret-3",
+      }),
+    ).rejects.toMatchObject({
+      data: expect.objectContaining({ code: "rate_limited" }),
+    });
+
+    // Operator sessions still have reserved pool & separate sdk: rate bucket
+    const opsKey = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "ops-reserved-pool-test",
+    });
+    const opsPlan = await t.mutation(internal.sessions.internalPlanAndCreateSession, {
+      source: "sdk",
+      ownerId: "operator",
+      apiKeyId: opsKey.apiKeyId,
+      visibility: "private",
+      providerId: "instabox",
+      isByok: false,
+      demoOnly: false,
+    });
+    expect(opsPlan.sessionId).toBeDefined();
+
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+  });
+
+  it("caps UI demo concurrency below operator slots", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-16T13:10:00.000Z"));
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    await t.mutation(api.sessions.launchDemoSession, {
+      ownerSecret: "demo-conc-secret-1-aaaa",
+    });
+
+    await expect(
+      t.mutation(api.sessions.launchDemoSession, {
+        ownerSecret: "demo-conc-secret-2-bbbb",
+      }),
+    ).rejects.toMatchObject({
+      data: expect.objectContaining({ code: "concurrency_limit" }),
+    });
+
+    const opsKey = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "ops-conc-slot-test",
+    });
+    const opsPlan = await t.mutation(internal.sessions.internalPlanAndCreateSession, {
+      source: "sdk",
+      ownerId: "operator",
+      apiKeyId: opsKey.apiKeyId,
+      visibility: "private",
+      providerId: "instabox",
+      isByok: false,
+      demoOnly: false,
+    });
+    expect(opsPlan.sessionId).toBeDefined();
+
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+  });
+
+  it("enforces HARD_SESSION_MAX_TTL_SECONDS 24h ceiling strictly during renewSessionTtl", async () => {
+    vi.useFakeTimers();
+    const baseMs = Date.parse("2026-12-16T00:00:00.000Z");
+    vi.setSystemTime(baseMs);
+
+    const renewTtlCalls: Array<{ ttl: number; createdAt?: number }> = [];
+    const ibDesc = PROVIDER_CATALOG.find((p) => p.id === "instabox")!;
+    setProviderRegistryForTests(
+      createTestRegistry({
+        instabox: {
+          descriptor: ibDesc,
+          configured: () => true,
+          create: vi.fn(),
+          killByRef: vi.fn(async () => {}),
+          createSessionSandbox: async () => ({
+            nativeId: "ib-hard-cap-1",
+            async exec() {
+              return { exitCode: 0, stdout: "", stderr: "", durationMs: 1 };
+            },
+            async startDetached() {
+              return { remoteCommandRef: "j:1" };
+            },
+            async pollDetached(_r, opts) {
+              return {
+                status: "exited",
+                exitCode: 0,
+                stdoutChunk: "",
+                stderrChunk: "",
+                nextStdoutOffset: opts.stdoutOffset,
+                nextStderrOffset: opts.stderrOffset,
+              };
+            },
+            async killDetached() {},
+            async writeFile() {},
+            async readFile() {
+              return new Uint8Array(0);
+            },
+            async uploadArchive() {},
+            async downloadArchive() {
+              return new Uint8Array(0);
+            },
+            async renewTtl(ttl, createdAt) {
+              renewTtlCalls.push({ ttl, createdAt });
+              return { providerRenewed: true };
+            },
+            async kill() {},
+          }),
+          connectSessionSandbox: async (ref) => ({
+            nativeId: ref,
+            async exec() {
+              return { exitCode: 0, stdout: "", stderr: "", durationMs: 1 };
+            },
+            async startDetached() {
+              return { remoteCommandRef: "j:1" };
+            },
+            async pollDetached(_r, opts) {
+              return {
+                status: "exited",
+                exitCode: 0,
+                stdoutChunk: "",
+                stderrChunk: "",
+                nextStdoutOffset: opts.stdoutOffset,
+                nextStderrOffset: opts.stderrOffset,
+              };
+            },
+            async killDetached() {},
+            async writeFile() {},
+            async readFile() {
+              return new Uint8Array(0);
+            },
+            async uploadArchive() {},
+            async downloadArchive() {
+              return new Uint8Array(0);
+            },
+            async renewTtl(ttl, createdAt) {
+              renewTtlCalls.push({ ttl, createdAt });
+              return { providerRenewed: true };
+            },
+            async kill() {},
+          }),
+        },
+      }),
+    );
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const opsKey = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "ops-hard-cap",
+    });
+    const plan = await t.mutation(internal.sessions.internalPlanAndCreateSession, {
+      source: "sdk",
+      ownerId: "operator",
+      apiKeyId: opsKey.apiKeyId,
+      visibility: "private",
+      providerId: "instabox",
+      ttlSeconds: 14_400,
+      isByok: false,
+      demoOnly: false,
+    });
+    await t.action(internal.sessionRunner.bootSession, {
+      sessionId: plan.sessionId,
+      candidateProviders: ["instabox"],
+      quickFallbackMs: null,
+      ttlSeconds: 14_400,
+      maxTtlSeconds: 14_400,
+      skipReaper: true,
+    });
+
+    const sessionRow = await t.query(internal.sessions.internalGetSession, {
+      sessionId: plan.sessionId,
+    });
+    const hardCapAt = sessionRow!.createdAt + 86_400_000;
+
+    // 10s remaining before 24h cap -> must cap at 10s (NOT clamp up to 60s!)
+    vi.setSystemTime(hardCapAt - 10_000);
+    const renewed = await t.action(internal.sessionRunner.renewSessionTtlAction, {
+      sessionId: plan.sessionId,
+      ttlSeconds: 3_600,
+    });
+    expect(renewed.ttlSeconds).toBe(10);
+    expect(renewed.ttlDeadlineAt).toBeLessThanOrEqual(hardCapAt);
+    expect(renewTtlCalls[renewTtlCalls.length - 1]?.ttl).toBe(10);
+
+    // At or past 24h hard cap -> must throw conflict immediately
+    vi.setSystemTime(hardCapAt);
+    await expect(
+      t.action(internal.sessionRunner.renewSessionTtlAction, {
+        sessionId: plan.sessionId,
+        ttlSeconds: 3_600,
+      }),
+    ).rejects.toThrow("24-hour maximum lifetime limit");
+  });
+
+  it("prevents close-during-boot races from booting or leaving active leases on closed sessions", async () => {
+    vi.useFakeTimers();
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const ownerSecret = "close-during-boot-owner-secret-1";
+    const ownerId = `anon:${await sha256Hex(ownerSecret)}`;
+
+    const plan = await t.mutation(internal.sessions.internalPlanAndCreateSession, {
+      source: "sdk",
+      ownerId,
+      visibility: "private",
+      providerId: "instabox",
+      isByok: false,
+      demoOnly: false,
+    });
+
+    const closeBegin = await t.mutation(
+      internal.sessions.internalBeginCloseSession,
+      { sessionId: plan.sessionId, mode: "close" },
+    );
+    expect(closeBegin.alreadyTerminal).toBe(false);
+    expect(closeBegin.status).toBe("closing");
+
+    // In-flight boot step must abort cleanly instead of transitioning closing -> booting
+    const bootAttempt = await t.mutation(
+      internal.sessions.internalMarkSessionBooting,
+      {
+        sessionId: plan.sessionId,
+        providerId: "instabox",
+        attemptNumber: 1,
+      },
+    );
+    expect(bootAttempt.proceed).toBe(false);
+
+    // Finalizing session sweeps any stray active lease cleanly
+    await t.run(async (ctx) => {
+      await ctx.db.insert("sandboxLeases", {
+        ownerKind: "session",
+        sessionId: plan.sessionId,
+        providerId: "instabox",
+        sandboxRef: "stray-ref-1",
+        status: "active",
+        createdAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+        reapedAt: null,
+      });
+    });
+
+    await t.mutation(internal.sessions.internalFinalizeSession, {
+      sessionId: plan.sessionId,
+      status: "closed",
+      costUsd: 0,
+      settledCostUsd: null,
+      costSettled: false,
+    });
+
+    const state = await t.run(async (ctx) => {
+      const s = await ctx.db.get("sessions", plan.sessionId);
+      const leases = await ctx.db
+        .query("sandboxLeases")
+        .withIndex("by_sessionId", (q) => q.eq("sessionId", plan.sessionId))
+        .collect();
+      return { status: s?.status, leaseStatuses: leases.map((l) => l.status) };
+    });
+    expect(state.status).toBe("closed");
+    expect(state.leaseStatuses).toEqual(["released"]);
+
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+  });
+});

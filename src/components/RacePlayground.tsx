@@ -1,0 +1,896 @@
+import { useMemo, useState, type FormEvent } from "react";
+import { ArrowUpRightIcon, CoinsIcon, TrophyIcon } from "lucide-react";
+import { useMutation, useQuery } from "convex/react";
+import { api } from "../../convex/_generated/api";
+import type { Doc, Id } from "../../convex/_generated/dataModel";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Skeleton } from "@/components/ui/skeleton";
+import {
+  getActiveByokProviders,
+  type SessionByokCredentials,
+} from "@/lib/byok";
+import { useOwnerSecret } from "@/lib/owner";
+import {
+  RACE_PRESETS,
+  type PresetRuntime,
+  type RacePreset,
+} from "@/lib/presets";
+import {
+  formatUsd,
+  leaseStatusColor,
+  logStreamColor,
+  runStatusColor,
+} from "@/lib/runDisplay";
+
+type ProviderId = Doc<"providers">["providerId"];
+type RoutingStrategy = "fastest" | "cheapest" | "failover_chain";
+type RaceStatus = "running" | "completed" | "failed";
+
+export interface RacePlaygroundProps {
+  byokCredentials: SessionByokCredentials;
+}
+
+function raceStatusColor(status: RaceStatus): string {
+  switch (status) {
+    case "completed":
+      return "var(--status-ok)";
+    case "running":
+      return "var(--status-warn)";
+    case "failed":
+      return "var(--status-err)";
+  }
+}
+
+function RaceLanesLoadingSkeleton() {
+  return (
+    <section
+      aria-label="Race lanes loading"
+      className="grid grid-cols-1 gap-5 md:grid-cols-2"
+    >
+      {[0, 1].map((slot) => (
+        <div key={slot} className="core-panel flex flex-col gap-3 p-4">
+          <Skeleton className="h-6 w-40" />
+          <Skeleton className="h-4 w-full" />
+          <Skeleton className="h-48 w-full" />
+        </div>
+      ))}
+    </section>
+  );
+}
+
+export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
+  const ownerSecret = useOwnerSecret();
+  const [todayKey] = useState(() => new Date().toISOString().slice(0, 10));
+  const byokProviders = useMemo(
+    () => getActiveByokProviders(byokCredentials),
+    [byokCredentials],
+  );
+
+  const providers = useQuery(api.providers.listProviders, { ownerSecret });
+  const recentRaces = useQuery(api.races.listRaces, { limit: 12, ownerSecret });
+  const routingPolicy = useQuery(api.routing.getRoutingPolicy, { ownerSecret });
+  const budgetStatus = useQuery(api.guardrails.getBudgetStatus, {
+    dayKey: todayKey,
+  });
+  const routePreview = useQuery(api.routing.getRoutePreview, {
+    byokProviders,
+    dayKey: todayKey,
+    ownerSecret,
+  });
+
+  const submitRace = useMutation(api.races.submitRace);
+  const promoteRacePolicy = useMutation(api.races.promoteRacePolicy);
+
+  const [command, setCommand] = useState<string>(RACE_PRESETS[0].command);
+  const [runtime, setRuntime] = useState<PresetRuntime>(
+    RACE_PRESETS[0].runtime,
+  );
+  const [presetId, setPresetId] = useState<string | null>(RACE_PRESETS[0].id);
+  const [manualProviders, setManualProviders] = useState<ProviderId[] | null>(
+    null,
+  );
+  const [manualRaceId, setManualRaceId] = useState<Id<"races"> | null>(null);
+
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [promotingStrategy, setPromotingStrategy] =
+    useState<RoutingStrategy | null>(null);
+  const [promoteError, setPromoteError] = useState<string | null>(null);
+  const [promotionNotice, setPromotionNotice] = useState<{
+    raceId: Id<"races">;
+    message: string;
+  } | null>(null);
+
+  const configuredProviderIds = useMemo<ProviderId[]>(() => {
+    if (!providers) return [];
+    const budgetTripped = Boolean(budgetStatus?.tripped);
+    return providers
+      .filter(
+        (provider) =>
+          provider.status !== "unconfigured" &&
+          !(budgetTripped && provider.kind === "real"),
+      )
+      .map((provider) => provider.providerId);
+  }, [providers, budgetStatus?.tripped]);
+
+  const providersById = useMemo(() => {
+    const map = new Map<ProviderId, Doc<"providers">>();
+    if (!providers) return map;
+    for (const provider of providers) {
+      map.set(provider.providerId, provider);
+    }
+    return map;
+  }, [providers]);
+
+  const selectedProviders = useMemo<ProviderId[]>(() => {
+    const validSet = new Set(configuredProviderIds);
+    if (manualProviders === null) {
+      return configuredProviderIds.slice(0, 4);
+    }
+    return manualProviders.filter((id) => validSet.has(id)).slice(0, 4);
+  }, [configuredProviderIds, manualProviders]);
+
+  const activeRaceId: Id<"races"> | null =
+    manualRaceId ?? recentRaces?.[0]?.race._id ?? null;
+
+  const detail = useQuery(
+    api.races.getRaceDetail,
+    activeRaceId ? { raceId: activeRaceId, ownerSecret } : "skip",
+  );
+
+  const activePreset =
+    presetId !== null
+      ? (RACE_PRESETS.find(
+          (preset) => preset.id === presetId && preset.command === command,
+        ) ?? null)
+      : null;
+
+  const trimmedCommand = command.trim();
+  const canLaunch =
+    !submitting &&
+    providers !== undefined &&
+    providers.length > 0 &&
+    selectedProviders.length >= 2 &&
+    selectedProviders.length <= 4 &&
+    trimmedCommand.length > 0;
+
+  function handleSelectPreset(preset: RacePreset) {
+    setCommand(preset.command);
+    setRuntime(preset.runtime);
+    setPresetId(preset.id);
+    setErrorMessage(null);
+    if (selectedProviders.length < 2 || selectedProviders.length > 4) {
+      setManualProviders(
+        configuredProviderIds.length > 0
+          ? configuredProviderIds.slice(0, 4)
+          : null,
+      );
+    }
+  }
+
+  function handleToggleProvider(providerId: ProviderId) {
+    setErrorMessage(null);
+    const isSelected = selectedProviders.includes(providerId);
+    if (isSelected) {
+      setManualProviders(
+        selectedProviders.filter((item) => item !== providerId),
+      );
+      return;
+    }
+    if (selectedProviders.length >= 4) {
+      return;
+    }
+    const nextSet = new Set([...selectedProviders, providerId]);
+    setManualProviders(
+      configuredProviderIds.filter((id) => nextSet.has(id)).slice(0, 4),
+    );
+  }
+
+  async function handleLaunchRace(event: FormEvent) {
+    event.preventDefault();
+    const cleanCommand = command.trim();
+    if (!cleanCommand) {
+      setErrorMessage("Enter a command before launching a race.");
+      return;
+    }
+    if (selectedProviders.length < 2 || selectedProviders.length > 4) {
+      setErrorMessage("Select between 2 and 4 configured providers.");
+      return;
+    }
+
+    setSubmitting(true);
+    setErrorMessage(null);
+    setPromoteError(null);
+    try {
+      const nextRaceId = await submitRace({
+        command: cleanCommand,
+        runtime,
+        providerIds: selectedProviders,
+        presetId: activePreset ? activePreset.id : null,
+        ownerSecret,
+      });
+      setManualRaceId(nextRaceId);
+    } catch (error) {
+      setErrorMessage(
+        error instanceof Error ? error.message : "Failed to launch race.",
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handlePromotePolicy(
+    raceId: Id<"races">,
+    strategy: RoutingStrategy,
+  ) {
+    setPromotingStrategy(strategy);
+    setPromoteError(null);
+    try {
+      const updated = await promoteRacePolicy({
+        raceId,
+        strategy,
+        ownerSecret,
+      });
+      setPromotionNotice({
+        raceId,
+        message: `Active policy updated to ${updated.strategy} (${updated.chain.join(" -> ")})`,
+      });
+    } catch (error) {
+      setPromoteError(
+        error instanceof Error
+          ? error.message
+          : "Failed to promote race policy.",
+      );
+    } finally {
+      setPromotingStrategy(null);
+    }
+  }
+
+  const maxTotalMs = detail
+    ? Math.max(
+        1,
+        ...detail.lanes.map((lane) => lane.run.bootMs + lane.run.execMs),
+      )
+    : 1;
+
+  const laneGridCols =
+    detail && detail.lanes.length <= 2
+      ? "md:grid-cols-2"
+      : detail && detail.lanes.length === 3
+        ? "md:grid-cols-3"
+        : "md:grid-cols-2 xl:grid-cols-4";
+
+  return (
+    <main id="main-content" className="core-wrap flex flex-col gap-6 py-6 sm:py-8">
+      <div className="flex flex-col justify-between gap-4 border-b border-[var(--core-line)] pb-6 lg:flex-row lg:items-end">
+        <div>
+          <div className="core-kicker mb-2">02 / Race playground</div>
+          <h1 className="core-workspace-h1">Race Playground</h1>
+          <p className="mt-1.5 text-[15px] leading-relaxed text-[var(--core-mute)]">
+            Run one workload across providers in parallel, inspect boot vs
+            execution splits, and promote the winning policy.
+          </p>
+        </div>
+
+        <div
+          aria-label="Current routing policy summary"
+          className="core-panel tabular-nums px-3.5 py-2.5 font-mono text-[12px] text-[var(--core-mute)]"
+        >
+          {routingPolicy && routePreview ? (
+            <span>
+              Routing policy:{" "}
+              <strong className="font-semibold text-[var(--core-fg)]">
+                {routingPolicy.strategy}
+              </strong>
+              {" · "}Next route:{" "}
+              <strong className="font-semibold text-[var(--core-accent)]">
+                {routePreview.providerName ?? "none"}
+              </strong>
+            </span>
+          ) : (
+            <Skeleton className="h-4 w-56" />
+          )}
+        </div>
+      </div>
+
+      <section aria-label="Race configuration" className="core-panel">
+        <div className="core-panel-head">
+          <h2 className="core-panel-title">Race configuration</h2>
+          <span className="font-mono text-[12px] text-[var(--core-mute)]">
+            Runtime: {runtime}
+          </span>
+        </div>
+
+        <div className="flex flex-col gap-4 p-4">
+          <div className="flex flex-col gap-2">
+            <div
+              role="group"
+              aria-label="Curated race presets"
+              className="flex flex-wrap items-center gap-2"
+            >
+              {RACE_PRESETS.map((preset) => {
+                const active = activePreset?.id === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className="core-chip-btn"
+                    aria-pressed={active}
+                    onClick={() => {
+                      handleSelectPreset(preset);
+                    }}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {activePreset && (
+              <p className="text-[13px] text-[var(--core-mute)]">
+                {activePreset.description}
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-col gap-2 border-t border-[var(--core-line)] pt-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">
+                Providers to race
+              </span>
+              <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
+                {selectedProviders.length}/4 selected (2 to 4 required)
+              </span>
+            </div>
+
+            {providers === undefined ? (
+              <div className="flex flex-wrap gap-2">
+                {[0, 1, 2, 3].map((slot) => (
+                  <Skeleton key={slot} className="h-9 w-32" />
+                ))}
+              </div>
+            ) : providers.length === 0 ? (
+              <div className="text-xs text-[var(--core-mute)]">
+                Initializing provider catalog...
+              </div>
+            ) : (
+              <div
+                role="group"
+                aria-label="Select providers for race"
+                className="flex flex-wrap items-center gap-2"
+              >
+                {providers.map((provider) => {
+                  const isUnconfigured = provider.status === "unconfigured";
+                  const isBudgetLocked =
+                    Boolean(budgetStatus?.tripped) && provider.kind === "real";
+                  const isBlocked = isUnconfigured || isBudgetLocked;
+                  const isSelected =
+                    !isBlocked &&
+                    selectedProviders.includes(provider.providerId);
+                  const disabledByLimit =
+                    !isSelected && selectedProviders.length >= 4;
+
+                  return (
+                    <button
+                      key={provider._id}
+                      type="button"
+                      className="core-chip-btn"
+                      aria-pressed={isSelected}
+                      aria-label={
+                        isUnconfigured
+                          ? `(${provider.name} unconfigured)`
+                          : isBudgetLocked
+                            ? `(${provider.name} budget cap reached)`
+                            : `Toggle ${provider.name}`
+                      }
+                      disabled={isBlocked || disabledByLimit || submitting}
+                      onClick={() => {
+                        handleToggleProvider(provider.providerId);
+                      }}
+                    >
+                      {isUnconfigured ? (
+                        <span>({provider.name} unconfigured)</span>
+                      ) : isBudgetLocked ? (
+                        <span>({provider.name} budget cap)</span>
+                      ) : (
+                        <>
+                          <span>{provider.name}</span>
+                          {provider.status !== "healthy" && (
+                            <span
+                              className="font-mono text-[11px] capitalize"
+                              style={{ color: "var(--status-warn)" }}
+                            >
+                              ({provider.status})
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {providers &&
+              providers.length > 0 &&
+              selectedProviders.length < 2 && (
+                <p className="text-xs text-[var(--core-mute)]">
+                  {configuredProviderIds.length < 2
+                    ? "At least 2 configured providers are required to launch a race."
+                    : "Select at least 2 providers to launch a race."}
+                </p>
+              )}
+          </div>
+
+          <form
+            onSubmit={(event) => {
+              void handleLaunchRace(event);
+            }}
+            className="core-prompt"
+          >
+            <b className="core-prompt-dollar" aria-hidden="true">
+              $
+            </b>
+            <input
+              type="text"
+              aria-label="Race command"
+              value={command}
+              onChange={(event) => {
+                const nextValue = event.target.value;
+                setCommand(nextValue);
+                if (presetId !== null) {
+                  const current = RACE_PRESETS.find((p) => p.id === presetId);
+                  if (!current || current.command !== nextValue) {
+                    setPresetId(null);
+                  }
+                }
+                if (errorMessage) setErrorMessage(null);
+              }}
+              placeholder="uname -a && python3 --version && node -v"
+              className="core-prompt-input"
+            />
+
+            <button
+              type="submit"
+              disabled={!canLaunch}
+              className="core-prompt-cta"
+            >
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                width="15"
+                height="15"
+                fill="none"
+              >
+                <path d="M6 5v14l12-7Z" fill="currentColor" />
+              </svg>
+              <span>{submitting ? "Launching..." : "Launch race"}</span>
+            </button>
+          </form>
+
+          {errorMessage && (
+            <Alert variant="destructive">
+              <AlertDescription>{errorMessage}</AlertDescription>
+            </Alert>
+          )}
+        </div>
+      </section>
+
+      {recentRaces && recentRaces.length > 0 && (
+        <section aria-label="Recent races" className="core-panel">
+          <div className="core-panel-head">
+            <h2 className="core-panel-title">Recent races</h2>
+            <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
+              {recentRaces.length} recorded
+            </span>
+          </div>
+
+          <div className="flex gap-2.5 overflow-x-auto p-4">
+            {recentRaces.map((item) => {
+              const selected = activeRaceId === item.race._id;
+              const matchedPreset = item.race.presetId
+                ? RACE_PRESETS.find((p) => p.id === item.race.presetId)
+                : null;
+              const title = matchedPreset?.label ?? "Custom race";
+
+              return (
+                <button
+                  key={item.race._id}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => {
+                    setManualRaceId(item.race._id);
+                    setPromoteError(null);
+                  }}
+                  className={`flex min-h-11 w-64 shrink-0 flex-col justify-between gap-1.5 rounded-[6px] border px-3.5 py-2.5 text-left transition-colors ${
+                    selected
+                      ? "border-[var(--core-segment-active-border)] bg-[var(--core-segment-active-bg)]"
+                      : "border-[var(--core-line)] bg-[var(--core-paper)] hover:opacity-85"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span
+                      className={`truncate font-semibold ${
+                        selected
+                          ? "text-[var(--core-accent)]"
+                          : "text-[var(--core-fg)]"
+                      }`}
+                    >
+                      {title}
+                    </span>
+                    <span
+                      className="shrink-0 font-mono text-[11px] font-semibold capitalize"
+                      style={{ color: raceStatusColor(item.status) }}
+                    >
+                      {item.status}
+                    </span>
+                  </div>
+
+                  <div className="tabular-nums flex items-center justify-between gap-2 font-mono text-[11px] text-[var(--core-mute)]">
+                    <span className="truncate">{item.race.command}</span>
+                    <span className="shrink-0">
+                      {item.completedCount}/{item.totalCount} lanes
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {activeRaceId === null ? (
+        recentRaces === undefined ? (
+          <RaceLanesLoadingSkeleton />
+        ) : (
+          <section
+            aria-label="Empty race state"
+            className="core-panel p-6 text-sm text-[var(--core-mute)]"
+          >
+            No races yet. Choose a preset or command above, select 2 to 4
+            providers, and click Launch race to stream parallel executions side
+            by side.
+          </section>
+        )
+      ) : detail === undefined ? (
+        <RaceLanesLoadingSkeleton />
+      ) : detail === null ? (
+        <section
+          aria-label="Missing race state"
+          className="core-panel p-6 text-sm text-[var(--core-mute)]"
+        >
+          Selected race record is no longer available.
+        </section>
+      ) : (
+        <section
+          aria-label="Parallel race results"
+          className="flex flex-col gap-5"
+        >
+          <div className="core-panel flex flex-col justify-between gap-3 px-4 py-3 sm:flex-row sm:items-center">
+            <div className="flex flex-wrap items-center gap-2.5 text-xs">
+              <span
+                className="font-mono text-sm font-semibold capitalize"
+                style={{ color: raceStatusColor(detail.status) }}
+              >
+                {detail.status}
+              </span>
+              <span className="text-[var(--core-mute)]">·</span>
+              <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
+                {detail.completedCount}/{detail.totalCount} lanes completed
+              </span>
+              <span className="text-[var(--core-mute)]">·</span>
+              <span className="font-mono text-[12px] text-[var(--core-mute)]">
+                Runtime: {detail.race.runtime}
+              </span>
+            </div>
+
+            <div className="truncate rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3 py-1.5 font-mono text-[12px] text-[var(--core-fg)]">
+              <span className="font-bold text-[var(--core-accent)]">$</span>{" "}
+              {detail.race.command}
+            </div>
+          </div>
+
+          {detail.status === "failed" && (
+            <Alert variant="destructive">
+              <AlertDescription>
+                No lane succeeded in this race. Inspect stderr logs below or
+                test another preset before promoting a policy.
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {detail.lanes.length === 0 ? (
+            <div className="core-panel p-6 text-sm text-[var(--core-mute)]">
+              Waiting for race lanes to start...
+            </div>
+          ) : (
+            <div className={`grid grid-cols-1 gap-5 ${laneGridCols}`}>
+              {detail.lanes.map((lane) => {
+                const providerId =
+                  lane.run.selectedProvider ?? lane.run.pinnedProvider;
+                const providerDoc = providerId
+                  ? providersById.get(providerId)
+                  : undefined;
+                const providerName =
+                  providerDoc?.name ?? providerId ?? "unknown";
+
+                const isFastest =
+                  detail.status === "completed" &&
+                  detail.fastestRunId === lane.run._id;
+                const isCheapest =
+                  detail.status === "completed" &&
+                  detail.cheapestRunId === lane.run._id;
+
+                const totalMs = lane.run.bootMs + lane.run.execMs;
+                const bootWidthPct = Math.min(
+                  100,
+                  (lane.run.bootMs / maxTotalMs) * 100,
+                );
+                const execWidthPct = Math.min(
+                  Math.max(0, 100 - bootWidthPct),
+                  (lane.run.execMs / maxTotalMs) * 100,
+                );
+                const lease = lane.leases[0] ?? null;
+
+                return (
+                  <article
+                    key={lane.run._id}
+                    aria-label={`${providerName} race lane`}
+                    className="core-panel flex flex-col"
+                  >
+                    <div className="core-panel-head">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-[15px] font-semibold text-[var(--core-fg)]">
+                          {providerName}
+                        </h3>
+                        {isFastest && (
+                          <Badge variant="secondary">
+                            <TrophyIcon data-icon="inline-start" />
+                            Fastest
+                          </Badge>
+                        )}
+                        {isCheapest && (
+                          <Badge variant="outline">
+                            <CoinsIcon data-icon="inline-start" />
+                            Cheapest
+                          </Badge>
+                        )}
+                      </div>
+
+                      <span
+                        className="font-mono text-[12px] font-semibold capitalize"
+                        style={{ color: runStatusColor(lane.run.status) }}
+                      >
+                        {lane.run.status.replace("_", " ")}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-1 flex-col gap-3 p-4">
+                      <div className="flex flex-col gap-1.5">
+                        <div
+                          role="img"
+                          aria-label={`${providerName} timing: Boot ${lane.run.bootMs}ms, Exec ${lane.run.execMs}ms, Total ${totalMs}ms`}
+                          className="flex h-2.5 w-full overflow-hidden rounded-[4px] border border-[var(--core-line)] bg-[var(--core-paper)]"
+                        >
+                          <div
+                            className="h-full transition-[width] duration-300"
+                            style={{
+                              width: `${bootWidthPct}%`,
+                              backgroundColor: "var(--status-warn)",
+                            }}
+                          />
+                          <div
+                            className="h-full transition-[width] duration-300"
+                            style={{
+                              width: `${execWidthPct}%`,
+                              backgroundColor: "var(--status-ok)",
+                            }}
+                          />
+                        </div>
+
+                        <div className="tabular-nums flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-[12px] text-[var(--core-mute)]">
+                          <span className="inline-flex items-center gap-1.5">
+                            <span
+                              aria-hidden="true"
+                              className="inline-block size-2 rounded-[1px]"
+                              style={{ backgroundColor: "var(--status-warn)" }}
+                            />
+                            Boot {lane.run.bootMs}ms
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span
+                              aria-hidden="true"
+                              className="inline-block size-2 rounded-[1px]"
+                              style={{ backgroundColor: "var(--status-ok)" }}
+                            />
+                            Exec {lane.run.execMs}ms
+                          </span>
+                          <span className="font-semibold text-[var(--core-fg)]">
+                            Total {totalMs}ms
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="tabular-nums flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3 py-2 font-mono text-[12px] text-[var(--core-mute)]">
+                        <span>Exit: {lane.run.exitCode ?? "pending"}</span>
+                        <span>Cost: {formatUsd(lane.run.costUsd)}</span>
+                        <span>
+                          Lease:{" "}
+                          <span
+                            className="font-semibold capitalize"
+                            style={{
+                              color: lease
+                                ? leaseStatusColor(lease.status)
+                                : "var(--core-mute)",
+                            }}
+                          >
+                            {lease ? lease.status : "pending"}
+                          </span>
+                        </span>
+                      </div>
+
+                      {lane.run.errorMessage && (
+                        <p
+                          className="text-xs"
+                          style={{ color: "var(--status-err)" }}
+                        >
+                          {lane.run.errorMessage}
+                        </p>
+                      )}
+
+                      <div className="core-terminal flex flex-1 flex-col">
+                        <div className="core-term-head">
+                          <span
+                            className="font-mono text-[11px] font-medium"
+                            style={{ color: "var(--terminal-muted)" }}
+                          >
+                            Output stream
+                          </span>
+                          <span
+                            className="tabular-nums font-mono text-[11px]"
+                            style={{ color: "var(--terminal-muted)" }}
+                          >
+                            {lane.logs.length} chunks
+                          </span>
+                        </div>
+
+                        <div
+                          aria-label={`${providerName} streaming logs`}
+                          className="log-stream-container min-h-48 max-h-80 flex-1 overflow-y-auto px-3.5 py-3 font-mono text-[12px] leading-relaxed"
+                        >
+                          {lane.logs.length === 0 ? (
+                            <div style={{ color: "var(--terminal-muted)" }}>
+                              Waiting for output...
+                            </div>
+                          ) : (
+                            lane.logs.map((entry) => (
+                              <div
+                                key={entry._id}
+                                className="flex gap-2.5 py-0.5 break-words"
+                                style={{ color: logStreamColor(entry.stream) }}
+                              >
+                                <span
+                                  className="shrink-0"
+                                  style={{ color: "var(--terminal-muted)" }}
+                                >
+                                  [{entry.stream}]
+                                </span>
+                                <span className="whitespace-pre-wrap">
+                                  {entry.text}
+                                </span>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+
+          {detail.status === "completed" && (
+            <section
+              aria-label="Promote race winner to active policy"
+              className="core-panel"
+            >
+              <div className="core-panel-head">
+                <h2 className="core-panel-title">Promote to active policy</h2>
+                <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
+                  Current:{" "}
+                  <strong className="font-semibold text-[var(--core-fg)]">
+                    {routingPolicy?.strategy ?? "loading..."}
+                  </strong>
+                  {" · "}Route preview:{" "}
+                  <strong className="font-semibold text-[var(--core-accent)]">
+                    {routePreview === undefined
+                      ? "loading..."
+                      : (routePreview.providerName ?? "none")}
+                  </strong>
+                </span>
+              </div>
+
+              <div className="flex flex-col gap-3 p-4">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    className="core-btn-secondary"
+                    disabled={promotingStrategy !== null}
+                    onClick={() => {
+                      void handlePromotePolicy(detail.race._id, "fastest");
+                    }}
+                  >
+                    <TrophyIcon
+                      className="h-4 w-4 text-[var(--core-accent)]"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {promotingStrategy === "fastest"
+                        ? "Promoting..."
+                        : "Promote fastest"}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="core-btn-secondary"
+                    disabled={promotingStrategy !== null}
+                    onClick={() => {
+                      void handlePromotePolicy(detail.race._id, "cheapest");
+                    }}
+                  >
+                    <CoinsIcon
+                      className="h-4 w-4 text-[var(--core-accent)]"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {promotingStrategy === "cheapest"
+                        ? "Promoting..."
+                        : "Promote cheapest"}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="core-cta"
+                    disabled={promotingStrategy !== null}
+                    onClick={() => {
+                      void handlePromotePolicy(
+                        detail.race._id,
+                        "failover_chain",
+                      );
+                    }}
+                  >
+                    <ArrowUpRightIcon className="h-4 w-4" aria-hidden="true" />
+                    <span>
+                      {promotingStrategy === "failover_chain"
+                        ? "Promoting..."
+                        : "Promote winning chain"}
+                    </span>
+                  </button>
+                </div>
+
+                {promoteError && (
+                  <Alert variant="destructive">
+                    <AlertDescription>{promoteError}</AlertDescription>
+                  </Alert>
+                )}
+
+                {promotionNotice &&
+                  promotionNotice.raceId === detail.race._id && (
+                    <Alert>
+                      <AlertDescription className="text-[var(--core-fg)]">
+                        {promotionNotice.message}
+                      </AlertDescription>
+                    </Alert>
+                  )}
+              </div>
+            </section>
+          )}
+        </section>
+      )}
+    </main>
+  );
+}

@@ -1,0 +1,104 @@
+/* eslint-disable */
+/**
+ * Generated `api` utility.
+ *
+ * THIS CODE IS AUTOMATICALLY GENERATED.
+ *
+ * To regenerate, run `npx convex dev`.
+ * @module
+ */
+
+import type * as apiKeys from "../apiKeys.js";
+import type * as byok from "../byok.js";
+import type * as crons from "../crons.js";
+import type * as guardrails from "../guardrails.js";
+import type * as http from "../http.js";
+import type * as leases from "../leases.js";
+import type * as ownership from "../ownership.js";
+import type * as providers from "../providers.js";
+import type * as providers_adapter from "../providers/adapter.js";
+import type * as providers_archive from "../providers/archive.js";
+import type * as providers_blaxel from "../providers/blaxel.js";
+import type * as providers_boxd from "../providers/boxd.js";
+import type * as providers_daytona from "../providers/daytona.js";
+import type * as providers_executor from "../providers/executor.js";
+import type * as providers_instabox from "../providers/instabox.js";
+import type * as providers_nodeRegistry from "../providers/nodeRegistry.js";
+import type * as providers_registry from "../providers/registry.js";
+import type * as providers_sentry from "../providers/sentry.js";
+import type * as providers_utf8 from "../providers/utf8.js";
+import type * as races from "../races.js";
+import type * as routing from "../routing.js";
+import type * as routing_engine from "../routing/engine.js";
+import type * as runner from "../runner.js";
+import type * as runs from "../runs.js";
+import type * as sessionRunner from "../sessionRunner.js";
+import type * as sessions from "../sessions.js";
+import type * as validators from "../validators.js";
+
+import type {
+  ApiFromModules,
+  FilterApi,
+  FunctionReference,
+} from "convex/server";
+
+declare const fullApi: ApiFromModules<{
+  apiKeys: typeof apiKeys;
+  byok: typeof byok;
+  crons: typeof crons;
+  guardrails: typeof guardrails;
+  http: typeof http;
+  leases: typeof leases;
+  ownership: typeof ownership;
+  providers: typeof providers;
+  "providers/adapter": typeof providers_adapter;
+  "providers/archive": typeof providers_archive;
+  "providers/blaxel": typeof providers_blaxel;
+  "providers/boxd": typeof providers_boxd;
+  "providers/daytona": typeof providers_daytona;
+  "providers/executor": typeof providers_executor;
+  "providers/instabox": typeof providers_instabox;
+  "providers/nodeRegistry": typeof providers_nodeRegistry;
+  "providers/registry": typeof providers_registry;
+  "providers/sentry": typeof providers_sentry;
+  "providers/utf8": typeof providers_utf8;
+  races: typeof races;
+  routing: typeof routing;
+  "routing/engine": typeof routing_engine;
+  runner: typeof runner;
+  runs: typeof runs;
+  sessionRunner: typeof sessionRunner;
+  sessions: typeof sessions;
+  validators: typeof validators;
+}>;
+
+/**
+ * A utility for referencing Convex functions in your app's public API.
+ *
+ * Usage:
+ * ```js
+ * const myFunctionReference = api.myModule.myFunction;
+ * ```
+ */
+export declare const api: FilterApi<
+  typeof fullApi,
+  FunctionReference<any, "public">
+>;
+
+/**
+ * A utility for referencing Convex functions in your app's internal API.
+ *
+ * Usage:
+ * ```js
+ * const myFunctionReference = internal.myModule.myFunction;
+ * ```
+ */
+export declare const internal: FilterApi<
+  typeof fullApi,
+  FunctionReference<any, "internal">
+>;
+
+export declare const components: {
+  actionRetrier: import("@convex-dev/action-retrier/_generated/component.js").ComponentApi<"actionRetrier">;
+  rateLimiter: import("@convex-dev/rate-limiter/_generated/component.js").ComponentApi<"rateLimiter">;
+};

@@ -1,0 +1,494 @@
+import { ConvexError } from "convex/values";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api, internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
+import { getUtcDayKey } from "./guardrails";
+import type {
+  ProviderCredentials,
+  ProviderRegistry,
+} from "./providers/adapter";
+import {
+  PROVIDER_CATALOG,
+  resetProviderRegistryForTests,
+  setProviderRegistryForTests,
+} from "./providers/registry";
+import {
+  createKubikConvexTest,
+  createMockProviderRegistry,
+} from "./test.setup";
+
+function createRegistryWithMockDaytona(
+  opts: {
+    daytonaConfigured?: boolean;
+    onDaytonaCreateCreds?: (creds?: ProviderCredentials) => void;
+    emittedStdoutLine?: string;
+  } = {},
+): ProviderRegistry {
+  return createMockProviderRegistry({
+    mockOptions: {
+      daytona: {
+        configured: (creds) =>
+          Boolean(opts.daytonaConfigured || creds?.daytonaApiKey),
+        onCreateCreds: opts.onDaytonaCreateCreds,
+        emittedStdoutLine: opts.emittedStdoutLine ?? "daytona ok\n",
+      },
+      instabox: {
+        configured: (creds) => Boolean(creds?.instaboxApiKey),
+        emittedStdoutLine: opts.emittedStdoutLine,
+      },
+      boxd: {
+        configured: (creds) => Boolean(creds?.boxdApiKey),
+        emittedStdoutLine: opts.emittedStdoutLine,
+      },
+    },
+  });
+}
+
+describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    resetProviderRegistryForTests();
+    vi.useRealTimers();
+  });
+
+  it("clamps execution timeouts to 5s minimum, 30s default, and 60s maximum", async () => {
+    setProviderRegistryForTests(
+      createRegistryWithMockDaytona({ daytonaConfigured: true }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    const defaultId = await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      providerId: "daytona",
+      runtime: "bash",
+    });
+    const overMaxId = await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      providerId: "daytona",
+      runtime: "bash",
+      timeoutSeconds: 999,
+    });
+    const underMinId = await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      providerId: "daytona",
+      runtime: "bash",
+      timeoutSeconds: 1,
+    });
+
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    const [d1, d2, d3] = await Promise.all([
+      t.query(api.runs.getRunDetail, { runId: defaultId }),
+      t.query(api.runs.getRunDetail, { runId: overMaxId }),
+      t.query(api.runs.getRunDetail, { runId: underMinId }),
+    ]);
+
+    expect(d1!.run.ttlDeadlineAt - d1!.run.createdAt).toBe(30_000);
+    expect(d2!.run.ttlDeadlineAt - d2!.run.createdAt).toBe(60_000);
+    expect(d3!.run.ttlDeadlineAt - d3!.run.createdAt).toBe(5_000);
+  });
+
+  it("enforces per-minute rate limit on burst shared real-provider runs while BYOK runs stay operational", async () => {
+    setProviderRegistryForTests(
+      createRegistryWithMockDaytona({ daytonaConfigured: true }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    for (let i = 0; i < 10; i++) {
+      await t.mutation(api.runs.submitRun, {
+        command: `echo burst-${i}`,
+        providerId: "daytona",
+        runtime: "bash",
+      });
+    }
+
+    let rateError: unknown;
+    try {
+      await t.mutation(api.runs.submitRun, {
+        command: "echo burst-11",
+        providerId: "daytona",
+        runtime: "bash",
+      });
+    } catch (error) {
+      rateError = error;
+    }
+
+    expect(rateError).toBeInstanceOf(ConvexError);
+    expect((rateError as ConvexError<{ code: string; retryAfterMs: number }>).data.code).toBe(
+      "rate_limited",
+    );
+    expect(
+      (rateError as ConvexError<{ retryAfterMs: number }>).data.retryAfterMs,
+    ).toBeGreaterThan(0);
+
+    // Stateless BYOK runs bypass shared-credential throttling.
+    const ownerSecret = "rate-limit-byok-owner-secret";
+    const byokRunId = await t.action(api.byok.executeRunWithByok, {
+      command: "uname -a",
+      providerId: "daytona",
+      runtime: "bash",
+      ownerSecret,
+      credentials: { daytonaApiKey: "dt_byok_unthrottled" },
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    const byokDetail = await t.query(api.runs.getRunDetail, {
+      runId: byokRunId,
+      ownerSecret,
+    });
+    expect(byokDetail?.run.status).toBe("succeeded");
+  });
+
+  it("trips the $2.00 daily USD budget circuit breaker for shared real providers while BYOK preview continues working", async () => {
+    setProviderRegistryForTests(
+      createRegistryWithMockDaytona({ daytonaConfigured: true }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    const todayKey = getUtcDayKey(Date.now());
+    await t.mutation(internal.guardrails.internalRecordSpend, {
+      costUsd: 2.05,
+      dayKey: todayKey,
+    });
+
+    const budget = await t.query(api.guardrails.getBudgetStatus, {
+      dayKey: todayKey,
+    });
+    expect(budget.tripped).toBe(true);
+    expect(budget.spentUsd).toBeGreaterThanOrEqual(2.0);
+    expect(budget.remainingUsd).toBe(0);
+
+    const preview = await t.query(api.routing.getRoutePreview, {
+      dayKey: todayKey,
+    });
+    expect(preview.providerId).toBeNull();
+    expect(preview.reason.toLowerCase()).toContain("budget");
+
+    let budgetError: unknown;
+    try {
+      await t.mutation(api.runs.submitRun, {
+        command: "uname -a",
+        providerId: "daytona",
+        runtime: "bash",
+      });
+    } catch (error) {
+      budgetError = error;
+    }
+    expect(budgetError).toBeInstanceOf(ConvexError);
+    expect((budgetError as ConvexError<{ code: string }>).data.code).toBe(
+      "budget_exceeded",
+    );
+
+    const byokPreview = await t.query(api.routing.getRoutePreview, {
+      byokProviders: ["daytona"],
+      dayKey: todayKey,
+    });
+    expect(byokPreview.providerId).toBe("daytona");
+  });
+
+  it("executes BYOK runs in memory even when server env is unconfigured and budget tripped, with ZERO secret persistence across DB, logs, or _scheduled_functions", async () => {
+    const canarySecret = "dt_secret_canary_998877";
+    let receivedCreds: ProviderCredentials | undefined;
+
+    setProviderRegistryForTests(
+      createRegistryWithMockDaytona({
+        daytonaConfigured: false,
+        onDaytonaCreateCreds: (creds) => {
+          receivedCreds = creds;
+        },
+        emittedStdoutLine: `output leaked canary ${canarySecret} test\n`,
+      }),
+    );
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    const todayKey = getUtcDayKey(Date.now());
+    await t.mutation(internal.guardrails.internalRecordSpend, {
+      costUsd: 2.05,
+      dayKey: todayKey,
+    });
+
+    const previewWithByok = await t.query(api.routing.getRoutePreview, {
+      byokProviders: ["daytona"],
+      dayKey: todayKey,
+    });
+    expect(previewWithByok.providerId).toBe("daytona");
+
+    const ownerSecret = "byok-test-owner-secret-1";
+    const runId = await t.action(api.byok.executeRunWithByok, {
+      command: "uname -a",
+      runtime: "bash",
+      providerId: "daytona",
+      ownerSecret,
+      credentials: { daytonaApiKey: canarySecret },
+    });
+
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    expect(receivedCreds?.daytonaApiKey).toBe(canarySecret);
+
+    const detail = await t.query(api.runs.getRunDetail, {
+      runId,
+      ownerSecret,
+    });
+    expect(detail?.run.status).toBe("succeeded");
+    expect(detail?.run.isByok).toBe(true);
+    expect(detail?.leases[0].status).toBe("released");
+    expect(detail?.logs.some((l) => l.text.includes("[REDACTED]"))).toBe(true);
+
+    // Budget ledger spend must NOT increase from BYOK execution.
+    const budgetAfter = await t.query(api.guardrails.getBudgetStatus, {
+      dayKey: todayKey,
+    });
+    expect(budgetAfter.spentUsd).toBe(2.05);
+
+    // Exhaustive persistence audit: canary secret must NEVER appear anywhere in Convex tables or _scheduled_functions.
+    const dump = await t.run(async (ctx) => {
+      const [runs, attempts, runLogs, sandboxLeases, budgetLedger, scheduled] =
+        await Promise.all([
+          ctx.db.query("runs").collect(),
+          ctx.db.query("attempts").collect(),
+          ctx.db.query("runLogs").collect(),
+          ctx.db.query("sandboxLeases").collect(),
+          ctx.db.query("budgetLedger").collect(),
+          ctx.db.system.query("_scheduled_functions").collect(),
+        ]);
+      return JSON.stringify({
+        runs,
+        attempts,
+        runLogs,
+        sandboxLeases,
+        budgetLedger,
+        scheduled,
+      });
+    });
+
+    expect(dump).not.toContain(canarySecret);
+  });
+
+  it("blocks BYOK fallback onto shared env real providers and enforces global rate limits plus active BYOK kill", async () => {
+    const blaxelCalls: string[] = [];
+    const killHandleCalls: string[] = [];
+    let notifyExecStarted: (() => void) | null = null;
+    const execStarted = new Promise<void>((resolve) => {
+      notifyExecStarted = resolve;
+    });
+
+    const base = createRegistryWithMockDaytona({ daytonaConfigured: true });
+    const blaxelDescriptor = PROVIDER_CATALOG.find((p) => p.id === "blaxel")!;
+    const daytonaDescriptor = PROVIDER_CATALOG.find((p) => p.id === "daytona")!;
+
+    setProviderRegistryForTests({
+      ...base,
+      daytona: {
+        descriptor: daytonaDescriptor,
+        configured: (creds) => Boolean(creds?.daytonaApiKey),
+        async create(_spec, creds) {
+          expect(creds?.byokOnly).toBe(true);
+          return {
+            nativeId: "dt-byok-hang",
+            async exec() {
+              notifyExecStarted?.();
+              return await new Promise(() => {
+                // Intentionally never resolves; terminated by mid-exec kill poll.
+              });
+            },
+            async kill() {
+              killHandleCalls.push("dt-byok-hang");
+            },
+          };
+        },
+        async killByRef() {},
+      },
+      blaxel: {
+        descriptor: blaxelDescriptor,
+        configured: () => true,
+        async create() {
+          blaxelCalls.push("called-shared-blaxel");
+          throw new Error("Should never execute shared Blaxel in Daytona-only BYOK");
+        },
+        async killByRef() {},
+      },
+    });
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    const ownerSecret = "byok-test-owner-secret-2";
+
+    // 1. Pinned non-BYOK real provider is rejected in BYOK mode
+    await expect(
+      t.action(api.byok.executeRunWithByok, {
+        command: "uname -a",
+        runtime: "bash",
+        providerId: "blaxel",
+        ownerSecret,
+        credentials: { daytonaApiKey: "dt_only_key" },
+      }),
+    ).rejects.toThrow("BYOK");
+    expect(blaxelCalls).toEqual([]);
+
+    // 2. Active BYOK Kill stops hung execution mid-flight via cancellation monitor
+    const byokAction = t.action(api.byok.executeRunWithByok, {
+      command: "sleep 60",
+      runtime: "bash",
+      providerId: "daytona",
+      ownerSecret,
+      credentials: { daytonaApiKey: "dt_only_key" },
+    });
+
+    await execStarted;
+    const activeRuns = await t.query(api.runs.listRuns, {
+      limit: 1,
+      ownerSecret,
+    });
+    const killId = activeRuns[0]._id;
+    await t.mutation(api.runs.killRun, { runId: killId, ownerSecret });
+    await vi.advanceTimersByTimeAsync(600);
+    const finishedRunId = await byokAction;
+
+    expect(finishedRunId).toBe(killId);
+    expect(killHandleCalls).toEqual(["dt-byok-hang"]);
+    expect(blaxelCalls).toEqual([]);
+
+    const killedDetail = await t.query(api.runs.getRunDetail, {
+      runId: killId,
+      ownerSecret,
+    });
+    expect(killedDetail?.run.status).toBe("killed");
+    expect(killedDetail?.leases[0].status).toBe("killed");
+
+    // 3. Global rate limit prevents API key multiplication bypass + throttles createApiKey (>10/hr)
+    const keys: Array<Id<"apiKeys">> = [];
+    for (let k = 0; k < 10; k++) {
+      const created = await t.mutation(api.apiKeys.createApiKey, {
+        name: `k-${k}`,
+        ownerSecret,
+      });
+      keys.push(created.apiKeyId);
+    }
+
+    await expect(
+      t.mutation(api.apiKeys.createApiKey, {
+        name: "k-11",
+        ownerSecret,
+      }),
+    ).rejects.toThrow("API key creation rate limit");
+
+    // Distinct workspace owner must NOT be DoS'd by SECRET_A exhausting its 10/hr bucket
+    const isolatedKey = await t.mutation(api.apiKeys.createApiKey, {
+      name: "victim-ok",
+      ownerSecret: "byok-test-victim-secret-unrelated-1",
+    });
+    expect(isolatedKey.rawKey.startsWith("kbk_")).toBe(true);
+
+    // Drive 20 real-provider SDK runs split across 3 distinct API keys (10 + 10 = 20 global capacity)
+    setProviderRegistryForTests({
+      ...base,
+      daytona: {
+        ...base.daytona,
+        configured: () => true,
+      },
+    });
+    await t.mutation(internal.providers.seedProviders, {});
+
+    for (let i = 0; i < 10; i++) {
+      await t.mutation(internal.runs.internalSubmitSdkRun, {
+        apiKeyId: keys[0],
+        ownerId: "anon:byok-test",
+        command: `echo a-${i}`,
+        runtime: "bash",
+        providerId: "daytona",
+      });
+    }
+    for (let i = 0; i < 10; i++) {
+      await t.mutation(internal.runs.internalSubmitSdkRun, {
+        apiKeyId: keys[1],
+        ownerId: "anon:byok-test",
+        command: `echo b-${i}`,
+        runtime: "bash",
+        providerId: "daytona",
+      });
+    }
+
+    // Key 3 has never run a single request, yet global 20/min ceiling blocks it
+    let globalLimitErr: unknown;
+    try {
+      await t.mutation(internal.runs.internalSubmitSdkRun, {
+        apiKeyId: keys[2],
+        ownerId: "anon:byok-test",
+        command: "echo c-0",
+        runtime: "bash",
+        providerId: "daytona",
+      });
+    } catch (err) {
+      globalLimitErr = err;
+    }
+    expect(globalLimitErr).toBeInstanceOf(ConvexError);
+    expect(
+      (globalLimitErr as ConvexError<{ code: string }>).data.code,
+    ).toBe("rate_limited");
+
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+  });
+
+  it("passes instabox and boxd BYOK credentials strictly in memory with zero DB or log persistence", async () => {
+    const ibSecret = "ibk_canary_secret_9988";
+    const bxSecret = "bxd_canary_secret_7766";
+
+    setProviderRegistryForTests(createRegistryWithMockDaytona());
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    const ownerSecret = "byok-test-owner-secret-3";
+    const ibRunId = await t.action(api.byok.executeRunWithByok, {
+      command: "uname -a",
+      runtime: "bash",
+      providerId: "instabox",
+      ownerSecret,
+      credentials: { instaboxApiKey: ibSecret },
+    });
+    const bxRunId = await t.action(api.byok.executeRunWithByok, {
+      command: "uname -a",
+      runtime: "bash",
+      providerId: "boxd",
+      ownerSecret,
+      credentials: { boxdApiKey: bxSecret, boxdRegion: "fra" },
+    });
+
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    const [ibDetail, bxDetail] = await Promise.all([
+      t.query(api.runs.getRunDetail, { runId: ibRunId, ownerSecret }),
+      t.query(api.runs.getRunDetail, { runId: bxRunId, ownerSecret }),
+    ]);
+
+    expect(ibDetail?.run.status).toBe("succeeded");
+    expect(ibDetail?.run.selectedProvider).toBe("instabox");
+    expect(bxDetail?.run.status).toBe("succeeded");
+    expect(bxDetail?.run.selectedProvider).toBe("boxd");
+
+    const dump = await t.run(async (ctx) => {
+      const [runs, attempts, runLogs, sandboxLeases, scheduled] =
+        await Promise.all([
+          ctx.db.query("runs").collect(),
+          ctx.db.query("attempts").collect(),
+          ctx.db.query("runLogs").collect(),
+          ctx.db.query("sandboxLeases").collect(),
+          ctx.db.system.query("_scheduled_functions").collect(),
+        ]);
+      return JSON.stringify({ runs, attempts, runLogs, sandboxLeases, scheduled });
+    });
+
+    expect(dump).not.toContain(ibSecret);
+    expect(dump).not.toContain(bxSecret);
+  });
+});

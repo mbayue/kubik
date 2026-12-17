@@ -1,0 +1,96 @@
+"use node";
+
+import { ConvexError, v } from "convex/values";
+import { internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
+import { action } from "./_generated/server";
+import type { ProviderCredentials, ProviderId } from "./providers/adapter";
+import { executeRunCandidates } from "./providers/executor";
+import {
+  providerIdValidator,
+  resourceVisibilityValidator,
+  routingStrategyValidator,
+  runtimeValidator,
+} from "./validators";
+
+export { redactByokSecrets } from "./providers/executor";
+
+export const executeRunWithByok = action({
+  args: {
+    command: v.string(),
+    runtime: runtimeValidator,
+    providerId: v.optional(v.union(providerIdValidator, v.null())),
+    policyOverride: v.optional(routingStrategyValidator),
+    timeoutSeconds: v.optional(v.number()),
+    ownerSecret: v.string(),
+    visibility: v.optional(resourceVisibilityValidator),
+    credentials: v.object({
+      daytonaApiKey: v.optional(v.string()),
+      blaxelApiKey: v.optional(v.string()),
+      blaxelWorkspace: v.optional(v.string()),
+      instaboxApiKey: v.optional(v.string()),
+      boxdApiKey: v.optional(v.string()),
+      boxdRegion: v.optional(v.string()),
+    }),
+  },
+  returns: v.id("runs"),
+  handler: async (ctx, args): Promise<Id<"runs">> => {
+    const credentials: ProviderCredentials = {
+      daytonaApiKey: args.credentials.daytonaApiKey?.trim() || undefined,
+      blaxelApiKey: args.credentials.blaxelApiKey?.trim() || undefined,
+      blaxelWorkspace: args.credentials.blaxelWorkspace?.trim() || undefined,
+      instaboxApiKey: args.credentials.instaboxApiKey?.trim() || undefined,
+      boxdApiKey: args.credentials.boxdApiKey?.trim() || undefined,
+      boxdRegion: args.credentials.boxdRegion?.trim() || undefined,
+      byokOnly: true,
+    };
+
+    const byokProviders: ProviderId[] = [];
+    if (credentials.daytonaApiKey) {
+      byokProviders.push("daytona");
+    }
+    if (credentials.blaxelApiKey && credentials.blaxelWorkspace) {
+      byokProviders.push("blaxel");
+    }
+    if (credentials.instaboxApiKey) {
+      byokProviders.push("instabox");
+    }
+    if (credentials.boxdApiKey) {
+      byokProviders.push("boxd");
+    }
+
+    if (byokProviders.length === 0) {
+      throw new ConvexError({
+        code: "bad_request",
+        message:
+          "Provide Daytona, Blaxel, InstaBox, or Boxd credentials to run in BYOK mode.",
+      });
+    }
+
+    const plan: {
+      runId: Id<"runs">;
+      candidateProviders: ProviderId[];
+      quickFallbackMs: number | null;
+      timeoutSeconds: number;
+      ttlDeadlineAt: number;
+    } = await ctx.runMutation(internal.runs.internalCreateByokRun, {
+      command: args.command,
+      runtime: args.runtime,
+      providerId: args.providerId ?? null,
+      policyOverride: args.policyOverride,
+      timeoutSeconds: args.timeoutSeconds,
+      byokProviders,
+      ownerSecret: args.ownerSecret,
+      visibility: args.visibility,
+    });
+
+    await executeRunCandidates(ctx, {
+      runId: plan.runId,
+      candidateProviders: plan.candidateProviders,
+      quickFallbackMs: plan.quickFallbackMs,
+      credentials,
+    });
+
+    return plan.runId;
+  },
+});

@@ -1,0 +1,165 @@
+import {
+  ArrowUpRightIcon,
+  KeyRoundIcon,
+  MoonIcon,
+  SunIcon,
+} from "lucide-react";
+import { KubikLogo } from "@/components/KubikLogo";
+import type { KubikTheme } from "@/lib/theme";
+
+export type AppView = "landing" | "console" | "race" | "routing";
+
+interface TopNavProps {
+  theme: KubikTheme;
+  onToggleTheme: () => void;
+  activeView: AppView;
+  onNavigate: (view: AppView) => void;
+  byokCount: number;
+  onOpenByok: () => void;
+}
+
+const NAV_ITEMS: Array<{ view: AppView; href: string; label: string }> = [
+  { view: "console", href: "/console", label: "Mission Control" },
+  { view: "race", href: "/race", label: "Race Playground" },
+  { view: "routing", href: "/routing", label: "Routing & SDK" },
+];
+
+/** Persistent application header aligned with the Core print-lab visual language. */
+export function TopNav({
+  theme,
+  onToggleTheme,
+  activeView,
+  onNavigate,
+  byokCount,
+  onOpenByok,
+}: TopNavProps) {
+  const isLanding = activeView === "landing";
+
+  return (
+    <header className="core-header sticky top-0 z-30 backdrop-blur-md">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-4 focus:z-50 focus:rounded-md focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-primary-foreground"
+      >
+        Skip to content
+      </a>
+
+      <div className="core-wrap core-header-inner flex flex-wrap items-center justify-between gap-x-2 gap-y-1 py-2 md:flex-nowrap md:py-0">
+        <a
+          href="/"
+          aria-current={isLanding ? "page" : undefined}
+          onClick={(event) => {
+            event.preventDefault();
+            onNavigate("landing");
+          }}
+          className="core-brand order-1 min-h-11 shrink-0 transition-opacity duration-150 hover:opacity-80"
+        >
+          <KubikLogo />
+          <span>Kubik</span>
+        </a>
+
+        <nav
+          aria-label="Primary"
+          className="order-3 flex w-full items-center justify-between gap-2 sm:justify-start sm:gap-5 border-t border-[var(--core-line)] pt-1.5 pb-1 md:order-2 md:mr-auto md:ml-3 lg:ml-[5.5vw] md:w-auto md:gap-4 lg:gap-[2.6vw] md:overflow-visible md:border-t-0 md:py-0"
+        >
+          {NAV_ITEMS.map((item) => {
+            if (isLanding && item.view === "console") {
+              return (
+                <a
+                  key="providers"
+                  href="#providers"
+                  className="inline-flex min-h-11 shrink-0 items-center text-[13px] sm:text-[14px] font-[550] tracking-[-0.02em] text-[var(--core-fg)] whitespace-nowrap transition-opacity duration-150 hover:opacity-75"
+                >
+                  Providers
+                </a>
+              );
+            }
+            const active = activeView === item.view;
+            return (
+              <a
+                key={item.view}
+                href={item.href}
+                aria-current={active ? "page" : undefined}
+                onClick={(event) => {
+                  event.preventDefault();
+                  onNavigate(item.view);
+                }}
+                className={`inline-flex min-h-11 shrink-0 items-center text-[13px] sm:text-[14px] font-[550] tracking-[-0.02em] whitespace-nowrap transition-opacity duration-150 hover:opacity-75 ${
+                  active
+                    ? "text-[var(--core-accent)] underline decoration-2 underline-offset-8"
+                    : "text-[var(--core-fg)]"
+                }`}
+              >
+                {item.label}
+              </a>
+            );
+          })}
+        </nav>
+
+        <div className="order-2 flex shrink-0 items-center gap-1 sm:gap-2 lg:gap-3 md:order-3">
+          <button
+            type="button"
+            onClick={onOpenByok}
+            aria-label={
+              byokCount > 0 ? `BYOK Keys (${byokCount} active)` : "BYOK Keys"
+            }
+            className={`inline-flex min-h-11 items-center gap-1.5 rounded-[6px] border px-2.5 text-[13px] font-[540] tracking-[-0.015em] transition-colors duration-150 hover:opacity-80 sm:px-3 md:min-h-10 ${
+              byokCount > 0
+                ? "border-[var(--core-segment-active-border)] bg-[var(--core-segment-active-bg)] text-[var(--core-accent)]"
+                : "border-[var(--core-line)] bg-transparent text-[var(--core-fg)]"
+            }`}
+          >
+            <KeyRoundIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="hidden sm:inline">BYOK</span>
+            {byokCount > 0 && (
+              <span className="hidden sm:inline tabular-nums font-mono text-[12px] font-semibold">
+                ({byokCount})
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            aria-label={
+              theme === "dark"
+                ? "Switch to light theme"
+                : "Switch to dark theme"
+            }
+            title={
+              theme === "dark"
+                ? "Switch to light theme"
+                : "Switch to dark theme"
+            }
+            className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-[6px] border border-[var(--core-line)] bg-transparent px-2.5 text-[13px] font-[540] text-[var(--core-fg)] transition-opacity duration-150 hover:opacity-75 md:min-h-10 md:min-w-10"
+          >
+            {theme === "dark" ? (
+              <SunIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <MoonIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+            )}
+            <span className="sr-only">
+              {theme === "dark" ? "Light" : "Dark"}
+            </span>
+          </button>
+
+          {isLanding && (
+            <button
+              type="button"
+              onClick={() => {
+                onNavigate("console");
+              }}
+              className="core-cta core-console-button"
+            >
+              <span>Open console</span>
+              <ArrowUpRightIcon
+                className="h-4 w-4 shrink-0"
+                aria-hidden="true"
+              />
+            </button>
+          )}
+        </div>
+      </div>
+    </header>
+  );
+}

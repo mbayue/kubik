@@ -1,0 +1,712 @@
+import { DAY, HOUR, MINUTE, RateLimiter } from "@convex-dev/rate-limiter";
+import { ConvexError, v } from "convex/values";
+import { components } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
+import {
+  env,
+  internalMutation,
+  query,
+  type MutationCtx,
+  type QueryCtx,
+} from "./_generated/server";
+import type { ProviderId } from "./providers/adapter";
+import {
+  budgetStatusValidator,
+  sessionBudgetStatusValidator,
+} from "./validators";
+
+export const DEFAULT_TIMEOUT_SECONDS = 30;
+export const MIN_TIMEOUT_SECONDS = 5;
+export const MAX_TIMEOUT_SECONDS = 60;
+export const DEFAULT_DAILY_BUDGET_CAP_USD = 2.0;
+
+export const SESSION_DEFAULT_TTL_SECONDS = 3600;
+export const SESSION_MIN_TTL_SECONDS = 60;
+export const DEFAULT_SESSION_MAX_TTL_SECONDS = 14_400;
+export const HARD_SESSION_MAX_TTL_SECONDS = 86_400;
+export const DEFAULT_MAX_ACTIVE_REAL_SESSIONS = 3;
+export const DEFAULT_SESSION_DAILY_BUDGET_CAP_USD = 5.0;
+export const MAX_CONCURRENT_SESSION_COMMANDS = 4;
+export const MAX_FOREGROUND_EXEC_SECONDS = 300;
+export const MAX_SESSION_TRANSFER_BYTES = 25 * 1024 * 1024;
+
+export function getSessionMaxTtlSeconds(): number {
+  const raw = env.SESSION_MAX_TTL_SECONDS?.trim();
+  if (!raw) return DEFAULT_SESSION_MAX_TTL_SECONDS;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < SESSION_MIN_TTL_SECONDS) {
+    return DEFAULT_SESSION_MAX_TTL_SECONDS;
+  }
+  return Math.min(HARD_SESSION_MAX_TTL_SECONDS, Math.round(parsed));
+}
+
+export function clampSessionTtlSeconds(ttlSeconds?: number): number {
+  const maxTtl = getSessionMaxTtlSeconds();
+  if (ttlSeconds === undefined || !Number.isFinite(ttlSeconds)) {
+    return Math.min(SESSION_DEFAULT_TTL_SECONDS, maxTtl);
+  }
+  return Math.min(
+    Math.max(Math.round(ttlSeconds), SESSION_MIN_TTL_SECONDS),
+    maxTtl,
+  );
+}
+
+export function getMaxActiveRealSessions(): number {
+  const raw = env.MAX_ACTIVE_REAL_SESSIONS?.trim();
+  if (!raw) return DEFAULT_MAX_ACTIVE_REAL_SESSIONS;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 1) {
+    return DEFAULT_MAX_ACTIVE_REAL_SESSIONS;
+  }
+  return Math.min(50, Math.floor(parsed));
+}
+
+export function getSessionDailyBudgetCapUsd(): number {
+  const raw = env.SESSION_DAILY_BUDGET_CAP_USD?.trim();
+  if (!raw) return DEFAULT_SESSION_DAILY_BUDGET_CAP_USD;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return DEFAULT_SESSION_DAILY_BUDGET_CAP_USD;
+  }
+  return Number(parsed.toFixed(2));
+}
+
+export function clampTimeoutSeconds(timeoutSeconds?: number): number {
+  if (timeoutSeconds === undefined || !Number.isFinite(timeoutSeconds)) {
+    return DEFAULT_TIMEOUT_SECONDS;
+  }
+  return Math.min(
+    Math.max(Math.round(timeoutSeconds), MIN_TIMEOUT_SECONDS),
+    MAX_TIMEOUT_SECONDS,
+  );
+}
+
+export function getDailyBudgetCapUsd(): number {
+  const raw = env.DAILY_BUDGET_CAP_USD?.trim();
+  if (!raw) return DEFAULT_DAILY_BUDGET_CAP_USD;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return DEFAULT_DAILY_BUDGET_CAP_USD;
+  }
+  return Number(parsed.toFixed(2));
+}
+
+export function getUtcDayKey(nowMs: number): string {
+  return new Date(nowMs).toISOString().slice(0, 10);
+}
+
+export function msUntilNextUtcDay(nowMs: number): number {
+  const nextMidnight = Date.UTC(
+    new Date(nowMs).getUTCFullYear(),
+    new Date(nowMs).getUTCMonth(),
+    new Date(nowMs).getUTCDate() + 1,
+  );
+  return Math.max(1_000, nextMidnight - nowMs);
+}
+
+export function isRealProvider(providerId: ProviderId): boolean {
+  return (
+    providerId === "daytona" ||
+    providerId === "blaxel" ||
+    providerId === "instabox" ||
+    providerId === "boxd"
+  );
+}
+
+export const rateLimiter = new RateLimiter(components.rateLimiter, {
+  realRunsPerMinute: {
+    kind: "token bucket",
+    rate: 10,
+    period: MINUTE,
+    capacity: 10,
+  },
+  realRunsPerDay: {
+    kind: "fixed window",
+    rate: 200,
+    period: DAY,
+    start: 0,
+  },
+  globalRealRunsPerMinute: {
+    kind: "token bucket",
+    rate: 20,
+    period: MINUTE,
+    capacity: 20,
+  },
+  globalRealRunsPerDay: {
+    kind: "fixed window",
+    rate: 250,
+    period: DAY,
+    start: 0,
+  },
+  createApiKeyPerHour: {
+    kind: "token bucket",
+    rate: 10,
+    period: HOUR,
+    capacity: 10,
+  },
+  globalCreateApiKeyPerHour: {
+    kind: "token bucket",
+    rate: 200,
+    period: HOUR,
+    capacity: 200,
+  },
+  demoSessionsPerMinute: {
+    kind: "token bucket",
+    rate: 2,
+    period: MINUTE,
+    capacity: 2,
+  },
+  demoSessionsPerDay: {
+    kind: "fixed window",
+    rate: 15,
+    period: DAY,
+    start: 0,
+  },
+  realSessionsPerMinute: {
+    kind: "token bucket",
+    rate: 3,
+    period: MINUTE,
+    capacity: 3,
+  },
+  globalRealSessionsPerMinute: {
+    kind: "token bucket",
+    rate: 6,
+    period: MINUTE,
+    capacity: 6,
+  },
+  globalRealSessionsPerDay: {
+    kind: "fixed window",
+    rate: 60,
+    period: DAY,
+    start: 0,
+  },
+});
+
+export async function readBudgetTrippedInQuery(
+  ctx: QueryCtx,
+  dayKey?: string,
+): Promise<boolean> {
+  const doc = dayKey
+    ? await ctx.db
+        .query("budgetLedger")
+        .withIndex("by_dayKey", (q) => q.eq("dayKey", dayKey))
+        .first()
+    : await ctx.db.query("budgetLedger").withIndex("by_dayKey").order("desc").first();
+
+  if (!doc) return false;
+  return doc.tripped || doc.spentUsd >= doc.capUsd;
+}
+
+export async function readBudgetTrippedInMutation(
+  ctx: MutationCtx,
+  nowMs: number,
+): Promise<boolean> {
+  const dayKey = getUtcDayKey(nowMs);
+  const doc = await ctx.db
+    .query("budgetLedger")
+    .withIndex("by_dayKey", (q) => q.eq("dayKey", dayKey))
+    .first();
+  if (!doc) return false;
+  return doc.tripped || doc.spentUsd >= doc.capUsd;
+}
+
+export async function enforceSharedRealGuardrails(
+  ctx: MutationCtx,
+  args: {
+    scopeKey: string;
+    realRunCount: number;
+    now: number;
+  },
+): Promise<void> {
+  if (args.realRunCount <= 0) return;
+
+  const capUsd = getDailyBudgetCapUsd();
+  const tripped = await readBudgetTrippedInMutation(ctx, args.now);
+  if (tripped) {
+    throw new ConvexError({
+      code: "budget_exceeded",
+      message: `Daily shared real-provider budget ($${capUsd.toFixed(2)}/day) reached. Enter BYOK keys to continue.`,
+      retryAfterMs: msUntilNextUtcDay(args.now),
+    });
+  }
+
+  const [minuteLimit, dayLimit, globalMinuteLimit, globalDayLimit] =
+    await Promise.all([
+      rateLimiter.limit(ctx, "realRunsPerMinute", {
+        key: args.scopeKey,
+        count: args.realRunCount,
+      }),
+      rateLimiter.limit(ctx, "realRunsPerDay", {
+        key: args.scopeKey,
+        count: args.realRunCount,
+      }),
+      rateLimiter.limit(ctx, "globalRealRunsPerMinute", {
+        key: "global",
+        count: args.realRunCount,
+      }),
+      rateLimiter.limit(ctx, "globalRealRunsPerDay", {
+        key: "global",
+        count: args.realRunCount,
+      }),
+    ]);
+
+  if (!minuteLimit.ok || !globalMinuteLimit.ok) {
+    throw new ConvexError({
+      code: "rate_limited",
+      message:
+        "Shared real-provider per-minute rate limit reached. Try again shortly or enter BYOK keys.",
+      retryAfterMs:
+        Math.max(
+          minuteLimit.ok ? 0 : (minuteLimit.retryAfter ?? 60_000),
+          globalMinuteLimit.ok ? 0 : (globalMinuteLimit.retryAfter ?? 60_000),
+        ) || 60_000,
+    });
+  }
+
+  if (!dayLimit.ok || !globalDayLimit.ok) {
+    throw new ConvexError({
+      code: "rate_limited",
+      message:
+        "Shared real-provider daily rate limit reached. Enter BYOK keys to continue.",
+      retryAfterMs:
+        Math.max(
+          dayLimit.ok ? 0 : (dayLimit.retryAfter ?? msUntilNextUtcDay(args.now)),
+          globalDayLimit.ok
+            ? 0
+            : (globalDayLimit.retryAfter ?? msUntilNextUtcDay(args.now)),
+        ) || msUntilNextUtcDay(args.now),
+    });
+  }
+}
+
+export async function recordRealProviderSpend(
+  ctx: MutationCtx,
+  args: {
+    costUsd: number;
+    now: number;
+  },
+): Promise<{ spentUsd: number; capUsd: number; tripped: boolean }> {
+  const dayKey = getUtcDayKey(args.now);
+  const capUsd = getDailyBudgetCapUsd();
+  const increment = Math.max(0, args.costUsd);
+
+  const existing = await ctx.db
+    .query("budgetLedger")
+    .withIndex("by_dayKey", (q) => q.eq("dayKey", dayKey))
+    .first();
+
+  if (existing) {
+    const spentUsd = Number((existing.spentUsd + increment).toFixed(6));
+    const tripped = spentUsd >= capUsd;
+    await ctx.db.patch("budgetLedger", existing._id, {
+      spentUsd,
+      capUsd,
+      realRunsCount: existing.realRunsCount + 1,
+      tripped,
+      updatedAt: args.now,
+    });
+    return { spentUsd, capUsd, tripped };
+  }
+
+  const spentUsd = Number(increment.toFixed(6));
+  const tripped = spentUsd >= capUsd;
+  await ctx.db.insert("budgetLedger", {
+    dayKey,
+    spentUsd,
+    capUsd,
+    realRunsCount: 1,
+    tripped,
+    updatedAt: args.now,
+  });
+  return { spentUsd, capUsd, tripped };
+}
+
+export const internalRecordSpend = internalMutation({
+  args: {
+    costUsd: v.number(),
+    dayKey: v.optional(v.string()),
+  },
+  returns: v.object({
+    spentUsd: v.number(),
+    capUsd: v.number(),
+    tripped: v.boolean(),
+  }),
+  handler: async (ctx, args) => {
+    const now = args.dayKey
+      ? Date.parse(`${args.dayKey}T12:00:00.000Z`) || Date.now()
+      : Date.now();
+    return await recordRealProviderSpend(ctx, {
+      costUsd: args.costUsd,
+      now,
+    });
+  },
+});
+
+export const getBudgetStatus = query({
+  args: { dayKey: v.optional(v.string()) },
+  returns: budgetStatusValidator,
+  handler: async (ctx, args) => {
+    const capUsd = getDailyBudgetCapUsd();
+    const doc = args.dayKey
+      ? await ctx.db
+          .query("budgetLedger")
+          .withIndex("by_dayKey", (q) => q.eq("dayKey", args.dayKey!))
+          .first()
+      : await ctx.db
+          .query("budgetLedger")
+          .withIndex("by_dayKey")
+          .order("desc")
+          .first();
+
+    if (!doc) {
+      return {
+        dayKey: args.dayKey ?? "today",
+        spentUsd: 0,
+        capUsd,
+        remainingUsd: capUsd,
+        realRunsCount: 0,
+        tripped: false,
+      };
+    }
+
+    const spentUsd = doc.spentUsd;
+    const effectiveCap = doc.capUsd || capUsd;
+    return {
+      dayKey: doc.dayKey,
+      spentUsd,
+      capUsd: effectiveCap,
+      remainingUsd: Math.max(
+        0,
+        Number((effectiveCap - spentUsd).toFixed(6)),
+      ),
+      realRunsCount: doc.realRunsCount,
+      tripped: doc.tripped || spentUsd >= effectiveCap,
+    };
+  },
+});
+
+export async function readSessionBudgetTrippedInQuery(
+  ctx: QueryCtx,
+  dayKey?: string,
+): Promise<boolean> {
+  const doc = dayKey
+    ? await ctx.db
+        .query("sessionBudgetLedger")
+        .withIndex("by_dayKey", (q) => q.eq("dayKey", dayKey))
+        .first()
+    : await ctx.db
+        .query("sessionBudgetLedger")
+        .withIndex("by_dayKey")
+        .order("desc")
+        .first();
+
+  if (!doc) return false;
+  return doc.tripped || doc.spentUsd >= doc.capUsd;
+}
+
+export async function readSessionBudgetTrippedInMutation(
+  ctx: MutationCtx,
+  nowMs: number,
+): Promise<boolean> {
+  const dayKey = getUtcDayKey(nowMs);
+  const doc = await ctx.db
+    .query("sessionBudgetLedger")
+    .withIndex("by_dayKey", (q) => q.eq("dayKey", dayKey))
+    .first();
+  if (!doc) return false;
+  return doc.tripped || doc.spentUsd >= doc.capUsd;
+}
+
+export async function countActiveRealSessions(
+  ctx: MutationCtx,
+  excludeSessionId?: Id<"sessions">,
+): Promise<number> {
+  const activeStatuses = ["queued", "booting", "ready", "closing"] as const;
+  const batches = await Promise.all(
+    activeStatuses.map((status) =>
+      ctx.db
+        .query("sessions")
+        .withIndex("by_status_isByok", (q) =>
+          q.eq("status", status).eq("isByok", false),
+        )
+        .take(50),
+    ),
+  );
+
+  let count = 0;
+  for (const batch of batches) {
+    for (const row of batch) {
+      if (excludeSessionId && row._id === excludeSessionId) continue;
+      const targetProvider = row.selectedProvider ?? row.pinnedProvider;
+      if (targetProvider && isRealProvider(targetProvider)) {
+        count += 1;
+      }
+    }
+  }
+  return count;
+}
+
+export async function countActiveRealSessionBreakdown(
+  ctx: MutationCtx,
+  excludeSessionId?: Id<"sessions">,
+): Promise<{ total: number; demoUi: number }> {
+  const activeStatuses = ["queued", "booting", "ready", "closing"] as const;
+  const batches = await Promise.all(
+    activeStatuses.map((status) =>
+      ctx.db
+        .query("sessions")
+        .withIndex("by_status_isByok", (q) =>
+          q.eq("status", status).eq("isByok", false),
+        )
+        .take(50),
+    ),
+  );
+  let total = 0;
+  let demoUi = 0;
+  for (const batch of batches) {
+    for (const row of batch) {
+      if (excludeSessionId && row._id === excludeSessionId) continue;
+      const targetProvider = row.selectedProvider ?? row.pinnedProvider;
+      if (targetProvider && isRealProvider(targetProvider)) {
+        total += 1;
+        if (row.source === "ui" && !row.apiKeyId) {
+          demoUi += 1;
+        }
+      }
+    }
+  }
+  return { total, demoUi };
+}
+
+export async function enforceSessionRealGuardrails(
+  ctx: MutationCtx,
+  args: {
+    now: number;
+    scopeKey: string;
+    isDemoUi?: boolean;
+    excludeSessionId?: Id<"sessions">;
+    skipRateLimit?: boolean;
+  },
+): Promise<void> {
+  const capUsd = getSessionDailyBudgetCapUsd();
+  const dayKey = getUtcDayKey(args.now);
+  const ledger = await ctx.db
+    .query("sessionBudgetLedger")
+    .withIndex("by_dayKey", (q) => q.eq("dayKey", dayKey))
+    .first();
+  if (ledger && (ledger.tripped || ledger.spentUsd >= ledger.capUsd)) {
+    throw new ConvexError({
+      code: "budget_exceeded",
+      message: `Daily real-session budget ($${capUsd.toFixed(2)}/day) reached. Supply stateless BYOK headers to continue.`,
+      retryAfterMs: msUntilNextUtcDay(args.now),
+    });
+  }
+  if (args.isDemoUi) {
+    const demoCapUsd = Math.min(0.5, Number((capUsd * 0.2).toFixed(2)));
+    if ((ledger?.demoSpentUsd ?? 0) >= demoCapUsd) {
+      throw new ConvexError({
+        code: "budget_exceeded",
+        message: `Daily UI demo session budget ($${demoCapUsd.toFixed(2)}/day) reached. Supply stateless BYOK headers to continue.`,
+        retryAfterMs: msUntilNextUtcDay(args.now),
+      });
+    }
+  }
+
+  const maxActive = getMaxActiveRealSessions();
+  const active = await countActiveRealSessionBreakdown(ctx, args.excludeSessionId);
+  const reservedOperatorSlots = Math.max(1, maxActive - 1);
+  if (
+    args.isDemoUi &&
+    (active.demoUi >= 1 || active.total >= maxActive - reservedOperatorSlots)
+  ) {
+    throw new ConvexError({
+      code: "concurrency_limit",
+      message:
+        "UI demo session concurrency limit reached. Try again shortly or connect BYOK.",
+      retryAfterMs: 30_000,
+    });
+  }
+  if (active.total >= maxActive) {
+    throw new ConvexError({
+      code: "concurrency_limit",
+      message: `Active real session limit (${maxActive}) reached. Close or kill an existing session first.`,
+      retryAfterMs: 30_000,
+    });
+  }
+
+  if (!args.skipRateLimit) {
+    if (args.isDemoUi) {
+      const [demoMin, demoDay] = await Promise.all([
+        rateLimiter.limit(ctx, "demoSessionsPerMinute", {
+          key: "shared:ui:demo",
+          count: 1,
+        }),
+        rateLimiter.limit(ctx, "demoSessionsPerDay", {
+          key: "shared:ui:demo",
+          count: 1,
+        }),
+      ]);
+      if (!demoMin.ok || !demoDay.ok) {
+        throw new ConvexError({
+          code: "rate_limited",
+          message:
+            "UI demo session rate limit reached. Try again shortly or connect BYOK.",
+          retryAfterMs: demoMin.ok
+            ? (demoDay.retryAfter ?? msUntilNextUtcDay(args.now))
+            : (demoMin.retryAfter ?? 60_000),
+        });
+      }
+    }
+
+    const [sessMinute, sessGlobalMinute, sessGlobalDay] = await Promise.all([
+      rateLimiter.limit(ctx, "realSessionsPerMinute", {
+        key: args.scopeKey,
+        count: 1,
+      }),
+      rateLimiter.limit(ctx, "globalRealSessionsPerMinute", {
+        key: "global",
+        count: 1,
+      }),
+      rateLimiter.limit(ctx, "globalRealSessionsPerDay", {
+        key: "global",
+        count: 1,
+      }),
+    ]);
+
+    if (!sessMinute.ok || !sessGlobalMinute.ok) {
+      throw new ConvexError({
+        code: "rate_limited",
+        message:
+          "Shared real-session per-minute rate limit reached. Try again shortly or connect BYOK.",
+        retryAfterMs:
+          Math.max(
+            sessMinute.ok ? 0 : (sessMinute.retryAfter ?? 60_000),
+            sessGlobalMinute.ok ? 0 : (sessGlobalMinute.retryAfter ?? 60_000),
+          ) || 60_000,
+      });
+    }
+
+    if (!sessGlobalDay.ok) {
+      throw new ConvexError({
+        code: "rate_limited",
+        message:
+          "Daily shared real-session rate limit reached. Connect BYOK keys to continue.",
+        retryAfterMs: sessGlobalDay.retryAfter ?? msUntilNextUtcDay(args.now),
+      });
+    }
+  }
+}
+
+export async function recordRealSessionSpend(
+  ctx: MutationCtx,
+  args: {
+    costUsd: number;
+    now: number;
+    isDemoUi?: boolean;
+  },
+): Promise<{ spentUsd: number; capUsd: number; tripped: boolean }> {
+  const dayKey = getUtcDayKey(args.now);
+  const capUsd = getSessionDailyBudgetCapUsd();
+  const increment = Math.max(0, args.costUsd);
+  const demoIncrement = args.isDemoUi ? increment : 0;
+
+  const existing = await ctx.db
+    .query("sessionBudgetLedger")
+    .withIndex("by_dayKey", (q) => q.eq("dayKey", dayKey))
+    .first();
+
+  if (existing) {
+    const spentUsd = Number((existing.spentUsd + increment).toFixed(6));
+    const demoSpentUsd = Number(
+      ((existing.demoSpentUsd ?? 0) + demoIncrement).toFixed(6),
+    );
+    const tripped = spentUsd >= capUsd;
+    await ctx.db.patch("sessionBudgetLedger", existing._id, {
+      spentUsd,
+      demoSpentUsd,
+      capUsd,
+      realSessionsCount: existing.realSessionsCount + 1,
+      tripped,
+      updatedAt: args.now,
+    });
+    return { spentUsd, capUsd, tripped };
+  }
+
+  const spentUsd = Number(increment.toFixed(6));
+  const demoSpentUsd = Number(demoIncrement.toFixed(6));
+  const tripped = spentUsd >= capUsd;
+  await ctx.db.insert("sessionBudgetLedger", {
+    dayKey,
+    spentUsd,
+    demoSpentUsd,
+    capUsd,
+    realSessionsCount: 1,
+    tripped,
+    updatedAt: args.now,
+  });
+  return { spentUsd, capUsd, tripped };
+}
+
+export const internalRecordSessionSpend = internalMutation({
+  args: {
+    costUsd: v.number(),
+    dayKey: v.optional(v.string()),
+  },
+  returns: v.object({
+    spentUsd: v.number(),
+    capUsd: v.number(),
+    tripped: v.boolean(),
+  }),
+  handler: async (ctx, args) => {
+    const now = args.dayKey
+      ? Date.parse(`${args.dayKey}T12:00:00.000Z`) || Date.now()
+      : Date.now();
+    return await recordRealSessionSpend(ctx, {
+      costUsd: args.costUsd,
+      now,
+    });
+  },
+});
+
+export const getSessionBudgetStatus = query({
+  args: { dayKey: v.optional(v.string()) },
+  returns: sessionBudgetStatusValidator,
+  handler: async (ctx, args) => {
+    const capUsd = getSessionDailyBudgetCapUsd();
+    const doc = args.dayKey
+      ? await ctx.db
+          .query("sessionBudgetLedger")
+          .withIndex("by_dayKey", (q) => q.eq("dayKey", args.dayKey!))
+          .first()
+      : await ctx.db
+          .query("sessionBudgetLedger")
+          .withIndex("by_dayKey")
+          .order("desc")
+          .first();
+
+    if (!doc) {
+      return {
+        dayKey: args.dayKey ?? "today",
+        spentUsd: 0,
+        capUsd,
+        remainingUsd: capUsd,
+        realSessionsCount: 0,
+        tripped: false,
+      };
+    }
+
+    const spentUsd = doc.spentUsd;
+    const effectiveCap = doc.capUsd || capUsd;
+    return {
+      dayKey: doc.dayKey,
+      spentUsd,
+      capUsd: effectiveCap,
+      remainingUsd: Math.max(
+        0,
+        Number((effectiveCap - spentUsd).toFixed(6)),
+      ),
+      realSessionsCount: doc.realSessionsCount,
+      tripped: doc.tripped || spentUsd >= effectiveCap,
+    };
+  },
+});

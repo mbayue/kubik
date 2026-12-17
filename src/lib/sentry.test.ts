@@ -1,0 +1,127 @@
+import { describe, expect, it } from "vitest";
+import type { Breadcrumb, ErrorEvent } from "@sentry/react";
+import {
+  scrubSentryBreadcrumb,
+  scrubSentryEvent,
+  scrubSentryString,
+} from "./sentry";
+
+describe("Frontend Sentry BYOK & API key scrubbing", () => {
+  it("redacts BYOK keys, provider prefixes, and Bearer headers across Sentry events", () => {
+    const customWorkspace = "ws_sensitive_alpha";
+    const event = {
+      type: undefined,
+      message:
+        'Failed action with dtn_secret1234, bl_token9876, ibk_secret5555, bxd_secret4444, kbk_prod1122, Authorization: Bearer header_secret_xyz, and {"daytonaApiKey":"raw-dt","blaxelWorkspace":"ws_sensitive_alpha","instaboxApiKey":"raw-ib","boxdApiKey":"raw-bx"}',
+      exception: {
+        values: [
+          {
+            type: "Error",
+            value: "Rejected key dtn_secret1234 for ws_sensitive_alpha",
+            stacktrace: {
+              frames: [
+                {
+                  filename: "ByokDrawer.tsx",
+                  vars: {
+                    daytonaApiKey: "dtn_secret1234",
+                    providerId: "daytona",
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      },
+      request: {
+        url: "https://kubik.my.id/console?token=abc123&view=runs",
+        headers: {
+          authorization: "Bearer kbk_prod1122",
+          cookie: "session=secretcookie",
+          "x-kubik-instabox-key": "ibk_hdr_111",
+          "x-boxd-token": "bxd_hdr_222",
+          "content-type": "application/json",
+        },
+        query_string: "apiKey=secret_q&provider=daytona",
+        data: {
+          blaxelApiKey: "bl_token9876",
+          blaxelWorkspace: customWorkspace,
+          command: "uname -a",
+        },
+      },
+      tags: {
+        providerId: "daytona",
+        byok: "true",
+      },
+      extra: {
+        route: "/console",
+        credentials: {
+          daytonaApiKey: "dtn_secret1234",
+        },
+      },
+      breadcrumbs: [
+        {
+          category: "http",
+          message: "POST /v1/runs with Bearer kbk_prod1122",
+          data: {
+            authorization: "Bearer kbk_prod1122",
+            url: "https://kubik.my.id/api?secret=topsecret",
+            status: 401,
+          },
+        },
+      ],
+    } as ErrorEvent;
+
+    const cleaned = scrubSentryEvent(event, [
+      "dtn_secret1234",
+      "bl_token9876",
+      customWorkspace,
+    ]);
+    const serialized = JSON.stringify(cleaned);
+
+    expect(serialized).not.toContain("dtn_secret1234");
+    expect(serialized).not.toContain("bl_token9876");
+    expect(serialized).not.toContain("ibk_secret5555");
+    expect(serialized).not.toContain("bxd_secret4444");
+    expect(serialized).not.toContain("ibk_hdr_111");
+    expect(serialized).not.toContain("bxd_hdr_222");
+    expect(serialized).not.toContain("raw-ib");
+    expect(serialized).not.toContain("raw-bx");
+    expect(serialized).not.toContain("kbk_prod1122");
+    expect(serialized).not.toContain("header_secret_xyz");
+    expect(serialized).not.toContain("raw-dt");
+    expect(serialized).not.toContain(customWorkspace);
+    expect(serialized).not.toContain("secretcookie");
+    expect(serialized).not.toContain("abc123");
+    expect(serialized).not.toContain("secret_q");
+    expect(serialized).not.toContain("topsecret");
+
+    expect(cleaned.tags?.providerId).toBe("daytona");
+    expect(cleaned.extra?.route).toBe("/console");
+    expect(cleaned.request?.headers?.["content-type"]).toBe("application/json");
+    expect(cleaned.breadcrumbs?.[0]?.data?.status).toBe(401);
+  });
+
+  it("scrubs breadcrumbs and handles cyclic objects cleanly", () => {
+    const cyclic: Record<string, unknown> = { ok: "yes" };
+    cyclic.self = cyclic;
+
+    const crumb: Breadcrumb = {
+      message: "Using bl_live_999 for run",
+      data: {
+        token: "secret_tok",
+        nested: cyclic,
+      },
+    };
+
+    const scrubbed = scrubSentryBreadcrumb(crumb);
+    expect(scrubbed.message).toBe("Using [REDACTED] for run");
+    expect(scrubbed.data?.token).toBe("[REDACTED]");
+    expect(scrubSentryString("Bearer my_live_token")).toBe("Bearer [REDACTED]");
+    expect(
+      scrubSentryString('{"ownerSecret":"secret_owner_val_123456"}'),
+    ).toBe('{"ownerSecret":"[REDACTED]"}');
+    expect(
+      scrubSentryString("https://kubik.my.id/?ownerSecret=secret_owner_123"),
+    ).toBe("https://kubik.my.id/?ownerSecret=[REDACTED]");
+  });
+});

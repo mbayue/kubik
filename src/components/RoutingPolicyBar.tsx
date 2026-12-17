@@ -1,0 +1,305 @@
+import { useId, useState } from "react";
+import {
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  DollarSignIcon,
+  ListOrderedIcon,
+  ZapIcon,
+} from "lucide-react";
+import type { Doc } from "../../convex/_generated/dataModel";
+import { Input } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
+
+type ProviderId = Doc<"providers">["providerId"];
+type RoutingStrategy = "fastest" | "cheapest" | "failover_chain";
+
+export interface RoutingPolicyView {
+  strategy: RoutingStrategy;
+  chain: ProviderId[];
+  quickFallbackMs: number;
+  updatedAt: number;
+}
+
+export interface RoutingPolicyBarProps {
+  policy: RoutingPolicyView | undefined;
+  onUpdatePolicy: (args: {
+    strategy: RoutingStrategy;
+    chain: ProviderId[];
+    quickFallbackMs: number;
+  }) => Promise<void>;
+}
+
+const MIN_QUICK_FALLBACK_MS = 1_500;
+const MAX_QUICK_FALLBACK_MS = 30_000;
+
+const STRATEGY_OPTIONS: ReadonlyArray<{
+  value: RoutingStrategy;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: "failover_chain",
+    label: "Failover chain",
+    description:
+      "Tries providers in order, failing over on infra errors or boot stalls.",
+  },
+  {
+    value: "fastest",
+    label: "Fastest",
+    description:
+      "Picks the healthy provider with the lowest rolling median latency.",
+  },
+  {
+    value: "cheapest",
+    label: "Cheapest",
+    description:
+      "Picks the lowest estimated USD run cost (ties within 10% broken by speed).",
+  },
+];
+
+function renderStrategyIcon(strategy: RoutingStrategy) {
+  switch (strategy) {
+    case "failover_chain":
+      return <ListOrderedIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
+    case "fastest":
+      return <ZapIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
+    case "cheapest":
+      return <DollarSignIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
+  }
+}
+
+export function RoutingPolicyBar({
+  policy,
+  onUpdatePolicy,
+}: RoutingPolicyBarProps) {
+  const fallbackInputId = useId();
+  const [saving, setSaving] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [fallbackDraft, setFallbackDraft] = useState<{
+    base: number;
+    value: string;
+  } | null>(null);
+
+  if (policy === undefined) {
+    return (
+      <section aria-label="Routing policy loading" className="core-panel">
+        <div className="core-panel-head">
+          <h2 className="core-panel-title">Routing policy</h2>
+          <Skeleton className="h-4 w-56" />
+        </div>
+        <div className="p-4">
+          <Skeleton className="h-10 w-full" />
+        </div>
+      </section>
+    );
+  }
+
+  const activeStrategy =
+    STRATEGY_OPTIONS.find((item) => item.value === policy.strategy) ??
+    STRATEGY_OPTIONS[0];
+
+  const fallbackText =
+    fallbackDraft && fallbackDraft.base === policy.quickFallbackMs
+      ? fallbackDraft.value
+      : String(policy.quickFallbackMs);
+
+  const trimmedFallback = fallbackText.trim();
+  const parsedFallback =
+    trimmedFallback === "" ? Number.NaN : Number(trimmedFallback);
+  const isFallbackValid =
+    Number.isInteger(parsedFallback) &&
+    parsedFallback >= MIN_QUICK_FALLBACK_MS &&
+    parsedFallback <= MAX_QUICK_FALLBACK_MS;
+  const isFallbackEdited =
+    fallbackDraft !== null &&
+    fallbackDraft.base === policy.quickFallbackMs &&
+    parsedFallback !== policy.quickFallbackMs;
+
+  async function commitPolicy(next: {
+    strategy: RoutingStrategy;
+    chain: ProviderId[];
+    quickFallbackMs: number;
+  }) {
+    setSaving(true);
+    setErrorMessage(null);
+    try {
+      await onUpdatePolicy(next);
+      setFallbackDraft(null);
+    } catch (error) {
+      setErrorMessage(
+        error instanceof Error
+          ? error.message
+          : "Failed to update routing policy.",
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function handleSelectStrategy(strategy: RoutingStrategy) {
+    if (!policy || strategy === policy.strategy || saving) return;
+    void commitPolicy({
+      strategy,
+      chain: policy.chain,
+      quickFallbackMs: policy.quickFallbackMs,
+    });
+  }
+
+  function handleMoveProvider(index: number, delta: -1 | 1) {
+    if (!policy || saving) return;
+    const targetIndex = index + delta;
+    if (targetIndex < 0 || targetIndex >= policy.chain.length) return;
+    const nextChain = [...policy.chain];
+    const [moved] = nextChain.splice(index, 1);
+    nextChain.splice(targetIndex, 0, moved);
+    void commitPolicy({
+      strategy: policy.strategy,
+      chain: nextChain,
+      quickFallbackMs: policy.quickFallbackMs,
+    });
+  }
+
+  function handleApplyFallback(event: React.FormEvent) {
+    event.preventDefault();
+    if (!policy || !isFallbackValid || !isFallbackEdited || saving) return;
+    void commitPolicy({
+      strategy: policy.strategy,
+      chain: policy.chain,
+      quickFallbackMs: parsedFallback,
+    });
+  }
+
+  return (
+    <section aria-label="Routing policy" className="core-panel">
+      <div className="core-panel-head">
+        <h2 className="core-panel-title">Routing policy</h2>
+        <p className="text-[13px] text-[var(--core-mute)]">
+          {activeStrategy.description}
+        </p>
+      </div>
+
+      <div className="flex flex-col gap-3.5 p-4">
+        <div
+          role="group"
+          aria-label="Routing policy"
+          className="flex flex-wrap items-center gap-2"
+        >
+          {STRATEGY_OPTIONS.map((option) => {
+            const active = policy.strategy === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                className="core-chip-btn"
+                aria-pressed={active}
+                disabled={saving}
+                onClick={() => {
+                  handleSelectStrategy(option.value);
+                }}
+              >
+                {renderStrategyIcon(option.value)}
+                <span>{option.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {policy.strategy === "failover_chain" && (
+          <div className="flex flex-col gap-3 border-t border-[var(--core-line)] pt-3.5 lg:flex-row lg:items-center lg:justify-between">
+            <div
+              role="list"
+              aria-label="Failover chain order"
+              className="flex flex-wrap items-center gap-2"
+            >
+              {policy.chain.map((providerId, index) => (
+                <div
+                  key={providerId}
+                  role="listitem"
+                  className="inline-flex items-center rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] pl-3 pr-1"
+                >
+                  <span className="tabular-nums mr-2 font-mono text-[12px] font-semibold text-[var(--core-accent)]">
+                    {index + 1}.
+                  </span>
+                  <span className="mr-1.5 font-mono text-[13px] font-medium text-[var(--core-fg)]">
+                    {providerId}
+                  </span>
+                  <button
+                    type="button"
+                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-[5px] text-[var(--core-mute)] transition-colors hover:text-[var(--core-fg)] disabled:cursor-not-allowed disabled:opacity-35 sm:min-h-9 sm:min-w-9"
+                    aria-label={`Move ${providerId} earlier`}
+                    disabled={saving || index === 0}
+                    onClick={() => {
+                      handleMoveProvider(index, -1);
+                    }}
+                  >
+                    <ChevronLeftIcon className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-[5px] text-[var(--core-mute)] transition-colors hover:text-[var(--core-fg)] disabled:cursor-not-allowed disabled:opacity-35 sm:min-h-9 sm:min-w-9"
+                    aria-label={`Move ${providerId} later`}
+                    disabled={saving || index === policy.chain.length - 1}
+                    onClick={() => {
+                      handleMoveProvider(index, 1);
+                    }}
+                  >
+                    <ChevronRightIcon className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <form
+              onSubmit={handleApplyFallback}
+              className="flex flex-wrap items-center gap-2"
+            >
+              <label
+                htmlFor={fallbackInputId}
+                className="font-mono text-[12px] font-medium whitespace-nowrap text-[var(--core-mute)]"
+              >
+                Quick fallback (ms)
+              </label>
+              <Input
+                id={fallbackInputId}
+                type="number"
+                inputMode="numeric"
+                min={MIN_QUICK_FALLBACK_MS}
+                max={MAX_QUICK_FALLBACK_MS}
+                step={50}
+                value={fallbackText}
+                aria-label="Quick fallback (ms)"
+                aria-invalid={!isFallbackValid}
+                disabled={saving}
+                onChange={(event) => {
+                  setFallbackDraft({
+                    base: policy.quickFallbackMs,
+                    value: event.target.value,
+                  });
+                  if (errorMessage) setErrorMessage(null);
+                }}
+                className="tabular-nums min-h-11 w-28 bg-[var(--core-paper)] font-mono text-sm sm:min-h-9"
+              />
+              <button
+                type="submit"
+                className="core-chip-btn min-h-11 px-3.5 sm:min-h-9"
+                disabled={saving || !isFallbackEdited || !isFallbackValid}
+              >
+                Apply
+              </button>
+            </form>
+          </div>
+        )}
+
+        {errorMessage && (
+          <p
+            role="alert"
+            className="text-xs"
+            style={{ color: "var(--status-err)" }}
+          >
+            {errorMessage}
+          </p>
+        )}
+      </div>
+    </section>
+  );
+}

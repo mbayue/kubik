@@ -1,0 +1,26 @@
+import { defineApp } from "convex/server";
+import { v } from "convex/values";
+import actionRetrier from "@convex-dev/action-retrier/convex.config.js";
+import rateLimiter from "@convex-dev/rate-limiter/convex.config.js";
+
+const app = defineApp({
+  env: {
+    DAYTONA_API_KEY: v.optional(v.string()),
+    BL_API_KEY: v.optional(v.string()),
+    BL_WORKSPACE: v.optional(v.string()),
+    BL_REGION: v.optional(v.string()),
+    INSTABOX_API_KEY: v.optional(v.string()),
+    BOXD_API_KEY: v.optional(v.string()),
+    BOXD_REGION: v.optional(v.string()),
+    DAILY_BUDGET_CAP_USD: v.optional(v.string()),
+    SESSION_DAILY_BUDGET_CAP_USD: v.optional(v.string()),
+    SESSION_MAX_TTL_SECONDS: v.optional(v.string()),
+    MAX_ACTIVE_REAL_SESSIONS: v.optional(v.string()),
+    SENTRY_DSN: v.optional(v.string()),
+    SENTRY_ENVIRONMENT: v.optional(v.string()),
+  },
+});
+app.use(actionRetrier);
+app.use(rateLimiter);
+
+export default app;

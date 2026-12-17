@@ -1,0 +1,1031 @@
+import { useEffect, useMemo, useState } from "react";
+import { OctagonXIcon, PlayIcon } from "lucide-react";
+import { useAction, useMutation, useQuery } from "convex/react";
+import { api } from "../../convex/_generated/api";
+import type { Id } from "../../convex/_generated/dataModel";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Skeleton } from "@/components/ui/skeleton";
+import {
+  getActiveByokProviders,
+  type SessionByokCredentials,
+} from "@/lib/byok";
+import { useOwnerSecret } from "@/lib/owner";
+import {
+  formatCountdownMs,
+  formatUsd,
+  hasEligibleByokExecution,
+  isActiveRunStatus,
+  isActiveSessionStatus,
+  leaseStatusColor,
+  logStreamColor,
+  runStatusColor,
+  sessionStatusColor,
+} from "@/lib/runDisplay";
+import { ProviderFleetStrip } from "./ProviderFleetStrip";
+import { QuickRunBar, type ProviderSelection } from "./QuickRunBar";
+import { RoutingPolicyBar } from "./RoutingPolicyBar";
+
+export interface MissionControlProps {
+  byokCredentials: SessionByokCredentials;
+  onOpenByok: () => void;
+}
+
+export function MissionControl({
+  byokCredentials,
+  onOpenByok,
+}: MissionControlProps) {
+  const ownerSecret = useOwnerSecret();
+  const [todayKey] = useState(() => new Date().toISOString().slice(0, 10));
+  const byokProviders = useMemo(
+    () => getActiveByokProviders(byokCredentials),
+    [byokCredentials],
+  );
+
+  const providers = useQuery(api.providers.listProviders, { ownerSecret });
+  const runs = useQuery(api.runs.listRuns, { limit: 25, ownerSecret });
+  const sessions = useQuery(api.sessions.listSessions, {
+    limit: 25,
+    ownerSecret,
+  });
+  const leaseSummary = useQuery(api.runs.getLeaseSummary);
+  const routingPolicy = useQuery(api.routing.getRoutingPolicy, { ownerSecret });
+  const budgetStatus = useQuery(api.guardrails.getBudgetStatus, {
+    dayKey: todayKey,
+  });
+  const sessionBudgetStatus = useQuery(api.guardrails.getSessionBudgetStatus, {
+    dayKey: todayKey,
+  });
+
+  const [selectedTarget, setSelectedTarget] =
+    useState<ProviderSelection>("auto");
+  const routePreview = useQuery(api.routing.getRoutePreview, {
+    pinnedProvider: selectedTarget === "auto" ? null : selectedTarget,
+    byokProviders,
+    dayKey: todayKey,
+    ownerSecret,
+  });
+
+  const submitRun = useMutation(api.runs.submitRun);
+  const executeRunWithByok = useAction(api.byok.executeRunWithByok);
+  const killRun = useMutation(api.runs.killRun);
+  const killSession = useMutation(api.sessions.killSession);
+  const launchDemoSession = useMutation(api.sessions.launchDemoSession);
+  const updateRoutingPolicy = useMutation(api.routing.updateRoutingPolicy);
+  const toggleProviderFault = useMutation(api.providers.toggleProviderFault);
+
+  const [inspectorMode, setInspectorMode] = useState<"runs" | "sessions">(
+    "runs",
+  );
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [manualRunId, setManualRunId] = useState<Id<"runs"> | null>(null);
+  const [manualSessionId, setManualSessionId] =
+    useState<Id<"sessions"> | null>(null);
+  const [killingRunId, setKillingRunId] = useState<Id<"runs"> | null>(null);
+  const [killingSessionId, setKillingSessionId] =
+    useState<Id<"sessions"> | null>(null);
+  const [launchingDemoSession, setLaunchingDemoSession] = useState(false);
+  const [killError, setKillError] = useState<string | null>(null);
+  const [sessionError, setSessionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (inspectorMode !== "sessions") return;
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [inspectorMode]);
+
+  const activeRunId =
+    manualRunId && runs?.some((run) => run._id === manualRunId)
+      ? manualRunId
+      : (runs?.[0]?._id ?? null);
+
+  const activeSessionId =
+    manualSessionId && sessions?.some((sess) => sess._id === manualSessionId)
+      ? manualSessionId
+      : (sessions?.[0]?._id ?? null);
+
+  const runDetail = useQuery(
+    api.runs.getRunDetail,
+    inspectorMode === "runs" && activeRunId
+      ? { runId: activeRunId, ownerSecret }
+      : "skip",
+  );
+
+  const sessionDetail = useQuery(
+    api.sessions.getSessionDetail,
+    inspectorMode === "sessions" && activeSessionId
+      ? { sessionId: activeSessionId, ownerSecret }
+      : "skip",
+  );
+
+  async function handleKillRun(runId: Id<"runs">) {
+    setKillingRunId(runId);
+    setKillError(null);
+    try {
+      await killRun({ runId, ownerSecret });
+    } catch (error) {
+      setKillError(
+        error instanceof Error ? error.message : "Failed to kill run.",
+      );
+    } finally {
+      setKillingRunId(null);
+    }
+  }
+
+  async function handleKillSession(sessionId: Id<"sessions">) {
+    setKillingSessionId(sessionId);
+    setSessionError(null);
+    try {
+      await killSession({ sessionId, ownerSecret });
+    } catch (error) {
+      setSessionError(
+        error instanceof Error ? error.message : "Failed to kill session.",
+      );
+    } finally {
+      setKillingSessionId(null);
+    }
+  }
+
+  async function handleLaunchDemoSession() {
+    setLaunchingDemoSession(true);
+    setSessionError(null);
+    try {
+      const id = await launchDemoSession({
+        ownerSecret,
+      });
+      setManualSessionId(id);
+      setNowMs(Date.now());
+    } catch (error) {
+      setSessionError(
+        error instanceof Error
+          ? error.message
+          : "Failed to launch demo session.",
+      );
+    } finally {
+      setLaunchingDemoSession(false);
+    }
+  }
+
+  const budgetPct =
+    budgetStatus && budgetStatus.capUsd > 0
+      ? Math.min(100, (budgetStatus.spentUsd / budgetStatus.capUsd) * 100)
+      : 0;
+
+  return (
+    <main id="main-content" className="core-wrap flex flex-col gap-6 py-6 sm:py-8">
+      <div className="flex flex-col justify-between gap-4 border-b border-[var(--core-line)] pb-6 lg:flex-row lg:items-end">
+        <div>
+          <div className="core-kicker mb-2">01 / Mission control</div>
+          <h1 className="core-workspace-h1">Mission Control</h1>
+          <p className="mt-1.5 text-[15px] leading-relaxed text-[var(--core-mute)]">
+            Live sandbox execution, routing policy control, failover telemetry,
+            and tracked sandbox leases.
+          </p>
+        </div>
+
+        <div
+          aria-label="Budget and sandbox lease ledger"
+          className="core-panel tabular-nums flex flex-col divide-y divide-[var(--core-line)] font-mono text-[12px] sm:flex-row sm:divide-x sm:divide-y-0 lg:shrink-0"
+        >
+          {budgetStatus ? (
+            <div
+              aria-label="Daily shared budget"
+              className="flex flex-wrap items-center gap-2.5 px-3.5 py-2.5 sm:flex-nowrap"
+            >
+              <span className="whitespace-nowrap text-[var(--core-mute)]">
+                Daily budget
+              </span>
+              <div
+                role="progressbar"
+                aria-label="Daily shared budget usage"
+                aria-valuemin={0}
+                aria-valuemax={budgetStatus.capUsd}
+                aria-valuenow={budgetStatus.spentUsd}
+                className="h-2 w-18 shrink-0 overflow-hidden rounded-[2px] border border-[var(--core-line)] bg-[var(--core-paper)]"
+              >
+                <div
+                  className="h-full transition-[width] duration-300"
+                  style={{
+                    width: `${budgetPct}%`,
+                    backgroundColor: budgetStatus.tripped
+                      ? "var(--status-err)"
+                      : budgetPct >= 75
+                        ? "var(--status-warn)"
+                        : "var(--status-ok)",
+                  }}
+                />
+              </div>
+              <span
+                className="font-semibold whitespace-nowrap"
+                style={{
+                  color: budgetStatus.tripped
+                    ? "var(--status-err)"
+                    : "var(--core-fg)",
+                }}
+              >
+                ${budgetStatus.spentUsd.toFixed(4)} / $
+                {budgetStatus.capUsd.toFixed(2)}
+              </span>
+            </div>
+          ) : (
+            <div className="px-3.5 py-2.5">
+              <Skeleton className="h-4 w-48" />
+            </div>
+          )}
+
+          {leaseSummary ? (
+            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 px-3.5 py-2.5 whitespace-nowrap text-[var(--core-mute)]">
+              <span>
+                Active:{" "}
+                <strong
+                  className="font-semibold"
+                  style={{
+                    color:
+                      leaseSummary.active > 0
+                        ? "var(--status-warn)"
+                        : "var(--core-fg)",
+                  }}
+                >
+                  {leaseSummary.active}
+                </strong>
+              </span>
+              <span>
+                Released:{" "}
+                <strong className="font-semibold text-[var(--core-fg)]">
+                  {leaseSummary.released}
+                </strong>
+              </span>
+              <span>
+                Killed:{" "}
+                <strong className="font-semibold text-[var(--core-fg)]">
+                  {leaseSummary.killed}
+                </strong>
+              </span>
+              <span>
+                Reaped:{" "}
+                <strong className="font-semibold text-[var(--core-fg)]">
+                  {leaseSummary.reaped}
+                </strong>
+              </span>
+            </div>
+          ) : (
+            <div className="px-3.5 py-2.5">
+              <Skeleton className="h-4 w-56" />
+            </div>
+          )}
+        </div>
+      </div>
+
+      {budgetStatus?.tripped && (
+        <Alert variant="destructive">
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
+            <span>
+              Daily shared real-provider cap reached ($
+              {budgetStatus.capUsd.toFixed(2)}/day). Session BYOK keys can
+              still run Daytona, Blaxel, InstaBox, or Boxd.
+            </span>
+            <button
+              type="button"
+              className="core-btn-secondary shrink-0"
+              onClick={onOpenByok}
+            >
+              Enter BYOK keys
+            </button>
+          </AlertDescription>
+        </Alert>
+      )}
+
+      <ProviderFleetStrip
+        providers={providers}
+        byokProviders={byokProviders}
+        onToggleFault={async (providerId, faultMode) => {
+          await toggleProviderFault({ providerId, faultMode, ownerSecret });
+        }}
+      />
+
+      <RoutingPolicyBar
+        policy={routingPolicy}
+        onUpdatePolicy={async (args) => {
+          await updateRoutingPolicy({ ...args, ownerSecret });
+        }}
+      />
+
+      <QuickRunBar
+        providers={providers}
+        selectedTarget={selectedTarget}
+        onSelectTarget={setSelectedTarget}
+        routePreview={routePreview}
+        byokProviders={byokProviders}
+        budgetTripped={budgetStatus?.tripped}
+        onSubmitRun={async (args) => {
+          const explicitProvider = args.providerId ?? null;
+          const isByok = hasEligibleByokExecution(
+            explicitProvider ?? routePreview?.providerId ?? null,
+            routePreview?.candidates.map((candidate) => candidate.providerId),
+            byokProviders,
+          );
+          if (isByok) {
+            setManualRunId(null);
+          }
+          setInspectorMode("runs");
+          setKillError(null);
+          const id = isByok
+            ? await executeRunWithByok({
+                command: args.command,
+                runtime: args.runtime,
+                providerId: explicitProvider,
+                ownerSecret,
+                credentials: byokCredentials,
+              })
+            : await submitRun({ ...args, ownerSecret });
+          setManualRunId(id);
+        }}
+      />
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div
+          className="core-segment"
+          role="group"
+          aria-label="Inspect runs or sessions"
+        >
+          <button
+            type="button"
+            aria-pressed={inspectorMode === "runs"}
+            onClick={() => setInspectorMode("runs")}
+          >
+            Runs ({runs ? runs.length : "..."})
+          </button>
+          <button
+            type="button"
+            aria-pressed={inspectorMode === "sessions"}
+            onClick={() => {
+              setNowMs(Date.now());
+              setInspectorMode("sessions");
+            }}
+          >
+            Sessions ({sessions ? sessions.length : "..."})
+          </button>
+        </div>
+
+        {inspectorMode === "sessions" && (
+          <div className="flex flex-wrap items-center gap-3 font-mono text-[12px] text-[var(--core-mute)]">
+            {sessionBudgetStatus && (
+              <span className="tabular-nums">
+                Session budget: ${sessionBudgetStatus.spentUsd.toFixed(4)} / $
+                {sessionBudgetStatus.capUsd.toFixed(2)}
+              </span>
+            )}
+            <button
+              type="button"
+              className="core-btn-secondary min-h-11 sm:min-h-9"
+              disabled={launchingDemoSession}
+              onClick={() => {
+                void handleLaunchDemoSession();
+              }}
+            >
+              <PlayIcon className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>
+                {launchingDemoSession
+                  ? "Launching..."
+                  : "Launch demo session (2m)"}
+              </span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {inspectorMode === "runs" ? (
+        <section
+          aria-label="Live runs and terminal inspector"
+          className="grid grid-cols-1 gap-5 lg:grid-cols-12"
+        >
+        <div className="core-panel flex flex-col lg:col-span-5">
+          <div className="core-panel-head">
+            <h2 className="core-panel-title">Runs feed</h2>
+            <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
+              {runs ? `${runs.length} recent` : "Loading..."}
+            </span>
+          </div>
+
+          {runs === undefined ? (
+            <div className="flex flex-col gap-3 p-4">
+              {[0, 1, 2].map((idx) => (
+                <Skeleton key={idx} className="h-16 w-full" />
+              ))}
+            </div>
+          ) : runs.length === 0 ? (
+            <div className="p-6 text-sm text-[var(--core-mute)]">
+              No runs yet. Choose a preset above and click Execute run to stream
+              your first sandbox execution.
+            </div>
+          ) : (
+            <div className="flex max-h-[580px] flex-col divide-y divide-[var(--core-line)] overflow-y-auto">
+              {runs.map((run) => {
+                const selected = activeRunId === run._id;
+                return (
+                  <button
+                    key={run._id}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => {
+                      setManualRunId(run._id);
+                      setKillError(null);
+                    }}
+                    className={`flex min-h-11 w-full flex-col gap-1.5 px-4 py-3 text-left transition-colors ${
+                      selected
+                        ? "bg-[var(--core-segment-active-bg)]"
+                        : "bg-transparent hover:bg-[var(--core-paper)]/65"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="flex flex-wrap items-center gap-1.5 font-medium text-[var(--core-fg)]">
+                        <span
+                          className={
+                            selected
+                              ? "font-semibold text-[var(--core-accent)]"
+                              : "font-semibold"
+                          }
+                        >
+                          {run.selectedProvider ?? run.pinnedProvider ?? "auto"}
+                        </span>
+                        {run.source === "sdk" ? (
+                          <Badge variant="secondary">SDK</Badge>
+                        ) : (
+                          <span className="font-mono text-[11px] text-[var(--core-mute)]">
+                            ({run.source.toUpperCase()})
+                          </span>
+                        )}
+                        {run.isByok && <Badge variant="outline">BYOK</Badge>}
+                        {run.visibility === "private" && (
+                          <Badge variant="outline">Private</Badge>
+                        )}
+                        <span className="font-mono text-[11px] text-[var(--core-mute)]">
+                          · {run.policyUsed}
+                        </span>
+                      </span>
+                      <span
+                        className="shrink-0 font-mono text-[12px] font-semibold capitalize"
+                        style={{ color: runStatusColor(run.status) }}
+                      >
+                        {run.status.replace("_", " ")}
+                      </span>
+                    </div>
+
+                    <div className="truncate font-mono text-[12px] text-[var(--core-mute)]">
+                      $ {run.command}
+                    </div>
+
+                    <div className="tabular-nums flex items-center justify-between font-mono text-[11px] text-[var(--core-mute)]">
+                      <span>
+                        Boot {run.bootMs}ms · Exec {run.execMs}ms · Total{" "}
+                        {run.bootMs + run.execMs}ms
+                      </span>
+                      <span>{formatUsd(run.costUsd)}</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="core-panel flex flex-col lg:col-span-7">
+          <div className="core-panel-head">
+            <h2 className="core-panel-title">Terminal inspector</h2>
+            {runDetail ? (
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
+                  Exit: {runDetail.run.exitCode ?? "pending"} · Cost:{" "}
+                  {formatUsd(runDetail.run.costUsd)}
+                </span>
+                {isActiveRunStatus(runDetail.run.status) &&
+                  (runDetail.run.isOwner ? (
+                    <button
+                      type="button"
+                      className="inline-flex min-h-11 items-center gap-1.5 rounded-[6px] border border-[var(--status-err)] bg-[var(--core-paper)] px-3 font-mono text-[12px] font-semibold text-[var(--status-err)] transition-opacity hover:opacity-80 sm:min-h-8"
+                      disabled={killingRunId === runDetail.run._id}
+                      onClick={() => {
+                        void handleKillRun(runDetail.run._id);
+                      }}
+                    >
+                      <OctagonXIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>
+                        {killingRunId === runDetail.run._id
+                          ? "Killing..."
+                          : "Kill run"}
+                      </span>
+                    </button>
+                  ) : (
+                    <Badge variant="outline">Read-only</Badge>
+                  ))}
+              </div>
+            ) : (
+              <span className="font-mono text-[12px] text-[var(--core-mute)]">
+                Select a run
+              </span>
+            )}
+          </div>
+
+          {!activeRunId ? (
+            <div className="p-6 text-sm text-[var(--core-mute)]">
+              Run details, attempt leases, and streaming stdout/stderr logs
+              appear here as soon as a run starts.
+            </div>
+          ) : runDetail === undefined ? (
+            <div className="flex flex-col gap-3 p-4">
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-48 w-full" />
+            </div>
+          ) : runDetail === null ? (
+            <div className="p-6 text-sm text-[var(--core-mute)]">
+              Run record is no longer available.
+            </div>
+          ) : (
+            <div className="flex flex-col gap-4 p-4">
+              {killError && (
+                <Alert variant="destructive">
+                  <AlertDescription>{killError}</AlertDescription>
+                </Alert>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className="font-mono text-sm font-semibold capitalize"
+                    style={{ color: runStatusColor(runDetail.run.status) }}
+                  >
+                    {runDetail.run.status.replace("_", " ")}
+                  </span>
+                  <Badge variant="outline">{runDetail.run.policyUsed}</Badge>
+                  {runDetail.run.source === "sdk" && (
+                    <Badge variant="secondary">SDK</Badge>
+                  )}
+                  {runDetail.run.isByok && (
+                    <Badge variant="outline">BYOK</Badge>
+                  )}
+                  {runDetail.run.failureClass && (
+                    <Badge variant="destructive">
+                      {runDetail.run.failureClass} failure
+                    </Badge>
+                  )}
+                </div>
+                <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
+                  Boot {runDetail.run.bootMs}ms · Exec {runDetail.run.execMs}ms
+                  {" · Total "}
+                  {runDetail.run.bootMs + runDetail.run.execMs}ms
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2 overflow-x-auto rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3.5 py-2.5 font-mono text-[13px] text-[var(--core-fg)]">
+                <span className="font-bold text-[var(--core-accent)]">$</span>
+                <span>{runDetail.run.command}</span>
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">
+                  Attempts and sandbox leases ({runDetail.attempts.length})
+                </span>
+                {runDetail.attempts.length === 0 ? (
+                  <div className="text-xs text-[var(--core-mute)]">
+                    Waiting for worker assignment...
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {runDetail.attempts.map((attempt) => {
+                      const lease = runDetail.leases.find(
+                        (item) => item.attemptId === attempt._id,
+                      );
+                      return (
+                        <div
+                          key={attempt._id}
+                          className="flex flex-col gap-1 rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3.5 py-2.5 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="flex flex-wrap items-center gap-1.5">
+                              <span>
+                                Attempt #{attempt.attemptNumber}:{" "}
+                                <strong className="text-[var(--core-fg)]">
+                                  {attempt.providerId}
+                                </strong>
+                              </span>
+                              <span
+                                className="font-mono font-semibold capitalize"
+                                style={{ color: runStatusColor(attempt.status) }}
+                              >
+                                ({attempt.status.replace("_", " ")})
+                              </span>
+                              {attempt.failureClass && (
+                                <Badge variant="destructive">
+                                  {attempt.failureClass}
+                                </Badge>
+                              )}
+                            </span>
+                            <span className="tabular-nums font-mono text-[var(--core-mute)]">
+                              {attempt.sandboxRef ?? "no sandbox"} · lease:{" "}
+                              <span
+                                className="font-semibold"
+                                style={{
+                                  color: lease
+                                    ? leaseStatusColor(lease.status)
+                                    : "var(--core-mute)",
+                                }}
+                              >
+                                {lease ? lease.status : "none"}
+                              </span>
+                            </span>
+                          </div>
+                          <div className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
+                            Boot {attempt.bootMs}ms · Exec {attempt.execMs}ms ·
+                            Total {attempt.bootMs + attempt.execMs}ms · Exit{" "}
+                            {attempt.exitCode ?? "pending"} ·{" "}
+                            {formatUsd(attempt.costUsd)}
+                          </div>
+                          {attempt.errorMessage && (
+                            <span className="text-[var(--core-mute)]">
+                              {attempt.errorMessage}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="core-terminal">
+                <div className="core-term-head">
+                  <span
+                    className="font-mono text-[12px] font-medium"
+                    style={{ color: "var(--terminal-muted)" }}
+                  >
+                    Live stdout / stderr stream
+                  </span>
+                  <span
+                    className="tabular-nums font-mono text-[11px]"
+                    style={{ color: "var(--terminal-muted)" }}
+                  >
+                    {runDetail.logs.length} chunks
+                  </span>
+                </div>
+
+                <div
+                  aria-label="Streaming terminal logs"
+                  className="log-stream-container min-h-56 max-h-96 overflow-y-auto px-3.5 py-3 font-mono text-[12px] leading-relaxed"
+                >
+                  {runDetail.logs.length === 0 ? (
+                    <div style={{ color: "var(--terminal-muted)" }}>
+                      Waiting for output...
+                    </div>
+                  ) : (
+                    runDetail.logs.map((entry) => (
+                      <div
+                        key={entry._id}
+                        className="flex gap-3 py-0.5 break-words"
+                        style={{ color: logStreamColor(entry.stream) }}
+                      >
+                        <span
+                          className="shrink-0"
+                          style={{ color: "var(--terminal-muted)" }}
+                        >
+                          [{entry.stream}]
+                        </span>
+                        <span className="whitespace-pre-wrap">{entry.text}</span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+        </section>
+      ) : (
+        <section
+          aria-label="Live sessions and command inspector"
+          className="grid grid-cols-1 gap-5 lg:grid-cols-12"
+        >
+          <div className="core-panel flex flex-col lg:col-span-5">
+            <div className="core-panel-head">
+              <h2 className="core-panel-title">Sessions feed</h2>
+              <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
+                {sessions ? `${sessions.length} recent` : "Loading..."}
+              </span>
+            </div>
+
+            {sessions === undefined ? (
+              <div className="flex flex-col gap-3 p-4">
+                {[0, 1, 2].map((idx) => (
+                  <Skeleton key={idx} className="h-16 w-full" />
+                ))}
+              </div>
+            ) : sessions.length === 0 ? (
+              <div className="flex flex-col gap-3 p-6 text-sm text-[var(--core-mute)]">
+                <p>
+                  No stateful sessions yet. Click Launch demo session (2m)
+                  above to boot a short 2-minute real cloud session, or connect
+                  via kubik.sessions in @kubik/sdk.
+                </p>
+              </div>
+            ) : (
+              <div className="flex max-h-[580px] flex-col divide-y divide-[var(--core-line)] overflow-y-auto">
+                {sessions.map((sess) => {
+                  const selected = activeSessionId === sess._id;
+                  const active = isActiveSessionStatus(sess.status);
+                  const displayCost = sess.settledCostUsd ?? sess.costUsd;
+                  return (
+                    <button
+                      key={sess._id}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => {
+                        setManualSessionId(sess._id);
+                        setSessionError(null);
+                      }}
+                      className={`flex min-h-11 w-full flex-col gap-1.5 px-4 py-3 text-left transition-colors ${
+                        selected
+                          ? "bg-[var(--core-segment-active-bg)]"
+                          : "bg-transparent hover:bg-[var(--core-paper)]/65"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="flex flex-wrap items-center gap-1.5 font-medium text-[var(--core-fg)]">
+                          <span
+                            className={
+                              selected
+                                ? "font-semibold text-[var(--core-accent)]"
+                                : "font-semibold"
+                            }
+                          >
+                            {sess.selectedProvider ?? sess.pinnedProvider ?? "auto"}
+                          </span>
+                          {sess.source === "sdk" ? (
+                            <Badge variant="secondary">SDK</Badge>
+                          ) : (
+                            <span className="font-mono text-[11px] text-[var(--core-mute)]">
+                              (UI)
+                            </span>
+                          )}
+                          {sess.isByok && <Badge variant="outline">BYOK</Badge>}
+                          {sess.visibility === "private" && (
+                            <Badge variant="outline">Private</Badge>
+                          )}
+                          <span className="font-mono text-[11px] text-[var(--core-mute)]">
+                            · {sess.policyUsed}
+                          </span>
+                        </span>
+                        <span
+                          className="shrink-0 font-mono text-[12px] font-semibold capitalize"
+                          style={{ color: sessionStatusColor(sess.status) }}
+                        >
+                          {sess.status.replace("_", " ")}
+                        </span>
+                      </div>
+
+                      <div className="truncate font-mono text-[12px] text-[var(--core-mute)]">
+                        {sess.sandboxRef ?? "provisioning sandbox..."}
+                      </div>
+
+                      <div className="tabular-nums flex items-center justify-between font-mono text-[11px] text-[var(--core-mute)]">
+                        <span>
+                          {active
+                            ? `TTL ${formatCountdownMs(sess.ttlDeadlineAt - nowMs)}`
+                            : `TTL ${Math.round(sess.ttlSeconds / 60)}m · closed`}
+                        </span>
+                        <span>
+                          {formatUsd(displayCost)}
+                          {sess.costSettled ? " (settled)" : ""}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="core-panel flex flex-col lg:col-span-7">
+            <div className="core-panel-head">
+              <h2 className="core-panel-title">Session inspector</h2>
+              {sessionDetail ? (
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
+                    {isActiveSessionStatus(sessionDetail.session.status)
+                      ? `TTL: ${formatCountdownMs(sessionDetail.session.ttlDeadlineAt - nowMs)}`
+                      : `Closed`}{" "}
+                    · Cost:{" "}
+                    {formatUsd(
+                      sessionDetail.session.settledCostUsd ??
+                        sessionDetail.session.costUsd,
+                    )}
+                  </span>
+                  {isActiveSessionStatus(sessionDetail.session.status) &&
+                    (sessionDetail.session.isOwner ? (
+                      <button
+                        type="button"
+                        className="inline-flex min-h-11 items-center gap-1.5 rounded-[6px] border border-[var(--status-err)] bg-[var(--core-paper)] px-3 font-mono text-[12px] font-semibold text-[var(--status-err)] transition-opacity hover:opacity-80 sm:min-h-8"
+                        disabled={killingSessionId === sessionDetail.session._id}
+                        onClick={() => {
+                          void handleKillSession(sessionDetail.session._id);
+                        }}
+                      >
+                        <OctagonXIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>
+                          {killingSessionId === sessionDetail.session._id
+                            ? "Killing..."
+                            : "Kill session"}
+                        </span>
+                      </button>
+                    ) : (
+                      <Badge variant="outline">Read-only</Badge>
+                    ))}
+                </div>
+              ) : (
+                <span className="font-mono text-[12px] text-[var(--core-mute)]">
+                  Select a session
+                </span>
+              )}
+            </div>
+
+            {!activeSessionId ? (
+              <div className="p-6 text-sm text-[var(--core-mute)]">
+                Stateful sandbox sessions, attached commands, lease TTLs, and
+                streaming stdout/stderr logs appear here once launched.
+              </div>
+            ) : sessionDetail === undefined ? (
+              <div className="flex flex-col gap-3 p-4">
+                <Skeleton className="h-10 w-full" />
+                <Skeleton className="h-48 w-full" />
+              </div>
+            ) : sessionDetail === null ? (
+              <div className="p-6 text-sm text-[var(--core-mute)]">
+                Session record is no longer available.
+              </div>
+            ) : (
+              <div className="flex flex-col gap-4 p-4">
+                {sessionError && (
+                  <Alert variant="destructive">
+                    <AlertDescription>{sessionError}</AlertDescription>
+                  </Alert>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className="font-mono text-sm font-semibold capitalize"
+                      style={{
+                        color: sessionStatusColor(sessionDetail.session.status),
+                      }}
+                    >
+                      {sessionDetail.session.status.replace("_", " ")}
+                    </span>
+                    <Badge variant="outline">
+                      {sessionDetail.session.policyUsed}
+                    </Badge>
+                    {sessionDetail.session.source === "sdk" && (
+                      <Badge variant="secondary">SDK</Badge>
+                    )}
+                    {sessionDetail.session.isByok && (
+                      <Badge variant="outline">BYOK</Badge>
+                    )}
+                    {sessionDetail.session.failureClass && (
+                      <Badge variant="destructive">
+                        {sessionDetail.session.failureClass} failure
+                      </Badge>
+                    )}
+                  </div>
+                  <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
+                    Boot {sessionDetail.session.bootMs}ms · Lease:{" "}
+                    <strong
+                      style={{
+                        color: sessionDetail.leases[0]
+                          ? leaseStatusColor(sessionDetail.leases[0].status)
+                          : "var(--core-mute)",
+                      }}
+                    >
+                      {sessionDetail.leases[0]?.status ?? "pending"}
+                    </strong>
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3.5 py-2.5 font-mono text-[12px] text-[var(--core-mute)]">
+                  <span className="truncate">
+                    Sandbox:{" "}
+                    <strong className="text-[var(--core-fg)]">
+                      {sessionDetail.session.sandboxRef ?? "provisioning"}
+                    </strong>
+                  </span>
+                  <span className="tabular-nums">
+                    Window: {Math.round(sessionDetail.session.ttlSeconds / 60)}m ·{" "}
+                    {sessionDetail.session.costSettled
+                      ? "Usage settled"
+                      : "Estimated cost"}
+                  </span>
+                </div>
+
+                <div className="flex flex-col gap-2">
+                  <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">
+                    Session commands ({sessionDetail.commands.length})
+                  </span>
+                  {sessionDetail.commands.length === 0 ? (
+                    <div className="text-xs text-[var(--core-mute)]">
+                      No commands executed in this session yet.
+                    </div>
+                  ) : (
+                    <div className="flex max-h-48 flex-col gap-2 overflow-y-auto">
+                      {sessionDetail.commands.map((cmd) => (
+                        <div
+                          key={cmd._id}
+                          className="flex flex-col gap-1 rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3.5 py-2 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="flex items-center gap-1.5 font-mono">
+                              <strong className="text-[var(--core-fg)]">
+                                #{cmd.commandNumber}
+                              </strong>
+                              <Badge variant="outline">{cmd.mode}</Badge>
+                              <span
+                                className="font-semibold capitalize"
+                                style={{
+                                  color:
+                                    cmd.status === "succeeded"
+                                      ? "var(--status-ok)"
+                                      : cmd.status === "running" ||
+                                          cmd.status === "queued"
+                                        ? "var(--status-warn)"
+                                        : "var(--status-err)",
+                                }}
+                              >
+                                {cmd.status.replace("_", " ")}
+                              </span>
+                            </span>
+                            <span className="tabular-nums font-mono text-[11px] text-[var(--core-mute)]">
+                              {cmd.mode === "detached" &&
+                              (cmd.status === "running" ||
+                                cmd.status === "queued")
+                                ? `poll ${(cmd.pollIntervalMs / 1000).toFixed(0)}s · `
+                                : ""}
+                              Exit {cmd.exitCode ?? "pending"}
+                            </span>
+                          </div>
+                          <div className="truncate font-mono text-[12px] text-[var(--core-fg)]">
+                            $ {cmd.command}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="core-terminal">
+                  <div className="core-term-head">
+                    <span
+                      className="font-mono text-[12px] font-medium"
+                      style={{ color: "var(--terminal-muted)" }}
+                    >
+                      Session output stream
+                    </span>
+                    <span
+                      className="tabular-nums font-mono text-[11px]"
+                      style={{ color: "var(--terminal-muted)" }}
+                    >
+                      {sessionDetail.logs.length} chunks
+                    </span>
+                  </div>
+
+                  <div
+                    aria-label="Session terminal logs"
+                    className="log-stream-container min-h-48 max-h-80 overflow-y-auto px-3.5 py-3 font-mono text-[12px] leading-relaxed"
+                  >
+                    {sessionDetail.logs.length === 0 ? (
+                      <div style={{ color: "var(--terminal-muted)" }}>
+                        Waiting for session output...
+                      </div>
+                    ) : (
+                      sessionDetail.logs.map((entry) => (
+                        <div
+                          key={entry._id}
+                          className="flex gap-3 py-0.5 break-words"
+                          style={{ color: logStreamColor(entry.stream) }}
+                        >
+                          <span
+                            className="shrink-0"
+                            style={{ color: "var(--terminal-muted)" }}
+                          >
+                            [{entry.stream}]
+                          </span>
+                          <span className="whitespace-pre-wrap">{entry.text}</span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+    </main>
+  );
+}

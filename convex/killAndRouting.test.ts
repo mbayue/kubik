@@ -1,0 +1,919 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api, internal } from "./_generated/api";
+import {
+  ProviderAdapterError,
+  type ExecResult,
+  type ProviderId,
+  type ProviderRegistry,
+  type SandboxProviderAdapter,
+} from "./providers/adapter";
+import {
+  PROVIDER_CATALOG,
+  resetProviderRegistryForTests,
+  setProviderRegistryForTests,
+} from "./providers/registry";
+import {
+  createKubikConvexTest,
+  createMockProviderAdapter,
+  createMockProviderRegistry,
+} from "./test.setup";
+
+function createTestRegistry(
+  overrides: Partial<ProviderRegistry> = {},
+): ProviderRegistry {
+  return createMockProviderRegistry({
+    configured: ["blaxel", "instabox"],
+    adapters: overrides,
+  });
+}
+
+function createControllableAdapter(
+  providerId: ProviderId,
+): {
+  adapter: SandboxProviderAdapter;
+  killByRefCalls: string[];
+  handleKillCalls: string[];
+  waitForExecStarted: () => Promise<void>;
+  resolveExec: (result?: ExecResult) => void;
+} {
+  const descriptor = PROVIDER_CATALOG.find((p) => p.id === providerId)!;
+  const killByRefCalls: string[] = [];
+  const handleKillCalls: string[] = [];
+
+  let notifyExecStarted: (() => void) | null = null;
+  let execStarted = false;
+  const execStartedPromise = new Promise<void>((resolve) => {
+    notifyExecStarted = resolve;
+  });
+
+  let resolvePendingExec: ((res: ExecResult) => void) | null = null;
+
+  const adapter: SandboxProviderAdapter = {
+    descriptor,
+    configured: () => true,
+    async create(spec) {
+      const ref = `${providerId}-ctrl-${spec.attemptNumber}`;
+      return {
+        nativeId: ref,
+        async exec(_command, opts) {
+          opts.onStdout?.("starting long job\n");
+          execStarted = true;
+          notifyExecStarted?.();
+          return await new Promise<ExecResult>((resolve) => {
+            resolvePendingExec = resolve;
+          });
+        },
+        async kill() {
+          handleKillCalls.push(ref);
+        },
+      };
+    },
+    async killByRef(sandboxRef) {
+      killByRefCalls.push(sandboxRef);
+    },
+  };
+
+  return {
+    adapter,
+    killByRefCalls,
+    handleKillCalls,
+    waitForExecStarted: async () => {
+      if (execStarted) return;
+      await execStartedPromise;
+    },
+    resolveExec: (
+      result: ExecResult = {
+        exitCode: 0,
+        stdout: "done\n",
+        stderr: "",
+        durationMs: 100,
+      },
+    ) => {
+      resolvePendingExec?.(result);
+    },
+  };
+}
+
+describe("Ticket 02: Kill Switch and TTL Reaper", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    setProviderRegistryForTests(createTestRegistry());
+  });
+
+  afterEach(() => {
+    resetProviderRegistryForTests();
+    vi.useRealTimers();
+  });
+
+  it("kills an in-flight run immediately, calls killByRef once with exact sandboxRef, and stays idempotent", async () => {
+    const controllable = createControllableAdapter("blaxel");
+    setProviderRegistryForTests(
+      createTestRegistry({ blaxel: controllable.adapter }),
+    );
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    const ownerSecret = "kill-test-owner-secret-1";
+    const runId = await t.mutation(api.runs.submitRun, {
+      command: "sleep 60",
+      providerId: "blaxel",
+      runtime: "bash",
+      ownerSecret,
+    });
+
+    vi.advanceTimersByTime(10);
+    await controllable.waitForExecStarted();
+
+    const runningDetail = await t.query(api.runs.getRunDetail, {
+      runId,
+      ownerSecret,
+    });
+    expect(runningDetail?.run.status).toBe("running");
+    expect(runningDetail?.leases).toHaveLength(1);
+    expect(runningDetail?.leases[0].status).toBe("active");
+    const sandboxRef = runningDetail!.leases[0].sandboxRef;
+
+    const killResult = await t.mutation(api.runs.killRun, {
+      runId,
+      ownerSecret,
+    });
+    expect(killResult).toEqual({ status: "killed", alreadyTerminal: false });
+
+    const secondKill = await t.mutation(api.runs.killRun, {
+      runId,
+      ownerSecret,
+    });
+    expect(secondKill).toEqual({ status: "killed", alreadyTerminal: true });
+
+    const afterKill = await t.query(api.runs.getRunDetail, { runId });
+    expect(afterKill?.run.status).toBe("killed");
+    expect(afterKill?.run.cancelRequestedAt).not.toBeNull();
+    expect(afterKill?.attempts[0].status).toBe("killed");
+    expect(afterKill?.leases[0].status).toBe("killed");
+
+    // Unblock the in-flight exec and advance all timers (including delayed reaper)
+    controllable.resolveExec();
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    const finalDetail = await t.query(api.runs.getRunDetail, { runId });
+    expect(finalDetail?.run.status).toBe("killed");
+    expect(finalDetail?.leases[0].status).toBe("killed");
+    expect(controllable.killByRefCalls).toEqual([sandboxRef]);
+
+    const summary = await t.query(api.runs.getLeaseSummary, {});
+    expect(summary).toEqual({
+      active: 0,
+      released: 0,
+      killed: 1,
+      reaped: 0,
+    });
+  });
+
+  it("reaps an expired active lease via scheduled TTL reaper and ignores a later finally release", async () => {
+    const controllable = createControllableAdapter("blaxel");
+    setProviderRegistryForTests(
+      createTestRegistry({ blaxel: controllable.adapter }),
+    );
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    const runId = await t.mutation(api.runs.submitRun, {
+      command: "sleep 120",
+      providerId: "blaxel",
+      runtime: "bash",
+    });
+
+    vi.advanceTimersByTime(10);
+    await controllable.waitForExecStarted();
+
+    const activeDetail = await t.query(api.runs.getRunDetail, { runId });
+    const sandboxRef = activeDetail!.leases[0].sandboxRef;
+    expect(activeDetail!.leases[0].status).toBe("active");
+
+    // Advance past the 30s TTL + 1s buffer while exec is still hung
+    await vi.advanceTimersByTimeAsync(32_000);
+    // Run the killSandbox action scheduled by the reaper (runAfter(0))
+    await vi.advanceTimersByTimeAsync(50);
+
+    const reapedDetail = await t.query(api.runs.getRunDetail, { runId });
+    expect(reapedDetail?.leases[0].status).toBe("reaped");
+    expect(reapedDetail?.leases[0].reapedAt).not.toBeNull();
+    expect(reapedDetail?.attempts[0].status).toBe("timed_out");
+    expect(reapedDetail?.run.status).toBe("timed_out");
+    expect(controllable.killByRefCalls).toEqual([sandboxRef]);
+
+    // Simulate the hung action waking up and running its finally block
+    controllable.resolveExec();
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    const afterFinally = await t.query(api.runs.getRunDetail, { runId });
+    expect(afterFinally?.leases[0].status).toBe("reaped");
+    expect(afterFinally?.run.status).toBe("timed_out");
+    expect(controllable.killByRefCalls).toEqual([sandboxRef]);
+
+    const summary = await t.query(api.runs.getLeaseSummary, {});
+    expect(summary).toEqual({
+      active: 0,
+      released: 0,
+      killed: 0,
+      reaped: 1,
+    });
+  });
+
+  it("retries transient infra killByRef failures via action-retrier and counts killed lease once", async () => {
+    const controllable = createControllableAdapter("blaxel");
+    let killAttempts = 0;
+    const flakyKillAdapter: SandboxProviderAdapter = {
+      ...controllable.adapter,
+      async killByRef(sandboxRef) {
+        killAttempts += 1;
+        controllable.killByRefCalls.push(sandboxRef);
+        if (killAttempts === 1) {
+          throw new ProviderAdapterError(
+            "blaxel",
+            "infra",
+            "temporary 503 during teardown",
+            503,
+          );
+        }
+      },
+    };
+    setProviderRegistryForTests(
+      createTestRegistry({ blaxel: flakyKillAdapter }),
+    );
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    const ownerSecret = "kill-test-owner-secret-3";
+    const runId = await t.mutation(api.runs.submitRun, {
+      command: "sleep 60",
+      providerId: "blaxel",
+      runtime: "bash",
+      ownerSecret,
+    });
+
+    vi.advanceTimersByTime(10);
+    await controllable.waitForExecStarted();
+
+    const activeDetail = await t.query(api.runs.getRunDetail, { runId });
+    const sandboxRef = activeDetail!.leases[0].sandboxRef;
+
+    await t.mutation(api.runs.killRun, { runId, ownerSecret });
+    controllable.resolveExec();
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    expect(killAttempts).toBe(2);
+    expect(controllable.killByRefCalls).toEqual([sandboxRef, sandboxRef]);
+
+    const summary = await t.query(api.runs.getLeaseSummary, {});
+    expect(summary).toEqual({
+      active: 0,
+      released: 0,
+      killed: 1,
+      reaped: 0,
+    });
+  });
+});
+
+describe("Ticket 03: Routing Policy, Failover, Cooldown, and Route Preview", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    setProviderRegistryForTests(createTestRegistry());
+  });
+
+  afterEach(() => {
+    resetProviderRegistryForTests();
+    vi.useRealTimers();
+  });
+
+  it("updates workspace policy and reflects fastest, cheapest, and failover_chain in reactive Route Preview", async () => {
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const ownerSecret = "routing-test-owner-secret-1";
+
+    const defaultPreview = await t.query(api.routing.getRoutePreview, {});
+    expect(defaultPreview.strategy).toBe("failover_chain");
+    expect(defaultPreview.providerId).toBe("blaxel");
+    expect(defaultPreview.candidates.map((c) => c.providerId)).toEqual([
+      "blaxel",
+      "instabox",
+    ]);
+
+    await t.mutation(api.routing.updateRoutingPolicy, {
+      strategy: "cheapest",
+      chain: ["daytona", "boxd", "blaxel", "instabox"],
+      quickFallbackMs: 2000,
+      ownerSecret,
+    });
+    const cheapestPreview = await t.query(api.routing.getRoutePreview, {
+      ownerSecret,
+    });
+    expect(cheapestPreview.strategy).toBe("cheapest");
+    expect(cheapestPreview.providerId).toBe("instabox");
+
+    await t.mutation(api.routing.updateRoutingPolicy, {
+      strategy: "fastest",
+      chain: ["daytona", "boxd", "blaxel", "instabox"],
+      quickFallbackMs: 2000,
+      ownerSecret,
+    });
+    const fastestPreview = await t.query(api.routing.getRoutePreview, {
+      ownerSecret,
+    });
+    expect(fastestPreview.strategy).toBe("fastest");
+    expect(fastestPreview.providerId).toBe("blaxel");
+
+    await t.mutation(api.routing.updateRoutingPolicy, {
+      strategy: "failover_chain",
+      chain: ["instabox", "blaxel"],
+      quickFallbackMs: 1500,
+      ownerSecret,
+    });
+    const customChainPreview = await t.query(api.routing.getRoutePreview, {
+      ownerSecret,
+    });
+    expect(customChainPreview.providerId).toBe("instabox");
+    expect(customChainPreview.quickFallbackMs).toBe(1500);
+
+    await t.mutation(api.routing.updateRoutingPolicy, {
+      strategy: "failover_chain",
+      chain: ["instabox", "blaxel"],
+      quickFallbackMs: 250,
+      ownerSecret,
+    });
+    const clampedChainPreview = await t.query(api.routing.getRoutePreview, {
+      ownerSecret,
+    });
+    expect(clampedChainPreview.quickFallbackMs).toBe(1500);
+  });
+
+  it("fails over across Attempts on $0 pre-call infra faults, but never fails over on non-zero command exit codes", async () => {
+    const blaxelMock = createMockProviderAdapter("blaxel");
+    setProviderRegistryForTests(
+      createTestRegistry({ blaxel: blaxelMock.adapter }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const ownerSecret = "routing-test-owner-secret-2";
+
+    await t.mutation(api.providers.toggleProviderFault, {
+      providerId: "blaxel",
+      faultMode: "forceBootError",
+      ownerSecret,
+    });
+
+    const failoverRunId = await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      runtime: "bash",
+      ownerSecret,
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    // $0 pre-call guarantee: adapter.create was never called during injected boot error
+    expect(blaxelMock.createCalls).toBe(0);
+
+    const failoverDetail = await t.query(api.runs.getRunDetail, {
+      runId: failoverRunId,
+      ownerSecret,
+    });
+    expect(failoverDetail?.run.status).toBe("succeeded");
+    expect(failoverDetail?.run.selectedProvider).toBe("instabox");
+    expect(failoverDetail?.attempts).toHaveLength(2);
+    expect(failoverDetail?.attempts[0].providerId).toBe("blaxel");
+    expect(failoverDetail?.attempts[0].status).toBe("failed");
+    expect(failoverDetail?.attempts[0].failureClass).toBe("infra");
+    expect(failoverDetail?.attempts[1].providerId).toBe("instabox");
+    expect(failoverDetail?.attempts[1].status).toBe("succeeded");
+
+    // Clear fault on blaxel and run a script that exits 1 (command error)
+    await t.mutation(api.providers.toggleProviderFault, {
+      providerId: "blaxel",
+      faultMode: "none",
+      ownerSecret,
+    });
+
+    const cmdFailRunId = await t.mutation(api.runs.submitRun, {
+      command: "echo failing && exit 1",
+      runtime: "bash",
+      ownerSecret,
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    const cmdFailDetail = await t.query(api.runs.getRunDetail, {
+      runId: cmdFailRunId,
+      ownerSecret,
+    });
+    expect(cmdFailDetail?.run.status).toBe("failed");
+    expect(cmdFailDetail?.run.failureClass).toBe("command");
+    expect(cmdFailDetail?.run.exitCode).toBe(1);
+    expect(cmdFailDetail?.attempts).toHaveLength(1);
+    expect(cmdFailDetail?.attempts[0].providerId).toBe("blaxel");
+
+    // Non-infra command failure clears failure streak rather than degrading provider
+    const providers = await t.query(api.providers.listProviders, {
+      ownerSecret,
+    });
+    const blaxel = providers.find((p) => p.providerId === "blaxel")!;
+    expect(blaxel.consecutiveInfraFailures).toBe(0);
+    expect(blaxel.status).toBe("healthy");
+  });
+
+  it("fails over when pre-call slow boot stalls beyond quickFallbackMs without invoking adapter.create", async () => {
+    const blaxelMock = createMockProviderAdapter("blaxel");
+    setProviderRegistryForTests(
+      createTestRegistry({ blaxel: blaxelMock.adapter }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const ownerSecret = "routing-test-owner-secret-3";
+
+    await t.mutation(api.routing.updateRoutingPolicy, {
+      strategy: "failover_chain",
+      chain: ["blaxel", "instabox"],
+      quickFallbackMs: 1500,
+      ownerSecret,
+    });
+    await t.mutation(api.providers.toggleProviderFault, {
+      providerId: "blaxel",
+      faultMode: "forceSlowBoot",
+      faultSlowBootMs: 3500,
+      ownerSecret,
+    });
+
+    const runId = await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      runtime: "bash",
+      ownerSecret,
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    expect(blaxelMock.createCalls).toBe(0);
+
+    const detail = await t.query(api.runs.getRunDetail, {
+      runId,
+      ownerSecret,
+    });
+    expect(detail?.run.status).toBe("succeeded");
+    expect(detail?.run.selectedProvider).toBe("instabox");
+    expect(detail?.attempts).toHaveLength(2);
+    expect(detail?.attempts[0].providerId).toBe("blaxel");
+    expect(detail?.attempts[0].failureClass).toBe("infra");
+    expect(detail?.attempts[0].errorMessage).toContain("quickFallbackMs");
+    expect(detail?.attempts[1].providerId).toBe("instabox");
+    expect(detail?.attempts[1].status).toBe("succeeded");
+
+    const leaseSummary = await t.query(api.runs.getLeaseSummary, {});
+    expect(leaseSummary.active).toBe(0);
+    expect(leaseSummary.released).toBe(1);
+  });
+
+  it("places a provider into 60s cooldown after 2 consecutive infra failures, supports operator reset, and auto-recovers via scheduled job", async () => {
+    const blaxelDesc = PROVIDER_CATALOG.find((p) => p.id === "blaxel")!;
+    setProviderRegistryForTests(
+      createTestRegistry({
+        blaxel: {
+          descriptor: blaxelDesc,
+          configured: () => true,
+          async create() {
+            throw new ProviderAdapterError(
+              "blaxel",
+              "infra",
+              "Simulated upstream Blaxel 503 outage",
+              503,
+            );
+          },
+          async killByRef() {},
+        },
+      }),
+    );
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const ownerSecret = "routing-test-owner-secret-4";
+
+    // Failure #1 -> degraded, not in cooldown yet
+    await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      runtime: "bash",
+      ownerSecret,
+    });
+    vi.advanceTimersByTime(100);
+    await t.finishInProgressScheduledFunctions();
+
+    let providers = await t.query(api.providers.listProviders, {
+      ownerSecret,
+    });
+    let blaxel = providers.find((p) => p.providerId === "blaxel")!;
+    expect(blaxel.consecutiveInfraFailures).toBe(1);
+    expect(blaxel.inCooldown).toBe(false);
+    expect(blaxel.status).toBe("degraded");
+
+    // Failure #2 -> enters 60s cooldown
+    await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      runtime: "bash",
+      ownerSecret,
+    });
+    vi.advanceTimersByTime(100);
+    await t.finishInProgressScheduledFunctions();
+
+    providers = await t.query(api.providers.listProviders, { ownerSecret });
+    blaxel = providers.find((p) => p.providerId === "blaxel")!;
+    expect(blaxel.consecutiveInfraFailures).toBe(2);
+    expect(blaxel.inCooldown).toBe(true);
+    expect(blaxel.cooldownUntil).not.toBeNull();
+    expect(blaxel.status).toBe("cooldown");
+
+    // Route Preview excludes cooled-down blaxel immediately without Date.now()
+    const previewDuringCooldown = await t.query(api.routing.getRoutePreview, {
+      ownerSecret,
+    });
+    expect(previewDuringCooldown.providerId).toBe("instabox");
+
+    // Operator internal reset clears cooldown immediately
+    await t.mutation(internal.providers.internalResetProviderCooldown, {
+      providerId: "blaxel",
+    });
+    providers = await t.query(api.providers.listProviders, { ownerSecret });
+    blaxel = providers.find((p) => p.providerId === "blaxel")!;
+    expect(blaxel.inCooldown).toBe(false);
+    expect(blaxel.status).toBe("healthy");
+    expect(blaxel.consecutiveInfraFailures).toBe(0);
+
+    const previewAfterReset = await t.query(api.routing.getRoutePreview, {
+      ownerSecret,
+    });
+    expect(previewAfterReset.providerId).toBe("blaxel");
+
+    // Trigger 2 failures again, then verify scheduled internalClearCooldown recovers at +60s
+    await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      runtime: "bash",
+      ownerSecret,
+    });
+    vi.advanceTimersByTime(100);
+    await t.finishInProgressScheduledFunctions();
+
+    await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      runtime: "bash",
+      ownerSecret,
+    });
+    vi.advanceTimersByTime(100);
+    await t.finishInProgressScheduledFunctions();
+
+    providers = await t.query(api.providers.listProviders, { ownerSecret });
+    blaxel = providers.find((p) => p.providerId === "blaxel")!;
+    expect(blaxel.inCooldown).toBe(true);
+
+    // Advance all timers past 60s -> scheduled internalClearCooldown runs
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    providers = await t.query(api.providers.listProviders, { ownerSecret });
+    blaxel = providers.find((p) => p.providerId === "blaxel")!;
+    expect(blaxel.inCooldown).toBe(false);
+    expect(blaxel.cooldownUntil).toBeNull();
+    expect(blaxel.status).toBe("healthy");
+    expect(blaxel.consecutiveInfraFailures).toBe(0);
+  });
+
+  it("keeps cooldown intact on setup failures, guards NaN policy inputs, and aggregates multi-attempt metrics", async () => {
+    let daytonaMode: "infra" | "setup" | "ok" = "infra";
+    const controllableBlaxel = createControllableAdapter("blaxel");
+    const daytonaDescriptor = PROVIDER_CATALOG.find(
+      (p) => p.id === "daytona",
+    )!;
+
+    setProviderRegistryForTests(
+      createTestRegistry({
+        daytona: {
+          descriptor: daytonaDescriptor,
+          configured: () => true,
+          async create() {
+            if (daytonaMode === "infra") {
+              throw new ProviderAdapterError("daytona", "infra", "503", 503);
+            }
+            if (daytonaMode === "setup") {
+              throw new ProviderAdapterError(
+                "daytona",
+                "setup",
+                "401 Unauthorized",
+                401,
+              );
+            }
+            return {
+              nativeId: "dt-ok-1",
+              async exec() {
+                return {
+                  exitCode: 0,
+                  stdout: "ok\n",
+                  stderr: "",
+                  durationMs: 120,
+                };
+              },
+              async kill() {},
+            };
+          },
+          async killByRef() {},
+        },
+        blaxel: controllableBlaxel.adapter,
+      }),
+    );
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const ownerSecret = "routing-test-owner-secret-5";
+
+    // Guard NaN numeric inputs safely
+    const sanitizedPolicy = await t.mutation(api.routing.updateRoutingPolicy, {
+      strategy: "failover_chain",
+      chain: ["daytona", "instabox"],
+      quickFallbackMs: Number.NaN,
+      ownerSecret,
+    });
+    expect(Number.isFinite(sanitizedPolicy.quickFallbackMs)).toBe(true);
+    expect(sanitizedPolicy.quickFallbackMs).toBe(2000);
+
+    await t.mutation(api.providers.toggleProviderFault, {
+      providerId: "blaxel",
+      faultMode: "forceSlowBoot",
+      faultSlowBootMs: Number.NaN,
+      ownerSecret,
+    });
+    const seededProviders = await t.query(api.providers.listProviders, {
+      ownerSecret,
+    });
+    expect(
+      Number.isFinite(
+        seededProviders.find((p) => p.providerId === "blaxel")!
+          .faultSlowBootMs,
+      ),
+    ).toBe(true);
+
+    // Trigger 2 infra failures on daytona -> aggregates failover attempt metrics and enters cooldown
+    const failoverId1 = await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      runtime: "bash",
+      ownerSecret,
+    });
+    vi.advanceTimersByTime(100);
+    await t.finishInProgressScheduledFunctions();
+
+    const aggDetail = await t.query(api.runs.getRunDetail, {
+      runId: failoverId1,
+      ownerSecret,
+    });
+    expect(aggDetail?.attempts).toHaveLength(2);
+    const expectedBootSum =
+      aggDetail!.attempts[0].bootMs + aggDetail!.attempts[1].bootMs;
+    const expectedExecSum =
+      aggDetail!.attempts[0].execMs + aggDetail!.attempts[1].execMs;
+    expect(aggDetail!.run.bootMs).toBe(expectedBootSum);
+    expect(aggDetail!.run.execMs).toBe(expectedExecSum);
+
+    // 2nd infra failure -> daytona enters cooldown
+    await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      providerId: "daytona",
+      runtime: "bash",
+      ownerSecret,
+    });
+    vi.advanceTimersByTime(100);
+    await t.finishInProgressScheduledFunctions();
+
+    let providers = await t.query(api.providers.listProviders, {
+      ownerSecret,
+    });
+    expect(providers.find((p) => p.providerId === "daytona")!.inCooldown).toBe(
+      true,
+    );
+
+    // Setup failure (401) during cooldown must NOT reset inCooldown or mark healthy
+    daytonaMode = "setup";
+    await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      providerId: "daytona",
+      runtime: "bash",
+      ownerSecret,
+    });
+    vi.advanceTimersByTime(100);
+    await t.finishInProgressScheduledFunctions();
+
+    providers = await t.query(api.providers.listProviders, {
+      ownerSecret,
+    });
+    const afterSetup = providers.find((p) => p.providerId === "daytona")!;
+    expect(afterSetup.inCooldown).toBe(true);
+    expect(afterSetup.status).toBe("cooldown");
+
+    // Successful attempt clears cooldown
+    daytonaMode = "ok";
+    await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      providerId: "daytona",
+      runtime: "bash",
+      ownerSecret,
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    providers = await t.query(api.providers.listProviders, {
+      ownerSecret,
+    });
+    const afterOk = providers.find((p) => p.providerId === "daytona")!;
+    expect(afterOk.inCooldown).toBe(false);
+    expect(afterOk.status).toBe("healthy");
+  });
+
+  it("isolates global provider cooldown and metrics from workspace providerFaults and BYOK runs", async () => {
+    const daytonaDesc = PROVIDER_CATALOG.find((p) => p.id === "daytona")!;
+    setProviderRegistryForTests(
+      createTestRegistry({
+        daytona: {
+          descriptor: daytonaDesc,
+          configured: () => true,
+          async create() {
+            throw new ProviderAdapterError(
+              "daytona",
+              "infra",
+              "Personal BYOK quota exceeded",
+              402,
+            );
+          },
+          async killByRef() {},
+        },
+      }),
+    );
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const attackerSecret = "attacker-isolation-secret-16";
+    const victimSecret = "victim-isolation-secret-16ch";
+
+    // Workspace fault injection must NOT put shared providers into global cooldown
+    await t.mutation(api.providers.toggleProviderFault, {
+      providerId: "blaxel",
+      faultMode: "forceBootError",
+      ownerSecret: attackerSecret,
+    });
+    await t.mutation(api.runs.submitRun, {
+      command: "echo fault-1",
+      runtime: "bash",
+      ownerSecret: attackerSecret,
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    await t.mutation(api.runs.submitRun, {
+      command: "echo fault-2",
+      runtime: "bash",
+      ownerSecret: attackerSecret,
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    // Pinned failing BYOK runs must NOT put shared providers into global cooldown
+    await t.action(api.byok.executeRunWithByok, {
+      command: "echo byok-1",
+      runtime: "bash",
+      providerId: "daytona",
+      ownerSecret: attackerSecret,
+      credentials: { daytonaApiKey: "dtn_dummy_123456" },
+    });
+    await t.action(api.byok.executeRunWithByok, {
+      command: "echo byok-2",
+      runtime: "bash",
+      providerId: "daytona",
+      ownerSecret: attackerSecret,
+      credentials: { daytonaApiKey: "dtn_dummy_123456" },
+    });
+
+    const victimProviders = await t.query(api.providers.listProviders, {
+      ownerSecret: victimSecret,
+    });
+    for (const p of victimProviders) {
+      expect(p.inCooldown).toBe(false);
+      expect(p.consecutiveInfraFailures).toBe(0);
+    }
+    const victimPreview = await t.query(api.routing.getRoutePreview, {
+      ownerSecret: victimSecret,
+    });
+    expect(victimPreview.providerId).not.toBeNull();
+  });
+
+  it("awaits late-settling quickFallbackMs cleanup and enqueues killRetrier on kill failure before action return", async () => {
+    const daytonaDesc = PROVIDER_CATALOG.find((p) => p.id === "daytona")!;
+    const handleKillCalls: string[] = [];
+    const killByRefCalls: string[] = [];
+
+    setProviderRegistryForTests(
+      createTestRegistry({
+        daytona: {
+          descriptor: daytonaDesc,
+          configured: () => true,
+          async create() {
+            await new Promise((resolve) => setTimeout(resolve, 2500));
+            return {
+              nativeId: "late-daytona-1",
+              async exec() {
+                return { exitCode: 0, stdout: "late", stderr: "", durationMs: 1 };
+              },
+              async kill() {
+                handleKillCalls.push("late-daytona-1");
+                throw new ProviderAdapterError("daytona", "infra", "503", 503);
+              },
+            };
+          },
+          async killByRef(ref) {
+            killByRefCalls.push(ref);
+          },
+        },
+      }),
+    );
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const ownerSecret = "quickfallback-late-kill-secret-1";
+
+    await t.mutation(api.routing.updateRoutingPolicy, {
+      strategy: "failover_chain",
+      chain: ["daytona", "blaxel"],
+      quickFallbackMs: 1500,
+      ownerSecret,
+    });
+
+    await t.mutation(api.runs.submitRun, {
+      command: "echo fallback",
+      runtime: "bash",
+      ownerSecret,
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    expect(handleKillCalls).toEqual(["late-daytona-1"]);
+    expect(killByRefCalls).toEqual(["late-daytona-1"]);
+  });
+
+  it("never fails over or increments infra failures when a guest command times out", async () => {
+    const daytonaDesc = PROVIDER_CATALOG.find((p) => p.id === "daytona")!;
+    const blaxelMock = createMockProviderAdapter("blaxel");
+
+    setProviderRegistryForTests(
+      createTestRegistry({
+        daytona: {
+          descriptor: daytonaDesc,
+          configured: () => true,
+          async create() {
+            return {
+              nativeId: "dt-cmd-timeout-1",
+              async exec() {
+                throw new ProviderAdapterError(
+                  "daytona",
+                  "command",
+                  "Daytona command timed out after 5s",
+                  408,
+                );
+              },
+              async kill() {},
+            };
+          },
+          async killByRef() {},
+        },
+        blaxel: blaxelMock.adapter,
+      }),
+    );
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const ownerSecret = "cmd-timeout-no-failover-16";
+
+    await t.mutation(api.routing.updateRoutingPolicy, {
+      strategy: "failover_chain",
+      chain: ["daytona", "blaxel"],
+      quickFallbackMs: 2000,
+      ownerSecret,
+    });
+
+    const runId = await t.mutation(api.runs.submitRun, {
+      command: "sleep 30",
+      runtime: "bash",
+      timeoutSeconds: 5,
+      ownerSecret,
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    const detail = await t.query(api.runs.getRunDetail, {
+      runId,
+      ownerSecret,
+    });
+    expect(detail?.run.status).toBe("failed");
+    expect(detail?.run.failureClass).toBe("command");
+    expect(detail?.attempts).toHaveLength(1);
+    expect(blaxelMock.createCalls).toBe(0);
+
+    const providers = await t.query(api.providers.listProviders, {
+      ownerSecret,
+    });
+    const daytona = providers.find((p) => p.providerId === "daytona")!;
+    expect(daytona.consecutiveInfraFailures).toBe(0);
+    expect(daytona.inCooldown).toBe(false);
+  });
+});

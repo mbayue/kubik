@@ -1,0 +1,350 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { env } from "../_generated/server";
+import { estimateRunCostUsd, ProviderAdapterError } from "./adapter";
+import {
+  classifyDaytonaError,
+  createDaytonaAdapter,
+  DAYTONA_DESCRIPTOR,
+  type DaytonaClientLike,
+  type DaytonaSandboxLike,
+} from "./daytona";
+
+const mutableEnv = env as Record<string, string | undefined>;
+const ORIGINAL_DAYTONA_KEY = mutableEnv.DAYTONA_API_KEY;
+
+afterEach(() => {
+  if (ORIGINAL_DAYTONA_KEY === undefined) {
+    delete mutableEnv.DAYTONA_API_KEY;
+  } else {
+    mutableEnv.DAYTONA_API_KEY = ORIGINAL_DAYTONA_KEY;
+  }
+});
+
+describe("Daytona adapter (Ticket 05)", () => {
+  it("detects configured status from env var or BYOK credentials without mutating env", () => {
+    delete mutableEnv.DAYTONA_API_KEY;
+    const adapter = createDaytonaAdapter();
+
+    expect(adapter.configured()).toBe(false);
+    expect(adapter.configured({ daytonaApiKey: "dt_user_key" })).toBe(true);
+
+    mutableEnv.DAYTONA_API_KEY = "dt_shared_key";
+    expect(adapter.configured()).toBe(true);
+  });
+
+  it("sets kubik-create tag + autoStop/autoDelete safety nets and cleans up orphans when create throws mid-boot", async () => {
+    let createdTag = "";
+    const orphanDeleted = vi.fn(async () => {});
+    const createMock = vi.fn(async (params?: {
+      labels?: Record<string, string>;
+      autoStopInterval?: number;
+      autoDeleteInterval?: number;
+      ttlMinutes?: number;
+      ephemeral?: boolean;
+    }) => {
+      expect(params?.autoStopInterval).toBe(1);
+      expect(params?.autoDeleteInterval).toBe(1);
+      expect(params?.ttlMinutes).toBe(1);
+      expect(params?.ephemeral).toBe(true);
+      createdTag = params?.labels?.["kubik-create"] ?? "";
+      expect(createdTag.length).toBeGreaterThan(10);
+      const err = Object.assign(new Error("Boot failed mid-provision"), {
+        statusCode: 503,
+      });
+      throw err;
+    });
+
+    const listMock = vi.fn(function (query?: {
+      labels?: Record<string, string>;
+    }) {
+      expect(query?.labels?.["kubik-create"]).toBe(createdTag);
+      async function* iter(): AsyncGenerator<DaytonaSandboxLike> {
+        yield {
+          id: "sbx-orphan-1",
+          process: {
+            executeCommand: async () => ({ exitCode: 0, result: "" }),
+          },
+          fs: { downloadFile: async () => "" },
+          delete: orphanDeleted,
+        };
+      }
+      return iter();
+    });
+
+    const mockClient: DaytonaClientLike = {
+      create: createMock,
+      get: vi.fn(),
+      list: listMock,
+    };
+
+    const adapter = createDaytonaAdapter(async () => mockClient);
+
+    let thrown: unknown;
+    try {
+      await adapter.create(
+        { runId: "run_abc123", attemptNumber: 1, timeoutSeconds: 30 },
+        { daytonaApiKey: "dt_byok" },
+      );
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(ProviderAdapterError);
+    expect((thrown as ProviderAdapterError).failureClass).toBe("infra");
+    expect((thrown as ProviderAdapterError).status).toBe(503);
+    expect(listMock).toHaveBeenCalledTimes(1);
+    expect(orphanDeleted).toHaveBeenCalledTimes(1);
+  });
+
+  it("captures separated stdout and stderr via session streaming, preserves non-zero exit codes, and kills cleanly", async () => {
+    const deleteSessionMock = vi.fn(async () => {});
+    const sandboxDeleteMock = vi.fn(async () => {});
+
+    const fakeSandbox: DaytonaSandboxLike = {
+      id: "dt-sbx-stream-1",
+      process: {
+        executeCommand: vi.fn(),
+        createSession: vi.fn(async () => {}),
+        executeSessionCommand: vi.fn(async () => ({ cmdId: "cmd-1" })),
+        getSessionCommandLogs: vi.fn(
+          async (_session, _cmdId, onStdout, onStderr) => {
+            onStdout("Linux daytona\n");
+            onStderr("warning line\n");
+          },
+        ),
+        getSessionCommand: vi.fn(async () => ({ exitCode: 2 })),
+        deleteSession: deleteSessionMock,
+      },
+      fs: {
+        downloadFile: vi.fn(async () => ""),
+      },
+      delete: sandboxDeleteMock,
+    };
+
+    const adapter = createDaytonaAdapter(async () => ({
+      create: async () => fakeSandbox,
+      get: async () => fakeSandbox,
+      list: async function* () {},
+    }));
+
+    const handle = await adapter.create(
+      { runId: "run_1", attemptNumber: 1, timeoutSeconds: 30 },
+      { daytonaApiKey: "dt_test" },
+    );
+
+    const stdoutChunks: string[] = [];
+    const stderrChunks: string[] = [];
+    const res = await handle.exec("echo hi && echo warn >&2 && exit 2", {
+      timeoutSeconds: 30,
+      onStdout: (c) => stdoutChunks.push(c),
+      onStderr: (c) => stderrChunks.push(c),
+    });
+
+    expect(res.exitCode).toBe(2);
+    expect(res.stdout).toBe("Linux daytona\n");
+    expect(res.stderr).toBe("warning line\n");
+    expect(stdoutChunks).toEqual(["Linux daytona\n"]);
+    expect(stderrChunks).toEqual(["warning line\n"]);
+    expect(deleteSessionMock).toHaveBeenCalledTimes(1);
+
+    await handle.kill();
+    expect(sandboxDeleteMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("separates stderr via temp-file download fallback when streaming callbacks are omitted", async () => {
+    const execCmdMock = vi.fn(async (cmd: string) => {
+      if (cmd.startsWith("rm -f")) {
+        return { exitCode: 0, result: "" };
+      }
+      return { exitCode: 0, result: "hello stdout\n" };
+    });
+
+    const fakeSandbox: DaytonaSandboxLike = {
+      id: "dt-sbx-fallback-1",
+      process: {
+        executeCommand: execCmdMock,
+      },
+      fs: {
+        downloadFile: vi.fn(async () =>
+          new TextEncoder().encode("captured stderr\n"),
+        ),
+      },
+      delete: vi.fn(async () => {}),
+    };
+
+    const adapter = createDaytonaAdapter(async () => ({
+      create: async () => fakeSandbox,
+      get: async () => fakeSandbox,
+      list: async function* () {},
+    }));
+
+    const handle = await adapter.create(
+      { runId: "run_2", attemptNumber: 1, timeoutSeconds: 30 },
+      { daytonaApiKey: "dt_test" },
+    );
+
+    const res = await handle.exec("echo hello && echo err >&2", {
+      timeoutSeconds: 30,
+    });
+    expect(res.exitCode).toBe(0);
+    expect(res.stdout).toBe("hello stdout\n");
+    expect(res.stderr).toBe("captured stderr\n");
+    expect(execCmdMock.mock.calls[0][0]).toContain("/tmp/kubik-stderr-");
+  });
+
+  it("classifies 408 timeout, 429, 402, and 5xx as infra, while 400/401/403/404/422 are setup", () => {
+    const timeoutErr = Object.assign(new Error("Command execution timeout"), {
+      name: "DaytonaProcessExecutionTimeoutError",
+      statusCode: 408,
+    });
+    expect(classifyDaytonaError(timeoutErr)).toMatchObject({
+      providerId: "daytona",
+      failureClass: "infra",
+      status: 408,
+    });
+
+    for (const status of [402, 429, 500, 503]) {
+      expect(
+        classifyDaytonaError(Object.assign(new Error("boom"), { statusCode: status }))
+          .failureClass,
+      ).toBe("infra");
+    }
+
+    for (const status of [400, 401, 403, 404, 422]) {
+      expect(
+        classifyDaytonaError(Object.assign(new Error("bad"), { statusCode: status }))
+          .failureClass,
+      ).toBe("setup");
+    }
+  });
+
+  it("treats killByRef 404 as idempotent success and rethrows transient 503 as infra", async () => {
+    let mode: "404" | "503" = "404";
+    const adapter = createDaytonaAdapter(async () => ({
+      create: vi.fn(),
+      list: async function* () {},
+      get: async () => {
+        if (mode === "404") {
+          throw Object.assign(new Error("Not found"), { statusCode: 404 });
+        }
+        throw Object.assign(new Error("Upstream unavailable"), { statusCode: 503 });
+      },
+    }));
+
+    await expect(
+      adapter.killByRef("missing-ref", { daytonaApiKey: "dt_test" }),
+    ).resolves.toBeUndefined();
+
+    mode = "503";
+    await expect(
+      adapter.killByRef("transient-ref", { daytonaApiKey: "dt_test" }),
+    ).rejects.toMatchObject({
+      providerId: "daytona",
+      failureClass: "infra",
+      status: 503,
+    });
+  });
+
+  it("calculates Daytona default snapshot pricing accurately ($0.0666/hr with 1s min)", () => {
+    expect(DAYTONA_DESCRIPTOR.pricing.hourlyUsd).toBe(0.0666);
+    expect(estimateRunCostUsd(DAYTONA_DESCRIPTOR, 100)).toBe(0.000019);
+    expect(estimateRunCostUsd(DAYTONA_DESCRIPTOR, 3_600_000)).toBe(0.0666);
+  });
+
+  it("supports Session create/connect, detached poll with UTF-8 split safety, file I/O, and live setTtl renewal", async () => {
+    const deleteSessionMock = vi.fn(async () => {});
+    const setTtlMock = vi.fn(async () => {});
+    const refreshActivityMock = vi.fn(async () => {});
+    const uploadFileMock = vi.fn(async () => {});
+    const createFolderMock = vi.fn(async () => {});
+
+    let cmdDone = false;
+    const fakeSandbox: DaytonaSandboxLike = {
+      id: "dt-sess-1",
+      process: {
+        executeCommand: vi.fn(async () => ({ exitCode: 0, result: "" })),
+        createSession: vi.fn(async () => {}),
+        executeSessionCommand: vi.fn(async () => ({ cmdId: "dt-cmd-9" })),
+        getSessionCommand: vi.fn(async () => (cmdDone ? { exitCode: 0 } : {})),
+        getSessionCommandLogs: vi.fn(async () => ({
+          stdout: cmdDone ? "step1 🚀\nstep2 ok\n" : "step1 🚀",
+          stderr: cmdDone ? "warn\n" : "",
+        })),
+        deleteSession: deleteSessionMock,
+      },
+      fs: {
+        uploadFile: uploadFileMock,
+        downloadFile: vi.fn(async () => new TextEncoder().encode("hello file")),
+        createFolder: createFolderMock,
+      },
+      setTtl: setTtlMock,
+      refreshActivity: refreshActivityMock,
+      delete: vi.fn(async () => {}),
+    };
+
+    const createMock = vi.fn(async () => fakeSandbox);
+    const getMock = vi.fn(async () => fakeSandbox);
+
+    const adapter = createDaytonaAdapter(async () => ({
+      create: createMock,
+      get: getMock,
+      list: async function* () {},
+    }));
+
+    const sessionHandle = await adapter.createSessionSandbox!(
+      {
+        sessionId: "sess_dt_1",
+        ttlSeconds: 3600,
+        maxTtlSeconds: 14400,
+        attemptNumber: 1,
+      },
+      { daytonaApiKey: "dt_test" },
+    );
+    expect(sessionHandle.nativeId).toBe("dt-sess-1");
+    expect(createMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ttlMinutes: 60,
+        ephemeral: true,
+        autoStopInterval: 0,
+      }),
+    );
+
+    const connected = await adapter.connectSessionSandbox!(
+      "dt-sess-1",
+      { daytonaApiKey: "dt_test" },
+    );
+    expect(getMock).toHaveBeenCalledWith("dt-sess-1");
+
+    await connected.writeFile("/workspace/app.txt", new TextEncoder().encode("abc"));
+    expect(uploadFileMock).toHaveBeenCalledTimes(1);
+    const readBytes = await connected.readFile("/workspace/app.txt", 1024);
+    expect(new TextDecoder().decode(readBytes)).toBe("hello file");
+
+    const started = await connected.startDetached("echo step1", { cmdId: "c1" });
+    const poll1 = await connected.pollDetached(started.remoteCommandRef, {
+      stdoutOffset: 0,
+      stderrOffset: 0,
+      maxBytes: 256 * 1024,
+    });
+    expect(poll1.status).toBe("running");
+    expect(poll1.stdoutChunk).toBe("step1 🚀");
+    expect(deleteSessionMock).not.toHaveBeenCalled();
+
+    cmdDone = true;
+    const poll2 = await connected.pollDetached(started.remoteCommandRef, {
+      stdoutOffset: poll1.nextStdoutOffset,
+      stderrOffset: poll1.nextStderrOffset,
+      maxBytes: 256 * 1024,
+    });
+    expect(poll2.status).toBe("exited");
+    expect(poll2.exitCode).toBe(0);
+    expect(poll2.stdoutChunk).toBe("\nstep2 ok\n");
+    expect(poll2.stderrChunk).toBe("warn\n");
+    expect(deleteSessionMock).toHaveBeenCalledTimes(1);
+
+    const renewed = await connected.renewTtl(7200);
+    expect(renewed.providerRenewed).toBe(true);
+    expect(refreshActivityMock).toHaveBeenCalledTimes(1);
+    expect(setTtlMock).toHaveBeenCalledWith(120);
+  });
+});

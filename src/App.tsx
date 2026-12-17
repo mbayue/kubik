@@ -1,0 +1,188 @@
+import { Suspense, lazy, useEffect, useMemo, useState } from "react";
+import { AppFooter } from "@/components/AppFooter";
+import { LandingPage } from "@/components/LandingPage";
+import { TopNav, type AppView } from "@/components/TopNav";
+import { Skeleton } from "@/components/ui/skeleton";
+import {
+  clearSessionByok,
+  getActiveByokProviders,
+  readSessionByok,
+  writeSessionByok,
+  type SessionByokCredentials,
+} from "@/lib/byok";
+import { applyTheme, readStoredTheme, type KubikTheme } from "@/lib/theme";
+
+const MissionControl = lazy(() =>
+  import("@/components/MissionControl").then((module) => ({
+    default: module.MissionControl,
+  })),
+);
+const RacePlayground = lazy(() =>
+  import("@/components/RacePlayground").then((module) => ({
+    default: module.RacePlayground,
+  })),
+);
+const RoutingSdkView = lazy(() =>
+  import("@/components/RoutingSdkView").then((module) => ({
+    default: module.RoutingSdkView,
+  })),
+);
+const ByokDrawer = lazy(() =>
+  import("@/components/ByokDrawer").then((module) => ({
+    default: module.ByokDrawer,
+  })),
+);
+
+function WorkspaceFallback() {
+  return (
+    <main id="main-content" className="core-wrap flex flex-col gap-5 py-8">
+      <Skeleton className="h-10 w-64" />
+      <Skeleton className="h-32 w-full" />
+      <Skeleton className="h-80 w-full" />
+    </main>
+  );
+}
+
+function parsePathToView(pathname: string): AppView {
+  if (pathname.startsWith("/race")) {
+    return "race";
+  }
+  if (pathname.startsWith("/routing")) {
+    return "routing";
+  }
+  if (pathname.startsWith("/console")) {
+    return "console";
+  }
+  return "landing";
+}
+
+function viewToPath(view: AppView): string {
+  switch (view) {
+    case "landing":
+      return "/";
+    case "race":
+      return "/race";
+    case "routing":
+      return "/routing";
+    case "console":
+      return "/console";
+  }
+}
+
+export default function App() {
+  const [theme, setTheme] = useState<KubikTheme>(() => readStoredTheme());
+  const [activeView, setActiveView] = useState<AppView>(() =>
+    typeof window === "undefined"
+      ? "landing"
+      : parsePathToView(window.location.pathname),
+  );
+  const [byokCredentials, setByokCredentials] =
+    useState<SessionByokCredentials>(() => readSessionByok());
+  const [drawerOpen, setDrawerOpen] = useState(false);
+
+  const byokProviders = useMemo(
+    () => getActiveByokProviders(byokCredentials),
+    [byokCredentials],
+  );
+
+  useEffect(() => {
+    function handlePopState() {
+      setActiveView(parsePathToView(window.location.pathname));
+    }
+    window.addEventListener("popstate", handlePopState);
+    return () => {
+      window.removeEventListener("popstate", handlePopState);
+    };
+  }, []);
+
+  function handleToggleTheme() {
+    const next: KubikTheme = theme === "dark" ? "light" : "dark";
+    applyTheme(next);
+    setTheme(next);
+  }
+
+  function handleNavigate(view: AppView) {
+    const targetPath = viewToPath(view);
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState(null, "", targetPath);
+    }
+    setActiveView(view);
+    window.scrollTo({ top: 0, behavior: "auto" });
+  }
+
+  function handleSaveByok(next: SessionByokCredentials) {
+    const saved = writeSessionByok(next);
+    setByokCredentials(saved);
+    setDrawerOpen(false);
+  }
+
+  function handleClearByok() {
+    const cleared = clearSessionByok();
+    setByokCredentials(cleared);
+  }
+
+  return (
+    <div className="flex min-h-dvh flex-col bg-background text-foreground">
+      <TopNav
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
+        activeView={activeView}
+        onNavigate={handleNavigate}
+        byokCount={byokProviders.length}
+        onOpenByok={() => {
+          setDrawerOpen(true);
+        }}
+      />
+
+      <div className="flex-1">
+        {activeView === "landing" ? (
+          <LandingPage
+            theme={theme}
+            byokCredentials={byokCredentials}
+            onNavigate={handleNavigate}
+            onOpenByok={() => {
+              setDrawerOpen(true);
+            }}
+          />
+        ) : (
+          <Suspense fallback={<WorkspaceFallback />}>
+            {activeView === "race" ? (
+              <RacePlayground byokCredentials={byokCredentials} />
+            ) : activeView === "routing" ? (
+              <RoutingSdkView byokCredentials={byokCredentials} />
+            ) : (
+              <MissionControl
+                byokCredentials={byokCredentials}
+                onOpenByok={() => {
+                  setDrawerOpen(true);
+                }}
+              />
+            )}
+          </Suspense>
+        )}
+      </div>
+
+      <AppFooter
+        activeView={activeView}
+        onNavigate={handleNavigate}
+        onOpenByok={() => {
+          setDrawerOpen(true);
+        }}
+      />
+
+      {drawerOpen && (
+        <Suspense fallback={null}>
+          <ByokDrawer
+            open={drawerOpen}
+            credentials={byokCredentials}
+            onSave={handleSaveByok}
+            onClear={handleClearByok}
+            onClose={() => {
+              setDrawerOpen(false);
+            }}
+          />
+        </Suspense>
+      )}
+    </div>
+  );
+}

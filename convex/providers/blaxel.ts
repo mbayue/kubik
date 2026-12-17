@@ -1,0 +1,974 @@
+import { env } from "../_generated/server";
+import {
+  assertRemoteByteCountWithinLimit,
+  ProviderAdapterError,
+  type DetachedPollOptions,
+  type DetachedPollResult,
+  type DetachedStartResult,
+  type ExecOptions,
+  type ExecResult,
+  type ProviderCredentials,
+  type ProviderDescriptor,
+  type SandboxCreateSpec,
+  type SandboxHandle,
+  type SandboxProviderAdapter,
+  type SessionCreateSpec,
+  type SessionExecOptions,
+  type SessionSandboxHandle,
+} from "./adapter";
+import {
+  assertSafeSandboxPath,
+  createTarGz,
+  extractTarGz,
+  shellQuote,
+} from "./archive";
+import { PROVIDER_CATALOG } from "./registry";
+import { decodeUtf8BoundarySafe } from "./utf8";
+
+export const BLAXEL_DESCRIPTOR: ProviderDescriptor = PROVIDER_CATALOG.find(
+  (p) => p.id === "blaxel",
+)!;
+
+export function computeBlaxelMemoryGb(vcpu: number, memoryGb: number): number {
+  return Math.max(memoryGb, vcpu * 2);
+}
+
+export interface BlaxelProcessResponseLike {
+  pid?: string;
+  name?: string;
+  status?: string;
+  exitCode?: number | null;
+  stdout?: string | null;
+  stderr?: string | null;
+}
+
+export interface BlaxelSandboxLike {
+  metadata?: { name?: string };
+  process: {
+    exec(req: {
+      name?: string;
+      command: string;
+      workingDir?: string;
+      timeout?: number;
+      keepAlive?: boolean;
+      waitForCompletion?: boolean;
+      onStdout?: (chunk: string) => void;
+      onStderr?: (chunk: string) => void;
+    }): Promise<BlaxelProcessResponseLike>;
+    wait(
+      identifier: string,
+      opts?: { maxWait?: number },
+    ): Promise<BlaxelProcessResponseLike>;
+    get?(identifier: string): Promise<BlaxelProcessResponseLike>;
+    logs?(
+      identifier: string,
+      type?: "stdout" | "stderr" | "all",
+    ): Promise<string>;
+    kill?(identifier: string): Promise<unknown>;
+  };
+  fs?: {
+    writeBinary(path: string, content: Uint8Array | Buffer): Promise<unknown>;
+    readBinary(path: string): Promise<Blob | Uint8Array | ArrayBuffer>;
+  };
+  delete(): Promise<unknown>;
+}
+
+export interface BlaxelSdkLike {
+  initialize(config: { apiKey?: string; workspace?: string }): void;
+  clearCredentials?(): void;
+  SandboxInstance: {
+    create(config: {
+      name?: string;
+      image?: string;
+      memory?: number;
+      region?: string;
+      ttl?: string;
+      envs?: Array<{ name: string; value: string }>;
+      labels?: Record<string, string>;
+    }): Promise<BlaxelSandboxLike>;
+    get?(sandboxName: string): Promise<BlaxelSandboxLike>;
+    updateTtl?(sandboxName: string, ttl: string | null): Promise<unknown>;
+    delete(sandboxName: string): Promise<unknown>;
+    list?: () => Promise<unknown>;
+  };
+}
+
+export type BlaxelSdkFactory = () => Promise<BlaxelSdkLike>;
+
+interface ResolvedBlaxelCredentials {
+  apiKey: string;
+  workspace: string;
+  isByok: boolean;
+}
+
+let activeSharedReaders = 0;
+let exclusivesPending = 0;
+let credentialQueue: Promise<void> = Promise.resolve();
+const sharedDrainWaiters: Array<() => void> = [];
+
+function resolveBlaxelCredentials(
+  creds?: ProviderCredentials,
+): ResolvedBlaxelCredentials | null {
+  const byokKey = creds?.blaxelApiKey?.trim();
+  const byokWorkspace = creds?.blaxelWorkspace?.trim();
+
+  if (byokKey && byokWorkspace) {
+    const envKey = env.BL_API_KEY?.trim();
+    const envWorkspace = env.BL_WORKSPACE?.trim();
+    const isByok = byokKey !== envKey || byokWorkspace !== envWorkspace;
+    return { apiKey: byokKey, workspace: byokWorkspace, isByok };
+  }
+  if (creds?.byokOnly) {
+    return null;
+  }
+
+  const envKey = env.BL_API_KEY?.trim();
+  const envWorkspace = env.BL_WORKSPACE?.trim();
+  if (envKey && envWorkspace) {
+    return { apiKey: envKey, workspace: envWorkspace, isByok: false };
+  }
+  return null;
+}
+
+async function withBlaxelCredentials<T>(
+  sdk: BlaxelSdkLike,
+  resolved: ResolvedBlaxelCredentials,
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (!resolved.isByok) {
+    while (exclusivesPending > 0) {
+      await credentialQueue;
+    }
+    activeSharedReaders += 1;
+    try {
+      sdk.initialize({
+        apiKey: resolved.apiKey,
+        workspace: resolved.workspace,
+      });
+      return await fn();
+    } finally {
+      activeSharedReaders -= 1;
+      if (activeSharedReaders === 0) {
+        while (sharedDrainWaiters.length > 0) {
+          sharedDrainWaiters.shift()?.();
+        }
+      }
+    }
+  }
+
+  exclusivesPending += 1;
+  const prevQueue = credentialQueue;
+  let releaseQueue!: () => void;
+  credentialQueue = new Promise<void>((resolve) => {
+    releaseQueue = resolve;
+  });
+
+  await prevQueue;
+  while (activeSharedReaders > 0) {
+    await new Promise<void>((resolve) => sharedDrainWaiters.push(resolve));
+  }
+
+  try {
+    sdk.initialize({
+      apiKey: resolved.apiKey,
+      workspace: resolved.workspace,
+    });
+    return await fn();
+  } finally {
+    const defaultKey = env.BL_API_KEY?.trim();
+    const defaultWorkspace = env.BL_WORKSPACE?.trim();
+    if (defaultKey && defaultWorkspace) {
+      sdk.initialize({ apiKey: defaultKey, workspace: defaultWorkspace });
+    } else {
+      sdk.initialize({ apiKey: "", workspace: "" });
+      sdk.clearCredentials?.();
+    }
+    exclusivesPending -= 1;
+    releaseQueue();
+  }
+}
+
+function extractStatus(err: unknown): number | undefined {
+  if (!err || typeof err !== "object") return undefined;
+  const record = err as Record<string, unknown>;
+  if (typeof record.status === "number") return record.status;
+  if (typeof record.statusCode === "number") return record.statusCode;
+  if (typeof record.status_code === "number") return record.status_code;
+  if (typeof record.code === "number") return record.code;
+  if (record.response && typeof record.response === "object") {
+    const resp = record.response as Record<string, unknown>;
+    if (typeof resp.status === "number") return resp.status;
+  }
+  const message =
+    typeof record.message === "string"
+      ? record.message
+      : typeof record.error === "string"
+        ? record.error
+        : "";
+  const match = /\b(?:HTTP|status(?:\s+code)?|failed with)\s+(\d{3})\b/i.exec(
+    message,
+  );
+  return match ? Number(match[1]) : undefined;
+}
+
+function extractMessage(err: unknown): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (err && typeof err === "object") {
+    const record = err as Record<string, unknown>;
+    if (typeof record.message === "string" && record.message) {
+      return record.message;
+    }
+    if (typeof record.error === "string" && record.error) {
+      return record.error;
+    }
+    if (typeof record.reason === "string" && record.reason) {
+      return record.reason;
+    }
+    try {
+      return JSON.stringify(record);
+    } catch {
+      return "Blaxel sandbox error";
+    }
+  }
+  return String(err);
+}
+
+export function classifyBlaxelError(err: unknown): ProviderAdapterError {
+  if (err instanceof ProviderAdapterError) {
+    return err;
+  }
+
+  const status = extractStatus(err);
+  const message = extractMessage(err);
+
+  if (status === 422 && /timed?\s*out/i.test(message)) {
+    return new ProviderAdapterError("blaxel", "infra", message, 422);
+  }
+
+  if (/timed?\s*out/i.test(message)) {
+    return new ProviderAdapterError("blaxel", "infra", message, status ?? 408);
+  }
+
+  if (
+    status === 402 ||
+    status === 429 ||
+    (status !== undefined && status >= 500)
+  ) {
+    return new ProviderAdapterError("blaxel", "infra", message, status);
+  }
+
+  if (
+    status === 400 ||
+    status === 401 ||
+    status === 403 ||
+    status === 404 ||
+    status === 422
+  ) {
+    return new ProviderAdapterError("blaxel", "setup", message, status);
+  }
+
+  return new ProviderAdapterError("blaxel", "infra", message, status);
+}
+
+async function defaultBlaxelSdkFactory(): Promise<BlaxelSdkLike> {
+  const core = await import("@blaxel/core");
+  return {
+    initialize: (config) => core.initialize(config),
+    clearCredentials: () => {
+      (core.settings as { credentials?: unknown }).credentials = null;
+    },
+    SandboxInstance: core.SandboxInstance as unknown as BlaxelSdkLike["SandboxInstance"],
+  };
+}
+
+function buildSandboxName(runId: string, attemptNumber: number): string {
+  const cleanRun = runId
+    .slice(-8)
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "x");
+  const suffix = globalThis.crypto
+    .randomUUID()
+    .replace(/[^a-z0-9]/g, "")
+    .slice(0, 8);
+  return `kubik-${cleanRun}-${attemptNumber}-${suffix}`.slice(0, 48);
+}
+
+const blaxelTextEncoder = new TextEncoder();
+
+async function toBytesFromBlaxelRead(
+  data: Blob | Uint8Array | ArrayBuffer,
+): Promise<Uint8Array> {
+  if (data instanceof Uint8Array) {
+    return data;
+  }
+  if (data instanceof ArrayBuffer) {
+    return new Uint8Array(data);
+  }
+  const buf = await data.arrayBuffer();
+  return new Uint8Array(buf);
+}
+
+function buildBlaxelSessionHandle(
+  sdk: BlaxelSdkLike,
+  resolved: ResolvedBlaxelCredentials,
+  sandbox: BlaxelSandboxLike,
+  nativeId: string,
+): SessionSandboxHandle {
+  const execForeground = async (
+    command: string,
+    opts: SessionExecOptions,
+  ): Promise<ExecResult> => {
+    const startedAt = Date.now();
+    const timeoutSeconds = Math.max(1, opts.timeoutSeconds);
+    const safeWorkingDir = opts.cwd?.trim()
+      ? assertSafeSandboxPath(opts.cwd)
+      : undefined;
+    let processResult: BlaxelProcessResponseLike;
+
+    try {
+      processResult = await withBlaxelCredentials(sdk, resolved, async () => {
+        let res = await sandbox.process.exec({
+          command,
+          ...(safeWorkingDir ? { workingDir: safeWorkingDir } : {}),
+          timeout: timeoutSeconds,
+          waitForCompletion: true,
+          onStdout: opts.onStdout,
+          onStderr: opts.onStderr,
+        });
+        if (res.status === "running" && res.pid) {
+          res = await sandbox.process.wait(res.pid, {
+            maxWait: (timeoutSeconds + 15) * 1000,
+          });
+        }
+        return res;
+      });
+    } catch (error) {
+      const classified = classifyBlaxelError(error);
+      if (
+        classified.status === 408 ||
+        (classified.status === 422 && /timed?\s*out/i.test(classified.message))
+      ) {
+        throw new ProviderAdapterError(
+          "blaxel",
+          "command",
+          classified.message,
+          classified.status,
+        );
+      }
+      throw classified;
+    }
+
+    if (
+      processResult.status === "killed" ||
+      processResult.status === "stopped"
+    ) {
+      throw new ProviderAdapterError(
+        "blaxel",
+        "command",
+        `Blaxel process ${processResult.status} before completion`,
+        408,
+      );
+    }
+
+    return {
+      exitCode: processResult.exitCode ?? 0,
+      stdout: processResult.stdout ?? "",
+      stderr: processResult.stderr ?? "",
+      durationMs: Math.max(1, Date.now() - startedAt),
+    };
+  };
+
+  return {
+    nativeId,
+
+    exec: execForeground,
+
+    async startDetached(
+      command: string,
+      opts?: { cwd?: string; cmdId?: string },
+    ): Promise<DetachedStartResult> {
+      const token = (opts?.cmdId ?? globalThis.crypto.randomUUID())
+        .toLowerCase()
+        .replace(/[^a-z0-9-]/g, "")
+        .slice(0, 24);
+      const procName = `kubik-${token}-${globalThis.crypto.randomUUID().slice(0, 8)}`;
+      const safeWorkingDir = opts?.cwd?.trim()
+        ? assertSafeSandboxPath(opts.cwd)
+        : undefined;
+
+      try {
+        const res = await withBlaxelCredentials(sdk, resolved, () =>
+          sandbox.process.exec({
+            name: procName,
+            command,
+            ...(safeWorkingDir ? { workingDir: safeWorkingDir } : {}),
+            keepAlive: true,
+            timeout: 0,
+            waitForCompletion: false,
+          }),
+        );
+        const ref = res.name?.trim() || res.pid?.trim() || procName;
+        const parsedPid = res.pid ? Number.parseInt(res.pid, 10) : NaN;
+        return {
+          remoteCommandRef: ref,
+          ...(Number.isSafeInteger(parsedPid) && parsedPid > 0
+            ? { pid: parsedPid }
+            : {}),
+        };
+      } catch (error) {
+        throw classifyBlaxelError(error);
+      }
+    },
+
+    async pollDetached(
+      remoteCommandRef: string,
+      opts: DetachedPollOptions,
+    ): Promise<DetachedPollResult> {
+      if (
+        typeof sandbox.process.get !== "function" ||
+        typeof sandbox.process.logs !== "function"
+      ) {
+        throw new ProviderAdapterError(
+          "blaxel",
+          "setup",
+          "Blaxel process get/logs API is unavailable",
+          501,
+        );
+      }
+
+      try {
+        const [proc, rawStdout, rawStderr] = await withBlaxelCredentials(
+          sdk,
+          resolved,
+          () =>
+            Promise.all([
+              sandbox.process.get!(remoteCommandRef),
+              sandbox.process.logs!(remoteCommandRef, "stdout"),
+              sandbox.process.logs!(remoteCommandRef, "stderr"),
+            ]),
+        );
+
+        const fullStdout = blaxelTextEncoder.encode(rawStdout ?? "");
+        const fullStderr = blaxelTextEncoder.encode(rawStderr ?? "");
+
+        const stdoutSliceEnd = Math.min(
+          fullStdout.length,
+          opts.stdoutOffset + opts.maxBytes,
+        );
+        const stderrSliceEnd = Math.min(
+          fullStderr.length,
+          opts.stderrOffset + opts.maxBytes,
+        );
+
+        const stdoutSlice = fullStdout.subarray(opts.stdoutOffset, stdoutSliceEnd);
+        const stderrSlice = fullStderr.subarray(opts.stderrOffset, stderrSliceEnd);
+
+        const hasMoreStdout = stdoutSliceEnd < fullStdout.length;
+        const hasMoreStderr = stderrSliceEnd < fullStderr.length;
+        const procEnded =
+          proc.status !== undefined && proc.status !== "running";
+
+        const outDecoded = decodeUtf8BoundarySafe(
+          stdoutSlice,
+          procEnded && !hasMoreStdout,
+        );
+        const errDecoded = decodeUtf8BoundarySafe(
+          stderrSlice,
+          procEnded && !hasMoreStderr,
+        );
+
+        const nextStdoutOffset = opts.stdoutOffset + outDecoded.consumedBytes;
+        const nextStderrOffset = opts.stderrOffset + errDecoded.consumedBytes;
+
+        const fullyDrained =
+          procEnded &&
+          nextStdoutOffset >= fullStdout.length &&
+          nextStderrOffset >= fullStderr.length;
+
+        if (!fullyDrained) {
+          return {
+            status: "running",
+            stdoutChunk: outDecoded.text,
+            stderrChunk: errDecoded.text,
+            nextStdoutOffset,
+            nextStderrOffset,
+          };
+        }
+
+        const exitCode =
+          proc.exitCode !== undefined && proc.exitCode !== null
+            ? proc.exitCode
+            : proc.status === "completed"
+              ? 0
+              : proc.status === "killed" || proc.status === "stopped"
+                ? 137
+                : 1;
+
+        return {
+          status: "exited",
+          exitCode,
+          stdoutChunk: outDecoded.text,
+          stderrChunk: errDecoded.text,
+          nextStdoutOffset,
+          nextStderrOffset,
+        };
+      } catch (error) {
+        const classified = classifyBlaxelError(error);
+        if (classified.status === 404) {
+          return {
+            status: "lost",
+            stdoutChunk: "",
+            stderrChunk: "",
+            nextStdoutOffset: opts.stdoutOffset,
+            nextStderrOffset: opts.stderrOffset,
+          };
+        }
+        throw classified;
+      }
+    },
+
+    async killDetached(remoteCommandRef: string): Promise<void> {
+      if (typeof sandbox.process.kill !== "function") return;
+      try {
+        await withBlaxelCredentials(sdk, resolved, () =>
+          sandbox.process.kill!(remoteCommandRef),
+        );
+      } catch (error) {
+        const classified = classifyBlaxelError(error);
+        if (classified.status === 404) return;
+        throw classified;
+      }
+    },
+
+    async writeFile(path: string, bytes: Uint8Array): Promise<void> {
+      if (!sandbox.fs?.writeBinary) {
+        throw new ProviderAdapterError(
+          "blaxel",
+          "setup",
+          "Blaxel fs.writeBinary is unavailable",
+          501,
+        );
+      }
+      const safePath = assertSafeSandboxPath(path);
+      try {
+        await withBlaxelCredentials(sdk, resolved, () =>
+          sandbox.fs!.writeBinary(safePath, bytes),
+        );
+      } catch (error) {
+        throw classifyBlaxelError(error);
+      }
+    },
+
+    async readFile(path: string, maxBytes: number): Promise<Uint8Array> {
+      if (!sandbox.fs?.readBinary) {
+        throw new ProviderAdapterError(
+          "blaxel",
+          "setup",
+          "Blaxel fs.readBinary is unavailable",
+          501,
+        );
+      }
+      const safePath = assertSafeSandboxPath(path);
+      try {
+        try {
+          const sizeRes = await execForeground(
+            `[ -f ${shellQuote(safePath)} ] && wc -c < ${shellQuote(safePath)} || true`,
+            { timeoutSeconds: 15 },
+          );
+          if (sizeRes.exitCode === 0) {
+            assertRemoteByteCountWithinLimit(
+              sizeRes.stdout,
+              maxBytes,
+              "blaxel",
+              "Remote file",
+            );
+          }
+        } catch (err) {
+          if (err instanceof ProviderAdapterError && err.status === 413) {
+            throw err;
+          }
+        }
+        const raw = await withBlaxelCredentials(sdk, resolved, () =>
+          sandbox.fs!.readBinary(safePath),
+        );
+        const bytes = await toBytesFromBlaxelRead(raw);
+        if (bytes.byteLength > maxBytes) {
+          throw new ProviderAdapterError(
+            "blaxel",
+            "setup",
+            `Remote file exceeds ${maxBytes} bytes limit`,
+            413,
+          );
+        }
+        return bytes;
+      } catch (error) {
+        throw classifyBlaxelError(error);
+      }
+    },
+
+    async uploadArchive(dir: string, tarGzBytes: Uint8Array): Promise<void> {
+      if (!sandbox.fs?.writeBinary) {
+        throw new ProviderAdapterError(
+          "blaxel",
+          "setup",
+          "Blaxel fs.writeBinary is unavailable",
+          501,
+        );
+      }
+      const safeDir = assertSafeSandboxPath(dir);
+      const entries = await extractTarGz(tarGzBytes, 64 * 1024 * 1024);
+      const sanitizedTarGz = await createTarGz(entries);
+      const tmpPath = `/tmp/kubik-arc-${globalThis.crypto.randomUUID()}.tar.gz`;
+      try {
+        await withBlaxelCredentials(sdk, resolved, () =>
+          sandbox.fs!.writeBinary(tmpPath, sanitizedTarGz),
+        );
+        const unpackRes = await execForeground(
+          `mkdir -p ${shellQuote(safeDir)} && tar -xzf ${shellQuote(tmpPath)} -C ${shellQuote(safeDir)}`,
+          { timeoutSeconds: 60 },
+        );
+        if (unpackRes.exitCode !== 0) {
+          throw new ProviderAdapterError(
+            "blaxel",
+            "setup",
+            unpackRes.stderr || `Failed to unpack archive into ${safeDir}`,
+            400,
+          );
+        }
+      } finally {
+        await execForeground(`rm -f ${shellQuote(tmpPath)}`, {
+          timeoutSeconds: 15,
+        }).catch(() => {});
+      }
+    },
+
+    async downloadArchive(dir: string, maxBytes: number): Promise<Uint8Array> {
+      if (!sandbox.fs?.readBinary) {
+        throw new ProviderAdapterError(
+          "blaxel",
+          "setup",
+          "Blaxel fs.readBinary is unavailable",
+          501,
+        );
+      }
+      const safeDir = assertSafeSandboxPath(dir);
+      const tmpPath = `/tmp/kubik-arc-${globalThis.crypto.randomUUID()}.tar.gz`;
+      try {
+        const packRes = await execForeground(
+          `tar -czf ${shellQuote(tmpPath)} -C ${shellQuote(safeDir)} . && wc -c < ${shellQuote(tmpPath)}`,
+          { timeoutSeconds: 60 },
+        );
+        if (packRes.exitCode !== 0) {
+          throw new ProviderAdapterError(
+            "blaxel",
+            "setup",
+            packRes.stderr || `Failed to pack archive from ${safeDir}`,
+            404,
+          );
+        }
+        assertRemoteByteCountWithinLimit(
+          packRes.stdout,
+          maxBytes,
+          "blaxel",
+          "Archive",
+        );
+        const raw = await withBlaxelCredentials(sdk, resolved, () =>
+          sandbox.fs!.readBinary(tmpPath),
+        );
+        const bytes = await toBytesFromBlaxelRead(raw);
+        if (bytes.byteLength > maxBytes) {
+          throw new ProviderAdapterError(
+            "blaxel",
+            "setup",
+            `Archive exceeds ${maxBytes} bytes limit`,
+            413,
+          );
+        }
+        return bytes;
+      } catch (error) {
+        if (error instanceof ProviderAdapterError) throw error;
+        throw classifyBlaxelError(error);
+      } finally {
+        await execForeground(`rm -f ${shellQuote(tmpPath)}`, {
+          timeoutSeconds: 15,
+        }).catch(() => {});
+      }
+    },
+
+    async renewTtl(
+      ttlSeconds: number,
+      sessionCreatedAtMs?: number,
+    ): Promise<{ providerRenewed: boolean; note?: string }> {
+      if (typeof sdk.SandboxInstance.updateTtl !== "function") {
+        return { providerRenewed: false, note: "SandboxInstance.updateTtl unavailable" };
+      }
+      const elapsedSec = sessionCreatedAtMs
+        ? Math.max(0, Math.ceil((Date.now() - sessionCreatedAtMs) / 1000))
+        : 0;
+      const rawTotalSeconds = Math.max(300, elapsedSec + Math.round(ttlSeconds));
+      const totalSeconds = sessionCreatedAtMs
+        ? Math.min(86_400, rawTotalSeconds)
+        : rawTotalSeconds;
+      const ttlSpec = `${totalSeconds}s`;
+      try {
+        await withBlaxelCredentials(sdk, resolved, () =>
+          sdk.SandboxInstance.updateTtl!(nativeId, ttlSpec),
+        );
+        return {
+          providerRenewed: true,
+          note: `Blaxel max-age TTL updated to ${ttlSpec}`,
+        };
+      } catch (error) {
+        throw classifyBlaxelError(error);
+      }
+    },
+
+    async kill(): Promise<void> {
+      try {
+        await withBlaxelCredentials(sdk, resolved, () =>
+          sdk.SandboxInstance.delete(nativeId),
+        );
+      } catch (error) {
+        const classified = classifyBlaxelError(error);
+        if (classified.status === 404) return;
+        throw classified;
+      }
+    },
+  };
+}
+
+export function createBlaxelAdapter(
+  sdkFactory: BlaxelSdkFactory = defaultBlaxelSdkFactory,
+): SandboxProviderAdapter {
+  return {
+    descriptor: BLAXEL_DESCRIPTOR,
+
+    configured(creds?: ProviderCredentials): boolean {
+      return resolveBlaxelCredentials(creds) !== null;
+    },
+
+    async create(
+      spec: SandboxCreateSpec,
+      creds?: ProviderCredentials,
+    ): Promise<SandboxHandle> {
+      const resolved = resolveBlaxelCredentials(creds);
+      if (!resolved) {
+        throw new ProviderAdapterError(
+          "blaxel",
+          "setup",
+          "BL_API_KEY and BL_WORKSPACE are required",
+          401,
+        );
+      }
+
+      const sdk = await sdkFactory();
+      const requestedName = buildSandboxName(spec.runId, spec.attemptNumber);
+      const memoryGb = computeBlaxelMemoryGb(
+        BLAXEL_DESCRIPTOR.defaultSize.vcpu,
+        BLAXEL_DESCRIPTOR.defaultSize.memoryGb,
+      );
+
+      let sandbox: BlaxelSandboxLike;
+      try {
+        sandbox = await withBlaxelCredentials(sdk, resolved, () =>
+          sdk.SandboxInstance.create({
+            name: requestedName,
+            image: "blaxel/base-image:latest",
+            memory: Math.round(memoryGb * 1024),
+            region: env.BL_REGION?.trim() || "us-pdx-1",
+            ttl: "5m",
+            envs: [{ name: "SANDBOX_DISABLE_PROCESS_LOGGING", value: "true" }],
+            labels: {
+              "kubik-run": spec.runId,
+              "kubik-attempt": String(spec.attemptNumber),
+            },
+          }),
+        );
+      } catch (error) {
+        throw classifyBlaxelError(error);
+      }
+
+      const nativeId = sandbox.metadata?.name?.trim() || requestedName;
+
+      return {
+        nativeId,
+        async exec(command: string, opts: ExecOptions): Promise<ExecResult> {
+          const startedAt = Date.now();
+          const timeoutSeconds = Math.max(1, opts.timeoutSeconds);
+          let processResult: BlaxelProcessResponseLike;
+
+          try {
+            processResult = await withBlaxelCredentials(sdk, resolved, async () => {
+              let res = await sandbox.process.exec({
+                command,
+                timeout: timeoutSeconds,
+                waitForCompletion: true,
+                onStdout: opts.onStdout,
+                onStderr: opts.onStderr,
+              });
+              if (res.status === "running" && res.pid) {
+                res = await sandbox.process.wait(res.pid, {
+                  maxWait: (timeoutSeconds + 15) * 1000,
+                });
+              }
+              return res;
+            });
+          } catch (error) {
+            const classified = classifyBlaxelError(error);
+            if (
+              classified.status === 408 ||
+              (classified.status === 422 &&
+                /timed?\s*out/i.test(classified.message))
+            ) {
+              throw new ProviderAdapterError(
+                "blaxel",
+                "command",
+                classified.message,
+                classified.status,
+              );
+            }
+            throw classified;
+          }
+
+          if (
+            processResult.status === "killed" ||
+            processResult.status === "stopped"
+          ) {
+            throw new ProviderAdapterError(
+              "blaxel",
+              "command",
+              `Blaxel process ${processResult.status} before completion`,
+              408,
+            );
+          }
+
+          return {
+            exitCode: processResult.exitCode ?? 0,
+            stdout: processResult.stdout ?? "",
+            stderr: processResult.stderr ?? "",
+            durationMs: Math.max(1, Date.now() - startedAt),
+          };
+        },
+        async kill(): Promise<void> {
+          try {
+            await withBlaxelCredentials(sdk, resolved, () =>
+              sdk.SandboxInstance.delete(nativeId),
+            );
+          } catch (error) {
+            const classified = classifyBlaxelError(error);
+            if (classified.status === 404) return;
+            throw classified;
+          }
+        },
+      };
+    },
+
+    async killByRef(
+      sandboxRef: string,
+      creds?: ProviderCredentials,
+    ): Promise<void> {
+      const resolved = resolveBlaxelCredentials(creds);
+      if (!resolved) {
+        throw new ProviderAdapterError(
+          "blaxel",
+          "setup",
+          "BL_API_KEY and BL_WORKSPACE are required",
+          401,
+        );
+      }
+
+      const sdk = await sdkFactory();
+      try {
+        await withBlaxelCredentials(sdk, resolved, () =>
+          sdk.SandboxInstance.delete(sandboxRef),
+        );
+      } catch (error) {
+        const classified = classifyBlaxelError(error);
+        if (classified.status === 404) {
+          return;
+        }
+        throw classified;
+      }
+    },
+
+    async createSessionSandbox(
+      spec: SessionCreateSpec,
+      creds?: ProviderCredentials,
+    ): Promise<SessionSandboxHandle> {
+      const resolved = resolveBlaxelCredentials(creds);
+      if (!resolved) {
+        throw new ProviderAdapterError(
+          "blaxel",
+          "setup",
+          "BL_API_KEY and BL_WORKSPACE are required",
+          401,
+        );
+      }
+
+      const sdk = await sdkFactory();
+      const requestedName = buildSandboxName(spec.sessionId, spec.attemptNumber);
+      const memoryGb = computeBlaxelMemoryGb(
+        BLAXEL_DESCRIPTOR.defaultSize.vcpu,
+        BLAXEL_DESCRIPTOR.defaultSize.memoryGb,
+      );
+      const initialTtl = `${Math.max(300, Math.round(spec.ttlSeconds))}s`;
+
+      let sandbox: BlaxelSandboxLike;
+      try {
+        sandbox = await withBlaxelCredentials(sdk, resolved, () =>
+          sdk.SandboxInstance.create({
+            name: requestedName,
+            image: "blaxel/base-image:latest",
+            memory: Math.round(memoryGb * 1024),
+            region: env.BL_REGION?.trim() || "us-pdx-1",
+            ttl: initialTtl,
+            envs: [{ name: "SANDBOX_DISABLE_PROCESS_LOGGING", value: "true" }],
+            labels: {
+              "kubik-session": spec.sessionId,
+              "kubik-attempt": String(spec.attemptNumber),
+            },
+          }),
+        );
+      } catch (error) {
+        throw classifyBlaxelError(error);
+      }
+
+      const nativeId = sandbox.metadata?.name?.trim() || requestedName;
+      return buildBlaxelSessionHandle(sdk, resolved, sandbox, nativeId);
+    },
+
+    async connectSessionSandbox(
+      sandboxRef: string,
+      creds?: ProviderCredentials,
+    ): Promise<SessionSandboxHandle> {
+      const resolved = resolveBlaxelCredentials(creds);
+      if (!resolved) {
+        throw new ProviderAdapterError(
+          "blaxel",
+          "setup",
+          "BL_API_KEY and BL_WORKSPACE are required",
+          401,
+        );
+      }
+      const sdk = await sdkFactory();
+      if (typeof sdk.SandboxInstance.get !== "function") {
+        throw new ProviderAdapterError(
+          "blaxel",
+          "setup",
+          "Blaxel SandboxInstance.get is unavailable",
+          501,
+        );
+      }
+
+      try {
+        const sandbox = await withBlaxelCredentials(sdk, resolved, () =>
+          sdk.SandboxInstance.get!(sandboxRef),
+        );
+        const nativeId = sandbox.metadata?.name?.trim() || sandboxRef;
+        return buildBlaxelSessionHandle(sdk, resolved, sandbox, nativeId);
+      } catch (error) {
+        throw classifyBlaxelError(error);
+      }
+    },
+  };
+}

@@ -1,0 +1,191 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { env } from "../_generated/server";
+import {
+  parseSentryDsn,
+  redactBackendRecord,
+  redactBackendText,
+  reportBackendError,
+} from "./sentry";
+
+const mutableEnv = env as Record<string, string | undefined>;
+const ORIGINAL_SENTRY_DSN = mutableEnv.SENTRY_DSN;
+const ORIGINAL_SENTRY_ENV = mutableEnv.SENTRY_ENVIRONMENT;
+
+afterEach(() => {
+  mutableEnv.SENTRY_DSN = ORIGINAL_SENTRY_DSN;
+  mutableEnv.SENTRY_ENVIRONMENT = ORIGINAL_SENTRY_ENV;
+});
+
+describe("Backend redacted Sentry reporter", () => {
+  it("parses standard and path-prefixed Sentry DSNs and rejects invalid input", () => {
+    expect(parseSentryDsn("https://abc123@o100.ingest.us.sentry.io/42")).toEqual({
+      envelopeUrl: "https://o100.ingest.us.sentry.io/api/42/envelope/",
+      publicKey: "abc123",
+    });
+
+    expect(
+      parseSentryDsn("https://key99@sentry.example.com/subpath/9001"),
+    ).toEqual({
+      envelopeUrl: "https://sentry.example.com/subpath/api/9001/envelope/",
+      publicKey: "key99",
+    });
+
+    expect(parseSentryDsn("")).toBeNull();
+    expect(parseSentryDsn("not-a-url")).toBeNull();
+    expect(parseSentryDsn("https://missing-key.sentry.io/42")).toBeNull();
+  });
+
+  it("returns false with zero network requests when SENTRY_DSN is unset", async () => {
+    mutableEnv.SENTRY_DSN = undefined;
+    let called = 0;
+
+    const sent = await reportBackendError({
+      error: new Error("Infra 503 outage"),
+      message: "Infra 503 outage",
+      tags: { component: "executor", providerId: "daytona" },
+      fetchImpl: async () => {
+        called += 1;
+        return new Response("", { status: 200 });
+      },
+    });
+
+    expect(sent).toBe(false);
+    expect(called).toBe(0);
+  });
+
+  it("scrubs BYOK credentials, Bearer tokens, and keys from the Sentry envelope payload", async () => {
+    mutableEnv.SENTRY_DSN = "https://pubkey123@o555.ingest.sentry.io/777";
+    mutableEnv.SENTRY_ENVIRONMENT = "staging";
+
+    const calls: Array<{
+      url: string;
+      headers: Record<string, string>;
+      body: string;
+    }> = [];
+
+    const secretCreds = {
+      daytonaApiKey: "custom_daytona_secret_999",
+      blaxelApiKey: "custom_blaxel_secret_888",
+      blaxelWorkspace: "secret-team-ws",
+      instaboxApiKey: "custom_instabox_secret_777",
+      boxdApiKey: "custom_boxd_secret_666",
+      boxdRegion: "fra",
+      byokOnly: true,
+    };
+
+    const err = new Error(
+      "Daytona boot failed with key custom_daytona_secret_999, custom_instabox_secret_777, custom_boxd_secret_666, and Bearer kbk_secret_abc on secret-team-ws",
+    );
+
+    const sent = await reportBackendError({
+      error: err,
+      message:
+        "Provider failed: bl_tok777 ibk_tok555 bxd_tok444 custom_blaxel_secret_888 dtn_tok666",
+      level: "error",
+      tags: {
+        component: "executor",
+        providerId: "daytona",
+        failureClass: "infra",
+        byok: "true",
+      },
+      extra: {
+        runId: "run_123",
+        daytonaApiKey: "custom_daytona_secret_999",
+        nested: {
+          authorization: "Bearer secret_header_token",
+          attemptNumber: 1,
+        },
+      },
+      credentials: secretCreds,
+      fetchImpl: async (input, init) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        const body = typeof init?.body === "string" ? init.body : "";
+        calls.push({
+          url,
+          headers: (init?.headers ?? {}) as Record<string, string>,
+          body,
+        });
+        return new Response(JSON.stringify({ id: "evt1" }), { status: 200 });
+      },
+    });
+
+    expect(sent).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("https://o555.ingest.sentry.io/api/777/envelope/");
+    expect(calls[0].headers["X-Sentry-Auth"]).toContain("sentry_key=pubkey123");
+
+    const lines = calls[0].body.split("\n");
+    expect(lines).toHaveLength(3);
+    const payload = JSON.parse(lines[2]) as {
+      environment: string;
+      level: string;
+      message: string;
+      tags: Record<string, string>;
+      extra: {
+        runId: string;
+        daytonaApiKey: string;
+        nested: { authorization: string; attemptNumber: number };
+      };
+      exception: { values: Array<{ value: string }> };
+    };
+
+    expect(payload.environment).toBe("staging");
+    expect(payload.level).toBe("error");
+    expect(payload.tags.providerId).toBe("daytona");
+    expect(payload.tags.byok).toBe("true");
+    expect(payload.extra.runId).toBe("run_123");
+    expect(payload.extra.daytonaApiKey).toBe("[REDACTED]");
+    expect(payload.extra.nested.authorization).toBe("[REDACTED]");
+    expect(payload.extra.nested.attemptNumber).toBe(1);
+
+    const rawBody = calls[0].body;
+    expect(rawBody).not.toContain("custom_daytona_secret_999");
+    expect(rawBody).not.toContain("custom_blaxel_secret_888");
+    expect(rawBody).not.toContain("custom_instabox_secret_777");
+    expect(rawBody).not.toContain("custom_boxd_secret_666");
+    expect(rawBody).not.toContain("secret-team-ws");
+    expect(rawBody).not.toContain("kbk_secret_abc");
+    expect(rawBody).not.toContain("bl_tok777");
+    expect(rawBody).not.toContain("ibk_tok555");
+    expect(rawBody).not.toContain("bxd_tok444");
+    expect(rawBody).not.toContain("dtn_tok666");
+    expect(rawBody).not.toContain("secret_header_token");
+  });
+
+  it("never throws when Sentry ingestion returns 500 or rejects", async () => {
+    const serverFail = await reportBackendError({
+      error: new Error("timeout"),
+      message: "timeout",
+      tags: { component: "killSandbox" },
+      dsn: "https://pub@ingest.sentry.io/1",
+      fetchImpl: async () => new Response("err", { status: 500 }),
+    });
+    expect(serverFail).toBe(false);
+
+    const networkFail = await reportBackendError({
+      error: "raw",
+      message: "network error",
+      tags: { component: "killSandbox" },
+      dsn: "https://pub@ingest.sentry.io/1",
+      fetchImpl: async () => {
+        throw new Error("ECONNRESET");
+      },
+    });
+    expect(networkFail).toBe(false);
+
+    expect(redactBackendText('{"apiKey":"raw_key"}')).toBe(
+      '{"apiKey":"[REDACTED]"}',
+    );
+    expect(
+      redactBackendRecord({ blaxelWorkspace: "my-ws", safeCount: 2 }),
+    ).toEqual({
+      blaxelWorkspace: "[REDACTED]",
+      safeCount: 2,
+    });
+  });
+});

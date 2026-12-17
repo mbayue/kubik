@@ -1,0 +1,626 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api, internal } from "./_generated/api";
+import { MAX_SESSION_TRANSFER_BYTES } from "./guardrails";
+import type { ProviderRegistry, SessionSandboxHandle } from "./providers/adapter";
+import { createTarGz, extractTarGz } from "./providers/archive";
+import {
+  resetProviderRegistryForTests,
+  setProviderRegistryForTests,
+} from "./providers/registry";
+import {
+  createKubikConvexTest,
+  createMockProviderRegistry,
+} from "./test.setup";
+
+function createHttpTestRegistry(
+  overrides: Partial<ProviderRegistry> = {},
+): ProviderRegistry {
+  return createMockProviderRegistry({
+    configured: ["blaxel", "instabox"],
+    adapters: overrides,
+  });
+}
+
+describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
+  beforeEach(() => {
+    setProviderRegistryForTests(createHttpTestRegistry());
+  });
+
+  afterEach(() => {
+    resetProviderRegistryForTests();
+    vi.useRealTimers();
+  });
+
+  it("handles CORS preflight (including PUT + X-Kubik-*), enforces scopes (sessions:demo vs sessions), and supports stateless BYOK without DB persistence", async () => {
+    const byokSecret = "ibk_secret_header_value_9988";
+    const remoteFiles = new Map<string, Uint8Array>();
+    let failWriteOnce = false;
+    let pollStep = 0;
+    let capturedMaxTtlSeconds: number | undefined;
+
+    const createByokHandle = (ref: string, passedKey?: string): SessionSandboxHandle => ({
+      nativeId: ref,
+      async exec(cmd) {
+        return {
+          exitCode: 0,
+          stdout: `ran ${cmd} using ${passedKey ?? "none"}\n`,
+          stderr: "",
+          durationMs: 4,
+        };
+      },
+      async startDetached() {
+        return { remoteCommandRef: "byok-job:55" };
+      },
+      async pollDetached(_ref, opts) {
+        pollStep += 1;
+        if (pollStep === 1) {
+          return {
+            status: "running",
+            stdoutChunk: "byok chunk 1\n",
+            stderrChunk: "",
+            nextStdoutOffset: opts.stdoutOffset + 13,
+            nextStderrOffset: opts.stderrOffset,
+          };
+        }
+        return {
+          status: "exited",
+          exitCode: 0,
+          stdoutChunk: "byok done\n",
+          stderrChunk: "",
+          nextStdoutOffset: opts.stdoutOffset + 10,
+          nextStderrOffset: opts.stderrOffset,
+        };
+      },
+      async killDetached() {},
+      async writeFile(path, bytes) {
+        if (failWriteOnce) {
+          failWriteOnce = false;
+          throw new Error(`Upload failed with key ${passedKey ?? "none"}`);
+        }
+        remoteFiles.set(path, bytes);
+      },
+      async readFile(path) {
+        const found = remoteFiles.get(path);
+        if (!found) throw Object.assign(new Error("Missing"), { status: 404 });
+        return found;
+      },
+      async uploadArchive() {},
+      async downloadArchive() {
+        return new Uint8Array(0);
+      },
+      async renewTtl() {
+        return { providerRenewed: true };
+      },
+      async kill() {},
+    });
+
+    setProviderRegistryForTests(
+      createHttpTestRegistry({
+        instabox: {
+          descriptor: createHttpTestRegistry().instabox.descriptor,
+          // Deployment key present, so sessions:demo MUST be blocked unless BYOK supplied!
+          configured: () => true,
+          create: vi.fn(),
+          killByRef: vi.fn(async () => {}),
+          createSessionSandbox: async (spec, creds) => {
+            capturedMaxTtlSeconds = spec.maxTtlSeconds;
+            expect(creds?.instaboxApiKey).toBe(byokSecret);
+            return createByokHandle(
+              `ib-byok-${spec.sessionId}`,
+              creds?.instaboxApiKey,
+            );
+          },
+          connectSessionSandbox: async (ref, creds) =>
+            createByokHandle(ref, creds?.instaboxApiKey),
+          getUsageByRef: async () => ({
+            costUsd: 0.0085,
+            exact: true,
+          }),
+        },
+      }),
+    );
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    // CORS preflight checks
+    const preflight = await t.fetch("/v1/sessions/sess_1/files", {
+      method: "OPTIONS",
+    });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("Access-Control-Allow-Methods")).toContain("PUT");
+    expect(preflight.headers.get("Access-Control-Allow-Headers")).toContain(
+      "X-Kubik-Instabox-Key",
+    );
+    expect(preflight.headers.get("Access-Control-Allow-Headers")).toContain(
+      "X-Kubik-Boxd-Key",
+    );
+
+    // Public self-serve key gets ["runs", "sessions:demo"]
+    const pubKey = await t.mutation(api.apiKeys.createApiKey, {
+      name: "public-demo",
+      ownerSecret: "sessions-http-test-owner-secret",
+    });
+    const pubAuth = { Authorization: `Bearer ${pubKey.rawKey}` };
+
+    // 1. Deployment real session denied with 403 for sessions:demo key
+    const deniedReal = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers: { ...pubAuth, "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: "instabox", ttlSeconds: 600 }),
+    });
+    expect(deniedReal.status).toBe(403);
+    const deniedBody = await deniedReal.json();
+    expect(deniedBody.error.code).toBe("forbidden");
+
+    // 2. Auto-routed WITHOUT BYOK under sessions:demo is also rejected with 403
+    const deniedAuto = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers: {
+        ...pubAuth,
+        "Content-Type": "application/json",
+        "Idempotency-Key": "demo-idem-1",
+      },
+      body: JSON.stringify({ ttlSeconds: 600 }),
+    });
+    expect(deniedAuto.status).toBe(403);
+    expect((await deniedAuto.json()).error.code).toBe("forbidden");
+
+    // 3. Real session WITH stateless X-Kubik-Instabox-Key succeeds under sessions:demo
+    const byokHeaders = {
+      ...pubAuth,
+      "Content-Type": "application/json",
+      "X-Kubik-Instabox-Key": byokSecret,
+    };
+    const byokCreate = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers: byokHeaders,
+      body: JSON.stringify({ provider: "instabox", ttlSeconds: 3600 }),
+    });
+    expect(byokCreate.status).toBe(201);
+    expect(capturedMaxTtlSeconds).toBeGreaterThanOrEqual(14400);
+    const byokDetail = await byokCreate.json();
+    const byokSessionId = byokDetail.session._id as string;
+    expect(byokDetail.session.isByok).toBe(true);
+
+    // Foreground exec scrubs BYOK secret cleanly
+    const byokExec = await t.fetch(`/v1/sessions/${byokSessionId}/exec`, {
+      method: "POST",
+      headers: byokHeaders,
+      body: JSON.stringify({ command: "echo hi" }),
+    });
+    expect(byokExec.status).toBe(200);
+    const byokExecJson = await byokExec.json();
+    expect(byokExecJson.stdout).toContain("[REDACTED]");
+    expect(byokExecJson.stdout).not.toContain(byokSecret);
+
+    // File upload success -> cleans _storage in finally!
+    const putOk = await t.fetch(
+      `/v1/sessions/${byokSessionId}/files?path=${encodeURIComponent("/workspace/ok.txt")}`,
+      {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${pubKey.rawKey}`,
+          "X-Kubik-Instabox-Key": byokSecret,
+        },
+        body: "stateless-content",
+      },
+    );
+    expect(putOk.status).toBe(200);
+
+    // File upload failure -> STILL cleans _storage in finally!
+    failWriteOnce = true;
+    const putFail = await t.fetch(
+      `/v1/sessions/${byokSessionId}/files?path=${encodeURIComponent("/workspace/fail.txt")}`,
+      {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${pubKey.rawKey}`,
+          "X-Kubik-Instabox-Key": byokSecret,
+        },
+        body: "will-fail",
+      },
+    );
+    expect(putFail.status).toBe(500);
+    const failText = await putFail.text();
+    expect(failText).not.toContain(byokSecret);
+
+    // File download -> streams back & cleans _storage in finally!
+    const getOk = await t.fetch(
+      `/v1/sessions/${byokSessionId}/files?path=${encodeURIComponent("/workspace/ok.txt")}`,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${pubKey.rawKey}`,
+          "X-Kubik-Instabox-Key": byokSecret,
+        },
+      },
+    );
+    expect(getOk.status).toBe(200);
+    expect(await getOk.text()).toBe("stateless-content");
+
+    // Detached command on BYOK session polls cleanly via GET .../commands/:cmdId with BYOK header
+    const byokCmdStart = await t.fetch(
+      `/v1/sessions/${byokSessionId}/commands`,
+      {
+        method: "POST",
+        headers: byokHeaders,
+        body: JSON.stringify({ command: "npm run dev" }),
+      },
+    );
+    expect(byokCmdStart.status).toBe(202);
+    const byokCmdJson = await byokCmdStart.json();
+
+    const poll1 = await t.fetch(
+      `/v1/sessions/${byokSessionId}/commands/${byokCmdJson.commandId}?afterSeq=0`,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${pubKey.rawKey}`,
+          "X-Kubik-Instabox-Key": byokSecret,
+        },
+      },
+    );
+    expect(poll1.status).toBe(200);
+    const p1 = await poll1.json();
+    expect(p1.command.status).toBe("running");
+
+    const poll2 = await t.fetch(
+      `/v1/sessions/${byokSessionId}/commands/${byokCmdJson.commandId}?afterSeq=${p1.nextAfterSeq}`,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${pubKey.rawKey}`,
+          "X-Kubik-Instabox-Key": byokSecret,
+        },
+      },
+    );
+    expect(poll2.status).toBe(200);
+    const p2 = await poll2.json();
+    expect(p2.command.status).toBe("succeeded");
+
+    // Calling mutating endpoint on BYOK real session WITHOUT BYOK header rejects 403
+    const missingByokHeaderClose = await t.fetch(
+      `/v1/sessions/${byokSessionId}/close`,
+      {
+        method: "POST",
+        headers: pubAuth,
+      },
+    );
+    expect(missingByokHeaderClose.status).toBe(403);
+
+    // Close BYOK session with header -> settles cleanly
+    const byokClose = await t.fetch(`/v1/sessions/${byokSessionId}/close`, {
+      method: "POST",
+      headers: byokHeaders,
+    });
+    expect(byokClose.status).toBe(200);
+
+    // Audit entire database + storage + scheduled functions -> ZERO secret leakage, ZERO orphaned storage blobs!
+    const snapshot = await t.run(async (ctx) => {
+      const [sessions, sessionCommands, sessionLogs, scheduled, storageFiles] =
+        await Promise.all([
+          ctx.db.query("sessions").collect(),
+          ctx.db.query("sessionCommands").collect(),
+          ctx.db.query("sessionLogs").collect(),
+          ctx.db.system.query("_scheduled_functions").collect(),
+          ctx.db.system.query("_storage").collect(),
+        ]);
+      return {
+        serialized: JSON.stringify({
+          sessions,
+          sessionCommands,
+          sessionLogs,
+          scheduled,
+        }),
+        storageCount: storageFiles.length,
+      };
+    });
+    expect(snapshot.serialized).not.toContain(byokSecret);
+    expect(snapshot.storageCount).toBe(0);
+  });
+
+  it("supports file/archive relay, Idempotency-Key deduplication, >25 MiB 413 rejection, 429 5th command cap, and operator key real session settlement", async () => {
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["blaxel", "instabox"],
+        mockOptions: {
+          instabox: {
+            usageSummary: { costUsd: 0.042, exact: true },
+          },
+        },
+      }),
+    );
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    const opKey = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "ops-ci",
+    });
+    const opAuth = {
+      Authorization: `Bearer ${opKey.rawKey}`,
+      "Content-Type": "application/json",
+    };
+
+    // Idempotency-Key deduplication on POST /v1/sessions
+    const createInit = {
+      method: "POST",
+      headers: { ...opAuth, "Idempotency-Key": "sess-idem-abc" },
+      body: JSON.stringify({ provider: "instabox", ttlSeconds: 1800 }),
+    };
+    const r1 = await t.fetch("/v1/sessions", createInit);
+    expect(r1.status).toBe(201);
+    const j1 = await r1.json();
+    expect(j1.deduplicated).toBe(false);
+
+    const r2 = await t.fetch("/v1/sessions", createInit);
+    expect(r2.status).toBe(200);
+    const j2 = await r2.json();
+    expect(j2.deduplicated).toBe(true);
+    expect(j2.session._id).toBe(j1.session._id);
+
+    const sessionId = j1.session._id as string;
+
+    // GET /v1/sessions list
+    const listRes = await t.fetch("/v1/sessions?limit=10", {
+      method: "GET",
+      headers: { Authorization: `Bearer ${opKey.rawKey}` },
+    });
+    expect(listRes.status).toBe(200);
+    const listJson = await listRes.json();
+    expect(listJson.sessions.some((s: { _id: string }) => s._id === sessionId)).toBe(
+      true,
+    );
+
+    // >25 MiB rejected cleanly with 413 payload_too_large via Content-Length
+    const tooLarge = await t.fetch(
+      `/v1/sessions/${sessionId}/files?path=/workspace/huge.bin`,
+      {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${opKey.rawKey}`,
+          "Content-Length": String(MAX_SESSION_TRANSFER_BYTES + 1),
+        },
+        body: "tiny",
+      },
+    );
+    expect(tooLarge.status).toBe(413);
+    const tooLargeJson = await tooLarge.json();
+    expect(tooLargeJson.error.code).toBe("payload_too_large");
+
+    // Archive upload & download round-trip via ephemeral Convex File Storage
+    const tgz = await createTarGz([
+      { path: "package.json", bytes: new TextEncoder().encode('{"name":"demo"}') },
+      { path: "sub/main.ts", bytes: new TextEncoder().encode("console.log(1)") },
+    ]);
+    const arcBody = new Uint8Array(tgz.byteLength);
+    arcBody.set(tgz);
+    const putArc = await t.fetch(
+      `/v1/sessions/${sessionId}/archive?dir=${encodeURIComponent("/workspace/proj")}`,
+      {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${opKey.rawKey}` },
+        body: new Blob([arcBody]),
+      },
+    );
+    expect(putArc.status).toBe(200);
+
+    // Verify exec sees unpacked archive file on the provider handle!
+    const execCat = await t.fetch(`/v1/sessions/${sessionId}/exec`, {
+      method: "POST",
+      headers: opAuth,
+      body: JSON.stringify({ command: "cat /workspace/proj/package.json" }),
+    });
+    expect(execCat.status).toBe(200);
+    const catJson = await execCat.json();
+    expect(catJson.stdout).toBe('{"name":"demo"}');
+
+    const getArc = await t.fetch(
+      `/v1/sessions/${sessionId}/archive?dir=${encodeURIComponent("/workspace/proj")}`,
+      {
+        method: "GET",
+        headers: { Authorization: `Bearer ${opKey.rawKey}` },
+      },
+    );
+    expect(getArc.status).toBe(200);
+    expect(getArc.headers.get("Cache-Control")).toBe("no-store");
+    expect(getArc.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    const downloadedArchive = new Uint8Array(await getArc.arrayBuffer());
+    const unpacked = await extractTarGz(downloadedArchive, 1024 * 1024);
+    expect(unpacked.map((u) => u.path).sort()).toEqual([
+      "package.json",
+      "sub/main.ts",
+    ]);
+
+    // 4-command concurrency cap over HTTP (`429 concurrency_limit`) + Idempotency-Key
+    for (let i = 0; i < 4; i++) {
+      const cmdRes = await t.fetch(`/v1/sessions/${sessionId}/commands`, {
+        method: "POST",
+        headers: { ...opAuth, "Idempotency-Key": `cmd-idem-${i}` },
+        body: JSON.stringify({ command: `echo worker ${i}` }),
+      });
+      expect(cmdRes.status).toBe(202);
+    }
+
+    // Duplicate idempotent command succeeds without exceeding 4 cap
+    const dupCmd = await t.fetch(`/v1/sessions/${sessionId}/commands`, {
+      method: "POST",
+      headers: { ...opAuth, "Idempotency-Key": "cmd-idem-0" },
+      body: JSON.stringify({ command: "echo worker 0" }),
+    });
+    expect(dupCmd.status).toBe(200);
+
+    // 5th distinct command hits 429 concurrency_limit
+    const fifthCmd = await t.fetch(`/v1/sessions/${sessionId}/commands`, {
+      method: "POST",
+      headers: opAuth,
+      body: JSON.stringify({ command: "echo overflow" }),
+    });
+    expect(fifthCmd.status).toBe(429);
+    const fifthJson = await fifthCmd.json();
+    expect(fifthJson.error.code).toBe("concurrency_limit");
+
+    // Renew TTL over HTTP
+    const renewRes = await t.fetch(`/v1/sessions/${sessionId}/renew`, {
+      method: "POST",
+      headers: opAuth,
+      body: JSON.stringify({ ttlSeconds: 7200 }),
+    });
+    expect(renewRes.status).toBe(200);
+    const renewJson = await renewRes.json();
+    expect(renewJson.ttlSeconds).toBe(7200);
+
+    // Incremental ?afterSeq= on GET /v1/sessions/:id
+    const detail1 = await t.fetch(`/v1/sessions/${sessionId}?afterSeq=0`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${opKey.rawKey}` },
+    });
+    expect(detail1.status).toBe(200);
+    const d1 = await detail1.json();
+    expect(d1.logs.length).toBeGreaterThan(0);
+
+    const detail2 = await t.fetch(
+      `/v1/sessions/${sessionId}?afterSeq=${d1.nextAfterSeq}`,
+      {
+        method: "GET",
+        headers: { Authorization: `Bearer ${opKey.rawKey}` },
+      },
+    );
+    expect(detail2.status).toBe(200);
+    const d2 = await detail2.json();
+    expect(d2.logs).toHaveLength(0);
+
+    // Idempotent kill
+    const kill1 = await t.fetch(`/v1/sessions/${sessionId}/kill`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${opKey.rawKey}` },
+    });
+    expect(kill1.status).toBe(200);
+    const k1 = await kill1.json();
+    expect(k1.alreadyTerminal).toBe(false);
+    expect(k1.status).toBe("killed");
+
+    const kill2 = await t.fetch(`/v1/sessions/${sessionId}/kill`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${opKey.rawKey}` },
+    });
+    expect(kill2.status).toBe(200);
+    const k2 = await kill2.json();
+    expect(k2.alreadyTerminal).toBe(true);
+
+    // Closed/killed session returns 409 conflict on upload/exec
+    const execClosed = await t.fetch(`/v1/sessions/${sessionId}/exec`, {
+      method: "POST",
+      headers: opAuth,
+      body: JSON.stringify({ command: "echo after-kill" }),
+    });
+    expect(execClosed.status).toBe(409);
+
+    // Operator key real session creation + close exact settlement
+    const realCreate = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers: opAuth,
+      body: JSON.stringify({ provider: "instabox", ttlSeconds: 3600 }),
+    });
+    expect(realCreate.status).toBe(201);
+    const realJson = await realCreate.json();
+
+    const realClose = await t.fetch(
+      `/v1/sessions/${realJson.session._id}/close`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${opKey.rawKey}` },
+      },
+    );
+    expect(realClose.status).toBe(200);
+    const realClosedJson = await realClose.json();
+    expect(realClosedJson.settledCostUsd).toBe(0.042);
+    expect(realClosedJson.costSettled).toBe(true);
+
+    const remaining = await t.run(async (ctx) => {
+      const [storageRows, relayRows] = await Promise.all([
+        ctx.db.system.query("_storage").collect(),
+        ctx.db.query("stagedRelayBlobs").collect(),
+      ]);
+      return { storageRows, relayRows };
+    });
+    expect(remaining.storageRows).toHaveLength(0);
+    expect(remaining.relayRows).toHaveLength(0);
+  });
+
+  it("cancels oversized streaming PUT bodies omitting Content-Length at >25 MiB and reaps expired relay blobs", async () => {
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    const opKey = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "ops-stream-guard",
+    });
+    const opAuth = {
+      Authorization: `Bearer ${opKey.rawKey}`,
+      "Content-Type": "application/json",
+    };
+
+    const createRes = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers: opAuth,
+      body: JSON.stringify({ provider: "instabox", ttlSeconds: 3600 }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = await createRes.json();
+    const sessionId = created.session._id as string;
+
+    // 32 MiB stream omitting Content-Length must abort immediately after crossing 25 MiB
+    const chunkSize = 1024 * 1024;
+    let chunksYielded = 0;
+    let streamCancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (chunksYielded >= 32) {
+          controller.close();
+          return;
+        }
+        chunksYielded += 1;
+        controller.enqueue(new Uint8Array(chunkSize));
+      },
+      cancel() {
+        streamCancelled = true;
+      },
+    });
+
+    const streamPut = await t.fetch(`/v1/sessions/${sessionId}/files?path=/workspace/huge.bin`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${opKey.rawKey}` },
+      body: stream,
+      duplex: "half",
+    } as RequestInit);
+    expect(streamPut.status).toBe(413);
+    expect(streamCancelled).toBe(true);
+    expect(chunksYielded).toBeLessThanOrEqual(27);
+    expect(chunksYielded).toBeLessThan(32);
+
+    // Expired stagedRelayBlobs are reaped along with their _storage entry by internalSweepExpiredRelayBlobs
+    const orphanId = await t.run(async (ctx) => {
+      const sid = await ctx.storage.store(new Blob(["stale relay data"]));
+      await ctx.db.insert("stagedRelayBlobs", {
+        storageId: sid,
+        createdAt: Date.now() - 600_000,
+        expiresAt: Date.now() - 1_000,
+      });
+      return sid;
+    });
+
+    const swept = await t.mutation(
+      internal.sessions.internalSweepExpiredRelayBlobs,
+      {},
+    );
+    expect(swept).toBe(1);
+
+    const postSweep = await t.run(async (ctx) => ({
+      storage: await ctx.db.system.get("_storage", orphanId),
+      relays: await ctx.db.query("stagedRelayBlobs").collect(),
+    }));
+    expect(postSweep.storage).toBeNull();
+    expect(postSweep.relays).toHaveLength(0);
+  });
+});

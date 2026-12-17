@@ -1,0 +1,444 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { env } from "../_generated/server";
+import { estimateRunCostUsd, ProviderAdapterError } from "./adapter";
+import {
+  BOXD_DESCRIPTOR,
+  buildBoxdDetachedPollScript,
+  buildBoxdDetachedStartScript,
+  classifyBoxdError,
+  createBoxdAdapter,
+  parseBoxdDetachedPollOutput,
+  type BoxdClientLike,
+  type BoxdExecStreamLike,
+} from "./boxd";
+
+const mutableEnv = env as Record<string, string | undefined>;
+const ORIGINAL_BOXD_KEY = mutableEnv.BOXD_API_KEY;
+const ORIGINAL_BOXD_REGION = mutableEnv.BOXD_REGION;
+
+afterEach(() => {
+  if (ORIGINAL_BOXD_KEY === undefined) {
+    delete mutableEnv.BOXD_API_KEY;
+  } else {
+    mutableEnv.BOXD_API_KEY = ORIGINAL_BOXD_KEY;
+  }
+  if (ORIGINAL_BOXD_REGION === undefined) {
+    delete mutableEnv.BOXD_REGION;
+  } else {
+    mutableEnv.BOXD_REGION = ORIGINAL_BOXD_REGION;
+  }
+});
+
+describe("Boxd adapter (Phase 2 Ticket 01)", () => {
+  it("detects configured status from env or BYOK and isolates byokOnly", () => {
+    delete mutableEnv.BOXD_API_KEY;
+    const adapter = createBoxdAdapter();
+
+    expect(adapter.configured()).toBe(false);
+    expect(adapter.configured({ boxdApiKey: "bxd_user_123" })).toBe(true);
+
+    mutableEnv.BOXD_API_KEY = "bxd_shared_123";
+    expect(adapter.configured()).toBe(true);
+    expect(adapter.configured({ byokOnly: true })).toBe(false);
+    expect(
+      adapter.configured({ byokOnly: true, boxdApiKey: "bxd_user_123" }),
+    ).toBe(true);
+  });
+
+  it("creates isolated machines with deleteAfter, awaits waitUntilReady, and deletes immediately on readiness failure", async () => {
+    const deleteMock = vi.fn(async () => {});
+    const closeClientMock = vi.fn(async () => {});
+    const createMock = vi.fn(async () => ({ id: "vm_boxd_1", name: "kubik-1" }));
+    const waitMock = vi.fn(async () => {
+      throw Object.assign(new Error("readiness timed out"), {
+        grpcCode: 4,
+      });
+    });
+
+    const failingClient: BoxdClientLike = {
+      machines: {
+        create: createMock,
+        waitUntilReady: waitMock,
+        exec: vi.fn(),
+        delete: deleteMock,
+      },
+      close: closeClientMock,
+    };
+
+    const adapter = createBoxdAdapter(async () => failingClient);
+
+    await expect(
+      adapter.create(
+        { runId: "run_boxd_fail", attemptNumber: 1, timeoutSeconds: 30 },
+        { boxdApiKey: "bxd_test", boxdRegion: "fra" },
+      ),
+    ).rejects.toMatchObject({
+      providerId: "boxd",
+      failureClass: "infra",
+      status: 408,
+    });
+
+    expect(createMock).toHaveBeenCalledWith({
+      name: expect.stringMatching(/^kubik-/),
+      config: { vcpu: 2, memory: "8G", ssh: false },
+      isolated: true,
+      deleteAfter: 90,
+      labels: { "kubik-run": "run_boxd_fail", "kubik-attempt": "1" },
+    });
+    expect(waitMock).toHaveBeenCalledWith("vm_boxd_1", { timeout: 30_000 });
+    expect(deleteMock).toHaveBeenCalledWith("vm_boxd_1");
+    expect(closeClientMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("streams UTF-8-safe separated stdout and stderr via streamExec with closeStdin: true", async () => {
+    const rocketBytes = new TextEncoder().encode("🚀 ok\n");
+    const splitA = rocketBytes.slice(0, 2);
+    const splitB = rocketBytes.slice(2);
+    const streamCloseMock = vi.fn();
+
+    const stream: BoxdExecStreamLike = {
+      stdout: (async function* () {
+        yield splitA;
+        yield splitB;
+      })(),
+      stderr: (async function* () {
+        yield new TextEncoder().encode("warn line\n");
+      })(),
+      wait: vi.fn(async () => 4),
+      close: streamCloseMock,
+    };
+
+    const streamExecMock = vi.fn(() => stream);
+    const deleteMock = vi.fn(async () => {});
+    const closeMock = vi.fn(async () => {});
+
+    const client: BoxdClientLike = {
+      machines: {
+        create: vi.fn(async () => ({ id: "vm_stream_1" })),
+        waitUntilReady: vi.fn(async () => ({})),
+        exec: vi.fn(),
+        streamExec: streamExecMock,
+        delete: deleteMock,
+      },
+      close: closeMock,
+    };
+
+    const adapter = createBoxdAdapter(async () => client);
+    const handle = await adapter.create(
+      { runId: "run_stream_1", attemptNumber: 1, timeoutSeconds: 30 },
+      { boxdApiKey: "bxd_test" },
+    );
+
+    const out: string[] = [];
+    const err: string[] = [];
+    const res = await handle.exec("echo rocket && echo warn >&2 && exit 4", {
+      timeoutSeconds: 30,
+      onStdout: (c) => out.push(c),
+      onStderr: (c) => err.push(c),
+    });
+
+    expect(streamExecMock).toHaveBeenCalledWith("vm_stream_1", {
+      command: "echo rocket && echo warn >&2 && exit 4",
+      closeStdin: true,
+    });
+    expect(res.exitCode).toBe(4);
+    expect(res.stdout).toBe("🚀 ok\n");
+    expect(res.stderr).toBe("warn line\n");
+    expect(out.join("")).toBe("🚀 ok\n");
+    expect(err.join("")).toBe("warn line\n");
+    expect(streamCloseMock).not.toHaveBeenCalled();
+
+    await handle.kill();
+    expect(deleteMock).toHaveBeenCalledWith("vm_stream_1");
+    expect(closeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes streamExec on timeout and supports unary exec fallback in milliseconds", async () => {
+    const streamCloseMock = vi.fn();
+    const neverEndingStream: BoxdExecStreamLike = {
+      stdout: (async function* () {
+        await new Promise(() => {});
+        yield new Uint8Array();
+      })(),
+      stderr: (async function* () {
+        yield* [] as Uint8Array[];
+      })(),
+      wait: () => new Promise<number>(() => {}),
+      close: streamCloseMock,
+    };
+
+    const unaryExecMock = vi.fn(async () => ({
+      stdout: "unary out\n",
+      stderr: "unary err\n",
+      exitCode: 0,
+      success: true,
+    }));
+
+    const client: BoxdClientLike = {
+      machines: {
+        create: vi.fn(async () => ({ id: "vm_fallback_1" })),
+        waitUntilReady: vi.fn(async () => ({})),
+        exec: unaryExecMock,
+        streamExec: () => neverEndingStream,
+        delete: vi.fn(async () => {}),
+      },
+    };
+
+    const adapter = createBoxdAdapter(async () => client);
+    const handle = await adapter.create(
+      { runId: "run_to", attemptNumber: 1, timeoutSeconds: 30 },
+      { boxdApiKey: "bxd_test" },
+    );
+
+    await expect(
+      handle.exec("sleep 10", { timeoutSeconds: 0.05, onStdout: () => {} }),
+    ).rejects.toMatchObject({
+      providerId: "boxd",
+      failureClass: "command",
+      status: 408,
+    });
+    expect(streamCloseMock).toHaveBeenCalledTimes(1);
+
+    const unaryRes = await handle.exec("echo unary", { timeoutSeconds: 12 });
+    expect(unaryExecMock).toHaveBeenCalledWith("vm_fallback_1", {
+      command: "echo unary",
+      timeout: 12_000,
+    });
+    expect(unaryRes.stdout).toBe("unary out\n");
+    expect(unaryRes.stderr).toBe("unary err\n");
+  });
+
+  it("classifies Boxd gRPC and HTTP errors accurately and handles NOT_FOUND idempotently on killByRef", async () => {
+    for (const err of [
+      Object.assign(new Error("bad creds"), {
+        name: "AuthenticationError",
+        grpcCode: 16,
+      }),
+      Object.assign(new Error("denied"), {
+        name: "PermissionDeniedError",
+        grpcCode: 7,
+      }),
+      Object.assign(new Error("missing"), {
+        name: "NotFoundError",
+        grpcCode: 5,
+      }),
+      Object.assign(new Error("invalid arg"), { grpcCode: 3 }),
+      Object.assign(new Error("precondition"), { grpcCode: 9 }),
+    ]) {
+      expect(classifyBoxdError(err)).toBeInstanceOf(ProviderAdapterError);
+      expect(classifyBoxdError(err).failureClass).toBe("setup");
+    }
+
+    for (const err of [
+      Object.assign(new Error("deadline"), { grpcCode: 4 }),
+      Object.assign(new Error("quota"), { grpcCode: 8 }),
+      Object.assign(new Error("unavailable"), { grpcCode: 14 }),
+      Object.assign(new Error("conn"), { name: "APIConnectionError" }),
+      Object.assign(new Error("http 503"), { httpStatus: 503 }),
+    ]) {
+      expect(classifyBoxdError(err).failureClass).toBe("infra");
+    }
+
+    let mode: "not_found" | "unavailable" = "not_found";
+    const closeMock = vi.fn(async () => {});
+    const adapter = createBoxdAdapter(async () => ({
+      machines: {
+        create: vi.fn(),
+        waitUntilReady: vi.fn(),
+        exec: vi.fn(),
+        delete: vi.fn(async () => {
+          if (mode === "not_found") {
+            throw Object.assign(new Error("not found"), {
+              name: "NotFoundError",
+              grpcCode: 5,
+            });
+          }
+          throw Object.assign(new Error("cluster unavailable"), {
+            grpcCode: 14,
+          });
+        }),
+      },
+      close: closeMock,
+    }));
+
+    await expect(
+      adapter.killByRef("vm_missing", { boxdApiKey: "bxd_test" }),
+    ).resolves.toBeUndefined();
+
+    mode = "unavailable";
+    await expect(
+      adapter.killByRef("vm_down", { boxdApiKey: "bxd_test" }),
+    ).rejects.toMatchObject({
+      providerId: "boxd",
+      failureClass: "infra",
+      status: 503,
+    });
+    expect(closeMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("exposes conservative active-cpu pricing ($0.206/hr for 2 vCPU / 8 GiB)", () => {
+    expect(BOXD_DESCRIPTOR.pricing.billingModel).toBe("active-cpu");
+    expect(BOXD_DESCRIPTOR.pricing.hourlyUsd).toBe(0.206);
+    expect(estimateRunCostUsd(BOXD_DESCRIPTOR, 3_600_000)).toBe(0.206);
+  });
+
+  it("builds Boxd setsid guest wrapper scripts, parses separated stdout/stderr with UTF-8 split safety, renews deleteAfter, and settles costMicro", async () => {
+    const startScript = buildBoxdDetachedStartScript(
+      "/tmp/.kubik-jobs/cmd_1",
+      "echo 'hi' >&2",
+      "/workspace",
+    );
+    expect(startScript).toContain("setsid -f bash");
+    expect(startScript).toContain('/tmp/.kubik-jobs/cmd_1');
+
+    const pollScript = buildBoxdDetachedPollScript(
+      "/tmp/.kubik-jobs/cmd_1",
+      0,
+      0,
+      256 * 1024,
+    );
+    expect(pollScript).toContain("STATUS");
+    expect(pollScript).toContain("ERR ");
+    expect(pollScript).toContain("base64 2>/dev/null | tr -d");
+    expect(pollScript).not.toContain("base64 -w0");
+
+    const emojiBytes = new TextEncoder().encode("✨\n");
+    const splitPrefix = emojiBytes.slice(0, 2); // Split UTF-8 3-byte char
+    const parsedPartial = parseBoxdDetachedPollOutput(
+      [
+        "STATUS running",
+        `OUT ${emojiBytes.length} ${Buffer.from(splitPrefix).toString("base64")}`,
+        `ERR 5 ${Buffer.from("warn\n").toString("base64")}`,
+      ].join("\n"),
+      0,
+      0,
+    );
+    expect(parsedPartial.status).toBe("running");
+    expect(parsedPartial.stdoutChunk).toBe("");
+    expect(parsedPartial.nextStdoutOffset).toBe(0);
+    expect(parsedPartial.stderrChunk).toBe("warn\n");
+    expect(parsedPartial.nextStderrOffset).toBe(5);
+
+    const parsedFinal = parseBoxdDetachedPollOutput(
+      [
+        "STATUS exited 7",
+        `OUT ${emojiBytes.length} ${Buffer.from(emojiBytes).toString("base64")}`,
+        `ERR 5 `,
+      ].join("\n"),
+      0,
+      5,
+    );
+    expect(parsedFinal.status).toBe("exited");
+    expect(parsedFinal.exitCode).toBe(7);
+    expect(parsedFinal.stdoutChunk).toBe("✨\n");
+    expect(parsedFinal.stderrChunk).toBe("");
+
+    const setDeleteAfterMock = vi.fn(async () => new Date());
+    const closeMock = vi.fn(async () => {});
+    const fsWriteMock = vi.fn(async () => ({}));
+    const client: BoxdClientLike = {
+      machines: {
+        create: vi.fn(async () => ({ id: "vm_bx_sess_1" })),
+        waitUntilReady: vi.fn(async () => ({})),
+        exec: vi.fn(async () => ({
+          stdout: "9001\n",
+          stderr: "",
+          exitCode: 0,
+          success: true,
+        })),
+        setDeleteAfter: setDeleteAfterMock,
+        usage: vi.fn(async () => ({
+          costMicro: 45_250,
+          currency: "usd",
+          complete: true,
+          seconds: { running: 900 },
+        })),
+        fs: {
+          write: fsWriteMock,
+          read: vi.fn(async () => new TextEncoder().encode("boxd file")),
+        },
+        delete: vi.fn(async () => {}),
+      },
+      close: closeMock,
+    };
+
+    const adapter = createBoxdAdapter(async () => client);
+    const handle = await adapter.createSessionSandbox!(
+      {
+        sessionId: "sess_boxd_1",
+        ttlSeconds: 3600,
+        maxTtlSeconds: 14400,
+        attemptNumber: 1,
+      },
+      { boxdApiKey: "bxd_test" },
+    );
+    await handle.writeFile("/workspace/test.txt", new TextEncoder().encode("123"));
+    expect(fsWriteMock).toHaveBeenCalledTimes(1);
+
+    const renewed = await handle.renewTtl(7200);
+    expect(renewed.providerRenewed).toBe(true);
+    expect(setDeleteAfterMock).toHaveBeenCalledWith("vm_bx_sess_1", 7320);
+
+    await handle.dispose?.();
+    const usage = await adapter.getUsageByRef!("vm_bx_sess_1", {
+      boxdApiKey: "bxd_test",
+    });
+    expect(usage).toEqual({
+      costUsd: 0.04525,
+      exact: true,
+      runningSeconds: 900,
+      currency: "usd",
+    });
+  });
+
+  it("rejects oversized remote files and archives via wc -c pre-check before buffering via machines.fs.read", async () => {
+    const fsReadSpy = vi.fn(async () => new Uint8Array([1, 2, 3]));
+    const oversizedBytes = String(30 * 1024 * 1024) + "\n";
+
+    const client: BoxdClientLike = {
+      machines: {
+        create: vi.fn(async () => ({ id: "vm_bx_precheck_1" })),
+        waitUntilReady: vi.fn(async () => ({})),
+        exec: vi.fn(async () => ({
+          stdout: oversizedBytes,
+          stderr: "",
+          exitCode: 0,
+          success: true,
+        })),
+        fs: {
+          write: vi.fn(async () => ({})),
+          read: fsReadSpy,
+        },
+        delete: vi.fn(async () => {}),
+      },
+      close: vi.fn(async () => {}),
+    };
+
+    const adapter = createBoxdAdapter(async () => client);
+    const handle = await adapter.createSessionSandbox!(
+      {
+        sessionId: "sess_boxd_precheck",
+        ttlSeconds: 3600,
+        maxTtlSeconds: 14400,
+        attemptNumber: 1,
+      },
+      { boxdApiKey: "bxd_test" },
+    );
+
+    await expect(
+      handle.readFile("/workspace/huge.bin", 25 * 1024 * 1024),
+    ).rejects.toMatchObject({
+      providerId: "boxd",
+      failureClass: "setup",
+      status: 413,
+    });
+    await expect(
+      handle.downloadArchive("/workspace/huge-dir", 25 * 1024 * 1024),
+    ).rejects.toMatchObject({
+      providerId: "boxd",
+      failureClass: "setup",
+      status: 413,
+    });
+    expect(fsReadSpy).not.toHaveBeenCalled();
+  });
+});

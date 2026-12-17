@@ -1,0 +1,82 @@
+import { KubikLogo } from "@/components/KubikLogo";
+import type { AppView } from "@/components/TopNav";
+
+export interface AppFooterProps {
+  activeView: AppView;
+  onNavigate: (view: AppView) => void;
+  onOpenByok: () => void;
+}
+
+const FOOTER_LINKS: ReadonlyArray<{
+  view: Exclude<AppView, "landing">;
+  href: string;
+  label: string;
+}> = [
+  { view: "console", href: "/console", label: "Mission Control" },
+  { view: "race", href: "/race", label: "Race Playground" },
+  { view: "routing", href: "/routing", label: "Routing & SDK" },
+];
+
+/** Persistent Core print-lab footer shared across `/` and all workspace views. */
+export function AppFooter({
+  activeView,
+  onNavigate,
+  onOpenByok,
+}: AppFooterProps) {
+  return (
+    <footer className="border-t border-[var(--core-line)] bg-background">
+      <div className="core-wrap flex flex-col justify-between gap-4 py-8 text-sm text-[var(--core-mute)] sm:flex-row sm:items-center">
+        <div className="flex flex-wrap items-center gap-3">
+          <a
+            href="/"
+            onClick={(event) => {
+              event.preventDefault();
+              onNavigate("landing");
+            }}
+            className="inline-flex min-h-11 items-center gap-2 font-display text-[20px] font-[680] tracking-[-1px] text-[var(--core-fg)] transition-opacity duration-150 hover:opacity-80 sm:min-h-10"
+          >
+            <KubikLogo className="h-5 w-5 text-[var(--core-accent)]" />
+            <span>Kubik</span>
+          </a>
+          <span className="text-[13px]">
+            Sandbox Router, Race Playground, and Mission Control on Convex.
+          </span>
+        </div>
+
+        <nav
+          aria-label="Footer navigation"
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          {FOOTER_LINKS.map((item) => {
+            const active = activeView === item.view;
+            return (
+              <a
+                key={item.view}
+                href={item.href}
+                aria-current={active ? "page" : undefined}
+                onClick={(event) => {
+                  event.preventDefault();
+                  onNavigate(item.view);
+                }}
+                className={`inline-flex min-h-11 items-center rounded-[5px] px-2.5 text-[13px] transition-colors duration-150 sm:min-h-10 ${
+                  active
+                    ? "font-medium text-[var(--core-accent)]"
+                    : "text-[var(--core-mute)] hover:text-[var(--core-fg)]"
+                }`}
+              >
+                {item.label}
+              </a>
+            );
+          })}
+          <button
+            type="button"
+            onClick={onOpenByok}
+            className="inline-flex min-h-11 items-center rounded-[5px] px-2.5 text-[13px] text-[var(--core-mute)] transition-colors duration-150 hover:text-[var(--core-fg)] sm:min-h-10"
+          >
+            Session BYOK
+          </button>
+        </nav>
+      </div>
+    </footer>
+  );
+}

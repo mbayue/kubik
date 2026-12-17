@@ -1,0 +1,1617 @@
+"use node";
+
+import { ConvexError, v } from "convex/values";
+import { internal } from "./_generated/api";
+import type { Doc, Id } from "./_generated/dataModel";
+import { internalAction, type ActionCtx } from "./_generated/server";
+import { resolveWorkspaceKey } from "./ownership";
+import {
+  clampSessionTtlSeconds,
+  HARD_SESSION_MAX_TTL_SECONDS,
+  MAX_FOREGROUND_EXEC_SECONDS,
+  MAX_SESSION_TRANSFER_BYTES,
+} from "./guardrails";
+import {
+  estimateRunCostUsd,
+  ProviderAdapterError,
+  type ProviderCredentials,
+  type ProviderId,
+  type SandboxProviderAdapter,
+  type SessionCreateSpec,
+  type SessionSandboxHandle,
+} from "./providers/adapter";
+import { assertSafeSandboxPath } from "./providers/archive";
+import {
+  raceCreateWithDeadline,
+  redactByokSecrets,
+} from "./providers/executor";
+import { getNodeProviderAdapter } from "./providers/nodeRegistry";
+import { PROVIDER_CATALOG } from "./providers/registry";
+import { reportBackendError } from "./providers/sentry";
+import {
+  failureClassValidator,
+  providerCredentialsArgValidator,
+  providerIdValidator,
+  runtimeValidator,
+  sessionCommandStatusValidator,
+  sessionStatusValidator,
+} from "./validators";
+
+const POLL_ACTIVE_INTERVAL_MS = 2_000;
+const POLL_BACKOFF_MID_MS = 5_000;
+const POLL_BACKOFF_MAX_MS = 10_000;
+const MAX_DETACHED_POLL_SLICE_BYTES = 256 * 1024;
+const MAX_CONSECUTIVE_POLL_FAILURES = 6;
+const textEncoder = new TextEncoder();
+
+export function nextAdaptivePollIntervalMs(
+  previousIntervalMs: number,
+  hadOutput: boolean,
+): number {
+  if (hadOutput) {
+    return POLL_ACTIVE_INTERVAL_MS;
+  }
+  if (previousIntervalMs < POLL_BACKOFF_MID_MS) {
+    return POLL_BACKOFF_MID_MS;
+  }
+  return POLL_BACKOFF_MAX_MS;
+}
+
+function toProviderCredentials(
+  input?: {
+    daytonaApiKey?: string;
+    blaxelApiKey?: string;
+    blaxelWorkspace?: string;
+    instaboxApiKey?: string;
+    boxdApiKey?: string;
+    boxdRegion?: string;
+    byokOnly?: boolean;
+  },
+): ProviderCredentials | undefined {
+  if (!input) return undefined;
+  return {
+    daytonaApiKey: input.daytonaApiKey?.trim() || undefined,
+    blaxelApiKey: input.blaxelApiKey?.trim() || undefined,
+    blaxelWorkspace: input.blaxelWorkspace?.trim() || undefined,
+    instaboxApiKey: input.instaboxApiKey?.trim() || undefined,
+    boxdApiKey: input.boxdApiKey?.trim() || undefined,
+    boxdRegion: input.boxdRegion?.trim() || undefined,
+    byokOnly: input.byokOnly ?? true,
+  };
+}
+
+async function createSessionWithOptionalDeadline(
+  adapter: SandboxProviderAdapter,
+  spec: SessionCreateSpec,
+  quickFallbackMs: number | null,
+  creds?: ProviderCredentials,
+  onTimeoutKill?: (promise: Promise<void>) => void,
+  onKillFallback?: (sandboxRef: string) => Promise<void>,
+): Promise<SessionSandboxHandle> {
+  if (typeof adapter.createSessionSandbox !== "function") {
+    throw new ProviderAdapterError(
+      adapter.descriptor.id,
+      "setup",
+      `Provider "${adapter.descriptor.id}" does not support stateful sessions`,
+      501,
+    );
+  }
+  const createFn = adapter.createSessionSandbox.bind(adapter);
+
+  return await raceCreateWithDeadline({
+    providerId: adapter.descriptor.id,
+    providerName: adapter.descriptor.name,
+    spec,
+    quickFallbackMs,
+    timeoutLabel: "Session boot",
+    create: (specWithSignal) => createFn(specWithSignal, creds),
+    onTimeoutKill,
+    onKillFallback,
+  });
+}
+
+type SessionDoc = Doc<"sessions">;
+
+type BootSessionResult = {
+  status: SessionDoc["status"];
+  selectedProvider: ProviderId | null;
+  sandboxRef: string | null;
+  failureClass: "command" | "setup" | "infra" | null;
+  errorMessage: string | null;
+};
+
+type SessionExecActionResult = {
+  commandId: Id<"sessionCommands">;
+  commandNumber: number;
+  status:
+    | "queued"
+    | "running"
+    | "succeeded"
+    | "failed"
+    | "killed"
+    | "timed_out"
+    | "lost";
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+  failureClass: "command" | "setup" | "infra" | null;
+  errorMessage: string | null;
+};
+
+type StartDetachedResult = {
+  commandId: Id<"sessionCommands">;
+  commandNumber: number;
+  status:
+    | "queued"
+    | "running"
+    | "succeeded"
+    | "failed"
+    | "killed"
+    | "timed_out"
+    | "lost";
+  deduplicated: boolean;
+};
+
+async function executeBootSession(
+  ctx: ActionCtx,
+  args: {
+    sessionId: Id<"sessions">;
+    candidateProviders: ProviderId[];
+    quickFallbackMs: number | null;
+    ttlSeconds: number;
+    maxTtlSeconds: number;
+    credentials?: ProviderCredentials;
+    skipReaper?: boolean;
+  },
+): Promise<BootSessionResult> {
+  const creds = toProviderCredentials(args.credentials);
+  const redact = (value: string) => redactByokSecrets(value, creds);
+
+  let lastFailureClass: "command" | "setup" | "infra" | null = null;
+  let lastErrorMessage: string | null = null;
+  const initialSession = await ctx.runQuery(
+    internal.sessions.internalGetSession,
+    { sessionId: args.sessionId },
+  );
+  const faultWorkspaceKey = resolveWorkspaceKey(initialSession?.ownerId ?? null);
+  const pendingTimeoutKills: Array<Promise<void>> = [];
+
+  try {
+  for (let index = 0; index < args.candidateProviders.length; index++) {
+    const providerId = args.candidateProviders[index];
+    const attemptNumber = index + 1;
+    const hasMoreCandidates = index < args.candidateProviders.length - 1;
+    const nextProviderId = hasMoreCandidates
+      ? args.candidateProviders[index + 1]
+      : undefined;
+
+    const bootCheck = await ctx.runMutation(
+      internal.sessions.internalMarkSessionBooting,
+      {
+        sessionId: args.sessionId,
+        providerId,
+        attemptNumber,
+      },
+    );
+    if (!bootCheck.proceed) {
+      const current = await ctx.runQuery(internal.sessions.internalGetSession, {
+        sessionId: args.sessionId,
+      });
+      return {
+        status: current?.status ?? "killed",
+        selectedProvider: current?.selectedProvider ?? null,
+        sandboxRef: current?.sandboxRef ?? null,
+        failureClass: current?.failureClass ?? null,
+        errorMessage: current?.errorMessage ?? null,
+      };
+    }
+
+    const faultDoc = await ctx.runQuery(
+      internal.providers.internalGetProviderFault,
+      {
+        workspaceKey: faultWorkspaceKey,
+        providerId,
+      },
+    );
+    const adapter = getNodeProviderAdapter(providerId);
+    const bootStartedAt = Date.now();
+    let handle: SessionSandboxHandle | null = null;
+
+    try {
+      handle = await createSessionWithOptionalDeadline(
+        adapter,
+        {
+          sessionId: String(args.sessionId),
+          ttlSeconds: args.ttlSeconds,
+          maxTtlSeconds: args.maxTtlSeconds,
+          attemptNumber,
+          faultMode: faultDoc.faultMode,
+          faultSlowBootMs: faultDoc.faultSlowBootMs,
+        },
+        hasMoreCandidates ? args.quickFallbackMs : null,
+        creds,
+        (killPromise) => {
+          pendingTimeoutKills.push(killPromise);
+        },
+        async (sandboxRef) => {
+          if (!creds?.byokOnly) {
+            await ctx.runMutation(internal.sessions.internalEnqueueKillRetry, {
+              providerId,
+              sandboxRef,
+            });
+          }
+        },
+      );
+
+      const bootMs = Math.max(1, Date.now() - bootStartedAt);
+
+      let markResult: {
+        leaseId: Id<"sandboxLeases">;
+        aborted: boolean;
+        ttlDeadlineAt: number;
+      };
+      try {
+        markResult = await ctx.runMutation(
+          internal.sessions.internalMarkSessionReady,
+          {
+            sessionId: args.sessionId,
+            providerId,
+            sandboxRef: handle.nativeId,
+            bootMs,
+            skipReaper: args.skipReaper,
+            faultInjected: faultDoc.faultMode !== "none",
+          },
+        );
+      } catch (adoptionErr) {
+        await handle.kill().catch(() => {});
+        throw adoptionErr;
+      }
+
+      if (markResult.aborted) {
+        await handle.kill().catch(() => {});
+        return {
+          status: "killed",
+          selectedProvider: providerId,
+          sandboxRef: handle.nativeId,
+          failureClass: null,
+          errorMessage: "Session cancelled during boot",
+        };
+      }
+
+      await handle.dispose?.().catch(() => {});
+      return {
+        status: "ready",
+        selectedProvider: providerId,
+        sandboxRef: handle.nativeId,
+        failureClass: null,
+        errorMessage: null,
+      };
+    } catch (error) {
+      if (handle) {
+        await handle.dispose?.().catch(() => {});
+      }
+      const failureClass =
+        error instanceof ProviderAdapterError ? error.failureClass : "infra";
+      const message = redact(
+        error instanceof Error ? error.message : "Session boot failed",
+      );
+      const bootMs = Math.max(1, Date.now() - bootStartedAt);
+      const shouldFailover = failureClass === "infra" && hasMoreCandidates;
+
+      lastFailureClass = failureClass;
+      lastErrorMessage = message;
+
+      await reportBackendError({
+        error,
+        message,
+        level: failureClass === "infra" ? "error" : "warning",
+        tags: {
+          component: "sessionBoot",
+          providerId,
+          failureClass,
+          byok: String(Boolean(creds?.byokOnly)),
+          failover: String(shouldFailover),
+        },
+        extra: {
+          sessionId: String(args.sessionId),
+          attemptNumber,
+          bootMs,
+        },
+        credentials: creds,
+      });
+
+      await ctx.runMutation(
+        internal.sessions.internalRecordSessionBootFailure,
+        {
+          sessionId: args.sessionId,
+          providerId,
+          bootMs,
+          failureClass,
+          errorMessage: message,
+          finalize: !shouldFailover,
+          failoverTargetProvider: shouldFailover ? nextProviderId : undefined,
+          faultInjected: faultDoc.faultMode !== "none",
+        },
+      );
+
+      if (!shouldFailover) {
+        break;
+      }
+    }
+  }
+  } finally {
+    if (pendingTimeoutKills.length > 0) {
+      await Promise.allSettled(pendingTimeoutKills);
+    }
+  }
+
+  const latest = await ctx.runQuery(internal.sessions.internalGetSession, {
+    sessionId: args.sessionId,
+  });
+  return {
+    status: latest?.status ?? "failed",
+    selectedProvider: latest?.selectedProvider ?? null,
+    sandboxRef: latest?.sandboxRef ?? null,
+    failureClass: latest?.failureClass ?? lastFailureClass,
+    errorMessage: latest?.errorMessage ?? lastErrorMessage,
+  };
+}
+
+export const bootSession = internalAction({
+  args: {
+    sessionId: v.id("sessions"),
+    candidateProviders: v.array(providerIdValidator),
+    quickFallbackMs: v.union(v.number(), v.null()),
+    ttlSeconds: v.number(),
+    maxTtlSeconds: v.number(),
+    credentials: v.optional(providerCredentialsArgValidator),
+    skipReaper: v.optional(v.boolean()),
+  },
+  returns: v.object({
+    status: sessionStatusValidator,
+    selectedProvider: v.union(providerIdValidator, v.null()),
+    sandboxRef: v.union(v.string(), v.null()),
+    failureClass: v.union(failureClassValidator, v.null()),
+    errorMessage: v.union(v.string(), v.null()),
+  }),
+  handler: async (ctx, args): Promise<BootSessionResult> => {
+    return await executeBootSession(ctx, {
+      sessionId: args.sessionId,
+      candidateProviders: args.candidateProviders,
+      quickFallbackMs: args.quickFallbackMs,
+      ttlSeconds: args.ttlSeconds,
+      maxTtlSeconds: args.maxTtlSeconds,
+      credentials: toProviderCredentials(args.credentials),
+      skipReaper: args.skipReaper,
+    });
+  },
+});
+
+async function executeExecInSession(
+  ctx: ActionCtx,
+  args: {
+    sessionId: Id<"sessions">;
+    command: string;
+    runtime: "bash" | "python" | "node";
+    cwd?: string;
+    timeoutSeconds?: number;
+    credentials?: ProviderCredentials;
+  },
+): Promise<SessionExecActionResult> {
+  const creds = toProviderCredentials(args.credentials);
+  const redact = (value: string) => redactByokSecrets(value, creds);
+
+  const session = await ctx.runQuery(internal.sessions.internalGetSession, {
+    sessionId: args.sessionId,
+  });
+  if (!session) {
+    throw new ConvexError({ code: "not_found", message: "Session not found" });
+  }
+  if (session.status !== "ready" || !session.selectedProvider) {
+    throw new ConvexError({
+      code: "conflict",
+      message: `Session is "${session.status}", must be "ready" before executing commands`,
+    });
+  }
+
+  const boundedTimeout = Math.min(
+    MAX_FOREGROUND_EXEC_SECONDS,
+    Math.max(1, Math.round(args.timeoutSeconds ?? 60)),
+  );
+
+  const started = await ctx.runMutation(
+    internal.sessions.internalStartSessionCommand,
+    {
+      sessionId: args.sessionId,
+      mode: "foreground",
+      command: args.command,
+      runtime: args.runtime,
+      cwd: args.cwd,
+    },
+  );
+
+  const providerId = session.selectedProvider;
+  const execStart = Date.now();
+  let handle: SessionSandboxHandle | null = null;
+
+  try {
+    if (!session.sandboxRef) {
+      throw new ProviderAdapterError(
+        providerId,
+        "infra",
+        "Session sandbox reference is missing",
+        500,
+      );
+    }
+    const adapter = getNodeProviderAdapter(providerId);
+    if (typeof adapter.connectSessionSandbox !== "function") {
+      throw new ProviderAdapterError(
+        providerId,
+        "setup",
+        `Provider "${providerId}" does not support connectSessionSandbox`,
+        501,
+      );
+    }
+    handle = await adapter.connectSessionSandbox(session.sandboxRef, creds);
+    const result = await handle.exec(args.command, {
+      timeoutSeconds: boundedTimeout,
+      cwd: args.cwd,
+    });
+
+    const stdout = redact(result.stdout);
+    const stderr = redact(result.stderr);
+    const status = result.exitCode === 0 ? "succeeded" : "failed";
+    const failureClass = result.exitCode === 0 ? null : "command";
+    const errorMessage =
+      result.exitCode === 0
+        ? null
+        : `Process exited with code ${result.exitCode}`;
+
+    await ctx.runMutation(internal.sessions.internalCompleteForegroundCommand, {
+      sessionId: args.sessionId,
+      commandId: started.commandId,
+      status,
+      exitCode: result.exitCode,
+      failureClass,
+      errorMessage,
+      stdout,
+      stderr,
+    });
+
+    return {
+      commandId: started.commandId,
+      commandNumber: started.commandNumber,
+      status,
+      exitCode: result.exitCode,
+      stdout,
+      stderr,
+      durationMs: result.durationMs,
+      failureClass,
+      errorMessage,
+    };
+  } catch (error) {
+    if (error instanceof ConvexError) throw error;
+    const failureClass =
+      error instanceof ProviderAdapterError ? error.failureClass : "infra";
+    const message = redact(
+      error instanceof Error ? error.message : "Session command failed",
+    );
+    const isTimeout =
+      (error instanceof ProviderAdapterError && error.status === 408) ||
+      /timed?\s*out/i.test(message);
+    const finalStatus = isTimeout ? "timed_out" : "failed";
+
+    await reportBackendError({
+      error,
+      message,
+      level: failureClass === "infra" ? "error" : "warning",
+      tags: {
+        component: "sessionExec",
+        providerId,
+        failureClass,
+        byok: String(Boolean(creds?.byokOnly)),
+      },
+      extra: {
+        sessionId: String(args.sessionId),
+        commandId: String(started.commandId),
+      },
+      credentials: creds,
+    });
+
+    await ctx.runMutation(internal.sessions.internalCompleteForegroundCommand, {
+      sessionId: args.sessionId,
+      commandId: started.commandId,
+      status: finalStatus,
+      exitCode: null,
+      failureClass,
+      errorMessage: message,
+      stdout: "",
+      stderr: message,
+    });
+
+    return {
+      commandId: started.commandId,
+      commandNumber: started.commandNumber,
+      status: finalStatus,
+      exitCode: null,
+      stdout: "",
+      stderr: message,
+      durationMs: Math.max(1, Date.now() - execStart),
+      failureClass,
+      errorMessage: message,
+    };
+  } finally {
+    await handle?.dispose?.().catch(() => {});
+  }
+}
+
+export const execInSession = internalAction({
+  args: {
+    sessionId: v.id("sessions"),
+    command: v.string(),
+    runtime: runtimeValidator,
+    cwd: v.optional(v.string()),
+    timeoutSeconds: v.optional(v.number()),
+    credentials: v.optional(providerCredentialsArgValidator),
+  },
+  returns: v.object({
+    commandId: v.id("sessionCommands"),
+    commandNumber: v.number(),
+    status: sessionCommandStatusValidator,
+    exitCode: v.union(v.number(), v.null()),
+    stdout: v.string(),
+    stderr: v.string(),
+    durationMs: v.number(),
+    failureClass: v.union(failureClassValidator, v.null()),
+    errorMessage: v.union(v.string(), v.null()),
+  }),
+  handler: async (ctx, args): Promise<SessionExecActionResult> => {
+    return await executeExecInSession(ctx, {
+      sessionId: args.sessionId,
+      command: args.command,
+      runtime: args.runtime,
+      cwd: args.cwd,
+      timeoutSeconds: args.timeoutSeconds,
+      credentials: toProviderCredentials(args.credentials),
+    });
+  },
+});
+
+async function executeStartDetachedCommand(
+  ctx: ActionCtx,
+  args: {
+    sessionId: Id<"sessions">;
+    apiKeyId?: Id<"apiKeys">;
+    idempotencyKey?: string;
+    command: string;
+    runtime: "bash" | "python" | "node";
+    cwd?: string;
+    credentials?: ProviderCredentials;
+    skipBackgroundPoller?: boolean;
+  },
+): Promise<StartDetachedResult> {
+  const creds = toProviderCredentials(args.credentials);
+  const redact = (value: string) => redactByokSecrets(value, creds);
+
+  const session = await ctx.runQuery(internal.sessions.internalGetSession, {
+    sessionId: args.sessionId,
+  });
+  if (!session) {
+    throw new ConvexError({ code: "not_found", message: "Session not found" });
+  }
+  if (session.status !== "ready" || !session.selectedProvider) {
+    throw new ConvexError({
+      code: "conflict",
+      message: `Session is "${session.status}", must be "ready" before starting commands`,
+    });
+  }
+
+  const started = await ctx.runMutation(
+    internal.sessions.internalStartSessionCommand,
+    {
+      sessionId: args.sessionId,
+      apiKeyId: args.apiKeyId,
+      idempotencyKey: args.idempotencyKey,
+      mode: "detached",
+      command: args.command,
+      runtime: args.runtime,
+      cwd: args.cwd,
+    },
+  );
+
+  if (started.deduplicated) {
+    return {
+      commandId: started.commandId,
+      commandNumber: started.commandNumber,
+      status: started.status,
+      deduplicated: true,
+    };
+  }
+
+  const providerId = session.selectedProvider;
+  let handle: SessionSandboxHandle | null = null;
+
+  try {
+    if (!session.sandboxRef) {
+      throw new ProviderAdapterError(
+        providerId,
+        "infra",
+        "Session sandbox reference is missing",
+        500,
+      );
+    }
+    const adapter = getNodeProviderAdapter(providerId);
+    if (typeof adapter.connectSessionSandbox !== "function") {
+      throw new ProviderAdapterError(
+        providerId,
+        "setup",
+        `Provider "${providerId}" does not support detached commands`,
+        501,
+      );
+    }
+    handle = await adapter.connectSessionSandbox(session.sandboxRef, creds);
+    const launch = await handle.startDetached(args.command, {
+      cwd: args.cwd,
+      cmdId: String(started.commandId),
+    });
+    const remoteCommandRef = launch.remoteCommandRef;
+
+    try {
+      await ctx.runMutation(internal.sessions.internalMarkCommandRunning, {
+        commandId: started.commandId,
+        remoteCommandRef,
+      });
+
+      if (!session.isByok && !args.skipBackgroundPoller) {
+        await ctx.scheduler.runAfter(
+          POLL_ACTIVE_INTERVAL_MS,
+          internal.sessionRunner.pollSessionCommand,
+          {
+            sessionId: args.sessionId,
+            commandId: started.commandId,
+          },
+        );
+      }
+    } catch (adoptionError) {
+      await handle.killDetached(remoteCommandRef).catch(() => {});
+      throw adoptionError;
+    }
+
+    return {
+      commandId: started.commandId,
+      commandNumber: started.commandNumber,
+      status: "running",
+      deduplicated: false,
+    };
+  } catch (error) {
+    if (error instanceof ConvexError) throw error;
+    const failureClass =
+      error instanceof ProviderAdapterError ? error.failureClass : "infra";
+    const message = redact(
+      error instanceof Error
+        ? error.message
+        : "Failed to start detached session command",
+    );
+
+    await ctx.runMutation(internal.sessions.internalCompleteForegroundCommand, {
+      sessionId: args.sessionId,
+      commandId: started.commandId,
+      status: "failed",
+      exitCode: null,
+      failureClass,
+      errorMessage: message,
+      stdout: "",
+      stderr: message,
+    });
+
+    throw new ConvexError({
+      code: failureClass === "setup" ? "provider_setup_error" : "internal_error",
+      message,
+    });
+  } finally {
+    await handle?.dispose?.().catch(() => {});
+  }
+}
+
+export const startDetachedCommand = internalAction({
+  args: {
+    sessionId: v.id("sessions"),
+    apiKeyId: v.optional(v.id("apiKeys")),
+    idempotencyKey: v.optional(v.string()),
+    command: v.string(),
+    runtime: runtimeValidator,
+    cwd: v.optional(v.string()),
+    credentials: v.optional(providerCredentialsArgValidator),
+    skipBackgroundPoller: v.optional(v.boolean()),
+  },
+  returns: v.object({
+    commandId: v.id("sessionCommands"),
+    commandNumber: v.number(),
+    status: sessionCommandStatusValidator,
+    deduplicated: v.boolean(),
+  }),
+  handler: async (ctx, args): Promise<StartDetachedResult> => {
+    return await executeStartDetachedCommand(ctx, {
+      sessionId: args.sessionId,
+      apiKeyId: args.apiKeyId,
+      idempotencyKey: args.idempotencyKey,
+      command: args.command,
+      runtime: args.runtime,
+      cwd: args.cwd,
+      credentials: toProviderCredentials(args.credentials),
+      skipBackgroundPoller: args.skipBackgroundPoller,
+    });
+  },
+});
+
+export const pollSessionCommand = internalAction({
+  args: {
+    sessionId: v.id("sessions"),
+    commandId: v.id("sessionCommands"),
+    credentials: v.optional(providerCredentialsArgValidator),
+  },
+  returns: v.null(),
+  handler: async (ctx, args): Promise<null> => {
+    const creds = toProviderCredentials(args.credentials);
+    const redact = (value: string) => redactByokSecrets(value, creds);
+
+    const state = await ctx.runQuery(
+      internal.sessions.internalGetSessionCommandState,
+      {
+        sessionId: args.sessionId,
+        commandId: args.commandId,
+      },
+    );
+    if (!state) return null;
+
+    const { session, command } = state;
+    if (
+      session.status !== "ready" ||
+      !session.selectedProvider ||
+      command.status === "succeeded" ||
+      command.status === "failed" ||
+      command.status === "killed" ||
+      command.status === "timed_out" ||
+      command.status === "lost"
+    ) {
+      return null;
+    }
+
+    const providerId = session.selectedProvider;
+    const isScheduledTick = !args.credentials;
+
+    // Security invariant: never allow scheduled background ticks for BYOK sessions.
+    if (session.isByok && isScheduledTick) {
+      return null;
+    }
+
+    let handle: SessionSandboxHandle | null = null;
+    try {
+      if (!session.sandboxRef || !command.remoteCommandRef) {
+        await ctx.runMutation(internal.sessions.internalApplyCommandPoll, {
+          sessionId: args.sessionId,
+          commandId: args.commandId,
+          stdoutOffset: command.stdoutOffset,
+          stderrOffset: command.stderrOffset,
+          pollFailures: command.pollFailures,
+          pollIntervalMs: command.pollIntervalMs,
+          nextStatus: "lost",
+          failureClass: "infra",
+          errorMessage: "Detached command lost: sandbox or remote ref missing",
+        });
+        return null;
+      }
+
+      const adapter = getNodeProviderAdapter(providerId);
+      if (typeof adapter.connectSessionSandbox !== "function") {
+        return null;
+      }
+      handle = await adapter.connectSessionSandbox(session.sandboxRef, creds);
+
+      if (command.cancelRequestedAt !== null) {
+        await handle.killDetached(command.remoteCommandRef).catch(() => {});
+        await ctx.runMutation(internal.sessions.internalMarkCommandKilled, {
+          sessionId: args.sessionId,
+          commandId: args.commandId,
+        });
+        return null;
+      }
+
+      const polled = await handle.pollDetached(command.remoteCommandRef, {
+        stdoutOffset: command.stdoutOffset,
+        stderrOffset: command.stderrOffset,
+        maxBytes: MAX_DETACHED_POLL_SLICE_BYTES,
+      });
+
+      const stdoutChunk = redact(polled.stdoutChunk);
+      const stderrChunk = redact(polled.stderrChunk);
+      const hadOutput =
+        stdoutChunk.length > 0 ||
+        stderrChunk.length > 0 ||
+        polled.nextStdoutOffset > command.stdoutOffset ||
+        polled.nextStderrOffset > command.stderrOffset;
+
+      const nextIntervalMs = nextAdaptivePollIntervalMs(
+        command.pollIntervalMs,
+        hadOutput,
+      );
+
+      let nextStatus:
+        | "succeeded"
+        | "failed"
+        | "lost"
+        | undefined;
+      let failureClass: "command" | "infra" | null | undefined;
+      let errorMessage: string | null | undefined;
+      let exitCode: number | null | undefined;
+
+      if (polled.status === "exited") {
+        const code = polled.exitCode ?? 0;
+        exitCode = code;
+        nextStatus = code === 0 ? "succeeded" : "failed";
+        failureClass = code === 0 ? null : "command";
+        errorMessage = code === 0 ? null : `Process exited with code ${code}`;
+      } else if (polled.status === "lost") {
+        nextStatus = "lost";
+        failureClass = "infra";
+        errorMessage = "Detached command process could not be located on sandbox";
+      }
+
+      const applyRes = await ctx.runMutation(
+        internal.sessions.internalApplyCommandPoll,
+        {
+          sessionId: args.sessionId,
+          commandId: args.commandId,
+          stdoutOffset: polled.nextStdoutOffset,
+          stderrOffset: polled.nextStderrOffset,
+          stdoutChunk,
+          stderrChunk,
+          pollFailures: 0,
+          pollIntervalMs: nextIntervalMs,
+          ...(nextStatus !== undefined ? { nextStatus } : {}),
+          ...(exitCode !== undefined ? { exitCode } : {}),
+          ...(failureClass !== undefined ? { failureClass } : {}),
+          ...(errorMessage !== undefined ? { errorMessage } : {}),
+        },
+      );
+
+      if (applyRes.shouldContinue && isScheduledTick && !session.isByok) {
+        await ctx.scheduler.runAfter(
+          nextIntervalMs,
+          internal.sessionRunner.pollSessionCommand,
+          {
+            sessionId: args.sessionId,
+            commandId: args.commandId,
+          },
+        );
+      }
+      return null;
+    } catch (error) {
+      const nextFailures = command.pollFailures + 1;
+      const msg = redact(
+        error instanceof Error ? error.message : "Detached poll failed",
+      );
+      const exhausted = nextFailures >= MAX_CONSECUTIVE_POLL_FAILURES;
+      const backoffMs = Math.min(POLL_BACKOFF_MAX_MS, POLL_ACTIVE_INTERVAL_MS * nextFailures);
+
+      const applyRes = await ctx.runMutation(
+        internal.sessions.internalApplyCommandPoll,
+        {
+          sessionId: args.sessionId,
+          commandId: args.commandId,
+          stdoutOffset: command.stdoutOffset,
+          stderrOffset: command.stderrOffset,
+          pollFailures: nextFailures,
+          pollIntervalMs: backoffMs,
+          ...(exhausted
+            ? {
+                nextStatus: "lost" as const,
+                failureClass: "infra" as const,
+                errorMessage: `Detached poller lost contact after ${nextFailures} errors: ${msg}`,
+              }
+            : {}),
+        },
+      );
+
+      if (!exhausted && applyRes.shouldContinue && isScheduledTick && !session.isByok) {
+        await ctx.scheduler.runAfter(
+          backoffMs,
+          internal.sessionRunner.pollSessionCommand,
+          {
+            sessionId: args.sessionId,
+            commandId: args.commandId,
+          },
+        );
+      }
+      return null;
+    } finally {
+      await handle?.dispose?.().catch(() => {});
+    }
+  },
+});
+
+export const killSessionCommand = internalAction({
+  args: {
+    sessionId: v.id("sessions"),
+    commandId: v.id("sessionCommands"),
+    credentials: v.optional(providerCredentialsArgValidator),
+  },
+  returns: v.object({
+    status: sessionCommandStatusValidator,
+    alreadyTerminal: v.boolean(),
+  }),
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{
+    status:
+      | "queued"
+      | "running"
+      | "succeeded"
+      | "failed"
+      | "killed"
+      | "timed_out"
+      | "lost";
+    alreadyTerminal: boolean;
+  }> => {
+    const creds = toProviderCredentials(args.credentials);
+    const session = await ctx.runQuery(internal.sessions.internalGetSession, {
+      sessionId: args.sessionId,
+    });
+    if (!session) {
+      throw new ConvexError({ code: "not_found", message: "Session not found" });
+    }
+
+    const req = await ctx.runMutation(
+      internal.sessions.internalRequestKillCommand,
+      {
+        sessionId: args.sessionId,
+        commandId: args.commandId,
+        finalizeImmediately: !session.selectedProvider,
+      },
+    );
+
+    if (req.alreadyTerminal) {
+      return { status: req.status, alreadyTerminal: true };
+    }
+
+    if (
+      session.selectedProvider &&
+      session.sandboxRef &&
+      req.remoteCommandRef
+    ) {
+      const adapter = getNodeProviderAdapter(session.selectedProvider);
+      if (typeof adapter.connectSessionSandbox === "function") {
+        let handle: SessionSandboxHandle | null = null;
+        try {
+          handle = await adapter.connectSessionSandbox(session.sandboxRef, creds);
+          await handle.killDetached(req.remoteCommandRef);
+        } catch (error) {
+          if (error instanceof ConvexError) throw error;
+          const classified =
+            error instanceof ProviderAdapterError
+              ? error
+              : new ProviderAdapterError(
+                  session.selectedProvider,
+                  "infra",
+                  error instanceof Error
+                    ? error.message
+                    : "Failed to kill detached session command",
+                );
+          throw new ConvexError({
+            code:
+              classified.failureClass === "setup"
+                ? "provider_setup_error"
+                : "internal_error",
+            message: redactByokSecrets(classified.message, creds),
+          });
+        } finally {
+          await handle?.dispose?.().catch(() => {});
+        }
+      }
+      const killed = await ctx.runMutation(
+        internal.sessions.internalMarkCommandKilled,
+        {
+          sessionId: args.sessionId,
+          commandId: args.commandId,
+        },
+      );
+      return { status: killed.status, alreadyTerminal: false };
+    }
+
+    return { status: "killed" as const, alreadyTerminal: false };
+  },
+});
+
+export const renewSessionTtlAction = internalAction({
+  args: {
+    sessionId: v.id("sessions"),
+    ttlSeconds: v.number(),
+    credentials: v.optional(providerCredentialsArgValidator),
+  },
+  returns: v.object({
+    sessionId: v.id("sessions"),
+    ttlSeconds: v.number(),
+    ttlDeadlineAt: v.number(),
+    providerRenewed: v.boolean(),
+    note: v.optional(v.string()),
+  }),
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{
+    sessionId: Id<"sessions">;
+    ttlSeconds: number;
+    ttlDeadlineAt: number;
+    providerRenewed: boolean;
+    note?: string;
+  }> => {
+    const creds = toProviderCredentials(args.credentials);
+    const session = await ctx.runQuery(internal.sessions.internalGetSession, {
+      sessionId: args.sessionId,
+    });
+    if (!session) {
+      throw new ConvexError({ code: "not_found", message: "Session not found" });
+    }
+    if (session.status !== "ready" || !session.selectedProvider) {
+      throw new ConvexError({
+        code: "conflict",
+        message: `Cannot renew TTL when session is "${session.status}"`,
+      });
+    }
+
+    const hardCapAt = session.createdAt + HARD_SESSION_MAX_TTL_SECONDS * 1000;
+    const remainingSeconds = Math.floor((hardCapAt - Date.now()) / 1000);
+    if (remainingSeconds <= 0) {
+      throw new ConvexError({
+        code: "conflict",
+        message: "Session has reached the 24-hour maximum lifetime limit",
+      });
+    }
+    const clampedTtl = Math.min(
+      clampSessionTtlSeconds(args.ttlSeconds),
+      remainingSeconds,
+    );
+    let providerRenewed = false;
+    let note: string | undefined;
+
+    if (session.sandboxRef) {
+      const adapter = getNodeProviderAdapter(session.selectedProvider);
+      if (typeof adapter.connectSessionSandbox === "function") {
+        let handle: SessionSandboxHandle | null = null;
+        try {
+          handle = await adapter.connectSessionSandbox(session.sandboxRef, creds);
+          const renewed = await handle.renewTtl(clampedTtl, session.createdAt);
+          providerRenewed = renewed.providerRenewed;
+          note = renewed.note;
+        } catch (error) {
+          if (error instanceof ConvexError) throw error;
+          const classified =
+            error instanceof ProviderAdapterError
+              ? error
+              : new ProviderAdapterError(
+                  session.selectedProvider,
+                  "infra",
+                  error instanceof Error ? error.message : "Failed to renew TTL",
+                );
+          throw new ConvexError({
+            code:
+              classified.failureClass === "setup"
+                ? "provider_setup_error"
+                : "internal_error",
+            message: redactByokSecrets(classified.message, creds),
+          });
+        } finally {
+          await handle?.dispose?.().catch(() => {});
+        }
+      }
+    }
+
+    const updated = await ctx.runMutation(
+      internal.sessions.internalRenewSessionTtl,
+      {
+        sessionId: args.sessionId,
+        ttlSeconds: clampedTtl,
+      },
+    );
+
+    return {
+      sessionId: args.sessionId,
+      ttlSeconds: updated.ttlSeconds,
+      ttlDeadlineAt: updated.ttlDeadlineAt,
+      providerRenewed,
+      ...(note ? { note } : {}),
+    };
+  },
+});
+
+async function performRemoteTeardownAndSettle(
+  ctx: ActionCtx,
+  args: {
+    sessionId: Id<"sessions">;
+    providerId: ProviderId;
+    sandboxRef: string;
+    createdAt: number;
+    finalStatus: "closed" | "killed";
+    creds?: ProviderCredentials;
+  },
+): Promise<{
+  costUsd: number;
+  settledCostUsd: number | null;
+  costSettled: boolean;
+}> {
+  const adapter = getNodeProviderAdapter(args.providerId);
+  let teardownFailed = false;
+  try {
+    await adapter.killByRef(args.sandboxRef, args.creds);
+  } catch (error) {
+    teardownFailed = true;
+    await reportBackendError({
+      error,
+      message: redactByokSecrets(
+        error instanceof Error ? error.message : "Session sandbox kill failed",
+        args.creds,
+      ),
+      level: "warning",
+      tags: {
+        component: "sessionTeardown",
+        providerId: args.providerId,
+      },
+      extra: {
+        sessionId: String(args.sessionId),
+        sandboxRef: args.sandboxRef,
+      },
+      credentials: args.creds,
+    });
+    if (!args.creds?.byokOnly) {
+      await ctx.runMutation(internal.sessions.internalEnqueueKillRetry, {
+        providerId: args.providerId,
+        sandboxRef: args.sandboxRef,
+      });
+    }
+  }
+
+  const descriptor =
+    PROVIDER_CATALOG.find((item) => item.id === args.providerId) ??
+    adapter.descriptor;
+  const elapsedMs = Math.max(1_000, Date.now() - args.createdAt);
+  const estimatedCost = estimateRunCostUsd(descriptor, elapsedMs);
+
+  let settledCostUsd: number | null = null;
+  let costSettled = false;
+  let finalCostUsd = estimatedCost;
+
+  if (typeof adapter.getUsageByRef === "function") {
+    try {
+      const usage = await adapter.getUsageByRef(args.sandboxRef, args.creds);
+      if (usage && usage.costUsd !== null) {
+        settledCostUsd = usage.costUsd;
+        costSettled = usage.exact;
+        finalCostUsd = usage.costUsd;
+      }
+    } catch {
+      // Usage endpoints can lag or require org admin rights; keep duration estimate.
+    }
+  }
+
+  await ctx.runMutation(internal.sessions.internalFinalizeSession, {
+    sessionId: args.sessionId,
+    status: args.finalStatus,
+    costUsd: finalCostUsd,
+    settledCostUsd,
+    costSettled,
+    ...(teardownFailed && args.finalStatus === "closed"
+      ? { errorMessage: "Remote teardown scheduled for retry via action retrier" }
+      : {}),
+  });
+
+  return {
+    costUsd: finalCostUsd,
+    settledCostUsd,
+    costSettled,
+  };
+}
+
+export const closeOrKillSessionAction = internalAction({
+  args: {
+    sessionId: v.id("sessions"),
+    mode: v.union(v.literal("close"), v.literal("kill")),
+    credentials: v.optional(providerCredentialsArgValidator),
+  },
+  returns: v.object({
+    sessionId: v.id("sessions"),
+    status: sessionStatusValidator,
+    alreadyTerminal: v.boolean(),
+    costUsd: v.number(),
+    settledCostUsd: v.union(v.number(), v.null()),
+    costSettled: v.boolean(),
+  }),
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{
+    sessionId: Id<"sessions">;
+    status: SessionDoc["status"];
+    alreadyTerminal: boolean;
+    costUsd: number;
+    settledCostUsd: number | null;
+    costSettled: boolean;
+  }> => {
+    const creds = toProviderCredentials(args.credentials);
+    const began = await ctx.runMutation(
+      internal.sessions.internalBeginCloseSession,
+      {
+        sessionId: args.sessionId,
+        mode: args.mode,
+      },
+    );
+
+    if (began.alreadyTerminal) {
+      return {
+        sessionId: args.sessionId,
+        status: began.status,
+        alreadyTerminal: true,
+        costUsd: began.costUsd,
+        settledCostUsd: began.settledCostUsd,
+        costSettled: began.costSettled,
+      };
+    }
+
+    const finalStatus = args.mode === "kill" ? ("killed" as const) : ("closed" as const);
+    if (!began.selectedProvider || !began.sandboxRef) {
+      await ctx.runMutation(internal.sessions.internalFinalizeSession, {
+        sessionId: args.sessionId,
+        status: finalStatus,
+        costUsd: 0,
+        settledCostUsd: null,
+        costSettled: false,
+      });
+      return {
+        sessionId: args.sessionId,
+        status: finalStatus,
+        alreadyTerminal: false,
+        costUsd: 0,
+        settledCostUsd: null,
+        costSettled: false,
+      };
+    }
+
+    const settled = await performRemoteTeardownAndSettle(ctx, {
+      sessionId: args.sessionId,
+      providerId: began.selectedProvider,
+      sandboxRef: began.sandboxRef,
+      createdAt: began.createdAt,
+      finalStatus,
+      creds,
+    });
+
+    return {
+      sessionId: args.sessionId,
+      status: finalStatus,
+      alreadyTerminal: false,
+      ...settled,
+    };
+  },
+});
+
+export const teardownAndSettleSession = internalAction({
+  args: {
+    sessionId: v.id("sessions"),
+    providerId: providerIdValidator,
+    sandboxRef: v.string(),
+    createdAt: v.number(),
+    finalStatus: v.union(v.literal("closed"), v.literal("killed")),
+  },
+  returns: v.null(),
+  handler: async (ctx, args): Promise<null> => {
+    await performRemoteTeardownAndSettle(ctx, args);
+    return null;
+  },
+});
+
+export const uploadSessionBlob = internalAction({
+  args: {
+    sessionId: v.id("sessions"),
+    kind: v.union(v.literal("file"), v.literal("archive")),
+    targetPath: v.string(),
+    storageId: v.id("_storage"),
+    credentials: v.optional(providerCredentialsArgValidator),
+  },
+  returns: v.object({
+    byteLength: v.number(),
+    filesCount: v.optional(v.number()),
+  }),
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{ byteLength: number; filesCount?: number }> => {
+    const creds = toProviderCredentials(args.credentials);
+    const session = await ctx.runQuery(internal.sessions.internalGetSession, {
+      sessionId: args.sessionId,
+    });
+    if (!session) {
+      throw new ConvexError({ code: "not_found", message: "Session not found" });
+    }
+    if (session.status !== "ready" || !session.selectedProvider) {
+      throw new ConvexError({
+        code: "conflict",
+        message: `Session is "${session.status}", must be "ready" before uploading`,
+      });
+    }
+
+    const blob = await ctx.storage.get(args.storageId);
+    if (!blob) {
+      throw new ConvexError({
+        code: "bad_request",
+        message: "Staged upload blob is missing",
+      });
+    }
+
+    const rawBytes = new Uint8Array(await blob.arrayBuffer());
+    if (rawBytes.byteLength > MAX_SESSION_TRANSFER_BYTES) {
+      throw new ConvexError({
+        code: "payload_too_large",
+        message: `Payload exceeds maximum ${MAX_SESSION_TRANSFER_BYTES} bytes limit`,
+      });
+    }
+
+    let safeTarget: string;
+    try {
+      safeTarget = assertSafeSandboxPath(args.targetPath);
+      if (args.kind === "file" && safeTarget === "/") {
+        throw new Error("Target file path cannot be root directory '/'");
+      }
+    } catch (pathError) {
+      throw new ConvexError({
+        code: "bad_request",
+        message:
+          pathError instanceof Error
+            ? pathError.message
+            : "Invalid target path",
+      });
+    }
+    const providerId = session.selectedProvider;
+
+    if (!session.sandboxRef) {
+      throw new ConvexError({
+        code: "internal_error",
+        message: "Session sandbox reference is missing",
+      });
+    }
+
+    const adapter = getNodeProviderAdapter(providerId);
+    if (typeof adapter.connectSessionSandbox !== "function") {
+      throw new ConvexError({
+        code: "provider_setup_error",
+        message: `Provider "${providerId}" does not support file operations`,
+      });
+    }
+
+    let handle: SessionSandboxHandle | null = null;
+    try {
+      handle = await adapter.connectSessionSandbox(session.sandboxRef, creds);
+      if (args.kind === "file") {
+        await handle.writeFile(safeTarget, rawBytes);
+      } else {
+        await handle.uploadArchive(safeTarget, rawBytes);
+      }
+      return { byteLength: rawBytes.byteLength };
+    } catch (error) {
+      if (error instanceof ConvexError) throw error;
+      const classified =
+        error instanceof ProviderAdapterError
+          ? error
+          : new ProviderAdapterError(
+              providerId,
+              "infra",
+              error instanceof Error ? error.message : "Upload failed",
+            );
+      throw new ConvexError({
+        code:
+          classified.status === 413
+            ? "payload_too_large"
+            : classified.failureClass === "setup"
+              ? "bad_request"
+              : "internal_error",
+        message: redactByokSecrets(classified.message, creds),
+      });
+    } finally {
+      await handle?.dispose?.().catch(() => {});
+    }
+  },
+});
+
+export const downloadSessionBlob = internalAction({
+  args: {
+    sessionId: v.id("sessions"),
+    kind: v.union(v.literal("file"), v.literal("archive")),
+    targetPath: v.string(),
+    credentials: v.optional(providerCredentialsArgValidator),
+  },
+  returns: v.object({
+    storageId: v.id("_storage"),
+    byteLength: v.number(),
+    contentType: v.string(),
+  }),
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{
+    storageId: Id<"_storage">;
+    byteLength: number;
+    contentType: string;
+  }> => {
+    const creds = toProviderCredentials(args.credentials);
+    const session = await ctx.runQuery(internal.sessions.internalGetSession, {
+      sessionId: args.sessionId,
+    });
+    if (!session) {
+      throw new ConvexError({ code: "not_found", message: "Session not found" });
+    }
+    if (session.status !== "ready" || !session.selectedProvider) {
+      throw new ConvexError({
+        code: "conflict",
+        message: `Session is "${session.status}", must be "ready" before downloading`,
+      });
+    }
+
+    let safeTarget: string;
+    try {
+      safeTarget = assertSafeSandboxPath(args.targetPath);
+      if (args.kind === "file" && safeTarget === "/") {
+        throw new Error("Target file path cannot be root directory '/'");
+      }
+    } catch (pathError) {
+      throw new ConvexError({
+        code: "bad_request",
+        message:
+          pathError instanceof Error
+            ? pathError.message
+            : "Invalid target path",
+      });
+    }
+    const providerId = session.selectedProvider;
+
+    if (!session.sandboxRef) {
+      throw new ConvexError({
+        code: "internal_error",
+        message: "Session sandbox reference is missing",
+      });
+    }
+
+    const adapter = getNodeProviderAdapter(providerId);
+    if (typeof adapter.connectSessionSandbox !== "function") {
+      throw new ConvexError({
+        code: "provider_setup_error",
+        message: `Provider "${providerId}" does not support file operations`,
+      });
+    }
+
+    let outBytes: Uint8Array;
+    let handle: SessionSandboxHandle | null = null;
+    try {
+      handle = await adapter.connectSessionSandbox(session.sandboxRef, creds);
+      outBytes =
+        args.kind === "file"
+          ? await handle.readFile(safeTarget, MAX_SESSION_TRANSFER_BYTES)
+          : await handle.downloadArchive(safeTarget, MAX_SESSION_TRANSFER_BYTES);
+    } catch (error) {
+      if (error instanceof ConvexError) throw error;
+      const classified =
+        error instanceof ProviderAdapterError
+          ? error
+          : new ProviderAdapterError(
+              providerId,
+              "infra",
+              error instanceof Error ? error.message : "Download failed",
+            );
+      throw new ConvexError({
+        code:
+          classified.status === 404
+            ? "not_found"
+            : classified.status === 413
+              ? "payload_too_large"
+              : classified.failureClass === "setup"
+                ? "bad_request"
+                : "internal_error",
+        message: redactByokSecrets(classified.message, creds),
+      });
+    } finally {
+      await handle?.dispose?.().catch(() => {});
+    }
+
+    if (outBytes.byteLength > MAX_SESSION_TRANSFER_BYTES) {
+      throw new ConvexError({
+        code: "payload_too_large",
+        message: `Downloaded payload exceeds ${MAX_SESSION_TRANSFER_BYTES} bytes limit`,
+      });
+    }
+
+    const contentType =
+      args.kind === "archive"
+        ? "application/gzip"
+        : "application/octet-stream";
+    const blobCopy = new Uint8Array(outBytes.byteLength);
+    blobCopy.set(outBytes);
+    const storageId = await ctx.storage.store(
+      new Blob([blobCopy], { type: contentType }),
+    );
+    await ctx.runMutation(internal.sessions.internalRegisterStagedRelayBlob, {
+      storageId,
+    });
+
+    return {
+      storageId,
+      byteLength: outBytes.byteLength,
+      contentType,
+    };
+  },
+});
+
+export const runDemoSessionWorkflow = internalAction({
+  args: {
+    sessionId: v.id("sessions"),
+    candidateProviders: v.array(providerIdValidator),
+    ttlSeconds: v.optional(v.number()),
+  },
+  returns: v.null(),
+  handler: async (ctx, args): Promise<null> => {
+    const ttlSeconds = clampSessionTtlSeconds(args.ttlSeconds ?? 120);
+    const bootRes = await executeBootSession(ctx, {
+      sessionId: args.sessionId,
+      candidateProviders: args.candidateProviders,
+      quickFallbackMs: 4_000,
+      ttlSeconds,
+      maxTtlSeconds: 14400,
+    });
+    if (
+      bootRes.status !== "ready" ||
+      !bootRes.selectedProvider ||
+      !bootRes.sandboxRef
+    ) {
+      return null;
+    }
+
+    const demoContent = textEncoder.encode(
+      "kubik stateful session demo workspace\ncreated at runtime\n",
+    );
+    const adapter = getNodeProviderAdapter(bootRes.selectedProvider);
+    if (typeof adapter.connectSessionSandbox === "function") {
+      let handle: SessionSandboxHandle | null = null;
+      try {
+        handle = await adapter.connectSessionSandbox(bootRes.sandboxRef);
+        await handle.writeFile("/tmp/kubik-demo.txt", demoContent);
+      } finally {
+        await handle?.dispose?.().catch(() => {});
+      }
+    }
+
+    await ctx.runMutation(internal.sessions.internalAppendSessionLogs, {
+      sessionId: args.sessionId,
+      chunks: [
+        {
+          commandId: null,
+          stream: "system",
+          text: `Wrote /tmp/kubik-demo.txt (${demoContent.byteLength} bytes) into ${bootRes.selectedProvider} session workspace`,
+          ts: Date.now(),
+        },
+      ],
+    });
+
+    await executeExecInSession(ctx, {
+      sessionId: args.sessionId,
+      command: "cat /tmp/kubik-demo.txt",
+      runtime: "bash",
+      timeoutSeconds: 30,
+    });
+
+    await executeStartDetachedCommand(ctx, {
+      sessionId: args.sessionId,
+      command: "echo 'streaming background worker' && exit 0",
+      runtime: "bash",
+    });
+
+    return null;
+  },
+});

@@ -1,0 +1,410 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { env } from "../_generated/server";
+import { estimateRunCostUsd } from "./adapter";
+import {
+  BLAXEL_DESCRIPTOR,
+  classifyBlaxelError,
+  computeBlaxelMemoryGb,
+  createBlaxelAdapter,
+  type BlaxelSdkLike,
+} from "./blaxel";
+
+const mutableEnv = env as Record<string, string | undefined>;
+const ORIGINAL_BL_KEY = mutableEnv.BL_API_KEY;
+const ORIGINAL_BL_WORKSPACE = mutableEnv.BL_WORKSPACE;
+
+afterEach(() => {
+  if (ORIGINAL_BL_KEY === undefined) {
+    delete mutableEnv.BL_API_KEY;
+  } else {
+    mutableEnv.BL_API_KEY = ORIGINAL_BL_KEY;
+  }
+
+  if (ORIGINAL_BL_WORKSPACE === undefined) {
+    delete mutableEnv.BL_WORKSPACE;
+  } else {
+    mutableEnv.BL_WORKSPACE = ORIGINAL_BL_WORKSPACE;
+  }
+});
+
+describe("Blaxel adapter (Ticket 06)", () => {
+  it("requires both BL_API_KEY and BL_WORKSPACE to be configured", () => {
+    delete mutableEnv.BL_API_KEY;
+    delete mutableEnv.BL_WORKSPACE;
+    const adapter = createBlaxelAdapter();
+
+    expect(adapter.configured()).toBe(false);
+    expect(adapter.configured({ blaxelApiKey: "bl_only_key" })).toBe(false);
+    expect(adapter.configured({ blaxelWorkspace: "ws-only" })).toBe(false);
+    expect(
+      adapter.configured({
+        blaxelApiKey: "bl_user",
+        blaxelWorkspace: "ws-user",
+      }),
+    ).toBe(true);
+
+    mutableEnv.BL_API_KEY = "bl_env";
+    expect(adapter.configured()).toBe(false);
+    mutableEnv.BL_WORKSPACE = "ws_env";
+    expect(adapter.configured()).toBe(true);
+  });
+
+  it("creates microVMs with memory = max(memoryGb, vcpu * 2), ttl 5m, and process logging disabled", async () => {
+    const createMock = vi.fn(async (config: {
+      name?: string;
+      memory?: number;
+      ttl?: string;
+      envs?: Array<{ name: string; value: string }>;
+    }) => ({
+      metadata: { name: config.name ?? "kubik-bx-1" },
+      process: {
+        exec: vi.fn(async () => ({
+          status: "completed",
+          exitCode: 0,
+          stdout: "ok\n",
+          stderr: "",
+        })),
+        wait: vi.fn(),
+      },
+      delete: vi.fn(async () => ({})),
+    }));
+
+    const listSpy = vi.fn(async () => []);
+
+    const mockSdk: BlaxelSdkLike = {
+      initialize: vi.fn(),
+      SandboxInstance: {
+        create: createMock,
+        delete: vi.fn(async () => ({})),
+        list: listSpy,
+      },
+    };
+
+    const adapter = createBlaxelAdapter(async () => mockSdk);
+    const handle = await adapter.create(
+      { runId: "run_12345678", attemptNumber: 1, timeoutSeconds: 30 },
+      { blaxelApiKey: "bl_test", blaxelWorkspace: "ws-test" },
+    );
+
+    expect(computeBlaxelMemoryGb(1, 2)).toBe(2);
+    expect(computeBlaxelMemoryGb(2, 2)).toBe(4);
+    expect(createMock).toHaveBeenCalledTimes(1);
+    const createArg = createMock.mock.calls[0][0];
+    expect(createArg.memory).toBe(2048);
+    expect(createArg.ttl).toBe("5m");
+    expect(createArg.envs).toContainEqual({
+      name: "SANDBOX_DISABLE_PROCESS_LOGGING",
+      value: "true",
+    });
+    expect(handle.nativeId).toMatch(/^kubik-/);
+    expect(listSpy).not.toHaveBeenCalled();
+  });
+
+  it("streams onStdout/onStderr chunks and preserves non-zero exit codes as normal results", async () => {
+    const mockSdk: BlaxelSdkLike = {
+      initialize: vi.fn(),
+      SandboxInstance: {
+        create: vi.fn(async () => ({
+          metadata: { name: "kubik-stream-box" },
+          process: {
+            exec: vi.fn(async (req) => {
+              req.onStdout?.("blaxel stdout line\n");
+              req.onStderr?.("blaxel stderr line\n");
+              return {
+                status: "failed",
+                exitCode: 7,
+                stdout: "blaxel stdout line\n",
+                stderr: "blaxel stderr line\n",
+              };
+            }),
+            wait: vi.fn(),
+          },
+          delete: vi.fn(async () => ({})),
+        })),
+        delete: vi.fn(async () => ({})),
+      },
+    };
+
+    const adapter = createBlaxelAdapter(async () => mockSdk);
+    const handle = await adapter.create(
+      { runId: "run_stream", attemptNumber: 1, timeoutSeconds: 30 },
+      { blaxelApiKey: "bl_test", blaxelWorkspace: "ws-test" },
+    );
+
+    const out: string[] = [];
+    const err: string[] = [];
+    const res = await handle.exec("echo out && echo err >&2 && exit 7", {
+      timeoutSeconds: 30,
+      onStdout: (c) => out.push(c),
+      onStderr: (c) => err.push(c),
+    });
+
+    expect(res.exitCode).toBe(7);
+    expect(out).toEqual(["blaxel stdout line\n"]);
+    expect(err).toEqual(["blaxel stderr line\n"]);
+  });
+
+  it("classifies 422 timeout as infra, 422 validation and 401/403 as setup, and 429/5xx as infra", () => {
+    expect(
+      classifyBlaxelError({
+        status: 422,
+        error: "process timed out after 30 seconds",
+      }),
+    ).toMatchObject({
+      providerId: "blaxel",
+      failureClass: "infra",
+      status: 422,
+    });
+
+    expect(
+      classifyBlaxelError({
+        status: 422,
+        error: "ttl 1m is too short: minimum is 5m",
+      }),
+    ).toMatchObject({
+      providerId: "blaxel",
+      failureClass: "setup",
+      status: 422,
+    });
+
+    for (const status of [400, 401, 403, 404]) {
+      expect(
+        classifyBlaxelError(Object.assign(new Error("auth err"), { status }))
+          .failureClass,
+      ).toBe("setup");
+    }
+
+    for (const status of [402, 429, 500, 503]) {
+      expect(
+        classifyBlaxelError(Object.assign(new Error("infra err"), { status }))
+          .failureClass,
+      ).toBe("infra");
+    }
+  });
+
+  it("enforces exact-reference delete without ever calling list(), handles 404 idempotently, and rethrows 503", async () => {
+    let mode: "ok" | "404" | "503" = "ok";
+    const listSpy = vi.fn(async () => []);
+    const deleteSpy = vi.fn(async (_name: string) => {
+      if (mode === "404") {
+        throw Object.assign(new Error("Sandbox not found"), { status: 404 });
+      }
+      if (mode === "503") {
+        throw Object.assign(new Error("Service unavailable"), { status: 503 });
+      }
+      return {};
+    });
+
+    const mockSdk: BlaxelSdkLike = {
+      initialize: vi.fn(),
+      SandboxInstance: {
+        create: vi.fn(),
+        delete: deleteSpy,
+        list: listSpy,
+      },
+    };
+
+    const adapter = createBlaxelAdapter(async () => mockSdk);
+
+    await adapter.killByRef("kubik-exact-ref-1", {
+      blaxelApiKey: "bl_test",
+      blaxelWorkspace: "ws-test",
+    });
+    expect(deleteSpy).toHaveBeenCalledWith("kubik-exact-ref-1");
+    expect(listSpy).not.toHaveBeenCalled();
+
+    mode = "404";
+    await expect(
+      adapter.killByRef("kubik-gone-ref", {
+        blaxelApiKey: "bl_test",
+        blaxelWorkspace: "ws-test",
+      }),
+    ).resolves.toBeUndefined();
+
+    mode = "503";
+    await expect(
+      adapter.killByRef("kubik-flaky-ref", {
+        blaxelApiKey: "bl_test",
+        blaxelWorkspace: "ws-test",
+      }),
+    ).rejects.toMatchObject({
+      providerId: "blaxel",
+      failureClass: "infra",
+      status: 503,
+    });
+    expect(listSpy).not.toHaveBeenCalled();
+  });
+
+  it("isolates concurrent BYOK credentials from shared deployment env and restores default settings", async () => {
+    mutableEnv.BL_API_KEY = "bl_shared_key";
+    mutableEnv.BL_WORKSPACE = "ws_shared";
+
+    let currentConfig = { apiKey: "bl_shared_key", workspace: "ws_shared" };
+    const seenHeadersDuringCreate: Array<{
+      apiKey?: string;
+      workspace?: string;
+      runId?: string;
+    }> = [];
+
+    const mockSdk: BlaxelSdkLike = {
+      initialize: (cfg) => {
+        currentConfig = {
+          apiKey: cfg.apiKey ?? "",
+          workspace: cfg.workspace ?? "",
+        };
+      },
+      SandboxInstance: {
+        create: async (cfg) => {
+          const snapshot = { ...currentConfig };
+          await new Promise((r) => setTimeout(r, 15));
+          // Verify global state was NOT overwritten mid-flight!
+          expect(currentConfig).toEqual(snapshot);
+          seenHeadersDuringCreate.push({
+            apiKey: currentConfig.apiKey,
+            workspace: currentConfig.workspace,
+            runId: cfg.labels?.["kubik-run"],
+          });
+          return {
+            metadata: { name: cfg.name ?? "bx-box" },
+            process: {
+              exec: async () => ({
+                status: "completed",
+                exitCode: 0,
+                stdout: "ok\n",
+                stderr: "",
+              }),
+              wait: async () => ({}),
+            },
+            delete: async () => ({}),
+          };
+        },
+        delete: async () => ({}),
+      },
+    };
+
+    const adapter = createBlaxelAdapter(async () => mockSdk);
+
+    await Promise.all([
+      adapter.create({ runId: "shared-1", attemptNumber: 1, timeoutSeconds: 30 }),
+      adapter.create(
+        { runId: "byok-1", attemptNumber: 1, timeoutSeconds: 30 },
+        { blaxelApiKey: "bl_user_key", blaxelWorkspace: "ws_user" },
+      ),
+      adapter.create({ runId: "shared-2", attemptNumber: 1, timeoutSeconds: 30 }),
+    ]);
+
+    const byRun = new Map(seenHeadersDuringCreate.map((x) => [x.runId, x]));
+    expect(byRun.get("shared-1")?.apiKey).toBe("bl_shared_key");
+    expect(byRun.get("shared-2")?.apiKey).toBe("bl_shared_key");
+    expect(byRun.get("byok-1")?.apiKey).toBe("bl_user_key");
+    expect(byRun.get("byok-1")?.workspace).toBe("ws_user");
+    // Shared deployment credentials are restored after BYOK finishes.
+    expect(currentConfig).toEqual({
+      apiKey: "bl_shared_key",
+      workspace: "ws_shared",
+    });
+  });
+
+  it("calculates Blaxel memory scaling ($0.083/hr for 2 GB)", () => {
+    expect(BLAXEL_DESCRIPTOR.pricing.hourlyUsd).toBe(0.083);
+    expect(estimateRunCostUsd(BLAXEL_DESCRIPTOR, 3_600_000)).toBe(0.083);
+  });
+
+  it("supports Session create/connect, keepAlive detached process polling, fs binary I/O, and live updateTtl renewal", async () => {
+    const updateTtlMock = vi.fn(async () => ({}));
+    const writeBinaryMock = vi.fn(async () => ({ message: "ok" }));
+    const killProcessMock = vi.fn(async () => ({}));
+    let procDone = false;
+
+    const fakeSandbox = {
+      metadata: { name: "kubik-bx-sess-1" },
+      process: {
+        exec: vi.fn(async (req: { name?: string }) => ({
+          name: req.name,
+          pid: "4242",
+          status: "running",
+        })),
+        wait: vi.fn(),
+        get: vi.fn(async () => ({
+          status: procDone ? "completed" : "running",
+          exitCode: procDone ? 0 : null,
+        })),
+        logs: vi.fn(async (_id: string, type?: string) => {
+          if (type === "stderr") return procDone ? "err1\n" : "";
+          return procDone ? "out1\nout2\n" : "out1\n";
+        }),
+        kill: killProcessMock,
+      },
+      fs: {
+        writeBinary: writeBinaryMock,
+        readBinary: vi.fn(async () => new Blob(["blaxel bytes"])),
+      },
+      delete: vi.fn(async () => ({})),
+    };
+
+    const mockSdk: BlaxelSdkLike = {
+      initialize: vi.fn(),
+      SandboxInstance: {
+        create: vi.fn(async () => fakeSandbox),
+        get: vi.fn(async () => fakeSandbox),
+        updateTtl: updateTtlMock,
+        delete: vi.fn(async () => ({})),
+      },
+    };
+
+    const adapter = createBlaxelAdapter(async () => mockSdk);
+    const created = await adapter.createSessionSandbox!(
+      {
+        sessionId: "sess_bx_1",
+        ttlSeconds: 3600,
+        maxTtlSeconds: 14400,
+        attemptNumber: 1,
+      },
+      { blaxelApiKey: "bl_key", blaxelWorkspace: "ws_1" },
+    );
+    expect(created.nativeId).toBe("kubik-bx-sess-1");
+
+    const connected = await adapter.connectSessionSandbox!(
+      "kubik-bx-sess-1",
+      { blaxelApiKey: "bl_key", blaxelWorkspace: "ws_1" },
+    );
+
+    await connected.writeFile("/app/bin.dat", new Uint8Array([1, 2, 3]));
+    expect(writeBinaryMock).toHaveBeenCalledWith(
+      "/app/bin.dat",
+      new Uint8Array([1, 2, 3]),
+    );
+    const read = await connected.readFile("/app/bin.dat", 1024);
+    expect(new TextDecoder().decode(read)).toBe("blaxel bytes");
+
+    const detached = await connected.startDetached("npm run dev", { cmdId: "dev1" });
+    const poll1 = await connected.pollDetached(detached.remoteCommandRef, {
+      stdoutOffset: 0,
+      stderrOffset: 0,
+      maxBytes: 256 * 1024,
+    });
+    expect(poll1.status).toBe("running");
+    expect(poll1.stdoutChunk).toBe("out1\n");
+
+    procDone = true;
+    const poll2 = await connected.pollDetached(detached.remoteCommandRef, {
+      stdoutOffset: poll1.nextStdoutOffset,
+      stderrOffset: poll1.nextStderrOffset,
+      maxBytes: 256 * 1024,
+    });
+    expect(poll2.status).toBe("exited");
+    expect(poll2.exitCode).toBe(0);
+    expect(poll2.stdoutChunk).toBe("out2\n");
+    expect(poll2.stderrChunk).toBe("err1\n");
+
+    await connected.killDetached(detached.remoteCommandRef);
+    expect(killProcessMock).toHaveBeenCalledWith(detached.remoteCommandRef);
+
+    const renewed = await connected.renewTtl(3600, Date.now() - 600_000);
+    expect(renewed.providerRenewed).toBe(true);
+    expect(updateTtlMock).toHaveBeenCalledWith(
+      "kubik-bx-sess-1",
+      expect.stringMatching(/^\d+s$/),
+    );
+  });
+});
