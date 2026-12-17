@@ -34,8 +34,11 @@ if (!landingOptionsChunk) {
     "Missing lazy dist/assets/LandingRunOptionsPanel-*.js chunk",
   );
 }
-if (!sentryRuntimeChunk) {
-  throw new Error("Missing lazy dist/assets/sentryRuntime-*.js chunk");
+const sentryDsnConfigured = Boolean(process.env.VITE_SENTRY_DSN?.trim());
+if (sentryDsnConfigured && !sentryRuntimeChunk) {
+  throw new Error(
+    "Missing lazy dist/assets/sentryRuntime-*.js chunk while VITE_SENTRY_DSN is set",
+  );
 }
 if (monoFonts.length === 0) {
   throw new Error("Missing self-hosted jetbrains-mono*.woff2 font assets");
@@ -44,11 +47,9 @@ if (monoFonts.length === 0) {
 const indexPath = path.join(assetsDir, indexChunk);
 const docsPath = path.join(assetsDir, docsChunk);
 const landingOptionsPath = path.join(assetsDir, landingOptionsChunk);
-const sentryRuntimePath = path.join(assetsDir, sentryRuntimeChunk);
 const indexCode = fs.readFileSync(indexPath, "utf8");
 const docsCode = fs.readFileSync(docsPath, "utf8");
 const landingOptionsCode = fs.readFileSync(landingOptionsPath, "utf8");
-const sentryRuntimeCode = fs.readFileSync(sentryRuntimePath, "utf8");
 
 for (const marker of [
   "What Kubik routes",
@@ -80,14 +81,6 @@ if (!landingOptionsCode.includes("Provider pin")) {
   );
 }
 
-for (const marker of ["sentry_key", "sentry.javascript"]) {
-  if (!sentryRuntimeCode.includes(marker)) {
-    throw new Error(
-      `Lazy Sentry runtime chunk ${sentryRuntimeChunk} is missing expected marker "${marker}"`,
-    );
-  }
-}
-
 const lazyChunksCode = files
   .filter((f) => f.endsWith(".js") && f !== indexChunk)
   .map((f) => fs.readFileSync(path.join(assetsDir, f), "utf8"));
@@ -95,6 +88,40 @@ if (!lazyChunksCode.some((code) => code.includes("select-trigger"))) {
   throw new Error(
     "Expected select-trigger UI primitives in a lazy chunk outside index-*.js",
   );
+}
+
+const MAX_INDEX_KIB = 460;
+const MAX_SENTRY_RUNTIME_KIB = 130;
+
+let sentrySummary = "";
+if (sentryRuntimeChunk) {
+  const sentryRuntimePath = path.join(assetsDir, sentryRuntimeChunk);
+  const sentryRuntimeCode = fs.readFileSync(sentryRuntimePath, "utf8");
+  for (const marker of ["sentry_key", "sentry.javascript"]) {
+    if (!sentryRuntimeCode.includes(marker)) {
+      throw new Error(
+        `Lazy Sentry runtime chunk ${sentryRuntimeChunk} is missing expected marker "${marker}"`,
+      );
+    }
+  }
+  const sentryRuntimeKiBNum = fs.statSync(sentryRuntimePath).size / 1024;
+  if (sentryRuntimeKiBNum > MAX_SENTRY_RUNTIME_KIB) {
+    throw new Error(
+      `Sentry runtime tree-shake regression: ${sentryRuntimeChunk} (${sentryRuntimeKiBNum.toFixed(2)} KiB) exceeds ${MAX_SENTRY_RUNTIME_KIB} KiB cap`,
+    );
+  }
+  sentrySummary = `, ${sentryRuntimeChunk} (${sentryRuntimeKiBNum.toFixed(2)} KiB)`;
+} else {
+  for (const chunkCode of [indexCode, ...lazyChunksCode]) {
+    for (const marker of ["sentry_key", "sentry.javascript"]) {
+      if (chunkCode.includes(marker)) {
+        throw new Error(
+          `Expected Sentry dead-code elimination without sentryRuntime chunk, but found "${marker}"`,
+        );
+      }
+    }
+  }
+  sentrySummary = ", sentryRuntime eliminated (no VITE_SENTRY_DSN)";
 }
 
 const sdkDistDir = path.resolve(import.meta.dirname, "../packages/sdk/dist");
@@ -129,24 +156,15 @@ if (fs.existsSync(sdkDistDir)) {
   sdkSummary = `, remote.js (${remoteKiB} KiB), standalone/index.js (${standaloneKiB} KiB)`;
 }
 
-const MAX_INDEX_KIB = 460;
-const MAX_SENTRY_RUNTIME_KIB = 130;
-
 const indexKiBNum = fs.statSync(indexPath).size / 1024;
 const docsKiBNum = fs.statSync(docsPath).size / 1024;
-const sentryRuntimeKiBNum = fs.statSync(sentryRuntimePath).size / 1024;
 
 if (indexKiBNum > MAX_INDEX_KIB) {
   throw new Error(
     `Entry bundle budget regression: ${indexChunk} (${indexKiBNum.toFixed(2)} KiB) exceeds ${MAX_INDEX_KIB} KiB cap`,
   );
 }
-if (sentryRuntimeKiBNum > MAX_SENTRY_RUNTIME_KIB) {
-  throw new Error(
-    `Sentry runtime tree-shake regression: ${sentryRuntimeChunk} (${sentryRuntimeKiBNum.toFixed(2)} KiB) exceeds ${MAX_SENTRY_RUNTIME_KIB} KiB cap`,
-  );
-}
 
 console.log(
-  `verify-build OK: ${indexChunk} (${indexKiBNum.toFixed(2)} KiB, 0 docs/Sentry/Select markers), ${docsChunk} (${docsKiBNum.toFixed(2)} KiB), ${sentryRuntimeChunk} (${sentryRuntimeKiBNum.toFixed(2)} KiB), ${monoFonts.length} jetbrains-mono .woff2 files${sdkSummary}.`,
+  `verify-build OK: ${indexChunk} (${indexKiBNum.toFixed(2)} KiB, 0 docs/Sentry/Select markers), ${docsChunk} (${docsKiBNum.toFixed(2)} KiB)${sentrySummary}, ${monoFonts.length} jetbrains-mono .woff2 files${sdkSummary}.`,
 );
