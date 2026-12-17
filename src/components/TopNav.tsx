@@ -15,8 +15,10 @@ interface TopNavProps {
   onToggleTheme: () => void;
   activeView: AppView;
   onNavigate: (view: AppView) => void;
+  onPrefetchView?: (view: AppView) => void;
   byokCount: number;
   onOpenByok: () => void;
+  onPrefetchByok?: () => void;
 }
 
 /** Persistent application header aligned with the Core print-lab visual language. */
@@ -25,8 +27,10 @@ export function TopNav({
   onToggleTheme,
   activeView,
   onNavigate,
+  onPrefetchView,
   byokCount,
   onOpenByok,
+  onPrefetchByok,
 }: TopNavProps) {
   const isLanding = activeView === "landing";
 
@@ -75,6 +79,12 @@ export function TopNav({
                 key={item.view}
                 href={item.href}
                 aria-current={active ? "page" : undefined}
+                onPointerEnter={() => {
+                  onPrefetchView?.(item.view);
+                }}
+                onFocus={() => {
+                  onPrefetchView?.(item.view);
+                }}
                 onClick={(event) => {
                   event.preventDefault();
                   onNavigate(item.view);
@@ -95,6 +105,12 @@ export function TopNav({
           <button
             type="button"
             onClick={onOpenByok}
+            onPointerEnter={() => {
+              onPrefetchByok?.();
+            }}
+            onFocus={() => {
+              onPrefetchByok?.();
+            }}
             aria-label={
               byokCount > 0 ? `BYOK Keys (${byokCount} active)` : "BYOK Keys"
             }
@@ -141,6 +157,12 @@ export function TopNav({
           {isLanding && (
             <button
               type="button"
+              onPointerEnter={() => {
+                onPrefetchView?.("console");
+              }}
+              onFocus={() => {
+                onPrefetchView?.("console");
+              }}
               onClick={() => {
                 onNavigate("console");
               }}

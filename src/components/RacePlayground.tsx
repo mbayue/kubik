@@ -3,6 +3,13 @@ import { ArrowUpRightIcon, CoinsIcon, TrophyIcon } from "lucide-react";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
+import {
+  EmptyState,
+  InlineRefreshingHint,
+  RaceLanesSkeleton,
+  RecentRacesSkeleton,
+  SectionErrorBoundary,
+} from "@/components/AsyncStates";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -22,6 +29,7 @@ import {
   logStreamColor,
   runStatusColor,
 } from "@/lib/runDisplay";
+import { useStableQuery } from "@/lib/useStableQuery";
 
 type ProviderId = Doc<"providers">["providerId"];
 type RoutingStrategy = "fastest" | "cheapest" | "failover_chain";
@@ -42,23 +50,6 @@ function raceStatusColor(status: RaceStatus): string {
   }
 }
 
-function RaceLanesLoadingSkeleton() {
-  return (
-    <section
-      aria-label="Race lanes loading"
-      className="grid grid-cols-1 gap-5 md:grid-cols-2"
-    >
-      {[0, 1].map((slot) => (
-        <div key={slot} className="core-panel flex flex-col gap-3 p-4">
-          <Skeleton className="h-6 w-40" />
-          <Skeleton className="h-4 w-full" />
-          <Skeleton className="h-48 w-full" />
-        </div>
-      ))}
-    </section>
-  );
-}
-
 export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
   const ownerSecret = useOwnerSecret();
   const [todayKey] = useState(() => new Date().toISOString().slice(0, 10));
@@ -73,7 +64,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
   const budgetStatus = useQuery(api.guardrails.getBudgetStatus, {
     dayKey: todayKey,
   });
-  const routePreview = useQuery(api.routing.getRoutePreview, {
+  const { data: routePreview } = useStableQuery(api.routing.getRoutePreview, {
     byokProviders,
     dayKey: todayKey,
     ownerSecret,
@@ -134,7 +125,11 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
   const activeRaceId: Id<"races"> | null =
     manualRaceId ?? recentRaces?.[0]?.race._id ?? null;
 
-  const detail = useQuery(
+  const {
+    data: detail,
+    isInitialLoading: detailLoading,
+    isRefreshing: detailRefreshing,
+  } = useStableQuery(
     api.races.getRaceDetail,
     activeRaceId ? { raceId: activeRaceId, ownerSecret } : "skip",
   );
@@ -262,7 +257,10 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
         : "md:grid-cols-2 xl:grid-cols-4";
 
   return (
-    <main id="main-content" className="core-wrap flex flex-col gap-6 py-6 sm:py-8">
+    <main
+      id="main-content"
+      className="core-wrap core-page-shell flex flex-col gap-6 py-6 sm:py-8"
+    >
       <div className="flex flex-col justify-between gap-4 border-b border-[var(--core-line)] pb-6 lg:flex-row lg:items-end">
         <div>
           <div className="core-kicker mb-2">02 / Race playground</div>
@@ -275,7 +273,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
 
         <div
           aria-label="Current routing policy summary"
-          className="core-panel tabular-nums px-3.5 py-2.5 font-mono text-[12px] text-[var(--core-mute)]"
+          className="core-panel tabular-nums flex min-h-[42px] items-center px-3.5 py-2.5 font-mono text-[12px] text-[var(--core-mute)] lg:shrink-0"
         >
           {routingPolicy && routePreview ? (
             <span>
@@ -327,11 +325,11 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
               })}
             </div>
 
-            {activePreset && (
-              <p className="text-[13px] text-[var(--core-mute)]">
-                {activePreset.description}
-              </p>
-            )}
+            <p className="min-h-5 text-[13px] text-[var(--core-mute)]">
+              {activePreset
+                ? activePreset.description
+                : "Custom command workload"}
+            </p>
           </div>
 
           <div className="flex flex-col gap-2 border-t border-[var(--core-line)] pt-3.5">
@@ -345,14 +343,17 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
             </div>
 
             {providers === undefined ? (
-              <div className="flex flex-wrap gap-2">
-                {[0, 1, 2, 3].map((slot) => (
-                  <Skeleton key={slot} className="h-9 w-32" />
+              <div className="flex flex-wrap items-center gap-2">
+                {["w-20", "w-18", "w-22", "w-16"].map((wClass, slot) => (
+                  <Skeleton
+                    key={slot}
+                    className={`h-11 ${wClass} rounded-[5px] sm:h-9`}
+                  />
                 ))}
               </div>
             ) : providers.length === 0 ? (
               <div className="text-xs text-[var(--core-mute)]">
-                Initializing provider catalog...
+                No providers configured yet. Seed provider credentials or add BYOK keys.
               </div>
             ) : (
               <div
@@ -453,6 +454,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
 
             <button
               type="submit"
+              aria-busy={submitting}
               disabled={!canLaunch}
               className="core-prompt-cta"
             >
@@ -477,7 +479,9 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
         </div>
       </section>
 
-      {recentRaces && recentRaces.length > 0 && (
+      {recentRaces === undefined ? (
+        <RecentRacesSkeleton />
+      ) : recentRaces.length > 0 ? (
         <section aria-label="Recent races" className="core-panel">
           <div className="core-panel-head">
             <h2 className="core-panel-title">Recent races</h2>
@@ -538,29 +542,26 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
             })}
           </div>
         </section>
-      )}
+      ) : null}
 
-      {activeRaceId === null ? (
-        recentRaces === undefined ? (
-          <RaceLanesLoadingSkeleton />
-        ) : (
-          <section
-            aria-label="Empty race state"
-            className="core-panel p-6 text-sm text-[var(--core-mute)]"
-          >
-            No races yet. Choose a preset or command above, select 2 to 4
-            providers, and click Launch race to stream parallel executions side
-            by side.
-          </section>
-        )
+      <SectionErrorBoundary title="Race results unavailable">
+      {recentRaces === undefined || detailLoading ? (
+        <RaceLanesSkeleton />
+      ) : activeRaceId === null ? (
+        <section aria-label="Empty race state" className="core-panel">
+          <EmptyState
+            title="No races recorded yet"
+            description="Choose a preset or command above, select 2 to 4 providers, and click Launch race to stream parallel executions side by side."
+          />
+        </section>
       ) : detail === undefined ? (
-        <RaceLanesLoadingSkeleton />
+        <RaceLanesSkeleton />
       ) : detail === null ? (
-        <section
-          aria-label="Missing race state"
-          className="core-panel p-6 text-sm text-[var(--core-mute)]"
-        >
-          Selected race record is no longer available.
+        <section aria-label="Missing race state" className="core-panel">
+          <EmptyState
+            title="Race unavailable"
+            description="Selected race record is no longer available."
+          />
         </section>
       ) : (
         <section
@@ -583,6 +584,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
               <span className="font-mono text-[12px] text-[var(--core-mute)]">
                 Runtime: {detail.race.runtime}
               </span>
+              <InlineRefreshingHint active={detailRefreshing} />
             </div>
 
             <div className="truncate rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3 py-1.5 font-mono text-[12px] text-[var(--core-fg)]">
@@ -891,6 +893,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
           )}
         </section>
       )}
+      </SectionErrorBoundary>
     </main>
   );
 }

@@ -7,8 +7,11 @@ import {
   ZapIcon,
 } from "lucide-react";
 import type { Doc } from "../../convex/_generated/dataModel";
+import {
+  InlineRefreshingHint,
+  RoutingPolicySkeleton,
+} from "@/components/AsyncStates";
 import { Input } from "@/components/ui/input";
-import { Skeleton } from "@/components/ui/skeleton";
 
 type ProviderId = Doc<"providers">["providerId"];
 type RoutingStrategy = "fastest" | "cheapest" | "failover_chain";
@@ -81,17 +84,7 @@ export function RoutingPolicyBar({
   } | null>(null);
 
   if (policy === undefined) {
-    return (
-      <section aria-label="Routing policy loading" className="core-panel">
-        <div className="core-panel-head">
-          <h2 className="core-panel-title">Routing policy</h2>
-          <Skeleton className="h-4 w-56" />
-        </div>
-        <div className="p-4">
-          <Skeleton className="h-10 w-full" />
-        </div>
-      </section>
-    );
+    return <RoutingPolicySkeleton />;
   }
 
   const activeStrategy =
@@ -172,7 +165,10 @@ export function RoutingPolicyBar({
   return (
     <section aria-label="Routing policy" className="core-panel">
       <div className="core-panel-head">
-        <h2 className="core-panel-title">Routing policy</h2>
+        <div className="flex items-center gap-2.5">
+          <h2 className="core-panel-title">Routing policy</h2>
+          <InlineRefreshingHint active={saving} label="Saving..." />
+        </div>
         <p className="text-[13px] text-[var(--core-mute)]">
           {activeStrategy.description}
         </p>

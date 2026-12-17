@@ -4,14 +4,18 @@ import { WORKSPACE_NAV_ITEMS, type AppView } from "@/lib/navigation";
 export interface AppFooterProps {
   activeView: AppView;
   onNavigate: (view: AppView) => void;
+  onPrefetchView?: (view: AppView) => void;
   onOpenByok: () => void;
+  onPrefetchByok?: () => void;
 }
 
 /** Persistent Core print-lab footer shared across `/` and all workspace views. */
 export function AppFooter({
   activeView,
   onNavigate,
+  onPrefetchView,
   onOpenByok,
+  onPrefetchByok,
 }: AppFooterProps) {
   return (
     <footer className="border-t border-[var(--core-line)] bg-background">
@@ -44,6 +48,12 @@ export function AppFooter({
                 key={item.view}
                 href={item.href}
                 aria-current={active ? "page" : undefined}
+                onPointerEnter={() => {
+                  onPrefetchView?.(item.view);
+                }}
+                onFocus={() => {
+                  onPrefetchView?.(item.view);
+                }}
                 onClick={(event) => {
                   event.preventDefault();
                   onNavigate(item.view);
@@ -61,6 +71,12 @@ export function AppFooter({
           <button
             type="button"
             onClick={onOpenByok}
+            onPointerEnter={() => {
+              onPrefetchByok?.();
+            }}
+            onFocus={() => {
+              onPrefetchByok?.();
+            }}
             className="inline-flex min-h-11 items-center rounded-[5px] px-2.5 text-[13px] text-[var(--core-mute)] transition-colors duration-150 hover:text-[var(--core-fg)] sm:min-h-10"
           >
             Session BYOK

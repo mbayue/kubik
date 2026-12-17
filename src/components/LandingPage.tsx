@@ -12,6 +12,7 @@ import {
 import { useAction, useMutation, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
+import { EmptyState } from "@/components/AsyncStates";
 import {
   CoreSculptureCanvas,
   type CoreActiveLayer,
@@ -49,6 +50,7 @@ import {
   terminalStatusColor,
 } from "@/lib/runDisplay";
 import type { KubikTheme } from "@/lib/theme";
+import { useStableQuery } from "@/lib/useStableQuery";
 
 type RoutingStrategy = "fastest" | "cheapest" | "failover_chain";
 
@@ -56,7 +58,9 @@ export interface LandingPageProps {
   theme: KubikTheme;
   byokCredentials: SessionByokCredentials;
   onNavigate: (view: AppView) => void;
+  onPrefetchView?: (view: AppView) => void;
   onOpenByok: () => void;
+  onPrefetchByok?: () => void;
 }
 
 const POLICY_OPTIONS: ReadonlyArray<{
@@ -143,7 +147,9 @@ export function LandingPage({
   theme,
   byokCredentials,
   onNavigate,
+  onPrefetchView,
   onOpenByok,
+  onPrefetchByok,
 }: LandingPageProps) {
   const ownerSecret = useOwnerSecret();
   const [todayKey] = useState(() => new Date().toISOString().slice(0, 10));
@@ -172,7 +178,10 @@ export function LandingPage({
   const activePolicy: RoutingStrategy =
     policyOverride ?? routingPolicy?.strategy ?? "fastest";
 
-  const routePreview = useQuery(api.routing.getRoutePreview, {
+  const {
+    data: routePreview,
+    isRefreshing: routePreviewRefreshing,
+  } = useStableQuery(api.routing.getRoutePreview, {
     pinnedProvider: selectedTarget === "auto" ? null : selectedTarget,
     policyOverride:
       selectedTarget === "auto" ? (policyOverride ?? undefined) : undefined,
@@ -218,7 +227,7 @@ export function LandingPage({
     return submittedRunId ?? runs?.[0]?._id ?? null;
   }, [runs, submittedRunId]);
 
-  const runDetail = useQuery(
+  const { data: runDetail } = useStableQuery(
     api.runs.getRunDetail,
     activeRunId ? { runId: activeRunId, ownerSecret } : "skip",
   );
@@ -585,6 +594,7 @@ const result = await kubik.run({
                 />
                 <button
                   type="submit"
+                  aria-busy={submitting}
                   disabled={
                     submitting ||
                     !providers ||
@@ -635,15 +645,26 @@ const result = await kubik.run({
                 >
                   <path d="M3 12h5c6 0 3-7 9-7h4m-4-3 4 3-4 3M9 12c5 0 2 7 8 7h4m-4-3 4 3-4 3" />
                 </svg>
-                <span
-                  className="min-w-0 truncate"
-                  style={
-                    routeHasError ? { color: "var(--status-err)" } : undefined
-                  }
-                  title={routeReadoutText}
-                >
-                  {routeReadoutText}
-                </span>
+                {routePreview === undefined && !submitting && !isViewingSubmittedRun ? (
+                  <>
+                    <Skeleton className="h-4 w-52" />
+                    <span className="sr-only">Resolving live route</span>
+                  </>
+                ) : (
+                  <span
+                    className={`min-w-0 truncate transition-opacity duration-150 ${
+                      routePreviewRefreshing && !submitting && !isViewingSubmittedRun
+                        ? "opacity-70"
+                        : ""
+                    }`}
+                    style={
+                      routeHasError ? { color: "var(--status-err)" } : undefined
+                    }
+                    title={routeReadoutText}
+                  >
+                    {routeReadoutText}
+                  </span>
+                )}
                 {isSubmittedRunActive && runDetail && runDetail.run.isOwner && (
                   <button
                     type="button"
@@ -659,21 +680,21 @@ const result = await kubik.run({
                 )}
               </div>
 
-              {/* Quiet secondary disclosure bar keeping Core simple */}
-              <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12px] text-[var(--core-mute)]">
+              {/* Quiet secondary disclosure bar keeping single-line stability on mobile */}
+              <div className="mt-3 flex flex-nowrap items-center justify-between gap-2 text-[12px] text-[var(--core-mute)]">
                 <button
                   type="button"
                   aria-expanded={optionsOpen}
                   onClick={() => {
                     setOptionsOpen((open) => !open);
                   }}
-                  className="inline-flex min-h-11 items-center gap-1.5 font-mono transition-colors hover:text-[var(--core-fg)] sm:min-h-8"
+                  className="inline-flex min-h-11 min-w-0 items-center gap-1.5 font-mono transition-colors hover:text-[var(--core-fg)] sm:min-h-8"
                 >
                   <SlidersHorizontalIcon
-                    className="h-3.5 w-3.5 text-[var(--core-accent)]"
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--core-accent)]"
                     aria-hidden="true"
                   />
-                  <span>
+                  <span className="truncate">
                     Presets, pin &amp; BYOK
                     {selectedTarget !== "auto"
                       ? ` (${selectedTarget})`
@@ -682,7 +703,7 @@ const result = await kubik.run({
                         : ""}
                   </span>
                   <ChevronDownIcon
-                    className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                    className={`h-3.5 w-3.5 shrink-0 transition-transform duration-150 ${
                       optionsOpen ? "rotate-180" : ""
                     }`}
                     aria-hidden="true"
@@ -695,22 +716,30 @@ const result = await kubik.run({
                   onClick={() => {
                     setOutputOpen((open) => !open);
                   }}
-                  className="inline-flex min-h-11 items-center gap-1.5 font-mono transition-colors hover:text-[var(--core-fg)] sm:min-h-8"
+                  className="inline-flex min-h-11 shrink-0 items-center gap-1.5 font-mono transition-colors hover:text-[var(--core-fg)] sm:min-h-8"
                 >
                   <TerminalIcon
-                    className="h-3.5 w-3.5 text-[var(--core-accent)]"
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--core-accent)]"
                     aria-hidden="true"
                   />
-                  <span>
-                    {outputOpen
-                      ? "Hide output"
-                      : runDetail
-                        ? `Live output (${runDetail.run.status.replace("_", " ")})`
-                        : "Live output"}
+                  <span className="whitespace-nowrap">
+                    {outputOpen ? (
+                      "Hide output"
+                    ) : (
+                      <>
+                        Live output
+                        {runDetail && (
+                          <span className="hidden sm:inline">
+                            {" "}
+                            ({runDetail.run.status.replace("_", " ")})
+                          </span>
+                        )}
+                      </>
+                    )}
                   </span>
                   {isAnyRunActive && (
                     <span
-                      className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--core-accent)]"
+                      className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--core-accent)]"
                       aria-hidden="true"
                     />
                   )}
@@ -835,6 +864,12 @@ const result = await kubik.run({
 
                     <button
                       type="button"
+                      onPointerEnter={() => {
+                        onPrefetchByok?.();
+                      }}
+                      onFocus={() => {
+                        onPrefetchByok?.();
+                      }}
                       onClick={onOpenByok}
                       className="inline-flex items-center gap-1 font-medium text-[var(--core-accent)] underline underline-offset-4 hover:opacity-80"
                     >
@@ -923,6 +958,12 @@ const result = await kubik.run({
                       )}
                       <button
                         type="button"
+                        onPointerEnter={() => {
+                          onPrefetchView?.("console");
+                        }}
+                        onFocus={() => {
+                          onPrefetchView?.("console");
+                        }}
                         onClick={() => {
                           onNavigate("console");
                         }}
@@ -1017,10 +1058,23 @@ const result = await kubik.run({
         <div className="core-wrap core-foot">
           <div className="core-insignia tabular-nums">
             <i className="core-live" aria-hidden="true" />
-            <span>{heroFootStatus}</span>
+            {providers === undefined ? (
+              <>
+                <Skeleton className="h-4 w-56" />
+                <span className="sr-only">Loading fleet status</span>
+              </>
+            ) : (
+              <span>{heroFootStatus}</span>
+            )}
           </div>
           <button
             type="button"
+            onPointerEnter={() => {
+              onPrefetchView?.("routing");
+            }}
+            onFocus={() => {
+              onPrefetchView?.("routing");
+            }}
             onClick={() => {
               onNavigate("routing");
             }}
@@ -1053,6 +1107,12 @@ const result = await kubik.run({
               <button
                 type="button"
                 className="core-cta"
+                onPointerEnter={() => {
+                  onPrefetchView?.("console");
+                }}
+                onFocus={() => {
+                  onPrefetchView?.("console");
+                }}
                 onClick={() => {
                   onNavigate("console");
                 }}
@@ -1062,6 +1122,12 @@ const result = await kubik.run({
               </button>
               <button
                 type="button"
+                onPointerEnter={() => {
+                  onPrefetchByok?.();
+                }}
+                onFocus={() => {
+                  onPrefetchByok?.();
+                }}
                 onClick={onOpenByok}
                 className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-[6px] border border-[var(--core-line)] px-4 text-[14px] font-[540] text-[var(--core-fg)] transition-opacity hover:opacity-75"
               >
@@ -1097,17 +1163,21 @@ const result = await kubik.run({
                 {[0, 1, 2, 3].map((slot) => (
                   <div
                     key={slot}
-                    className="flex items-center justify-between gap-3 px-4 py-3.5"
+                    className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 px-4 py-3"
                   >
-                    <Skeleton className="h-5 w-40" />
-                    <Skeleton className="h-5 w-32" />
+                    <Skeleton className="h-5 w-36" />
+                    <Skeleton className="h-4 w-48" />
                   </div>
                 ))}
               </div>
             ) : providers.length === 0 ? (
-              <div className="px-4 py-6 text-sm text-[var(--core-mute)]">
-                Provider catalog initializes automatically on first load.
-              </div>
+              <EmptyState
+                title="No providers configured"
+                description="Seed shared deployment credentials or enter Session BYOK keys to execute commands across cloud sandboxes."
+                actionLabel="Session BYOK keys"
+                onAction={onOpenByok}
+                className="flex flex-col items-start gap-2 px-4 py-5"
+              />
             ) : (
               <div className="divide-y divide-[var(--core-line)]">
                 {providers.map((provider) => {
@@ -1217,7 +1287,7 @@ const result = await kubik.run({
               ))}
             </div>
 
-            <div className="tabular-nums flex flex-wrap items-center justify-between gap-2 border-t border-[var(--core-line)] bg-background/60 px-4 py-3 font-mono text-[12px]">
+            <div className="tabular-nums flex min-h-[45px] flex-wrap items-center justify-between gap-2 border-t border-[var(--core-line)] bg-background/60 px-4 py-3 font-mono text-[12px]">
               {latestRaces === undefined ? (
                 <Skeleton className="h-4 w-72" />
               ) : latestRace ? (
@@ -1262,6 +1332,12 @@ const result = await kubik.run({
             <div className="pt-1">
               <button
                 type="button"
+                onPointerEnter={() => {
+                  onPrefetchView?.("race");
+                }}
+                onFocus={() => {
+                  onPrefetchView?.("race");
+                }}
                 onClick={() => {
                   onNavigate("race");
                 }}
@@ -1316,6 +1392,12 @@ const result = await kubik.run({
             <div className="pt-1">
               <button
                 type="button"
+                onPointerEnter={() => {
+                  onPrefetchView?.("routing");
+                }}
+                onFocus={() => {
+                  onPrefetchView?.("routing");
+                }}
                 onClick={() => {
                   onNavigate("routing");
                 }}

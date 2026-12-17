@@ -9,6 +9,12 @@ import {
 import { useMutation, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
+import {
+  EmptyState,
+  InlineRefreshingHint,
+  RoutePreviewSkeleton,
+  SectionErrorBoundary,
+} from "@/components/AsyncStates";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -21,6 +27,7 @@ import type { DocSlug } from "@/lib/docsRoutes";
 import { useOwnerSecret } from "@/lib/owner";
 import { getConvexHttpBaseUrl, isByokTarget } from "@/lib/runDisplay";
 import { useCopyFeedback } from "@/lib/useCopyFeedback";
+import { useStableQuery } from "@/lib/useStableQuery";
 import { RoutingPolicyBar } from "./RoutingPolicyBar";
 
 type CopyTarget = "rawKey" | "operatorCli" | "sdkSnippet" | "curlSnippet";
@@ -60,12 +67,20 @@ export function RoutingSdkView({
   );
 
   const routingPolicy = useQuery(api.routing.getRoutingPolicy, { ownerSecret });
-  const routePreview = useQuery(api.routing.getRoutePreview, {
+  const {
+    data: routePreview,
+    isInitialLoading: routePreviewLoading,
+    isRefreshing: routePreviewRefreshing,
+  } = useStableQuery(api.routing.getRoutePreview, {
     byokProviders,
     dayKey: todayKey,
     ownerSecret,
   });
-  const apiKeys = useQuery(api.apiKeys.listApiKeys, { ownerSecret });
+  const {
+    data: apiKeys,
+    isInitialLoading: apiKeysLoading,
+    isRefreshing: apiKeysRefreshing,
+  } = useStableQuery(api.apiKeys.listApiKeys, { ownerSecret });
 
   const updateRoutingPolicy = useMutation(api.routing.updateRoutingPolicy);
   const createApiKey = useMutation(api.apiKeys.createApiKey);
@@ -201,7 +216,10 @@ console.log("Exit:", done.command.exitCode);`;
   }
 
   return (
-    <main id="main-content" className="core-wrap flex flex-col gap-6 py-6 sm:py-8">
+    <main
+      id="main-content"
+      className="core-wrap core-page-shell flex flex-col gap-6 py-6 sm:py-8"
+    >
       <div className="flex flex-col justify-between gap-4 border-b border-[var(--core-line)] pb-6 lg:flex-row lg:items-end">
         <div>
           <div className="core-kicker mb-2">03 / Routing &amp; SDK</div>
@@ -212,110 +230,114 @@ console.log("Exit:", done.command.exitCode);`;
           </p>
         </div>
 
-        <div className="core-panel px-3.5 py-2.5 font-mono text-[12px] text-[var(--core-mute)] break-all sm:break-normal">
-          Endpoint:{" "}
-          <strong className="font-medium text-[var(--core-fg)]">
+        <div className="core-panel flex flex-col gap-0.5 px-3.5 py-2.5 font-mono text-[12px] lg:shrink-0">
+          <span className="text-[11px] font-bold tracking-[0.06em] text-[var(--core-mute)] uppercase">
+            HTTP endpoint
+          </span>
+          <strong className="font-medium break-all text-[var(--core-fg)] sm:break-normal">
             {httpBaseUrl}
           </strong>
         </div>
       </div>
 
-      <section
-        aria-label="Routing policy and live route preview"
-        className="flex flex-col gap-5"
-      >
-        <RoutingPolicyBar
-          policy={routingPolicy}
-          onUpdatePolicy={async (args) => {
-            await updateRoutingPolicy({ ...args, ownerSecret });
-          }}
-        />
+      <SectionErrorBoundary title="Routing policy and preview unavailable">
+        <section
+          aria-label="Routing policy and live route preview"
+          className="flex flex-col gap-5"
+        >
+          <RoutingPolicyBar
+            policy={routingPolicy}
+            onUpdatePolicy={async (args) => {
+              await updateRoutingPolicy({ ...args, ownerSecret });
+            }}
+          />
 
-        <div className="core-panel">
-          <div className="core-panel-head">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h2 className="core-panel-title">Route preview</h2>
-              {routePreview && (
-                <>
+          {routePreviewLoading || routePreview === undefined ? (
+            <RoutePreviewSkeleton />
+          ) : (
+            <div className="core-panel">
+              <div className="core-panel-head">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h2 className="core-panel-title">Route preview</h2>
                   <Badge variant="outline">{routePreview.strategy}</Badge>
                   {routePreview.quickFallbackMs !== null && (
                     <Badge variant="outline" className="tabular-nums">
                       Fallback: {routePreview.quickFallbackMs}ms
                     </Badge>
                   )}
-                </>
+                  <InlineRefreshingHint active={routePreviewRefreshing} />
+                </div>
+                <span className="font-mono text-[12px] text-[var(--core-mute)]">
+                  {routePreview.reason}
+                </span>
+              </div>
+
+              {routePreview.candidates.length === 0 ? (
+                <div className="p-4">
+                  <Alert variant="destructive">
+                    <AlertDescription>{routePreview.reason}</AlertDescription>
+                  </Alert>
+                </div>
+              ) : (
+                <div
+                  role="list"
+                  aria-label="Eligible candidate order"
+                  className="divide-y divide-[var(--core-line)]"
+                >
+                  {routePreview.candidates.map((candidate, index) => {
+                    const isPrimary = index === 0;
+                    const isByok = isByokTarget(
+                      candidate.providerId,
+                      byokProviders,
+                    );
+                    return (
+                      <div
+                        key={candidate.providerId}
+                        role="listitem"
+                        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="tabular-nums font-mono font-semibold text-[var(--core-accent)]">
+                            {index + 1}.
+                          </span>
+                          <span className="text-[14px] font-semibold text-[var(--core-fg)]">
+                            {candidate.providerName}
+                          </span>
+                          <span className="font-mono text-[var(--core-mute)]">
+                            ({candidate.providerId})
+                          </span>
+                          {isPrimary && (
+                            <Badge variant="secondary">Primary</Badge>
+                          )}
+                          {isByok && <Badge variant="outline">BYOK</Badge>}
+                        </div>
+
+                        <div className="tabular-nums flex flex-wrap items-center gap-3 font-mono text-[12px] text-[var(--core-mute)]">
+                          <span>~${candidate.estimatedCostUsd.toFixed(6)}</span>
+                          <span>·</span>
+                          <span>~{candidate.expectedBootMs}ms boot</span>
+                          <span>·</span>
+                          <span className="font-semibold text-[var(--core-fg)]">
+                            ~{candidate.expectedTotalMs}ms total
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </div>
-            {routePreview && (
-              <span className="font-mono text-[12px] text-[var(--core-mute)]">
-                {routePreview.reason}
-              </span>
-            )}
-          </div>
-
-          {routePreview === undefined ? (
-            <div className="flex flex-col gap-2 p-4">
-              <Skeleton className="h-10 w-full" />
-              <Skeleton className="h-10 w-full" />
-            </div>
-          ) : routePreview.candidates.length === 0 ? (
-            <div className="p-4">
-              <Alert variant="destructive">
-                <AlertDescription>{routePreview.reason}</AlertDescription>
-              </Alert>
-            </div>
-          ) : (
-            <div
-              role="list"
-              aria-label="Eligible candidate order"
-              className="divide-y divide-[var(--core-line)]"
-            >
-              {routePreview.candidates.map((candidate, index) => {
-                const isPrimary = index === 0;
-                const isByok = isByokTarget(
-                  candidate.providerId,
-                  byokProviders,
-                );
-                return (
-                  <div
-                    key={candidate.providerId}
-                    role="listitem"
-                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
-                  >
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="tabular-nums font-mono font-semibold text-[var(--core-accent)]">
-                        {index + 1}.
-                      </span>
-                      <span className="text-[14px] font-semibold text-[var(--core-fg)]">
-                        {candidate.providerName}
-                      </span>
-                      <span className="font-mono text-[var(--core-mute)]">
-                        ({candidate.providerId})
-                      </span>
-                      {isPrimary && <Badge variant="secondary">Primary</Badge>}
-                      {isByok && <Badge variant="outline">BYOK</Badge>}
-                    </div>
-
-                    <div className="tabular-nums flex flex-wrap items-center gap-3 font-mono text-[12px] text-[var(--core-mute)]">
-                      <span>~${candidate.estimatedCostUsd.toFixed(6)}</span>
-                      <span>·</span>
-                      <span>~{candidate.expectedBootMs}ms boot</span>
-                      <span>·</span>
-                      <span className="font-semibold text-[var(--core-fg)]">
-                        ~{candidate.expectedTotalMs}ms total
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
           )}
-        </div>
-      </section>
+        </section>
+      </SectionErrorBoundary>
 
+      <SectionErrorBoundary title="API keys manager unavailable">
       <section aria-label="API keys" className="core-panel">
         <div className="core-panel-head">
-          <h2 className="core-panel-title">API keys</h2>
+          <div className="flex items-center gap-2.5">
+            <h2 className="core-panel-title">API keys</h2>
+            <InlineRefreshingHint active={apiKeysRefreshing} />
+          </div>
           <span className="font-mono text-[12px] text-[var(--core-mute)]">
             SHA-256 hashed Bearer tokens
           </span>
@@ -347,7 +369,12 @@ console.log("Exit:", done.command.exitCode);`;
               maxLength={80}
               className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
             />
-            <button type="submit" disabled={creatingKey} className="core-cta">
+            <button
+              type="submit"
+              aria-busy={creatingKey}
+              disabled={creatingKey}
+              className="core-cta"
+            >
               <PlusIcon className="h-4 w-4" aria-hidden="true" />
               <span>
                 {creatingKey ? "Generating..." : "Generate API key"}
@@ -415,16 +442,27 @@ console.log("Exit:", done.command.exitCode);`;
           )}
 
           <div className="border-t border-[var(--core-line)] pt-4">
-            {apiKeys === undefined ? (
-              <div className="flex flex-col gap-2">
-                <Skeleton className="h-12 w-full" />
-                <Skeleton className="h-12 w-full" />
+            {apiKeysLoading || apiKeys === undefined ? (
+              <div className="divide-y divide-[var(--core-line)] overflow-hidden rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)]">
+                {[0, 1].map((slot) => (
+                  <div
+                    key={slot}
+                    className="flex items-center justify-between gap-3 px-4 py-3"
+                  >
+                    <div className="flex flex-col gap-1.5">
+                      <Skeleton className="h-4 w-44" />
+                      <Skeleton className="h-3.5 w-56" />
+                    </div>
+                    <Skeleton className="h-8 w-16 rounded-[5px]" />
+                  </div>
+                ))}
               </div>
             ) : apiKeys.length === 0 ? (
-              <p className="text-xs text-[var(--core-mute)]">
-                No API keys created yet. Generate an API key above to
-                authenticate SDK or HTTP requests.
-              </p>
+              <EmptyState
+                title="No API keys created yet"
+                description="Generate an API key above to authenticate external @kubik/sdk or HTTP clients against this workspace."
+                className="flex flex-col items-start gap-1.5 py-2"
+              />
             ) : (
               <div
                 role="list"
@@ -535,6 +573,7 @@ console.log("Exit:", done.command.exitCode);`;
           </div>
         </div>
       </section>
+      </SectionErrorBoundary>
 
       <section
         aria-label="Connected TypeScript SDK quickstart"

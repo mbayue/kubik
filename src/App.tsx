@@ -1,8 +1,13 @@
-import { Suspense, lazy, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useState, useTransition } from "react";
 import { AppFooter } from "@/components/AppFooter";
+import {
+  ByokDrawerSkeleton,
+  ConnectionStatusBanner,
+  SectionErrorBoundary,
+  WorkspacePageSkeleton,
+} from "@/components/AsyncStates";
 import { LandingPage } from "@/components/LandingPage";
 import { TopNav } from "@/components/TopNav";
-import { Skeleton } from "@/components/ui/skeleton";
 import {
   clearSessionByok,
   getActiveByokProviders,
@@ -12,43 +17,43 @@ import {
 } from "@/lib/byok";
 import { parseDocPath, type DocSlug } from "@/lib/docsRoutes";
 import { parsePathToView, viewToPath, type AppView } from "@/lib/navigation";
+import {
+  loadByokDrawer,
+  loadDocsPage,
+  loadMissionControl,
+  loadRacePlayground,
+  loadRoutingSdkView,
+  prefetchByokDrawer,
+  prefetchView,
+} from "@/lib/routePreload";
 import { applyTheme, readStoredTheme, type KubikTheme } from "@/lib/theme";
+import { useDelayedFlag } from "@/lib/useStableQuery";
 
 const MissionControl = lazy(() =>
-  import("@/components/MissionControl").then((module) => ({
+  loadMissionControl().then((module) => ({
     default: module.MissionControl,
   })),
 );
 const RacePlayground = lazy(() =>
-  import("@/components/RacePlayground").then((module) => ({
+  loadRacePlayground().then((module) => ({
     default: module.RacePlayground,
   })),
 );
 const RoutingSdkView = lazy(() =>
-  import("@/components/RoutingSdkView").then((module) => ({
+  loadRoutingSdkView().then((module) => ({
     default: module.RoutingSdkView,
   })),
 );
 const DocsPage = lazy(() =>
-  import("@/components/DocsPage").then((module) => ({
+  loadDocsPage().then((module) => ({
     default: module.DocsPage,
   })),
 );
 const ByokDrawer = lazy(() =>
-  import("@/components/ByokDrawer").then((module) => ({
+  loadByokDrawer().then((module) => ({
     default: module.ByokDrawer,
   })),
 );
-
-function WorkspaceFallback() {
-  return (
-    <main id="main-content" className="core-wrap flex flex-col gap-5 py-8">
-      <Skeleton className="h-10 w-64" />
-      <Skeleton className="h-32 w-full" />
-      <Skeleton className="h-80 w-full" />
-    </main>
-  );
-}
 
 export default function App() {
   const [theme, setTheme] = useState<KubikTheme>(() => readStoredTheme());
@@ -58,6 +63,8 @@ export default function App() {
   const [byokCredentials, setByokCredentials] =
     useState<SessionByokCredentials>(() => readSessionByok());
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [isRoutePending, startRouteTransition] = useTransition();
+  const showRouteProgress = useDelayedFlag(isRoutePending, 120);
 
   const activeView = useMemo(() => parsePathToView(pathname), [pathname]);
   const parsedDoc = useMemo(() => parseDocPath(pathname), [pathname]);
@@ -69,7 +76,9 @@ export default function App() {
 
   useEffect(() => {
     function handlePopState() {
-      setPathname(window.location.pathname);
+      startRouteTransition(() => {
+        setPathname(window.location.pathname);
+      });
     }
     window.addEventListener("popstate", handlePopState);
     return () => {
@@ -90,21 +99,27 @@ export default function App() {
   }
 
   function handleNavigate(view: AppView) {
+    prefetchView(view);
     const targetPath = viewToPath(view);
     if (window.location.pathname !== targetPath || window.location.hash) {
       window.history.pushState(null, "", targetPath);
     }
-    setPathname(targetPath);
+    startRouteTransition(() => {
+      setPathname(targetPath);
+    });
     window.scrollTo({ top: 0, behavior: "auto" });
   }
 
   function handleSelectDoc(slug: DocSlug, hash?: string) {
+    prefetchView("docs");
     const nextPath = `/docs/${slug}`;
     const fullUrl = hash ? `${nextPath}#${hash}` : nextPath;
     if (`${window.location.pathname}${window.location.hash}` !== fullUrl) {
       window.history.pushState(null, "", fullUrl);
     }
-    setPathname(nextPath);
+    startRouteTransition(() => {
+      setPathname(nextPath);
+    });
     if (hash) {
       window.requestAnimationFrame(() => {
         document.getElementById(hash)?.scrollIntoView({ behavior: "auto" });
@@ -127,68 +142,103 @@ export default function App() {
 
   return (
     <div className="flex min-h-dvh flex-col bg-background text-foreground">
+      {showRouteProgress && (
+        <div
+          className="core-route-progress"
+          role="progressbar"
+          aria-label="Loading view"
+        >
+          <div className="core-route-progress-bar" />
+        </div>
+      )}
+
       <TopNav
         theme={theme}
         onToggleTheme={handleToggleTheme}
         activeView={activeView}
         onNavigate={handleNavigate}
+        onPrefetchView={prefetchView}
         byokCount={byokProviders.length}
         onOpenByok={() => {
+          prefetchByokDrawer();
           setDrawerOpen(true);
         }}
+        onPrefetchByok={prefetchByokDrawer}
       />
 
       <div className="flex-1">
         {activeView === "landing" ? (
-          <LandingPage
-            theme={theme}
-            byokCredentials={byokCredentials}
-            onNavigate={handleNavigate}
-            onOpenByok={() => {
-              setDrawerOpen(true);
-            }}
-          />
+          <SectionErrorBoundary
+            resetKey={pathname}
+            title="Landing overview failed to load"
+          >
+            <LandingPage
+              theme={theme}
+              byokCredentials={byokCredentials}
+              onNavigate={handleNavigate}
+              onPrefetchView={prefetchView}
+              onOpenByok={() => {
+                prefetchByokDrawer();
+                setDrawerOpen(true);
+              }}
+              onPrefetchByok={prefetchByokDrawer}
+            />
+          </SectionErrorBoundary>
         ) : (
-          <Suspense fallback={<WorkspaceFallback />}>
-            {activeView === "race" ? (
-              <RacePlayground byokCredentials={byokCredentials} />
-            ) : activeView === "routing" ? (
-              <RoutingSdkView
-                byokCredentials={byokCredentials}
-                onOpenDocs={(docSlug) => handleSelectDoc(docSlug ?? "api")}
-              />
-            ) : activeView === "docs" ? (
-              <DocsPage
-                slug={parsedDoc.slug}
-                notFoundSlug={parsedDoc.notFoundSlug}
-                onSelectDoc={handleSelectDoc}
-                onNavigate={(view) => handleNavigate(view)}
-                onOpenByok={() => {
-                  setDrawerOpen(true);
-                }}
-              />
-            ) : (
-              <MissionControl
-                byokCredentials={byokCredentials}
-                onOpenByok={() => {
-                  setDrawerOpen(true);
-                }}
-              />
-            )}
-          </Suspense>
+          <SectionErrorBoundary
+            resetKey={pathname}
+            title="Workspace failed to load"
+          >
+            <Suspense fallback={<WorkspacePageSkeleton view={activeView} />}>
+              {activeView === "race" ? (
+                <RacePlayground byokCredentials={byokCredentials} />
+              ) : activeView === "routing" ? (
+                <RoutingSdkView
+                  byokCredentials={byokCredentials}
+                  onOpenDocs={(docSlug) => handleSelectDoc(docSlug ?? "api")}
+                />
+              ) : activeView === "docs" ? (
+                <DocsPage
+                  slug={parsedDoc.slug}
+                  notFoundSlug={parsedDoc.notFoundSlug}
+                  onSelectDoc={handleSelectDoc}
+                  onNavigate={(view) => handleNavigate(view)}
+                  onOpenByok={() => {
+                    prefetchByokDrawer();
+                    setDrawerOpen(true);
+                  }}
+                />
+              ) : (
+                <MissionControl
+                  byokCredentials={byokCredentials}
+                  onOpenByok={() => {
+                    prefetchByokDrawer();
+                    setDrawerOpen(true);
+                  }}
+                />
+              )}
+            </Suspense>
+          </SectionErrorBoundary>
         )}
       </div>
 
       <AppFooter
         activeView={activeView}
         onNavigate={handleNavigate}
+        onPrefetchView={prefetchView}
         onOpenByok={() => {
+          prefetchByokDrawer();
           setDrawerOpen(true);
         }}
+        onPrefetchByok={prefetchByokDrawer}
       />
 
+      <ConnectionStatusBanner />
+
       {drawerOpen && (
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={<ByokDrawerSkeleton onClose={() => setDrawerOpen(false)} />}
+        >
           <ByokDrawer
             open={drawerOpen}
             credentials={byokCredentials}

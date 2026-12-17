@@ -3,6 +3,13 @@ import { OctagonXIcon, PlayIcon } from "lucide-react";
 import { useAction, useMutation, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
+import {
+  EmptyState,
+  FeedListSkeleton,
+  InlineRefreshingHint,
+  InspectorPanelSkeleton,
+  SectionErrorBoundary,
+} from "@/components/AsyncStates";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -22,6 +29,7 @@ import {
   runStatusColor,
   sessionStatusColor,
 } from "@/lib/runDisplay";
+import { useStableQuery } from "@/lib/useStableQuery";
 import { ProviderFleetStrip } from "./ProviderFleetStrip";
 import { QuickRunBar, type ProviderSelection } from "./QuickRunBar";
 import { RoutingPolicyBar } from "./RoutingPolicyBar";
@@ -43,8 +51,16 @@ export function MissionControl({
   );
 
   const providers = useQuery(api.providers.listProviders, { ownerSecret });
-  const runs = useQuery(api.runs.listRuns, { limit: 25, ownerSecret });
-  const sessions = useQuery(api.sessions.listSessions, {
+  const {
+    data: runs,
+    isInitialLoading: runsLoading,
+    isRefreshing: runsRefreshing,
+  } = useStableQuery(api.runs.listRuns, { limit: 25, ownerSecret });
+  const {
+    data: sessions,
+    isInitialLoading: sessionsLoading,
+    isRefreshing: sessionsRefreshing,
+  } = useStableQuery(api.sessions.listSessions, {
     limit: 25,
     ownerSecret,
   });
@@ -59,7 +75,10 @@ export function MissionControl({
 
   const [selectedTarget, setSelectedTarget] =
     useState<ProviderSelection>("auto");
-  const routePreview = useQuery(api.routing.getRoutePreview, {
+  const {
+    data: routePreview,
+    isRefreshing: routePreviewRefreshing,
+  } = useStableQuery(api.routing.getRoutePreview, {
     pinnedProvider: selectedTarget === "auto" ? null : selectedTarget,
     byokProviders,
     dayKey: todayKey,
@@ -106,14 +125,22 @@ export function MissionControl({
       ? manualSessionId
       : (sessions?.[0]?._id ?? null);
 
-  const runDetail = useQuery(
+  const {
+    data: runDetail,
+    isInitialLoading: runDetailLoading,
+    isRefreshing: runDetailRefreshing,
+  } = useStableQuery(
     api.runs.getRunDetail,
     inspectorMode === "runs" && activeRunId
       ? { runId: activeRunId, ownerSecret }
       : "skip",
   );
 
-  const sessionDetail = useQuery(
+  const {
+    data: sessionDetail,
+    isInitialLoading: sessionDetailLoading,
+    isRefreshing: sessionDetailRefreshing,
+  } = useStableQuery(
     api.sessions.getSessionDetail,
     inspectorMode === "sessions" && activeSessionId
       ? { sessionId: activeSessionId, ownerSecret }
@@ -174,7 +201,10 @@ export function MissionControl({
       : 0;
 
   return (
-    <main id="main-content" className="core-wrap flex flex-col gap-6 py-6 sm:py-8">
+    <main
+      id="main-content"
+      className="core-wrap core-page-shell flex flex-col gap-6 py-6 sm:py-8"
+    >
       <div className="flex flex-col justify-between gap-4 border-b border-[var(--core-line)] pb-6 lg:flex-row lg:items-end">
         <div>
           <div className="core-kicker mb-2">01 / Mission control</div>
@@ -192,7 +222,7 @@ export function MissionControl({
           {budgetStatus ? (
             <div
               aria-label="Daily shared budget"
-              className="flex flex-wrap items-center gap-2.5 px-3.5 py-2.5 sm:flex-nowrap"
+              className="flex min-h-[40px] flex-wrap items-center gap-2.5 px-3.5 py-2.5 sm:flex-nowrap"
             >
               <span className="whitespace-nowrap text-[var(--core-mute)]">
                 Daily budget
@@ -230,13 +260,13 @@ export function MissionControl({
               </span>
             </div>
           ) : (
-            <div className="px-3.5 py-2.5">
+            <div className="flex min-h-[40px] items-center px-3.5 py-2.5">
               <Skeleton className="h-4 w-48" />
             </div>
           )}
 
           {leaseSummary ? (
-            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 px-3.5 py-2.5 whitespace-nowrap text-[var(--core-mute)]">
+            <div className="flex min-h-[40px] flex-wrap items-center gap-x-3.5 gap-y-1 px-3.5 py-2.5 whitespace-nowrap text-[var(--core-mute)]">
               <span>
                 Active:{" "}
                 <strong
@@ -271,7 +301,7 @@ export function MissionControl({
               </span>
             </div>
           ) : (
-            <div className="px-3.5 py-2.5">
+            <div className="flex min-h-[40px] items-center px-3.5 py-2.5">
               <Skeleton className="h-4 w-56" />
             </div>
           )}
@@ -297,26 +327,32 @@ export function MissionControl({
         </Alert>
       )}
 
-      <ProviderFleetStrip
-        providers={providers}
-        byokProviders={byokProviders}
-        onToggleFault={async (providerId, faultMode) => {
-          await toggleProviderFault({ providerId, faultMode, ownerSecret });
-        }}
-      />
+      <SectionErrorBoundary compact title="Provider fleet unavailable">
+        <ProviderFleetStrip
+          providers={providers}
+          byokProviders={byokProviders}
+          onOpenByok={onOpenByok}
+          onToggleFault={async (providerId, faultMode) => {
+            await toggleProviderFault({ providerId, faultMode, ownerSecret });
+          }}
+        />
+      </SectionErrorBoundary>
 
-      <RoutingPolicyBar
-        policy={routingPolicy}
-        onUpdatePolicy={async (args) => {
-          await updateRoutingPolicy({ ...args, ownerSecret });
-        }}
-      />
+      <SectionErrorBoundary compact title="Routing policy unavailable">
+        <RoutingPolicyBar
+          policy={routingPolicy}
+          onUpdatePolicy={async (args) => {
+            await updateRoutingPolicy({ ...args, ownerSecret });
+          }}
+        />
+      </SectionErrorBoundary>
 
       <QuickRunBar
         providers={providers}
         selectedTarget={selectedTarget}
         onSelectTarget={setSelectedTarget}
         routePreview={routePreview}
+        isPreviewRefreshing={routePreviewRefreshing}
         byokProviders={byokProviders}
         budgetTripped={budgetStatus?.tripped}
         onSubmitRun={async (args) => {
@@ -344,7 +380,7 @@ export function MissionControl({
         }}
       />
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex min-h-11 flex-wrap items-center justify-between gap-3 sm:min-h-10">
         <div
           className="core-segment"
           role="group"
@@ -396,6 +432,10 @@ export function MissionControl({
         )}
       </div>
 
+      <SectionErrorBoundary
+        resetKey={inspectorMode}
+        title="Inspector failed to load"
+      >
       {inspectorMode === "runs" ? (
         <section
           aria-label="Live runs and terminal inspector"
@@ -403,23 +443,22 @@ export function MissionControl({
         >
         <div className="core-panel flex flex-col lg:col-span-5">
           <div className="core-panel-head">
-            <h2 className="core-panel-title">Runs feed</h2>
+            <div className="flex items-center gap-2">
+              <h2 className="core-panel-title">Runs feed</h2>
+              <InlineRefreshingHint active={runsRefreshing} />
+            </div>
             <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
               {runs ? `${runs.length} recent` : "Loading..."}
             </span>
           </div>
 
           {runs === undefined ? (
-            <div className="flex flex-col gap-3 p-4">
-              {[0, 1, 2].map((idx) => (
-                <Skeleton key={idx} className="h-16 w-full" />
-              ))}
-            </div>
+            <FeedListSkeleton rows={6} />
           ) : runs.length === 0 ? (
-            <div className="p-6 text-sm text-[var(--core-mute)]">
-              No runs yet. Choose a preset above and click Execute run to stream
-              your first sandbox execution.
-            </div>
+            <EmptyState
+              title="No runs yet"
+              description="Choose a preset above and click Execute run to stream your first sandbox execution."
+            />
           ) : (
             <div className="max-h-[580px] divide-y divide-[var(--core-line)] overflow-y-auto">
               {runs.map((run) => {
@@ -493,7 +532,10 @@ export function MissionControl({
 
         <div className="core-panel flex flex-col lg:col-span-7">
           <div className="core-panel-head">
-            <h2 className="core-panel-title">Terminal inspector</h2>
+            <div className="flex items-center gap-2">
+              <h2 className="core-panel-title">Terminal inspector</h2>
+              <InlineRefreshingHint active={runDetailRefreshing} />
+            </div>
             {runDetail ? (
               <div className="flex flex-wrap items-center gap-2.5">
                 <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
@@ -528,20 +570,20 @@ export function MissionControl({
             )}
           </div>
 
-          {!activeRunId ? (
-            <div className="p-6 text-sm text-[var(--core-mute)]">
-              Run details, attempt leases, and streaming stdout/stderr logs
-              appear here as soon as a run starts.
-            </div>
+          {runsLoading || runDetailLoading ? (
+            <InspectorPanelSkeleton />
+          ) : !activeRunId ? (
+            <EmptyState
+              title="No run selected"
+              description="Run details, attempt leases, and streaming stdout/stderr logs appear here as soon as a run starts."
+            />
           ) : runDetail === undefined ? (
-            <div className="flex flex-col gap-3 p-4">
-              <Skeleton className="h-10 w-full" />
-              <Skeleton className="h-48 w-full" />
-            </div>
+            <InspectorPanelSkeleton />
           ) : runDetail === null ? (
-            <div className="p-6 text-sm text-[var(--core-mute)]">
-              Run record is no longer available.
-            </div>
+            <EmptyState
+              title="Run unavailable"
+              description="The selected run record is no longer available."
+            />
           ) : (
             <div className="flex flex-col gap-4 p-4">
               {killError && (
@@ -708,26 +750,27 @@ export function MissionControl({
         >
           <div className="core-panel flex flex-col lg:col-span-5">
             <div className="core-panel-head">
-              <h2 className="core-panel-title">Sessions feed</h2>
+              <div className="flex items-center gap-2">
+                <h2 className="core-panel-title">Sessions feed</h2>
+                <InlineRefreshingHint active={sessionsRefreshing} />
+              </div>
               <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
                 {sessions ? `${sessions.length} recent` : "Loading..."}
               </span>
             </div>
 
             {sessions === undefined ? (
-              <div className="flex flex-col gap-3 p-4">
-                {[0, 1, 2].map((idx) => (
-                  <Skeleton key={idx} className="h-16 w-full" />
-                ))}
-              </div>
+              <FeedListSkeleton rows={4} />
             ) : sessions.length === 0 ? (
-              <div className="flex flex-col gap-3 p-6 text-sm text-[var(--core-mute)]">
-                <p>
-                  No stateful sessions yet. Click Launch demo session (2m)
-                  above to boot a short 2-minute real cloud session, or connect
-                  via kubik.sessions in @kubik/sdk.
-                </p>
-              </div>
+              <EmptyState
+                title="No stateful sessions yet"
+                description="Click Launch demo session (2m) to boot a 2-minute real cloud session, or connect via kubik.sessions in @kubik/sdk."
+                actionLabel="Launch demo session (2m)"
+                onAction={() => {
+                  void handleLaunchDemoSession();
+                }}
+                actionDisabled={launchingDemoSession}
+              />
             ) : (
               <div className="max-h-[580px] divide-y divide-[var(--core-line)] overflow-y-auto">
                 {sessions.map((sess) => {
@@ -807,7 +850,10 @@ export function MissionControl({
 
           <div className="core-panel flex flex-col lg:col-span-7">
             <div className="core-panel-head">
-              <h2 className="core-panel-title">Session inspector</h2>
+              <div className="flex items-center gap-2">
+                <h2 className="core-panel-title">Session inspector</h2>
+                <InlineRefreshingHint active={sessionDetailRefreshing} />
+              </div>
               {sessionDetail ? (
                 <div className="flex flex-wrap items-center gap-2.5">
                   <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
@@ -848,20 +894,25 @@ export function MissionControl({
               )}
             </div>
 
-            {!activeSessionId ? (
-              <div className="p-6 text-sm text-[var(--core-mute)]">
-                Stateful sandbox sessions, attached commands, lease TTLs, and
-                streaming stdout/stderr logs appear here once launched.
-              </div>
+            {sessionsLoading || sessionDetailLoading ? (
+              <InspectorPanelSkeleton />
+            ) : !activeSessionId ? (
+              <EmptyState
+                title="No session selected"
+                description="Stateful sandbox sessions, attached commands, lease TTLs, and streaming stdout/stderr logs appear here once launched."
+                actionLabel="Launch demo session (2m)"
+                onAction={() => {
+                  void handleLaunchDemoSession();
+                }}
+                actionDisabled={launchingDemoSession}
+              />
             ) : sessionDetail === undefined ? (
-              <div className="flex flex-col gap-3 p-4">
-                <Skeleton className="h-10 w-full" />
-                <Skeleton className="h-48 w-full" />
-              </div>
+              <InspectorPanelSkeleton />
             ) : sessionDetail === null ? (
-              <div className="p-6 text-sm text-[var(--core-mute)]">
-                Session record is no longer available.
-              </div>
+              <EmptyState
+                title="Session unavailable"
+                description="The selected session record is no longer available."
+              />
             ) : (
               <div className="flex flex-col gap-4 p-4">
                 {sessionError && (
@@ -1026,6 +1077,7 @@ export function MissionControl({
           </div>
         </section>
       )}
+      </SectionErrorBoundary>
     </main>
   );
 }

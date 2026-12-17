@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Doc } from "../../convex/_generated/dataModel";
-import { Skeleton } from "@/components/ui/skeleton";
+import { EmptyState, ProviderFleetSkeleton } from "@/components/AsyncStates";
 import { providerStatusColor } from "@/lib/runDisplay";
 
 type ProviderId = Doc<"providers">["providerId"];
@@ -10,6 +10,7 @@ export interface ProviderFleetStripProps {
   providers: Doc<"providers">[] | undefined;
   byokProviders?: ProviderId[];
   onToggleFault: (providerId: ProviderId, faultMode: FaultMode) => Promise<void>;
+  onOpenByok?: () => void;
 }
 
 const FAULT_OPTIONS: ReadonlyArray<{ mode: FaultMode; label: string }> = [
@@ -22,6 +23,7 @@ export function ProviderFleetStrip({
   providers,
   byokProviders,
   onToggleFault,
+  onOpenByok,
 }: ProviderFleetStripProps) {
   const hasCooldown =
     providers?.some((provider) => provider.inCooldown) ?? false;
@@ -68,26 +70,7 @@ export function ProviderFleetStrip({
   }
 
   if (providers === undefined) {
-    return (
-      <section aria-label="Provider fleet loading" className="core-panel">
-        <div className="core-panel-head">
-          <h2 className="core-panel-title">Provider fleet</h2>
-          <Skeleton className="h-4 w-28" />
-        </div>
-        <div className="grid grid-cols-1 gap-[1px] bg-[var(--core-line)] sm:grid-cols-2 lg:grid-cols-4">
-          {[0, 1, 2, 3].map((slot) => (
-            <div
-              key={slot}
-              className="flex flex-col gap-3 bg-[var(--core-surface)] p-4"
-            >
-              <Skeleton className="h-5 w-28" />
-              <Skeleton className="h-4 w-40" />
-              <Skeleton className="h-4 w-32" />
-            </div>
-          ))}
-        </div>
-      </section>
-    );
+    return <ProviderFleetSkeleton />;
   }
 
   if (providers.length === 0) {
@@ -99,9 +82,13 @@ export function ProviderFleetStrip({
             0 providers ready
           </span>
         </div>
-        <div className="p-4 text-sm text-[var(--core-mute)]">
-          Initializing provider catalog...
-        </div>
+        <EmptyState
+          title="No providers configured yet"
+          description="Shared cloud provider records have not been initialized on this deployment. Seed server credentials or add Session BYOK keys to execute workloads."
+          actionLabel={onOpenByok ? "Session BYOK keys" : undefined}
+          onAction={onOpenByok}
+          className="flex flex-col items-start gap-2 p-5"
+        />
       </section>
     );
   }
@@ -195,6 +182,7 @@ export function ProviderFleetStrip({
                   <div
                     role="group"
                     aria-label={`Fault injection for ${provider.name}`}
+                    aria-busy={isFaultPending}
                     className="flex flex-wrap gap-1.5"
                   >
                     {FAULT_OPTIONS.map((option) => {

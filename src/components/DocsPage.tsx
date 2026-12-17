@@ -548,7 +548,10 @@ export function DocsPage({
   }
 
   return (
-    <main id="main-content" className="core-wrap flex flex-col gap-6 py-7 sm:py-9">
+    <main
+      id="main-content"
+      className="core-wrap core-page-shell flex flex-col gap-6 py-7 sm:py-9"
+    >
       <div className="flex flex-col justify-between gap-4 border-b border-[var(--core-line)] pb-6 lg:flex-row lg:items-end">
         <div className="flex max-w-3xl flex-col gap-2">
           <span className="core-kicker">{activePage.kicker}</span>

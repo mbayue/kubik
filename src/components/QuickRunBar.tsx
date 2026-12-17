@@ -31,6 +31,7 @@ interface QuickRunBarProps {
   selectedTarget: ProviderSelection;
   onSelectTarget: (target: ProviderSelection) => void;
   routePreview: RoutePreviewView | undefined;
+  isPreviewRefreshing?: boolean;
   byokProviders?: ProviderId[];
   budgetTripped?: boolean;
   onSubmitRun: (args: {
@@ -45,6 +46,7 @@ export function QuickRunBar({
   selectedTarget,
   onSelectTarget,
   routePreview,
+  isPreviewRefreshing = false,
   byokProviders,
   budgetTripped,
   onSubmitRun,
@@ -150,7 +152,13 @@ export function QuickRunBar({
           {routePreview === undefined ? (
             <Skeleton className="h-4 w-56" />
           ) : routePreview.providerId ? (
-            <span>
+            <span
+              className={
+                isPreviewRefreshing
+                  ? "opacity-70 transition-opacity duration-150"
+                  : "transition-opacity duration-150"
+              }
+            >
               <strong className="font-semibold text-[var(--core-fg)]">
                 {routePreview.providerName}
                 {byokProviders?.includes(routePreview.providerId)
@@ -248,6 +256,7 @@ export function QuickRunBar({
           />
           <button
             type="submit"
+            aria-busy={submitting}
             disabled={
               submitting ||
               !providers ||

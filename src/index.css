@@ -6,15 +6,36 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* Metric-adjusted local fallbacks to curb font-swap text reflow before bundled woff2 finishes parsing */
+@font-face {
+  font-family: "Geist Fallback";
+  src: local("Arial"), local("Segoe UI"), local("Helvetica Neue");
+  ascent-override: 96%;
+  descent-override: 24%;
+  line-gap-override: 0%;
+  size-adjust: 100.5%;
+}
+
+@font-face {
+  font-family: "JetBrains Mono Fallback";
+  src: local("Consolas"), local("Liberation Mono"), local("Courier New");
+  ascent-override: 100%;
+  descent-override: 28%;
+  line-gap-override: 0%;
+  size-adjust: 108%;
+}
+
 @theme inline {
   --font-heading: var(--font-display);
   --font-display:
-    "Geist Variable", "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+    "Geist Variable", "Geist", "Geist Fallback", -apple-system,
+    BlinkMacSystemFont, sans-serif;
   --font-sans:
-    "Geist Variable", "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+    "Geist Variable", "Geist", "Geist Fallback", -apple-system,
+    BlinkMacSystemFont, sans-serif;
   --font-mono:
-    "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Courier New",
-    ui-monospace, SFMono-Regular, monospace;
+    "JetBrains Mono Variable", "JetBrains Mono", "JetBrains Mono Fallback",
+    Consolas, "Courier New", ui-monospace, SFMono-Regular, monospace;
   --color-ring: var(--ring);
   --color-input: var(--input);
   --color-border: var(--border);
@@ -84,6 +105,7 @@
   --core-prompt-cta-hover: #2949f2;
   --core-segment-active-border: rgba(27, 66, 232, 0.4);
   --core-segment-active-bg: rgba(34, 72, 255, 0.05);
+  --core-skeleton: rgba(23, 29, 39, 0.1);
 }
 
 /* Dark Mode: Cobalt & Deep Ink */
@@ -132,6 +154,7 @@
   --core-prompt-cta-hover: #4262ff;
   --core-segment-active-border: rgba(124, 155, 255, 0.55);
   --core-segment-active-bg: rgba(124, 155, 255, 0.14);
+  --core-skeleton: rgba(214, 224, 255, 0.12);
 }
 
 @layer base {
@@ -606,7 +629,8 @@
   .core-header-inner {
     min-height: 80px;
   }
-  .core-hero-band {
+  .core-hero-band,
+  .core-page-shell {
     min-height: calc(100svh - 80px);
   }
   .core-hero {
@@ -638,6 +662,9 @@
   }
   .core-hero-band {
     min-height: auto;
+  }
+  .core-page-shell {
+    min-height: calc(100svh - 74px);
   }
   .core-hero {
     display: flex;
@@ -711,6 +738,47 @@
 }
 
 /* Core Print-Lab Workspace Utilities */
+.core-page-shell {
+  min-height: calc(100svh - 90px);
+}
+
+.core-route-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  z-index: 50;
+  overflow: hidden;
+  pointer-events: none;
+  background: transparent;
+}
+
+.core-route-progress-bar {
+  height: 100%;
+  width: 38%;
+  background: var(--core-accent);
+  transform: translateX(-100%);
+  animation: core-route-slide 0.9s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes core-route-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(280%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .core-route-progress-bar {
+    width: 100%;
+    transform: none;
+    animation: none;
+  }
+}
+
 .core-workspace-h1 {
   margin: 0;
   font-family: var(--font-display);
