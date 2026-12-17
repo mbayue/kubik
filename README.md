@@ -1,101 +1,144 @@
-<p>
-  <img src="public/kubik.svg" width="44" height="44" alt="Kubik logo" />
-</p>
+<div align="center">
+  <img src="public/kubik.svg" width="64" height="64" alt="Kubik logo" />
 
-# Kubik
+  # Kubik
 
-**One command. Any sandbox.** Real-time Sandbox Router, Side-by-Side Race Playground, 1h+ Stateful Sessions (`kubik.sessions`), and Mission Control dashboard built on [Convex](https://convex.dev/), with cloud execution on [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://insforge.dev/), and [Boxd](https://boxd.sh/), and redacted observability via [Sentry](https://sentry.io/).
+  *One command. Any sandbox. Real-time sandbox router, race playground, 1h+ stateful sessions, and Mission Control on Convex.*
+
+  [![CI](https://img.shields.io/github/actions/workflow/status/mbayue/kubik/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/mbayue/kubik/actions/workflows/ci.yml)
+  [![Convex](https://img.shields.io/badge/Convex-1.51-ff5f00?style=flat-square)](https://www.convex.dev/)
+  [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+  [![Bun](https://img.shields.io/badge/Bun-workspaces-14151a?style=flat-square&logo=bun&logoColor=white)](https://bun.sh/)
+  [![License](https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square)](LICENSE.txt)
+
+  [Overview](#overview) · [Architecture](#architecture) · [Providers](#providers) · [Quick Start](#quick-start) · [HTTP API & SDK](#http-api--kubiksdk) · [Configuration](#configuration) · [Deployment](#deployment)
+</div>
+
+<br />
+
+Kubik is a multi-provider cloud sandbox router and operational console built on [Convex](https://www.convex.dev/). It routes ephemeral commands (`Runs`), parallel multi-provider benchmarks (`Races`), and 1h+ stateful workspaces (`Sessions`) across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://insforge.dev/), and [Boxd](https://boxd.sh/), with redacted error telemetry via [Sentry](https://sentry.io/).
 
 > [!NOTE]
-> Kubik opens straight into a zero-login Mode B+ workspace backed by public rate limits, strict per-run timeouts (5s to 60s), separate daily USD circuit breakers (`$2.00/day` for ephemeral Runs, `$5.00/day` for shared Sessions, and a dedicated `$0.50/day` sub-cap with max 1 active slot reserving operator capacity for public UI demo sessions), and per-owner isolation for private runs, workspaces, and API keys.
+> Kubik opens in zero-login Mode B+ isolation: each browser workspace holds a SHA-256-hashed `kubik_owner_secret` so private runs, BYOK credentials, fault toggles, Routing Policies, and API keys stay isolated while public UI demos remain inspectable read-only. Shared deployment keys are protected by `@convex-dev/rate-limiter`, `5s` to `60s` timeout clamping, and separate daily USD circuit breakers (`$2.00/day` for Runs, `$5.00/day` for Sessions, and a `$0.50/day` sub-cap with max 1 active slot reserving operator capacity for UI demo sessions).
 
-## Features & Architecture
+## Overview
 
-- **Five-Route Core Print-Lab Interface** (`src/App.tsx`):
-  - `/` **Landing Workbench:** Left-aligned policy-overridable runner (`Fastest`, `Cheapest`, `Failover`) with live route readout, collapsible output stream, interactive halftone-dither isometric sculpture (`CoreSculptureCanvas`), and live fleet/race/SDK previews.
-  - `/console` **Mission Control:** Live 4-provider fleet grid with workspace-scoped `$0` pre-call fault injection (`forceBootError`, `forceSlowBoot`) and live cooldown countdowns (manual cooldown reset is operator-only via `internalResetProviderCooldown`), routing policy editor, dark command prompt, Runs/Sessions mode switch (`Launch demo session (2m)` + live TTL countdowns + attached Session Commands), attempt/lease ledger, `Private` / `Read-only` owner controls, and streaming `stdout`/`stderr` inspector.
-  - `/race` **Race Playground:** Concurrent 2-to-4 provider command races with stacked boot-versus-execution latency bars, `Fastest`/`Cheapest` winner tags, live stream lanes, and 1-click routing policy promotion.
-  - `/routing` **Routing & SDK:** Live candidate ordering preview, per-owner hashed `kbk_` Bearer API key management with scope badges (`runs`, `sessions:demo`, `sessions`), operator CLI snippet, and TypeScript SDK / `curl` quickstarts (`Runs` and `1h+ Sessions` with `await using`).
-  - `/docs/*` **Developer Documentation (`DocsPage`):** Searchable 7-guide Core Print-Lab docs covering Quickstart, Routing & failover, Providers & BYOK, 1h+ stateful sessions, HTTP API reference (all 21 `/v1/*` routes), `@kubik/sdk`, and Security & self-hosting.
-- **Universal Provider Adapter Seam** (`convex/providers/`):
-  - `daytona` (`@daytonaio/sdk`), `blaxel` (`@blaxel/core`), `instabox` (`@insforge/instabox-sdk`), and `boxd` (`@boxd-sh/sdk`) behind a single `SandboxProviderAdapter` interface (`command`, `setup`, and `infra` error classification) with unified Session capabilities (`exec`, detached command polling, POSIX ustar tar/file relay, live TTL renewal, and post-delete USD usage settlement).
-- **Routing Engine, Sessions & Mode B+ Ownership** (`convex/routing/engine.ts`, `convex/runs.ts`, `convex/sessions.ts`, `convex/ownership.ts`):
-  - Reactive `getRoutePreview`, `fastest` rolling-median ranking, `cheapest` cost selection with 10% price-tie latency tie-breaker, `failover_chain` with `quickFallbackMs` (`>= 1500ms`) failover and late-create abort/cleanup on infra stalls, BYOK/fault-isolated global provider health with 2-failure 60s cooldowns (operator-only manual reset via `internalResetProviderCooldown`), owner-locked kill switches, tracked sandbox leases with `expectedExpiresAt`-guarded TTL reaping and 24h hard TTL ceiling (`HARD_SESSION_MAX_TTL_SECONDS`) on renewals, `@convex-dev/action-retrier` teardown retries, adaptive `2s–10s` detached command polling, and streaming `<= 25 MiB` Convex File Storage relays backed by a 10-minute `stagedRelayBlobs` cleanup cron (`convex/crons.ts`).
-  - Mode B+ (`public` UI demos visible read-only vs. `private` BYOK/SDK/operator runs and sessions, per-workspace `routingPolicies` and `providerFaults`, and strict HTTP `apiKeyId` ownership).
-- **Public Guardrails & Zero-Persistence BYOK** (`convex/guardrails.ts`, `convex/byok.ts`, `src/components/ByokDrawer.tsx`):
-  - `@convex-dev/rate-limiter` throttling + separate daily budget ledgers for shared server keys.
-  - Optional session BYOK drawer kept strictly in browser `sessionStorage` (`daytonaApiKey`, `blaxelApiKey`, `blaxelWorkspace`, `instaboxApiKey`, `boxdApiKey`, `boxdRegion`), forwarded per request in memory inside Node actions / HTTP headers (`X-Kubik-*`), and never written to database tables, logs, or scheduled arguments.
+### Five-route web console
 
-> [!IMPORTANT]
-> Both frontend (`src/lib/sentry.ts`) and Convex backend (`convex/providers/sentry.ts`) Sentry integrations scrub BYOK secrets and workspace tokens (`daytonaApiKey`, `blaxelApiKey`, `blaxelWorkspace`, `instaboxApiKey`, `boxdApiKey`, `boxdRegion`, `ownerSecret`), `kbk_*`, `dtn_*`, `bl_*`, `ibk_*`, `bxd_*`, and `Authorization: Bearer ...` values before leaving the process.
+| Route | View | Purpose |
+| --- | --- | --- |
+| `/` | Landing Workbench | Hero command prompt, live reactive Route Preview, collapsible stream output, and halftone sculpture |
+| `/console` | Mission Control | 4-provider fleet grid, `$0` pre-call fault toggles, Routing Policy bar, and live Runs/Sessions inspector |
+| `/race` | Race Playground | Parallel 2-to-4 provider command races with boot-vs-command timing bars and 1-click policy promotion |
+| `/routing` | Routing & SDK | Live candidate ranking readout, `kbk_` API key manager, operator CLI snippet, and `@kubik/sdk` quickstarts |
+| `/docs/*` | Developer Docs | Searchable 7-guide reference covering Quickstart, Routing, Providers & BYOK, Sessions, `/v1/*` API, SDK, and Security |
 
-## Local Development
+### Core platform guarantees
+
+- **Deterministic routing & stall hedging (`convex/routing/engine.ts`):** Supports `fastest` (lowest rolling median boot + command time), `cheapest` (lowest hourly rate with a 10% `PRICE_TIE_RATIO` latency tie-breaker), and `failover_chain` (boots candidate 1 with a bounded `quickFallbackMs >= 1500ms` abort timer). Late-settling fallback creates are torn down cleanly before returning.
+- **3-class error classification & Cooldown isolation:** Normalizes adapter errors into `command`, `setup`, and `infra`. Only `infra` errors fail over during boot (`setup` errors fail immediately with `502 provider_setup_error`); two consecutive shared-key `infra` failures trigger a 60s Cooldown quarantined from BYOK and fault-injected attempts. Manual Cooldown clearing (`internalResetProviderCooldown`) is operator-only.
+- **Zero-leak Sandbox Leases (`convex/leases.ts`):** Every Attempt and Session owns an explicit Sandbox Lease with `expectedExpiresAt`-guarded TTL reaping, `@convex-dev/action-retrier` teardown retries, atomic `leaseCounters`, and a 24h `HARD_SESSION_MAX_TTL_SECONDS` ceiling on Session renewals.
+- **1h+ stateful Sessions & `<= 25 MiB` relay (`convex/sessionRunner.ts`, `convex/relayStorage.ts`):** Combines `<= 300s` foreground exec with detached 1h+ Session Commands polled adaptively (`2s` while output flows, stepping back to `5s` and `10s` while idle), UTF-8 multi-byte chunk buffering (`convex/providers/utf8.ts`), hardened `.tar.gz` extraction (`convex/providers/archive.ts`), explicit-MIME `storeRelayBlob` File Storage transfers, and a 10-minute `stagedRelayBlobs` cleanup cron (`convex/crons.ts`).
+
+## Architecture
+
+```mermaid
+flowchart LR
+  UI["Web Console (React 19 + Vite)"] -->|"Realtime queries & mutations"| CX["Convex Control Plane"]
+  SDK["@kubik/sdk & HTTP Clients"] -->|"HTTPS Bearer kbk_ (/v1/*)"| CX
+  BYOK["Stateless BYOK (sessionStorage / X-Kubik-*)"] -.->|"In-memory Node action args"| CX
+  CX -->|"Node actions"| AD["SandboxProviderAdapter Seam"]
+  AD --> DY["Daytona (@daytonaio/sdk)"]
+  AD --> BL["Blaxel (@blaxel/core)"]
+  AD --> IB["InstaBox (@insforge/instabox-sdk)"]
+  AD --> BX["Boxd (@boxd-sh/sdk)"]
+  UI -.->|"Redacted error events"| SN["Sentry (optional)"]
+  CX -.->|"Scrubbed Envelopes"| SN
+```
+
+### Repository layout
+
+- [`src/`](src/): React 19 UI, lazy workspace routes (`/console`, `/race`, `/routing`, `/docs/*`), Core Print-Lab CSS system, and static/parity guardrail tests.
+- [`convex/`](convex/): Schema, Mode B+ ownership helpers (`ownership.ts`), routing engine, rate limits & budget ledgers (`guardrails.ts`), HTTP router (`http.ts`), Run/Session runners, cron reaper/sweeper, `storeRelayBlob`, and Provider adapters.
+- [`packages/sdk/`](packages/sdk/): Zero-dependency `@kubik/sdk` TypeScript client with `kubik.run()`, `kubik.race()`, and `kubik.sessions` (`SessionHandle` supporting `await using` via `Symbol.asyncDispose`).
+- [`scripts/`](scripts/): Build lazy-split verifier (`verify-build.ts`) and env-gated live cloud smoke checks (`smoke-*.ts`).
+
+## Providers
+
+Kubik ships zero runtime simulators; every Run, Race, and Session executes on live cloud infrastructure behind `SandboxProviderAdapter`:
+
+| Provider ID | Official SDK | Default VM | Rate & Billing Model | Capabilities | Adapter |
+| --- | --- | --- | --- | --- | --- |
+| `daytona` | `@daytonaio/sdk` | 1 vCPU / 1 GB | `$0.0666/hr` (allocated) | `ports`, `pause`, `custom-image`, `background` | [`daytona.ts`](convex/providers/daytona.ts) |
+| `blaxel` | `@blaxel/core` | 1 vCPU / 2 GB | `$0.0830/hr` (allocated) | `ports`, `custom-image`, `background` | [`blaxel.ts`](convex/providers/blaxel.ts) |
+| `instabox` | `@insforge/instabox-sdk` | 4 vCPU / 8 GB | `$0.0340/hr` (allocated) | `ports`, `pause`, `background`, `custom-image`, `gpu` | [`instabox.ts`](convex/providers/instabox.ts) |
+| `boxd` | `@boxd-sh/sdk` | 2 vCPU / 8 GB | `$0.2060/hr` (active-cpu) | `ports`, `pause`, `background`, `custom-image` | [`boxd.ts`](convex/providers/boxd.ts) |
+
+### Zero-persistence BYOK & `$0` fault injection
+
+- **Browser BYOK drawer (`src/components/ByokDrawer.tsx`):** Stores optional user credentials solely in `sessionStorage` and passes `byokOnly: true` into Convex Node actions without writing secrets to tables, logs, or scheduled arguments.
+- **Pre-call chaos testing (`providerFaults`):** Workspace-scoped `forceBootError` and `forceSlowBoot` (`3500ms`) toggles fire before any billable remote SDK call so failover and Cooldown behavior can be tested at `$0` cost.
+
+## Quick Start
+
+### Prerequisites
+
+- [Bun](https://bun.sh/) (`>= 1.2`)
+- Node.js `>= 20` (for Convex CLI codegen/dev compatibility)
+
+### Local development
 
 ```bash
 bun install
 cp .env.example .env.local
 ```
 
-Start local anonymous Convex (or connect your own Convex project) and the Vite dev server, then seed default providers cleanly in another terminal:
+Start Convex dev and the Vite server, then seed the 4 Providers in another terminal:
 
 ```bash
 bun run dev
 bun run seed
 ```
 
-### Verification & Quality Checks
+To test against real cloud Providers locally, copy `.env.convex.example` to `.env.convex`, add your keys, and sync them to your active Convex deployment:
+
+```bash
+cp .env.convex.example .env.convex
+bun run env:sync
+```
+
+### Verification & smoke tests
 
 ```bash
 bun run codegen
-# Runs typecheck -> eslint -> 18-file Vitest suite -> vite build -> bundle-split check
+# Runs typecheck -> eslint --max-warnings 0 -> 18-file Vitest suite -> vite build -> verify-build
 bun run check
 ```
 
-Real-provider smoke checks (skipped safely when env vars are unset):
+Run live cloud verification across configured Providers (env-gated; tests skip cleanly when credentials are unset):
 
 ```bash
-bun run scripts/smoke-daytona.ts
-bun run scripts/smoke-blaxel.ts
-bun run scripts/smoke-instabox.ts
-bun run scripts/smoke-boxd.ts
-bun run scripts/smoke-sessions.ts
+bun --env-file=.env.convex run scripts/smoke-daytona.ts
+bun --env-file=.env.convex run scripts/smoke-blaxel.ts
+bun --env-file=.env.convex run scripts/smoke-instabox.ts
+bun --env-file=.env.convex run scripts/smoke-boxd.ts
+bun --env-file=.env.convex run scripts/smoke-sessions.ts
 ```
 
-## Environment Variables
+## HTTP API & `@kubik/sdk`
 
-See [`.env.example`](.env.example) for the frontend/full template and [`.env.convex.example`](.env.convex.example) for backend Convex secrets (copy to `.env.convex` and run `bun run env:sync`, or `bun run env:sync:prod` for production).
+All 21 `/v1/*` routes on `VITE_CONVEX_SITE_URL` authenticate via SHA-256-hashed `Authorization: Bearer kbk_...` keys and enforce `doc.apiKeyId === auth.apiKeyId` (`403 forbidden` on cross-key reads/writes). `@kubik/sdk` requires `https:` outside loopback hosts (`localhost`, `127.0.0.1`, `::1`) and sends `redirect: "error"` on every request.
 
-| Variable | Scope | Required | Purpose |
-| --- | --- | --- | --- |
-| `VITE_CONVEX_URL` | Frontend (Vercel) | Yes | Convex deployment WebSocket/API URL |
-| `VITE_CONVEX_SITE_URL` | Frontend (Vercel) | Optional | Convex HTTP Actions origin for `/v1/*` snippets |
-| `VITE_SENTRY_DSN` | Frontend (Vercel) | Optional | Enables `@sentry/react` error boundary capture |
-| `VITE_SENTRY_ENVIRONMENT` | Frontend (Vercel) | Optional | Sentry environment tag (defaults to Vite mode) |
-| `DAYTONA_API_KEY` | Convex env | Optional | Shared server key for Daytona cloud sandboxes |
-| `BL_API_KEY` | Convex env | Optional | Shared server key for Blaxel cloud sandboxes |
-| `BL_WORKSPACE` | Convex env | Optional | Shared Blaxel workspace name |
-| `BL_REGION` | Convex env | Optional | Optional Blaxel deployment region |
-| `INSTABOX_API_KEY` | Convex env | Optional | Shared server key for InstaBox cloud sandboxes |
-| `BOXD_API_KEY` | Convex env | Optional | Shared server key for Boxd cloud sandboxes |
-| `BOXD_REGION` | Convex env | Optional | Optional Boxd deployment region |
-| `DAILY_BUDGET_CAP_USD` | Convex env | Optional | Daily USD shared-key cap for Runs (default `2.00`) |
-| `SESSION_DAILY_BUDGET_CAP_USD` | Convex env | Optional | Daily USD shared-key cap for Sessions (default `5.00`) |
-| `SESSION_MAX_TTL_SECONDS` | Convex env | Optional | Max session TTL clamp in seconds (default `14400`, max `86400`) |
-| `MAX_ACTIVE_REAL_SESSIONS` | Convex env | Optional | Concurrent shared real-provider sessions cap (default `3`) |
-| `SENTRY_DSN` | Convex env | Optional | Enables scrubbed Node action error reporting |
-| `SENTRY_ENVIRONMENT` | Convex env | Optional | Backend Sentry environment tag |
-
-## HTTP API & `@kubik/sdk` Quickstart
-
-All `/v1/*` routes authenticate with `Authorization: Bearer kbk_...` tokens (hashed with SHA-256 in `apiKeys`):
-- **Runs, Races & Routing:** `GET /v1/providers`, `POST /v1/route-preview`, `POST /v1/runs`, `GET /v1/runs/:id`, `POST /v1/runs/:id/kill`, `POST /v1/races`, `GET /v1/races/:id`.
-- **Stateful 1h+ Sessions:** `POST /v1/sessions`, `GET /v1/sessions`, `GET /v1/sessions/:id`, `POST /v1/sessions/:id/renew`, `POST /v1/sessions/:id/close`, `POST /v1/sessions/:id/kill`, `POST /v1/sessions/:id/exec`, `POST /v1/sessions/:id/commands`, `GET /v1/sessions/:id/commands/:commandId`, `POST /v1/sessions/:id/commands/:commandId/kill`, `PUT|GET /v1/sessions/:id/files`, `PUT|GET /v1/sessions/:id/archive`.
-
-Public self-serve keys created in `/routing` carry `["runs", "sessions:demo"]` (requiring stateless `X-Kubik-*` BYOK headers to create real-provider Sessions); operators can mint full deployment-credential `sessions` keys via Convex CLI. `@kubik/sdk` requires `https:` outside loopback hosts (`localhost`, `127.0.0.1`, `::1`) and sets `redirect: "error"` so Bearer or BYOK headers are never leaked across plaintext HTTP or HTTP redirects:
+- **Runs, Races & Routing (7 routes):** `GET /v1/providers`, `POST /v1/route-preview`, `POST /v1/runs` (`runs` scope; polls up to 45s on `wait: true` and returns HTTP `202` with `{ runId, status }` if still running), `GET /v1/runs/:id`, `POST /v1/runs/:id/kill`, `POST /v1/races` (`runs` scope), `GET /v1/races/:id`.
+- **Stateful 1h+ Sessions (14 routes):** `POST /v1/sessions`, `GET /v1/sessions` (`?limit=N`, default `25`, max `100`), `GET /v1/sessions/:id`, `POST /v1/sessions/:id/renew`, `POST /v1/sessions/:id/close`, `POST /v1/sessions/:id/kill`, `POST /v1/sessions/:id/exec`, `POST /v1/sessions/:id/commands` (max 4 concurrent active commands per Session), `GET /v1/sessions/:id/commands/:commandId`, `POST /v1/sessions/:id/commands/:commandId/kill`, `PUT|GET /v1/sessions/:id/files?path=...`, `PUT|GET /v1/sessions/:id/archive?dir=...`.
+- **API key scopes:** Self-serve keys created in `/routing` carry `["runs", "sessions:demo"]` and require stateless `X-Kubik-*` BYOK headers to create real Sessions. HTTP retries read only the `Idempotency-Key` request header (`@kubik/sdk` sets it from `idempotencyKey`). Mint an operator CLI key with shared Session access via:
 
 ```bash
-npx convex run apiKeys:internalCreateApiKey '{"name":"ops-cli"}'
+npx convex run apiKeys:internalCreateApiKey '{"name":"ops-cli","scopes":["runs","sessions"]}'
 ```
+
+> [!TIP]
+> Write multi-provider session files and scripts under `/tmp/...` (for example `/tmp/hello.txt`), because Providers such as InstaBox run sandboxes as non-root `uid=1000(user)` without a writable `/workspace` directory.
 
 ```ts
 import { createKubikClient } from "@kubik/sdk";
@@ -105,58 +148,77 @@ const kubik = createKubikClient({
   apiKey: process.env.KUBIK_API_KEY!,
 });
 
-// Ephemeral routed run
-const result = await kubik.run({
+// Ephemeral routed Run
+const run = await kubik.run({
   command: "python3 -c 'print(sum(range(1000)))'",
   runtime: "python",
-  idempotencyKey: "readme-example-001",
+  idempotencyKey: "readme-run-001",
   onStdout: (chunk) => process.stdout.write(chunk),
-  onStderr: (chunk) => process.stderr.write(chunk),
 });
-console.log(result.run.status, result.run.costUsd);
+console.log(run.run.status, run.run.costUsd);
 
-// Stateful 1h+ session (auto-closes cleanly via Symbol.asyncDispose)
+// Stateful 1h+ Session (automatically closed on scope exit via Symbol.asyncDispose)
 await using session = await kubik.sessions.create({
   provider: "instabox",
   ttlSeconds: 3600,
 });
 await session.files.write("/tmp/hello.txt", "kubik\n");
-const cmd = await session.startCommand({ command: "cat /tmp/hello.txt" });
-const finished = await cmd.wait({
+const cmd = await session.startCommand("cat /tmp/hello.txt");
+const done = await cmd.wait({
   onStdout: (chunk) => process.stdout.write(chunk),
 });
-console.log(finished.command.status, finished.command.exitCode);
+console.log(done.command.status, done.command.exitCode);
 ```
 
-## Deployment (Convex + Vercel)
+## Configuration
 
-Static hosting (`bun install --frozen-lockfile`), strict security headers (`Content-Security-Policy`, `Strict-Transport-Security`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`), and SPA fallback routing for `/`, `/console`, `/race`, `/routing`, and `/docs/*` are configured in [`vercel.json`](vercel.json) with upload exclusions in [`.vercelignore`](.vercelignore), serving Vite's `dist/` build output.
+See [`.env.example`](.env.example) (frontend) and [`.env.convex.example`](.env.convex.example) (Convex server environment).
 
-1. Deploy Convex functions, seed providers, and sync production Convex environment variables:
+| Variable | Scope | Required | Default / Purpose |
+| --- | --- | --- | --- |
+| `VITE_CONVEX_URL` | Frontend | Yes | Convex WebSocket and query/mutation origin |
+| `VITE_CONVEX_SITE_URL` | Frontend | Optional | Convex HTTP Actions origin (`/v1/*` snippets and `/docs` examples) |
+| `VITE_SENTRY_DSN` | Frontend | Optional | Enables redacted `@sentry/react` error boundary capture |
+| `VITE_SENTRY_ENVIRONMENT` | Frontend | Optional | Frontend Sentry environment label |
+| `DAYTONA_API_KEY` | Convex env | Optional | Shared server credential for Daytona |
+| `BL_API_KEY`, `BL_WORKSPACE`, `BL_REGION` | Convex env | Optional | Shared server credentials for Blaxel (`region` optional) |
+| `INSTABOX_API_KEY` | Convex env | Optional | Shared server credential for InstaBox |
+| `BOXD_API_KEY`, `BOXD_REGION` | Convex env | Optional | Shared server credentials for Boxd (`region` optional) |
+| `DAILY_BUDGET_CAP_USD` | Convex env | Optional | `2.00`: shared daily USD cap for ephemeral Runs |
+| `SESSION_DAILY_BUDGET_CAP_USD` | Convex env | Optional | `5.00`: shared daily USD cap for stateful Sessions |
+| `SESSION_MAX_TTL_SECONDS` | Convex env | Optional | `14400` (4h): Session TTL clamp ceiling (hard cap `86400`s) |
+| `MAX_ACTIVE_REAL_SESSIONS` | Convex env | Optional | `3` (max `50`): concurrent shared real-provider Sessions limit |
+| `SENTRY_DSN`, `SENTRY_ENVIRONMENT` | Convex env | Optional | Enables scrubbed Node action Envelope telemetry |
 
-   ```bash
-   bunx convex deploy
-   bunx convex run providers:seedProviders --prod
-   cp .env.convex.example .env.convex
-   # fill .env.convex, then:
-   bun run env:sync:prod
-   ```
+> [!IMPORTANT]
+> Both frontend ([`src/lib/sentry.ts`](src/lib/sentry.ts)) and server ([`convex/providers/sentry.ts`](convex/providers/sentry.ts)) Sentry hooks scrub BYOK credentials, `ownerSecret`, `kbk_*`, `dtn_*`, `bl_*`, `ibk_*`, `bxd_*`, and `Authorization: Bearer ...` headers before events leave the process.
 
-2. Authenticate and link the Vercel project (using `vercel login` or the `VERCEL_TOKEN` environment variable), then add the `VITE_*` variables for Production and Preview:
+## Deployment
 
-   ```bash
-   vercel login
-   vercel link
-   vercel env add VITE_CONVEX_URL production
-   vercel env add VITE_CONVEX_SITE_URL production
-   vercel env add VITE_SENTRY_DSN production
-   vercel env add VITE_SENTRY_ENVIRONMENT production
-   ```
+Production builds and strict security headers (`Content-Security-Policy` with self-hosted `Geist Variable` and `JetBrains Mono Variable`, `Strict-Transport-Security`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, immutable `/assets/*` cache, and SPA rewrites) are configured in [`vercel.json`](vercel.json) and [`.vercelignore`](.vercelignore).
 
-3. Deploy a preview build, then deploy production and attach the custom domain when ready:
+```bash
+# 1. Deploy Convex functions, seed Providers, and sync production env vars
+bunx convex deploy
+bunx convex run providers:seedProviders --prod
+bun run env:sync:prod
 
-   ```bash
-   bun run deploy:preview
-   bun run deploy
-   vercel domains add kubik.my.id
-   ```
+# 2. Deploy preview & production SPA to Vercel (configure VITE_* env vars in Vercel first)
+bun run deploy:preview
+bun run deploy
+vercel domains add kubik.my.id
+```
+
+## Further Documentation
+
+- [`DESIGN.md`](DESIGN.md): Core Print-Lab visual system, typography, contrast, and interaction tokens
+- [`GLOSSARY.md`](GLOSSARY.md): Canonical domain terms and banned synonyms
+- [`CODING_STANDARDS.md`](CODING_STANDARDS.md): Judgement-call engineering rules and runtime boundaries
+- [`hackathon.md`](hackathon.md): Evidence-based Build Break log and partner stack proof
+- Architecture Decision Records:
+  - [ADR 0001](docs/adr/0001-convex-as-cloud-sandbox-ledger-and-realtime-engine.md): Convex as cloud sandbox ledger and realtime engine
+  - [ADR 0002](docs/adr/0002-ephemeral-sandbox-per-attempt-with-exact-ref-cleanup.md): Ephemeral sandbox per Attempt with exact-ref cleanup
+  - [ADR 0003](docs/adr/0003-zero-login-public-demo-with-session-byok-and-budget-guardrails.md): Zero-login demo with session BYOK and budget guardrails
+  - [ADR 0004](docs/adr/0004-direct-provider-sdks-over-convex-sandbox-components.md): Direct Provider SDKs over sandbox components
+  - [ADR 0005](docs/adr/0005-first-class-stateful-sessions-with-detached-polling-and-scoped-keys.md): First-class stateful Sessions with detached polling and scoped keys
+  - [ADR 0006](docs/adr/0006-mode-b-plus-owner-isolation-and-visibility.md): Mode B+ owner isolation and visibility
