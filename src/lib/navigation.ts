@@ -46,3 +46,24 @@ export function viewToPath(view: AppView): string {
       return "/docs";
   }
 }
+
+export interface SpaClickEvent {
+  button: number;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  defaultPrevented?: boolean;
+}
+
+/** Return true only for unmodified primary-button clicks that should stay inside the SPA. */
+export function isPlainLeftClick(event: SpaClickEvent): boolean {
+  return (
+    !event.defaultPrevented &&
+    event.button === 0 &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.shiftKey &&
+    !event.altKey
+  );
+}

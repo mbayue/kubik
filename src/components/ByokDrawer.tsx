@@ -7,6 +7,7 @@ import {
   type ByokProviderId,
   type SessionByokCredentials,
 } from "@/lib/byok";
+import { useConfirmWindow } from "@/lib/useConfirmWindow";
 
 const BYOK_PROVIDER_LABELS: Record<ByokProviderId, string> = {
   daytona: "Daytona (BYOK)",
@@ -35,7 +36,9 @@ function ByokDrawerPanel({
   const instaboxKeyId = useId();
   const boxdKeyId = useId();
   const boxdRegionId = useId();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const firstInputRef = useRef<HTMLInputElement | null>(null);
+  const onCloseRef = useRef(onClose);
 
   const [daytonaApiKey, setDaytonaApiKey] = useState(
     credentials.daytonaApiKey ?? "",
@@ -51,9 +54,80 @@ function ByokDrawerPanel({
   );
   const [boxdApiKey, setBoxdApiKey] = useState(credentials.boxdApiKey ?? "");
   const [boxdRegion, setBoxdRegion] = useState(credentials.boxdRegion ?? "");
+  const clearConfirm = useConfirmWindow<true>(5000);
 
   useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    const previousActive =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     firstInputRef.current?.focus();
+
+    function getFocusableElements(): HTMLElement[] {
+      const root = dialogRef.current;
+      if (!root) return [];
+      const candidates = root.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      );
+      return Array.from(candidates).filter(
+        (el) => el.offsetParent !== null || el === document.activeElement,
+      );
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== "Tab") {
+        return;
+      }
+
+      const focusables = getFocusableElements();
+      if (focusables.length === 0) {
+        event.preventDefault();
+        dialogRef.current?.focus();
+        return;
+      }
+
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+
+      if (event.shiftKey) {
+        if (
+          active === first ||
+          active === dialogRef.current ||
+          !dialogRef.current?.contains(active)
+        ) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (
+        active === last ||
+        active === dialogRef.current ||
+        !dialogRef.current?.contains(active)
+      ) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      document.body.style.overflow = prevOverflow;
+      if (previousActive && previousActive.isConnected) {
+        previousActive.focus();
+      }
+    };
   }, []);
 
   const draftCreds: SessionByokCredentials = {
@@ -65,8 +139,24 @@ function ByokDrawerPanel({
     boxdRegion: boxdRegion.trim() || undefined,
   };
   const draftActive = getActiveByokProviders(draftCreds);
+  const hasAnyDraftOrSaved = Boolean(
+    daytonaApiKey.trim() ||
+      blaxelApiKey.trim() ||
+      blaxelWorkspace.trim() ||
+      instaboxApiKey.trim() ||
+      boxdApiKey.trim() ||
+      boxdRegion.trim() ||
+      Object.values(credentials).some((val) => Boolean(val?.trim())),
+  );
   const partialBlaxel =
     Boolean(blaxelApiKey.trim()) !== Boolean(blaxelWorkspace.trim());
+
+  function updateField(setter: (value: string) => void, value: string) {
+    setter(value);
+    if (clearConfirm.pending !== null) {
+      clearConfirm.cancel();
+    }
+  }
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -80,6 +170,7 @@ function ByokDrawerPanel({
     setInstaboxApiKey("");
     setBoxdApiKey("");
     setBoxdRegion("");
+    clearConfirm.cancel();
     onClear();
   }
 
@@ -92,10 +183,12 @@ function ByokDrawerPanel({
       />
 
       <div
+        ref={dialogRef}
         role="dialog"
+        tabIndex={-1}
         aria-modal="true"
         aria-labelledby="byok-drawer-title"
-        className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-[var(--core-line)] bg-[var(--core-surface)] text-[var(--core-fg)] shadow-xl"
+        className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-[var(--core-line)] bg-[var(--core-surface)] text-[var(--core-fg)] shadow-xl outline-none"
       >
         <div className="flex items-center justify-between gap-3 border-b border-[var(--core-line)] px-5 py-4">
           <div>
@@ -174,7 +267,7 @@ function ByokDrawerPanel({
                   spellCheck={false}
                   value={daytonaApiKey}
                   onChange={(event) => {
-                    setDaytonaApiKey(event.target.value);
+                    updateField(setDaytonaApiKey, event.target.value);
                   }}
                   placeholder="dtn_..."
                   className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
@@ -199,7 +292,7 @@ function ByokDrawerPanel({
                     spellCheck={false}
                     value={blaxelApiKey}
                     onChange={(event) => {
-                      setBlaxelApiKey(event.target.value);
+                      updateField(setBlaxelApiKey, event.target.value);
                     }}
                     placeholder="bl_..."
                     className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
@@ -223,7 +316,7 @@ function ByokDrawerPanel({
                     spellCheck={false}
                     value={blaxelWorkspace}
                     onChange={(event) => {
-                      setBlaxelWorkspace(event.target.value);
+                      updateField(setBlaxelWorkspace, event.target.value);
                     }}
                     placeholder="my-workspace"
                     className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
@@ -259,7 +352,7 @@ function ByokDrawerPanel({
                   spellCheck={false}
                   value={instaboxApiKey}
                   onChange={(event) => {
-                    setInstaboxApiKey(event.target.value);
+                    updateField(setInstaboxApiKey, event.target.value);
                   }}
                   placeholder="ibk_..."
                   className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
@@ -284,7 +377,7 @@ function ByokDrawerPanel({
                     spellCheck={false}
                     value={boxdApiKey}
                     onChange={(event) => {
-                      setBoxdApiKey(event.target.value);
+                      updateField(setBoxdApiKey, event.target.value);
                     }}
                     placeholder="bxd_..."
                     className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
@@ -308,7 +401,7 @@ function ByokDrawerPanel({
                     spellCheck={false}
                     value={boxdRegion}
                     onChange={(event) => {
-                      setBoxdRegion(event.target.value);
+                      updateField(setBoxdRegion, event.target.value);
                     }}
                     placeholder="fra or nyc"
                     className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
@@ -319,13 +412,34 @@ function ByokDrawerPanel({
           </div>
 
           <div className="mt-6 flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--core-line)] pt-4">
-            <button
-              type="button"
-              className="core-btn-secondary"
-              onClick={handleClear}
-            >
-              Clear keys
-            </button>
+            {clearConfirm.isArmed(true) ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  className="core-chip-btn min-h-11 sm:min-h-10"
+                  onClick={() => clearConfirm.cancel()}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="inline-flex min-h-11 items-center rounded-[6px] border border-[var(--status-err)] bg-[var(--core-paper)] px-3.5 text-[13px] font-semibold text-[var(--status-err)] transition-opacity hover:opacity-80 sm:min-h-10"
+                  aria-label="Confirm clearing all session BYOK keys"
+                  onClick={handleClear}
+                >
+                  Confirm clear?
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="core-btn-secondary"
+                disabled={!hasAnyDraftOrSaved}
+                onClick={() => clearConfirm.arm(true)}
+              >
+                Clear keys
+              </button>
+            )}
 
             <button type="submit" className="core-cta">
               Save session keys
@@ -344,21 +458,6 @@ export function ByokDrawer({
   onClear,
   onClose,
 }: ByokDrawerProps) {
-  useEffect(() => {
-    if (!open) return;
-
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        onClose();
-      }
-    }
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [open, onClose]);
-
   if (!open) {
     return null;
   }

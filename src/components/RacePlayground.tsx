@@ -259,6 +259,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
   return (
     <main
       id="main-content"
+      tabIndex={-1}
       className="core-wrap core-page-shell flex flex-col gap-6 py-6 sm:py-8"
     >
       <div className="flex flex-col justify-between gap-4 border-b border-[var(--core-line)] pb-6 lg:flex-row lg:items-end">

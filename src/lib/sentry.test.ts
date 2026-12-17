@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Breadcrumb, ErrorEvent } from "@sentry/react";
 import {
+  captureFrontendException,
+  initFrontendSentry,
+  isFrontendSentryEnabled,
   scrubSentryBreadcrumb,
   scrubSentryEvent,
   scrubSentryString,
@@ -123,5 +126,57 @@ describe("Frontend Sentry BYOK & API key scrubbing", () => {
     expect(
       scrubSentryString("https://kubik.my.id/?ownerSecret=secret_owner_123"),
     ).toBe("https://kubik.my.id/?ownerSecret=[REDACTED]");
+  });
+
+  it("defers Sentry initialization cleanly when VITE_SENTRY_DSN is unset", async () => {
+    vi.stubEnv("VITE_SENTRY_DSN", "");
+    try {
+      expect(isFrontendSentryEnabled()).toBe(false);
+      await expect(initFrontendSentry()).resolves.toBe(false);
+      expect(() =>
+        captureFrontendException(new Error("boom"), { boundary: "root" }),
+      ).not.toThrow();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("lazy-loads sentryRuntime once on init and forwards exceptions when VITE_SENTRY_DSN is set", async () => {
+    const initSentryClient = vi.fn();
+    const captureSentryClientException = vi.fn();
+    vi.resetModules();
+    vi.stubEnv(
+      "VITE_SENTRY_DSN",
+      "https://public@o1.ingest.us.sentry.io/1",
+    );
+    vi.doMock("@/lib/sentryRuntime", () => ({
+      initSentryClient,
+      captureSentryClientException,
+    }));
+
+    try {
+      const lazySentry = await import("./sentry");
+      expect(lazySentry.isFrontendSentryEnabled()).toBe(true);
+
+      const results = await Promise.all([
+        lazySentry.initFrontendSentry(),
+        lazySentry.initFrontendSentry(),
+      ]);
+      expect(results).toEqual([true, true]);
+      expect(initSentryClient).toHaveBeenCalledTimes(1);
+
+      const crash = new Error("ui crash");
+      lazySentry.captureFrontendException(crash, { boundary: "root" });
+      await vi.waitFor(() => {
+        expect(captureSentryClientException).toHaveBeenCalledTimes(1);
+      });
+      expect(captureSentryClientException).toHaveBeenCalledWith(crash, {
+        boundary: "root",
+      });
+    } finally {
+      vi.doUnmock("@/lib/sentryRuntime");
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
   });
 });

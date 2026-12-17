@@ -20,6 +20,7 @@ import {
 import { useOwnerSecret } from "@/lib/owner";
 import {
   formatCountdownMs,
+  formatSessionStatusLabel,
   formatUsd,
   hasEligibleByokExecution,
   isActiveRunStatus,
@@ -37,6 +38,56 @@ import { RoutingPolicyBar } from "./RoutingPolicyBar";
 export interface MissionControlProps {
   byokCredentials: SessionByokCredentials;
   onOpenByok: () => void;
+}
+
+const secondTickListeners = new Set<() => void>();
+let secondTickTimer: number | null = null;
+let secondTickNow = Date.now();
+
+function subscribeSecondTick(listener: () => void): () => void {
+  secondTickListeners.add(listener);
+  if (secondTickTimer === null) {
+    secondTickNow = Date.now();
+    secondTickTimer = window.setInterval(() => {
+      secondTickNow = Date.now();
+      for (const fn of secondTickListeners) {
+        fn();
+      }
+    }, 1000);
+  }
+  return () => {
+    secondTickListeners.delete(listener);
+    if (secondTickListeners.size === 0 && secondTickTimer !== null) {
+      window.clearInterval(secondTickTimer);
+      secondTickTimer = null;
+    }
+  };
+}
+
+/** Leaf 1 Hz countdown component so ticking active leases only re-renders tiny text spans. */
+function SessionCountdown({
+  deadlineAt,
+  prefix,
+}: {
+  deadlineAt: number;
+  prefix: string;
+}) {
+  const [nowMs, setNowMs] = useState(() =>
+    secondTickListeners.size > 0 ? secondTickNow : Date.now(),
+  );
+
+  useEffect(() => {
+    return subscribeSecondTick(() => {
+      setNowMs(secondTickNow);
+    });
+  }, []);
+
+  return (
+    <>
+      {prefix}
+      {formatCountdownMs(deadlineAt - nowMs)}
+    </>
+  );
 }
 
 export function MissionControl({
@@ -96,7 +147,6 @@ export function MissionControl({
   const [inspectorMode, setInspectorMode] = useState<"runs" | "sessions">(
     "runs",
   );
-  const [nowMs, setNowMs] = useState(() => Date.now());
   const [manualRunId, setManualRunId] = useState<Id<"runs"> | null>(null);
   const [manualSessionId, setManualSessionId] =
     useState<Id<"sessions"> | null>(null);
@@ -106,14 +156,6 @@ export function MissionControl({
   const [launchingDemoSession, setLaunchingDemoSession] = useState(false);
   const [killError, setKillError] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (inspectorMode !== "sessions") return;
-    const timer = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [inspectorMode]);
 
   const activeRunId =
     manualRunId && runs?.some((run) => run._id === manualRunId)
@@ -183,7 +225,6 @@ export function MissionControl({
         ownerSecret,
       });
       setManualSessionId(id);
-      setNowMs(Date.now());
     } catch (error) {
       setSessionError(
         error instanceof Error
@@ -203,6 +244,7 @@ export function MissionControl({
   return (
     <main
       id="main-content"
+      tabIndex={-1}
       className="core-wrap core-page-shell flex flex-col gap-6 py-6 sm:py-8"
     >
       <div className="flex flex-col justify-between gap-4 border-b border-[var(--core-line)] pb-6 lg:flex-row lg:items-end">
@@ -397,7 +439,6 @@ export function MissionControl({
             type="button"
             aria-pressed={inspectorMode === "sessions"}
             onClick={() => {
-              setNowMs(Date.now());
               setInspectorMode("sessions");
             }}
           >
@@ -764,7 +805,7 @@ export function MissionControl({
             ) : sessions.length === 0 ? (
               <EmptyState
                 title="No stateful sessions yet"
-                description="Click Launch demo session (2m) to boot a 2-minute real cloud session, or connect via kubik.sessions in @kubik/sdk."
+                description="Click Launch demo session (2m) to boot a 2-minute real cloud session, or connect via kubik.sessions in kubik-sdk."
                 actionLabel="Launch demo session (2m)"
                 onAction={() => {
                   void handleLaunchDemoSession();
@@ -820,9 +861,17 @@ export function MissionControl({
                         </span>
                         <span
                           className="shrink-0 font-mono text-[12px] font-semibold capitalize"
-                          style={{ color: sessionStatusColor(sess.status) }}
+                          style={{
+                            color: sessionStatusColor(
+                              sess.status,
+                              sess.failureClass,
+                            ),
+                          }}
                         >
-                          {sess.status.replace("_", " ")}
+                          {formatSessionStatusLabel(
+                            sess.status,
+                            sess.failureClass,
+                          )}
                         </span>
                       </div>
 
@@ -832,9 +881,14 @@ export function MissionControl({
 
                       <div className="tabular-nums flex w-full items-center justify-between font-mono text-[11px] text-[var(--core-mute)]">
                         <span>
-                          {active
-                            ? `TTL ${formatCountdownMs(sess.ttlDeadlineAt - nowMs)}`
-                            : `TTL ${Math.round(sess.ttlSeconds / 60)}m · closed`}
+                          {active ? (
+                            <SessionCountdown
+                              deadlineAt={sess.ttlDeadlineAt}
+                              prefix="TTL "
+                            />
+                          ) : (
+                            `TTL ${Math.round(sess.ttlSeconds / 60)}m · closed`
+                          )}
                         </span>
                         <span>
                           {formatUsd(displayCost)}
@@ -857,9 +911,14 @@ export function MissionControl({
               {sessionDetail ? (
                 <div className="flex flex-wrap items-center gap-2.5">
                   <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
-                    {isActiveSessionStatus(sessionDetail.session.status)
-                      ? `TTL: ${formatCountdownMs(sessionDetail.session.ttlDeadlineAt - nowMs)}`
-                      : `Closed`}{" "}
+                    {isActiveSessionStatus(sessionDetail.session.status) ? (
+                      <SessionCountdown
+                        deadlineAt={sessionDetail.session.ttlDeadlineAt}
+                        prefix="TTL: "
+                      />
+                    ) : (
+                      "Closed"
+                    )}{" "}
                     · Cost:{" "}
                     {formatUsd(
                       sessionDetail.session.settledCostUsd ??
@@ -926,10 +985,16 @@ export function MissionControl({
                     <span
                       className="font-mono text-sm font-semibold capitalize"
                       style={{
-                        color: sessionStatusColor(sessionDetail.session.status),
+                        color: sessionStatusColor(
+                          sessionDetail.session.status,
+                          sessionDetail.session.failureClass,
+                        ),
                       }}
                     >
-                      {sessionDetail.session.status.replace("_", " ")}
+                      {formatSessionStatusLabel(
+                        sessionDetail.session.status,
+                        sessionDetail.session.failureClass,
+                      )}
                     </span>
                     <Badge variant="outline">
                       {sessionDetail.session.policyUsed}

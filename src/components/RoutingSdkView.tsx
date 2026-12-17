@@ -24,8 +24,10 @@ import {
   type SessionByokCredentials,
 } from "@/lib/byok";
 import type { DocSlug } from "@/lib/docsRoutes";
+import { isPlainLeftClick } from "@/lib/navigation";
 import { useOwnerSecret } from "@/lib/owner";
 import { getConvexHttpBaseUrl, isByokTarget } from "@/lib/runDisplay";
+import { useConfirmWindow } from "@/lib/useConfirmWindow";
 import { useCopyFeedback } from "@/lib/useCopyFeedback";
 import { useStableQuery } from "@/lib/useStableQuery";
 import { RoutingPolicyBar } from "./RoutingPolicyBar";
@@ -95,6 +97,7 @@ export function RoutingSdkView({
   const [revokingKeyId, setRevokingKeyId] = useState<Id<"apiKeys"> | null>(
     null,
   );
+  const revokeConfirm = useConfirmWindow<Id<"apiKeys">>(5000);
   const [sdkTab, setSdkTab] = useState<"runs" | "sessions">("runs");
   const {
     copiedKey: copiedTarget,
@@ -109,7 +112,7 @@ export function RoutingSdkView({
 
   const operatorCliSnippet = `npx convex run apiKeys:internalCreateApiKey '{"name":"prod-agent","scopes":["runs","sessions"]}'`;
 
-  const tsRunsSnippet = `import { createKubikClient } from "@kubik/sdk";
+  const tsRunsSnippet = `import { createKubikClient } from "kubik-sdk";
 
 const kubik = createKubikClient({
   baseUrl: "${httpBaseUrl}",
@@ -135,7 +138,7 @@ const race = await kubik.race({
 });
 console.log("Race ID:", race.raceId);`;
 
-  const tsSessionsSnippet = `import { createKubikClient } from "@kubik/sdk";
+  const tsSessionsSnippet = `import { createKubikClient } from "kubik-sdk";
 
 const kubik = createKubikClient({
   baseUrl: "${httpBaseUrl}",
@@ -199,6 +202,9 @@ console.log("Exit:", done.command.exitCode);`;
   }
 
   async function handleRevokeKey(apiKeyId: Id<"apiKeys">) {
+    if (revokeConfirm.isArmed(apiKeyId)) {
+      revokeConfirm.cancel();
+    }
     setRevokingKeyId(apiKeyId);
     setKeyError(null);
     try {
@@ -218,6 +224,7 @@ console.log("Exit:", done.command.exitCode);`;
   return (
     <main
       id="main-content"
+      tabIndex={-1}
       className="core-wrap core-page-shell flex flex-col gap-6 py-6 sm:py-8"
     >
       <div className="flex flex-col justify-between gap-4 border-b border-[var(--core-line)] pb-6 lg:flex-row lg:items-end">
@@ -460,7 +467,7 @@ console.log("Exit:", done.command.exitCode);`;
             ) : apiKeys.length === 0 ? (
               <EmptyState
                 title="No API keys created yet"
-                description="Generate an API key above to authenticate external @kubik/sdk or HTTP clients against this workspace."
+                description="Generate an API key above to authenticate external kubik-sdk or HTTP clients against this workspace."
                 className="flex flex-col items-start gap-1.5 py-2"
               />
             ) : (
@@ -516,19 +523,41 @@ console.log("Exit:", done.command.exitCode);`;
                         </div>
                       </div>
 
-                      {!isRevoked && (
-                        <button
-                          type="button"
-                          className="core-chip-btn min-h-11 sm:min-h-8"
-                          disabled={isRevoking}
-                          aria-label={`Revoke API key ${apiKey.name}`}
-                          onClick={() => {
-                            void handleRevokeKey(apiKey._id);
-                          }}
-                        >
-                          {isRevoking ? "Revoking..." : "Revoke"}
-                        </button>
-                      )}
+                      {!isRevoked &&
+                        (revokeConfirm.isArmed(apiKey._id) && !isRevoking ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              className="core-chip-btn min-h-11 sm:min-h-8"
+                              aria-label={`Cancel revoking API key ${apiKey.name}`}
+                              onClick={() => revokeConfirm.cancel()}
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              className="inline-flex min-h-11 items-center rounded-[5px] border border-[var(--status-err)] bg-[var(--core-paper)] px-2.5 text-[12px] font-semibold text-[var(--status-err)] transition-opacity hover:opacity-80 sm:min-h-8"
+                              aria-label={`Confirm revoke API key ${apiKey.name}`}
+                              onClick={() => {
+                                void handleRevokeKey(apiKey._id);
+                              }}
+                            >
+                              Confirm revoke
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            className="core-chip-btn min-h-11 sm:min-h-8"
+                            disabled={isRevoking}
+                            aria-label={`Revoke API key ${apiKey.name}`}
+                            onClick={() => {
+                              revokeConfirm.arm(apiKey._id);
+                            }}
+                          >
+                            {isRevoking ? "Revoking..." : "Revoke"}
+                          </button>
+                        ))}
                     </div>
                   );
                 })}
@@ -609,18 +638,24 @@ console.log("Exit:", done.command.exitCode);`;
             <span className="text-[13px] text-[var(--core-mute)]">
               Streams live into Mission Control with an SDK badge
             </span>
-            {onOpenDocs && (
-              <button
-                type="button"
-                className="core-btn-secondary min-h-11 px-3 text-[13px] sm:min-h-8"
-                onClick={() =>
-                  onOpenDocs(sdkTab === "sessions" ? "sessions" : "api")
-                }
-              >
-                <BookOpenIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Full docs</span>
-              </button>
-            )}
+            {onOpenDocs && (() => {
+              const targetSlug: DocSlug =
+                sdkTab === "sessions" ? "sessions" : "api";
+              return (
+                <a
+                  href={`/docs/${targetSlug}`}
+                  className="core-btn-secondary min-h-11 px-3 text-[13px] sm:min-h-8"
+                  onClick={(event) => {
+                    if (!isPlainLeftClick(event)) return;
+                    event.preventDefault();
+                    onOpenDocs(targetSlug);
+                  }}
+                >
+                  <BookOpenIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Full docs</span>
+                </a>
+              );
+            })()}
           </div>
         </div>
 

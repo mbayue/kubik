@@ -1,6 +1,8 @@
-import * as Sentry from "@sentry/react";
 import type { Breadcrumb, ErrorEvent } from "@sentry/react";
 import { readSessionByok } from "@/lib/byok";
+
+type SentryRuntimeModule = typeof import("@/lib/sentryRuntime");
+let sentryModulePromise: Promise<SentryRuntimeModule | null> | null = null;
 
 export const SENSITIVE_KEY_PATTERN =
   /api[-_]?key|token|secret|password|authorization|cookie|credential|byok|blaxel|daytona|instabox|boxd/i;
@@ -239,27 +241,62 @@ export function scrubSentryEvent<T extends ErrorEvent>(
   return scrubbed as T;
 }
 
-/** Initialize frontend Sentry error tracking if VITE_SENTRY_DSN is configured. */
-export function initFrontendSentry(): boolean {
+/** Check whether frontend Sentry error tracking is configured in this build. */
+export function isFrontendSentryEnabled(): boolean {
+  return Boolean(import.meta.env.VITE_SENTRY_DSN?.trim());
+}
+
+async function loadFrontendSentry(): Promise<SentryRuntimeModule | null> {
   const dsn = import.meta.env.VITE_SENTRY_DSN?.trim();
   if (!dsn) {
-    return false;
+    return null;
   }
 
-  const environment =
-    import.meta.env.VITE_SENTRY_ENVIRONMENT?.trim() || import.meta.env.MODE;
+  if (!sentryModulePromise) {
+    const environment =
+      import.meta.env.VITE_SENTRY_ENVIRONMENT?.trim() || import.meta.env.MODE;
 
-  Sentry.init({
-    dsn,
-    environment,
-    tracesSampleRate: 0,
-    beforeSend(event) {
-      return scrubSentryEvent(event, getActiveSessionSecrets());
-    },
-    beforeBreadcrumb(breadcrumb) {
-      return scrubSentryBreadcrumb(breadcrumb, getActiveSessionSecrets());
-    },
-  });
+    sentryModulePromise = import("@/lib/sentryRuntime")
+      .then((runtime) => {
+        runtime.initSentryClient({
+          dsn,
+          environment,
+          beforeSend(event) {
+            return scrubSentryEvent(event, getActiveSessionSecrets());
+          },
+          beforeBreadcrumb(breadcrumb) {
+            return scrubSentryBreadcrumb(breadcrumb, getActiveSessionSecrets());
+          },
+        });
+        return runtime;
+      })
+      .catch(() => {
+        sentryModulePromise = null;
+        return null;
+      });
+  }
 
-  return true;
+  return sentryModulePromise;
+}
+
+/** Initialize frontend Sentry error tracking lazily if VITE_SENTRY_DSN is configured. */
+export async function initFrontendSentry(): Promise<boolean> {
+  const mod = await loadFrontendSentry();
+  return mod !== null;
+}
+
+/** Forward an unexpected UI exception to Sentry lazily once configured. */
+export function captureFrontendException(
+  error: unknown,
+  extra?: Record<string, unknown>,
+): void {
+  if (!isFrontendSentryEnabled()) {
+    return;
+  }
+
+  void loadFrontendSentry()
+    .then((runtime) => {
+      runtime?.captureSentryClientException(error, extra);
+    })
+    .catch(() => {});
 }

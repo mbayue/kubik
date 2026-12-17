@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  Suspense,
+  lazy,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import {
   ArrowUpRightIcon,
   CheckIcon,
@@ -17,28 +25,26 @@ import {
   CoreSculptureCanvas,
   type CoreActiveLayer,
 } from "@/components/CoreSculptureCanvas";
+import type { LandingRunOptionsSelectItem } from "@/components/LandingRunOptionsPanel";
 import type { ProviderSelection } from "@/components/QuickRunBar";
 import type { AppView } from "@/components/TopNav";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   getActiveByokProviders,
   type SessionByokCredentials,
 } from "@/lib/byok";
+import { isPlainLeftClick } from "@/lib/navigation";
 import { useOwnerSecret } from "@/lib/owner";
 import {
   COMMAND_PRESETS,
   RACE_PRESETS,
   type PresetRuntime,
 } from "@/lib/presets";
+import {
+  loadLandingRunOptionsPanel,
+  prefetchLandingRunOptionsPanel,
+} from "@/lib/routePreload";
 import {
   formatUsd,
   getConvexHttpBaseUrl,
@@ -51,6 +57,12 @@ import {
 } from "@/lib/runDisplay";
 import type { KubikTheme } from "@/lib/theme";
 import { useStableQuery } from "@/lib/useStableQuery";
+
+const LandingRunOptionsPanel = lazy(() =>
+  loadLandingRunOptionsPanel().then((module) => ({
+    default: module.LandingRunOptionsPanel,
+  })),
+);
 
 type RoutingStrategy = "fastest" | "cheapest" | "failover_chain";
 
@@ -78,8 +90,6 @@ const POLICY_OPTIONS: ReadonlyArray<{
     layer: 2,
   },
 ];
-
-const RUNTIMES: ReadonlyArray<PresetRuntime> = ["bash", "python", "node"];
 
 const HTTP_ENDPOINTS: ReadonlyArray<{
   method: "GET" | "POST";
@@ -281,11 +291,7 @@ export function LandingPage({
     submitting,
   ]);
 
-  const selectItems: Array<{
-    label: string;
-    value: ProviderSelection;
-    disabled?: boolean;
-  }> = [
+  const selectItems: Array<LandingRunOptionsSelectItem> = [
     {
       label: `Auto (${policyDisplayName(activePolicy)})`,
       value: "auto",
@@ -319,7 +325,7 @@ export function LandingPage({
   ];
 
   const httpBaseUrl = getConvexHttpBaseUrl();
-  const sdkSnippet = `import { createKubikClient } from "@kubik/sdk";
+  const sdkSnippet = `import { createKubikClient } from "kubik-sdk";
 
 const kubik = createKubikClient({
   baseUrl: "${httpBaseUrl}",
@@ -522,7 +528,11 @@ const result = await kubik.run({
   const latestRace = latestRaces?.[0] ?? null;
 
   return (
-    <main id="main-content" className="bg-background text-foreground">
+    <main
+      id="main-content"
+      tabIndex={-1}
+      className="bg-background text-foreground"
+    >
       {/* Band 1: Core Hero & Isometric Dither Sculpture */}
       <section
         aria-label="Kubik sandbox router overview"
@@ -685,7 +695,10 @@ const result = await kubik.run({
                 <button
                   type="button"
                   aria-expanded={optionsOpen}
+                  onPointerEnter={prefetchLandingRunOptionsPanel}
+                  onFocus={prefetchLandingRunOptionsPanel}
                   onClick={() => {
+                    prefetchLandingRunOptionsPanel();
                     setOptionsOpen((open) => !open);
                   }}
                   className="inline-flex min-h-11 min-w-0 items-center gap-1.5 font-mono transition-colors hover:text-[var(--core-fg)] sm:min-h-8"
@@ -748,143 +761,43 @@ const result = await kubik.run({
 
               {/* Collapsible Presets, Runtime, Provider Pinning, and BYOK */}
               {optionsOpen && (
-                <div
-                  aria-label="Run options"
-                  className="mt-3 flex flex-col gap-3 rounded-[8px] border border-[var(--core-line)] bg-[var(--core-surface)] p-3.5 text-[13px]"
-                >
-                  <div className="flex flex-col gap-1.5">
-                    <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">
-                      Command presets
-                    </span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {COMMAND_PRESETS.map((preset) => {
-                        const active = command === preset.command;
-                        return (
-                          <button
-                            key={preset.id}
-                            type="button"
-                            aria-pressed={active}
-                            onClick={() => {
-                              setCommand(preset.command);
-                              setRuntime(preset.runtime);
-                              setRunError(null);
-                            }}
-                            className={`min-h-11 rounded-[5px] border px-2.5 text-[12px] font-medium transition-colors sm:min-h-8 ${
-                              active
-                                ? "border-[var(--core-segment-active-border)] bg-[var(--core-segment-active-bg)] text-[var(--core-accent)]"
-                                : "border-[var(--core-line)] bg-background text-[var(--core-fg)] hover:opacity-80"
-                            }`}
-                          >
-                            {preset.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div className="flex flex-col gap-1.5">
-                      <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">
-                        Provider pin
-                      </span>
-                      <Select
-                        items={selectItems}
-                        value={selectedTarget}
-                        onValueChange={(value) => {
-                          if (value) {
-                            setSelectedTarget(value);
-                            setSubmittedRunId(null);
-                          }
-                        }}
-                        disabled={!providers || providers.length === 0}
-                      >
-                        <SelectTrigger
-                          aria-label="Select sandbox routing target"
-                          className="min-h-9 w-full rounded-[5px] border-[var(--core-line)] bg-background text-[13px]"
-                        >
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent alignItemWithTrigger={false}>
-                          <SelectGroup>
-                            {selectItems.map((item) => (
-                              <SelectItem
-                                key={item.value}
-                                value={item.value}
-                                disabled={item.disabled}
-                              >
-                                {item.label}
-                              </SelectItem>
-                            ))}
-                          </SelectGroup>
-                        </SelectContent>
-                      </Select>
-                    </div>
-
-                    <div className="flex flex-col gap-1.5">
-                      <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">
-                        Runtime
-                      </span>
-                      <div
-                        className="core-segment"
-                        role="group"
-                        aria-label="Command runtime"
-                      >
-                        {RUNTIMES.map((rt) => (
-                          <button
-                            key={rt}
-                            type="button"
-                            aria-pressed={runtime === rt}
-                            onClick={() => {
-                              setRuntime(rt);
-                            }}
-                          >
-                            {rt}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="tabular-nums flex flex-wrap items-center justify-between gap-2 border-t border-[var(--core-line)] pt-2.5 text-[12px] text-[var(--core-mute)]">
-                    <div className="flex flex-wrap items-center gap-2">
-                      {routePreview?.providerId ? (
-                        <span>
-                          {routePreview.reason} · Boot ~
-                          {routePreview.expectedBootMs}ms ·{" "}
-                          {formatUsd(routePreview.estimatedCostUsd)}
-                        </span>
-                      ) : routePreview ? (
-                        <span style={{ color: "var(--status-err)" }}>
-                          {routePreview.reason}
-                        </span>
-                      ) : (
-                        <span>Loading route details…</span>
-                      )}
-                    </div>
-
-                    <button
-                      type="button"
-                      onPointerEnter={() => {
-                        onPrefetchByok?.();
-                      }}
-                      onFocus={() => {
-                        onPrefetchByok?.();
-                      }}
-                      onClick={onOpenByok}
-                      className="inline-flex items-center gap-1 font-medium text-[var(--core-accent)] underline underline-offset-4 hover:opacity-80"
+                <Suspense
+                  fallback={
+                    <div
+                      aria-busy="true"
+                      aria-label="Loading run options"
+                      className="mt-3 flex flex-col gap-3 rounded-[8px] border border-[var(--core-line)] bg-[var(--core-surface)] p-3.5"
                     >
-                      <KeyRoundIcon
-                        className="h-3.5 w-3.5"
-                        aria-hidden="true"
-                      />
-                      <span>
-                        {byokProviders.length > 0
-                          ? `BYOK (${byokProviders.join(", ")})`
-                          : "Configure BYOK keys"}
-                      </span>
-                    </button>
-                  </div>
-                </div>
+                      <Skeleton className="h-14 w-full" />
+                      <Skeleton className="h-14 w-full" />
+                      <Skeleton className="h-5 w-2/3" />
+                    </div>
+                  }
+                >
+                  <LandingRunOptionsPanel
+                    command={command}
+                    runtime={runtime}
+                    selectedTarget={selectedTarget}
+                    selectItems={selectItems}
+                    providersReady={Boolean(providers && providers.length > 0)}
+                    routePreview={routePreview}
+                    byokProviders={byokProviders}
+                    onSelectPreset={(preset) => {
+                      setCommand(preset.command);
+                      setRuntime(preset.runtime);
+                      setRunError(null);
+                    }}
+                    onSelectTarget={(value) => {
+                      setSelectedTarget(value);
+                      setSubmittedRunId(null);
+                    }}
+                    onSelectRuntime={(rt) => {
+                      setRuntime(rt);
+                    }}
+                    onOpenByok={onOpenByok}
+                    onPrefetchByok={onPrefetchByok}
+                  />
+                </Suspense>
               )}
 
               {/* Collapsible / Auto-opening Live Sandbox Output Stream */}
@@ -956,25 +869,27 @@ const result = await kubik.run({
                           <span>{killing ? "Killing..." : "Kill run"}</span>
                         </button>
                       )}
-                      <button
-                        type="button"
+                      <a
+                        href="/console"
                         onPointerEnter={() => {
                           onPrefetchView?.("console");
                         }}
                         onFocus={() => {
                           onPrefetchView?.("console");
                         }}
-                        onClick={() => {
+                        onClick={(event) => {
+                          if (!isPlainLeftClick(event)) return;
+                          event.preventDefault();
                           onNavigate("console");
                         }}
-                        className="inline-flex min-h-11 items-center gap-1 rounded-[4px] border border-white/20 px-2.5 text-[12px] text-[var(--terminal-fg)] transition-colors hover:border-white/40 hover:bg-white/10 sm:min-h-7"
+                        className="inline-flex min-h-11 items-center gap-1 rounded-[4px] border border-white/20 px-2.5 text-[12px] text-[var(--terminal-fg)] no-underline transition-colors hover:border-white/40 hover:bg-white/10 sm:min-h-7"
                       >
                         <span>Console</span>
                         <ArrowUpRightIcon
                           className="h-3 w-3"
                           aria-hidden="true"
                         />
-                      </button>
+                      </a>
                     </div>
                   </div>
 
@@ -1067,22 +982,24 @@ const result = await kubik.run({
               <span>{heroFootStatus}</span>
             )}
           </div>
-          <button
-            type="button"
+          <a
+            href="/routing"
             onPointerEnter={() => {
               onPrefetchView?.("routing");
             }}
             onFocus={() => {
               onPrefetchView?.("routing");
             }}
-            onClick={() => {
+            onClick={(event) => {
+              if (!isPlainLeftClick(event)) return;
+              event.preventDefault();
               onNavigate("routing");
             }}
-            className="inline-flex min-h-10 items-center gap-1.5 font-mono text-[13px] font-medium text-[var(--core-accent)] transition-opacity duration-150 hover:opacity-75"
+            className="inline-flex min-h-11 items-center gap-1.5 font-mono text-[13px] font-medium text-[var(--core-accent)] no-underline transition-opacity duration-150 hover:opacity-75 sm:min-h-10"
           >
             <span>TypeScript quickstart</span>
             <ArrowUpRightIcon className="h-4 w-4" aria-hidden="true" />
-          </button>
+          </a>
         </div>
       </section>
 
@@ -1104,8 +1021,8 @@ const result = await kubik.run({
               leases inside Mission Control&apos;s persistent two-pane layout.
             </p>
             <div className="flex flex-wrap gap-3 pt-1">
-              <button
-                type="button"
+              <a
+                href="/console"
                 className="core-cta"
                 onPointerEnter={() => {
                   onPrefetchView?.("console");
@@ -1113,13 +1030,15 @@ const result = await kubik.run({
                 onFocus={() => {
                   onPrefetchView?.("console");
                 }}
-                onClick={() => {
+                onClick={(event) => {
+                  if (!isPlainLeftClick(event)) return;
+                  event.preventDefault();
                   onNavigate("console");
                 }}
               >
                 <span>Open Mission Control</span>
                 <ArrowUpRightIcon className="h-4 w-4" aria-hidden="true" />
-              </button>
+              </a>
               <button
                 type="button"
                 onPointerEnter={() => {
@@ -1330,25 +1249,27 @@ const result = await kubik.run({
               routing policy.
             </p>
             <div className="pt-1">
-              <button
-                type="button"
+              <a
+                href="/race"
                 onPointerEnter={() => {
                   onPrefetchView?.("race");
                 }}
                 onFocus={() => {
                   onPrefetchView?.("race");
                 }}
-                onClick={() => {
+                onClick={(event) => {
+                  if (!isPlainLeftClick(event)) return;
+                  event.preventDefault();
                   onNavigate("race");
                 }}
-                className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-[6px] border border-[var(--core-line)] px-4 text-[14px] font-[540] text-[var(--core-fg)] transition-opacity hover:opacity-75"
+                className="core-btn-secondary"
               >
                 <span>Open Race Playground</span>
                 <ArrowUpRightIcon
                   className="h-4 w-4 text-[var(--core-accent)]"
                   aria-hidden="true"
                 />
-              </button>
+              </a>
             </div>
           </div>
         </div>
@@ -1390,25 +1311,27 @@ const result = await kubik.run({
             </div>
 
             <div className="pt-1">
-              <button
-                type="button"
+              <a
+                href="/routing"
                 onPointerEnter={() => {
                   onPrefetchView?.("routing");
                 }}
                 onFocus={() => {
                   onPrefetchView?.("routing");
                 }}
-                onClick={() => {
+                onClick={(event) => {
+                  if (!isPlainLeftClick(event)) return;
+                  event.preventDefault();
                   onNavigate("routing");
                 }}
-                className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-[6px] border border-[var(--core-line)] px-4 text-[14px] font-[540] text-[var(--core-fg)] transition-opacity hover:opacity-75"
+                className="core-btn-secondary"
               >
                 <span>Open Routing &amp; SDK</span>
                 <ArrowUpRightIcon
                   className="h-4 w-4 text-[var(--core-accent)]"
                   aria-hidden="true"
                 />
-              </button>
+              </a>
             </div>
           </div>
 
@@ -1421,7 +1344,7 @@ const result = await kubik.run({
           >
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-2.5">
               <span className="font-mono text-[13px] font-medium">
-                @kubik/sdk quickstart
+                kubik-sdk quickstart
               </span>
               <button
                 type="button"

@@ -22,7 +22,11 @@ import {
   type DocPage,
 } from "@/lib/docsContent";
 import type { DocSlug } from "@/lib/docsRoutes";
-import type { AppView } from "@/lib/navigation";
+import {
+  isPlainLeftClick,
+  viewToPath,
+  type AppView,
+} from "@/lib/navigation";
 import { getConvexHttpBaseUrl } from "@/lib/runDisplay";
 import { useCopyFeedback } from "@/lib/useCopyFeedback";
 
@@ -138,6 +142,7 @@ function DocsNavPanel({
                           href={`/docs/${page.slug}`}
                           aria-current={isActive ? "page" : undefined}
                           onClick={(event) => {
+                            if (!isPlainLeftClick(event)) return;
                             event.preventDefault();
                             onPickDoc(page.slug);
                           }}
@@ -160,6 +165,7 @@ function DocsNavPanel({
                                 key={`${page.slug}-${sec.id}`}
                                 href={`/docs/${page.slug}#${sec.id}`}
                                 onClick={(event) => {
+                                  if (!isPlainLeftClick(event)) return;
                                   event.preventDefault();
                                   onPickDoc(page.slug, sec.id);
                                 }}
@@ -528,16 +534,38 @@ export function DocsPage({
       case "actions":
         return (
           <div key={blockKey} className="flex flex-wrap items-center gap-2.5">
-            {block.items.map((item) => (
-              <button
-                key={item.label}
-                type="button"
-                onClick={() => handleAction(item.target)}
-                className="core-btn-secondary min-h-11 px-4 text-[13px]"
-              >
-                {item.label}
-              </button>
-            ))}
+            {block.items.map((item) => {
+              if (item.target.type === "byok") {
+                return (
+                  <button
+                    key={item.label}
+                    type="button"
+                    onClick={() => handleAction(item.target)}
+                    className="core-btn-secondary min-h-11 px-4 text-[13px]"
+                  >
+                    {item.label}
+                  </button>
+                );
+              }
+              const href =
+                item.target.type === "doc"
+                  ? `/docs/${item.target.slug}`
+                  : viewToPath(item.target.view);
+              return (
+                <a
+                  key={item.label}
+                  href={href}
+                  onClick={(event) => {
+                    if (!isPlainLeftClick(event)) return;
+                    event.preventDefault();
+                    handleAction(item.target);
+                  }}
+                  className="core-btn-secondary min-h-11 px-4 text-[13px]"
+                >
+                  {item.label}
+                </a>
+              );
+            })}
           </div>
         );
       default: {
@@ -550,6 +578,7 @@ export function DocsPage({
   return (
     <main
       id="main-content"
+      tabIndex={-1}
       className="core-wrap core-page-shell flex flex-col gap-6 py-7 sm:py-9"
     >
       <div className="flex flex-col justify-between gap-4 border-b border-[var(--core-line)] pb-6 lg:flex-row lg:items-end">
@@ -571,14 +600,18 @@ export function DocsPage({
             </span>
           </div>
           <div className="hidden h-7 w-[1px] bg-[var(--core-line)] sm:block" />
-          <button
-            type="button"
-            onClick={() => onNavigate("routing")}
+          <a
+            href="/routing"
+            onClick={(event) => {
+              if (!isPlainLeftClick(event)) return;
+              event.preventDefault();
+              onNavigate("routing");
+            }}
             className="core-btn-secondary min-h-11 px-3 text-[13px] md:min-h-9"
           >
             <KeyRoundIcon className="h-3.5 w-3.5" aria-hidden="true" />
             <span>API keys</span>
-          </button>
+          </a>
         </div>
       </div>
 
@@ -666,10 +699,14 @@ export function DocsPage({
             className="grid grid-cols-1 gap-3 border-t border-[var(--core-line)] pt-6 sm:grid-cols-2"
           >
             {prevPage ? (
-              <button
-                type="button"
-                onClick={() => handlePickDoc(prevPage.slug)}
-                className="core-panel flex min-h-14 flex-col items-start gap-1 px-4 py-3 text-left transition-colors hover:border-[var(--core-accent)]"
+              <a
+                href={`/docs/${prevPage.slug}`}
+                onClick={(event) => {
+                  if (!isPlainLeftClick(event)) return;
+                  event.preventDefault();
+                  handlePickDoc(prevPage.slug);
+                }}
+                className="core-panel flex min-h-14 flex-col items-start gap-1 px-4 py-3 text-left no-underline transition-colors hover:border-[var(--core-accent)]"
               >
                 <span className="inline-flex items-center gap-1 font-mono text-[11px] font-bold tracking-[0.06em] text-[var(--core-mute)] uppercase">
                   <ChevronLeftIcon className="h-3.5 w-3.5" aria-hidden="true" />
@@ -678,16 +715,20 @@ export function DocsPage({
                 <span className="text-sm font-semibold text-[var(--core-fg)]">
                   {prevPage.title}
                 </span>
-              </button>
+              </a>
             ) : (
               <div />
             )}
 
             {nextPage ? (
-              <button
-                type="button"
-                onClick={() => handlePickDoc(nextPage.slug)}
-                className="core-panel flex min-h-14 flex-col items-end gap-1 px-4 py-3 text-right transition-colors hover:border-[var(--core-accent)]"
+              <a
+                href={`/docs/${nextPage.slug}`}
+                onClick={(event) => {
+                  if (!isPlainLeftClick(event)) return;
+                  event.preventDefault();
+                  handlePickDoc(nextPage.slug);
+                }}
+                className="core-panel flex min-h-14 flex-col items-end gap-1 px-4 py-3 text-right no-underline transition-colors hover:border-[var(--core-accent)]"
               >
                 <span className="inline-flex items-center gap-1 font-mono text-[11px] font-bold tracking-[0.06em] text-[var(--core-mute)] uppercase">
                   <span>Next</span>
@@ -699,7 +740,7 @@ export function DocsPage({
                 <span className="text-sm font-semibold text-[var(--core-fg)]">
                   {nextPage.title}
                 </span>
-              </button>
+              </a>
             ) : (
               <div />
             )}
@@ -721,6 +762,7 @@ export function DocsPage({
                   <a
                     href={`/docs/${activePage.slug}#${sec.id}`}
                     onClick={(event) => {
+                      if (!isPlainLeftClick(event)) return;
                       event.preventDefault();
                       setObservedSection({ slug: activePage.slug, id: sec.id });
                       onSelectDoc(activePage.slug, sec.id);

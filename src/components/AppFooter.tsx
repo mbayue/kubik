@@ -1,5 +1,9 @@
 import { KubikLogo } from "@/components/KubikLogo";
-import { WORKSPACE_NAV_ITEMS, type AppView } from "@/lib/navigation";
+import {
+  WORKSPACE_NAV_ITEMS,
+  isPlainLeftClick,
+  type AppView,
+} from "@/lib/navigation";
 
 export interface AppFooterProps {
   activeView: AppView;
@@ -24,6 +28,7 @@ export function AppFooter({
           <a
             href="/"
             onClick={(event) => {
+              if (!isPlainLeftClick(event)) return;
               event.preventDefault();
               onNavigate("landing");
             }}
@@ -55,6 +60,7 @@ export function AppFooter({
                   onPrefetchView?.(item.view);
                 }}
                 onClick={(event) => {
+                  if (!isPlainLeftClick(event)) return;
                   event.preventDefault();
                   onNavigate(item.view);
                 }}

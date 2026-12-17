@@ -5,7 +5,11 @@ import {
   SunIcon,
 } from "lucide-react";
 import { KubikLogo } from "@/components/KubikLogo";
-import { WORKSPACE_NAV_ITEMS, type AppView } from "@/lib/navigation";
+import {
+  WORKSPACE_NAV_ITEMS,
+  isPlainLeftClick,
+  type AppView,
+} from "@/lib/navigation";
 import type { KubikTheme } from "@/lib/theme";
 
 export type { AppView };
@@ -48,6 +52,7 @@ export function TopNav({
           href="/"
           aria-current={isLanding ? "page" : undefined}
           onClick={(event) => {
+            if (!isPlainLeftClick(event)) return;
             event.preventDefault();
             onNavigate("landing");
           }}
@@ -86,6 +91,7 @@ export function TopNav({
                   onPrefetchView?.(item.view);
                 }}
                 onClick={(event) => {
+                  if (!isPlainLeftClick(event)) return;
                   event.preventDefault();
                   onNavigate(item.view);
                 }}
@@ -155,15 +161,17 @@ export function TopNav({
           </button>
 
           {isLanding && (
-            <button
-              type="button"
+            <a
+              href="/console"
               onPointerEnter={() => {
                 onPrefetchView?.("console");
               }}
               onFocus={() => {
                 onPrefetchView?.("console");
               }}
-              onClick={() => {
+              onClick={(event) => {
+                if (!isPlainLeftClick(event)) return;
+                event.preventDefault();
                 onNavigate("console");
               }}
               className="core-cta core-console-button"
@@ -173,7 +181,7 @@ export function TopNav({
                 className="h-4 w-4 shrink-0"
                 aria-hidden="true"
               />
-            </button>
+            </a>
           )}
         </div>
       </div>

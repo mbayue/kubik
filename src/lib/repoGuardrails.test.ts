@@ -9,6 +9,7 @@ import {
   DEFAULT_WAIT_TIMEOUT_MS,
 } from "../../packages/sdk/src/index";
 import { getDocsPages } from "./docsContent";
+import { isPlainLeftClick } from "./navigation";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 
@@ -72,6 +73,31 @@ describe("repoGuardrails", () => {
     const scriptSrc = directives.get("script-src") ?? defaultSrc;
     const styleSrc = directives.get("style-src") ?? defaultSrc;
     const fontSrc = directives.get("font-src") ?? defaultSrc;
+    const connectSrc = directives.get("connect-src") ?? defaultSrc;
+
+    expect(scriptSrc).toContain("'self'");
+    expect(scriptSrc).not.toContain("'unsafe-inline'");
+    expect(scriptSrc).not.toContain("'unsafe-eval'");
+    expect(connectSrc).toContain("'self'");
+    expect(connectSrc).toContain("https://*.convex.cloud");
+    expect(connectSrc).toContain("wss://*.convex.cloud");
+    expect(connectSrc).toContain("https://*.convex.site");
+    expect(connectSrc).toContain("https://*.ingest.us.sentry.io");
+    expect(connectSrc).not.toContain("https:");
+    expect(connectSrc).not.toContain("wss:");
+    expect(connectSrc).not.toContain("*");
+
+    const scriptTags = Array.from(
+      html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi),
+    );
+    expect(scriptTags.length).toBeGreaterThan(0);
+    for (const [, attrs, body] of scriptTags) {
+      expect(/\bsrc=["'][^"']+["']/i.test(attrs)).toBe(true);
+      expect(body.trim()).toBe("");
+    }
+    expect(fs.existsSync(path.join(REPO_ROOT, "public/theme-init.js"))).toBe(
+      true,
+    );
 
     const externalRefs = Array.from(
       html.matchAll(/<(link|script)\b[^>]*(href|src)=["'](https?:\/\/[^"']+)["'][^>]*>/gi),
@@ -108,6 +134,37 @@ describe("repoGuardrails", () => {
         "transition-all",
       );
       expect(content, `${relPath} contains asChild`).not.toContain("asChild");
+    }
+
+    for (const readmeRel of ["README.md", "packages/sdk/README.md"]) {
+      const readme = readRepoFile(readmeRel);
+      expect(readme, `${readmeRel} contains em dash`).not.toContain("\u2014");
+    }
+
+    const rootReadme = readRepoFile("README.md");
+    const headingSlugs = new Set<string>();
+    let inFence = false;
+    for (const line of rootReadme.split(/\r?\n/)) {
+      if (/^```/.test(line.trimStart())) {
+        inFence = !inFence;
+        continue;
+      }
+      if (inFence) continue;
+      const heading = /^#{1,6}\s+(.+)$/.exec(line);
+      if (!heading) continue;
+      const slug = heading[1]
+        .trim()
+        .toLowerCase()
+        .replace(/[`*_~]/g, "")
+        .replace(/[^a-z0-9\s-]/g, "")
+        .replace(/\s/g, "-");
+      headingSlugs.add(slug);
+    }
+    for (const anchor of rootReadme.matchAll(/\]\(#([a-z0-9-]+)\)/g)) {
+      expect(
+        headingSlugs.has(anchor[1]),
+        `README.md link #${anchor[1]} must match an existing heading`,
+      ).toBe(true);
     }
   });
 
@@ -152,5 +209,72 @@ describe("repoGuardrails", () => {
       .find((b) => b.kind === "table")
       ?.rows.find((r) => r[0] === "setup");
     expect(setupRow?.[2]).toMatch(/^No\b/);
+  });
+
+  it("preserves modifier/middle clicks on SPA navigation links via isPlainLeftClick", () => {
+    expect(
+      isPlainLeftClick({
+        button: 0,
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+      }),
+    ).toBe(true);
+    expect(
+      isPlainLeftClick({
+        button: 1,
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+      }),
+    ).toBe(false);
+    expect(
+      isPlainLeftClick({
+        button: 0,
+        metaKey: true,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+      }),
+    ).toBe(false);
+    expect(
+      isPlainLeftClick({
+        button: 0,
+        metaKey: false,
+        ctrlKey: true,
+        shiftKey: false,
+        altKey: false,
+      }),
+    ).toBe(false);
+    expect(
+      isPlainLeftClick({
+        button: 0,
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: true,
+        altKey: false,
+      }),
+    ).toBe(false);
+    expect(
+      isPlainLeftClick({
+        button: 0,
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: true,
+      }),
+    ).toBe(false);
+    expect(
+      isPlainLeftClick({
+        button: 0,
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        defaultPrevented: true,
+      }),
+    ).toBe(false);
   });
 });

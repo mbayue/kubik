@@ -1,9 +1,10 @@
-import { Component, type ErrorInfo, type ReactNode } from "react";
-import * as Sentry from "@sentry/react";
+import { Component, useEffect, useRef, type ErrorInfo, type ReactNode } from "react";
 import { RefreshCwIcon, WifiOffIcon } from "lucide-react";
+import { SentryErrorFallback } from "@/components/SentryErrorFallback";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { AppView } from "@/lib/navigation";
 import { getConvexHttpBaseUrl } from "@/lib/runDisplay";
+import { captureFrontendException } from "@/lib/sentry";
 import {
   useConvexNetworkStatus,
   useDelayedFlag,
@@ -40,11 +41,9 @@ export class SectionErrorBoundary extends Component<
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    Sentry.captureException(error, {
-      extra: {
-        componentStack: info.componentStack,
-        sectionTitle: this.props.title ?? "Workspace section",
-      },
+    captureFrontendException(error, {
+      componentStack: info.componentStack,
+      sectionTitle: this.props.title ?? "Workspace section",
     });
   }
 
@@ -112,6 +111,40 @@ export class SectionErrorBoundary extends Component<
         </div>
       </section>
     );
+  }
+}
+
+interface AppErrorBoundaryState {
+  hasError: boolean;
+}
+
+/** Root error boundary rendering SentryErrorFallback without eagerly bundling @sentry/react. */
+export class AppErrorBoundary extends Component<
+  { children: ReactNode },
+  AppErrorBoundaryState
+> {
+  state: AppErrorBoundaryState = { hasError: false };
+
+  static getDerivedStateFromError(): AppErrorBoundaryState {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    captureFrontendException(error, {
+      componentStack: info.componentStack,
+      boundary: "root",
+    });
+  }
+
+  handleReset = () => {
+    this.setState({ hasError: false });
+  };
+
+  render() {
+    if (this.state.hasError) {
+      return <SentryErrorFallback onReset={this.handleReset} />;
+    }
+    return this.props.children;
   }
 }
 
@@ -464,6 +497,7 @@ export function WorkspacePageSkeleton({ view }: { view: AppView }) {
     return (
       <main
         id="main-content"
+        tabIndex={-1}
         aria-busy="true"
         className="core-wrap core-page-shell flex flex-col gap-6 py-7 sm:py-9"
       >
@@ -504,6 +538,7 @@ export function WorkspacePageSkeleton({ view }: { view: AppView }) {
     return (
       <main
         id="main-content"
+        tabIndex={-1}
         aria-busy="true"
         className="core-wrap core-page-shell flex flex-col gap-6 py-6 sm:py-8"
       >
@@ -540,6 +575,7 @@ export function WorkspacePageSkeleton({ view }: { view: AppView }) {
     return (
       <main
         id="main-content"
+        tabIndex={-1}
         aria-busy="true"
         className="core-wrap core-page-shell flex flex-col gap-6 py-6 sm:py-8"
       >
@@ -599,6 +635,7 @@ export function WorkspacePageSkeleton({ view }: { view: AppView }) {
   return (
     <main
       id="main-content"
+      tabIndex={-1}
       aria-busy="true"
       className="core-wrap core-page-shell flex flex-col gap-6 py-6 sm:py-8"
     >
@@ -652,6 +689,30 @@ export function WorkspacePageSkeleton({ view }: { view: AppView }) {
 
 /** Layout-matched slide-over drawer placeholder rendered while BYOK chunk loads. */
 export function ByokDrawerSkeleton({ onClose }: { onClose: () => void }) {
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onCloseRef.current();
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, []);
+
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
       <div

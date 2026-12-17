@@ -1,25 +1,29 @@
 import { StrictMode } from "react";
-import * as Sentry from "@sentry/react";
 import { createRoot } from "react-dom/client";
 import { ConvexProvider, ConvexReactClient } from "convex/react";
-import { SentryErrorFallback } from "@/components/SentryErrorFallback";
-import { initFrontendSentry } from "@/lib/sentry";
+import { AppErrorBoundary } from "@/components/AsyncStates";
+import { initFrontendSentry, isFrontendSentryEnabled } from "@/lib/sentry";
 import "./index.css";
 import App from "./App.tsx";
-
-initFrontendSentry();
 
 const convex = new ConvexReactClient(import.meta.env.VITE_CONVEX_URL as string);
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <Sentry.ErrorBoundary
-      fallback={({ resetError }) => (
-        <SentryErrorFallback onReset={resetError} />
-      )}
-    >
+    <AppErrorBoundary>
       <ConvexProvider client={convex}>
         <App />
       </ConvexProvider>
-    </Sentry.ErrorBoundary>
+    </AppErrorBoundary>
   </StrictMode>,
 );
+
+if (isFrontendSentryEnabled()) {
+  const scheduleSentryInit = () => {
+    void initFrontendSentry();
+  };
+  if (typeof window.requestIdleCallback === "function") {
+    window.requestIdleCallback(scheduleSentryInit, { timeout: 2000 });
+  } else {
+    window.setTimeout(scheduleSentryInit, 0);
+  }
+}

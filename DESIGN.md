@@ -11,7 +11,7 @@
 - **Light theme (default):** Warm paper `--core-paper` (`#F7F7F2`), recessed surface `--core-surface` (`#EFEFE9`), dark ink `--core-fg` (`#131519`), muted ink `--core-mute` (`#525559`), cobalt accent `--core-accent` (`#193FDE`), hairline `--core-line` (`rgba(23, 29, 39, 0.22)`).
 - **Dark theme:** Deep ink `--core-paper` (`#0D1017`), surface `--core-surface` (`#131823`), pale ink `--core-fg` (`#F3F4EF`), muted ink `--core-mute` (`#A5ADBD`), light cobalt accent `--core-accent` (`#7C9BFF`), hairline `--core-line` (`rgba(214, 224, 255, 0.20)`).
 - **Dedicated Dark Surfaces:** Command bars (`.core-prompt` with `#3658FF` / `#2949F2` / `#4262FF` cobalt action button) and streaming output / SDK code panels (`.core-terminal` with `--terminal-bg`, `--terminal-fg`, `--terminal-muted`, `--terminal-ok`, `--terminal-warn`, `--terminal-err`) keep dark monospace contrast in both Light and Dark themes.
-- **Zero-Flash Theme Switching:** Inline `<head>` script sets `.dark` and `data-theme` on `<html>` before first paint; toggling adds `.theme-switching` briefly to prevent color-transition flashes.
+- **Zero-Flash Theme Switching:** Synchronous `<head>` bootstrap script (`/theme-init.js`) sets `.dark` and `data-theme` on `<html>` before first paint; toggling adds `.theme-switching` briefly to prevent color-transition flashes.
 
 ## Liveliness & Composition
 

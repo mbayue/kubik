@@ -432,6 +432,14 @@ export function CoreSculptureCanvas({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const perFrameRef = useRef<((t: number) => void) | null>(null);
+  const lastPaintRef = useRef<{
+    w: number;
+    h: number;
+    dpr: number;
+    activeLayer: CoreActiveLayer;
+    theme: KubikTheme;
+    fontsLoaded: boolean;
+  } | null>(null);
   const phaseRef = useRef(0);
   const isRunningRef = useRef(isRunning);
 
@@ -453,9 +461,35 @@ export function CoreSculptureCanvas({
       if (w <= 0 || h <= 0) return;
 
       const dpr = Math.min(window.devicePixelRatio || 1, 2, 2200 / w);
+      const fontsLoaded =
+        typeof document === "undefined" ||
+        !document.fonts ||
+        document.fonts.status === "loaded";
+      const prev = lastPaintRef.current;
+      if (
+        perFrameRef.current !== null &&
+        prev !== null &&
+        prev.w === w &&
+        prev.h === h &&
+        prev.dpr === dpr &&
+        prev.activeLayer === activeLayer &&
+        prev.theme === theme &&
+        prev.fontsLoaded === fontsLoaded
+      ) {
+        return;
+      }
+
       const ctx = canvas.getContext("2d", { willReadFrequently: true });
       if (!ctx) return;
 
+      lastPaintRef.current = {
+        w,
+        h,
+        dpr,
+        activeLayer,
+        theme,
+        fontsLoaded,
+      };
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -471,7 +505,11 @@ export function CoreSculptureCanvas({
     });
     observer.observe(container);
 
-    if (typeof document !== "undefined" && document.fonts) {
+    if (
+      typeof document !== "undefined" &&
+      document.fonts &&
+      document.fonts.status !== "loaded"
+    ) {
       void document.fonts.ready.then(() => {
         paint();
       });

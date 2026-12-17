@@ -10,11 +10,19 @@ let docsPagePromise: Promise<typeof import("@/components/DocsPage")> | null =
   null;
 let byokDrawerPromise: Promise<typeof import("@/components/ByokDrawer")> | null =
   null;
+let landingRunOptionsPromise: Promise<
+  typeof import("@/components/LandingRunOptionsPanel")
+> | null = null;
 
 /** Lazy loader for Mission Control keeping the default bundle lean. */
 export function loadMissionControl() {
   if (!missionControlPromise) {
-    missionControlPromise = import("@/components/MissionControl");
+    missionControlPromise = import("@/components/MissionControl").catch(
+      (err) => {
+        missionControlPromise = null;
+        throw err;
+      },
+    );
   }
   return missionControlPromise;
 }
@@ -22,7 +30,12 @@ export function loadMissionControl() {
 /** Lazy loader for Race Playground. */
 export function loadRacePlayground() {
   if (!racePlaygroundPromise) {
-    racePlaygroundPromise = import("@/components/RacePlayground");
+    racePlaygroundPromise = import("@/components/RacePlayground").catch(
+      (err) => {
+        racePlaygroundPromise = null;
+        throw err;
+      },
+    );
   }
   return racePlaygroundPromise;
 }
@@ -30,7 +43,10 @@ export function loadRacePlayground() {
 /** Lazy loader for Routing & SDK view. */
 export function loadRoutingSdkView() {
   if (!routingSdkPromise) {
-    routingSdkPromise = import("@/components/RoutingSdkView");
+    routingSdkPromise = import("@/components/RoutingSdkView").catch((err) => {
+      routingSdkPromise = null;
+      throw err;
+    });
   }
   return routingSdkPromise;
 }
@@ -38,7 +54,10 @@ export function loadRoutingSdkView() {
 /** Lazy loader for Developer Docs (retains dedicated DocsPage-*.js split). */
 export function loadDocsPage() {
   if (!docsPagePromise) {
-    docsPagePromise = import("@/components/DocsPage");
+    docsPagePromise = import("@/components/DocsPage").catch((err) => {
+      docsPagePromise = null;
+      throw err;
+    });
   }
   return docsPagePromise;
 }
@@ -46,9 +65,25 @@ export function loadDocsPage() {
 /** Lazy loader for the Session BYOK slide-over drawer. */
 export function loadByokDrawer() {
   if (!byokDrawerPromise) {
-    byokDrawerPromise = import("@/components/ByokDrawer");
+    byokDrawerPromise = import("@/components/ByokDrawer").catch((err) => {
+      byokDrawerPromise = null;
+      throw err;
+    });
   }
   return byokDrawerPromise;
+}
+
+/** Lazy loader for the collapsible hero run options panel (splits @base-ui/react/select out of entry). */
+export function loadLandingRunOptionsPanel() {
+  if (!landingRunOptionsPromise) {
+    landingRunOptionsPromise = import(
+      "@/components/LandingRunOptionsPanel"
+    ).catch((err) => {
+      landingRunOptionsPromise = null;
+      throw err;
+    });
+  }
+  return landingRunOptionsPromise;
 }
 
 /** Idempotently warm a workspace route chunk ahead of navigation. */
@@ -74,4 +109,9 @@ export function prefetchView(view: AppView): void {
 /** Idempotently warm the BYOK drawer chunk ahead of opening. */
 export function prefetchByokDrawer(): void {
   void loadByokDrawer();
+}
+
+/** Idempotently warm the hero run options panel ahead of expanding. */
+export function prefetchLandingRunOptionsPanel(): void {
+  void loadLandingRunOptionsPanel();
 }

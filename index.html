@@ -5,18 +5,7 @@
     <link rel="icon" type="image/svg+xml" href="/kubik.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Kubik: Sandbox Router and Mission Control</title>
-    <script>
-      (function () {
-        try {
-          var stored = localStorage.getItem("kubik_theme");
-          var t = stored === "dark" ? "dark" : "light";
-          var root = document.documentElement;
-          root.dataset.theme = t;
-          if (t === "dark") root.classList.add("dark");
-          else root.classList.remove("dark");
-        } catch (e) {}
-      })();
-    </script>
+    <script src="/theme-init.js"></script>
     <style>
       .kubik-boot-shell {
         min-height: 100dvh;

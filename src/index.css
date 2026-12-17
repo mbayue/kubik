@@ -164,6 +164,10 @@
   html {
     font-family: var(--font-sans);
     overflow-x: clip;
+    scroll-padding-top: 7.5rem;
+  }
+  #main-content:focus:not(:focus-visible) {
+    outline: none;
   }
   body {
     @apply bg-background text-foreground antialiased;
@@ -235,6 +239,7 @@
   font-size: 14px;
   font-weight: 550;
   letter-spacing: -0.02em;
+  text-decoration: none;
   transition:
     opacity 0.18s,
     transform 0.18s,
@@ -893,6 +898,7 @@
   font-size: 14px;
   font-weight: 540;
   letter-spacing: -0.015em;
+  text-decoration: none;
   cursor: pointer;
   transition:
     opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1),
@@ -988,11 +994,15 @@
   }
 }
 
-#providers {
+#main-content,
+#providers,
+#race,
+#sdk {
   scroll-margin-top: 8rem;
 }
 @media (max-width: 960px) {
   .core-header .core-console-button {
+    min-height: 44px;
     padding-inline: 10px;
     gap: 4px;
     font-size: 13px;

@@ -1,14 +1,26 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const assetsDir = path.resolve(import.meta.dirname, "../dist/assets");
+const distDir = path.resolve(import.meta.dirname, "../dist");
+const assetsDir = path.join(distDir, "assets");
 if (!fs.existsSync(assetsDir)) {
   throw new Error(`Missing build output directory: ${assetsDir}`);
+}
+
+const themeInitPath = path.join(distDir, "theme-init.js");
+if (!fs.existsSync(themeInitPath)) {
+  throw new Error(`Missing static theme bootstrap script: ${themeInitPath}`);
 }
 
 const files = fs.readdirSync(assetsDir);
 const indexChunk = files.find((f) => /^index-.*\.js$/.test(f));
 const docsChunk = files.find((f) => /^DocsPage-.*\.js$/.test(f));
+const landingOptionsChunk = files.find((f) =>
+  /^LandingRunOptionsPanel-.*\.js$/.test(f),
+);
+const sentryRuntimeChunk = files.find((f) =>
+  /^sentryRuntime-.*\.js$/.test(f),
+);
 const monoFonts = files.filter((f) => /^jetbrains-mono.*\.woff2$/.test(f));
 
 if (!indexChunk) {
@@ -17,19 +29,35 @@ if (!indexChunk) {
 if (!docsChunk) {
   throw new Error("Missing lazy dist/assets/DocsPage-*.js chunk");
 }
+if (!landingOptionsChunk) {
+  throw new Error(
+    "Missing lazy dist/assets/LandingRunOptionsPanel-*.js chunk",
+  );
+}
+if (!sentryRuntimeChunk) {
+  throw new Error("Missing lazy dist/assets/sentryRuntime-*.js chunk");
+}
 if (monoFonts.length === 0) {
   throw new Error("Missing self-hosted jetbrains-mono*.woff2 font assets");
 }
 
 const indexPath = path.join(assetsDir, indexChunk);
 const docsPath = path.join(assetsDir, docsChunk);
+const landingOptionsPath = path.join(assetsDir, landingOptionsChunk);
+const sentryRuntimePath = path.join(assetsDir, sentryRuntimeChunk);
 const indexCode = fs.readFileSync(indexPath, "utf8");
 const docsCode = fs.readFileSync(docsPath, "utf8");
+const landingOptionsCode = fs.readFileSync(landingOptionsPath, "utf8");
+const sentryRuntimeCode = fs.readFileSync(sentryRuntimePath, "utf8");
 
 for (const marker of [
   "What Kubik routes",
   "HARD_SESSION_MAX_TTL_SECONDS",
   "getDocsPages",
+  "sentry.javascript",
+  "sentry_key",
+  "select-trigger",
+  "Provider pin",
 ]) {
   if (indexCode.includes(marker)) {
     throw new Error(
@@ -46,8 +74,79 @@ for (const marker of ["What Kubik routes", "HARD_SESSION_MAX_TTL_SECONDS"]) {
   }
 }
 
-const indexKiB = (fs.statSync(indexPath).size / 1024).toFixed(2);
-const docsKiB = (fs.statSync(docsPath).size / 1024).toFixed(2);
+if (!landingOptionsCode.includes("Provider pin")) {
+  throw new Error(
+    `Lazy LandingRunOptionsPanel chunk ${landingOptionsChunk} is missing expected marker "Provider pin"`,
+  );
+}
+
+for (const marker of ["sentry_key", "sentry.javascript"]) {
+  if (!sentryRuntimeCode.includes(marker)) {
+    throw new Error(
+      `Lazy Sentry runtime chunk ${sentryRuntimeChunk} is missing expected marker "${marker}"`,
+    );
+  }
+}
+
+const lazyChunksCode = files
+  .filter((f) => f.endsWith(".js") && f !== indexChunk)
+  .map((f) => fs.readFileSync(path.join(assetsDir, f), "utf8"));
+if (!lazyChunksCode.some((code) => code.includes("select-trigger"))) {
+  throw new Error(
+    "Expected select-trigger UI primitives in a lazy chunk outside index-*.js",
+  );
+}
+
+const sdkDistDir = path.resolve(import.meta.dirname, "../packages/sdk/dist");
+let sdkSummary = "";
+if (fs.existsSync(sdkDistDir)) {
+  const remoteEntry = path.join(sdkDistDir, "remote.js");
+  const standaloneEntry = path.join(sdkDistDir, "standalone/index.js");
+  if (!fs.existsSync(remoteEntry) || !fs.existsSync(standaloneEntry)) {
+    throw new Error(
+      "Missing built kubik-sdk subpath bundles (remote.js / standalone/index.js)",
+    );
+  }
+
+  const remoteCode = fs.readFileSync(remoteEntry, "utf8");
+  for (const forbidden of ["./standalone/", "./providers/", "./routing/"]) {
+    if (remoteCode.includes(forbidden)) {
+      throw new Error(
+        `SDK subpath regression: packages/sdk/dist/remote.js imports "${forbidden}"`,
+      );
+    }
+  }
+
+  const standaloneCode = fs.readFileSync(standaloneEntry, "utf8");
+  if (standaloneCode.includes("../transport.js")) {
+    throw new Error(
+      'SDK subpath regression: packages/sdk/dist/standalone/index.js imports "../transport.js"',
+    );
+  }
+
+  const remoteKiB = (fs.statSync(remoteEntry).size / 1024).toFixed(2);
+  const standaloneKiB = (fs.statSync(standaloneEntry).size / 1024).toFixed(2);
+  sdkSummary = `, remote.js (${remoteKiB} KiB), standalone/index.js (${standaloneKiB} KiB)`;
+}
+
+const MAX_INDEX_KIB = 460;
+const MAX_SENTRY_RUNTIME_KIB = 130;
+
+const indexKiBNum = fs.statSync(indexPath).size / 1024;
+const docsKiBNum = fs.statSync(docsPath).size / 1024;
+const sentryRuntimeKiBNum = fs.statSync(sentryRuntimePath).size / 1024;
+
+if (indexKiBNum > MAX_INDEX_KIB) {
+  throw new Error(
+    `Entry bundle budget regression: ${indexChunk} (${indexKiBNum.toFixed(2)} KiB) exceeds ${MAX_INDEX_KIB} KiB cap`,
+  );
+}
+if (sentryRuntimeKiBNum > MAX_SENTRY_RUNTIME_KIB) {
+  throw new Error(
+    `Sentry runtime tree-shake regression: ${sentryRuntimeChunk} (${sentryRuntimeKiBNum.toFixed(2)} KiB) exceeds ${MAX_SENTRY_RUNTIME_KIB} KiB cap`,
+  );
+}
+
 console.log(
-  `verify-build OK: ${indexChunk} (${indexKiB} KiB, 0 docs markers), ${docsChunk} (${docsKiB} KiB), ${monoFonts.length} jetbrains-mono .woff2 files.`,
+  `verify-build OK: ${indexChunk} (${indexKiBNum.toFixed(2)} KiB, 0 docs/Sentry/Select markers), ${docsChunk} (${docsKiBNum.toFixed(2)} KiB), ${sentryRuntimeChunk} (${sentryRuntimeKiBNum.toFixed(2)} KiB), ${monoFonts.length} jetbrains-mono .woff2 files${sdkSummary}.`,
 );
