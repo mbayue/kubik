@@ -421,7 +421,7 @@ export function MissionControl({
               your first sandbox execution.
             </div>
           ) : (
-            <div className="flex max-h-[580px] flex-col divide-y divide-[var(--core-line)] overflow-y-auto">
+            <div className="max-h-[580px] divide-y divide-[var(--core-line)] overflow-y-auto">
               {runs.map((run) => {
                 const selected = activeRunId === run._id;
                 return (
@@ -433,13 +433,13 @@ export function MissionControl({
                       setManualRunId(run._id);
                       setKillError(null);
                     }}
-                    className={`flex min-h-11 w-full flex-col gap-1.5 px-4 py-3 text-left transition-colors ${
+                    className={`flex min-h-11 w-full shrink-0 flex-col gap-1.5 px-4 py-3 text-left transition-colors ${
                       selected
                         ? "bg-[var(--core-segment-active-bg)]"
                         : "bg-transparent hover:bg-[var(--core-paper)]/65"
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2 text-xs">
+                    <div className="flex w-full items-center justify-between gap-2 text-xs">
                       <span className="flex flex-wrap items-center gap-1.5 font-medium text-[var(--core-fg)]">
                         <span
                           className={
@@ -473,11 +473,11 @@ export function MissionControl({
                       </span>
                     </div>
 
-                    <div className="truncate font-mono text-[12px] text-[var(--core-mute)]">
+                    <div className="w-full truncate font-mono text-[12px] text-[var(--core-mute)]">
                       $ {run.command}
                     </div>
 
-                    <div className="tabular-nums flex items-center justify-between font-mono text-[11px] text-[var(--core-mute)]">
+                    <div className="tabular-nums flex w-full items-center justify-between font-mono text-[11px] text-[var(--core-mute)]">
                       <span>
                         Boot {run.bootMs}ms · Exec {run.execMs}ms · Total{" "}
                         {run.bootMs + run.execMs}ms
@@ -729,7 +729,7 @@ export function MissionControl({
                 </p>
               </div>
             ) : (
-              <div className="flex max-h-[580px] flex-col divide-y divide-[var(--core-line)] overflow-y-auto">
+              <div className="max-h-[580px] divide-y divide-[var(--core-line)] overflow-y-auto">
                 {sessions.map((sess) => {
                   const selected = activeSessionId === sess._id;
                   const active = isActiveSessionStatus(sess.status);
@@ -743,13 +743,13 @@ export function MissionControl({
                         setManualSessionId(sess._id);
                         setSessionError(null);
                       }}
-                      className={`flex min-h-11 w-full flex-col gap-1.5 px-4 py-3 text-left transition-colors ${
+                      className={`flex min-h-11 w-full shrink-0 flex-col gap-1.5 px-4 py-3 text-left transition-colors ${
                         selected
                           ? "bg-[var(--core-segment-active-bg)]"
                           : "bg-transparent hover:bg-[var(--core-paper)]/65"
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2 text-xs">
+                      <div className="flex w-full items-center justify-between gap-2 text-xs">
                         <span className="flex flex-wrap items-center gap-1.5 font-medium text-[var(--core-fg)]">
                           <span
                             className={
@@ -783,11 +783,11 @@ export function MissionControl({
                         </span>
                       </div>
 
-                      <div className="truncate font-mono text-[12px] text-[var(--core-mute)]">
+                      <div className="w-full truncate font-mono text-[12px] text-[var(--core-mute)]">
                         {sess.sandboxRef ?? "provisioning sandbox..."}
                       </div>
 
-                      <div className="tabular-nums flex items-center justify-between font-mono text-[11px] text-[var(--core-mute)]">
+                      <div className="tabular-nums flex w-full items-center justify-between font-mono text-[11px] text-[var(--core-mute)]">
                         <span>
                           {active
                             ? `TTL ${formatCountdownMs(sess.ttlDeadlineAt - nowMs)}`
@@ -937,7 +937,7 @@ export function MissionControl({
                       {sessionDetail.commands.map((cmd) => (
                         <div
                           key={cmd._id}
-                          className="flex flex-col gap-1 rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3.5 py-2 text-xs"
+                          className="flex shrink-0 flex-col gap-1 rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3.5 py-2 text-xs"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="flex items-center gap-1.5 font-mono">
