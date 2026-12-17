@@ -86,5 +86,20 @@ export default defineConfig([
       "react-refresh/only-export-components": "off",
     },
   },
+  {
+    files: ["convex/**/*.ts"],
+    ignores: ["convex/relayStorage.ts", "convex/**/*.test.ts"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            "CallExpression[callee.type='MemberExpression'][callee.property.name='store'][callee.object.type='MemberExpression'][callee.object.property.name='storage']",
+          message:
+            "Use storeRelayBlob(ctx, payload, contentType) from convex/relayStorage.ts so Blob MIME types are always explicitly set.",
+        },
+      ],
+    },
+  },
   ...convexPlugin.configs.recommended,
 ]);

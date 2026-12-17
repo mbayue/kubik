@@ -9,6 +9,7 @@ export default defineConfig({
   },
   test: {
     environment: "edge-runtime",
+    testTimeout: 15_000,
     include: [
       "convex/**/*.test.ts",
       "packages/sdk/src/**/*.test.ts",

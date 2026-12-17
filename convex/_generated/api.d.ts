@@ -28,6 +28,7 @@ import type * as providers_registry from "../providers/registry.js";
 import type * as providers_sentry from "../providers/sentry.js";
 import type * as providers_utf8 from "../providers/utf8.js";
 import type * as races from "../races.js";
+import type * as relayStorage from "../relayStorage.js";
 import type * as routing from "../routing.js";
 import type * as routing_engine from "../routing/engine.js";
 import type * as runner from "../runner.js";
@@ -63,6 +64,7 @@ declare const fullApi: ApiFromModules<{
   "providers/sentry": typeof providers_sentry;
   "providers/utf8": typeof providers_utf8;
   races: typeof races;
+  relayStorage: typeof relayStorage;
   routing: typeof routing;
   "routing/engine": typeof routing_engine;
   runner: typeof runner;

@@ -28,6 +28,7 @@ import {
 import { getNodeProviderAdapter } from "./providers/nodeRegistry";
 import { PROVIDER_CATALOG } from "./providers/registry";
 import { reportBackendError } from "./providers/sentry";
+import { storeRelayBlob } from "./relayStorage";
 import {
   failureClassValidator,
   providerCredentialsArgValidator,
@@ -1532,11 +1533,7 @@ export const downloadSessionBlob = internalAction({
       args.kind === "archive"
         ? "application/gzip"
         : "application/octet-stream";
-    const blobCopy = new Uint8Array(outBytes.byteLength);
-    blobCopy.set(outBytes);
-    const storageId = await ctx.storage.store(
-      new Blob([blobCopy], { type: contentType }),
-    );
+    const storageId = await storeRelayBlob(ctx, outBytes, contentType);
     await ctx.runMutation(internal.sessions.internalRegisterStagedRelayBlob, {
       storageId,
     });

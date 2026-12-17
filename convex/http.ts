@@ -10,6 +10,7 @@ import {
   MAX_SESSION_TRANSFER_BYTES,
 } from "./guardrails";
 import type { ProviderCredentials, ProviderId } from "./providers/adapter";
+import { storeRelayBlob } from "./relayStorage";
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -1488,10 +1489,12 @@ http.route({
         }
       }
 
+      const contentType =
+        kind === "archive" ? "application/gzip" : "application/octet-stream";
       const payloadBlob = await readBoundedRequestBlob(
         request,
         MAX_SESSION_TRANSFER_BYTES,
-        kind === "archive" ? "application/gzip" : "application/octet-stream",
+        contentType,
       );
       if (!payloadBlob) {
         return errorResponse(
@@ -1502,7 +1505,7 @@ http.route({
         );
       }
 
-      const storageId = await ctx.storage.store(payloadBlob);
+      const storageId = await storeRelayBlob(ctx, payloadBlob, contentType);
       try {
         await ctx.runMutation(internal.sessions.internalRegisterStagedRelayBlob, {
           storageId,

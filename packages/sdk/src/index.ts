@@ -609,10 +609,10 @@ export class KubikError extends Error {
   }
 }
 
-const DEFAULT_WAIT_TIMEOUT_MS = 90_000;
-const DEFAULT_SESSION_WAIT_TIMEOUT_MS = 4 * 60 * 60 * 1000;
-const DEFAULT_POLL_INTERVAL_MS = 200;
-const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+export const DEFAULT_WAIT_TIMEOUT_MS = 90_000;
+export const DEFAULT_SESSION_WAIT_TIMEOUT_MS = 4 * 60 * 60 * 1000;
+export const DEFAULT_POLL_INTERVAL_MS = 200;
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
 const ASYNC_DISPOSE: typeof Symbol.asyncDispose =
   (Symbol as { asyncDispose?: symbol }).asyncDispose !== undefined

@@ -1,0 +1,156 @@
+// @vitest-environment node
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  DEFAULT_POLL_INTERVAL_MS,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  DEFAULT_SESSION_WAIT_TIMEOUT_MS,
+  DEFAULT_WAIT_TIMEOUT_MS,
+} from "../../packages/sdk/src/index";
+import { getDocsPages } from "./docsContent";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
+
+function readRepoFile(relPath: string): string {
+  return fs.readFileSync(path.join(REPO_ROOT, relPath), "utf8");
+}
+
+function collectSourceFiles(dirRel: string): string[] {
+  const root = path.join(REPO_ROOT, dirRel);
+  const files: string[] = [];
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    const abs = path.join(root, entry.name);
+    const rel = path.relative(REPO_ROOT, abs);
+    if (entry.isDirectory()) {
+      files.push(...collectSourceFiles(rel));
+    } else if (
+      /\.(ts|tsx|css)$/.test(entry.name) &&
+      !entry.name.endsWith(".test.ts")
+    ) {
+      files.push(rel);
+    }
+  }
+  return files;
+}
+
+function parseCspDirectives(cspValue: string): Map<string, string[]> {
+  const map = new Map<string, string[]>();
+  for (const part of cspValue.split(";")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const [directive, ...tokens] = trimmed.split(/\s+/);
+    map.set(directive.toLowerCase(), tokens);
+  }
+  return map;
+}
+
+describe("repoGuardrails", () => {
+  it("keeps index.html external links compatible with vercel.json Content-Security-Policy", () => {
+    const html = readRepoFile("index.html");
+    const vercelConfig = JSON.parse(readRepoFile("vercel.json")) as {
+      headers?: Array<{
+        headers?: Array<{ key: string; value: string }>;
+      }>;
+    };
+
+    expect(html).not.toContain("fonts.googleapis.com");
+    expect(html).not.toContain("fonts.gstatic.com");
+
+    const cspValues: string[] = [];
+    for (const rule of vercelConfig.headers ?? []) {
+      for (const h of rule.headers ?? []) {
+        if (h.key.toLowerCase() === "content-security-policy") {
+          cspValues.push(h.value);
+        }
+      }
+    }
+    expect(cspValues.length).toBeGreaterThan(0);
+
+    const directives = parseCspDirectives(cspValues[0]);
+    const defaultSrc = directives.get("default-src") ?? [];
+    const scriptSrc = directives.get("script-src") ?? defaultSrc;
+    const styleSrc = directives.get("style-src") ?? defaultSrc;
+    const fontSrc = directives.get("font-src") ?? defaultSrc;
+
+    const externalRefs = Array.from(
+      html.matchAll(/<(link|script)\b[^>]*(href|src)=["'](https?:\/\/[^"']+)["'][^>]*>/gi),
+    );
+    for (const match of externalRefs) {
+      const tag = match[1].toLowerCase();
+      const url = new URL(match[3]);
+      expect(url.protocol).toBe("https:");
+      const allowedTokens =
+        tag === "script"
+          ? scriptSrc
+          : match[0].includes("stylesheet")
+            ? styleSrc
+            : fontSrc;
+      const permitted =
+        allowedTokens.includes(url.origin) ||
+        allowedTokens.includes("https:") ||
+        allowedTokens.includes("*");
+      expect(
+        permitted,
+        `Origin ${url.origin} in index.html must be permitted by vercel.json CSP`,
+      ).toBe(true);
+    }
+  });
+
+  it("enforces zero em dashes, transition-all, or asChild in src/", () => {
+    const files = collectSourceFiles("src");
+    expect(files.length).toBeGreaterThan(0);
+
+    for (const relPath of files) {
+      const content = readRepoFile(relPath);
+      expect(content, `${relPath} contains em dash`).not.toContain("\u2014");
+      expect(content, `${relPath} contains transition-all`).not.toContain(
+        "transition-all",
+      );
+      expect(content, `${relPath} contains asChild`).not.toContain("asChild");
+    }
+  });
+
+  it("keeps docsContent accurate against SDK defaults and Convex backend constants", () => {
+    const pages = getDocsPages("https://demo.convex.site");
+    const bySlug = new Map(pages.map((p) => [p.slug, p]));
+
+    const sdkGuide = JSON.stringify(bySlug.get("sdk"));
+    expect(sdkGuide).toContain(String(DEFAULT_WAIT_TIMEOUT_MS));
+    expect(sdkGuide).toContain(String(DEFAULT_POLL_INTERVAL_MS));
+    expect(sdkGuide).toContain(String(DEFAULT_REQUEST_TIMEOUT_MS));
+    expect(sdkGuide).toContain(String(DEFAULT_SESSION_WAIT_TIMEOUT_MS));
+
+    const runnerSrc = readRepoFile("convex/sessionRunner.ts");
+    expect(runnerSrc).toContain("POLL_ACTIVE_INTERVAL_MS = 2_000");
+    expect(runnerSrc).toContain("POLL_BACKOFF_MID_MS = 5_000");
+    expect(runnerSrc).toContain("POLL_BACKOFF_MAX_MS = 10_000");
+    const sessionsGuide = JSON.stringify(bySlug.get("sessions"));
+    expect(sessionsGuide).toContain("2s to 10s");
+    expect(sessionsGuide).toContain("closed | killed | timed_out | failed");
+    expect(sessionsGuide).not.toContain("closed | killed | reaped | failed");
+
+    const validatorsSrc = readRepoFile("convex/validators.ts");
+    expect(validatorsSrc).toContain('v.literal("timed_out")');
+    expect(sessionsGuide).toContain("timed_out");
+
+    const sessionsSrc = readRepoFile("convex/sessions.ts");
+    expect(sessionsSrc).toContain("Math.min(Math.max(rawLimit, 1), 100)");
+    const apiGuide = JSON.stringify(bySlug.get("api"));
+    expect(apiGuide).toContain("max 100");
+    expect(apiGuide).toContain("HTTP 202");
+    expect(apiGuide).toContain("Header: Idempotency-Key?");
+    expect(apiGuide).not.toContain("or JSON idempotencyKey");
+
+    const executorSrc = readRepoFile("convex/providers/executor.ts");
+    expect(executorSrc).toContain('failureClass === "infra"');
+    const routingGuide = bySlug.get("routing");
+    const failureSec = routingGuide?.sections.find(
+      (s) => s.id === "failure-taxonomy",
+    );
+    const setupRow = failureSec?.blocks
+      .find((b) => b.kind === "table")
+      ?.rows.find((r) => r[0] === "setup");
+    expect(setupRow?.[2]).toMatch(/^No\b/);
+  });
+});
