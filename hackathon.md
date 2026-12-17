@@ -3,22 +3,23 @@
 - **Project:** Kubik
 - **Event:** Build Break
 - **What it does:** Sandbox Router and Mission Control dashboard built on Convex with multi-provider run racing, stateless BYOK, and 1h+ stateful sessions with live streaming and tracked sandbox leases.
-- **Live app:** https://kubik-henna.vercel.app
+- **Live app:** https://kubik.my.id
 - **Repo:** https://github.com/mbayue/kubik
 - **Frontend:** Vercel
 - **Convex deployment:** https://bold-caiman-375.convex.cloud
 - **Components:** `@convex-dev/action-retrier`, `@convex-dev/rate-limiter`
-- **Partner stack:** convex, daytona, sentry
+- **Partner stack:** convex, daytona, sentry, instabox
 - **Convex features:** schema, tables, indexes, queries, internal queries, mutations, internal mutations, actions, internal actions, HTTP actions, file storage, crons, scheduled functions, realtime queries, `@convex-dev/action-retrier`, `@convex-dev/rate-limiter`
 - **Auth:** none
 - **AI models:** none
 - **Started:** 2026-12-15T17:17:58Z
-- **Last updated:** 2026-12-17T11:13:02Z
+- **Last updated:** 2026-12-17T11:32:00Z
 
 ## Partner evidence
 
 - **Convex:** schema, tables, indexes, queries, internal queries, mutations, internal mutations, actions, internal actions, HTTP actions, ephemeral file storage relay (`ctx.storage`, `convex/relayStorage.ts`), crons (10-minute `stagedRelayBlobs` sweeper), scheduled functions, realtime queries, `@convex-dev/action-retrier`, `@convex-dev/rate-limiter` (`convex/convex.config.ts`, `convex/schema.ts`, `convex/crons.ts`, `convex/providers.ts`, `convex/routing.ts`, `convex/leases.ts`, `convex/runs.ts`, `convex/races.ts`, `convex/sessions.ts`, `convex/runner.ts`, `convex/sessionRunner.ts`, `convex/guardrails.ts`, `convex/byok.ts`, `convex/apiKeys.ts`, `convex/ownership.ts`, `convex/relayStorage.ts`, `convex/http.ts`, `convex/providers/executor.ts`, `convex/providers/utf8.ts`, `convex/providers/archive.ts`, `convex/providers/instabox.ts`, `convex/providers/boxd.ts`, `convex/sessions.test.ts`, `convex/sessionsHttp.test.ts`, `convex/ownership.test.ts`, `src/components/LandingPage.tsx`, `src/components/CoreSculptureCanvas.tsx`, `src/components/KubikLogo.tsx`, `src/components/AppFooter.tsx`, `src/components/MissionControl.tsx`, `src/components/RacePlayground.tsx`, `src/components/RoutingSdkView.tsx`, `src/components/DocsPage.tsx`, `src/components/ByokDrawer.tsx`, `src/components/ProviderFleetStrip.tsx`, `src/components/RoutingPolicyBar.tsx`, `src/components/QuickRunBar.tsx`, `src/components/TopNav.tsx`, `src/App.tsx`, `src/lib/docsRoutes.ts`, `src/lib/docsContent.ts`, `src/lib/owner.ts`, `src/lib/runDisplay.ts`, `src/index.css`)
 - **Daytona:** `@daytonaio/sdk` real cloud sandbox adapter with `ttlMinutes`/`ephemeral` creation tags and orphan cleanup, explicit BYOK client option wiring (`apiUrl`, `otelEnabled`), `createSession`/`executeSessionCommand` streaming and detached polling with UTF-8 split safety, pre-download byte-count checks (`assertRemoteByteCountWithinLimit`), `uploadFile` transfers, live `setTtl` renewal, auto-stop/auto-delete fallbacks, and contract tests + env-gated smoke scripts (`package.json`, `convex/providers/daytona.ts`, `convex/providers/daytona.test.ts`, `convex/providers/nodeRegistry.ts`, `convex/sessionRunner.ts`, `scripts/smoke-daytona.ts`, `scripts/smoke-sessions.ts`)
+- **Instabox:** `@insforge/instabox-sdk` real cloud sandbox adapter supporting ephemeral command runs (`createMachine` / `connectSandbox` / `createSandboxFallback`), 1h+ stateful sessions with `putActivityLease` TTL renewal and `getUsage` settlement, `/tmp/...` portable sandbox paths, `decodeUtf8BoundarySafe` log decoding, sanitized `extractTarGz`/`createTarGz` archive transfers, BYOK key wiring, contract tests, and live smoke scripts (`package.json`, `convex/providers/instabox.ts`, `convex/providers/instabox.test.ts`, `convex/providers/nodeRegistry.ts`, `convex/providers/executor.ts`, `convex/sessionRunner.ts`, `scripts/smoke-instabox.ts`, `scripts/smoke-sessions.ts`, `src/components/ByokDrawer.tsx`, `src/components/ProviderFleetStrip.tsx`, `src/components/RacePlayground.tsx`)
 - **Sentry:** redacted frontend `@sentry/react` error boundary (`beforeSend`/`beforeBreadcrumb` BYOK and `ownerSecret` scrubbing) and scrubbed Convex Node action Envelope reporting (`redactBackendText` BYOK secret redaction, activated when `VITE_SENTRY_DSN` / `SENTRY_DSN` env vars are configured) (`package.json`, `src/lib/sentry.ts`, `src/components/SentryErrorFallback.tsx`, `src/main.tsx`, `src/lib/sentry.test.ts`, `convex/convex.config.ts`, `convex/providers/sentry.ts`, `convex/providers/executor.ts`, `convex/runner.ts`, `convex/sessionRunner.ts`, `convex/providers/sentry.test.ts`)
 
 ## Log
@@ -62,3 +63,5 @@ Centralized explicit-MIME Convex File Storage uploads in `convex/relayStorage.ts
 ### 2026-12-17 - prod-deploy
 Provisioned Convex Cloud project `48yunyun/kubik-5ce99` (`bold-caiman-375`, `https://bold-caiman-375.convex.cloud` / `https://bold-caiman-375.convex.site`), deployed the schema, 38 table indexes, `@convex-dev/action-retrier`, `@convex-dev/rate-limiter`, and backend functions, synced production environment variables (`bun run env:sync:prod`, `SENTRY_ENVIRONMENT=production`), and verified all 4 real providers (`blaxel`, `boxd`, `daytona`, `instabox`) healthy.
 Linked and deployed the Vite SPA to Vercel (`9r1/kubik`, `https://kubik-henna.vercel.app`, `vercel.json`), verified HTTP security headers (`Content-Security-Policy` with self-hosted `Geist Variable` and `JetBrains Mono Variable`, `Strict-Transport-Security`, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`), passed `28/28` live Playwright checks across desktop/mobile and Light/Dark themes (`0` console/page/CSP/network errors, `0` horizontal overflow), verified live production execution across hero Quick Run, 4-provider Race (`Fastest` & `Cheapest` winners), and 2m Demo Session with `0` active leaked leases (`5` released), and attached/verified custom domain `kubik.my.id` on Vercel pending external Cloudflare DNS CNAME propagation.
+
+Added the Cloudflare apex `CNAME` (`kubik.my.id` -> `60eb7bea5c57999b.vercel-dns-017.com`, DNS-only) via `cf`, cut live URL references to `https://kubik.my.id`, aligned the hero sculpture `POLICY_OPTIONS` layers (`Cheapest -> layer 1`, `Failover -> layer 2`) in `src/components/LandingPage.tsx`, and added `instabox` partner evidence in `hackathon.md` + `README.md`.

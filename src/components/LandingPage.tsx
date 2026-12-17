@@ -66,12 +66,12 @@ const POLICY_OPTIONS: ReadonlyArray<{
   layer: CoreActiveLayer;
 }> = [
   { value: "fastest", label: "Fastest", figLabel: "Latency", layer: 0 },
-  { value: "cheapest", label: "Cheapest", figLabel: "Cost", layer: 2 },
+  { value: "cheapest", label: "Cheapest", figLabel: "Cost", layer: 1 },
   {
     value: "failover_chain",
     label: "Failover",
     figLabel: "Fallback",
-    layer: 1,
+    layer: 2,
   },
 ];
 

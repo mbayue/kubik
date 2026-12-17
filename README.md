@@ -11,12 +11,12 @@
   [![Bun](https://img.shields.io/badge/Bun-workspaces-14151a?style=flat-square&logo=bun&logoColor=white)](https://bun.sh/)
   [![License](https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square)](LICENSE.txt)
 
-  [Overview](#overview) · [Architecture](#architecture) · [Providers](#providers) · [Quick Start](#quick-start) · [HTTP API & SDK](#http-api--kubiksdk) · [Configuration](#configuration) · [Deployment](#deployment)
+  [Live App](https://kubik.my.id) · [Overview](#overview) · [Architecture](#architecture) · [Providers](#providers) · [Quick Start](#quick-start) · [HTTP API & SDK](#http-api--kubiksdk) · [Configuration](#configuration) · [Deployment](#deployment)
 </div>
 
 <br />
 
-Kubik is a multi-provider cloud sandbox router and operational console built on [Convex](https://www.convex.dev/). It routes ephemeral commands (`Runs`), parallel multi-provider benchmarks (`Races`), and 1h+ stateful workspaces (`Sessions`) across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://insforge.dev/), and [Boxd](https://boxd.sh/), with redacted error telemetry via [Sentry](https://sentry.io/).
+Kubik is a multi-provider cloud sandbox router and operational console built on [Convex](https://www.convex.dev/). It routes ephemeral commands (`Runs`), parallel multi-provider benchmarks (`Races`), and 1h+ stateful workspaces (`Sessions`) across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), and [Boxd](https://boxd.sh/), with redacted error telemetry via [Sentry](https://sentry.io/).
 
 > [!NOTE]
 > Kubik opens in zero-login Mode B+ isolation: each browser workspace holds a SHA-256-hashed `kubik_owner_secret` so private runs, BYOK credentials, fault toggles, Routing Policies, and API keys stay isolated while public UI demos remain inspectable read-only. Shared deployment keys are protected by `@convex-dev/rate-limiter`, `5s` to `60s` timeout clamping, and separate daily USD circuit breakers (`$2.00/day` for Runs, `$5.00/day` for Sessions, and a `$0.50/day` sub-cap with max 1 active slot reserving operator capacity for UI demo sessions).
