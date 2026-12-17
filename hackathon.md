@@ -3,17 +3,17 @@
 - **Project:** Kubik
 - **Event:** Build Break
 - **What it does:** Sandbox Router and Mission Control dashboard built on Convex with multi-provider run racing, stateless BYOK, and 1h+ stateful sessions with live streaming and tracked sandbox leases.
-- **Live app:** not deployed
+- **Live app:** https://kubik-henna.vercel.app
 - **Repo:** https://github.com/mbayue/kubik
-- **Frontend:** not deployed
-- **Convex deployment:** not deployed
+- **Frontend:** Vercel
+- **Convex deployment:** https://bold-caiman-375.convex.cloud
 - **Components:** `@convex-dev/action-retrier`, `@convex-dev/rate-limiter`
 - **Partner stack:** convex, daytona, sentry
 - **Convex features:** schema, tables, indexes, queries, internal queries, mutations, internal mutations, actions, internal actions, HTTP actions, file storage, crons, scheduled functions, realtime queries, `@convex-dev/action-retrier`, `@convex-dev/rate-limiter`
 - **Auth:** none
 - **AI models:** none
 - **Started:** 2026-12-15T17:17:58Z
-- **Last updated:** 2026-12-17T10:52:25Z
+- **Last updated:** 2026-12-17T11:13:02Z
 
 ## Partner evidence
 
@@ -58,3 +58,7 @@ Verified live cloud execution across all 4 real provider adapters (`scripts/smok
 ### 2026-12-17 - ee15e8f
 Built the 7-guide Core Print-Lab `/docs/*` documentation site (`Quickstart`, `Routing & failover`, `Providers & BYOK`, `1h+ stateful sessions`, `HTTP API reference`, `TypeScript SDK`, `Security & self-hosting`) with lazy chunk splitting (`src/lib/docsRoutes.ts`, `src/components/DocsPage.tsx`, `src/lib/docsContent.ts`) and self-hosted `@fontsource-variable/jetbrains-mono` (`index.html`, `src/index.css`) to satisfy strict `vercel.json` CSP headers.
 Centralized explicit-MIME Convex File Storage uploads in `convex/relayStorage.ts` (`storeRelayBlob`) with an ESLint `no-restricted-syntax` guard (`convex/http.ts`, `convex/sessionRunner.ts`, `eslint.config.js`), and added `bun run check`, CSP/UI/docs-parity Vitest guardrails (`src/lib/repoGuardrails.test.ts`), post-build lazy-split verification (`scripts/verify-build.ts`), and GitHub Actions CI (`.github/workflows/ci.yml`). Verified with `bun run check` (`18/18` Vitest files, `116/116` tests, `0` ESLint warnings, lazy `DocsPage-*.js` split verified) and Playwright browser QA.
+
+### 2026-12-17 - prod-deploy
+Provisioned Convex Cloud project `48yunyun/kubik-5ce99` (`bold-caiman-375`, `https://bold-caiman-375.convex.cloud` / `https://bold-caiman-375.convex.site`), deployed the schema, 38 table indexes, `@convex-dev/action-retrier`, `@convex-dev/rate-limiter`, and backend functions, synced production environment variables (`bun run env:sync:prod`, `SENTRY_ENVIRONMENT=production`), and verified all 4 real providers (`blaxel`, `boxd`, `daytona`, `instabox`) healthy.
+Linked and deployed the Vite SPA to Vercel (`9r1/kubik`, `https://kubik-henna.vercel.app`, `vercel.json`), verified HTTP security headers (`Content-Security-Policy` with self-hosted `Geist Variable` and `JetBrains Mono Variable`, `Strict-Transport-Security`, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`), passed `28/28` live Playwright checks across desktop/mobile and Light/Dark themes (`0` console/page/CSP/network errors, `0` horizontal overflow), verified live production execution across hero Quick Run, 4-provider Race (`Fastest` & `Cheapest` winners), and 2m Demo Session with `0` active leaked leases (`5` released), and attached/verified custom domain `kubik.my.id` on Vercel pending external Cloudflare DNS CNAME propagation.
