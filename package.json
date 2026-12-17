@@ -16,9 +16,13 @@
     "env:sync": "convex env set --from-file .env.convex --force && convex run providers:seedProviders",
     "env:sync:prod": "convex env set --from-file .env.convex --force --prod && convex run providers:seedProviders --prod",
     "build": "bun run typecheck && vite build",
+    "build:vite": "vite build",
     "deploy:preview": "vercel deploy",
     "deploy": "vercel deploy --prod",
     "lint": "bun run typecheck && eslint .  --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
+    "lint:eslint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
+    "verify:build": "bun scripts/verify-build.ts",
+    "check": "bun run typecheck && bun run lint:eslint && bun run test && bun run build:vite && bun run verify:build",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -29,6 +33,7 @@
     "@convex-dev/rate-limiter": "0.5.0",
     "@daytonaio/sdk": "^0.241.0",
     "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "@insforge/instabox-sdk": "^0.11.0",
     "@sentry/react": "^11.27.0",
     "class-variance-authority": "^0.7.1",

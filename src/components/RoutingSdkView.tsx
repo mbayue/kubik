@@ -1,5 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { CheckIcon, CopyIcon, KeyRoundIcon, PlusIcon } from "lucide-react";
+import { useMemo, useState, type FormEvent } from "react";
+import {
+  BookOpenIcon,
+  CheckIcon,
+  CopyIcon,
+  KeyRoundIcon,
+  PlusIcon,
+} from "lucide-react";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
@@ -11,14 +17,17 @@ import {
   getActiveByokProviders,
   type SessionByokCredentials,
 } from "@/lib/byok";
+import type { DocSlug } from "@/lib/docsRoutes";
 import { useOwnerSecret } from "@/lib/owner";
 import { getConvexHttpBaseUrl, isByokTarget } from "@/lib/runDisplay";
+import { useCopyFeedback } from "@/lib/useCopyFeedback";
 import { RoutingPolicyBar } from "./RoutingPolicyBar";
 
 type CopyTarget = "rawKey" | "operatorCli" | "sdkSnippet" | "curlSnippet";
 
 export interface RoutingSdkViewProps {
   byokCredentials: SessionByokCredentials;
+  onOpenDocs?: (slug?: DocSlug) => void;
 }
 
 interface CreatedApiKeyNotice {
@@ -39,7 +48,10 @@ function formatTimestamp(ms: number): string {
   }).format(new Date(ms));
 }
 
-export function RoutingSdkView({ byokCredentials }: RoutingSdkViewProps) {
+export function RoutingSdkView({
+  byokCredentials,
+  onOpenDocs,
+}: RoutingSdkViewProps) {
   const ownerSecret = useOwnerSecret();
   const [todayKey] = useState(() => new Date().toISOString().slice(0, 10));
   const byokProviders = useMemo(
@@ -68,18 +80,15 @@ export function RoutingSdkView({ byokCredentials }: RoutingSdkViewProps) {
   const [revokingKeyId, setRevokingKeyId] = useState<Id<"apiKeys"> | null>(
     null,
   );
-  const [copiedTarget, setCopiedTarget] = useState<CopyTarget | null>(null);
   const [sdkTab, setSdkTab] = useState<"runs" | "sessions">("runs");
-  const [copyError, setCopyError] = useState<string | null>(null);
-  const copyTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-    };
-  }, []);
+  const {
+    copiedKey: copiedTarget,
+    copyError,
+    copy: handleCopy,
+  } = useCopyFeedback<CopyTarget>({
+    resetMs: 2000,
+    errorMessage: "Clipboard access unavailable. Copy the text manually.",
+  });
 
   const httpBaseUrl = getConvexHttpBaseUrl();
 
@@ -128,8 +137,8 @@ await session.files.write("/tmp/kubik-workspace/config.json", '{"env":"ci"}');
 const check = await session.exec("cat /tmp/kubik-workspace/config.json");
 console.log("Workspace config:", check.stdout);
 
-const job = await session.startCommand("npm run test:e2e", { cwd: "/tmp/kubik-workspace" });
-const done = await job.wait({
+const cmd = await session.startCommand("npm run test:e2e", { cwd: "/tmp/kubik-workspace" });
+const done = await cmd.wait({
   onStdout: (chunk) => process.stdout.write(chunk),
   onStderr: (chunk) => process.stderr.write(chunk),
 });
@@ -150,23 +159,6 @@ console.log("Exit:", done.command.exitCode);`;
   -H "X-Kubik-Instabox-Key: $INSTABOX_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{"provider":"instabox","ttlSeconds":3600}'`;
-
-  async function handleCopy(target: CopyTarget, value: string) {
-    setCopyError(null);
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopiedTarget(target);
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-      copyTimerRef.current = window.setTimeout(() => {
-        setCopiedTarget(null);
-        copyTimerRef.current = null;
-      }, 2000);
-    } catch {
-      setCopyError("Clipboard access unavailable. Copy the text manually.");
-    }
-  }
 
   async function handleCreateKey(event: FormEvent) {
     event.preventDefault();
@@ -574,9 +566,23 @@ console.log("Exit:", done.command.exitCode);`;
               </button>
             </div>
           </div>
-          <span className="text-[13px] text-[var(--core-mute)]">
-            Streams live into Mission Control with an SDK badge
-          </span>
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="text-[13px] text-[var(--core-mute)]">
+              Streams live into Mission Control with an SDK badge
+            </span>
+            {onOpenDocs && (
+              <button
+                type="button"
+                className="core-btn-secondary min-h-11 px-3 text-[13px] sm:min-h-8"
+                onClick={() =>
+                  onOpenDocs(sdkTab === "sessions" ? "sessions" : "api")
+                }
+              >
+                <BookOpenIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Full docs</span>
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="grid grid-cols-1 gap-4 p-4 lg:grid-cols-2">

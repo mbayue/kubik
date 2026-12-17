@@ -11,15 +11,16 @@
 
 ## Features & Architecture
 
-- **Four-Route Core Print-Lab Interface** (`src/App.tsx`):
+- **Five-Route Core Print-Lab Interface** (`src/App.tsx`):
   - `/` **Landing Workbench:** Left-aligned policy-overridable runner (`Fastest`, `Cheapest`, `Failover`) with live route readout, collapsible output stream, interactive halftone-dither isometric sculpture (`CoreSculptureCanvas`), and live fleet/race/SDK previews.
   - `/console` **Mission Control:** Live 4-provider fleet grid with workspace-scoped `$0` pre-call fault injection (`forceBootError`, `forceSlowBoot`) and live cooldown countdowns (manual cooldown reset is operator-only via `internalResetProviderCooldown`), routing policy editor, dark command prompt, Runs/Sessions mode switch (`Launch demo session (2m)` + live TTL countdowns + attached Session Commands), attempt/lease ledger, `Private` / `Read-only` owner controls, and streaming `stdout`/`stderr` inspector.
   - `/race` **Race Playground:** Concurrent 2-to-4 provider command races with stacked boot-versus-execution latency bars, `Fastest`/`Cheapest` winner tags, live stream lanes, and 1-click routing policy promotion.
   - `/routing` **Routing & SDK:** Live candidate ordering preview, per-owner hashed `kbk_` Bearer API key management with scope badges (`runs`, `sessions:demo`, `sessions`), operator CLI snippet, and TypeScript SDK / `curl` quickstarts (`Runs` and `1h+ Sessions` with `await using`).
+  - `/docs/*` **Developer Documentation (`DocsPage`):** Searchable 7-guide Core Print-Lab docs covering Quickstart, Routing & failover, Providers & BYOK, 1h+ stateful sessions, HTTP API reference (all 21 `/v1/*` routes), `@kubik/sdk`, and Security & self-hosting.
 - **Universal Provider Adapter Seam** (`convex/providers/`):
   - `daytona` (`@daytonaio/sdk`), `blaxel` (`@blaxel/core`), `instabox` (`@insforge/instabox-sdk`), and `boxd` (`@boxd-sh/sdk`) behind a single `SandboxProviderAdapter` interface (`command`, `setup`, and `infra` error classification) with unified Session capabilities (`exec`, detached command polling, POSIX ustar tar/file relay, live TTL renewal, and post-delete USD usage settlement).
 - **Routing Engine, Sessions & Mode B+ Ownership** (`convex/routing/engine.ts`, `convex/runs.ts`, `convex/sessions.ts`, `convex/ownership.ts`):
-  - Reactive `getRoutePreview`, `fastest` rolling-median ranking, `cheapest` cost selection with 10% price-tie latency tie-breaker, `failover_chain` with `quickFallbackMs` (`>= 1500ms`) failover and late-create abort/cleanup on infra stalls, BYOK/fault-isolated global provider health with 2-failure 60s cooldowns (operator-only manual reset via `internalResetProviderCooldown`), owner-locked kill switches, tracked sandbox leases with `expectedExpiresAt`-guarded TTL reaping and 24h hard TTL ceiling (`HARD_SESSION_MAX_TTL_SECONDS`) on renewals, `@convex-dev/action-retrier` teardown retries, adaptive `<5s` detached command polling, and streaming `<= 25 MiB` Convex File Storage relays backed by a 10-minute `stagedRelayBlobs` cleanup cron (`convex/crons.ts`).
+  - Reactive `getRoutePreview`, `fastest` rolling-median ranking, `cheapest` cost selection with 10% price-tie latency tie-breaker, `failover_chain` with `quickFallbackMs` (`>= 1500ms`) failover and late-create abort/cleanup on infra stalls, BYOK/fault-isolated global provider health with 2-failure 60s cooldowns (operator-only manual reset via `internalResetProviderCooldown`), owner-locked kill switches, tracked sandbox leases with `expectedExpiresAt`-guarded TTL reaping and 24h hard TTL ceiling (`HARD_SESSION_MAX_TTL_SECONDS`) on renewals, `@convex-dev/action-retrier` teardown retries, adaptive `2s–10s` detached command polling, and streaming `<= 25 MiB` Convex File Storage relays backed by a 10-minute `stagedRelayBlobs` cleanup cron (`convex/crons.ts`).
   - Mode B+ (`public` UI demos visible read-only vs. `private` BYOK/SDK/operator runs and sessions, per-workspace `routingPolicies` and `providerFaults`, and strict HTTP `apiKeyId` ownership).
 - **Public Guardrails & Zero-Persistence BYOK** (`convex/guardrails.ts`, `convex/byok.ts`, `src/components/ByokDrawer.tsx`):
   - `@convex-dev/rate-limiter` throttling + separate daily budget ledgers for shared server keys.
@@ -46,11 +47,8 @@ bun run seed
 
 ```bash
 bun run codegen
-bun run typecheck
-bun run lint
-# Runs the full 16-file Vitest suite across convex/, packages/sdk/src/client.test.ts, and src/lib/sentry.test.ts
-bun run test
-bun run build
+# Runs typecheck -> eslint -> 18-file Vitest suite -> vite build -> bundle-split check
+bun run check
 ```
 
 Real-provider smoke checks (skipped safely when env vars are unset):
@@ -132,7 +130,7 @@ console.log(finished.command.status, finished.command.exitCode);
 
 ## Deployment (Convex + Vercel)
 
-Static hosting (`bun install --frozen-lockfile`), strict security headers (`Content-Security-Policy`, `Strict-Transport-Security`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`), and SPA fallback routing for `/`, `/console`, `/race`, and `/routing` are configured in [`vercel.json`](vercel.json) with upload exclusions in [`.vercelignore`](.vercelignore), serving Vite's `dist/` build output.
+Static hosting (`bun install --frozen-lockfile`), strict security headers (`Content-Security-Policy`, `Strict-Transport-Security`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`), and SPA fallback routing for `/`, `/console`, `/race`, `/routing`, and `/docs/*` are configured in [`vercel.json`](vercel.json) with upload exclusions in [`.vercelignore`](.vercelignore), serving Vite's `dist/` build output.
 
 1. Deploy Convex functions, seed providers, and sync production Convex environment variables:
 

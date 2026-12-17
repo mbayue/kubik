@@ -2,6 +2,7 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
+@import "@fontsource-variable/jetbrains-mono";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -12,8 +13,8 @@
   --font-sans:
     "Geist Variable", "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono:
-    "JetBrains Mono", Consolas, "Courier New", ui-monospace, SFMono-Regular,
-    monospace;
+    "JetBrains Mono Variable", "JetBrains Mono", Consolas, "Courier New",
+    ui-monospace, SFMono-Regular, monospace;
   --color-ring: var(--ring);
   --color-input: var(--input);
   --color-border: var(--border);
@@ -951,4 +952,34 @@
   .core-header .core-brand svg {
     display: none;
   }
+}
+
+.core-docs-method {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 3.1rem;
+  border-radius: 5px;
+  border: 1px solid var(--core-line);
+  padding: 0.15rem 0.45rem;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.core-docs-method[data-method="GET"] {
+  color: var(--status-ok);
+  background: var(--core-paper);
+}
+
+.core-docs-method[data-method="POST"] {
+  color: var(--core-accent);
+  background: var(--core-segment-active-bg);
+  border-color: var(--core-segment-active-border);
+}
+
+.core-docs-method[data-method="PUT"] {
+  color: var(--status-warn);
+  background: var(--core-paper);
 }

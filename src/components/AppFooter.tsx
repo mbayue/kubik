@@ -1,21 +1,11 @@
 import { KubikLogo } from "@/components/KubikLogo";
-import type { AppView } from "@/components/TopNav";
+import { WORKSPACE_NAV_ITEMS, type AppView } from "@/lib/navigation";
 
 export interface AppFooterProps {
   activeView: AppView;
   onNavigate: (view: AppView) => void;
   onOpenByok: () => void;
 }
-
-const FOOTER_LINKS: ReadonlyArray<{
-  view: Exclude<AppView, "landing">;
-  href: string;
-  label: string;
-}> = [
-  { view: "console", href: "/console", label: "Mission Control" },
-  { view: "race", href: "/race", label: "Race Playground" },
-  { view: "routing", href: "/routing", label: "Routing & SDK" },
-];
 
 /** Persistent Core print-lab footer shared across `/` and all workspace views. */
 export function AppFooter({
@@ -47,7 +37,7 @@ export function AppFooter({
           aria-label="Footer navigation"
           className="flex flex-wrap items-center gap-1.5"
         >
-          {FOOTER_LINKS.map((item) => {
+          {WORKSPACE_NAV_ITEMS.map((item) => {
             const active = activeView === item.view;
             return (
               <a

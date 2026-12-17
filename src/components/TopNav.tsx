@@ -5,9 +5,10 @@ import {
   SunIcon,
 } from "lucide-react";
 import { KubikLogo } from "@/components/KubikLogo";
+import { WORKSPACE_NAV_ITEMS, type AppView } from "@/lib/navigation";
 import type { KubikTheme } from "@/lib/theme";
 
-export type AppView = "landing" | "console" | "race" | "routing";
+export type { AppView };
 
 interface TopNavProps {
   theme: KubikTheme;
@@ -17,12 +18,6 @@ interface TopNavProps {
   byokCount: number;
   onOpenByok: () => void;
 }
-
-const NAV_ITEMS: Array<{ view: AppView; href: string; label: string }> = [
-  { view: "console", href: "/console", label: "Mission Control" },
-  { view: "race", href: "/race", label: "Race Playground" },
-  { view: "routing", href: "/routing", label: "Routing & SDK" },
-];
 
 /** Persistent application header aligned with the Core print-lab visual language. */
 export function TopNav({
@@ -60,9 +55,9 @@ export function TopNav({
 
         <nav
           aria-label="Primary"
-          className="order-3 flex w-full items-center justify-between gap-2 sm:justify-start sm:gap-5 border-t border-[var(--core-line)] pt-1.5 pb-1 md:order-2 md:mr-auto md:ml-3 lg:ml-[5.5vw] md:w-auto md:gap-4 lg:gap-[2.6vw] md:overflow-visible md:border-t-0 md:py-0"
+          className="order-3 flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-0.5 border-t border-[var(--core-line)] pt-1.5 pb-1 sm:justify-start sm:gap-5 md:order-2 md:mr-auto md:ml-3 md:w-auto md:flex-nowrap md:gap-4 md:overflow-visible md:border-t-0 md:py-0 lg:ml-[5.5vw] lg:gap-[2.6vw]"
         >
-          {NAV_ITEMS.map((item) => {
+          {WORKSPACE_NAV_ITEMS.map((item) => {
             if (isLanding && item.view === "console") {
               return (
                 <a
