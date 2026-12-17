@@ -87,9 +87,21 @@ export function isActiveRunStatus(status: Doc<"runs">["status"]): boolean {
   return status === "queued" || status === "booting" || status === "running";
 }
 
+/** Format a human-readable label for a stateful session status. */
+export function formatSessionStatusLabel(
+  status: Doc<"sessions">["status"],
+  failureClass: Doc<"sessions">["failureClass"],
+): string {
+  if (status === "timed_out" && failureClass === null) {
+    return "TTL expired";
+  }
+  return status.replace("_", " ");
+}
+
 /** Return the CSS variable representing the color for a stateful session status. */
 export function sessionStatusColor(
   status: Doc<"sessions">["status"],
+  failureClass?: Doc<"sessions">["failureClass"],
 ): string {
   switch (status) {
     case "ready":
@@ -100,9 +112,10 @@ export function sessionStatusColor(
       return "var(--status-warn)";
     case "closed":
       return "var(--core-mute)";
+    case "timed_out":
+      return failureClass === null ? "var(--status-warn)" : "var(--status-err)";
     case "failed":
     case "killed":
-    case "timed_out":
       return "var(--status-err)";
   }
 }

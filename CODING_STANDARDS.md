@@ -16,6 +16,6 @@ Judgement-call engineering conventions not already enforced by TypeScript, ESLin
 ## Convex & Sandbox Provider Discipline
 
 - **File storage MIME types:** Route all session relay uploads/downloads through `storeRelayBlob` in [`convex/relayStorage.ts`](convex/relayStorage.ts) so Convex Node storage fetches always receive an explicit `Content-Type`.
-- **Failure boundaries:** Fail over only on `infra` errors during boot (`setup` auth/spec mistakes fail immediately; `command` exits never re-run on another Provider). Keep `byokOnly: true` isolated from shared server env vars and cooldown writes.
+- **Failure boundaries:** Fail over only on `infra` errors during boot (`setup` auth/spec mistakes fail immediately; `command` exits never re-run on another Provider). Isolate `byokOnly: true` and fault-injected attempts from shared server env vars and from both failure and success cooldown/metric writes.
 - **Portable sandbox paths:** Multi-provider scripts, quickstarts, and tests must write under `/tmp/...` rather than assuming `/workspace`, because Providers such as InstaBox run machines as non-root `uid=1000(user)`.
 - **Security hygiene:** Never read or log `.env.local`, `.env.convex`, BYOK secrets, or `ownerSecret`. Keep all Sentry `beforeSend` / `scrubPayload` redaction helpers in sync when adding new key prefixes or BYOK fields.

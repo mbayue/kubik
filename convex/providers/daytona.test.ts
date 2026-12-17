@@ -257,6 +257,9 @@ describe("Daytona adapter (Ticket 05)", () => {
     const refreshActivityMock = vi.fn(async () => {});
     const uploadFileMock = vi.fn(async () => {});
     const createFolderMock = vi.fn(async () => {});
+    const executeSessionCommandMock = vi.fn(async () => ({
+      cmdId: "dt-cmd-9",
+    }));
 
     let cmdDone = false;
     const fakeSandbox: DaytonaSandboxLike = {
@@ -264,7 +267,7 @@ describe("Daytona adapter (Ticket 05)", () => {
       process: {
         executeCommand: vi.fn(async () => ({ exitCode: 0, result: "" })),
         createSession: vi.fn(async () => {}),
-        executeSessionCommand: vi.fn(async () => ({ cmdId: "dt-cmd-9" })),
+        executeSessionCommand: executeSessionCommandMock,
         getSessionCommand: vi.fn(async () => (cmdDone ? { exitCode: 0 } : {})),
         getSessionCommandLogs: vi.fn(async () => ({
           stdout: cmdDone ? "step1 🚀\nstep2 ok\n" : "step1 🚀",
@@ -321,6 +324,28 @@ describe("Daytona adapter (Ticket 05)", () => {
     expect(new TextDecoder().decode(readBytes)).toBe("hello file");
 
     const started = await connected.startDetached("echo step1", { cmdId: "c1" });
+    expect(executeSessionCommandMock).toHaveBeenLastCalledWith(
+      expect.any(String),
+      {
+        command: "(\necho step1\n)",
+        runAsync: true,
+      },
+      0,
+    );
+
+    await connected.startDetached("echo 'bg' && exit 0", {
+      cmdId: "c2",
+      cwd: "/tmp/work",
+    });
+    expect(executeSessionCommandMock).toHaveBeenLastCalledWith(
+      expect.any(String),
+      {
+        command: "(\ncd '/tmp/work' && (\necho 'bg' && exit 0\n)\n)",
+        runAsync: true,
+      },
+      0,
+    );
+
     const poll1 = await connected.pollDetached(started.remoteCommandRef, {
       stdoutOffset: 0,
       stderrOffset: 0,

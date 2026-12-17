@@ -10,6 +10,7 @@ export default defineConfig([
   {
     ignores: [
       "dist",
+      "packages/sdk/dist",
       "eslint.config.js",
       "convex/_generated",
       "postcss.config.js",

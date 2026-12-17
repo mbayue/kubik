@@ -1,0 +1,733 @@
+import { KubikError } from "../errors.ts";
+import {
+  estimateRunCostUsd,
+  ProviderAdapterError,
+  type FailureClass,
+  type ProviderId,
+  type SandboxHandle,
+} from "../providers/adapter.ts";
+import { raceCreateWithDeadline } from "../providers/deadline.ts";
+import {
+  computeRoutePreview,
+  type RoutePreviewResult,
+} from "../routing/engine.ts";
+import type { RunsOperations } from "../runs.ts";
+import type {
+  AttemptInfo,
+  KillRunResult,
+  ProviderInfo,
+  RaceCreated,
+  RaceDetail,
+  RaceLaneDetail,
+  RaceOptions,
+  RaceStatus,
+  RoutePreview,
+  RoutePreviewOptions,
+  RunDetail,
+  RunInfo,
+  RunLogEntry,
+  RunOptions,
+  RunSubmitted,
+  SandboxLeaseInfo,
+} from "../types.ts";
+import {
+  MAX_STORED_LOGS,
+  type StandaloneState,
+  type StoredRun,
+} from "./state.ts";
+
+const DEFAULT_TIMEOUT_SECONDS = 30;
+const MIN_TIMEOUT_SECONDS = 5;
+const MAX_TIMEOUT_SECONDS = 60;
+
+function isTerminalRunStatus(status: RunInfo["status"]): boolean {
+  return (
+    status === "succeeded" ||
+    status === "failed" ||
+    status === "killed" ||
+    status === "timed_out"
+  );
+}
+
+function clampRunTimeoutSeconds(raw?: number): number {
+  if (raw === undefined || !Number.isFinite(raw)) {
+    return DEFAULT_TIMEOUT_SECONDS;
+  }
+  return Math.min(
+    MAX_TIMEOUT_SECONDS,
+    Math.max(MIN_TIMEOUT_SECONDS, Math.round(raw)),
+  );
+}
+
+function appendRunLog(
+  stored: StoredRun,
+  stream: RunLogEntry["stream"],
+  text: string,
+  attemptId: string | null,
+): void {
+  const seq = stored.nextSeq;
+  stored.nextSeq += 1;
+  const now = Date.now();
+  stored.logs.push({
+    _id: `${stored.run._id}_log_${seq}`,
+    _creationTime: now,
+    runId: stored.run._id,
+    attemptId,
+    seq,
+    stream,
+    text,
+    ts: now,
+  });
+  if (stored.logs.length > MAX_STORED_LOGS) {
+    stored.logs.shift();
+  }
+}
+
+function buildRunDetail(stored: StoredRun, afterSeq?: number): RunDetail {
+  const threshold = afterSeq ?? -1;
+  const logs =
+    afterSeq !== undefined
+      ? stored.logs.filter((entry) => entry.seq > threshold)
+      : [...stored.logs];
+  return {
+    run: { ...stored.run },
+    attempts: stored.attempts.map((a) => ({ ...a })),
+    logs,
+    leases: stored.leases.map((l) => ({ ...l })),
+    nextAfterSeq: stored.nextSeq - 1,
+  };
+}
+
+function compareBySpeed(a: RunInfo, b: RunInfo): number {
+  const totalA = a.bootMs + a.execMs;
+  const totalB = b.bootMs + b.execMs;
+  if (totalA !== totalB) return totalA - totalB;
+  if (a.costUsd !== b.costUsd) return a.costUsd - b.costUsd;
+  return (a.selectedProvider ?? "").localeCompare(b.selectedProvider ?? "");
+}
+
+function compareByCost(a: RunInfo, b: RunInfo): number {
+  if (a.costUsd !== b.costUsd) return a.costUsd - b.costUsd;
+  const totalA = a.bootMs + a.execMs;
+  const totalB = b.bootMs + b.execMs;
+  if (totalA !== totalB) return totalA - totalB;
+  return (a.selectedProvider ?? "").localeCompare(b.selectedProvider ?? "");
+}
+
+/** Creates in-process provider, routing, run, and race operations. */
+export function createStandaloneRunsOperations(
+  state: StandaloneState,
+  defaultWaitTimeoutMs: number,
+): RunsOperations {
+  async function providers(): Promise<ProviderInfo[]> {
+    return state.listProviders();
+  }
+
+  function computePreview(opts: RoutePreviewOptions = {}): RoutePreviewResult {
+    return computeRoutePreview({
+      providers: state.routingSnapshots(),
+      policy: {
+        strategy: opts.policy ?? state.policy.strategy,
+        chain: state.policy.chain,
+        quickFallbackMs: state.policy.quickFallbackMs,
+      },
+      pinnedProvider: opts.provider ?? null,
+      expectedSeconds: opts.expectedSeconds,
+    });
+  }
+
+  async function routePreview(
+    opts: RoutePreviewOptions = {},
+  ): Promise<RoutePreview> {
+    return computePreview(opts);
+  }
+
+  async function executeCandidates(
+    stored: StoredRun,
+    candidates: ProviderId[],
+    quickFallbackMs: number | null,
+    timeoutSeconds: number,
+    onStdout?: (chunk: string) => void,
+    onStderr?: (chunk: string) => void,
+  ): Promise<void> {
+    const pendingTimeoutKills: Array<Promise<void>> = [];
+
+    try {
+      for (let idx = 0; idx < candidates.length; idx++) {
+        if (
+          stored.run.cancelRequestedAt !== null ||
+          isTerminalRunStatus(stored.run.status)
+        ) {
+          return;
+        }
+
+        const providerId = candidates[idx];
+        const attemptNumber = idx + 1;
+        const hasMoreCandidates = idx < candidates.length - 1;
+        const adapter = state.adapters[providerId];
+        const fault = state.getFault(providerId);
+        const attemptId = `${stored.run._id}_att_${attemptNumber}`;
+        const attemptStartedAt = Date.now();
+
+        const attempt: AttemptInfo = {
+          _id: attemptId,
+          _creationTime: attemptStartedAt,
+          runId: stored.run._id,
+          attemptNumber,
+          providerId,
+          status: "booting",
+          bootMs: 0,
+          execMs: 0,
+          costUsd: 0,
+          exitCode: null,
+          failureClass: null,
+          errorMessage: null,
+          sandboxRef: null,
+          startedAt: attemptStartedAt,
+          completedAt: null,
+        };
+        stored.attempts.push(attempt);
+        stored.run.status = "booting";
+        stored.run.selectedProvider = providerId;
+        appendRunLog(
+          stored,
+          "system",
+          `Attempt ${attemptNumber}: booting ${adapter.descriptor.name}`,
+          attemptId,
+        );
+
+        let handle: SandboxHandle | null = null;
+        let lease: SandboxLeaseInfo | null = null;
+        let bootMs = 0;
+        let execStartedAt = 0;
+        let shouldFailover = false;
+
+        try {
+          handle = await raceCreateWithDeadline({
+            providerId,
+            providerName: adapter.descriptor.name,
+            spec: {
+              runId: stored.run._id,
+              attemptNumber,
+              timeoutSeconds,
+              faultMode: fault.faultMode,
+              faultSlowBootMs: fault.faultSlowBootMs,
+            },
+            quickFallbackMs: hasMoreCandidates ? quickFallbackMs : null,
+            timeoutLabel: "Boot",
+            cancelSignal: stored.cancelController.signal,
+            create: (specWithSignal) =>
+              adapter.create(specWithSignal, state.credentials),
+            onTimeoutKill: (killPromise) => {
+              pendingTimeoutKills.push(killPromise);
+            },
+          });
+
+          bootMs = Math.max(1, Date.now() - attemptStartedAt);
+          attempt.bootMs = bootMs;
+          attempt.sandboxRef = handle.nativeId;
+          stored.activeHandle = handle;
+
+          const now = Date.now();
+          lease = {
+            _id: `${attemptId}_lease`,
+            _creationTime: now,
+            ownerKind: "attempt",
+            runId: stored.run._id,
+            attemptId,
+            providerId,
+            sandboxRef: handle.nativeId,
+            status: "active",
+            createdAt: now,
+            expiresAt: now + timeoutSeconds * 1000,
+            reapedAt: null,
+          };
+          stored.leases.push(lease);
+          state.adjustLeases(providerId, 1);
+
+          if (stored.run.cancelRequestedAt !== null) {
+            attempt.status = "killed";
+            attempt.completedAt = Date.now();
+            stored.run.status = "killed";
+            stored.run.completedAt = attempt.completedAt;
+            return;
+          }
+
+          attempt.status = "running";
+          stored.run.status = "running";
+          stored.run.bootMs = bootMs;
+
+          execStartedAt = Date.now();
+          const execRes = await handle.exec(stored.run.command, {
+            timeoutSeconds,
+            onStdout: (chunk) => {
+              appendRunLog(stored, "stdout", chunk, attemptId);
+              onStdout?.(chunk);
+            },
+            onStderr: (chunk) => {
+              appendRunLog(stored, "stderr", chunk, attemptId);
+              onStderr?.(chunk);
+            },
+          });
+
+          if (
+            stored.run.cancelRequestedAt !== null ||
+            isTerminalRunStatus(stored.run.status)
+          ) {
+            attempt.status = "killed";
+            attempt.completedAt = Date.now();
+            return;
+          }
+
+          const execMs = Math.max(1, execRes.durationMs);
+          const costUsd = estimateRunCostUsd(adapter.descriptor, bootMs + execMs);
+          const isSuccess = execRes.exitCode === 0;
+          const completedAt = Date.now();
+
+          attempt.execMs = execMs;
+          attempt.costUsd = costUsd;
+          attempt.exitCode = execRes.exitCode;
+          attempt.status = isSuccess ? "succeeded" : "failed";
+          attempt.failureClass = isSuccess ? null : "command";
+          attempt.errorMessage = isSuccess
+            ? null
+            : `Process exited with code ${execRes.exitCode}`;
+          attempt.completedAt = completedAt;
+
+          stored.run.execMs = execMs;
+          stored.run.costUsd += costUsd;
+          stored.run.exitCode = execRes.exitCode;
+          stored.run.failureClass = attempt.failureClass;
+          stored.run.errorMessage = attempt.errorMessage;
+          stored.run.status = attempt.status;
+          stored.run.completedAt = completedAt;
+
+          state.recordSuccess(providerId, bootMs, execMs, {
+            skipMetrics:
+              Boolean(state.credentials?.byokOnly) || fault.faultMode !== "none",
+          });
+          return;
+        } catch (error) {
+          const now = Date.now();
+          const finalBootMs = bootMs || Math.max(1, now - attemptStartedAt);
+          if (stored.run.cancelRequestedAt !== null) {
+            attempt.status = "killed";
+            attempt.bootMs = finalBootMs;
+            attempt.completedAt = now;
+            return;
+          }
+
+          const failureClass: FailureClass =
+            error instanceof ProviderAdapterError ? error.failureClass : "infra";
+          const message =
+            error instanceof Error ? error.message : "Sandbox execution failed";
+          const ranExec = execStartedAt > 0 && bootMs > 0;
+          const measuredExecMs = ranExec ? Math.max(1, now - execStartedAt) : 0;
+          const measuredCostUsd = ranExec
+            ? estimateRunCostUsd(adapter.descriptor, finalBootMs + measuredExecMs)
+            : 0;
+
+          appendRunLog(stored, "stderr", message, attemptId);
+
+          if (failureClass === "infra") {
+            state.recordInfraFailure(providerId, {
+              skipCooldown:
+                Boolean(state.credentials?.byokOnly) ||
+                fault.faultMode !== "none",
+            });
+          }
+
+          attempt.status = "failed";
+          attempt.bootMs = finalBootMs;
+          attempt.execMs = measuredExecMs;
+          attempt.costUsd = measuredCostUsd;
+          attempt.failureClass = failureClass;
+          attempt.errorMessage = message;
+          attempt.completedAt = now;
+
+          stored.run.bootMs = finalBootMs;
+          stored.run.execMs = measuredExecMs;
+          stored.run.costUsd += measuredCostUsd;
+
+          shouldFailover =
+            failureClass === "infra" &&
+            hasMoreCandidates &&
+            stored.run.cancelRequestedAt === null;
+
+          if (!shouldFailover && !isTerminalRunStatus(stored.run.status)) {
+            stored.run.status = "failed";
+            stored.run.failureClass = failureClass;
+            stored.run.errorMessage = message;
+            stored.run.completedAt = now;
+          }
+        } finally {
+          const shouldKillHere = stored.activeHandle === handle;
+          if (shouldKillHere) {
+            stored.activeHandle = null;
+          }
+          if (handle && (shouldKillHere || attempt.sandboxRef === null)) {
+            await handle.kill().catch(() => {});
+          }
+          if (lease && lease.status === "active") {
+            state.adjustLeases(providerId, -1);
+            lease.status =
+              stored.run.cancelRequestedAt !== null ? "killed" : "released";
+            appendRunLog(
+              stored,
+              "system",
+              lease.status === "killed" ? "Lease killed" : "Lease released",
+              attemptId,
+            );
+          }
+        }
+
+        if (!shouldFailover) {
+          break;
+        }
+      }
+    } finally {
+      if (pendingTimeoutKills.length > 0) {
+        await Promise.allSettled(pendingTimeoutKills);
+      }
+      if (!isTerminalRunStatus(stored.run.status)) {
+        stored.run.status =
+          stored.run.cancelRequestedAt !== null ? "killed" : "failed";
+        stored.run.completedAt = stored.run.completedAt ?? Date.now();
+      }
+      stored.resolveCompletion(buildRunDetail(stored));
+    }
+  }
+
+  function startRun(
+    opts: RunOptions,
+    raceId: string | null,
+  ): { stored: StoredRun; deduplicated: boolean } {
+    const trimmedKey = opts.idempotencyKey?.trim();
+    if (trimmedKey && !raceId) {
+      const existingId = state.idempotency.get(`run:${trimmedKey}`);
+      const existing = existingId ? state.runs.get(existingId) : undefined;
+      if (existing) {
+        return { stored: existing, deduplicated: true };
+      }
+    }
+
+    const command = opts.command.trim();
+    if (!command) {
+      throw new KubikError(400, "bad_request", "Command cannot be empty", false);
+    }
+
+    const preview = computePreview({
+      provider: opts.provider ?? null,
+      policy: opts.policy,
+      expectedSeconds: opts.timeoutSeconds,
+    });
+    if (preview.candidates.length === 0) {
+      throw new KubikError(503, "no_eligible_provider", preview.reason, true);
+    }
+
+    const timeoutSeconds = clampRunTimeoutSeconds(opts.timeoutSeconds);
+    const now = Date.now();
+    const runId = state.nextId("run");
+
+    let resolveCompletion!: (detail: RunDetail) => void;
+    const completionPromise = new Promise<RunDetail>((resolve) => {
+      resolveCompletion = resolve;
+    });
+
+    const runInfo: RunInfo = {
+      _id: runId,
+      _creationTime: now,
+      source: "sdk",
+      ...(opts.visibility ? { visibility: opts.visibility } : {}),
+      command,
+      runtime: opts.runtime ?? "bash",
+      policyUsed: opts.provider
+        ? `pinned:${opts.provider}`
+        : preview.strategy,
+      pinnedProvider: opts.provider ?? null,
+      selectedProvider: preview.providerId,
+      raceId,
+      isByok: Boolean(state.credentials?.byokOnly),
+      status: "queued",
+      bootMs: 0,
+      execMs: 0,
+      costUsd: 0,
+      exitCode: null,
+      failureClass: null,
+      errorMessage: null,
+      cancelRequestedAt: null,
+      ttlDeadlineAt: now + timeoutSeconds * 1000,
+      createdAt: now,
+      completedAt: null,
+    };
+
+    const stored: StoredRun = {
+      run: runInfo,
+      attempts: [],
+      logs: [],
+      leases: [],
+      nextSeq: 1,
+      activeHandle: null,
+      cancelController: new AbortController(),
+      completionPromise,
+      resolveCompletion,
+    };
+
+    state.runs.set(runId, stored);
+    state.pruneRuns();
+    if (trimmedKey && !raceId) {
+      state.idempotency.set(`run:${trimmedKey}`, runId);
+    }
+
+    const candidates = preview.candidates.map((c) => c.providerId);
+    queueMicrotask(() => {
+      void executeCandidates(
+        stored,
+        candidates,
+        preview.quickFallbackMs,
+        timeoutSeconds,
+        opts.onStdout,
+        opts.onStderr,
+      ).catch(() => {});
+    });
+
+    return { stored, deduplicated: false };
+  }
+
+  function run(opts: RunOptions & { wait: false }): Promise<RunSubmitted>;
+  function run(opts: RunOptions & { wait?: true }): Promise<RunDetail>;
+  function run(opts: RunOptions): Promise<RunSubmitted | RunDetail>;
+  async function run(opts: RunOptions): Promise<RunSubmitted | RunDetail> {
+    const { stored, deduplicated } = startRun(opts, null);
+
+    if (opts.wait === false) {
+      return {
+        runId: stored.run._id,
+        status: stored.run.status,
+        deduplicated,
+      };
+    }
+
+    const waitMs = Math.max(0, opts.waitTimeoutMs ?? defaultWaitTimeoutMs);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        stored.completionPromise,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            reject(
+              new KubikError(
+                504,
+                "timeout",
+                "Timed out waiting for Kubik run completion",
+                true,
+              ),
+            );
+          }, waitMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  async function getRun(
+    runId: string,
+    opts?: { afterSeq?: number },
+  ): Promise<RunDetail> {
+    const stored = state.runs.get(runId);
+    if (!stored) {
+      throw new KubikError(404, "not_found", "Run not found", false);
+    }
+    return buildRunDetail(stored, opts?.afterSeq);
+  }
+
+  async function kill(runId: string): Promise<KillRunResult> {
+    const stored = state.runs.get(runId);
+    if (!stored) {
+      throw new KubikError(404, "not_found", "Run not found", false);
+    }
+    if (isTerminalRunStatus(stored.run.status)) {
+      return {
+        runId,
+        status: stored.run.status,
+        alreadyTerminal: true,
+      };
+    }
+
+    const killedAt = Date.now();
+    stored.run.cancelRequestedAt = killedAt;
+    stored.run.status = "killed";
+    stored.run.completedAt = stored.run.completedAt ?? killedAt;
+    stored.cancelController.abort();
+    const handleToKill = stored.activeHandle;
+    stored.activeHandle = null;
+    await handleToKill?.kill().catch(() => {});
+    for (const lease of stored.leases) {
+      if (lease.status === "active") {
+        lease.status = "killed";
+        state.adjustLeases(lease.providerId, -1);
+        appendRunLog(
+          stored,
+          "system",
+          "Lease killed",
+          lease.attemptId ?? null,
+        );
+      }
+    }
+    stored.resolveCompletion(buildRunDetail(stored));
+    return {
+      runId,
+      status: "killed",
+      alreadyTerminal: false,
+    };
+  }
+
+  async function race(opts: RaceOptions): Promise<RaceCreated> {
+    const trimmedKey = opts.idempotencyKey?.trim();
+    if (trimmedKey) {
+      const existingId = state.idempotency.get(`race:${trimmedKey}`);
+      const existing = existingId ? state.races.get(existingId) : undefined;
+      if (existing) {
+        return {
+          raceId: existing.race._id,
+          runIds: [...existing.race.runIds],
+          deduplicated: true,
+        };
+      }
+    }
+
+    const command = opts.command.trim();
+    if (!command) {
+      throw new KubikError(400, "invalid_request", "Command cannot be empty", false);
+    }
+
+    const uniqueProviders = [...new Set(opts.providers)];
+    if (uniqueProviders.length < 2 || uniqueProviders.length > 4) {
+      throw new KubikError(
+        400,
+        "invalid_request",
+        "Race requires 2 to 4 distinct providers",
+        false,
+      );
+    }
+
+    for (const pid of uniqueProviders) {
+      const adapter = state.adapters[pid];
+      if (!adapter.configured(state.credentials)) {
+        throw new KubikError(
+          422,
+          "no_provider",
+          `Provider "${adapter.descriptor.name}" is not configured`,
+          false,
+        );
+      }
+    }
+
+    const raceId = state.nextId("race");
+    const runIds: string[] = [];
+    for (const providerId of uniqueProviders) {
+      const { stored } = startRun(
+        {
+          command,
+          runtime: opts.runtime,
+          provider: providerId,
+          timeoutSeconds: opts.timeoutSeconds,
+          visibility: opts.visibility,
+          wait: false,
+        },
+        raceId,
+      );
+      runIds.push(stored.run._id);
+    }
+
+    const now = Date.now();
+    state.races.set(raceId, {
+      race: {
+        _id: raceId,
+        _creationTime: now,
+        source: "sdk",
+        ...(opts.visibility ? { visibility: opts.visibility } : {}),
+        command,
+        runtime: opts.runtime ?? "bash",
+        presetId: opts.presetId ?? null,
+        providerIds: uniqueProviders,
+        runIds,
+        createdAt: now,
+      },
+    });
+    state.pruneRaces();
+    if (trimmedKey) {
+      state.idempotency.set(`race:${trimmedKey}`, raceId);
+    }
+
+    return {
+      raceId,
+      runIds,
+      deduplicated: false,
+    };
+  }
+
+  async function getRace(raceId: string): Promise<RaceDetail> {
+    const storedRace = state.races.get(raceId);
+    if (!storedRace) {
+      throw new KubikError(404, "not_found", "Race not found", false);
+    }
+
+    const lanes: RaceLaneDetail[] = [];
+    for (const runId of storedRace.race.runIds) {
+      const runRecord = state.runs.get(runId);
+      if (!runRecord) continue;
+      lanes.push({
+        run: { ...runRecord.run },
+        attempts: runRecord.attempts.map((a) => ({ ...a })),
+        logs: [...runRecord.logs],
+        leases: runRecord.leases.map((l) => ({ ...l })),
+      });
+    }
+
+    const childRuns = lanes.map((lane) => lane.run);
+    const hasActive = childRuns.some((r) => !isTerminalRunStatus(r.status));
+    const succeeded = childRuns.filter((r) => r.status === "succeeded");
+    const completedCount = childRuns.filter((r) =>
+      isTerminalRunStatus(r.status),
+    ).length;
+
+    const status: RaceStatus = hasActive
+      ? "running"
+      : succeeded.length > 0
+        ? "completed"
+        : "failed";
+
+    const fastestRun =
+      succeeded.length > 0 ? [...succeeded].sort(compareBySpeed)[0] : null;
+    const cheapestRun =
+      succeeded.length > 0 ? [...succeeded].sort(compareByCost)[0] : null;
+
+    return {
+      race: { ...storedRace.race },
+      status,
+      fastestRunId: fastestRun?._id ?? null,
+      fastestProviderId:
+        fastestRun?.selectedProvider ?? fastestRun?.pinnedProvider ?? null,
+      cheapestRunId: cheapestRun?._id ?? null,
+      cheapestProviderId:
+        cheapestRun?.selectedProvider ?? cheapestRun?.pinnedProvider ?? null,
+      completedCount,
+      totalCount: childRuns.length,
+      lanes,
+    };
+  }
+
+  return {
+    providers,
+    routePreview,
+    run,
+    getRun,
+    kill,
+    race,
+    getRace,
+  };
+}

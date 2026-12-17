@@ -1,0 +1,1082 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createKubikClient,
+  PROVIDER_CATALOG,
+  ProviderAdapterError,
+  type DetachedPollOptions,
+  type DetachedPollResult,
+  type ExecOptions,
+  type ExecResult,
+  type ProviderCredentials,
+  type ProviderId,
+  type ProviderRegistry,
+  type SandboxCreateSpec,
+  type SandboxHandle,
+  type SandboxProviderAdapter,
+  type SessionCreateSpec,
+  type SessionSandboxHandle,
+} from "./index.ts";
+import { importOptionalPackage } from "./providers/env.ts";
+import { createRemoteKubikClient } from "./remote.ts";
+import {
+  createStandaloneClient,
+  DEFAULT_POLL_INTERVAL_MS,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  DEFAULT_SESSION_WAIT_TIMEOUT_MS,
+  DEFAULT_WAIT_TIMEOUT_MS,
+} from "./standalone/index.ts";
+import { createStandaloneRunsOperations } from "./standalone/runs.ts";
+import { createStandaloneState } from "./standalone/state.ts";
+import { captureKubikError, jsonRes, makeFetchMock } from "./testHelpers.ts";
+
+interface MockAdapterHooks {
+  configured?: boolean | ((creds?: ProviderCredentials) => boolean);
+  create?: (
+    spec: SandboxCreateSpec,
+    creds?: ProviderCredentials,
+  ) => Promise<SandboxHandle>;
+  exec?: (command: string, opts: ExecOptions) => Promise<ExecResult>;
+  createSessionSandbox?: (
+    spec: SessionCreateSpec,
+    creds?: ProviderCredentials,
+  ) => Promise<SessionSandboxHandle>;
+}
+
+function makeMockRegistry(
+  hooks: Partial<Record<ProviderId, MockAdapterHooks>> = {},
+) {
+  const createCalls: Array<{ providerId: ProviderId; runId: string }> = [];
+  const killCalls: string[] = [];
+
+  function makeAdapter(id: ProviderId): SandboxProviderAdapter {
+    const descriptor = PROVIDER_CATALOG.find((p) => p.id === id)!;
+    const h = hooks[id];
+    return {
+      descriptor,
+      configured(creds) {
+        if (typeof h?.configured === "function") return h.configured(creds);
+        if (typeof h?.configured === "boolean") return h.configured;
+        return Boolean(h);
+      },
+      async create(spec, creds) {
+        createCalls.push({ providerId: id, runId: spec.runId });
+        if (h?.create) {
+          return await h.create(spec, creds);
+        }
+        const nativeId = `${id}_${spec.runId}_${spec.attemptNumber}`;
+        return {
+          nativeId,
+          async exec(command, opts) {
+            if (h?.exec) return await h.exec(command, opts);
+            opts.onStdout?.(`out:${id}:${command}\n`);
+            return {
+              exitCode: 0,
+              stdout: `out:${id}:${command}\n`,
+              stderr: "",
+              durationMs: 12,
+            };
+          },
+          async kill() {
+            killCalls.push(nativeId);
+          },
+        };
+      },
+      async killByRef(ref) {
+        killCalls.push(ref);
+      },
+      createSessionSandbox: h?.createSessionSandbox,
+    };
+  }
+
+  const adapters: ProviderRegistry = {
+    daytona: makeAdapter("daytona"),
+    blaxel: makeAdapter("blaxel"),
+    instabox: makeAdapter("instabox"),
+    boxd: makeAdapter("boxd"),
+  };
+
+  return { adapters, createCalls, killCalls };
+}
+
+describe("kubik-sdk standalone unified mode", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("enters standalone mode when baseUrl/apiKey are omitted and still validates partial remote options", async () => {
+    const standalone = createKubikClient({ env: {} });
+    const providers = await standalone.providers();
+    expect(providers).toHaveLength(4);
+    expect(providers.every((p) => p.status === "unconfigured")).toBe(true);
+
+    const preview = await standalone.routePreview();
+    expect(preview.providerId).toBeNull();
+    expect(preview.reason).toBe("No configured providers available");
+
+    const zeroArgs = createKubikClient();
+    expect(await zeroArgs.providers()).toHaveLength(4);
+
+    // Passing only baseUrl or only apiKey still routes through remote validation.
+    expect(() =>
+      createKubikClient({
+        baseUrl: "https://kubik.example",
+      } as unknown as Parameters<typeof createKubikClient>[0]),
+    ).toThrow("KubikClientOptions.apiKey must be a non-empty string");
+
+    expect(() =>
+      createKubikClient({
+        apiKey: "kbk_only",
+      } as unknown as Parameters<typeof createKubikClient>[0]),
+    ).toThrow("KubikClientOptions.baseUrl must be a non-empty string");
+  });
+
+  it("ranks configured providers by fastest, cheapest (10% tie band), failover_chain, and pinned provider", async () => {
+    const { adapters } = makeMockRegistry({
+      daytona: { configured: true },
+      blaxel: { configured: true },
+      instabox: { configured: true },
+      boxd: { configured: false },
+    });
+
+    const kubik = createKubikClient({
+      adapters,
+      policy: {
+        strategy: "fastest",
+        chain: ["instabox", "daytona", "blaxel"],
+        quickFallbackMs: 250,
+      },
+    });
+
+    const fastest = await kubik.routePreview();
+    expect(fastest.providerId).toBe("blaxel"); // 740 + 190 = 930ms baseline
+
+    const cheapest = await kubik.routePreview({ policy: "cheapest" });
+    expect(cheapest.providerId).toBe("instabox"); // $0.034/hr lowest
+
+    const chain = await kubik.routePreview({ policy: "failover_chain" });
+    expect(chain.providerId).toBe("instabox");
+    expect(chain.quickFallbackMs).toBe(250);
+    expect(chain.candidates.map((c) => c.providerId)).toEqual([
+      "instabox",
+      "daytona",
+      "blaxel",
+    ]);
+
+    const pinned = await kubik.routePreview({ provider: "daytona" });
+    expect(pinned.providerId).toBe("daytona");
+    expect(pinned.strategy).toBe("pinned");
+  });
+
+  it("executes runs synchronously and asynchronously, streams chunks, deduplicates by idempotencyKey, filters afterSeq, and kills active runs", async () => {
+    let releaseSlowExec!: () => void;
+    const { adapters, createCalls, killCalls } = makeMockRegistry({
+      blaxel: {
+        configured: true,
+        exec: async (_command, opts) => {
+          opts.onStdout?.("chunk-1\n");
+          opts.onStderr?.("warn-1\n");
+          opts.onStdout?.("chunk-2\n");
+          return { exitCode: 0, stdout: "chunk-1\nchunk-2\n", stderr: "warn-1\n", durationMs: 18 };
+        },
+      },
+      daytona: {
+        configured: true,
+        exec: async () => {
+          await new Promise<void>((resolve) => {
+            releaseSlowExec = resolve;
+          });
+          return { exitCode: 0, stdout: "", stderr: "", durationMs: 50 };
+        },
+      },
+    });
+
+    const kubik = createKubikClient({ adapters, policy: { strategy: "fastest" } });
+
+    const out: string[] = [];
+    const err: string[] = [];
+    const done = await kubik.run({
+      command: "echo hi",
+      idempotencyKey: "run-idem-1",
+      onStdout: (c) => out.push(c),
+      onStderr: (c) => err.push(c),
+    });
+
+    expect(done.run.status).toBe("succeeded");
+    expect(done.run.selectedProvider).toBe("blaxel");
+    expect(done.run.costUsd).toBeGreaterThan(0);
+    expect(done.leases[0].status).toBe("released");
+    expect(out).toEqual(["chunk-1\n", "chunk-2\n"]);
+    expect(err).toEqual(["warn-1\n"]);
+    expect(killCalls).toContain(done.leases[0].sandboxRef);
+
+    // Idempotent replay returns existing run without booting again
+    const replay = await kubik.run({
+      command: "echo hi",
+      wait: false,
+      idempotencyKey: "run-idem-1",
+    });
+    expect(replay.runId).toBe(done.run._id);
+    expect(replay.deduplicated).toBe(true);
+    expect(createCalls).toHaveLength(1);
+
+    // Cursor filtering via getRun(..., { afterSeq })
+    const fullDetail = await kubik.getRun(done.run._id);
+    const deltaDetail = await kubik.getRun(done.run._id, { afterSeq: 2 });
+    expect(deltaDetail.logs.length).toBeLessThan(fullDetail.logs.length);
+    expect(deltaDetail.logs.every((l) => l.seq > 2)).toBe(true);
+
+    // wait: false + kill()
+    const asyncRun = await kubik.run({
+      command: "sleep 30",
+      provider: "daytona",
+      wait: false,
+    });
+    expect(asyncRun.status).toBe("queued");
+
+    // Yield one tick so create() resolves and activeHandle attaches
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const killed = await kubik.kill(asyncRun.runId);
+    expect(killed.status).toBe("killed");
+    expect(killed.alreadyTerminal).toBe(false);
+    releaseSlowExec?.();
+  });
+
+  it("enforces failover on infra errors, puts repeat-failing providers in 60s cooldown, and stops immediately on setup or command errors", async () => {
+    vi.useFakeTimers();
+    try {
+      let daytonaAttempts = 0;
+      let lateKillResolved = false;
+
+      const { adapters, createCalls } = makeMockRegistry({
+        daytona: {
+          configured: true,
+          create: async (spec) => {
+            daytonaAttempts += 1;
+            if (daytonaAttempts <= 2) {
+              throw new ProviderAdapterError("daytona", "infra", "503 upstream", 503);
+            }
+            // Slow boot to trigger quickFallbackMs stall hedge
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            return {
+              nativeId: `late_${spec.runId}`,
+              async exec() {
+                return { exitCode: 0, stdout: "ok", stderr: "", durationMs: 5 };
+              },
+              async kill() {
+                lateKillResolved = true;
+              },
+            };
+          },
+        },
+        blaxel: {
+          configured: true,
+          exec: async (command) => {
+            if (command === "exit 42") {
+              return { exitCode: 42, stdout: "", stderr: "boom", durationMs: 5 };
+            }
+            return { exitCode: 0, stdout: "fallback-ok", stderr: "", durationMs: 5 };
+          },
+        },
+        instabox: {
+          configured: true,
+          create: async () => {
+            throw new ProviderAdapterError("instabox", "setup", "bad api key", 401);
+          },
+        },
+      });
+
+      const kubik = createKubikClient({
+        adapters,
+        policy: {
+          strategy: "failover_chain",
+          chain: ["daytona", "blaxel"],
+          quickFallbackMs: 25,
+        },
+      });
+
+      // 1st infra failure fails over from daytona -> blaxel
+      const r1 = await kubik.run({ command: "echo 1" });
+      expect(r1.run.status).toBe("succeeded");
+      expect(r1.attempts.map((a) => [a.providerId, a.status])).toEqual([
+        ["daytona", "failed"],
+        ["blaxel", "succeeded"],
+      ]);
+
+      // 2nd infra failure puts daytona in 60s cooldown
+      const r2 = await kubik.run({ command: "echo 2" });
+      expect(r2.run.status).toBe("succeeded");
+      const providersAfterTwoFailures = await kubik.providers();
+      const daytonaInfo = providersAfterTwoFailures.find(
+        (p) => p.providerId === "daytona",
+      )!;
+      expect(daytonaInfo.inCooldown).toBe(true);
+      expect(daytonaInfo.status).toBe("cooldown");
+
+      const previewDuringCooldown = await kubik.routePreview();
+      expect(previewDuringCooldown.providerId).toBe("blaxel");
+
+      // Advance past 60s cooldown so daytona is eligible again, then trigger quickFallbackMs stall
+      await vi.advanceTimersByTimeAsync(61_000);
+      const stallRunPromise = kubik.run({ command: "echo stall" });
+      await vi.advanceTimersByTimeAsync(250);
+      const stallRun = await stallRunPromise;
+      expect(stallRun.run.status).toBe("succeeded");
+      expect(stallRun.run.selectedProvider).toBe("blaxel");
+      expect(lateKillResolved).toBe(true);
+
+      // Setup error fails immediately with no failover
+      const setupFail = await kubik.run({
+        command: "echo setup",
+        provider: "instabox",
+      });
+      expect(setupFail.run.status).toBe("failed");
+      expect(setupFail.run.failureClass).toBe("setup");
+      expect(setupFail.attempts).toHaveLength(1);
+
+      // Command non-zero exit never retries on another provider (fastest ranks blaxel #1, daytona #2)
+      const prevCallCount = createCalls.length;
+      const cmdFail = await kubik.run({
+        command: "exit 42",
+        policy: "fastest",
+      });
+      expect(cmdFail.run.status).toBe("failed");
+      expect(cmdFail.run.failureClass).toBe("command");
+      expect(cmdFail.run.exitCode).toBe(42);
+      expect(cmdFail.attempts).toHaveLength(1);
+      expect(createCalls.length).toBe(prevCallCount + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("races 2+ providers in parallel and computes fastest/cheapest winners", async () => {
+    const { adapters } = makeMockRegistry({
+      blaxel: {
+        configured: true,
+        exec: async () => ({
+          exitCode: 0,
+          stdout: "blaxel",
+          stderr: "",
+          durationMs: 10,
+        }),
+      },
+      instabox: {
+        configured: true,
+        exec: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+          return { exitCode: 0, stdout: "instabox", stderr: "", durationMs: 30 };
+        },
+      },
+    });
+
+    const kubik = createKubikClient({ adapters });
+
+    const invalidRace = await captureKubikError(() =>
+      kubik.race({ command: "echo 1", providers: ["blaxel"] }),
+    );
+    expect(invalidRace.status).toBe(400);
+
+    const created = await kubik.race({
+      command: "uname -s",
+      providers: ["blaxel", "instabox"],
+      idempotencyKey: "standalone-race-1",
+    });
+    expect(created.runIds).toHaveLength(2);
+
+    // Wait for both lanes to finish
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const detail = await kubik.getRace(created.raceId);
+    expect(detail.status).toBe("completed");
+    expect(detail.fastestProviderId).toBe("blaxel");
+    expect(detail.cheapestProviderId).toBe("instabox");
+    expect(detail.lanes).toHaveLength(2);
+  });
+
+  it("supports standalone sessions lifecycle: boot failover, await using settlement, exec, detached streaming/429, files/archives, renewTtl", async () => {
+    const storedFiles = new Map<string, Uint8Array>();
+    let pollStep = 0;
+
+    const makeMockSessionHandle = (nativeId: string): SessionSandboxHandle => ({
+      nativeId,
+      async exec(command) {
+        return {
+          exitCode: 0,
+          stdout: `exec:${command}`,
+          stderr: "",
+          durationMs: 8,
+        };
+      },
+      async startDetached(command) {
+        return { remoteCommandRef: `job:${command}`, pid: 101 };
+      },
+      async pollDetached(
+        _ref: string,
+        opts: DetachedPollOptions,
+      ): Promise<DetachedPollResult> {
+        pollStep += 1;
+        if (pollStep === 1) {
+          return {
+            status: "running",
+            stdoutChunk: "step-1\n",
+            stderrChunk: "",
+            nextStdoutOffset: opts.stdoutOffset + 7,
+            nextStderrOffset: opts.stderrOffset,
+          };
+        }
+        return {
+          status: "exited",
+          exitCode: 0,
+          stdoutChunk: "step-2\n",
+          stderrChunk: "warn-step\n",
+          nextStdoutOffset: opts.stdoutOffset + 7,
+          nextStderrOffset: opts.stderrOffset + 10,
+        };
+      },
+      async killDetached() {},
+      async writeFile(path, bytes) {
+        storedFiles.set(path, bytes);
+      },
+      async readFile(path) {
+        return storedFiles.get(path) ?? new Uint8Array(0);
+      },
+      async uploadArchive(dir, bytes) {
+        storedFiles.set(`archive:${dir}`, bytes);
+      },
+      async downloadArchive(dir) {
+        return storedFiles.get(`archive:${dir}`) ?? new Uint8Array([1, 2]);
+      },
+      async renewTtl(ttlSeconds) {
+        return { providerRenewed: true, note: `renewed:${ttlSeconds}` };
+      },
+      async getUsageSummary() {
+        return { costUsd: 0.012345, exact: true, currency: "usd" };
+      },
+      async kill() {},
+    });
+
+    const { adapters } = makeMockRegistry({
+      daytona: {
+        configured: true,
+        createSessionSandbox: async () => {
+          throw new ProviderAdapterError("daytona", "infra", "boot timeout", 504);
+        },
+      },
+      instabox: {
+        configured: true,
+        createSessionSandbox: async (spec) =>
+          makeMockSessionHandle(`ib_${spec.sessionId}`),
+      },
+    });
+
+    const kubik = createKubikClient({
+      adapters,
+      policy: { strategy: "failover_chain", chain: ["daytona", "instabox"] },
+      pollIntervalMs: 1,
+    });
+
+    let capturedSessionId = "";
+    {
+      await using session = await kubik.sessions.create({
+        ttlSeconds: 300,
+      });
+      capturedSessionId = session.id;
+      expect(session.info.selectedProvider).toBe("instabox");
+
+      await session.files.write("/tmp/demo.txt", "standalone-ok");
+      expect(await session.files.readText("/tmp/demo.txt")).toBe(
+        "standalone-ok",
+      );
+
+      await session.files.uploadArchive("/tmp/app", new Uint8Array([9, 8]));
+      expect(Array.from(await session.files.downloadArchive("/tmp/app"))).toEqual([
+        9, 8,
+      ]);
+
+      const traversalErr = await captureKubikError(() =>
+        session.files.write("/tmp/../escape", "bad"),
+      );
+      expect(traversalErr.status).toBe(400);
+
+      const tooBigErr = await captureKubikError(() =>
+        session.files.write("/tmp/huge.bin", new Uint8Array(26 * 1024 * 1024)),
+      );
+      expect(tooBigErr.status).toBe(413);
+      expect(tooBigErr.code).toBe("payload_too_large");
+
+      const fg = await session.exec("echo hi", { cwd: "/tmp" });
+      expect(fg.stdout).toBe("exec:echo hi");
+
+      const renewed = await session.renewTtl(600);
+      expect(renewed.providerRenewed).toBe(true);
+      expect(renewed.ttlSeconds).toBe(600);
+
+      const cmd = await session.startCommand("long-job");
+      const outChunks: string[] = [];
+      const errChunks: string[] = [];
+      const finished = await cmd.wait({
+        onStdout: (c) => outChunks.push(c),
+        onStderr: (c) => errChunks.push(c),
+      });
+      expect(finished.command.status).toBe("succeeded");
+      expect(outChunks).toEqual(["step-1\n", "step-2\n"]);
+      expect(errChunks).toEqual(["warn-step\n"]);
+
+      // Enforce 4-command concurrency limit
+      const runningCmds = await Promise.all([
+        session.startCommand("bg-1"),
+        session.startCommand("bg-2"),
+        session.startCommand("bg-3"),
+        session.startCommand("bg-4"),
+      ]);
+      const capErr = await captureKubikError(() => session.startCommand("bg-5"));
+      expect(capErr.status).toBe(429);
+      expect(capErr.code).toBe("concurrency_limit");
+      await runningCmds[0].kill();
+    }
+
+    const detailAfterDispose = await kubik.sessions.get(capturedSessionId);
+    expect(detailAfterDispose.session.status).toBe("closed");
+    expect(detailAfterDispose.session.costSettled).toBe(true);
+    expect(detailAfterDispose.session.settledCostUsd).toBe(0.012345);
+    expect(await kubik.sessions.list({ limit: 1 })).toHaveLength(1);
+  });
+
+  it("reports clear setup error when an optional provider SDK package is missing", async () => {
+    const err = await (async () => {
+      try {
+        await importOptionalPackage(
+          "@kubik-nonexistent/missing-pkg-xyz",
+          "daytona",
+          "Daytona",
+        );
+      } catch (caught) {
+        return caught;
+      }
+      throw new Error("Expected ProviderAdapterError");
+    })();
+
+    expect(err).toBeInstanceOf(ProviderAdapterError);
+    const adapterErr = err as ProviderAdapterError;
+    expect(adapterErr.providerId).toBe("daytona");
+    expect(adapterErr.failureClass).toBe("setup");
+    expect(adapterErr.message).toContain(
+      "npm install @kubik-nonexistent/missing-pkg-xyz",
+    );
+  });
+
+  it("terminates active cmd.wait() promises cleanly when session closes, kills, or TTL expires", async () => {
+    vi.useFakeTimers();
+    const { adapters } = makeMockRegistry({
+      daytona: {
+        configured: true,
+        createSessionSandbox: async (spec) => ({
+          nativeId: `dt-${spec.sessionId}`,
+          async exec() {
+            return { exitCode: 0, stdout: "", stderr: "", durationMs: 5 };
+          },
+          async startDetached(command) {
+            return { remoteCommandRef: `ref-${command}` };
+          },
+          async pollDetached(_ref, opts) {
+            return {
+              status: "running",
+              stdoutChunk: "",
+              stderrChunk: "",
+              nextStdoutOffset: opts.stdoutOffset,
+              nextStderrOffset: opts.stderrOffset,
+            };
+          },
+          async killDetached() {},
+          async writeFile() {},
+          async readFile() {
+            return new Uint8Array(0);
+          },
+          async uploadArchive() {},
+          async downloadArchive() {
+            return new Uint8Array(0);
+          },
+          async renewTtl() {
+            return { providerRenewed: false };
+          },
+          async kill() {},
+        }),
+      },
+    });
+
+    const kubik = createKubikClient({
+      adapters,
+      pollIntervalMs: 10,
+      policy: { strategy: "fastest" },
+    });
+
+    // 1. Close terminates in-flight detached wait
+    const s1 = await kubik.sessions.create({ ttlSeconds: 60 });
+    const c1 = await s1.startCommand("tail -f /dev/null");
+    const waitClose = c1.wait({ timeoutMs: 60_000 });
+    await vi.advanceTimersByTimeAsync(25);
+    await s1.close();
+    await vi.advanceTimersByTimeAsync(25);
+    const closedDetail = await waitClose;
+    expect(closedDetail.command.status).toBe("killed");
+
+    // 2. TTL expiry transitions in-flight detached wait to timed_out
+    const s2 = await kubik.sessions.create({ ttlSeconds: 60 });
+    const c2 = await s2.startCommand("sleep 999");
+    const waitTtl = c2.wait({ timeoutMs: 120_000 });
+    await vi.advanceTimersByTimeAsync(60_050);
+    const timedOutDetail = await waitTtl;
+    expect(timedOutDetail.command.status).toBe("timed_out");
+    expect(timedOutDetail.command.errorMessage).toBe("Parent session TTL expired");
+  });
+
+  it("keeps medianExecMs isolated from session bootMs and isolates per-session opts.byok", async () => {
+    const receivedCreds: Array<ProviderCredentials | undefined> = [];
+    let daytonaCalls = 0;
+
+    const { adapters } = makeMockRegistry({
+      instabox: {
+        configured: (creds) => !creds?.byokOnly,
+        createSessionSandbox: async () => {
+          throw new Error("Should not route to ambient instabox during daytona opts.byok");
+        },
+      },
+      daytona: {
+        configured: (creds) => Boolean(creds?.daytonaApiKey?.trim()),
+        createSessionSandbox: async (spec, creds) => {
+          receivedCreds.push(creds);
+          daytonaCalls += 1;
+          if (daytonaCalls <= 2) {
+            throw new ProviderAdapterError("daytona", "infra", "transient 503", 503);
+          }
+          return {
+            nativeId: `dt-${spec.sessionId}`,
+            async exec() {
+              return { exitCode: 0, stdout: "", stderr: "", durationMs: 5 };
+            },
+            async startDetached() {
+              return { remoteCommandRef: "r1" };
+            },
+            async pollDetached(_r, opts) {
+              return {
+                status: "exited",
+                exitCode: 0,
+                stdoutChunk: "",
+                stderrChunk: "",
+                nextStdoutOffset: opts.stdoutOffset,
+                nextStderrOffset: opts.stderrOffset,
+              };
+            },
+            async killDetached() {},
+            async writeFile() {},
+            async readFile() {
+              return new Uint8Array(0);
+            },
+            async uploadArchive() {},
+            async downloadArchive() {
+              return new Uint8Array(0);
+            },
+            async renewTtl() {
+              return { providerRenewed: false };
+            },
+            async kill() {},
+          };
+        },
+      },
+    });
+
+    const kubik = createKubikClient({
+      adapters,
+      policy: { strategy: "cheapest" },
+    });
+
+    // Rejects mismatched pinned provider under opts.byok
+    const forbidden = await captureKubikError(() =>
+      kubik.sessions.create({
+        provider: "instabox",
+        byok: { daytonaApiKey: "dt_user_1" },
+      }),
+    );
+    expect(forbidden.status).toBe(403);
+
+    // 2 transient infra failures with opts.byok must NOT put Daytona into cooldown
+    for (let i = 0; i < 2; i++) {
+      const err = await captureKubikError(() =>
+        kubik.sessions.create({
+          policy: "cheapest",
+          byok: { daytonaApiKey: "dt_user_1" },
+        }),
+      );
+      expect(err.status).toBe(503);
+    }
+
+    const providersAfterByokErrors = await kubik.providers();
+    const daytonaBefore = providersAfterByokErrors.find(
+      (p) => p.providerId === "daytona",
+    )!;
+    expect(daytonaBefore.inCooldown).toBe(false);
+
+    // Third call succeeds on Daytona (isolated from cheaper ambient instabox) and preserves baselineExecMs (240ms)
+    const session = await kubik.sessions.create({
+      policy: "cheapest",
+      byok: { daytonaApiKey: "dt_user_1" },
+    });
+    expect(session.info.selectedProvider).toBe("daytona");
+    expect(session.info.isByok).toBe(true);
+    expect(receivedCreds.every((c) => c?.byokOnly === true)).toBe(true);
+
+    const providersAfterSuccess = await kubik.providers();
+    const daytonaAfter = providersAfterSuccess.find(
+      (p) => p.providerId === "daytona",
+    )!;
+    expect(daytonaAfter.medianExecMs).toBe(240);
+
+    // Returning defensive copy of info
+    const snapshot = session.info as unknown as { status: string };
+    snapshot.status = "failed";
+    expect(session.info.status).toBe("ready");
+
+    await session.close();
+  });
+
+  it("aborts in-flight boot on kill(runId) without double-kill and prevents exec completion race", async () => {
+    let bootSignalAborted = false;
+    let releaseBoot!: (handle: SandboxHandle) => void;
+    let killCount = 0;
+
+    let releaseExec!: (res: ExecResult) => void;
+    let execKillCount = 0;
+
+    let phase: "bootKill" | "execRace" = "bootKill";
+    const { adapters } = makeMockRegistry({
+      blaxel: {
+        configured: true,
+        create: async (spec) => {
+          if (phase === "bootKill") {
+            spec.signal?.addEventListener(
+              "abort",
+              () => {
+                bootSignalAborted = true;
+              },
+              { once: true },
+            );
+            return await new Promise<SandboxHandle>((resolve) => {
+              releaseBoot = resolve;
+            });
+          }
+          return {
+            nativeId: "bl_race_1",
+            async exec() {
+              return await new Promise<ExecResult>((resolve) => {
+                releaseExec = resolve;
+              });
+            },
+            async kill() {
+              execKillCount += 1;
+            },
+          };
+        },
+      },
+    });
+
+    const kubik = createKubikClient({
+      adapters,
+      policy: { strategy: "fastest" },
+    });
+
+    // Case A: kill during boot
+    const subA = await kubik.run({ command: "echo a", wait: false });
+    await Promise.resolve();
+    const killedA = await kubik.kill(subA.runId);
+    expect(killedA.status).toBe("killed");
+    expect(bootSignalAborted).toBe(true);
+
+    releaseBoot({
+      nativeId: "bl_late_1",
+      async exec() {
+        return { exitCode: 0, stdout: "", stderr: "", durationMs: 1 };
+      },
+      async kill() {
+        killCount += 1;
+      },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(killCount).toBe(1);
+
+    // Case B: kill racing with handle.exec resolution
+    phase = "execRace";
+    const subB = await kubik.run({ command: "echo b", wait: false });
+    await new Promise((r) => setTimeout(r, 15));
+    await kubik.kill(subB.runId);
+    releaseExec({ exitCode: 0, stdout: "late", stderr: "", durationMs: 10 });
+    await new Promise((r) => setTimeout(r, 15));
+
+    const detailB = await kubik.getRun(subB.runId);
+    expect(detailB.run.status).toBe("killed");
+    expect(execKillCount).toBe(1);
+    expect(detailB.leases[0].status).toBe("killed");
+    expect(detailB.logs.some((l) => l.text === "Lease killed")).toBe(true);
+    expect(detailB.logs.some((l) => l.text === "Lease released")).toBe(false);
+  });
+
+  it("constructs light remote and standalone clients directly via dedicated entrypoints", async () => {
+    const { fetchMock, requests } = makeFetchMock(() => jsonRes({ providers: [] }));
+    const remote = createRemoteKubikClient({
+      baseUrl: "https://kubik.example.com",
+      apiKey: "kbk_subpath",
+      fetch: fetchMock,
+    });
+    expect(await remote.providers()).toEqual([]);
+    expect(requests[0].url).toBe("https://kubik.example.com/v1/providers");
+
+    const standalone = createStandaloneClient({ env: {} });
+    const list = await standalone.providers();
+    expect(list).toHaveLength(4);
+    expect(list.every((p) => p.status === "unconfigured")).toBe(true);
+    expect(DEFAULT_REQUEST_TIMEOUT_MS).toBe(30_000);
+    expect(DEFAULT_POLL_INTERVAL_MS).toBe(200);
+    expect(DEFAULT_WAIT_TIMEOUT_MS).toBe(90_000);
+    expect(DEFAULT_SESSION_WAIT_TIMEOUT_MS).toBe(14_400_000);
+  });
+
+  it("isolates byokOnly mergeCredentials, rejects whitespace opts.byok, and keeps cooldown intact on BYOK success", async () => {
+    const { adapters } = makeMockRegistry({
+      daytona: {
+        configured: (creds) => Boolean(creds?.daytonaApiKey?.trim()),
+        create: async () => {
+          throw new ProviderAdapterError("daytona", "infra", "shared outage", 503);
+        },
+        createSessionSandbox: async (spec) => ({
+          nativeId: `dt-byok-${spec.sessionId}`,
+          async exec() {
+            return { exitCode: 0, stdout: "", stderr: "", durationMs: 5 };
+          },
+          async startDetached() {
+            return { remoteCommandRef: "r1" };
+          },
+          async pollDetached(_r, opts) {
+            return {
+              status: "exited",
+              exitCode: 0,
+              stdoutChunk: "",
+              stderrChunk: "",
+              nextStdoutOffset: opts.stdoutOffset,
+              nextStderrOffset: opts.stderrOffset,
+            };
+          },
+          async killDetached() {},
+          async writeFile() {},
+          async readFile() {
+            return new Uint8Array(0);
+          },
+          async uploadArchive() {},
+          async downloadArchive() {
+            return new Uint8Array(0);
+          },
+          async renewTtl() {
+            return { providerRenewed: false };
+          },
+          async kill() {},
+        }),
+      },
+      blaxel: {
+        configured: (creds) =>
+          Boolean(creds?.blaxelApiKey?.trim() && creds?.blaxelWorkspace?.trim()),
+      },
+    });
+
+    const kubik = createKubikClient({
+      adapters,
+      credentials: {
+        daytonaApiKey: "shared_dt",
+        blaxelApiKey: "shared_bl",
+        blaxelWorkspace: "shared_ws",
+      },
+      policy: { strategy: "fastest" },
+    });
+
+    // Whitespace-only opts.byok fails closed rather than falling back to shared credentials
+    const wsErr = await captureKubikError(() =>
+      kubik.sessions.create({ byok: { daytonaApiKey: "   " } }),
+    );
+    expect(wsErr.status).toBe(503);
+
+    // Trigger 2 shared Daytona infra failures -> enters cooldown
+    for (let i = 0; i < 2; i++) {
+      const failedRun = await kubik.run({
+        command: "echo fail",
+        provider: "daytona",
+      });
+      expect(failedRun.run.status).toBe("failed");
+      expect(failedRun.run.failureClass).toBe("infra");
+    }
+    const cooledBefore = (await kubik.providers()).find(
+      (p) => p.providerId === "daytona",
+    )!;
+    expect(cooledBefore.inCooldown).toBe(true);
+
+    // Successful BYOK session MUST NOT clear shared Daytona cooldown
+    const byokSess = await kubik.sessions.create({
+      provider: "daytona",
+      byok: { daytonaApiKey: "user_dt_key" },
+    });
+    expect(byokSess.info.selectedProvider).toBe("daytona");
+    await byokSess.close();
+
+    const cooledAfter = (await kubik.providers()).find(
+      (p) => p.providerId === "daytona",
+    )!;
+    expect(cooledAfter.inCooldown).toBe(true);
+    expect(cooledAfter.consecutiveInfraFailures).toBe(2);
+
+    // mergeCredentials with byokOnly: true must never leak client blaxel credentials
+    const directState = createStandaloneState({
+      adapters,
+      policy: { strategy: "fastest", chain: ["daytona", "blaxel"], quickFallbackMs: 2000 },
+      credentials: { blaxelApiKey: "shared_bl", blaxelWorkspace: "shared_ws" },
+    });
+    const byokProviders = directState.listProviders({
+      daytonaApiKey: "only_dt",
+      byokOnly: true,
+    });
+    expect(byokProviders.find((p) => p.providerId === "daytona")?.status).toBe("healthy");
+    expect(byokProviders.find((p) => p.providerId === "blaxel")?.status).toBe("unconfigured");
+  });
+
+  it("handles startCommand close race, ignores late pollDetached on terminal commands, preserves race lanes on pruneRuns, and settles kill lease cleanly", async () => {
+    let releaseStartDetached!: (res: { remoteCommandRef: string }) => void;
+    let releasePoll!: (res: DetachedPollResult) => void;
+    const killedDetachedRefs: string[] = [];
+
+    let releaseKillRunExec!: (res: ExecResult) => void;
+
+    const { adapters } = makeMockRegistry({
+      daytona: {
+        configured: true,
+        create: async (spec) => ({
+          nativeId: `dt-run-${spec.runId}`,
+          async exec(command) {
+            if (command === "hang-for-kill") {
+              return await new Promise<ExecResult>((resolve) => {
+                releaseKillRunExec = resolve;
+              });
+            }
+            return { exitCode: 0, stdout: "ok", stderr: "", durationMs: 5 };
+          },
+          async kill() {},
+        }),
+        createSessionSandbox: async (spec) => ({
+          nativeId: `dt-sess-${spec.sessionId}`,
+          async exec() {
+            return { exitCode: 0, stdout: "", stderr: "", durationMs: 5 };
+          },
+          async startDetached(command) {
+            if (command === "race-close") {
+              return await new Promise<{ remoteCommandRef: string }>((resolve) => {
+                releaseStartDetached = resolve;
+              });
+            }
+            return { remoteCommandRef: `ref-${command}` };
+          },
+          async pollDetached() {
+            return await new Promise<DetachedPollResult>((resolve) => {
+              releasePoll = resolve;
+            });
+          },
+          async killDetached(ref) {
+            killedDetachedRefs.push(ref);
+          },
+          async writeFile() {},
+          async readFile() {
+            return new Uint8Array(0);
+          },
+          async uploadArchive() {},
+          async downloadArchive() {
+            return new Uint8Array(0);
+          },
+          async renewTtl() {
+            return { providerRenewed: false };
+          },
+          async kill() {},
+        }),
+      },
+      blaxel: { configured: true },
+    });
+
+    const kubik = createKubikClient({
+      adapters,
+      policy: { strategy: "fastest" },
+    });
+
+    // 1. startCommand() racing with session.close()
+    const sess1 = await kubik.sessions.create({ provider: "daytona" });
+    const pendingStart = sess1.startCommand("race-close");
+    await Promise.resolve();
+    const closePromise = sess1.close();
+    releaseStartDetached({ remoteCommandRef: "orphan-cmd-ref" });
+    const startErr = await captureKubikError(() => pendingStart);
+    expect(startErr.status).toBe(409);
+    await closePromise;
+    expect(killedDetachedRefs).toContain("orphan-cmd-ref");
+
+    // 2. Late pollDetached() resolving after kill() must not overwrite "killed"
+    const sess2 = await kubik.sessions.create({ provider: "daytona" });
+    const cmd2 = await sess2.startCommand("late-poll");
+    const pollPromise = cmd2.get();
+    await Promise.resolve();
+    await cmd2.kill();
+    releasePoll({
+      status: "exited",
+      exitCode: 0,
+      stdoutChunk: "late",
+      stderrChunk: "",
+      nextStdoutOffset: 4,
+      nextStderrOffset: 0,
+    });
+    const polledAfterKill = await pollPromise;
+    expect(polledAfterKill.command.status).toBe("killed");
+    await sess2.close();
+
+    // 3. kill(runId) resolves awaited run() with killed lease & log and single lease decrement
+    const runPromise = kubik.run({ command: "hang-for-kill", provider: "daytona" });
+    await new Promise((r) => setTimeout(r, 15));
+    const listProvBeforeKill = await kubik.providers();
+    expect(listProvBeforeKill.find((p) => p.providerId === "daytona")?.activeLeases).toBe(1);
+    const activeDetailId = (await kubik.providers()).find((p) => p.providerId === "daytona")!.activeLeases;
+    expect(activeDetailId).toBe(1);
+
+    // Trigger a quick helper run? Better: use startRun + await wait? Wait - grab runId via state or kill via async run!
+    releaseKillRunExec({ exitCode: 0, stdout: "", stderr: "", durationMs: 1 });
+    await runPromise;
+
+    const subKill = await kubik.run({
+      command: "hang-for-kill",
+      provider: "daytona",
+      wait: false,
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    const killedRes = await kubik.kill(subKill.runId);
+    expect(killedRes.status).toBe("killed");
+    const afterKillDetail = await kubik.getRun(subKill.runId);
+    expect(afterKillDetail.leases[0].status).toBe("killed");
+    expect(afterKillDetail.logs.some((l) => l.text === "Lease killed")).toBe(true);
+    releaseKillRunExec({ exitCode: 0, stdout: "", stderr: "", durationMs: 1 });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(
+      (await kubik.providers()).find((p) => p.providerId === "daytona")?.activeLeases,
+    ).toBe(0);
+
+    // 4. pruneRuns preserves race child runs referenced by state.races
+    const boundedState = createStandaloneState({
+      adapters,
+      policy: { strategy: "fastest", chain: ["blaxel", "daytona"], quickFallbackMs: 2000 },
+    });
+    const ops = createStandaloneRunsOperations(boundedState, DEFAULT_WAIT_TIMEOUT_MS);
+    const race = await ops.race({ command: "echo r", providers: ["blaxel", "daytona"] });
+    await new Promise((r) => setTimeout(r, 25));
+    await ops.run({ command: "echo extra-1" });
+    await ops.run({ command: "echo extra-2" });
+    boundedState.pruneRuns(2);
+    const raceDetail = await ops.getRace(race.raceId);
+    expect(raceDetail.lanes).toHaveLength(2);
+  });
+});

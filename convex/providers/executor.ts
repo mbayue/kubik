@@ -1,6 +1,7 @@
 "use node";
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { raceCreateWithDeadline } from "kubik-sdk/providers/deadline";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import type { ActionCtx } from "../_generated/server";
@@ -41,146 +42,7 @@ export function redactByokSecrets(
   return redactBackendText(text, creds);
 }
 
-export async function raceCreateWithDeadline<
-  TSpec extends {
-    faultMode?: "none" | "forceBootError" | "forceSlowBoot";
-    faultSlowBootMs?: number;
-    signal?: AbortSignal;
-  },
-  THandle extends { nativeId: string; kill(): Promise<void> },
->(options: {
-  providerId: ProviderId;
-  providerName: string;
-  spec: TSpec;
-  quickFallbackMs: number | null;
-  timeoutLabel: string;
-  create: (specWithSignal: TSpec) => Promise<THandle>;
-  onTimeoutKill?: (promise: Promise<void>) => void;
-  onKillFallback?: (sandboxRef: string) => Promise<void>;
-}): Promise<THandle> {
-  const {
-    providerId,
-    providerName,
-    spec,
-    quickFallbackMs,
-    timeoutLabel,
-    create,
-    onTimeoutKill,
-    onKillFallback,
-  } = options;
-
-  if (spec.faultMode === "forceBootError") {
-    throw new ProviderAdapterError(
-      providerId,
-      "infra",
-      `Injected boot failure on ${providerName}`,
-      503,
-    );
-  }
-
-  let timedOut = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let slowTimer: ReturnType<typeof setTimeout> | undefined;
-  let resolveSlowWait: (() => void) | undefined;
-  const abortController = new AbortController();
-
-  const invokeCreate = async (): Promise<THandle> => {
-    if (spec.faultMode === "forceSlowBoot") {
-      const slowMs = Math.max(0, spec.faultSlowBootMs ?? 3_500);
-      await new Promise<void>((resolve) => {
-        resolveSlowWait = resolve;
-        slowTimer = setTimeout(() => {
-          slowTimer = undefined;
-          resolveSlowWait = undefined;
-          resolve();
-        }, slowMs);
-      });
-      if (timedOut || abortController.signal.aborted) {
-        throw new ProviderAdapterError(
-          providerId,
-          "infra",
-          `${timeoutLabel} exceeded quickFallbackMs (${quickFallbackMs}ms)`,
-          504,
-        );
-      }
-    }
-    return await create({
-      ...spec,
-      signal: abortController.signal,
-    });
-  };
-
-  if (quickFallbackMs === null) {
-    return await invokeCreate();
-  }
-
-  const createPromise = invokeCreate();
-  const cleanupPromise = createPromise.then(
-    async (handle) => {
-      if (!timedOut) return;
-      try {
-        await handle.kill();
-      } catch {
-        await onKillFallback?.(handle.nativeId).catch(() => {});
-      }
-    },
-    () => {},
-  );
-
-  const guardedCreate = createPromise.then(
-    (handle) => handle,
-    (error: unknown) => {
-      if (timedOut) {
-        return null;
-      }
-      throw error;
-    },
-  );
-
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      timedOut = true;
-      abortController.abort();
-      if (slowTimer !== undefined) {
-        clearTimeout(slowTimer);
-        slowTimer = undefined;
-      }
-      resolveSlowWait?.();
-      resolveSlowWait = undefined;
-      onTimeoutKill?.(cleanupPromise);
-      reject(
-        new ProviderAdapterError(
-          providerId,
-          "infra",
-          `${timeoutLabel} exceeded quickFallbackMs (${quickFallbackMs}ms)`,
-          504,
-        ),
-      );
-    }, quickFallbackMs);
-  });
-
-  try {
-    const handle = await Promise.race([guardedCreate, timeoutPromise]);
-    if (!handle) {
-      throw new ProviderAdapterError(
-        providerId,
-        "infra",
-        `${timeoutLabel} timed out on ${providerName}`,
-        504,
-      );
-    }
-    return handle;
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
-    if (slowTimer !== undefined) {
-      clearTimeout(slowTimer);
-      resolveSlowWait?.();
-      resolveSlowWait = undefined;
-    }
-  }
-}
+export { raceCreateWithDeadline };
 
 async function createWithOptionalDeadline(
   adapter: SandboxProviderAdapter,

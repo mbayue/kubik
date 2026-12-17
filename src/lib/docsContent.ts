@@ -237,7 +237,7 @@ export function getDocsPages(httpBaseUrl: string): DocPage[] {
           blocks: [
             {
               kind: "paragraph",
-              text: "Execute a single command through the active workspace Routing Policy using the zero-dependency @kubik/sdk package or plain curl.",
+              text: "Execute a single command through the active workspace Routing Policy using the zero-dependency kubik-sdk package or plain curl.",
             },
             {
               kind: "code",
@@ -245,7 +245,7 @@ export function getDocsPages(httpBaseUrl: string): DocPage[] {
               tabs: [
                 {
                   label: "TypeScript SDK",
-                  code: `import { createKubikClient } from "@kubik/sdk";
+                  code: `import { createKubikClient } from "kubik-sdk";
 
 const kubik = createKubikClient({
   baseUrl: "${base}",
@@ -294,7 +294,7 @@ console.log(result.run.status, result.run.selectedProvider, result.run.costUsd);
               tabs: [
                 {
                   label: "TypeScript SDK",
-                  code: `import { createKubikClient } from "@kubik/sdk";
+                  code: `import { createKubikClient } from "kubik-sdk";
 
 const kubik = createKubikClient({
   baseUrl: "${base}",
@@ -576,7 +576,7 @@ curl -sS -X POST "${base}/v1/sessions/$SESSION_ID/close" \\
           blocks: [
             {
               kind: "paragraph",
-              text: "Pass stateless BYOK headers on HTTP API requests directly or via the byok option in @kubik/sdk. Self-serve keys with sessions:demo scope require at least one complete provider credential set via X-Kubik-* headers to create real-provider Sessions.",
+              text: "Pass stateless BYOK headers on HTTP API requests directly or via the byok option in kubik-sdk. Self-serve keys with sessions:demo scope require at least one complete provider credential set via X-Kubik-* headers to create real-provider Sessions.",
             },
             {
               kind: "table",
@@ -800,7 +800,7 @@ curl -sS -X POST "${base}/v1/sessions/$SESSION_ID/close" \\
               items: [
                 {
                   label: "Idempotency-Key",
-                  text: "HTTP endpoints read only the Idempotency-Key request header on POST /v1/runs, POST /v1/races, POST /v1/sessions, and POST /v1/sessions/:id/commands (@kubik/sdk sets that header automatically from its idempotencyKey option).",
+                  text: "HTTP endpoints read only the Idempotency-Key request header on POST /v1/runs, POST /v1/races, POST /v1/sessions, and POST /v1/sessions/:id/commands (kubik-sdk sets that header automatically from its idempotencyKey option).",
                 },
                 {
                   label: "visibility flag",
@@ -1036,7 +1036,7 @@ curl -sS -X POST "${base}/v1/sessions/$SESSION_ID/close" \\
       title: "TypeScript SDK",
       group: "Core platform",
       summary:
-        "Zero-dependency @kubik/sdk workspace package with typed handles, streaming callbacks, Symbol.asyncDispose cleanup, and HTTPS enforcement.",
+        "Unified kubik-sdk workspace package supporting both Remote Convex control-plane execution (kubik-sdk/remote) and direct in-process Standalone execution, with Symbol.asyncDispose cleanup.",
       sections: [
         {
           id: "client-configuration",
@@ -1044,19 +1044,48 @@ curl -sS -X POST "${base}/v1/sessions/$SESSION_ID/close" \\
           blocks: [
             {
               kind: "paragraph",
-              text: "packages/sdk exports createKubikClient with zero runtime dependencies, working across Bun, Node 20+, and edge runtimes. Outside loopback hosts (localhost, 127.0.0.1, ::1), createKubikClient requires https: base URLs and sets redirect: \"error\" on every fetch call so Authorization Bearer and X-Kubik-* BYOK headers cannot leak across plaintext HTTP or redirects.",
+              text: "packages/sdk exports createKubikClient across Bun, Node 20+, and edge runtimes. Pass baseUrl and apiKey for Remote mode against Kubik's Convex HTTP Actions (or import from \"kubik-sdk/remote\" in browser/edge bundles to tree-shake standalone adapters), or omit both to run Standalone in-process directly against installed provider SDKs. Outside loopback hosts (localhost, 127.0.0.1, ::1), Remote mode requires https: base URLs and sets redirect: \"error\" on every fetch call so Authorization Bearer and X-Kubik-* BYOK headers cannot leak across plaintext HTTP or redirects.",
             },
             {
               kind: "table",
               caption: "KubikClientOptions fields",
               columns: ["Option", "Default", "Purpose"],
               rows: [
-                ["baseUrl", "Required", "Convex HTTP Actions origin (VITE_CONVEX_SITE_URL)"],
-                ["apiKey", "Required", "Bearer kbk_ token"],
-                ["fetch", "globalThis.fetch", "Custom fetch implementation for tests or proxies"],
+                ["baseUrl", "Optional (remote mode)", "Convex HTTP Actions origin (VITE_CONVEX_SITE_URL); omit with apiKey for Standalone mode"],
+                ["apiKey", "Optional (remote mode)", "Bearer kbk_ token; omit with baseUrl for Standalone mode"],
+                ["credentials", "process.env", "Standalone mode provider credentials (daytonaApiKey, blaxelApiKey, blaxelWorkspace, instaboxApiKey, boxdApiKey, boxdRegion)"],
+                ["policy", "fastest", "Standalone mode Routing Policy ({ strategy, chain, quickFallbackMs })"],
+                ["fetch", "globalThis.fetch", "Custom fetch implementation for Remote mode tests or proxies"],
                 ["defaultTimeoutMs", "90000", "Client-side wait ceiling for awaited runs (90s); detached cmd.wait() defaults to 4h (14400000ms)"],
                 ["pollIntervalMs", "200", "Polling interval while waiting for run or command completion"],
                 ["requestTimeoutMs", "30000", "Per-HTTP request AbortController timeout"],
+              ],
+            },
+            {
+              kind: "code",
+              title: "Remote mode vs. Standalone mode initialization",
+              tabs: [
+                {
+                  label: "Remote mode (Convex)",
+                  code: `import { createKubikClient } from "kubik-sdk/remote";
+
+const kubik = createKubikClient({
+  baseUrl: "${base}",
+  apiKey: process.env.KUBIK_API_KEY!,
+});`,
+                },
+                {
+                  label: "Standalone mode (no Convex)",
+                  code: `import { createKubikClient } from "kubik-sdk/standalone";
+
+const kubik = createKubikClient({
+  policy: { strategy: "fastest" },
+  credentials: {
+    daytonaApiKey: process.env.DAYTONA_API_KEY,
+    instaboxApiKey: process.env.INSTABOX_API_KEY,
+  },
+});`,
+                },
               ],
             },
           ],
@@ -1068,7 +1097,7 @@ curl -sS -X POST "${base}/v1/sessions/$SESSION_ID/close" \\
             {
               kind: "code",
               title: "Runs, status polling, kill switches, and parallel Races",
-              code: `import { createKubikClient } from "@kubik/sdk";
+              code: `import { createKubikClient } from "kubik-sdk";
 
 const kubik = createKubikClient({
   baseUrl: "${base}",
@@ -1139,7 +1168,7 @@ console.log("Completed status:", finished.command.status);`,
             {
               kind: "code",
               title: "Catch typed KubikError responses",
-              code: `import { KubikError } from "@kubik/sdk";
+              code: `import { KubikError } from "kubik-sdk";
 
 try {
   await kubik.run({ command: "echo ok", timeoutSeconds: 30 });

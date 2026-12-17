@@ -1,0 +1,1113 @@
+import { KubikError } from "../errors.ts";
+import {
+  DEFAULT_SESSION_WAIT_TIMEOUT_MS,
+  pollUntilTerminal,
+  type PollConfig,
+} from "../polling.ts";
+import {
+  estimateRunCostUsd,
+  ProviderAdapterError,
+  type FailureClass,
+  type ProviderCredentials,
+  type ProviderId,
+  type SessionSandboxHandle,
+} from "../providers/adapter.ts";
+import { assertSafeSandboxPath } from "../providers/archive.ts";
+import { raceCreateWithDeadline } from "../providers/deadline.ts";
+import { computeRoutePreview } from "../routing/engine.ts";
+import type {
+  SessionAttachOptions,
+  SessionByokCredentials,
+  SessionCloseResult,
+  SessionCommandDetail,
+  SessionCommandHandle,
+  SessionCommandInfo,
+  SessionCommandKillResult,
+  SessionCommandStatus,
+  SessionCommandWaitOptions,
+  SessionCreateOptions,
+  SessionDetail,
+  SessionExecOptions,
+  SessionExecResult,
+  SessionFilesClient,
+  SessionHandle,
+  SessionInfo,
+  SessionLogEntry,
+  SessionRenewResult,
+  SessionsNamespace,
+  SessionStartCommandOptions,
+  SessionUploadResult,
+} from "../sessionTypes.ts";
+import type { SandboxLeaseInfo } from "../types.ts";
+import {
+  MAX_STORED_LOGS,
+  type StandaloneState,
+  type StoredSession,
+} from "./state.ts";
+
+const SESSION_DEFAULT_TTL_SECONDS = 3600;
+const SESSION_MIN_TTL_SECONDS = 60;
+const HARD_SESSION_MAX_TTL_SECONDS = 86_400;
+const MAX_FOREGROUND_EXEC_SECONDS = 300;
+const MAX_SESSION_TRANSFER_BYTES = 25 * 1024 * 1024;
+const MAX_CONCURRENT_SESSION_COMMANDS = 4;
+const MAX_DETACHED_POLL_SLICE_BYTES = 256 * 1024;
+
+const ASYNC_DISPOSE: typeof Symbol.asyncDispose =
+  (Symbol as { asyncDispose?: symbol }).asyncDispose !== undefined
+    ? Symbol.asyncDispose
+    : (Symbol.for("Symbol.asyncDispose") as unknown as typeof Symbol.asyncDispose);
+
+function isTerminalSessionStatus(status: SessionInfo["status"]): boolean {
+  return (
+    status === "closed" ||
+    status === "failed" ||
+    status === "killed" ||
+    status === "timed_out"
+  );
+}
+
+function isTerminalCommandStatus(status: SessionCommandStatus): boolean {
+  return (
+    status === "succeeded" ||
+    status === "failed" ||
+    status === "killed" ||
+    status === "timed_out" ||
+    status === "lost"
+  );
+}
+
+function clampSessionTtl(ttlSeconds?: number): number {
+  if (ttlSeconds === undefined || !Number.isFinite(ttlSeconds)) {
+    return SESSION_DEFAULT_TTL_SECONDS;
+  }
+  return Math.min(
+    HARD_SESSION_MAX_TTL_SECONDS,
+    Math.max(SESSION_MIN_TTL_SECONDS, Math.round(ttlSeconds)),
+  );
+}
+
+async function toUint8Array(
+  data: string | Uint8Array | ArrayBuffer | Blob,
+): Promise<Uint8Array> {
+  if (typeof data === "string") {
+    return new TextEncoder().encode(data);
+  }
+  if (data instanceof ArrayBuffer) {
+    return new Uint8Array(data);
+  }
+  if (ArrayBuffer.isView(data)) {
+    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  }
+  return new Uint8Array(await data.arrayBuffer());
+}
+
+function toKubikError(
+  error: unknown,
+  fallbackCode = "internal_error",
+  fallbackStatus = 500,
+): KubikError {
+  if (error instanceof KubikError) {
+    return error;
+  }
+  if (error instanceof ProviderAdapterError) {
+    if (error.status === 413) {
+      return new KubikError(413, "payload_too_large", error.message, false);
+    }
+    if (error.status === 404) {
+      return new KubikError(404, "not_found", error.message, false);
+    }
+    if (error.failureClass === "setup") {
+      return new KubikError(
+        error.status ?? 400,
+        "provider_setup_error",
+        error.message,
+        false,
+      );
+    }
+    return new KubikError(
+      error.status ?? 503,
+      "provider_infra_error",
+      error.message,
+      true,
+    );
+  }
+  return new KubikError(
+    fallbackStatus,
+    fallbackCode,
+    error instanceof Error ? error.message : String(error),
+    fallbackStatus >= 500,
+  );
+}
+
+function appendSessionLog(
+  stored: StoredSession,
+  stream: SessionLogEntry["stream"],
+  text: string,
+  commandId: string | null = null,
+): void {
+  const seq = stored.nextSeq;
+  stored.nextSeq += 1;
+  const now = Date.now();
+  stored.logs.push({
+    _id: `${stored.info._id}_slog_${seq}`,
+    _creationTime: now,
+    sessionId: stored.info._id,
+    commandId,
+    seq,
+    stream,
+    text,
+    ts: now,
+  });
+  if (stored.logs.length > MAX_STORED_LOGS) {
+    stored.logs.shift();
+  }
+}
+
+function hasExplicitByokInput(byok?: SessionByokCredentials): boolean {
+  if (byok === undefined) return false;
+  return (
+    Object.keys(byok).length === 0 ||
+    Object.values(byok).some((value) => typeof value === "string")
+  );
+}
+
+function buildSessionDetail(
+  stored: StoredSession,
+  afterSeq?: number,
+  deduplicated?: boolean,
+): SessionDetail {
+  const threshold = afterSeq ?? -1;
+  const logs =
+    afterSeq !== undefined
+      ? stored.logs.filter((entry) => entry.seq > threshold)
+      : [...stored.logs];
+  return {
+    session: { ...stored.info },
+    commands: stored.commands.map((c) => ({ ...c })),
+    logs,
+    leases: stored.leases.map((l) => ({ ...l })),
+    nextAfterSeq: stored.nextSeq - 1,
+    ...(deduplicated !== undefined ? { deduplicated } : {}),
+  };
+}
+
+function safePathOrThrow(rawPath: string): string {
+  try {
+    return assertSafeSandboxPath(rawPath);
+  } catch (error) {
+    throw new KubikError(
+      400,
+      "invalid_path",
+      error instanceof Error ? error.message : "Invalid sandbox path",
+      false,
+    );
+  }
+}
+
+/** Creates the in-process `kubik.sessions` namespace for standalone mode. */
+export function createStandaloneSessionsNamespace(
+  state: StandaloneState,
+  pollConfig: PollConfig,
+): SessionsNamespace {
+  function clearReapTimer(stored: StoredSession): void {
+    if (stored.reapTimer !== null) {
+      clearTimeout(stored.reapTimer);
+      stored.reapTimer = null;
+    }
+  }
+
+  function scheduleReapTimer(stored: StoredSession): void {
+    clearReapTimer(stored);
+    if (isTerminalSessionStatus(stored.info.status)) {
+      return;
+    }
+    const delayMs = Math.max(1, stored.info.ttlDeadlineAt - Date.now());
+    const timer = setTimeout(() => {
+      stored.reapTimer = null;
+      void terminateSession(stored, "timed_out").catch(() => {});
+    }, delayMs);
+    // Do not keep CLI/script Node processes alive waiting on long session TTL timers.
+    (timer as { unref?: () => void }).unref?.();
+    stored.reapTimer = timer;
+  }
+
+  async function terminateSession(
+    stored: StoredSession,
+    targetStatus: "closed" | "killed" | "timed_out",
+  ): Promise<SessionCloseResult> {
+    if (isTerminalSessionStatus(stored.info.status)) {
+      return {
+        sessionId: stored.info._id,
+        status: stored.info.status,
+        alreadyTerminal: true,
+        costUsd: stored.info.costUsd,
+        settledCostUsd: stored.info.settledCostUsd,
+        costSettled: stored.info.costSettled,
+      };
+    }
+
+    if (stored.inFlightClose) {
+      return await stored.inFlightClose;
+    }
+
+    const work = (async (): Promise<SessionCloseResult> => {
+      clearReapTimer(stored);
+      stored.info.status = "closing";
+
+      const providerId = stored.info.selectedProvider;
+      const sandbox = stored.sandbox;
+      stored.sandbox = null;
+
+      let settledCostUsd = stored.info.settledCostUsd;
+      let costSettled = stored.info.costSettled;
+      let costUsd = stored.info.costUsd;
+
+      if (providerId && sandbox) {
+        const adapter = state.adapters[providerId];
+        if (targetStatus === "closed" && sandbox.getUsageSummary) {
+          try {
+            const summary = await sandbox.getUsageSummary();
+            if (summary && summary.costUsd !== null) {
+              settledCostUsd = summary.costUsd;
+              costUsd = summary.costUsd;
+              costSettled = true;
+            }
+          } catch {
+            // Fall back to elapsed-time estimate when provider usage endpoint fails.
+          }
+        }
+        if (!costSettled) {
+          const activeMs = Math.max(
+            1,
+            Date.now() - (stored.info.readyAt ?? stored.info.createdAt),
+          );
+          const estimated = estimateRunCostUsd(
+            adapter.descriptor,
+            stored.info.bootMs + activeMs,
+          );
+          costUsd = estimated;
+          if (targetStatus === "closed") {
+            settledCostUsd = estimated;
+            costSettled = true;
+          }
+        }
+
+        await sandbox.kill().catch(() => {});
+        await sandbox.dispose?.().catch(() => {});
+        state.adjustLeases(providerId, -1);
+      }
+
+      const closedAt = Date.now();
+      const cmdStatus: SessionCommandStatus =
+        targetStatus === "timed_out" ? "timed_out" : "killed";
+      const cmdError =
+        targetStatus === "timed_out"
+          ? "Parent session TTL expired"
+          : `Parent session ${targetStatus}`;
+      for (const cmd of stored.commands) {
+        if (!isTerminalCommandStatus(cmd.status)) {
+          cmd.status = cmdStatus;
+          cmd.failureClass = null;
+          cmd.errorMessage = cmdError;
+          cmd.completedAt = closedAt;
+        }
+      }
+
+      for (const lease of stored.leases) {
+        if (lease.status === "active") {
+          lease.status =
+            targetStatus === "killed"
+              ? "killed"
+              : targetStatus === "timed_out"
+                ? "reaped"
+                : "released";
+          if (targetStatus === "timed_out") {
+            lease.reapedAt = closedAt;
+          }
+        }
+      }
+
+      stored.info.status = targetStatus;
+      stored.info.costUsd = costUsd;
+      stored.info.settledCostUsd = settledCostUsd;
+      stored.info.costSettled = costSettled;
+      stored.info.closedAt = closedAt;
+      appendSessionLog(stored, "system", `Session ${targetStatus}`);
+
+      return {
+        sessionId: stored.info._id,
+        status: targetStatus,
+        alreadyTerminal: false,
+        costUsd,
+        settledCostUsd,
+        costSettled,
+      };
+    })();
+
+    stored.inFlightClose = work;
+    try {
+      return await work;
+    } finally {
+      stored.inFlightClose = null;
+    }
+  }
+
+  function requireReadySession(stored: StoredSession): {
+    sandbox: SessionSandboxHandle;
+    providerId: ProviderId;
+  } {
+    if (
+      stored.info.status !== "ready" ||
+      !stored.sandbox ||
+      !stored.info.selectedProvider
+    ) {
+      throw new KubikError(
+        409,
+        "conflict",
+        `Session is "${stored.info.status}", must be "ready"`,
+        false,
+      );
+    }
+    return {
+      sandbox: stored.sandbox,
+      providerId: stored.info.selectedProvider,
+    };
+  }
+
+  function createCommandHandle(
+    stored: StoredSession,
+    cmdInfo: SessionCommandInfo,
+  ): SessionCommandHandle {
+    async function pollAndReadDetail(opts?: {
+      afterSeq?: number;
+    }): Promise<SessionCommandDetail> {
+      if (
+        !isTerminalCommandStatus(cmdInfo.status) &&
+        cmdInfo.remoteCommandRef &&
+        stored.sandbox
+      ) {
+        try {
+          const poll = await stored.sandbox.pollDetached(
+            cmdInfo.remoteCommandRef,
+            {
+              stdoutOffset: cmdInfo.stdoutOffset,
+              stderrOffset: cmdInfo.stderrOffset,
+              maxBytes: MAX_DETACHED_POLL_SLICE_BYTES,
+            },
+          );
+          if (isTerminalCommandStatus(cmdInfo.status)) {
+            const threshold = opts?.afterSeq ?? -1;
+            const logs = stored.logs.filter(
+              (entry) =>
+                entry.commandId === cmdInfo._id &&
+                (opts?.afterSeq === undefined || entry.seq > threshold),
+            );
+            return {
+              command: { ...cmdInfo },
+              logs,
+              nextAfterSeq: stored.nextSeq - 1,
+            };
+          }
+          if (poll.stdoutChunk) {
+            appendSessionLog(stored, "stdout", poll.stdoutChunk, cmdInfo._id);
+          }
+          if (poll.stderrChunk) {
+            appendSessionLog(stored, "stderr", poll.stderrChunk, cmdInfo._id);
+          }
+          cmdInfo.stdoutOffset = poll.nextStdoutOffset;
+          cmdInfo.stderrOffset = poll.nextStderrOffset;
+          if (poll.status === "exited") {
+            const exitCode = poll.exitCode ?? 0;
+            cmdInfo.exitCode = exitCode;
+            cmdInfo.status = exitCode === 0 ? "succeeded" : "failed";
+            cmdInfo.failureClass = exitCode === 0 ? null : "command";
+            cmdInfo.errorMessage =
+              exitCode === 0 ? null : `Process exited with code ${exitCode}`;
+            cmdInfo.completedAt = Date.now();
+          } else if (poll.status === "lost") {
+            cmdInfo.status = "lost";
+            cmdInfo.failureClass = "infra";
+            cmdInfo.errorMessage = "Detached command state lost on provider";
+            cmdInfo.completedAt = Date.now();
+          }
+        } catch (error) {
+          throw toKubikError(error);
+        }
+      }
+
+      const threshold = opts?.afterSeq ?? -1;
+      const logs = stored.logs.filter(
+        (entry) =>
+          entry.commandId === cmdInfo._id &&
+          (opts?.afterSeq === undefined || entry.seq > threshold),
+      );
+      return {
+        command: { ...cmdInfo },
+        logs,
+        nextAfterSeq: stored.nextSeq - 1,
+      };
+    }
+
+    return {
+      id: cmdInfo._id,
+      sessionId: stored.info._id,
+      commandNumber: cmdInfo.commandNumber,
+
+      get: (opts) => pollAndReadDetail(opts),
+
+      async kill(): Promise<SessionCommandKillResult> {
+        if (isTerminalCommandStatus(cmdInfo.status)) {
+          return {
+            commandId: cmdInfo._id,
+            status: cmdInfo.status,
+            alreadyTerminal: true,
+          };
+        }
+        cmdInfo.cancelRequestedAt = Date.now();
+        if (cmdInfo.remoteCommandRef && stored.sandbox) {
+          try {
+            await stored.sandbox.killDetached(cmdInfo.remoteCommandRef);
+          } catch (error) {
+            throw toKubikError(error);
+          }
+        }
+        cmdInfo.status = "killed";
+        cmdInfo.completedAt = Date.now();
+        return {
+          commandId: cmdInfo._id,
+          status: "killed",
+          alreadyTerminal: false,
+        };
+      },
+
+      async wait(
+        opts: SessionCommandWaitOptions = {},
+      ): Promise<SessionCommandDetail> {
+        const waitPollMs = Math.max(
+          0,
+          opts.pollIntervalMs ?? pollConfig.pollIntervalMs,
+        );
+        return await pollUntilTerminal<SessionLogEntry, SessionCommandDetail>({
+          fetchPage: (afterSeq) => pollAndReadDetail({ afterSeq }),
+          isTerminal: (detail) => isTerminalCommandStatus(detail.command.status),
+          timeoutMs: opts.timeoutMs ?? DEFAULT_SESSION_WAIT_TIMEOUT_MS,
+          pollIntervalMs: waitPollMs,
+          defaultRequestTimeoutMs: pollConfig.defaultRequestTimeoutMs,
+          timeoutMessage:
+            "Timed out waiting for Kubik session command completion",
+          onStdout: opts.onStdout,
+          onStderr: opts.onStderr,
+        });
+      },
+    };
+  }
+
+  function buildSessionHandle(stored: StoredSession): SessionHandle {
+    let cachedInfo: SessionInfo = { ...stored.info };
+
+    const files: SessionFilesClient = {
+      async write(path, data): Promise<SessionUploadResult> {
+        const { sandbox } = requireReadySession(stored);
+        const safePath = safePathOrThrow(path);
+        const bytes = await toUint8Array(data);
+        if (bytes.byteLength > MAX_SESSION_TRANSFER_BYTES) {
+          throw new KubikError(
+            413,
+            "payload_too_large",
+            `File upload exceeds ${MAX_SESSION_TRANSFER_BYTES} bytes limit`,
+            false,
+          );
+        }
+        try {
+          await sandbox.writeFile(safePath, bytes);
+        } catch (error) {
+          throw toKubikError(error);
+        }
+        return { ok: true, path: safePath, byteLength: bytes.byteLength };
+      },
+
+      async read(path): Promise<Uint8Array> {
+        const { sandbox } = requireReadySession(stored);
+        const safePath = safePathOrThrow(path);
+        try {
+          return await sandbox.readFile(safePath, MAX_SESSION_TRANSFER_BYTES);
+        } catch (error) {
+          throw toKubikError(error);
+        }
+      },
+
+      async readText(path): Promise<string> {
+        const bytes = await files.read(path);
+        return new TextDecoder().decode(bytes);
+      },
+
+      async uploadArchive(dir, tarGzBytes): Promise<SessionUploadResult> {
+        const { sandbox } = requireReadySession(stored);
+        const safeDir = safePathOrThrow(dir);
+        const bytes = await toUint8Array(tarGzBytes);
+        if (bytes.byteLength > MAX_SESSION_TRANSFER_BYTES) {
+          throw new KubikError(
+            413,
+            "payload_too_large",
+            `Archive exceeds ${MAX_SESSION_TRANSFER_BYTES} bytes limit`,
+            false,
+          );
+        }
+        try {
+          await sandbox.uploadArchive(safeDir, bytes);
+        } catch (error) {
+          throw toKubikError(error);
+        }
+        return { ok: true, path: safeDir, byteLength: bytes.byteLength };
+      },
+
+      async downloadArchive(dir): Promise<Uint8Array> {
+        const { sandbox } = requireReadySession(stored);
+        const safeDir = safePathOrThrow(dir);
+        try {
+          return await sandbox.downloadArchive(
+            safeDir,
+            MAX_SESSION_TRANSFER_BYTES,
+          );
+        } catch (error) {
+          throw toKubikError(error);
+        }
+      },
+    };
+
+    return {
+      id: stored.info._id,
+
+      get info() {
+        cachedInfo = { ...stored.info };
+        return cachedInfo;
+      },
+
+      async refresh(opts?: { afterSeq?: number }): Promise<SessionDetail> {
+        const detail = buildSessionDetail(stored, opts?.afterSeq);
+        cachedInfo = { ...detail.session };
+        return detail;
+      },
+
+      async exec(
+        command: string,
+        opts: SessionExecOptions = {},
+      ): Promise<SessionExecResult> {
+        const { sandbox } = requireReadySession(stored);
+        const timeoutSeconds =
+          opts.timeoutSeconds !== undefined &&
+          Number.isFinite(opts.timeoutSeconds)
+            ? Math.min(
+                MAX_FOREGROUND_EXEC_SECONDS,
+                Math.max(1, Math.round(opts.timeoutSeconds)),
+              )
+            : 60;
+
+        const cmdId = state.nextId("cmd");
+        const commandNumber = stored.nextCommandNumber;
+        stored.nextCommandNumber += 1;
+        const startedAt = Date.now();
+
+        const cmdInfo: SessionCommandInfo = {
+          _id: cmdId,
+          _creationTime: startedAt,
+          sessionId: stored.info._id,
+          commandNumber,
+          mode: "foreground",
+          command,
+          runtime: opts.runtime ?? "bash",
+          ...(opts.cwd ? { cwd: opts.cwd } : {}),
+          status: "running",
+          remoteCommandRef: null,
+          stdoutOffset: 0,
+          stderrOffset: 0,
+          exitCode: null,
+          failureClass: null,
+          errorMessage: null,
+          cancelRequestedAt: null,
+          pollFailures: 0,
+          pollIntervalMs: 0,
+          startedAt,
+          completedAt: null,
+        };
+        stored.commands.push(cmdInfo);
+        stored.commandIndex.set(cmdId, cmdInfo);
+
+        try {
+          const res = await sandbox.exec(command, {
+            timeoutSeconds,
+            cwd: opts.cwd,
+          });
+          if (res.stdout) {
+            appendSessionLog(stored, "stdout", res.stdout, cmdId);
+          }
+          if (res.stderr) {
+            appendSessionLog(stored, "stderr", res.stderr, cmdId);
+          }
+          const status: SessionCommandStatus =
+            res.exitCode === 0 ? "succeeded" : "failed";
+          const failureClass: FailureClass | null =
+            res.exitCode === 0 ? null : "command";
+          const errorMessage =
+            res.exitCode === 0
+              ? null
+              : `Process exited with code ${res.exitCode}`;
+          cmdInfo.status = status;
+          cmdInfo.exitCode = res.exitCode;
+          cmdInfo.failureClass = failureClass;
+          cmdInfo.errorMessage = errorMessage;
+          cmdInfo.completedAt = Date.now();
+
+          return {
+            commandId: cmdId,
+            commandNumber,
+            status,
+            exitCode: res.exitCode,
+            stdout: res.stdout,
+            stderr: res.stderr,
+            durationMs: res.durationMs,
+            failureClass,
+            errorMessage,
+          };
+        } catch (error) {
+          const failureClass: FailureClass =
+            error instanceof ProviderAdapterError ? error.failureClass : "infra";
+          const message =
+            error instanceof Error ? error.message : "Session exec failed";
+          cmdInfo.status = "failed";
+          cmdInfo.failureClass = failureClass;
+          cmdInfo.errorMessage = message;
+          cmdInfo.completedAt = Date.now();
+          throw toKubikError(error);
+        }
+      },
+
+      async startCommand(
+        command: string,
+        opts: SessionStartCommandOptions = {},
+      ): Promise<SessionCommandHandle> {
+        const trimmedKey = opts.idempotencyKey?.trim();
+        if (trimmedKey) {
+          const existingCmdId = state.idempotency.get(
+            `cmd:${stored.info._id}:${trimmedKey}`,
+          );
+          const existingCmd = existingCmdId
+            ? stored.commandIndex.get(existingCmdId)
+            : undefined;
+          if (existingCmd) {
+            return createCommandHandle(stored, existingCmd);
+          }
+        }
+
+        const { sandbox } = requireReadySession(stored);
+        const activeCount = stored.commands.filter(
+          (c) => !isTerminalCommandStatus(c.status),
+        ).length;
+        if (activeCount >= MAX_CONCURRENT_SESSION_COMMANDS) {
+          throw new KubikError(
+            429,
+            "concurrency_limit",
+            `Max ${MAX_CONCURRENT_SESSION_COMMANDS} concurrent active commands reached`,
+            true,
+            { retryAfterMs: 2_000 },
+          );
+        }
+
+        const cmdId = state.nextId("cmd");
+        const commandNumber = stored.nextCommandNumber;
+        stored.nextCommandNumber += 1;
+        const startedAt = Date.now();
+
+        const cmdInfo: SessionCommandInfo = {
+          _id: cmdId,
+          _creationTime: startedAt,
+          sessionId: stored.info._id,
+          commandNumber,
+          mode: "detached",
+          command,
+          runtime: opts.runtime ?? "bash",
+          ...(opts.cwd ? { cwd: opts.cwd } : {}),
+          status: "running",
+          remoteCommandRef: null,
+          stdoutOffset: 0,
+          stderrOffset: 0,
+          exitCode: null,
+          failureClass: null,
+          errorMessage: null,
+          cancelRequestedAt: null,
+          pollFailures: 0,
+          pollIntervalMs: pollConfig.pollIntervalMs,
+          startedAt,
+          completedAt: null,
+        };
+
+        const activeSandbox = sandbox;
+        try {
+          const launched = await activeSandbox.startDetached(command, {
+            cwd: opts.cwd,
+            cmdId,
+          });
+          if (stored.info.status !== "ready" || stored.sandbox !== activeSandbox) {
+            await activeSandbox
+              .killDetached(launched.remoteCommandRef)
+              .catch(() => {});
+            throw new KubikError(
+              409,
+              "conflict",
+              `Session is "${stored.info.status}", must be "ready"`,
+              false,
+            );
+          }
+          cmdInfo.remoteCommandRef = launched.remoteCommandRef;
+        } catch (error) {
+          throw toKubikError(error);
+        }
+
+        stored.commands.push(cmdInfo);
+        stored.commandIndex.set(cmdId, cmdInfo);
+        if (trimmedKey) {
+          state.idempotency.set(
+            `cmd:${stored.info._id}:${trimmedKey}`,
+            cmdId,
+          );
+        }
+        return createCommandHandle(stored, cmdInfo);
+      },
+
+      files,
+
+      async renewTtl(ttlSeconds: number): Promise<SessionRenewResult> {
+        const { sandbox } = requireReadySession(stored);
+        const clamped = clampSessionTtl(ttlSeconds);
+        const hardCapAt =
+          stored.info.createdAt + HARD_SESSION_MAX_TTL_SECONDS * 1000;
+        const targetDeadline = Math.min(
+          hardCapAt,
+          Date.now() + clamped * 1000,
+        );
+        const effectiveSeconds = Math.max(
+          SESSION_MIN_TTL_SECONDS,
+          Math.round((targetDeadline - Date.now()) / 1000),
+        );
+
+        let providerResult: { providerRenewed: boolean; note?: string };
+        try {
+          providerResult = await sandbox.renewTtl(
+            effectiveSeconds,
+            stored.info.createdAt,
+          );
+        } catch (error) {
+          throw toKubikError(error);
+        }
+
+        stored.info.ttlSeconds = effectiveSeconds;
+        stored.info.ttlDeadlineAt = targetDeadline;
+        for (const lease of stored.leases) {
+          if (lease.status === "active") {
+            lease.expiresAt = targetDeadline;
+          }
+        }
+        scheduleReapTimer(stored);
+        cachedInfo = { ...stored.info };
+
+        return {
+          sessionId: stored.info._id,
+          ttlSeconds: effectiveSeconds,
+          ttlDeadlineAt: targetDeadline,
+          providerRenewed: providerResult.providerRenewed,
+          ...(providerResult.note ? { note: providerResult.note } : {}),
+        };
+      },
+
+      close: async () => {
+        const res = await terminateSession(stored, "closed");
+        cachedInfo = { ...stored.info };
+        return res;
+      },
+
+      kill: async () => {
+        const res = await terminateSession(stored, "killed");
+        cachedInfo = { ...stored.info };
+        return res;
+      },
+
+      async [ASYNC_DISPOSE](): Promise<void> {
+        try {
+          await terminateSession(stored, "closed");
+        } catch (error) {
+          if (
+            error instanceof KubikError &&
+            (error.status === 404 || error.status === 409)
+          ) {
+            return;
+          }
+          throw error;
+        }
+      },
+    };
+  }
+
+  function requireStoredSession(sessionId: string): StoredSession {
+    const stored = state.sessions.get(sessionId);
+    if (!stored) {
+      throw new KubikError(404, "not_found", "Session not found", false);
+    }
+    return stored;
+  }
+
+  return {
+    async create(opts: SessionCreateOptions = {}): Promise<SessionHandle> {
+      const trimmedKey = opts.idempotencyKey?.trim();
+      if (trimmedKey) {
+        const existingId = state.idempotency.get(`session:${trimmedKey}`);
+        const existing = existingId ? state.sessions.get(existingId) : undefined;
+        if (existing) {
+          return buildSessionHandle(existing);
+        }
+      }
+
+      const hasSessionByok = hasExplicitByokInput(opts.byok);
+      const sessionCreds: ProviderCredentials | undefined = hasSessionByok
+        ? { ...opts.byok, byokOnly: true }
+        : state.credentials;
+      const unlocked = hasSessionByok
+        ? state.unlockedByokProviders(sessionCreds)
+        : [];
+      const unlockedSet = new Set(unlocked);
+
+      if (hasSessionByok && opts.provider && !unlockedSet.has(opts.provider)) {
+        throw new KubikError(
+          403,
+          "forbidden",
+          `BYOK credentials for provider "${opts.provider}" are required when pinning "${opts.provider}" with opts.byok.`,
+          false,
+        );
+      }
+
+      const routingSnapshots = hasSessionByok
+        ? state
+            .routingSnapshots(sessionCreds)
+            .filter((p) => unlockedSet.has(p.providerId))
+        : state.routingSnapshots();
+
+      const preview = computeRoutePreview({
+        providers: routingSnapshots,
+        policy: {
+          strategy: opts.policy ?? state.policy.strategy,
+          chain: state.policy.chain,
+          quickFallbackMs: state.policy.quickFallbackMs,
+        },
+        pinnedProvider: opts.provider ?? null,
+        byokProviders: hasSessionByok ? unlocked : undefined,
+      });
+
+      if (preview.candidates.length === 0) {
+        throw new KubikError(503, "no_eligible_provider", preview.reason, true);
+      }
+
+      const ttlSeconds = clampSessionTtl(opts.ttlSeconds);
+      const now = Date.now();
+      const sessionId = state.nextId("sess");
+      const candidates = preview.candidates.map((c) => c.providerId);
+      const pendingTimeoutKills: Array<Promise<void>> = [];
+
+      const stored: StoredSession = {
+        info: {
+          _id: sessionId,
+          _creationTime: now,
+          source: "sdk",
+          ...(opts.visibility ? { visibility: opts.visibility } : {}),
+          status: "booting",
+          policyUsed: opts.provider
+            ? `pinned:${opts.provider}`
+            : preview.strategy,
+          pinnedProvider: opts.provider ?? null,
+          selectedProvider: null,
+          isByok: Boolean(hasSessionByok || state.credentials?.byokOnly),
+          sandboxRef: null,
+          bootMs: 0,
+          costUsd: 0,
+          settledCostUsd: null,
+          costSettled: false,
+          failureClass: null,
+          errorMessage: null,
+          cancelRequestedAt: null,
+          ttlSeconds,
+          ttlDeadlineAt: now + ttlSeconds * 1000,
+          createdAt: now,
+          readyAt: null,
+          closedAt: null,
+        },
+        commands: [],
+        commandIndex: new Map(),
+        logs: [],
+        leases: [],
+        nextSeq: 1,
+        nextCommandNumber: 1,
+        byok: sessionCreds,
+        sandbox: null,
+        reapTimer: null,
+        inFlightClose: null,
+      };
+
+      let lastFailure: KubikError | null = null;
+      try {
+        for (let idx = 0; idx < candidates.length; idx++) {
+          const providerId = candidates[idx];
+          const attemptNumber = idx + 1;
+          const hasMore = idx < candidates.length - 1;
+          const adapter = state.adapters[providerId];
+          const fault = state.getFault(providerId);
+          if (typeof adapter.createSessionSandbox !== "function") {
+            lastFailure = new KubikError(
+              501,
+              "provider_setup_error",
+              `Provider "${providerId}" does not support stateful sessions`,
+              false,
+            );
+            break;
+          }
+
+          const bootStartedAt = Date.now();
+          const createFn = adapter.createSessionSandbox.bind(adapter);
+
+          try {
+            const sandbox = await raceCreateWithDeadline({
+              providerId,
+              providerName: adapter.descriptor.name,
+              spec: {
+                sessionId,
+                ttlSeconds,
+                maxTtlSeconds: HARD_SESSION_MAX_TTL_SECONDS,
+                attemptNumber,
+                faultMode: fault.faultMode,
+                faultSlowBootMs: fault.faultSlowBootMs,
+              },
+              quickFallbackMs: hasMore ? preview.quickFallbackMs : null,
+              timeoutLabel: "Session boot",
+              create: (specWithSignal) => createFn(specWithSignal, sessionCreds),
+              onTimeoutKill: (killPromise) => {
+                pendingTimeoutKills.push(killPromise);
+              },
+            });
+
+            const readyAt = Date.now();
+            const bootMs = Math.max(1, readyAt - bootStartedAt);
+            const lease: SandboxLeaseInfo = {
+              _id: `${sessionId}_lease_${attemptNumber}`,
+              _creationTime: readyAt,
+              ownerKind: "session",
+              sessionId,
+              providerId,
+              sandboxRef: sandbox.nativeId,
+              status: "active",
+              createdAt: readyAt,
+              expiresAt: readyAt + ttlSeconds * 1000,
+              reapedAt: null,
+            };
+
+            stored.sandbox = sandbox;
+            stored.leases.push(lease);
+            stored.info.status = "ready";
+            stored.info.selectedProvider = providerId;
+            stored.info.sandboxRef = sandbox.nativeId;
+            stored.info.bootMs = bootMs;
+            stored.info.readyAt = readyAt;
+            stored.info.ttlDeadlineAt = readyAt + ttlSeconds * 1000;
+
+            state.adjustLeases(providerId, 1);
+            state.recordSuccess(providerId, bootMs, 0, {
+              skipMetrics:
+                Boolean(sessionCreds?.byokOnly) || fault.faultMode !== "none",
+            });
+            state.sessions.set(sessionId, stored);
+            state.pruneSessions();
+            if (trimmedKey) {
+              state.idempotency.set(`session:${trimmedKey}`, sessionId);
+            }
+            scheduleReapTimer(stored);
+            appendSessionLog(
+              stored,
+              "system",
+              `Session ready on ${adapter.descriptor.name}`,
+            );
+            return buildSessionHandle(stored);
+          } catch (error) {
+            const failureClass: FailureClass =
+              error instanceof ProviderAdapterError ? error.failureClass : "infra";
+            const kubikErr = toKubikError(error);
+            lastFailure = kubikErr;
+
+            if (failureClass === "infra") {
+              state.recordInfraFailure(providerId, {
+                skipCooldown:
+                  Boolean(sessionCreds?.byokOnly) || fault.faultMode !== "none",
+              });
+            }
+            if (failureClass !== "infra" || !hasMore) {
+              throw kubikErr;
+            }
+          }
+        }
+      } finally {
+        if (pendingTimeoutKills.length > 0) {
+          await Promise.allSettled(pendingTimeoutKills);
+        }
+      }
+
+      throw (
+        lastFailure ??
+        new KubikError(
+          503,
+          "provider_infra_error",
+          "All configured providers failed to boot session",
+          true,
+        )
+      );
+    },
+
+    async get(
+      sessionId: string,
+      opts?: { afterSeq?: number; byok?: SessionByokCredentials },
+    ): Promise<SessionDetail> {
+      const stored = requireStoredSession(sessionId);
+      return buildSessionDetail(stored, opts?.afterSeq);
+    },
+
+    async attach(
+      sessionId: string,
+      _opts?: SessionAttachOptions,
+    ): Promise<SessionHandle> {
+      const stored = requireStoredSession(sessionId);
+      return buildSessionHandle(stored);
+    },
+
+    async list(opts?: { limit?: number }): Promise<SessionInfo[]> {
+      const all = [...state.sessions.values()]
+        .map((s) => ({ ...s.info }))
+        .sort((a, b) => b.createdAt - a.createdAt);
+      if (opts?.limit !== undefined) {
+        const limit = Math.max(0, Math.floor(opts.limit));
+        return all.slice(0, limit);
+      }
+      return all;
+    },
+
+    async close(
+      sessionId: string,
+      _opts?: { byok?: SessionByokCredentials },
+    ): Promise<SessionCloseResult> {
+      const stored = requireStoredSession(sessionId);
+      return await terminateSession(stored, "closed");
+    },
+
+    async kill(
+      sessionId: string,
+      _opts?: { byok?: SessionByokCredentials },
+    ): Promise<SessionCloseResult> {
+      const stored = requireStoredSession(sessionId);
+      return await terminateSession(stored, "killed");
+    },
+  };
+}

@@ -1,0 +1,279 @@
+import type {
+  FailureClass,
+  LogStream,
+  ProviderId,
+  ResourceVisibility,
+  RoutingStrategy,
+  RunSource,
+  Runtime,
+  SandboxLeaseInfo,
+} from "./types.ts";
+
+/** Granted API key scopes. */
+export type ApiKeyScope = "runs" | "sessions:demo" | "sessions";
+
+/** Lifecycle states for a Kubik stateful session. */
+export type SessionStatus =
+  | "queued"
+  | "booting"
+  | "ready"
+  | "closing"
+  | "closed"
+  | "failed"
+  | "killed"
+  | "timed_out";
+
+/** Execution mode of a session command. */
+export type SessionCommandMode = "foreground" | "detached";
+
+/** Lifecycle states for a command executed inside a session. */
+export type SessionCommandStatus =
+  | "queued"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "killed"
+  | "timed_out"
+  | "lost";
+
+/** Stateless per-request BYOK headers for real-provider sessions. */
+export interface SessionByokCredentials {
+  daytonaApiKey?: string;
+  blaxelApiKey?: string;
+  blaxelWorkspace?: string;
+  instaboxApiKey?: string;
+  boxdApiKey?: string;
+  boxdRegion?: string;
+}
+
+/** Persistent session record returned by `/v1/sessions` endpoints. */
+export interface SessionInfo {
+  _id: string;
+  _creationTime: number;
+  source: RunSource;
+  visibility?: ResourceVisibility;
+  status: SessionStatus;
+  policyUsed: string;
+  pinnedProvider: ProviderId | null;
+  selectedProvider: ProviderId | null;
+  isByok: boolean;
+  sandboxRef: string | null;
+  bootMs: number;
+  costUsd: number;
+  settledCostUsd: number | null;
+  costSettled: boolean;
+  failureClass: FailureClass | null;
+  errorMessage: string | null;
+  cancelRequestedAt: number | null;
+  ttlSeconds: number;
+  ttlDeadlineAt: number;
+  createdAt: number;
+  readyAt: number | null;
+  closedAt: number | null;
+}
+
+/** Command executed inside a stateful session. */
+export interface SessionCommandInfo {
+  _id: string;
+  _creationTime: number;
+  sessionId: string;
+  commandNumber: number;
+  mode: SessionCommandMode;
+  command: string;
+  runtime: Runtime;
+  cwd?: string;
+  status: SessionCommandStatus;
+  remoteCommandRef: string | null;
+  stdoutOffset: number;
+  stderrOffset: number;
+  exitCode: number | null;
+  failureClass: FailureClass | null;
+  errorMessage: string | null;
+  cancelRequestedAt: number | null;
+  pollFailures: number;
+  pollIntervalMs: number;
+  startedAt: number;
+  completedAt: number | null;
+}
+
+/** Ordered log entry for a session or command. */
+export interface SessionLogEntry {
+  _id: string;
+  _creationTime: number;
+  sessionId: string;
+  commandId: string | null;
+  seq: number;
+  stream: LogStream;
+  text: string;
+  ts: number;
+}
+
+/** Detailed session state returned by `POST /v1/sessions` and `GET /v1/sessions/:id`. */
+export interface SessionDetail {
+  session: SessionInfo;
+  commands: SessionCommandInfo[];
+  logs: SessionLogEntry[];
+  leases: SandboxLeaseInfo[];
+  nextAfterSeq: number;
+  deduplicated?: boolean;
+}
+
+/** Command detail and incremental log cursor returned by `GET /v1/sessions/:id/commands/:cmdId`. */
+export interface SessionCommandDetail {
+  command: SessionCommandInfo;
+  logs: SessionLogEntry[];
+  nextAfterSeq: number;
+}
+
+/** Foreground command result returned by `POST /v1/sessions/:id/exec`. */
+export interface SessionExecResult {
+  commandId: string;
+  commandNumber: number;
+  status: SessionCommandStatus;
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+  failureClass: FailureClass | null;
+  errorMessage: string | null;
+}
+
+/** Initial response from starting a detached command (`POST /v1/sessions/:id/commands`). */
+export interface SessionCommandStarted {
+  commandId: string;
+  commandNumber: number;
+  status: SessionCommandStatus;
+  deduplicated: boolean;
+}
+
+/** Result returned by `POST /v1/sessions/:id/renew`. */
+export interface SessionRenewResult {
+  sessionId: string;
+  ttlSeconds: number;
+  ttlDeadlineAt: number;
+  providerRenewed: boolean;
+  note?: string;
+}
+
+/** Result returned by `POST /v1/sessions/:id/close` or `kill`. */
+export interface SessionCloseResult {
+  sessionId: string;
+  status: SessionStatus;
+  alreadyTerminal: boolean;
+  costUsd: number;
+  settledCostUsd: number | null;
+  costSettled: boolean;
+}
+
+/** Result returned by `POST /v1/sessions/:id/commands/:cmdId/kill`. */
+export interface SessionCommandKillResult {
+  commandId: string;
+  status: SessionCommandStatus;
+  alreadyTerminal: boolean;
+}
+
+/** Result returned by `PUT /v1/sessions/:id/files` or `/archive`. */
+export interface SessionUploadResult {
+  ok: boolean;
+  path: string;
+  byteLength: number;
+  filesCount?: number;
+}
+
+/** Options for creating a stateful session. */
+export interface SessionCreateOptions {
+  provider?: ProviderId;
+  policy?: RoutingStrategy;
+  ttlSeconds?: number;
+  visibility?: ResourceVisibility;
+  idempotencyKey?: string;
+  byok?: SessionByokCredentials;
+}
+
+/** Options for attaching to an existing session. */
+export interface SessionAttachOptions {
+  byok?: SessionByokCredentials;
+}
+
+/** Options for executing a bounded foreground command (`<= 300s`). */
+export interface SessionExecOptions {
+  runtime?: Runtime;
+  cwd?: string;
+  timeoutSeconds?: number;
+}
+
+/** Options for launching a 1h+ detached background command. */
+export interface SessionStartCommandOptions {
+  runtime?: Runtime;
+  cwd?: string;
+  idempotencyKey?: string;
+}
+
+/** Options for awaiting a detached command with incremental output streaming. */
+export interface SessionCommandWaitOptions {
+  onStdout?: (chunk: string) => void;
+  onStderr?: (chunk: string) => void;
+  timeoutMs?: number;
+  pollIntervalMs?: number;
+}
+
+/** File and archive transfer helpers bound to a session. */
+export interface SessionFilesClient {
+  write(
+    path: string,
+    data: string | Uint8Array | ArrayBuffer | Blob,
+  ): Promise<SessionUploadResult>;
+  read(path: string): Promise<Uint8Array>;
+  readText(path: string): Promise<string>;
+  uploadArchive(
+    dir: string,
+    tarGzBytes: Uint8Array | ArrayBuffer | Blob,
+  ): Promise<SessionUploadResult>;
+  downloadArchive(dir: string): Promise<Uint8Array>;
+}
+
+/** Bound handle to a detached background command inside a session. */
+export interface SessionCommandHandle {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly commandNumber: number;
+  get(opts?: { afterSeq?: number }): Promise<SessionCommandDetail>;
+  kill(): Promise<SessionCommandKillResult>;
+  wait(opts?: SessionCommandWaitOptions): Promise<SessionCommandDetail>;
+}
+
+/** Bound stateful session handle supporting `await using` (`[Symbol.asyncDispose]()`). */
+export interface SessionHandle {
+  readonly id: string;
+  readonly info: SessionInfo;
+  refresh(opts?: { afterSeq?: number }): Promise<SessionDetail>;
+  exec(command: string, opts?: SessionExecOptions): Promise<SessionExecResult>;
+  startCommand(
+    command: string,
+    opts?: SessionStartCommandOptions,
+  ): Promise<SessionCommandHandle>;
+  readonly files: SessionFilesClient;
+  renewTtl(ttlSeconds: number): Promise<SessionRenewResult>;
+  close(): Promise<SessionCloseResult>;
+  kill(): Promise<SessionCloseResult>;
+  [Symbol.asyncDispose](): Promise<void>;
+}
+
+/** Namespace for managing persistent 1h+ stateful sessions. */
+export interface SessionsNamespace {
+  create(opts?: SessionCreateOptions): Promise<SessionHandle>;
+  get(
+    sessionId: string,
+    opts?: { afterSeq?: number; byok?: SessionByokCredentials },
+  ): Promise<SessionDetail>;
+  attach(sessionId: string, opts?: SessionAttachOptions): Promise<SessionHandle>;
+  list(opts?: { limit?: number }): Promise<SessionInfo[]>;
+  close(
+    sessionId: string,
+    opts?: { byok?: SessionByokCredentials },
+  ): Promise<SessionCloseResult>;
+  kill(
+    sessionId: string,
+    opts?: { byok?: SessionByokCredentials },
+  ): Promise<SessionCloseResult>;
+}

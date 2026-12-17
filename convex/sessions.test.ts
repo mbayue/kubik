@@ -352,6 +352,7 @@ describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settle
       ownerSecret,
     });
     expect(finalDetail?.session.status).toBe("timed_out");
+    expect(finalDetail?.session.failureClass).toBeNull();
     expect(finalDetail?.leases[0].status).toBe("reaped");
     expect(killByRefCalls).toEqual([`dt-reap-${plan.sessionId}`]);
 

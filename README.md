@@ -11,7 +11,7 @@
   [![Bun](https://img.shields.io/badge/Bun-workspaces-14151a?style=flat-square&logo=bun&logoColor=white)](https://bun.sh/)
   [![License](https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square)](LICENSE.txt)
 
-  [Live App](https://kubik.my.id) · [Overview](#overview) · [Architecture](#architecture) · [Providers](#providers) · [Quick Start](#quick-start) · [HTTP API & SDK](#http-api--kubiksdk) · [Configuration](#configuration) · [Deployment](#deployment)
+  [Live App](https://kubik.my.id) · [Overview](#overview) · [Architecture](#architecture) · [Providers](#providers) · [Quick Start](#quick-start) · [HTTP API & SDK](#http-api--kubik-sdk) · [Configuration](#configuration) · [Deployment](#deployment)
 </div>
 
 <br />
@@ -30,7 +30,7 @@ Kubik is a multi-provider cloud sandbox router and operational console built on 
 | `/` | Landing Workbench | Hero command prompt, live reactive Route Preview, collapsible stream output, and halftone sculpture |
 | `/console` | Mission Control | 4-provider fleet grid, `$0` pre-call fault toggles, Routing Policy bar, and live Runs/Sessions inspector |
 | `/race` | Race Playground | Parallel 2-to-4 provider command races with boot-vs-command timing bars and 1-click policy promotion |
-| `/routing` | Routing & SDK | Live candidate ranking readout, `kbk_` API key manager, operator CLI snippet, and `@kubik/sdk` quickstarts |
+| `/routing` | Routing & SDK | Live candidate ranking readout, `kbk_` API key manager, operator CLI snippet, and `kubik-sdk` quickstarts |
 | `/docs/*` | Developer Docs | Searchable 7-guide reference covering Quickstart, Routing, Providers & BYOK, Sessions, `/v1/*` API, SDK, and Security |
 
 ### Core platform guarantees
@@ -45,7 +45,7 @@ Kubik is a multi-provider cloud sandbox router and operational console built on 
 ```mermaid
 flowchart LR
   UI["Web Console (React 19 + Vite)"] -->|"Realtime queries & mutations"| CX["Convex Control Plane"]
-  SDK["@kubik/sdk & HTTP Clients"] -->|"HTTPS Bearer kbk_ (/v1/*)"| CX
+  SDK["kubik-sdk & HTTP Clients"] -->|"HTTPS Bearer kbk_ (/v1/*)"| CX
   BYOK["Stateless BYOK (sessionStorage / X-Kubik-*)"] -.->|"In-memory Node action args"| CX
   CX -->|"Node actions"| AD["SandboxProviderAdapter Seam"]
   AD --> DY["Daytona (@daytonaio/sdk)"]
@@ -60,7 +60,7 @@ flowchart LR
 
 - [`src/`](src/): React 19 UI, lazy workspace routes (`/console`, `/race`, `/routing`, `/docs/*`), Core Print-Lab CSS system, and static/parity guardrail tests.
 - [`convex/`](convex/): Schema, Mode B+ ownership helpers (`ownership.ts`), routing engine, rate limits & budget ledgers (`guardrails.ts`), HTTP router (`http.ts`), Run/Session runners, cron reaper/sweeper, `storeRelayBlob`, and Provider adapters.
-- [`packages/sdk/`](packages/sdk/): Zero-dependency `@kubik/sdk` TypeScript client with `kubik.run()`, `kubik.race()`, and `kubik.sessions` (`SessionHandle` supporting `await using` via `Symbol.asyncDispose`).
+- [`packages/sdk/`](packages/sdk/): Unified `kubik-sdk` TypeScript client (both direct in-process Standalone mode and zero-dependency `kubik-sdk/remote` Convex HTTP mode) with `kubik.run()`, `kubik.race()`, and `kubik.sessions` (`SessionHandle` supporting `await using` via `Symbol.asyncDispose`).
 - [`scripts/`](scripts/): Build lazy-split verifier (`verify-build.ts`) and env-gated live cloud smoke checks (`smoke-*.ts`).
 
 ## Providers
@@ -111,7 +111,7 @@ bun run env:sync
 
 ```bash
 bun run codegen
-# Runs typecheck -> eslint --max-warnings 0 -> 18-file Vitest suite -> vite build -> verify-build
+# Runs sdk:build -> typecheck -> eslint --max-warnings 0 -> Vitest suite -> vite build -> verify-build
 bun run check
 ```
 
@@ -125,13 +125,13 @@ bun --env-file=.env.convex run scripts/smoke-boxd.ts
 bun --env-file=.env.convex run scripts/smoke-sessions.ts
 ```
 
-## HTTP API & `@kubik/sdk`
+## HTTP API & `kubik-sdk`
 
-All 21 `/v1/*` routes on `VITE_CONVEX_SITE_URL` authenticate via SHA-256-hashed `Authorization: Bearer kbk_...` keys and enforce `doc.apiKeyId === auth.apiKeyId` (`403 forbidden` on cross-key reads/writes). `@kubik/sdk` requires `https:` outside loopback hosts (`localhost`, `127.0.0.1`, `::1`) and sends `redirect: "error"` on every request.
+All 21 `/v1/*` routes on `VITE_CONVEX_SITE_URL` authenticate via SHA-256-hashed `Authorization: Bearer kbk_...` keys and enforce `doc.apiKeyId === auth.apiKeyId` (`403 forbidden` on cross-key reads/writes). `kubik-sdk` works either **Standalone** (`kubik-sdk/standalone`, or omit `baseUrl`/`apiKey` to route directly against installed Provider SDKs) or **Remote** (`baseUrl` + `apiKey`, with tree-shakable `kubik-sdk/remote`), requiring `https:` outside loopback hosts (`localhost`, `127.0.0.1`, `::1`) and sending `redirect: "error"` on every request.
 
 - **Runs, Races & Routing (7 routes):** `GET /v1/providers`, `POST /v1/route-preview`, `POST /v1/runs` (`runs` scope; polls up to 45s on `wait: true` and returns HTTP `202` with `{ runId, status }` if still running), `GET /v1/runs/:id`, `POST /v1/runs/:id/kill`, `POST /v1/races` (`runs` scope), `GET /v1/races/:id`.
 - **Stateful 1h+ Sessions (14 routes):** `POST /v1/sessions`, `GET /v1/sessions` (`?limit=N`, default `25`, max `100`), `GET /v1/sessions/:id`, `POST /v1/sessions/:id/renew`, `POST /v1/sessions/:id/close`, `POST /v1/sessions/:id/kill`, `POST /v1/sessions/:id/exec`, `POST /v1/sessions/:id/commands` (max 4 concurrent active commands per Session), `GET /v1/sessions/:id/commands/:commandId`, `POST /v1/sessions/:id/commands/:commandId/kill`, `PUT|GET /v1/sessions/:id/files?path=...`, `PUT|GET /v1/sessions/:id/archive?dir=...`.
-- **API key scopes:** Self-serve keys created in `/routing` carry `["runs", "sessions:demo"]` and require stateless `X-Kubik-*` BYOK headers to create real Sessions. HTTP retries read only the `Idempotency-Key` request header (`@kubik/sdk` sets it from `idempotencyKey`). Mint an operator CLI key with shared Session access via:
+- **API key scopes:** Self-serve keys created in `/routing` carry `["runs", "sessions:demo"]` and require stateless `X-Kubik-*` BYOK headers to create real Sessions. HTTP retries read only the `Idempotency-Key` request header (`kubik-sdk` sets it from `idempotencyKey`). Mint an operator CLI key with shared Session access via:
 
 ```bash
 npx convex run apiKeys:internalCreateApiKey '{"name":"ops-cli","scopes":["runs","sessions"]}'
@@ -141,7 +141,7 @@ npx convex run apiKeys:internalCreateApiKey '{"name":"ops-cli","scopes":["runs",
 > Write multi-provider session files and scripts under `/tmp/...` (for example `/tmp/hello.txt`), because Providers such as InstaBox run sandboxes as non-root `uid=1000(user)` without a writable `/workspace` directory.
 
 ```ts
-import { createKubikClient } from "@kubik/sdk";
+import { createKubikClient } from "kubik-sdk";
 
 const kubik = createKubikClient({
   baseUrl: process.env.VITE_CONVEX_SITE_URL!,

@@ -1,0 +1,323 @@
+import type {
+  ProviderCredentials,
+  ProviderRegistry,
+} from "./providers/adapter.ts";
+import type { ProviderEnv } from "./providers/env.ts";
+
+/** Supported cloud sandbox provider identifiers. */
+export type ProviderId = "daytona" | "blaxel" | "instabox" | "boxd";
+
+/** Supported workspace routing strategies. */
+export type RoutingStrategy = "fastest" | "cheapest" | "failover_chain";
+
+/** Supported execution runtimes inside a sandbox. */
+export type Runtime = "bash" | "python" | "node";
+
+/** Lifecycle states for a Kubik run. */
+export type RunStatus =
+  | "queued"
+  | "booting"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "killed"
+  | "timed_out";
+
+/** Terminal or active status of an individual provider attempt. */
+export type AttemptStatus =
+  | "booting"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "killed"
+  | "timed_out";
+
+/** Origin of a run or race submission. */
+export type RunSource = "ui" | "sdk";
+
+/** Visibility scope for Kubik runs, races, and sessions. */
+export type ResourceVisibility = "public" | "private";
+
+/** Classification for non-zero or failed attempts. */
+export type FailureClass = "command" | "setup" | "infra";
+
+/** Output stream classification for run logs. */
+export type LogStream = "stdout" | "stderr" | "system";
+
+/** Status of a tracked sandbox lease. */
+export type LeaseStatus = "active" | "released" | "reaped" | "killed";
+
+/** Overall status of a multi-provider race. */
+export type RaceStatus = "running" | "completed" | "failed";
+
+/** Provider classification (`real` cloud sandbox). */
+export type ProviderKind = "real";
+
+/** Operational health status of a provider. */
+export type ProviderStatus = "healthy" | "degraded" | "cooldown" | "unconfigured";
+
+/** Provider billing calculation model. */
+export type BillingModel = "allocated" | "active-cpu";
+
+/** Pre-call fault-injection mode for failover testing ($0 cloud spend). */
+export type FaultMode = "none" | "forceBootError" | "forceSlowBoot";
+
+/** Provider metadata and rolling telemetry returned by `GET /v1/providers`. */
+export interface ProviderInfo {
+  _id: string;
+  _creationTime: number;
+  providerId: ProviderId;
+  name: string;
+  kind: ProviderKind;
+  status: ProviderStatus;
+  billingModel: BillingModel;
+  hourlyUsd: number;
+  vcpuHourUsd: number;
+  gbHourUsd: number;
+  defaultVcpu: number;
+  defaultMemoryGb: number;
+  medianBootMs: number;
+  medianExecMs: number;
+  activeLeases: number;
+  consecutiveInfraFailures: number;
+  inCooldown: boolean;
+  cooldownUntil: number | null;
+  faultMode: FaultMode;
+  faultSlowBootMs?: number;
+  capabilities: string[];
+}
+
+/** Candidate provider entry in a route preview response. */
+export interface RouteCandidate {
+  providerId: ProviderId;
+  providerName: string;
+  estimatedCostUsd: number;
+  expectedBootMs: number;
+  expectedTotalMs: number;
+}
+
+/** Response payload from `POST /v1/route-preview`. */
+export interface RoutePreview {
+  providerId: ProviderId | null;
+  providerName: string | null;
+  strategy: RoutingStrategy | "pinned";
+  estimatedCostUsd: number;
+  expectedBootMs: number;
+  expectedTotalMs: number;
+  quickFallbackMs: number | null;
+  candidates: RouteCandidate[];
+  reason: string;
+}
+
+/** Run record returned by Kubik HTTP endpoints. */
+export interface RunInfo {
+  _id: string;
+  _creationTime: number;
+  source: RunSource;
+  visibility?: ResourceVisibility;
+  command: string;
+  runtime: Runtime;
+  policyUsed: string;
+  pinnedProvider: ProviderId | null;
+  selectedProvider: ProviderId | null;
+  raceId: string | null;
+  isByok?: boolean;
+  status: RunStatus;
+  bootMs: number;
+  execMs: number;
+  costUsd: number;
+  exitCode: number | null;
+  failureClass: FailureClass | null;
+  errorMessage: string | null;
+  cancelRequestedAt: number | null;
+  ttlDeadlineAt: number;
+  createdAt: number;
+  completedAt: number | null;
+}
+
+/** Attempt record associated with a run. */
+export interface AttemptInfo {
+  _id: string;
+  _creationTime: number;
+  runId: string;
+  attemptNumber: number;
+  providerId: ProviderId;
+  status: AttemptStatus;
+  bootMs: number;
+  execMs: number;
+  costUsd: number;
+  exitCode: number | null;
+  failureClass: FailureClass | null;
+  errorMessage: string | null;
+  sandboxRef: string | null;
+  startedAt: number;
+  completedAt: number | null;
+}
+
+/** Ordered log entry for a run. */
+export interface RunLogEntry {
+  _id: string;
+  _creationTime: number;
+  runId: string;
+  attemptId: string | null;
+  seq: number;
+  stream: LogStream;
+  text: string;
+  ts: number;
+}
+
+/** Sandbox lease record associated with an attempt or session. */
+export interface SandboxLeaseInfo {
+  _id: string;
+  _creationTime: number;
+  ownerKind?: "attempt" | "session";
+  runId?: string;
+  attemptId?: string;
+  sessionId?: string;
+  providerId: ProviderId;
+  sandboxRef: string;
+  status: LeaseStatus;
+  createdAt: number;
+  expiresAt: number;
+  reapedAt: number | null;
+}
+
+/** Immediate response from `POST /v1/runs` with `wait: false`. */
+export interface RunSubmitted {
+  runId: string;
+  status: RunStatus;
+  deduplicated: boolean;
+}
+
+/** Detailed run state returned by `GET /v1/runs/:id` and awaited `run()`. */
+export interface RunDetail {
+  run: RunInfo;
+  attempts: AttemptInfo[];
+  logs: RunLogEntry[];
+  leases: SandboxLeaseInfo[];
+  nextAfterSeq: number;
+}
+
+/** Response returned by `POST /v1/runs/:id/kill`. */
+export interface KillRunResult {
+  runId: string;
+  status: RunStatus;
+  alreadyTerminal: boolean;
+}
+
+/** Race record metadata. */
+export interface RaceInfo {
+  _id: string;
+  _creationTime: number;
+  source: RunSource;
+  visibility?: ResourceVisibility;
+  command: string;
+  runtime: Runtime;
+  presetId: string | null;
+  providerIds: ProviderId[];
+  runIds: string[];
+  createdAt: number;
+}
+
+/** Per-provider lane inside a race detail payload. */
+export interface RaceLaneDetail {
+  run: RunInfo;
+  attempts: AttemptInfo[];
+  logs: RunLogEntry[];
+  leases: SandboxLeaseInfo[];
+}
+
+/** Immediate response from `POST /v1/races`. */
+export interface RaceCreated {
+  raceId: string;
+  runIds: string[];
+  deduplicated: boolean;
+}
+
+/** Detailed race status, winner summary, and lanes from `GET /v1/races/:id`. */
+export interface RaceDetail {
+  race: RaceInfo;
+  status: RaceStatus;
+  fastestRunId: string | null;
+  fastestProviderId: ProviderId | null;
+  cheapestRunId: string | null;
+  cheapestProviderId: ProviderId | null;
+  completedCount: number;
+  totalCount: number;
+  lanes: RaceLaneDetail[];
+}
+
+/** Configuration options for connecting `createKubikClient` to a remote Kubik deployment. */
+export interface RemoteKubikClientOptions {
+  baseUrl: string;
+  apiKey: string;
+  fetch?: typeof globalThis.fetch;
+  defaultTimeoutMs?: number;
+  pollIntervalMs?: number;
+  requestTimeoutMs?: number;
+}
+
+/** Routing policy overrides for in-process standalone mode. */
+export interface StandaloneRoutingPolicy {
+  strategy?: RoutingStrategy;
+  chain?: ProviderId[];
+  quickFallbackMs?: number;
+}
+
+/** Optional pre-call fault injection for standalone failover testing. */
+export interface StandaloneProviderFault {
+  faultMode: FaultMode;
+  faultSlowBootMs?: number;
+}
+
+/** Configuration options for running `createKubikClient` directly in-process without Convex. */
+export interface StandaloneKubikClientOptions {
+  baseUrl?: undefined;
+  apiKey?: undefined;
+  credentials?: ProviderCredentials;
+  policy?: StandaloneRoutingPolicy;
+  env?: ProviderEnv;
+  adapters?: Partial<ProviderRegistry>;
+  faults?: Partial<Record<ProviderId, StandaloneProviderFault>>;
+  defaultTimeoutMs?: number;
+  pollIntervalMs?: number;
+  requestTimeoutMs?: number;
+}
+
+/** Configuration options accepted by `createKubikClient` (remote Convex or standalone direct mode). */
+export type KubikClientOptions =
+  | RemoteKubikClientOptions
+  | StandaloneKubikClientOptions;
+
+/** Options for submitting or awaiting a sandbox run. */
+export interface RunOptions {
+  command: string;
+  runtime?: Runtime;
+  provider?: ProviderId;
+  policy?: RoutingStrategy;
+  timeoutSeconds?: number;
+  visibility?: ResourceVisibility;
+  wait?: boolean;
+  waitTimeoutMs?: number;
+  idempotencyKey?: string;
+  onStdout?: (chunk: string) => void;
+  onStderr?: (chunk: string) => void;
+}
+
+/** Options for launching a side-by-side provider race. */
+export interface RaceOptions {
+  command: string;
+  runtime?: Runtime;
+  providers: ProviderId[];
+  presetId?: string;
+  timeoutSeconds?: number;
+  visibility?: ResourceVisibility;
+  idempotencyKey?: string;
+}
+
+/** Options for previewing routing selection without executing a sandbox. */
+export interface RoutePreviewOptions {
+  provider?: ProviderId | null;
+  policy?: RoutingStrategy;
+  expectedSeconds?: number;
+}

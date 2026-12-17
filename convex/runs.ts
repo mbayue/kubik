@@ -1232,7 +1232,7 @@ export const internalReapExpiredLease = internalMutation({
           );
           await ctx.db.patch("sessions", session._id, {
             status: "timed_out",
-            failureClass: "infra",
+            failureClass: null,
             errorMessage: "Session TTL expired and sandbox lease was reaped",
             costUsd: estimatedCostUsd,
             closedAt: now,
@@ -1256,7 +1256,7 @@ export const internalReapExpiredLease = internalMutation({
         for (const cmd of [...activeCommandBatches[0], ...activeCommandBatches[1]]) {
           await ctx.db.patch("sessionCommands", cmd._id, {
             status: "timed_out",
-            failureClass: "infra",
+            failureClass: null,
             errorMessage: "Parent session TTL expired",
             completedAt: now,
           });

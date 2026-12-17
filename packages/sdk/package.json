@@ -1,12 +1,117 @@
 {
-  "name": "@kubik/sdk",
+  "name": "kubik-sdk",
   "version": "0.1.0",
-  "private": true,
+  "description": "Unified cloud sandbox router, race runner, and 1h+ stateful session SDK for Daytona, Blaxel, InstaBox, and Boxd (standalone or Convex-backed).",
+  "license": "Apache-2.0",
   "type": "module",
+  "sideEffects": false,
+  "homepage": "https://kubik.my.id",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mbayue/kubik.git",
+    "directory": "packages/sdk"
+  },
+  "bugs": {
+    "url": "https://github.com/mbayue/kubik/issues"
+  },
+  "keywords": [
+    "kubik",
+    "sandbox",
+    "ai-agents",
+    "router",
+    "daytona",
+    "blaxel",
+    "instabox",
+    "boxd",
+    "convex"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE.txt"
+  ],
   "exports": {
     ".": {
-      "types": "./src/index.ts",
-      "default": "./src/index.ts"
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./remote": {
+      "types": "./dist/remote.d.ts",
+      "default": "./dist/remote.js"
+    },
+    "./standalone": {
+      "types": "./dist/standalone/index.d.ts",
+      "default": "./dist/standalone/index.js"
+    },
+    "./routing": {
+      "types": "./dist/routing/engine.d.ts",
+      "default": "./dist/routing/engine.js"
+    },
+    "./providers/adapter": {
+      "types": "./dist/providers/adapter.d.ts",
+      "default": "./dist/providers/adapter.js"
+    },
+    "./providers/archive": {
+      "types": "./dist/providers/archive.d.ts",
+      "default": "./dist/providers/archive.js"
+    },
+    "./providers/utf8": {
+      "types": "./dist/providers/utf8.d.ts",
+      "default": "./dist/providers/utf8.js"
+    },
+    "./providers/catalog": {
+      "types": "./dist/providers/catalog.d.ts",
+      "default": "./dist/providers/catalog.js"
+    },
+    "./providers/deadline": {
+      "types": "./dist/providers/deadline.d.ts",
+      "default": "./dist/providers/deadline.js"
+    },
+    "./providers/daytona": {
+      "types": "./dist/providers/daytona.d.ts",
+      "default": "./dist/providers/daytona.js"
+    },
+    "./providers/blaxel": {
+      "types": "./dist/providers/blaxel.d.ts",
+      "default": "./dist/providers/blaxel.js"
+    },
+    "./providers/instabox": {
+      "types": "./dist/providers/instabox.d.ts",
+      "default": "./dist/providers/instabox.js"
+    },
+    "./providers/boxd": {
+      "types": "./dist/providers/boxd.d.ts",
+      "default": "./dist/providers/boxd.js"
     }
+  },
+  "peerDependencies": {
+    "@blaxel/core": "^0.3.47",
+    "@boxd-sh/sdk": "^0.3.9",
+    "@daytonaio/sdk": "^0.241.0",
+    "@insforge/instabox-sdk": "^0.11.0"
+  },
+  "peerDependenciesMeta": {
+    "@blaxel/core": {
+      "optional": true
+    },
+    "@boxd-sh/sdk": {
+      "optional": true
+    },
+    "@daytonaio/sdk": {
+      "optional": true
+    },
+    "@insforge/instabox-sdk": {
+      "optional": true
+    }
+  },
+  "scripts": {
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "build": "npm run clean && tsc -p tsconfig.build.json",
+    "prepublishOnly": "npm run build"
   }
 }
