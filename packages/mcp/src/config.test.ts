@@ -1,0 +1,178 @@
+// @vitest-environment node
+import { describe, expect, it } from "vitest";
+import { isLoopbackHost, resolveMcpConfig } from "./config.js";
+import { DEFAULT_KUBIK_HTTP_URL } from "./constants.js";
+import { redactSensitiveText } from "./redact.js";
+
+describe("kubik-mcp config & redaction", () => {
+  it("resolves Official SaaS, Self-Hosted, HTTP multi-tenant, and Standalone modes cleanly", () => {
+    // 1. Official SaaS auto-detected from KUBIK_API_KEY
+    const saas = resolveMcpConfig({ KUBIK_API_KEY: "kbk_saas_123" });
+    expect(saas.mode).toBe("remote");
+    expect(saas.transport).toBe("stdio");
+    expect(saas.baseUrl).toBe(DEFAULT_KUBIK_HTTP_URL);
+    expect(saas.apiKey).toBe("kbk_saas_123");
+    expect(saas.closeOnExit).toBe(false);
+
+    // 2. Self-Hosted precedence: KUBIK_BASE_URL > KUBIK_HTTP_URL
+    const selfHosted = resolveMcpConfig({
+      KUBIK_API_KEY: "kbk_self_123",
+      KUBIK_BASE_URL: "https://sandbox.acme.internal/api/",
+      KUBIK_HTTP_URL: "https://ignored.example",
+    });
+    expect(selfHosted.mode).toBe("remote");
+    expect(selfHosted.baseUrl).toBe("https://sandbox.acme.internal/api");
+
+    // Loopback http:// allowed for local self-hosted dev
+    const localSelfHosted = resolveMcpConfig({
+      KUBIK_API_KEY: "kbk_local_123",
+      KUBIK_HTTP_URL: "http://127.0.0.1:8787",
+    });
+    expect(localSelfHosted.baseUrl).toBe("http://127.0.0.1:8787");
+
+    // 3. Standalone auto-detected when no KUBIK_API_KEY
+    const standalone = resolveMcpConfig({
+      DAYTONA_API_KEY: "dtn_standalone_1",
+      BL_WORKSPACE: "kubik",
+      KUBIK_ROUTING_POLICY: "cheapest",
+      KUBIK_ROUTING_CHAIN: "instabox,daytona,instabox",
+      KUBIK_QUICK_FALLBACK_MS: "2500",
+    });
+    expect(standalone.mode).toBe("standalone");
+    expect(standalone.closeOnExit).toBe(true);
+    expect(standalone.standalonePolicy).toEqual({
+      strategy: "cheapest",
+      chain: ["instabox", "daytona"],
+      quickFallbackMs: 2500,
+    });
+    expect(redactSensitiveText("kubik_list_providers", standalone.knownSecrets)).toBe(
+      "kubik_list_providers",
+    );
+
+    // 4. Multi-tenant HTTP remote defaults to remote without server KUBIK_API_KEY when no provider env is present
+    const multiTenantHttp = resolveMcpConfig({
+      TRANSPORT: "http",
+      HOST: "0.0.0.0",
+      ALLOWED_HOSTS: "mcp.kubik.my.id, localhost",
+      ALLOWED_ORIGINS: "https://app.kubik.my.id, localhost",
+    });
+    expect(multiTenantHttp.mode).toBe("remote");
+    expect(multiTenantHttp.transport).toBe("http");
+    expect(multiTenantHttp.apiKey).toBeUndefined();
+    expect(multiTenantHttp.allowedHosts).toEqual(["mcp.kubik.my.id", "localhost"]);
+    expect(multiTenantHttp.allowedOrigins).toEqual([
+      "https://app.kubik.my.id",
+      "localhost",
+    ]);
+  });
+
+  it("isolates ambient provider keys from Remote BYOK unless KUBIK_REMOTE_BYOK=true or KUBIK_BYOK_* is set", () => {
+    const remoteAmbientIgnored = resolveMcpConfig({
+      KUBIK_API_KEY: "kbk_op_1",
+      DAYTONA_API_KEY: "dtn_ambient_secret",
+      BL_API_KEY: "bl_ambient_secret",
+      BL_WORKSPACE: "ws_ambient",
+    });
+    expect(remoteAmbientIgnored.remoteByok).toBeUndefined();
+
+    const remoteExplicitByok = resolveMcpConfig({
+      KUBIK_API_KEY: "kbk_demo_1",
+      DAYTONA_API_KEY: "dtn_ambient_ignored",
+      KUBIK_BYOK_DAYTONA_API_KEY: "dtn_explicit_byok",
+      KUBIK_BYOK_BOXD_REGION: "us-east",
+      KUBIK_CLOSE_ON_EXIT: "true",
+    });
+    expect(remoteExplicitByok.remoteByok).toEqual({
+      daytonaApiKey: "dtn_explicit_byok",
+      boxdRegion: "us-east",
+    });
+    expect(remoteExplicitByok.closeOnExit).toBe(true);
+
+    const remoteOptInAmbient = resolveMcpConfig({
+      KUBIK_API_KEY: "kbk_demo_2",
+      KUBIK_REMOTE_BYOK: "true",
+      INSTABOX_API_KEY: "ibk_optin_1",
+      KUBIK_BYOK_INSTABOX_API_KEY: "ibk_explicit_wins",
+    });
+    expect(remoteOptInAmbient.remoteByok).toEqual({
+      instaboxApiKey: "ibk_explicit_wins",
+    });
+  });
+
+  it("fails closed on unsafe HTTP or invalid configurations", () => {
+    expect(isLoopbackHost("127.0.0.1")).toBe(true);
+    expect(isLoopbackHost("localhost")).toBe(true);
+    expect(isLoopbackHost("::1")).toBe(true);
+    expect(isLoopbackHost("[::1]")).toBe(true);
+    expect(isLoopbackHost("0.0.0.0")).toBe(false);
+
+    expect(() =>
+      resolveMcpConfig({ KUBIK_MODE: "remote" }),
+    ).toThrow(/KUBIK_API_KEY is required/);
+
+    expect(() =>
+      resolveMcpConfig({
+        KUBIK_API_KEY: "kbk_1",
+        KUBIK_BASE_URL: "http://insecure.example.com",
+      }),
+    ).toThrow(/https:\/\//);
+
+    expect(() =>
+      resolveMcpConfig({
+        TRANSPORT: "http",
+        HOST: "0.0.0.0",
+      }),
+    ).toThrow(/ALLOWED_HOSTS is required/);
+
+    expect(() =>
+      resolveMcpConfig({
+        TRANSPORT: "http",
+        HOST: "0.0.0.0",
+        ALLOWED_HOSTS: "mcp.example.com",
+        KUBIK_MODE: "standalone",
+      }),
+    ).toThrow(/MCP_AUTH_TOKEN is required/);
+
+    expect(() =>
+      resolveMcpConfig({
+        TRANSPORT: "http",
+        MCP_AUTH_TOKEN: "shared_mcp_secret",
+        KUBIK_MODE: "remote",
+      }),
+    ).toThrow(/KUBIK_API_KEY is required when MCP_AUTH_TOKEN/);
+
+    expect(() =>
+      resolveMcpConfig({
+        KUBIK_API_KEY: "kbk_1",
+        KUBIK_BASE_URL: "http://insecure.example.com?token=q_secret",
+      }),
+    ).toThrow(/query string/i);
+
+    try {
+      resolveMcpConfig({
+        KUBIK_API_KEY: "kbk_1",
+        KUBIK_BASE_URL: "https://user:super_secret_pw@kubik.example",
+      });
+      throw new Error("Expected embedded credentials error");
+    } catch (err) {
+      expect((err as Error).message).not.toContain("super_secret_pw");
+    }
+
+    expect(() =>
+      resolveMcpConfig({ KUBIK_ROUTING_CHAIN: "daytona,unknown_provider" }),
+    ).toThrow(/Invalid Provider/);
+  });
+
+  it("redacts API keys, Bearer headers, JSON secret fields, and extra runtime secrets", () => {
+    const raw =
+      'Auth failed with Authorization: Bearer secret_token_xyz, key kbk_live_987, dtn_abc123, {"daytonaApiKey":"custom-raw-val"}, ?apiKey=query_secret_1';
+    const scrubbed = redactSensitiveText(raw, ["custom-raw-val"]);
+    expect(scrubbed).not.toContain("secret_token_xyz");
+    expect(scrubbed).not.toContain("kbk_live_987");
+    expect(scrubbed).not.toContain("dtn_abc123");
+    expect(scrubbed).not.toContain("custom-raw-val");
+    expect(scrubbed).not.toContain("query_secret_1");
+    expect(scrubbed).toContain("Bearer [REDACTED]");
+    expect(scrubbed).toContain("[REDACTED]");
+  });
+});

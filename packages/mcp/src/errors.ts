@@ -1,0 +1,54 @@
+import { isAbortError, KubikError } from "@kubik-dev/sdk/remote";
+import { redactSensitiveText } from "./redact.js";
+
+/** Translate any Kubik or runtime error into a redacted, actionable tool error message. */
+export function formatToolError(
+  error: unknown,
+  knownSecrets?: readonly string[],
+): string {
+  if (isAbortError(error)) {
+    return "Operation cancelled by caller.";
+  }
+
+  let message: string;
+
+  if (error instanceof KubikError) {
+    const base = error.message || `Kubik error (${error.code})`;
+    if (error.status === 401) {
+      message = `Authentication failed: ${base}. Verify KUBIK_API_KEY (or your Authorization: Bearer kbk_... header) and KUBIK_BASE_URL for self-hosted deployments.`;
+    } else if (error.status === 403) {
+      const lower = base.toLowerCase();
+      if (lower.includes("sessions:demo") || lower.includes("byok")) {
+        message = `Permission denied: ${base}. Self-serve API keys require explicit Remote BYOK credentials (KUBIK_BYOK_* or KUBIK_REMOTE_BYOK=true) or an operator sessions-scoped API key.`;
+      } else {
+        message = `Permission denied: ${base}. Check API key scopes or resource ownership.`;
+      }
+    } else if (error.status === 404) {
+      message = `Not found: ${base}. Verify the ID with kubik_list_sessions, kubik_get_run, kubik_get_race, or kubik_get_session.`;
+    } else if (error.status === 409) {
+      message = `Conflict: ${base}. Inspect the current state with kubik_get_session or kubik_get_run before retrying.`;
+    } else if (error.status === 413) {
+      message = `Payload too large: ${base}. Reduce payload size or split writes into smaller files.`;
+    } else if (error.status === 429) {
+      const waitHint =
+        error.retryAfterMs !== undefined
+          ? ` Wait about ${Math.ceil(error.retryAfterMs / 1000)}s before retrying.`
+          : " Wait briefly before retrying.";
+      message = `Rate or concurrency limit reached: ${base}.${waitHint}`;
+    } else if (error.status === 502 || error.code === "provider_setup_error") {
+      message = `Provider setup error: ${base}. Verify Provider credentials/configuration via kubik_list_providers (setup errors do not fail over automatically).`;
+    } else if (error.status === 503 || error.code === "no_eligible_provider") {
+      message = `No eligible Provider available: ${base}. Run kubik_list_providers or kubik_route_preview to check Provider health and Cooldown windows.`;
+    } else if (error.status === 504 || error.code === "timeout") {
+      message = `Timed out: ${base}. Increase wait_timeout_ms or timeout_seconds, or use wait=false / detached kubik_start_session_command.`;
+    } else {
+      message = `Kubik error [${error.status} ${error.code}]: ${base}`;
+    }
+  } else if (error instanceof Error) {
+    message = error.message;
+  } else {
+    message = String(error);
+  }
+
+  return redactSensitiveText(message, knownSecrets);
+}

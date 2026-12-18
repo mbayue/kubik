@@ -1,0 +1,620 @@
+import type { McpServer } from "@modelcontextprotocol/server";
+import {
+  createAbortError,
+  type KubikClient,
+  type SessionByokCredentials,
+  type SessionDetail,
+  type SessionHandle,
+} from "@kubik-dev/sdk/remote";
+import * as z from "zod/v4";
+import { MAX_INLINE_FILE_WRITE_BYTES } from "../constants.js";
+import {
+  buildToolResponse,
+  executeTool,
+  formatFileReadResult,
+  formatFileWriteMarkdown,
+  formatSessionCloseMarkdown,
+  formatSessionCommandDetailResult,
+  formatSessionCommandKillMarkdown,
+  formatSessionCommandStartedMarkdown,
+  formatSessionDetailResult,
+  formatSessionExecResult,
+  formatSessionListMarkdown,
+  formatSessionRenewMarkdown,
+  paginateAndBoundList,
+} from "../formatting.js";
+import { createProgressReporter } from "../progress.js";
+import {
+  IdempotencyKeySchema,
+  ProviderIdSchema,
+  ResponseFormatSchema,
+  RoutingPolicySchema,
+  RuntimeSchema,
+  SandboxPathSchema,
+  VisibilitySchema,
+} from "../schemas.js";
+
+/** Dependencies required to register Session, Session Command, and file tools. */
+export interface SessionToolDeps {
+  client: KubikClient;
+  remoteByok?: SessionByokCredentials;
+  knownSecrets?: readonly string[];
+}
+
+function decodeInlinePayload(
+  content: string,
+  encoding: "utf8" | "base64",
+): Uint8Array {
+  if (encoding === "utf8") {
+    return new TextEncoder().encode(content);
+  }
+  const compact = content.replace(/\s+/g, "");
+  if (
+    compact.length % 4 !== 0 ||
+    !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
+      compact,
+    )
+  ) {
+    throw new Error(
+      "Invalid base64 payload: ensure content uses standard base64 padding without illegal characters.",
+    );
+  }
+  return new Uint8Array(Buffer.from(compact, "base64"));
+}
+
+async function attachSession(
+  deps: SessionToolDeps,
+  sessionId: string,
+  signal: AbortSignal,
+): Promise<SessionHandle> {
+  return await deps.client.sessions.attach(sessionId, {
+    ...(deps.remoteByok ? { byok: deps.remoteByok } : {}),
+    signal,
+  });
+}
+
+/**
+ * Register all 11 Session lifecycle, foreground `exec`, detached `Session Command`,
+ * and inline file tools on an McpServer instance.
+ */
+export function registerSessionTools(
+  server: McpServer,
+  deps: SessionToolDeps,
+): void {
+  server.registerTool(
+    "kubik_create_session",
+    {
+      title: "Create Stateful Kubik Session",
+      description: `Provision a long-lived stateful sandbox Session backed by a single Sandbox Lease across multiple commands and file operations until closed, killed, or TTL-reaped.
+
+Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portable across Providers such as InstaBox. Close the Session with kubik_close_session when finished.`,
+      inputSchema: z.strictObject({
+        provider: ProviderIdSchema.optional().describe(
+          "Optional pinned Provider instead of Routing Policy selection",
+        ),
+        policy: RoutingPolicySchema.optional().describe(
+          "Optional Routing Policy override when provider is omitted",
+        ),
+        ttl_seconds: z
+          .number()
+          .int()
+          .min(60)
+          .max(86_400)
+          .optional()
+          .describe("Session TTL in seconds (60 to 86400; default 3600)"),
+        visibility: VisibilitySchema.optional().describe(
+          "Optional Session visibility ('private' default or 'public')",
+        ),
+        idempotency_key: IdempotencyKeySchema,
+        response_format: ResponseFormatSchema,
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    async (args, ctx) =>
+      executeTool(deps.knownSecrets, async () => {
+        const session = await deps.client.sessions.create({
+          ...(args.provider !== undefined ? { provider: args.provider } : {}),
+          ...(args.policy !== undefined ? { policy: args.policy } : {}),
+          ...(args.ttl_seconds !== undefined
+            ? { ttlSeconds: args.ttl_seconds }
+            : {}),
+          ...(args.visibility !== undefined
+            ? { visibility: args.visibility }
+            : {}),
+          ...(args.idempotency_key !== undefined
+            ? { idempotencyKey: args.idempotency_key }
+            : {}),
+          ...(deps.remoteByok ? { byok: deps.remoteByok } : {}),
+          signal: ctx.mcpReq.signal,
+        });
+        if (ctx.mcpReq.signal.aborted) {
+          await session.close().catch(() => {});
+          throw createAbortError();
+        }
+        let detail: SessionDetail;
+        try {
+          detail = await session.refresh({ signal: ctx.mcpReq.signal });
+        } catch {
+          detail = {
+            session: session.info,
+            commands: [],
+            logs: [],
+            leases: [],
+            nextAfterSeq: 0,
+          };
+        }
+        return formatSessionDetailResult(detail, args.response_format, deps.knownSecrets);
+      }),
+  );
+
+  server.registerTool(
+    "kubik_list_sessions",
+    {
+      title: "List Kubik Sessions",
+      description:
+        "List active and recent stateful Sessions with pagination (limit and offset) and Sandbox Lease status.",
+      inputSchema: z.strictObject({
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(100)
+          .default(20)
+          .describe("Maximum number of Sessions to return (1..100, default 20)"),
+        offset: z
+          .number()
+          .int()
+          .min(0)
+          .max(99)
+          .default(0)
+          .describe("Number of Sessions to skip for pagination (0..99)"),
+        response_format: ResponseFormatSchema,
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    async ({ limit, offset, response_format }, ctx) =>
+      executeTool(deps.knownSecrets, async () => {
+        const fetchLimit = Math.min(100, offset + limit + 1);
+        const raw = await deps.client.sessions.list({
+          limit: fetchLimit,
+          signal: ctx.mcpReq.signal,
+        });
+        const pageItems = raw.slice(offset, offset + limit);
+        const hasMoreSource = raw.length > offset + limit;
+        return paginateAndBoundList(
+          pageItems,
+          hasMoreSource,
+          offset,
+          response_format,
+          (items, hasMore, nextOffset) =>
+            formatSessionListMarkdown(items, offset, hasMore, nextOffset),
+          deps.knownSecrets,
+        );
+      }),
+  );
+
+  server.registerTool(
+    "kubik_get_session",
+    {
+      title: "Get Kubik Session",
+      description:
+        "Inspect a stateful Session's status, Provider, TTL deadline, Session Commands, Sandbox Leases, and incremental logs.",
+      inputSchema: z.strictObject({
+        session_id: z.string().min(1).describe("Session ID"),
+        after_seq: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .describe("Optional sequence cursor; return only logs with seq > after_seq"),
+        response_format: ResponseFormatSchema,
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    async ({ session_id, after_seq, response_format }, ctx) =>
+      executeTool(deps.knownSecrets, async () => {
+        const detail = await deps.client.sessions.get(session_id, {
+          ...(after_seq !== undefined ? { afterSeq: after_seq } : {}),
+          ...(deps.remoteByok ? { byok: deps.remoteByok } : {}),
+          signal: ctx.mcpReq.signal,
+        });
+        return formatSessionDetailResult(detail, response_format, deps.knownSecrets);
+      }),
+  );
+
+  server.registerTool(
+    "kubik_renew_session_ttl",
+    {
+      title: "Renew Kubik Session TTL",
+      description:
+        "Extend an active Session's TTL deadline (bounded by the 24h hard ceiling from Session creation).",
+      inputSchema: z.strictObject({
+        session_id: z.string().min(1).describe("Active Session ID"),
+        ttl_seconds: z
+          .number()
+          .int()
+          .min(60)
+          .max(86_400)
+          .describe("Requested new TTL from now in seconds (60..86400)"),
+        response_format: ResponseFormatSchema,
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    async ({ session_id, ttl_seconds, response_format }, ctx) =>
+      executeTool(deps.knownSecrets, async () => {
+        const session = await attachSession(deps, session_id, ctx.mcpReq.signal);
+        const renewed = await session.renewTtl(ttl_seconds, {
+          signal: ctx.mcpReq.signal,
+        });
+        return buildToolResponse(
+          response_format,
+          renewed,
+          formatSessionRenewMarkdown,
+        );
+      }),
+  );
+
+  server.registerTool(
+    "kubik_close_session",
+    {
+      title: "Close or Kill Kubik Session",
+      description:
+        "Tear down a stateful Session and release its Sandbox Lease. By default (force=false) settles final usage cost cleanly; pass force=true to kill immediately without awaiting usage settlement.",
+      inputSchema: z.strictObject({
+        session_id: z.string().min(1).describe("Session ID to close or kill"),
+        force: z
+          .boolean()
+          .default(false)
+          .describe("If true, calls kill() immediately instead of graceful close() with usage settlement"),
+        response_format: ResponseFormatSchema,
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    async ({ session_id, force, response_format }, ctx) =>
+      executeTool(deps.knownSecrets, async () => {
+        const opts = {
+          ...(deps.remoteByok ? { byok: deps.remoteByok } : {}),
+          signal: ctx.mcpReq.signal,
+        };
+        const res = force
+          ? await deps.client.sessions.kill(session_id, opts)
+          : await deps.client.sessions.close(session_id, opts);
+        return buildToolResponse(
+          response_format,
+          res,
+          formatSessionCloseMarkdown,
+        );
+      }),
+  );
+
+  server.registerTool(
+    "kubik_exec_session",
+    {
+      title: "Execute Foreground Session Command",
+      description: `Run a bounded foreground command (up to 300 seconds) inside an active ready Session and return exit code, stdout, and stderr directly.
+
+For long-running (>300s) processes, dev servers, or background builds, use kubik_start_session_command instead.`,
+      inputSchema: z.strictObject({
+        session_id: z.string().min(1).describe("Active ready Session ID"),
+        command: z.string().min(1).describe("Command to run synchronously"),
+        runtime: RuntimeSchema.optional(),
+        cwd: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Optional working directory inside the sandbox (prefer /tmp/...)"),
+        timeout_seconds: z
+          .number()
+          .int()
+          .min(1)
+          .max(300)
+          .optional()
+          .describe("Foreground timeout in seconds (1..300)"),
+        response_format: ResponseFormatSchema,
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    async ({ session_id, command, runtime, cwd, timeout_seconds, response_format }, ctx) =>
+      executeTool(deps.knownSecrets, async () => {
+        const session = await attachSession(deps, session_id, ctx.mcpReq.signal);
+        const result = await session.exec(command, {
+          ...(runtime !== undefined ? { runtime } : {}),
+          ...(cwd !== undefined ? { cwd } : {}),
+          ...(timeout_seconds !== undefined
+            ? { timeoutSeconds: timeout_seconds }
+            : {}),
+          signal: ctx.mcpReq.signal,
+        });
+        return formatSessionExecResult(
+          session_id,
+          result,
+          response_format,
+          deps.knownSecrets,
+        );
+      }),
+  );
+
+  server.registerTool(
+    "kubik_start_session_command",
+    {
+      title: "Start Detached Session Command",
+      description:
+        "Launch a detached background Session Command (supports 1h+ builds, test suites, and servers; max 4 concurrent active commands per Session). Returns immediately with commandId; poll or await completion via kubik_get_session_command.",
+      inputSchema: z.strictObject({
+        session_id: z.string().min(1).describe("Active ready Session ID"),
+        command: z.string().min(1).describe("Command to start in the background"),
+        runtime: RuntimeSchema.optional(),
+        cwd: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Optional working directory inside the sandbox (prefer /tmp/...)"),
+        idempotency_key: IdempotencyKeySchema,
+        response_format: ResponseFormatSchema,
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    async ({ session_id, command, runtime, cwd, idempotency_key, response_format }, ctx) =>
+      executeTool(deps.knownSecrets, async () => {
+        const session = await attachSession(deps, session_id, ctx.mcpReq.signal);
+        const handle = await session.startCommand(command, {
+          ...(runtime !== undefined ? { runtime } : {}),
+          ...(cwd !== undefined ? { cwd } : {}),
+          ...(idempotency_key !== undefined
+            ? { idempotencyKey: idempotency_key }
+            : {}),
+          signal: ctx.mcpReq.signal,
+        });
+        const started = {
+          commandId: handle.id,
+          commandNumber: handle.commandNumber,
+          status: handle.status,
+          deduplicated: handle.deduplicated,
+        };
+        return buildToolResponse(
+          response_format,
+          { sessionId: handle.sessionId, ...started },
+          () => formatSessionCommandStartedMarkdown(handle.sessionId, started),
+        );
+      }),
+  );
+
+  server.registerTool(
+    "kubik_get_session_command",
+    {
+      title: "Get or Wait for Detached Session Command",
+      description:
+        "Inspect a detached Session Command's status and incremental logs (pass after_seq), or set wait=true to stream progress until the command finishes.",
+      inputSchema: z.strictObject({
+        session_id: z.string().min(1).describe("Session ID"),
+        command_id: z.string().min(1).describe("Session Command ID from kubik_start_session_command"),
+        after_seq: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .describe("Optional sequence cursor when wait=false"),
+        wait: z
+          .boolean()
+          .default(false)
+          .describe("Wait until the detached Session Command completes (default false)"),
+        wait_timeout_ms: z
+          .number()
+          .int()
+          .min(1_000)
+          .max(14_400_000)
+          .optional()
+          .describe("Wait ceiling in milliseconds when wait=true"),
+        response_format: ResponseFormatSchema,
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    async ({ session_id, command_id, after_seq, wait, wait_timeout_ms, response_format }, ctx) =>
+      executeTool(deps.knownSecrets, async () => {
+        const session = await attachSession(deps, session_id, ctx.mcpReq.signal);
+        if (wait) {
+          const progress = createProgressReporter(ctx, deps.knownSecrets);
+          progress.report(`Waiting for Session Command ${command_id}...`);
+          const detail = await session.waitCommand(command_id, {
+            ...(wait_timeout_ms !== undefined
+              ? { timeoutMs: wait_timeout_ms }
+              : {}),
+            signal: ctx.mcpReq.signal,
+            onStdout: (chunk) =>
+              progress.report(`[stream] stdout: ${chunk.slice(0, 120)}`),
+            onStderr: (chunk) =>
+              progress.report(`[stream] stderr: ${chunk.slice(0, 120)}`),
+          });
+          progress.report(`Session Command ${detail.command.status}`);
+          return formatSessionCommandDetailResult(
+            detail,
+            response_format,
+            deps.knownSecrets,
+          );
+        }
+
+        const detail = await session.getCommand(command_id, {
+          ...(after_seq !== undefined ? { afterSeq: after_seq } : {}),
+          signal: ctx.mcpReq.signal,
+        });
+        return formatSessionCommandDetailResult(
+          detail,
+          response_format,
+          deps.knownSecrets,
+        );
+      }),
+  );
+
+  server.registerTool(
+    "kubik_kill_session_command",
+    {
+      title: "Kill Detached Session Command",
+      description:
+        "Terminate a running detached Session Command inside a Session without closing the parent Session.",
+      inputSchema: z.strictObject({
+        session_id: z.string().min(1).describe("Session ID"),
+        command_id: z.string().min(1).describe("Detached Session Command ID to kill"),
+        response_format: ResponseFormatSchema,
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    async ({ session_id, command_id, response_format }, ctx) =>
+      executeTool(deps.knownSecrets, async () => {
+        const session = await attachSession(deps, session_id, ctx.mcpReq.signal);
+        const res = await session.killCommand(command_id, {
+          signal: ctx.mcpReq.signal,
+        });
+        return buildToolResponse(
+          response_format,
+          { sessionId: session_id, ...res },
+          () => formatSessionCommandKillMarkdown(session_id, res),
+        );
+      }),
+  );
+
+  server.registerTool(
+    "kubik_write_session_file",
+    {
+      title: "Write Inline File to Kubik Session",
+      description: `Write inline UTF-8 text or base64 bytes directly into a file inside an active Session (max 1 MiB decoded). Never accesses the host filesystem; prefer /tmp/... paths for cross-Provider portability.`,
+      inputSchema: z.strictObject({
+        session_id: z.string().min(1).describe("Active ready Session ID"),
+        path: SandboxPathSchema,
+        content: z.string().describe("Inline file content encoded as utf8 text or base64"),
+        encoding: z
+          .enum(["utf8", "base64"])
+          .default("utf8")
+          .describe("Encoding of the inline content ('utf8' default or 'base64')"),
+        timeout_ms: z
+          .number()
+          .int()
+          .min(1_000)
+          .max(600_000)
+          .optional()
+          .describe("Optional file transfer timeout in milliseconds"),
+        response_format: ResponseFormatSchema,
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    async ({ session_id, path, content, encoding, timeout_ms, response_format }, ctx) =>
+      executeTool(deps.knownSecrets, async () => {
+        const bytes = decodeInlinePayload(content, encoding);
+        if (bytes.byteLength > MAX_INLINE_FILE_WRITE_BYTES) {
+          throw new Error(
+            `Inline file write exceeds ${MAX_INLINE_FILE_WRITE_BYTES} bytes (got ${bytes.byteLength} bytes). Split into smaller files.`,
+          );
+        }
+        const session = await attachSession(deps, session_id, ctx.mcpReq.signal);
+        const res = await session.files.write(path, bytes, {
+          ...(timeout_ms !== undefined ? { timeoutMs: timeout_ms } : {}),
+          signal: ctx.mcpReq.signal,
+        });
+        return buildToolResponse(
+          response_format,
+          { sessionId: session_id, ...res },
+          () => formatFileWriteMarkdown(session_id, res),
+        );
+      }),
+  );
+
+  server.registerTool(
+    "kubik_read_session_file",
+    {
+      title: "Read File from Kubik Session",
+      description:
+        "Read a file from inside an active Session and return it inline as utf8 text or base64 (large outputs are truncated cleanly with guidance to slice via kubik_exec_session).",
+      inputSchema: z.strictObject({
+        session_id: z.string().min(1).describe("Active ready Session ID"),
+        path: SandboxPathSchema,
+        encoding: z
+          .enum(["utf8", "base64"])
+          .default("utf8")
+          .describe("Returned encoding ('utf8' default or 'base64')"),
+        timeout_ms: z
+          .number()
+          .int()
+          .min(1_000)
+          .max(600_000)
+          .optional()
+          .describe("Optional file transfer timeout in milliseconds"),
+        response_format: ResponseFormatSchema,
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    async ({ session_id, path, encoding, timeout_ms, response_format }, ctx) =>
+      executeTool(deps.knownSecrets, async () => {
+        const session = await attachSession(deps, session_id, ctx.mcpReq.signal);
+        const bytes = await session.files.read(path, {
+          ...(timeout_ms !== undefined ? { timeoutMs: timeout_ms } : {}),
+          signal: ctx.mcpReq.signal,
+        });
+        const encodedContent =
+          encoding === "base64"
+            ? Buffer.from(bytes).toString("base64")
+            : new TextDecoder().decode(bytes);
+        return formatFileReadResult({
+          sessionId: session_id,
+          path,
+          encoding,
+          byteLength: bytes.byteLength,
+          encodedContent,
+          format: response_format,
+        });
+      }),
+  );
+}

@@ -3,7 +3,8 @@
   "references": [
     { "path": "./tsconfig.app.json" },
     { "path": "./tsconfig.node.json" },
-    { "path": "./packages/sdk/tsconfig.json" }
+    { "path": "./packages/sdk/tsconfig.json" },
+    { "path": "./packages/mcp/tsconfig.json" }
   ],
   "compilerOptions": {
     "baseUrl": ".",
