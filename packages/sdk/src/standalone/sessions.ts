@@ -61,6 +61,29 @@ const MAX_SESSION_TRANSFER_BYTES = 25 * 1024 * 1024;
 const MAX_CONCURRENT_SESSION_COMMANDS = 4;
 const MAX_DETACHED_POLL_SLICE_BYTES = 256 * 1024;
 
+async function raceWithAbort<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  throwIfAborted(signal);
+  if (!signal) {
+    return await promise;
+  }
+  promise.catch(() => {});
+  let onAbort: (() => void) | undefined;
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(createAbortError());
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([promise, abortPromise]);
+  } finally {
+    if (onAbort) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+}
+
 function isTerminalCommandStatus(status: SessionCommandStatus): boolean {
   return (
     status === "succeeded" ||
@@ -437,20 +460,25 @@ export function createStandaloneSessionsNamespace(
   ): SessionCommandHandle {
     async function pollAndReadDetail(opts?: {
       afterSeq?: number;
+      signal?: AbortSignal;
     }): Promise<SessionCommandDetail> {
+      throwIfAborted(opts?.signal);
       if (
         !isTerminalCommandStatus(cmdInfo.status) &&
         cmdInfo.remoteCommandRef &&
         stored.sandbox
       ) {
         try {
-          const poll = await stored.sandbox.pollDetached(
-            cmdInfo.remoteCommandRef,
-            {
-              stdoutOffset: cmdInfo.stdoutOffset,
-              stderrOffset: cmdInfo.stderrOffset,
-              maxBytes: MAX_DETACHED_POLL_SLICE_BYTES,
-            },
+          const poll = await raceWithAbort(
+            stored.sandbox.pollDetached(
+              cmdInfo.remoteCommandRef,
+              {
+                stdoutOffset: cmdInfo.stdoutOffset,
+                stderrOffset: cmdInfo.stderrOffset,
+                maxBytes: MAX_DETACHED_POLL_SLICE_BYTES,
+              },
+            ),
+            opts?.signal,
           );
           if (isTerminalCommandStatus(cmdInfo.status)) {
             const threshold = opts?.afterSeq ?? -1;
@@ -488,6 +516,9 @@ export function createStandaloneSessionsNamespace(
             cmdInfo.completedAt = Date.now();
           }
         } catch (error) {
+          if (opts?.signal?.aborted || isAbortError(error)) {
+            throw createAbortError();
+          }
           throw toKubikError(error);
         }
       }
@@ -555,7 +586,8 @@ export function createStandaloneSessionsNamespace(
           opts.pollIntervalMs ?? pollConfig.pollIntervalMs,
         );
         return await pollUntilTerminal<SessionLogEntry, SessionCommandDetail>({
-          fetchPage: (afterSeq) => pollAndReadDetail({ afterSeq }),
+          fetchPage: (afterSeq) =>
+            pollAndReadDetail({ afterSeq, signal: opts.signal }),
           isTerminal: (detail) => isTerminalCommandStatus(detail.command.status),
           timeoutMs: opts.timeoutMs ?? DEFAULT_SESSION_WAIT_TIMEOUT_MS,
           pollIntervalMs: waitPollMs,
@@ -929,6 +961,9 @@ export function createStandaloneSessionsNamespace(
             stored.info.createdAt,
           );
         } catch (error) {
+          if (opts?.signal?.aborted || isAbortError(error)) {
+            throw createAbortError();
+          }
           throw toKubikError(error);
         }
 

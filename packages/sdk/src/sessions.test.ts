@@ -293,6 +293,18 @@ describe("@kubik-dev/sdk sessions", () => {
           );
         }
         if (startCount === 4) {
+          if (req.headers["idempotency-key"] !== "k-det-1") {
+            return jsonRes(
+              {
+                error: {
+                  code: "bad_request",
+                  message: "Missing Idempotency-Key header on deduplicated command",
+                  retryable: false,
+                },
+              },
+              400,
+            );
+          }
           return jsonRes(
             {
               commandId: "cmd_det_1",
@@ -363,6 +375,7 @@ describe("@kubik-dev/sdk sessions", () => {
       onStderr: (c) => stderrChunks.push(c),
     });
     expect(finished.command.status).toBe("succeeded");
+    expect(cmd.status).toBe("succeeded");
     expect(stdoutChunks).toEqual(["part 1", "part 2"]);
     expect(stderrChunks).toEqual(["warn!"]);
     expect(
@@ -374,6 +387,7 @@ describe("@kubik-dev/sdk sessions", () => {
 
     const killedCmd = await cmd.kill();
     expect(killedCmd.status).toBe("killed");
+    expect(cmd.status).toBe("killed");
 
     await expect(session.startCommand("overflow")).rejects.toMatchObject({
       status: 429,

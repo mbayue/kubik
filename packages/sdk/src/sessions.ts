@@ -211,17 +211,32 @@ function createCommandHandle(
   started: SessionCommandStarted,
 ): SessionCommandHandle {
   const commandId = started.commandId;
+  let currentStatus: SessionCommandStatus = started.status;
 
   return {
     id: commandId,
     sessionId,
     commandNumber: started.commandNumber,
-    status: started.status,
+    get status() {
+      return currentStatus;
+    },
     deduplicated: started.deduplicated,
 
-    get: (opts) => commandOps.fetchCommandDetail(commandId, opts),
-    kill: (opts) => commandOps.killCommandById(commandId, opts),
-    wait: (opts) => commandOps.waitCommandById(commandId, opts),
+    async get(opts) {
+      const detail = await commandOps.fetchCommandDetail(commandId, opts);
+      currentStatus = detail.command.status;
+      return detail;
+    },
+    async kill(opts) {
+      const res = await commandOps.killCommandById(commandId, opts);
+      currentStatus = res.status;
+      return res;
+    },
+    async wait(opts) {
+      const detail = await commandOps.waitCommandById(commandId, opts);
+      currentStatus = detail.command.status;
+      return detail;
+    },
   };
 }
 

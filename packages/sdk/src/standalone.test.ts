@@ -1579,4 +1579,73 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
 
     await sess.close();
   });
+
+  it("cancels in-flight standalone getCommand() when signal aborts during pollDetached", async () => {
+    let releasePoll!: () => void;
+    const pollGate = new Promise<void>((resolve) => {
+      releasePoll = resolve;
+    });
+    let notifyPollStarted!: () => void;
+    const pollStarted = new Promise<void>((resolve) => {
+      notifyPollStarted = resolve;
+    });
+
+    const { adapters } = makeMockRegistry({
+      daytona: {
+        configured: true,
+        createSessionSandbox: async (spec) => ({
+          nativeId: `dt-abort-${spec.sessionId}`,
+          async exec() {
+            return { exitCode: 0, stdout: "", stderr: "", durationMs: 1 };
+          },
+          async startDetached() {
+            return { remoteCommandRef: "detached_abort_1" };
+          },
+          async pollDetached() {
+            notifyPollStarted();
+            await pollGate;
+            return {
+              status: "running",
+              stdoutChunk: "",
+              stderrChunk: "",
+              nextStdoutOffset: 0,
+              nextStderrOffset: 0,
+            };
+          },
+          async killDetached() {},
+          async writeFile() {},
+          async readFile() {
+            return new Uint8Array(0);
+          },
+          async uploadArchive() {},
+          async downloadArchive() {
+            return new Uint8Array(0);
+          },
+          async renewTtl() {
+            return { providerRenewed: false };
+          },
+          async kill() {},
+        }),
+      },
+    });
+
+    const kubik = createKubikClient({
+      adapters,
+      policy: { strategy: "fastest" },
+      pollIntervalMs: 1,
+    });
+    const sess = await kubik.sessions.create({ provider: "daytona" });
+    const started = await sess.startCommand("sleep 60");
+
+    const controller = new AbortController();
+    const pendingGet = sess.getCommand(started.id, { signal: controller.signal });
+    await pollStarted;
+    controller.abort();
+
+    const err = await captureKubikError(() => pendingGet);
+    expect(isAbortError(err)).toBe(true);
+
+    releasePoll();
+    await sess.close();
+  });
 });

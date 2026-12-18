@@ -58,7 +58,7 @@ console.log(run.run.status, run.run.costUsd);
 import { createKubikClient } from "@kubik-dev/sdk";
 
 await using kubik = createKubikClient({
-  baseUrl: process.env.KUBIK_HTTP_URL!,
+  baseUrl: process.env.KUBIK_BASE_URL ?? "https://api.kubik.my.id",
   apiKey: process.env.KUBIK_API_KEY!,
   maxRetries: 2, // default 2 transient retries for GET/PUT/idempotent requests
   retryBaseDelayMs: 250,
@@ -77,6 +77,7 @@ Outside loopback hosts (`localhost`, `127.0.0.1`, `::1`), remote mode requires `
 
 ```ts
 // Auto-closes remote sandboxes on block exit via Symbol.asyncDispose
+// Pass byok: { ... } when using a self-serve sessions:demo API key
 await using session = await kubik.sessions.create({
   policy: "cheapest",
   ttlSeconds: 3600,
