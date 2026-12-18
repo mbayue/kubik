@@ -1,0 +1,154 @@
+import type { DocPage } from "./types";
+
+export function getProvidersDocPage(): DocPage {
+  return {
+    slug: "providers",
+    chapter: "03",
+    kicker: "03 / Providers & BYOK",
+    title: "Providers & BYOK",
+    group: "Getting started",
+    summary:
+      "Four real cloud sandbox Providers behind SandboxProviderAdapter plus zero-persistence sessionStorage BYOK and HTTP header passthrough.",
+    sections: [
+      {
+        id: "provider-catalog",
+        title: "Supported cloud providers",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "Kubik ships zero simulators in production code: every run and session executes on real cloud infrastructure from Daytona, Blaxel, InstaBox, or Boxd.",
+          },
+          {
+            kind: "table",
+            caption: "Verified provider defaults from convex/providers/registry.ts",
+            columns: ["Provider ID", "SDK package", "Default size", "Rate & billing model", "Capabilities"],
+            rows: [
+              [
+                "daytona",
+                "@daytonaio/sdk",
+                "1 vCPU / 1 GB",
+                "$0.0666/hr (allocated)",
+                "ports, pause, custom-image, background",
+              ],
+              [
+                "blaxel",
+                "@blaxel/core",
+                "1 vCPU / 2 GB",
+                "$0.0830/hr (allocated)",
+                "ports, custom-image, background",
+              ],
+              [
+                "instabox",
+                "@insforge/instabox-sdk",
+                "4 vCPU / 8 GB",
+                "$0.0340/hr (allocated)",
+                "ports, pause, background, custom-image, gpu",
+              ],
+              [
+                "boxd",
+                "@boxd-sh/sdk",
+                "2 vCPU / 8 GB",
+                "$0.2060/hr (active-cpu)",
+                "ports, pause, background, custom-image",
+              ],
+            ],
+          },
+        ],
+      },
+      {
+        id: "session-byok",
+        title: "Stateless session BYOK (UI drawer)",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "When deployment-level shared budgets are exhausted or you want isolated billing, enter your own credentials in the header BYOK drawer. Keys remain strictly in browser sessionStorage and travel per request directly into Convex Node actions with byokOnly: true (never written to Convex tables, run logs, or scheduled action arguments).",
+          },
+          {
+            kind: "bullets",
+            items: [
+              {
+                label: "Strict byokOnly barrier",
+                text: "When BYOK credentials are active for a request, adapters refuse to fall back to shared server environment variables.",
+              },
+              {
+                label: "Visibility default",
+                text: "BYOK runs and sessions default to visibility: \"private\" under workspace owner isolation so other visitors cannot read logs or touch your sandboxes.",
+              },
+            ],
+          },
+          {
+            kind: "actions",
+            items: [
+              {
+                label: "Open BYOK drawer",
+                target: { type: "byok" },
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "byok-http-headers",
+        title: "BYOK HTTP headers",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "Pass stateless BYOK headers on HTTP API requests directly or via the byok option in @kubik-dev/sdk. Self-serve keys with sessions:demo scope require at least one complete provider credential set via X-Kubik-* headers to create real-provider Sessions.",
+          },
+          {
+            kind: "table",
+            caption: "Allowed CORS BYOK headers parsed by convex/http.ts",
+            columns: ["Header name", "Provider", "Required pair / notes"],
+            rows: [
+              ["X-Kubik-Daytona-Key", "daytona", "Single API key"],
+              [
+                "X-Kubik-Blaxel-Key",
+                "blaxel",
+                "Must be paired with X-Kubik-Blaxel-Workspace",
+              ],
+              [
+                "X-Kubik-Blaxel-Workspace",
+                "blaxel",
+                "Workspace slug matching Blaxel key",
+              ],
+              ["X-Kubik-Instabox-Key", "instabox", "Single API key"],
+              ["X-Kubik-Boxd-Key", "boxd", "Single API key"],
+              [
+                "X-Kubik-Boxd-Region",
+                "boxd",
+                "Optional region override alongside Boxd key",
+              ],
+            ],
+          },
+        ],
+      },
+      {
+        id: "filesystem-notes",
+        title: "Non-root sandbox & adapter notes",
+        blocks: [
+          {
+            kind: "bullets",
+            items: [
+              {
+                label: "Daytona",
+                text: "Explicitly passes apiUrl and otelEnabled: false; pre-creates parent directories on uploadFile and checks remote byte counts before download.",
+              },
+              {
+                label: "Blaxel",
+                text: "Resets SDK credential state on dispose and wraps credential mutations inside try/finally.",
+              },
+              {
+                label: "InstaBox",
+                text: "Runs machines as uid=1000(user) with home /data/home and world-writable /tmp. Prefer /tmp/... over /workspace/... for portable scripts.",
+              },
+              {
+                label: "Boxd",
+                text: "Uses machines.fs binary transfers and POSIX-safe base64 shell piping for archive packing, checking remote file sizes prior to transfer.",
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+}

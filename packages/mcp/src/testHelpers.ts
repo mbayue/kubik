@@ -1,3 +1,5 @@
+import { Client } from "@modelcontextprotocol/client";
+import { InMemoryTransport } from "@modelcontextprotocol/server";
 import {
   KubikError,
   type CloseAllResult,
@@ -28,6 +30,28 @@ import {
   type SessionRenewResult,
   type SessionStartCommandOptions,
 } from "@kubik-dev/sdk";
+import { createKubikMcpServer, type KubikMcpServerDeps } from "./server.js";
+
+/** Connect an in-memory MCP `Client` pair to a fresh `kubik-mcp-server` instance for tests. */
+export async function connectTestClient(
+  deps: KubikMcpServerDeps,
+): Promise<{ client: Client; close: () => Promise<void> }> {
+  const [clientTransport, serverTransport] =
+    InMemoryTransport.createLinkedPair();
+  const server = createKubikMcpServer(deps);
+  const client = new Client({ name: "mcp-unit-test", version: "1.0.0" });
+  await Promise.all([
+    server.connect(serverTransport),
+    client.connect(clientTransport),
+  ]);
+  return {
+    client,
+    close: async () => {
+      await client.close();
+      await server.close();
+    },
+  };
+}
 
 export function makeProviderInfo(
   overrides: Partial<ProviderInfo> = {},

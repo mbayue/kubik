@@ -1,0 +1,362 @@
+// @vitest-environment node
+import { createAbortError, KubikError as SdkKubikError } from "@kubik-dev/sdk";
+import { describe, expect, it } from "vitest";
+import { CHARACTER_LIMIT, MAX_INLINE_FILE_WRITE_BYTES } from "./constants.js";
+import {
+  connectTestClient,
+  makeMockKubikClient,
+  makeRunDetail,
+  makeSessionDetail,
+  makeSessionInfo,
+} from "./testHelpers.js";
+
+describe("kubik-mcp server (sessions, commands, files)", () => {
+  it("handles full Session lifecycle, pagination, detached Session Commands, inline files, scrubbing, and cancellation", async () => {
+    let seenCreateByok: unknown;
+    let seenCloseMode: "close" | "kill" | null = null;
+    let seenAbortSignalAborted = false;
+    let notifyRunStarted!: () => void;
+    const runStarted = new Promise<void>((resolve) => {
+      notifyRunStarted = resolve;
+    });
+    const writtenFiles = new Map<string, Uint8Array>();
+    const longSessions = Array.from({ length: 5 }, (_, i) =>
+      makeSessionInfo({
+        _id: `sess_p_${i + 1}`,
+        errorMessage: "y".repeat(6_000),
+      }),
+    );
+
+    const mock = makeMockKubikClient({
+      run: async (opts) => {
+        if (opts.command === "sleep-abort") {
+          notifyRunStarted();
+          return await new Promise((_, reject) => {
+            opts.signal?.addEventListener(
+              "abort",
+              () => {
+                seenAbortSignalAborted = true;
+                reject(createAbortError());
+              },
+              { once: true },
+            );
+          });
+        }
+        return makeRunDetail();
+      },
+      sessionCreate: async (opts) => {
+        seenCreateByok = opts?.byok;
+        return makeSessionDetail();
+      },
+      sessionList: async (opts) => longSessions.slice(0, opts?.limit ?? 100),
+      sessionClose: async (sessionId) => {
+        seenCloseMode = "close";
+        return {
+          sessionId,
+          status: "closed",
+          alreadyTerminal: false,
+          costUsd: 0.01,
+          settledCostUsd: 0.01,
+          costSettled: true,
+        };
+      },
+      sessionKill: async (sessionId) => {
+        seenCloseMode = "kill";
+        return {
+          sessionId,
+          status: "killed",
+          alreadyTerminal: false,
+          costUsd: 0.01,
+          settledCostUsd: null,
+          costSettled: false,
+        };
+      },
+      sessionGetCommand: async (sessionId, commandId) => ({
+        command: {
+          _id: commandId,
+          _creationTime: 1,
+          sessionId,
+          commandNumber: 2,
+          mode: "detached",
+          command: "echo bg",
+          runtime: "bash",
+          status: "running",
+          remoteCommandRef: "r_bg",
+          stdoutOffset: 0,
+          stderrOffset: 0,
+          exitCode: null,
+          failureClass: null,
+          errorMessage: null,
+          cancelRequestedAt: null,
+          pollFailures: 0,
+          pollIntervalMs: 200,
+          startedAt: 1,
+          completedAt: null,
+        },
+        logs: [],
+        nextAfterSeq: 0,
+      }),
+      sessionWaitCommand: async (sessionId, commandId, opts) => {
+        opts?.onStdout?.("bg-done\n");
+        return {
+          command: {
+            _id: commandId,
+            _creationTime: 1,
+            sessionId,
+            commandNumber: 2,
+            mode: "detached",
+            command: "echo bg",
+            runtime: "bash",
+            status: "succeeded",
+            remoteCommandRef: "r_bg",
+            stdoutOffset: 8,
+            stderrOffset: 0,
+            exitCode: 0,
+            failureClass: null,
+            errorMessage: null,
+            cancelRequestedAt: null,
+            pollFailures: 0,
+            pollIntervalMs: 200,
+            startedAt: 1,
+            completedAt: 2,
+          },
+          logs: [],
+          nextAfterSeq: 1,
+        };
+      },
+      sessionWriteFile: async (_sid, path, data) => {
+        const bytes =
+          data instanceof Uint8Array
+            ? data
+            : data instanceof ArrayBuffer
+              ? new Uint8Array(data)
+              : typeof data === "string"
+                ? new TextEncoder().encode(data)
+                : new Uint8Array(await data.arrayBuffer());
+        writtenFiles.set(path, bytes);
+        return { ok: true, path, byteLength: bytes.byteLength };
+      },
+      sessionReadFile: async (_sid, path) => {
+        if (path === "/tmp/huge.bin") {
+          return new Uint8Array(24_000).fill(65);
+        }
+        if (path === "/tmp/secret-fail") {
+          throw new SdkKubikError(
+            403,
+            "forbidden",
+            "sessions:demo key denied with token kbk_leak_me_999 and custom_raw_secret",
+            false,
+          );
+        }
+        return writtenFiles.get(path) ?? new TextEncoder().encode("default");
+      },
+    });
+
+    const { client, close } = await connectTestClient({
+      client: mock,
+      mode: "remote",
+      remoteByok: { instaboxApiKey: "ibk_explicit_1" },
+      knownSecrets: ["custom_raw_secret"],
+    });
+
+    try {
+      const created = await client.callTool({
+        name: "kubik_create_session",
+        arguments: { ttl_seconds: 1800, response_format: "json" },
+      });
+      expect(created.isError).not.toBe(true);
+      expect(seenCreateByok).toEqual({ instaboxApiKey: "ibk_explicit_1" });
+
+      // Pagination + CHARACTER_LIMIT item reduction (each session is ~6KB, so 5 items > 25KB -> halved)
+      const listRes = await client.callTool({
+        name: "kubik_list_sessions",
+        arguments: { limit: 5, offset: 0, response_format: "json" },
+      });
+      const listText = (listRes.content[0] as { text: string }).text;
+      expect(listText.length).toBeLessThanOrEqual(CHARACTER_LIMIT);
+      const page = listRes.structuredContent as {
+        count: number;
+        has_more: boolean;
+        next_offset?: number;
+      };
+      expect(page.count).toBeLessThan(5);
+      expect(page.has_more).toBe(true);
+      expect(page.next_offset).toBe(page.count);
+
+      const renew = await client.callTool({
+        name: "kubik_renew_session_ttl",
+        arguments: { session_id: "sess_1", ttl_seconds: 7200 },
+      });
+      expect(renew.isError).not.toBe(true);
+
+      const execRes = await client.callTool({
+        name: "kubik_exec_session",
+        arguments: { session_id: "sess_1", command: "pwd", response_format: "json" },
+      });
+      expect(execRes.structuredContent).toMatchObject({
+        sessionId: "sess_1",
+        exitCode: 0,
+      });
+
+      const started = await client.callTool({
+        name: "kubik_start_session_command",
+        arguments: { session_id: "sess_1", command: "echo bg", response_format: "json" },
+      });
+      expect(started.structuredContent).toMatchObject({
+        sessionId: "sess_1",
+        commandId: "cmd_bg_1",
+        status: "running",
+      });
+
+      const snapCmd = await client.callTool({
+        name: "kubik_get_session_command",
+        arguments: { session_id: "sess_1", command_id: "cmd_bg_1", response_format: "json" },
+      });
+      expect(snapCmd.structuredContent).toMatchObject({
+        command: { status: "running" },
+      });
+
+      const waitCmd = await client.callTool({
+        name: "kubik_get_session_command",
+        arguments: {
+          session_id: "sess_1",
+          command_id: "cmd_bg_1",
+          wait: true,
+          response_format: "json",
+        },
+      });
+      expect(waitCmd.structuredContent).toMatchObject({
+        command: { status: "succeeded" },
+      });
+
+      const killCmd = await client.callTool({
+        name: "kubik_kill_session_command",
+        arguments: { session_id: "sess_1", command_id: "cmd_bg_1" },
+      });
+      expect(killCmd.isError).not.toBe(true);
+
+      // File write & read (utf8 + base64 + traversal rejection + 1 MiB cap + truncation)
+      const wrUtf8 = await client.callTool({
+        name: "kubik_write_session_file",
+        arguments: {
+          session_id: "sess_1",
+          path: "/tmp/hello.txt",
+          content: "hello kubik",
+          response_format: "json",
+        },
+      });
+      expect(wrUtf8.structuredContent).toMatchObject({ byteLength: 11 });
+
+      const rdUtf8 = await client.callTool({
+        name: "kubik_read_session_file",
+        arguments: {
+          session_id: "sess_1",
+          path: "/tmp/hello.txt",
+          response_format: "json",
+        },
+      });
+      expect(rdUtf8.structuredContent).toMatchObject({
+        content: "hello kubik",
+        encoding: "utf8",
+      });
+
+      const wrB64 = await client.callTool({
+        name: "kubik_write_session_file",
+        arguments: {
+          session_id: "sess_1",
+          path: "/tmp/bytes.bin",
+          content: Buffer.from([1, 2, 3, 4]).toString("base64"),
+          encoding: "base64",
+          response_format: "json",
+        },
+      });
+      expect(wrB64.structuredContent).toMatchObject({ byteLength: 4 });
+
+      const rdHugeB64 = await client.callTool({
+        name: "kubik_read_session_file",
+        arguments: {
+          session_id: "sess_1",
+          path: "/tmp/huge.bin",
+          encoding: "base64",
+          response_format: "json",
+        },
+      });
+      const hugeB64Payload = rdHugeB64.structuredContent as {
+        truncated: boolean;
+        content: string;
+      };
+      expect(hugeB64Payload.truncated).toBe(true);
+      expect(hugeB64Payload.content.length % 4).toBe(0);
+      expect(hugeB64Payload.content).not.toContain("truncated");
+
+      const traversal = await client.callTool({
+        name: "kubik_write_session_file",
+        arguments: {
+          session_id: "sess_1",
+          path: "/tmp/../etc/passwd",
+          content: "bad",
+        },
+      });
+      expect(traversal.isError).toBe(true);
+
+      const badB64 = await client.callTool({
+        name: "kubik_write_session_file",
+        arguments: {
+          session_id: "sess_1",
+          path: "/tmp/bad.bin",
+          content: "not-valid-base64!",
+          encoding: "base64",
+        },
+      });
+      expect(badB64.isError).toBe(true);
+
+      const oversized = await client.callTool({
+        name: "kubik_write_session_file",
+        arguments: {
+          session_id: "sess_1",
+          path: "/tmp/big.txt",
+          content: "a".repeat(MAX_INLINE_FILE_WRITE_BYTES + 1),
+        },
+      });
+      expect(oversized.isError).toBe(true);
+
+      // Secret redaction + actionable sessions:demo error guidance
+      const leakedErr = await client.callTool({
+        name: "kubik_read_session_file",
+        arguments: { session_id: "sess_1", path: "/tmp/secret-fail" },
+      });
+      expect(leakedErr.isError).toBe(true);
+      const errText = (leakedErr.content[0] as { text: string }).text;
+      expect(errText).not.toContain("kbk_leak_me_999");
+      expect(errText).not.toContain("custom_raw_secret");
+      expect(errText).toContain("[REDACTED]");
+      expect(errText).toContain("KUBIK_BYOK_*");
+
+      // Close vs force kill
+      await client.callTool({
+        name: "kubik_close_session",
+        arguments: { session_id: "sess_1" },
+      });
+      expect(seenCloseMode).toBe("close");
+
+      await client.callTool({
+        name: "kubik_close_session",
+        arguments: { session_id: "sess_1", force: true },
+      });
+      expect(seenCloseMode).toBe("kill");
+
+      // Abort propagation (dispatch call first, then abort while in flight)
+      const ac = new AbortController();
+      const pendingCall = client.callTool(
+        { name: "kubik_create_run", arguments: { command: "sleep-abort" } },
+        { signal: ac.signal },
+      );
+      await runStarted;
+      ac.abort();
+      await expect(pendingCall).rejects.toThrow();
+      expect(seenAbortSignalAborted).toBe(true);
+    } finally {
+      await close();
+    }
+  });
+});
