@@ -166,10 +166,11 @@ const run = await kubik.run({
 console.log(run.run.status, run.run.costUsd);
 
 // Stateful 1h+ Session (automatically closed on scope exit via Symbol.asyncDispose)
-// Pass byok: { instaboxApiKey: process.env.INSTABOX_API_KEY! } with self-serve sessions:demo keys
+// Omit byok when using an operator sessions-scoped key
 await using session = await kubik.sessions.create({
   provider: "instabox",
   ttlSeconds: 3600,
+  byok: { instaboxApiKey: process.env.INSTABOX_API_KEY! },
 });
 await session.files.write("/tmp/hello.txt", "kubik\n");
 const cmd = await session.startCommand("cat /tmp/hello.txt");

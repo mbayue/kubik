@@ -41,14 +41,13 @@ export function createProgressReporter(
       } else {
         progress += 1;
       }
-      const reportedProgress = explicitProgress ?? progress;
       const safeMessage = redactSensitiveText(message, knownSecrets);
       void ctx.mcpReq
         .notify({
           method: "notifications/progress",
           params: {
             progressToken: token,
-            progress: reportedProgress,
+            progress,
             ...(total !== undefined ? { total } : {}),
             message: safeMessage,
           },

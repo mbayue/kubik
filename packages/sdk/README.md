@@ -58,7 +58,7 @@ console.log(run.run.status, run.run.costUsd);
 import { createKubikClient } from "@kubik-dev/sdk";
 
 await using kubik = createKubikClient({
-  baseUrl: process.env.KUBIK_BASE_URL ?? "https://api.kubik.my.id",
+  baseUrl: process.env.KUBIK_BASE_URL ?? process.env.KUBIK_HTTP_URL ?? "https://api.kubik.my.id",
   apiKey: process.env.KUBIK_API_KEY!,
   maxRetries: 2, // default 2 transient retries for GET/PUT/idempotent requests
   retryBaseDelayMs: 250,

@@ -617,14 +617,20 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
           ...(timeout_ms !== undefined ? { timeoutMs: timeout_ms } : {}),
           signal: ctx.mcpReq.signal,
         });
-        const decodedUtf8 = new TextDecoder().decode(bytes);
-        const scrubbedUtf8 = redactSensitiveText(decodedUtf8, deps.knownSecrets);
-        const encodedContent =
-          encoding === "base64"
-            ? scrubbedUtf8 !== decodedUtf8
-              ? Buffer.from(scrubbedUtf8, "utf8").toString("base64")
-              : Buffer.from(bytes).toString("base64")
-            : scrubbedUtf8;
+        let encodedContent: string;
+        if (encoding === "base64") {
+          const rawLatin1 = Buffer.from(bytes).toString("latin1");
+          const scrubbedLatin1 = redactSensitiveText(rawLatin1, deps.knownSecrets);
+          encodedContent =
+            scrubbedLatin1 !== rawLatin1
+              ? Buffer.from(scrubbedLatin1, "latin1").toString("base64")
+              : Buffer.from(bytes).toString("base64");
+        } else {
+          encodedContent = redactSensitiveText(
+            new TextDecoder().decode(bytes),
+            deps.knownSecrets,
+          );
+        }
         return formatFileReadResult({
           sessionId: session_id,
           path,

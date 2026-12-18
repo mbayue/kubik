@@ -301,10 +301,11 @@ const kubik = createKubikClient({
   apiKey: process.env.KUBIK_API_KEY!,
 });
 
-// Self-serve sessions:demo keys also pass byok: { instaboxApiKey: process.env.INSTABOX_API_KEY! }
+// Omit byok when using an operator sessions-scoped key
 await using session = await kubik.sessions.create({
   provider: "instabox",
   ttlSeconds: 3600,
+  byok: { instaboxApiKey: process.env.INSTABOX_API_KEY! },
 });
 
 await session.files.write("/tmp/hello.txt", "kubik-ok\\n");
@@ -321,9 +322,10 @@ console.log("Exit code:", finished.command.exitCode);`,
                 },
                 {
                   label: "curl",
-                  code: `# Self-serve sessions:demo keys also send -H "X-Kubik-Instabox-Key: $INSTABOX_API_KEY"
+                  code: `# Omit X-Kubik-* header when using an operator sessions-scoped key
 SESSION_ID=$(curl -sS -X POST "${base}/v1/sessions" \\
   -H "Authorization: Bearer $KUBIK_API_KEY" \\
+  -H "X-Kubik-Instabox-Key: $INSTABOX_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{"provider":"instabox","ttlSeconds":3600}' | jq -r '.session._id')
 
@@ -1144,11 +1146,12 @@ console.log("Fastest:", raceResult.fastestProviderId, "Cheapest:", raceResult.ch
               kind: "code",
               title: "File sync, TTL renewal, cancellation, and detached polling",
               code: `await using kubik = createKubikClient({ baseUrl: "${base}", apiKey: process.env.KUBIK_API_KEY! });
-// Pass byok: { ... } when using a self-serve sessions:demo API key
+// Omit byok when using an operator sessions-scoped key
 await using session = await kubik.sessions.create({
   policy: "cheapest",
   ttlSeconds: 3600,
   visibility: "private",
+  byok: { instaboxApiKey: process.env.INSTABOX_API_KEY! },
 });
 
 // Upload & read files under /tmp

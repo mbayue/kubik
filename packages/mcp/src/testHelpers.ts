@@ -256,8 +256,13 @@ export function makeMockKubikClient(
   const buildSessionHandle = (detail: SessionDetail): SessionHandle => {
     const id = detail.session._id;
     let currentInfo: SessionInfo = { ...detail.session };
-    const defaultCommands = new Map<string, SessionCommandInfo>();
-    let cmdSeq = 0;
+    const defaultCommands = new Map<string, SessionCommandInfo>(
+      detail.commands.map((cmd) => [cmd._id, { ...cmd }]),
+    );
+    let cmdSeq = detail.commands.reduce(
+      (max, cmd) => Math.max(max, cmd.commandNumber),
+      0,
+    );
 
     const handle: SessionHandle = {
       id,
@@ -267,7 +272,11 @@ export function makeMockKubikClient(
       refresh: async (opts) => {
         const refreshed = overrides.sessionGet
           ? await overrides.sessionGet(id, opts)
-          : { ...detail, session: currentInfo };
+          : {
+              ...detail,
+              session: currentInfo,
+              commands: [...defaultCommands.values()].map((cmd) => ({ ...cmd })),
+            };
         currentInfo = { ...refreshed.session };
         return refreshed;
       },
@@ -275,9 +284,10 @@ export function makeMockKubikClient(
         if (overrides.sessionExec) {
           return await overrides.sessionExec(id, command, opts);
         }
+        cmdSeq += 1;
         return {
-          commandId: "cmd_fg_1",
-          commandNumber: 1,
+          commandId: `cmd_fg_${cmdSeq}`,
+          commandNumber: cmdSeq,
           status: "succeeded",
           exitCode: 0,
           stdout: "exec-ok\n",
@@ -349,9 +359,16 @@ export function makeMockKubikClient(
         }
         const stored = defaultCommands.get(commandId);
         if (stored) {
-          stored.status = "succeeded";
-          stored.exitCode = 0;
-          stored.completedAt = 1_700_000_001_000;
+          const isTerminal =
+            stored.status === "succeeded" ||
+            stored.status === "failed" ||
+            stored.status === "killed" ||
+            stored.status === "lost";
+          if (!isTerminal) {
+            stored.status = "succeeded";
+            stored.exitCode = 0;
+            stored.completedAt = 1_700_000_001_000;
+          }
           return {
             command: { ...stored },
             logs: [],
@@ -372,8 +389,10 @@ export function makeMockKubikClient(
             stored.status === "killed" ||
             stored.status === "lost";
           if (!alreadyTerminal) {
+            const now = Date.now();
+            stored.cancelRequestedAt = now;
             stored.status = "killed";
-            stored.completedAt = Date.now();
+            stored.completedAt = now;
           }
           return {
             commandId,

@@ -965,6 +965,18 @@ describe("kubik-mcp server", () => {
         if (p === "/tmp/clean.bin") {
           return binaryClean;
         }
+        if (p === "/tmp/binary-secret.bin") {
+          return Uint8Array.from([
+            0xff,
+            0xfe,
+            0x00,
+            0x80,
+            ...Buffer.from("kbk_bin_secret_777", "latin1"),
+            0x81,
+            0xfe,
+            0xff,
+          ]);
+        }
         return new TextEncoder().encode("TOKEN=kbk_base64_leak_999\nCUSTOM=b64_extra\n");
       },
       getRace: async () => {
@@ -1064,6 +1076,29 @@ describe("kubik-mcp server", () => {
       expect((b64Clean.structuredContent as { content: string }).content).toBe(
         Buffer.from(binaryClean).toString("base64"),
       );
+
+      // Secret inside binary payload scrubs the token without corrupting surrounding binary bytes
+      const b64BinarySecret = await client.callTool({
+        name: "kubik_read_session_file",
+        arguments: {
+          session_id: "sess_1",
+          path: "/tmp/binary-secret.bin",
+          encoding: "base64",
+          response_format: "json",
+        },
+      });
+      const decodedBinarySecret = Buffer.from(
+        (b64BinarySecret.structuredContent as { content: string }).content,
+        "base64",
+      );
+      expect(decodedBinarySecret.toString("latin1")).not.toContain(
+        "kbk_bin_secret_777",
+      );
+      expect(decodedBinarySecret.toString("latin1")).toContain("[REDACTED]");
+      expect([...decodedBinarySecret.subarray(0, 4)]).toEqual([
+        0xff, 0xfe, 0x00, 0x80,
+      ]);
+      expect([...decodedBinarySecret.subarray(-3)]).toEqual([0x81, 0xfe, 0xff]);
 
       // 3. List sessions pagination rejects offset + limit > 100
       const overPaginated = await client.callTool({
