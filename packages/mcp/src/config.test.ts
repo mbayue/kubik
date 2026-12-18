@@ -2,11 +2,11 @@
 import { describe, expect, it } from "vitest";
 import { isLoopbackHost, resolveMcpConfig } from "./config.js";
 import { DEFAULT_KUBIK_HTTP_URL } from "./constants.js";
-import { redactSensitiveText } from "./redact.js";
+import { redactDeep, redactSensitiveText } from "./redact.js";
 
 describe("kubik-mcp config & redaction", () => {
-  it("resolves Official SaaS, Self-Hosted, HTTP multi-tenant, and Standalone modes cleanly", () => {
-    // 1. Official SaaS auto-detected from KUBIK_API_KEY
+  it("resolves Hosted Kubik, Self-Hosted, HTTP multi-tenant, and Standalone modes cleanly", () => {
+    // 1. Hosted Kubik auto-detected from KUBIK_API_KEY
     const saas = resolveMcpConfig({ KUBIK_API_KEY: "kbk_saas_123" });
     expect(saas.mode).toBe("remote");
     expect(saas.transport).toBe("stdio");
@@ -79,11 +79,13 @@ describe("kubik-mcp config & redaction", () => {
       KUBIK_API_KEY: "kbk_demo_1",
       DAYTONA_API_KEY: "dtn_ambient_ignored",
       KUBIK_BYOK_DAYTONA_API_KEY: "dtn_explicit_byok",
+      KUBIK_BYOK_BOXD_API_KEY: "bxd_explicit_byok",
       KUBIK_BYOK_BOXD_REGION: "us-east",
       KUBIK_CLOSE_ON_EXIT: "true",
     });
     expect(remoteExplicitByok.remoteByok).toEqual({
       daytonaApiKey: "dtn_explicit_byok",
+      boxdApiKey: "bxd_explicit_byok",
       boxdRegion: "us-east",
     });
     expect(remoteExplicitByok.closeOnExit).toBe(true);
@@ -148,31 +150,60 @@ describe("kubik-mcp config & redaction", () => {
       }),
     ).toThrow(/query string/i);
 
+    let embeddedErr: unknown;
     try {
       resolveMcpConfig({
         KUBIK_API_KEY: "kbk_1",
         KUBIK_BASE_URL: "https://user:super_secret_pw@kubik.example",
       });
-      throw new Error("Expected embedded credentials error");
     } catch (err) {
-      expect((err as Error).message).not.toContain("super_secret_pw");
+      embeddedErr = err;
     }
+    expect(embeddedErr).toBeInstanceOf(Error);
+    expect((embeddedErr as Error).message).toMatch(/username or password/i);
+    expect((embeddedErr as Error).message).not.toContain("super_secret_pw");
+
+    expect(() =>
+      resolveMcpConfig({
+        KUBIK_API_KEY: "kbk_1",
+        KUBIK_BYOK_BL_API_KEY: "bl_key_only",
+      }),
+    ).toThrow(/Incomplete Blaxel Remote BYOK/);
+
+    expect(() =>
+      resolveMcpConfig({
+        KUBIK_API_KEY: "kbk_1",
+        KUBIK_BYOK_BOXD_REGION: "us-east",
+      }),
+    ).toThrow(/Incomplete Boxd Remote BYOK/);
 
     expect(() =>
       resolveMcpConfig({ KUBIK_ROUTING_CHAIN: "daytona,unknown_provider" }),
     ).toThrow(/Invalid Provider/);
   });
 
-  it("redacts API keys, Bearer headers, JSON secret fields, and extra runtime secrets", () => {
+  it("redacts API keys, short/long Bearer headers, JSON/object secret fields, and extra runtime secrets", () => {
     const raw =
-      'Auth failed with Authorization: Bearer secret_token_xyz, key kbk_live_987, dtn_abc123, {"daytonaApiKey":"custom-raw-val"}, ?apiKey=query_secret_1';
+      'Auth failed with Authorization: Bearer secret_token_xyz, short Bearer ab, key kbk_live_987, dtn_abc123, {"daytonaApiKey":"custom-raw-val"}, ?apiKey=query_secret_1';
     const scrubbed = redactSensitiveText(raw, ["custom-raw-val"]);
     expect(scrubbed).not.toContain("secret_token_xyz");
+    expect(scrubbed).not.toContain("Bearer ab");
     expect(scrubbed).not.toContain("kbk_live_987");
     expect(scrubbed).not.toContain("dtn_abc123");
     expect(scrubbed).not.toContain("custom-raw-val");
     expect(scrubbed).not.toContain("query_secret_1");
     expect(scrubbed).toContain("Bearer [REDACTED]");
     expect(scrubbed).toContain("[REDACTED]");
+
+    const objScrubbed = redactDeep({
+      ok: true,
+      apiKey: "unprefixed_raw_secret",
+      nested: { token: "tok_val", blaxelWorkspace: "my-ws", safe: "public" },
+    });
+    expect(objScrubbed).toEqual({
+      ok: true,
+      apiKey: "[REDACTED]",
+      nested: { token: "[REDACTED]", blaxelWorkspace: "[REDACTED]", safe: "public" },
+    });
   });
 });

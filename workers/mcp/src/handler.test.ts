@@ -63,11 +63,12 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
       { apiOrigin: API_ORIGIN },
     );
     expect(discoveryRes.status).toBe(200);
-    expect(await discoveryRes.json()).toMatchObject({
+    const discoveryJson = (await discoveryRes.json()) as Record<string, unknown>;
+    expect(discoveryJson).toMatchObject({
       endpoint: "https://mcp.kubik.my.id",
-      aliasEndpoint: "https://mcp.kubik.my.id/mcp",
       docs: "https://kubik.my.id/docs/mcp",
     });
+    expect(discoveryJson).not.toHaveProperty("aliasEndpoint");
 
     const postHealth = await handleMcpWorkerRequest(
       new Request("https://mcp.kubik.my.id/health", {
@@ -86,6 +87,16 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
       { apiOrigin: API_ORIGIN },
     );
     expect(notFoundRes.status).toBe(404);
+
+    const legacyAliasRes = await handleMcpWorkerRequest(
+      new Request("https://mcp.kubik.my.id/mcp", {
+        method: "POST",
+        headers: { Host: "mcp.kubik.my.id", Authorization: "Bearer kbk_test_1" },
+        body: "{}",
+      }),
+      { apiOrigin: API_ORIGIN },
+    );
+    expect(legacyAliasRes.status).toBe(404);
   });
 
   it("enforces ALLOWED_HOSTS, ALLOWED_ORIGINS, CORS preflight, and Bearer authentication", async () => {
@@ -158,8 +169,8 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
     expect(unauthRoot.status).toBe(401);
     expect(unauthRoot.headers.get("www-authenticate")).toContain("Bearer");
 
-    const badFormatAlias = await handleMcpWorkerRequest(
-      new Request("https://mcp.kubik.my.id/mcp", {
+    const badFormatAuth = await handleMcpWorkerRequest(
+      new Request("https://mcp.kubik.my.id/", {
         method: "POST",
         headers: {
           Host: "mcp.kubik.my.id",
@@ -170,7 +181,7 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
       }),
       { apiOrigin: API_ORIGIN },
     );
-    expect(badFormatAlias.status).toBe(401);
+    expect(badFormatAuth.status).toBe(401);
   });
 
   it("serves Streamable HTTP JSON-RPC on / and /mcp with isolated per-request Bearer + BYOK forwarding and secret redaction", async () => {
@@ -352,14 +363,14 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
     };
     expect(initJson.result?.serverInfo?.name).toBe("kubik-mcp-server");
 
-    // List tools on `/mcp` alias
-    const listAlias = await callWorker(
-      "/mcp",
+    // List tools on `/`
+    const listRoot = await callWorker(
+      "/",
       { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
       { Authorization: "Bearer kbk_worker_caller_a" },
     );
-    expect(listAlias.status).toBe(200);
-    const listJson = (await parseMcpResponse(listAlias)) as {
+    expect(listRoot.status).toBe(200);
+    const listJson = (await parseMcpResponse(listRoot)) as {
       result?: { tools?: Array<{ name: string }> };
     };
     expect(listJson.result?.tools).toHaveLength(18);

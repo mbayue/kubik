@@ -1,4 +1,9 @@
-import { completable, type McpServer } from "@modelcontextprotocol/server";
+import {
+  completable,
+  ProtocolError,
+  ProtocolErrorCode,
+  type McpServer,
+} from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import { PROVIDER_IDS, RUNTIMES } from "./constants.js";
 
@@ -64,10 +69,20 @@ export function registerKubikPrompts(server: McpServer): void {
       }),
     },
     async ({ task, provider, ttl_seconds }) => {
-      const parsedTtl =
-        ttl_seconds && /^\d+$/.test(ttl_seconds.trim())
-          ? Number.parseInt(ttl_seconds.trim(), 10)
-          : undefined;
+      let parsedTtl: number | undefined;
+      if (ttl_seconds !== undefined && ttl_seconds.trim().length > 0) {
+        const trimmed = ttl_seconds.trim();
+        const candidate = /^\d+$/.test(trimmed)
+          ? Number.parseInt(trimmed, 10)
+          : Number.NaN;
+        if (!Number.isInteger(candidate) || candidate < 60 || candidate > 86_400) {
+          throw new ProtocolError(
+            ProtocolErrorCode.InvalidParams,
+            "ttl_seconds must be an integer between 60 and 86400",
+          );
+        }
+        parsedTtl = candidate;
+      }
       return {
         messages: [
           {

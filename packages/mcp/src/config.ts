@@ -191,6 +191,23 @@ function resolveRemoteByok(
     }
   }
 
+  if (Boolean(byok.blaxelApiKey) !== Boolean(byok.blaxelWorkspace)) {
+    const vars = allowAmbientFallback
+      ? "KUBIK_BYOK_BL_API_KEY/BL_API_KEY and KUBIK_BYOK_BL_WORKSPACE/BL_WORKSPACE"
+      : "KUBIK_BYOK_BL_API_KEY and KUBIK_BYOK_BL_WORKSPACE";
+    throw new Error(
+      `Incomplete Blaxel Remote BYOK configuration: ${vars} must be set together.`,
+    );
+  }
+  if (byok.boxdRegion && !byok.boxdApiKey) {
+    const keyVar = allowAmbientFallback
+      ? "KUBIK_BYOK_BOXD_API_KEY (or BOXD_API_KEY)"
+      : "KUBIK_BYOK_BOXD_API_KEY";
+    throw new Error(
+      `Incomplete Boxd Remote BYOK configuration: ${keyVar} is required when Boxd region is set.`,
+    );
+  }
+
   return Object.keys(byok).length > 0 ? byok : undefined;
 }
 
@@ -290,7 +307,7 @@ export function collectKnownSecrets(env: McpEnvMap = process.env): string[] {
 
 /**
  * Resolve and validate runtime configuration from environment variables.
- * Supports Official SaaS (`https://api.kubik.my.id`), Self-Hosted Kubik (`KUBIK_BASE_URL`),
+ * Supports Hosted Kubik (`https://api.kubik.my.id`), Self-Hosted Kubik (`KUBIK_BASE_URL`),
  * and Standalone direct Provider execution.
  */
 export function resolveMcpConfig(
@@ -331,7 +348,7 @@ export function resolveMcpConfig(
 
   if (mode === "remote" && transport === "stdio" && !apiKey) {
     throw new Error(
-      `KUBIK_API_KEY is required in remote stdio mode (target: ${baseUrl}). Set KUBIK_API_KEY for Official SaaS or your Self-Hosted Kubik instance (with KUBIK_BASE_URL), or omit KUBIK_MODE / set KUBIK_MODE=standalone to use direct Provider keys.`,
+      `KUBIK_API_KEY is required in remote stdio mode (target: ${baseUrl}). Set KUBIK_API_KEY for Hosted Kubik or your Self-Hosted Kubik instance (with KUBIK_BASE_URL), or omit KUBIK_MODE / set KUBIK_MODE=standalone to use direct Provider keys.`,
     );
   }
 

@@ -3,7 +3,7 @@ import { redactSensitiveText } from "./redact.js";
 
 /** Minimal progress reporter bound to a single MCP request. */
 export interface ProgressReporter {
-  report(message: string, total?: number): void;
+  report(message: string, total?: number, explicitProgress?: number): void;
 }
 
 const CHUNK_THROTTLE_MS = 250;
@@ -21,7 +21,11 @@ export function createProgressReporter(
   let lastChunkAt = 0;
 
   return {
-    report(message: string, total?: number): void {
+    report(
+      message: string,
+      total?: number,
+      explicitProgress?: number,
+    ): void {
       if (token === undefined) {
         return;
       }
@@ -32,14 +36,19 @@ export function createProgressReporter(
         }
         lastChunkAt = now;
       }
-      progress += 1;
+      if (explicitProgress !== undefined) {
+        progress = Math.max(progress, explicitProgress);
+      } else {
+        progress += 1;
+      }
+      const reportedProgress = explicitProgress ?? progress;
       const safeMessage = redactSensitiveText(message, knownSecrets);
       void ctx.mcpReq
         .notify({
           method: "notifications/progress",
           params: {
             progressToken: token,
-            progress,
+            progress: reportedProgress,
             ...(total !== undefined ? { total } : {}),
             message: safeMessage,
           },

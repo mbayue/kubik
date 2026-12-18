@@ -52,6 +52,93 @@ export async function executeTool(
   }
 }
 
+function capNestedStrings(value: unknown, maxStrLen: number): unknown {
+  if (typeof value === "string") {
+    if (value.length <= maxStrLen) {
+      return value;
+    }
+    if (maxStrLen <= 20) {
+      return value.slice(0, maxStrLen);
+    }
+    return `${value.slice(0, maxStrLen - 15)}... [truncated]`;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => capNestedStrings(item, maxStrLen));
+  }
+  if (value !== null && typeof value === "object") {
+    const proto = Object.getPrototypeOf(value) as object | null;
+    if (proto === Object.prototype || proto === null) {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value)) {
+        out[k] = capNestedStrings(v, maxStrLen);
+      }
+      return out;
+    }
+  }
+  return value;
+}
+
+function shrinkLargestArray(value: unknown): boolean {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (item !== null && typeof item === "object" && shrinkLargestArray(item)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (value !== null && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    for (const key of ["logs", "commands", "attempts", "items", "lanes"]) {
+      const arr = obj[key];
+      if (Array.isArray(arr) && arr.length > 0) {
+        obj[key] = arr.length === 1 ? [] : arr.slice(0, Math.floor(arr.length / 2));
+        return true;
+      }
+    }
+    for (const v of Object.values(obj)) {
+      if (v !== null && typeof v === "object" && shrinkLargestArray(v)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function boundJsonPayloadToLimit<T extends object>(
+  payload: T,
+  maxChars = CHARACTER_LIMIT,
+): T {
+  if (JSON.stringify(payload, null, 2).length <= maxChars) {
+    return payload;
+  }
+
+  let candidate: Record<string, unknown> = {
+    ...(payload as Record<string, unknown>),
+    responseTruncated: true,
+  };
+  for (const strLimit of [4_000, 1_000, 256, 64, 24]) {
+    candidate = {
+      ...(capNestedStrings(payload, strLimit) as Record<string, unknown>),
+      responseTruncated: true,
+    };
+    if (JSON.stringify(candidate, null, 2).length <= maxChars) {
+      return candidate as T;
+    }
+  }
+
+  for (let i = 0; i < 64; i += 1) {
+    if (!shrinkLargestArray(candidate)) {
+      break;
+    }
+    if (JSON.stringify(candidate, null, 2).length <= maxChars) {
+      return candidate as T;
+    }
+  }
+
+  return candidate as T;
+}
+
 /** Build either Markdown-only text or JSON text + matching `structuredContent`. */
 export function buildToolResponse<T extends object>(
   format: ResponseFormat,
@@ -61,9 +148,10 @@ export function buildToolResponse<T extends object>(
 ): FormattedToolResult {
   const safeData = redactDeep(data, knownSecrets);
   if (format === "json") {
+    const boundedData = boundJsonPayloadToLimit(safeData, CHARACTER_LIMIT);
     return {
-      content: [{ type: "text", text: JSON.stringify(safeData, null, 2) }],
-      structuredContent: safeData as Record<string, unknown>,
+      content: [{ type: "text", text: JSON.stringify(boundedData, null, 2) }],
+      structuredContent: boundedData as Record<string, unknown>,
     };
   }
   return {
@@ -178,9 +266,17 @@ export function paginateAndBoundList<T>(
   }
 
   if (format === "json") {
+    const boundedPayload =
+      rendered.text.length > CHARACTER_LIMIT
+        ? boundJsonPayloadToLimit(rendered.payload, CHARACTER_LIMIT)
+        : rendered.payload;
+    const boundedText =
+      boundedPayload === rendered.payload
+        ? rendered.text
+        : JSON.stringify(boundedPayload, null, 2);
     return {
-      content: [{ type: "text", text: rendered.text }],
-      structuredContent: rendered.payload,
+      content: [{ type: "text", text: boundedText }],
+      structuredContent: boundedPayload,
     };
   }
   return {
@@ -240,8 +336,17 @@ function trimLogsToBudget<
     }
     if (logs.length === 1 && attempt.len > CHARACTER_LIMIT) {
       const single = logs[0];
+      const singleEntryNote =
+        "A single log entry exceeded CHARACTER_LIMIT and was truncated in place; redirect full output to a /tmp/... file and inspect slices.";
       const fitted = fitStringToJsonBudget(
-        (text) => serialize([{ ...single, text }], single.seq, true).payload,
+        (text) => ({
+          ...detail,
+          logs: [{ ...single, text }],
+          nextAfterSeq: single.seq,
+          logsTruncated: true,
+          logEntryTruncated: true,
+          truncationNote: singleEntryNote,
+        }),
         single.text,
       );
       if (JSON.stringify(fitted.payload, null, 2).length <= CHARACTER_LIMIT) {
@@ -262,6 +367,7 @@ function formatLogsBlock(
   logs: ReadonlyArray<RunLogEntry | SessionLogEntry>,
   nextAfterSeq: number,
   logsTruncated?: boolean,
+  truncationNote?: string,
 ): string[] {
   if (logs.length === 0) {
     return ["- Logs: none"];
@@ -271,7 +377,9 @@ function formatLogsBlock(
     .join("\n");
   const capped = truncateString(combined, 12_000);
   const lines = ["", "### Logs", "```text", capped.text, "```"];
-  if (logsTruncated || capped.truncated) {
+  if (truncationNote) {
+    lines.push(truncationNote);
+  } else if (logsTruncated || capped.truncated) {
     lines.push(
       `More logs may exist; poll with after_seq=${nextAfterSeq}.`,
     );
@@ -287,15 +395,17 @@ export function formatProvidersMarkdown(providers: ProviderInfo[]): string {
   const lines = [
     `# Kubik Providers (${providers.length})`,
     "",
-    "| Provider | Status | Rate/hr | Billing | Median Boot | Median Exec | Active Sandbox Leases | Cooldown |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    "| Provider | Status | Rate/hr | Billing | Median Boot | Median Exec | Active Sandbox Leases | Cooldown | Capabilities |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
   ];
   for (const p of providers) {
     const cooldown = p.inCooldown
       ? `Yes (until ${formatTs(p.cooldownUntil)})`
       : "No";
+    const capabilities =
+      p.capabilities.length > 0 ? p.capabilities.join(", ") : "none";
     lines.push(
-      `| ${p.name} (\`${p.providerId}\`) | ${p.status} | $${p.hourlyUsd.toFixed(4)} | ${p.billingModel} | ${p.medianBootMs}ms | ${p.medianExecMs}ms | ${p.activeLeases} | ${cooldown} |`,
+      `| ${p.name} (\`${p.providerId}\`) | ${p.status} | $${p.hourlyUsd.toFixed(4)} | ${p.billingModel} | ${p.medianBootMs}ms | ${p.medianExecMs}ms | ${p.activeLeases} | ${cooldown} | ${capabilities} |`,
     );
   }
   return lines.join("\n");
@@ -354,6 +464,8 @@ export function formatRunDetailResult(
     const logs = data.logs as RunDetail["logs"];
     const nextAfterSeq = data.nextAfterSeq as number;
     const logsTruncated = Boolean(data.logsTruncated);
+    const truncationNote =
+      typeof data.truncationNote === "string" ? data.truncationNote : undefined;
     const lines = [
       `# Run \`${r._id}\``,
       `- Status: \`${r.status}\``,
@@ -375,7 +487,7 @@ export function formatRunDetailResult(
             ),
           ]
         : []),
-      ...formatLogsBlock(logs, nextAfterSeq, logsTruncated),
+      ...formatLogsBlock(logs, nextAfterSeq, logsTruncated, truncationNote),
     ];
     return lines.join("\n");
   });
@@ -510,6 +622,8 @@ export function formatSessionDetailResult(
     const leases = data.leases as SessionDetail["leases"];
     const nextAfterSeq = data.nextAfterSeq as number;
     const logsTruncated = Boolean(data.logsTruncated);
+    const truncationNote =
+      typeof data.truncationNote === "string" ? data.truncationNote : undefined;
     const lines = [
       `# Session \`${s._id}\``,
       `- Status: \`${s.status}\``,
@@ -534,7 +648,7 @@ export function formatSessionDetailResult(
             ),
           ]
         : []),
-      ...formatLogsBlock(logs, nextAfterSeq, logsTruncated),
+      ...formatLogsBlock(logs, nextAfterSeq, logsTruncated, truncationNote),
     ];
     return lines.join("\n");
   });
@@ -682,6 +796,8 @@ export function formatSessionCommandDetailResult(
     const logs = data.logs as SessionCommandDetail["logs"];
     const nextAfterSeq = data.nextAfterSeq as number;
     const logsTruncated = Boolean(data.logsTruncated);
+    const truncationNote =
+      typeof data.truncationNote === "string" ? data.truncationNote : undefined;
     const lines = [
       `# Session Command \`${c._id}\` (#${c.commandNumber})`,
       `- Session ID: \`${c.sessionId}\``,
@@ -692,7 +808,7 @@ export function formatSessionCommandDetailResult(
       ...(c.failureClass ? [`- Failure class: \`${c.failureClass}\``] : []),
       ...(c.errorMessage ? [`- Error: ${c.errorMessage}`] : []),
       `- Next log cursor (\`after_seq\`): ${nextAfterSeq}`,
-      ...formatLogsBlock(logs, nextAfterSeq, logsTruncated),
+      ...formatLogsBlock(logs, nextAfterSeq, logsTruncated, truncationNote),
     ];
     return lines.join("\n");
   });
@@ -807,4 +923,26 @@ export function formatFileReadResult(params: {
     },
     params.knownSecrets,
   );
+}
+
+/** Serialize an MCP Resource JSON payload with secret scrubbing and `CHARACTER_LIMIT` enforcement. */
+export function serializeBoundedResourceJson(
+  value: object,
+  knownSecrets?: readonly string[],
+): string {
+  const safeValue = redactDeep(value, knownSecrets);
+  const maybeLogContainer = safeValue as {
+    logs?: LogEntryLike[];
+    nextAfterSeq?: number;
+  };
+  const logTrimmed =
+    Array.isArray(maybeLogContainer.logs) &&
+    typeof maybeLogContainer.nextAfterSeq === "number"
+      ? trimLogsToBudget(
+          safeValue as { logs: LogEntryLike[]; nextAfterSeq: number },
+          "json",
+        )
+      : safeValue;
+  const bounded = boundJsonPayloadToLimit(logTrimmed, CHARACTER_LIMIT);
+  return JSON.stringify(bounded, null, 2);
 }

@@ -35,10 +35,18 @@ export function formatToolError(
           ? ` Wait about ${Math.ceil(error.retryAfterMs / 1000)}s before retrying.`
           : " Wait briefly before retrying.";
       message = `Rate or concurrency limit reached: ${base}.${waitHint}`;
-    } else if (error.status === 502 || error.code === "provider_setup_error") {
+    } else if (error.code === "provider_setup_error") {
       message = `Provider setup error: ${base}. Verify Provider credentials/configuration via kubik_list_providers (setup errors do not fail over automatically).`;
-    } else if (error.status === 503 || error.code === "no_eligible_provider") {
+    } else if (
+      error.code === "no_eligible_provider" ||
+      error.code === "no_provider" ||
+      error.status === 422
+    ) {
       message = `No eligible Provider available: ${base}. Run kubik_list_providers or kubik_route_preview to check Provider health and Cooldown windows.`;
+    } else if (error.code === "all_providers_failed") {
+      message = `All candidate Providers failed: ${base}. Run kubik_list_providers to inspect Provider health and Cooldown state, then retry.`;
+    } else if (error.status === 502 || error.status === 503) {
+      message = `Upstream service temporarily unavailable (${error.status}): ${base}. Retry shortly or check kubik_list_providers.`;
     } else if (error.status === 504 || error.code === "timeout") {
       message = `Timed out: ${base}. Increase wait_timeout_ms or timeout_seconds, or use wait=false / detached kubik_start_session_command.`;
     } else {

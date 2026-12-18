@@ -16,6 +16,7 @@ import {
   type SessionCloseResult,
   type SessionCommandDetail,
   type SessionCommandHandle,
+  type SessionCommandInfo,
   type SessionCommandKillResult,
   type SessionCommandWaitOptions,
   type SessionCreateOptions,
@@ -254,11 +255,22 @@ export function makeMockKubikClient(
 ): KubikClient {
   const buildSessionHandle = (detail: SessionDetail): SessionHandle => {
     const id = detail.session._id;
+    let currentInfo: SessionInfo = { ...detail.session };
+    const defaultCommands = new Map<string, SessionCommandInfo>();
+    let cmdSeq = 0;
+
     const handle: SessionHandle = {
       id,
-      info: detail.session,
-      refresh: async (opts) =>
-        overrides.sessionGet ? await overrides.sessionGet(id, opts) : detail,
+      get info() {
+        return currentInfo;
+      },
+      refresh: async (opts) => {
+        const refreshed = overrides.sessionGet
+          ? await overrides.sessionGet(id, opts)
+          : { ...detail, session: currentInfo };
+        currentInfo = { ...refreshed.session };
+        return refreshed;
+      },
       exec: async (command, opts) => {
         if (overrides.sessionExec) {
           return await overrides.sessionExec(id, command, opts);
@@ -279,20 +291,55 @@ export function makeMockKubikClient(
         if (overrides.sessionStartCommand) {
           return await overrides.sessionStartCommand(id, command, opts);
         }
-        return {
-          id: "cmd_bg_1",
+        cmdSeq += 1;
+        const commandId = `cmd_bg_${cmdSeq}`;
+        const cmdInfo: SessionCommandInfo = {
+          _id: commandId,
+          _creationTime: 1_700_000_000_000,
           sessionId: id,
-          commandNumber: 2,
+          commandNumber: cmdSeq,
+          mode: "detached",
+          command,
+          runtime: opts?.runtime ?? "bash",
+          ...(opts?.cwd ? { cwd: opts.cwd } : {}),
           status: "running",
+          remoteCommandRef: `remote_${commandId}`,
+          stdoutOffset: 0,
+          stderrOffset: 0,
+          exitCode: null,
+          failureClass: null,
+          errorMessage: null,
+          cancelRequestedAt: null,
+          pollFailures: 0,
+          pollIntervalMs: 200,
+          startedAt: 1_700_000_000_000,
+          completedAt: null,
+        };
+        defaultCommands.set(commandId, cmdInfo);
+        return {
+          id: commandId,
+          sessionId: id,
+          commandNumber: cmdSeq,
+          get status() {
+            return cmdInfo.status;
+          },
           deduplicated: false,
-          get: async (getOpts) => await handle.getCommand("cmd_bg_1", getOpts),
-          wait: async (waitOpts) => await handle.waitCommand("cmd_bg_1", waitOpts),
-          kill: async (killOpts) => await handle.killCommand("cmd_bg_1", killOpts),
+          get: async (getOpts) => await handle.getCommand(commandId, getOpts),
+          wait: async (waitOpts) => await handle.waitCommand(commandId, waitOpts),
+          kill: async (killOpts) => await handle.killCommand(commandId, killOpts),
         };
       },
       getCommand: async (commandId, opts) => {
         if (overrides.sessionGetCommand) {
           return await overrides.sessionGetCommand(id, commandId, opts);
+        }
+        const stored = defaultCommands.get(commandId);
+        if (stored) {
+          return {
+            command: { ...stored },
+            logs: [],
+            nextAfterSeq: 0,
+          };
         }
         throw new KubikError(404, "not_found", "Session command not found", false);
       },
@@ -300,11 +347,39 @@ export function makeMockKubikClient(
         if (overrides.sessionWaitCommand) {
           return await overrides.sessionWaitCommand(id, commandId, opts);
         }
+        const stored = defaultCommands.get(commandId);
+        if (stored) {
+          stored.status = "succeeded";
+          stored.exitCode = 0;
+          stored.completedAt = 1_700_000_001_000;
+          return {
+            command: { ...stored },
+            logs: [],
+            nextAfterSeq: 0,
+          };
+        }
         throw new KubikError(404, "not_found", "Session command not found", false);
       },
       killCommand: async (commandId, opts) => {
         if (overrides.sessionKillCommand) {
           return await overrides.sessionKillCommand(id, commandId, opts);
+        }
+        const stored = defaultCommands.get(commandId);
+        if (stored) {
+          const alreadyTerminal =
+            stored.status === "succeeded" ||
+            stored.status === "failed" ||
+            stored.status === "killed" ||
+            stored.status === "lost";
+          if (!alreadyTerminal) {
+            stored.status = "killed";
+            stored.completedAt = Date.now();
+          }
+          return {
+            commandId,
+            status: stored.status,
+            alreadyTerminal,
+          };
         }
         return { commandId, status: "killed", alreadyTerminal: false };
       },
@@ -341,41 +416,60 @@ export function makeMockKubikClient(
         downloadArchive: async () => new Uint8Array(0),
       },
       renewTtl: async (ttlSeconds, opts) => {
-        if (overrides.sessionRenew) {
-          return await overrides.sessionRenew(id, ttlSeconds, opts);
-        }
-        return {
-          sessionId: id,
-          ttlSeconds,
-          ttlDeadlineAt: 1_700_000_000_000 + ttlSeconds * 1000,
-          providerRenewed: true,
+        const res = overrides.sessionRenew
+          ? await overrides.sessionRenew(id, ttlSeconds, opts)
+          : {
+              sessionId: id,
+              ttlSeconds,
+              ttlDeadlineAt: 1_700_000_000_000 + ttlSeconds * 1000,
+              providerRenewed: true,
+            };
+        currentInfo = {
+          ...currentInfo,
+          ttlSeconds: res.ttlSeconds,
+          ttlDeadlineAt: res.ttlDeadlineAt,
         };
+        return res;
       },
       close: async (opts) => {
-        if (overrides.sessionClose) {
-          return await overrides.sessionClose(id, opts);
-        }
-        return {
-          sessionId: id,
-          status: "closed",
-          alreadyTerminal: false,
-          costUsd: 0.002,
-          settledCostUsd: 0.002,
-          costSettled: true,
+        const res = overrides.sessionClose
+          ? await overrides.sessionClose(id, opts)
+          : {
+              sessionId: id,
+              status: "closed" as const,
+              alreadyTerminal: false,
+              costUsd: 0.002,
+              settledCostUsd: 0.002,
+              costSettled: true,
+            };
+        currentInfo = {
+          ...currentInfo,
+          status: res.status,
+          costUsd: res.costUsd,
+          settledCostUsd: res.settledCostUsd,
+          costSettled: res.costSettled,
         };
+        return res;
       },
       kill: async (opts) => {
-        if (overrides.sessionKill) {
-          return await overrides.sessionKill(id, opts);
-        }
-        return {
-          sessionId: id,
-          status: "killed",
-          alreadyTerminal: false,
-          costUsd: 0.002,
-          settledCostUsd: null,
-          costSettled: false,
+        const res = overrides.sessionKill
+          ? await overrides.sessionKill(id, opts)
+          : {
+              sessionId: id,
+              status: "killed" as const,
+              alreadyTerminal: false,
+              costUsd: 0.002,
+              settledCostUsd: null,
+              costSettled: false,
+            };
+        currentInfo = {
+          ...currentInfo,
+          status: res.status,
+          costUsd: res.costUsd,
+          settledCostUsd: res.settledCostUsd,
+          costSettled: res.costSettled,
         };
+        return res;
       },
       [Symbol.asyncDispose]: async () => {},
     };

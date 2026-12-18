@@ -150,16 +150,24 @@ async function runCli(): Promise<void> {
       const targetNote =
         config.mode === "remote" ? ` -> ${config.baseUrl}` : "";
       logStderr(
-        `${SERVER_NAME} v${SERVER_VERSION} (${config.mode}${targetNote}) listening on http://${config.host}:${boundPort} (MCP on / and /mcp, health on /health)`,
+        `${SERVER_NAME} v${SERVER_VERSION} (${config.mode}${targetNote}) listening on http://${config.host}:${boundPort} (MCP on /, health on /health)`,
         config.knownSecrets,
       );
     });
 
     const closeHttp = () =>
       new Promise<void>((resolve) => {
-        void httpApp.close().finally(() => {
-          httpServer.close(() => resolve());
-        });
+        void httpApp
+          .close()
+          .catch((err) => {
+            logStderr(
+              `Error closing MCP HTTP app: ${err instanceof Error ? err.message : String(err)}`,
+              config.knownSecrets,
+            );
+          })
+          .finally(() => {
+            httpServer.close(() => resolve());
+          });
       });
 
     process.once("SIGINT", () => void triggerShutdown(closeHttp, 0));

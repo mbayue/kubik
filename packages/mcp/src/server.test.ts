@@ -1,6 +1,9 @@
 // @vitest-environment node
 import { Client } from "@modelcontextprotocol/client";
-import { InMemoryTransport } from "@modelcontextprotocol/server";
+import {
+  InMemoryTransport,
+  ResourceNotFoundError,
+} from "@modelcontextprotocol/server";
 import {
   createAbortError,
   KubikError as SdkKubikError,
@@ -8,6 +11,7 @@ import {
 } from "@kubik-dev/sdk";
 import { describe, expect, it } from "vitest";
 import { CHARACTER_LIMIT, MAX_INLINE_FILE_WRITE_BYTES } from "./constants.js";
+import { formatToolError } from "./errors.js";
 import { createKubikMcpServer } from "./server.js";
 import {
   makeMockKubikClient,
@@ -262,6 +266,11 @@ describe("kubik-mcp server", () => {
   it("handles full Session lifecycle, pagination, detached Session Commands, inline files, scrubbing, and cancellation", async () => {
     let seenCreateByok: unknown;
     let seenCloseMode: "close" | "kill" | null = null;
+    let seenAbortSignalAborted = false;
+    let notifyRunStarted!: () => void;
+    const runStarted = new Promise<void>((resolve) => {
+      notifyRunStarted = resolve;
+    });
     const writtenFiles = new Map<string, Uint8Array>();
     const longSessions = Array.from({ length: 5 }, (_, i) =>
       makeSessionInfo({
@@ -271,6 +280,22 @@ describe("kubik-mcp server", () => {
     );
 
     const mock = makeMockKubikClient({
+      run: async (opts) => {
+        if (opts.command === "sleep-abort") {
+          notifyRunStarted();
+          return await new Promise((_, reject) => {
+            opts.signal?.addEventListener(
+              "abort",
+              () => {
+                seenAbortSignalAborted = true;
+                reject(createAbortError());
+              },
+              { once: true },
+            );
+          });
+        }
+        return makeRunDetail();
+      },
       sessionCreate: async (opts) => {
         seenCreateByok = opts?.byok;
         return makeSessionDetail();
@@ -376,12 +401,6 @@ describe("kubik-mcp server", () => {
           );
         }
         return writtenFiles.get(path) ?? new TextEncoder().encode("default");
-      },
-      run: async ({ signal }) => {
-        if (signal?.aborted) {
-          throw new SdkKubikError(499, "aborted", "aborted", false);
-        }
-        return makeRunDetail();
       },
     });
 
@@ -578,15 +597,16 @@ describe("kubik-mcp server", () => {
       });
       expect(seenCloseMode).toBe("kill");
 
-      // Abort propagation
+      // Abort propagation (dispatch call first, then abort while in flight)
       const ac = new AbortController();
+      const pendingCall = client.callTool(
+        { name: "kubik_create_run", arguments: { command: "sleep-abort" } },
+        { signal: ac.signal },
+      );
+      await runStarted;
       ac.abort();
-      await expect(
-        client.callTool(
-          { name: "kubik_create_run", arguments: { command: "echo aborted" } },
-          { signal: ac.signal },
-        ),
-      ).rejects.toThrow();
+      await expect(pendingCall).rejects.toThrow();
+      expect(seenAbortSignalAborted).toBe(true);
     } finally {
       await close();
     }
@@ -629,9 +649,18 @@ describe("kubik-mcp server", () => {
       const sessRes = await client.readResource({ uri: "kubik://sessions/sess_1" });
       expect(JSON.parse((sessRes.contents[0] as { text: string }).text).session._id).toBe("sess_1");
 
-      await expect(
-        client.readResource({ uri: "kubik://runs/missing_run" }),
-      ).rejects.toThrow();
+      let missingRunErr: unknown;
+      try {
+        await client.readResource({ uri: "kubik://runs/missing_run" });
+      } catch (err) {
+        missingRunErr = err;
+      }
+      const expectedNotFound = new ResourceNotFoundError("kubik://runs/missing_run");
+      expect(missingRunErr).toBeDefined();
+      expect((missingRunErr as { code?: number }).code).toBe(expectedNotFound.code);
+      expect((missingRunErr as { message?: string }).message).toContain(
+        "Resource not found: kubik://runs/missing_run",
+      );
 
       const { prompts } = await client.listPrompts();
       expect(prompts.map((p) => p.name).sort()).toEqual([
@@ -919,6 +948,232 @@ describe("kubik-mcp server", () => {
       expect(renewedText).toContain("[REDACTED]");
     } finally {
       await withoutSecrets.close();
+    }
+  });
+
+  it("hardens base64 file redaction, refresh abort cleanup, pagination/prompt bounds, 502/503 errors, Race progress, and 25k JSON caps", async () => {
+    let closedAfterAbort = false;
+    const raceProgressEvents: Array<{ progress: number; total?: number }> = [];
+    const binaryClean = new Uint8Array([0, 1, 2, 255, 254, 128]);
+    let racePollCount = 0;
+
+    const mock = makeMockKubikClient({
+      providers: async () => [
+        makeProviderInfo({ capabilities: ["ports", "pause", "gpu"] }),
+      ],
+      sessionReadFile: async (_sid, p) => {
+        if (p === "/tmp/clean.bin") {
+          return binaryClean;
+        }
+        return new TextEncoder().encode("TOKEN=kbk_base64_leak_999\nCUSTOM=b64_extra\n");
+      },
+      getRace: async () => {
+        racePollCount += 1;
+        return {
+          race: {
+            _id: "race_big",
+            _creationTime: 1,
+            source: "sdk",
+            command: "c".repeat(20_000),
+            runtime: "bash",
+            presetId: null,
+            providerIds: ["daytona", "instabox"],
+            runIds: ["run_a", "run_2"],
+            createdAt: 1,
+          },
+          status: racePollCount >= 2 ? "completed" : "running",
+          totalCount: 2,
+          completedCount: racePollCount >= 2 ? 2 : 1,
+          fastestProviderId: "instabox",
+          cheapestProviderId: "instabox",
+          fastestRunId: "run_a",
+          cheapestRunId: "run_a",
+          lanes: [
+            {
+              run: makeRunDetail({
+                run: { ...makeRunDetail().run, command: "c".repeat(20_000) },
+              }).run,
+              attempts: [],
+              logs: [],
+              leases: [],
+            },
+            {
+              run: makeRunDetail({
+                run: {
+                  ...makeRunDetail().run,
+                  _id: "run_2",
+                  selectedProvider: "instabox",
+                  command: "c".repeat(20_000),
+                },
+              }).run,
+              attempts: [],
+              logs: [],
+              leases: [],
+            },
+          ],
+        };
+      },
+      getRun: async () =>
+        makeRunDetail({
+          run: { ...makeRunDetail().run, command: "r".repeat(30_000) },
+        }),
+    });
+
+    const { client, close } = await connectTestClient({
+      client: mock,
+      mode: "remote",
+      knownSecrets: ["b64_extra"],
+      racePollIntervalMs: 1,
+    });
+
+    try {
+      // 1. Capabilities in kubik_list_providers Markdown
+      const provMd = await client.callTool({
+        name: "kubik_list_providers",
+        arguments: { response_format: "markdown" },
+      });
+      expect((provMd.content[0] as { text: string }).text).toContain("ports, pause, gpu");
+
+      // 2. Base64 file read scrubs secrets while keeping secret-free binary reads bit-exact
+      const b64Secret = await client.callTool({
+        name: "kubik_read_session_file",
+        arguments: {
+          session_id: "sess_1",
+          path: "/tmp/secret.env",
+          encoding: "base64",
+          response_format: "json",
+        },
+      });
+      const decodedScrubbed = Buffer.from(
+        (b64Secret.structuredContent as { content: string }).content,
+        "base64",
+      ).toString("utf8");
+      expect(decodedScrubbed).not.toContain("kbk_base64_leak_999");
+      expect(decodedScrubbed).not.toContain("b64_extra");
+      expect(decodedScrubbed).toContain("[REDACTED]");
+
+      const b64Clean = await client.callTool({
+        name: "kubik_read_session_file",
+        arguments: {
+          session_id: "sess_1",
+          path: "/tmp/clean.bin",
+          encoding: "base64",
+          response_format: "json",
+        },
+      });
+      expect((b64Clean.structuredContent as { content: string }).content).toBe(
+        Buffer.from(binaryClean).toString("base64"),
+      );
+
+      // 3. List sessions pagination rejects offset + limit > 100
+      const overPaginated = await client.callTool({
+        name: "kubik_list_sessions",
+        arguments: { limit: 20, offset: 90 },
+      });
+      expect(overPaginated.isError).toBe(true);
+
+      // 4. Rejects whitespace-only idempotency_key and out-of-range prompt ttl_seconds
+      const blankIdem = await client.callTool({
+        name: "kubik_create_run",
+        arguments: { command: "echo hi", idempotency_key: "   " },
+      });
+      expect(blankIdem.isError).toBe(true);
+
+      await expect(
+        client.getPrompt({
+          name: "kubik_debug_in_session",
+          arguments: { task: "Check bounds", ttl_seconds: "999999" },
+        }),
+      ).rejects.toThrow();
+
+      // 5. Race progress tracks completedCount (never exceeds total) and JSON enforces 25k cap
+      const raceRes = await client.callTool(
+        {
+          name: "kubik_create_race",
+          arguments: {
+            command: "echo race",
+            providers: ["daytona", "instabox"],
+            wait: true,
+            response_format: "json",
+          },
+        },
+        {
+          onprogress: (p) => {
+            raceProgressEvents.push({ progress: p.progress, total: p.total });
+          },
+        },
+      );
+      expect(raceProgressEvents.every((e) => e.total === 2 && e.progress <= 2)).toBe(true);
+      expect(raceProgressEvents.map((e) => e.progress)).toEqual([0, 1, 2]);
+      expect((raceRes.content[0] as { text: string }).text.length).toBeLessThanOrEqual(
+        CHARACTER_LIMIT,
+      );
+
+      // 6. Resource JSON strictly enforces CHARACTER_LIMIT even with oversized non-log fields
+      const bigRunRes = await client.readResource({ uri: "kubik://runs/run_big" });
+      expect((bigRunRes.contents[0] as { text: string }).text.length).toBeLessThanOrEqual(
+        CHARACTER_LIMIT,
+      );
+    } finally {
+      await close();
+    }
+
+    // 7. Distinct 502/503 error classifications
+    expect(
+      formatToolError(new SdkKubikError(502, "http_error", "Bad gateway", true)),
+    ).toContain("Upstream service temporarily unavailable (502)");
+    expect(
+      formatToolError(
+        new SdkKubikError(502, "provider_setup_error", "Invalid provider token", false),
+      ),
+    ).toContain("Provider setup error");
+    expect(
+      formatToolError(
+        new SdkKubikError(503, "all_providers_failed", "All failed", true),
+      ),
+    ).toContain("All candidate Providers failed");
+
+    // 8. Refresh abort during kubik_create_session closes Session instead of falling back
+    let releaseRefresh!: () => void;
+    const refreshBlocked = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+    const abortMock = makeMockKubikClient({
+      sessionCreate: async () => makeSessionDetail(),
+      sessionGet: async () => {
+        await refreshBlocked;
+        throw new Error("aborted after wait");
+      },
+      sessionClose: async (sessionId) => {
+        closedAfterAbort = true;
+        return {
+          sessionId,
+          status: "closed",
+          alreadyTerminal: false,
+          costUsd: 0,
+          settledCostUsd: 0,
+          costSettled: true,
+        };
+      },
+    });
+    const abortConn = await connectTestClient({
+      client: abortMock,
+      mode: "remote",
+    });
+    try {
+      const ac = new AbortController();
+      const createPromise = abortConn.client.callTool(
+        { name: "kubik_create_session", arguments: {} },
+        { signal: ac.signal },
+      );
+      setTimeout(() => {
+        ac.abort();
+        releaseRefresh();
+      }, 20);
+      await expect(createPromise).rejects.toThrow();
+      expect(closedAfterAbort).toBe(true);
+    } finally {
+      await abortConn.close();
     }
   });
 });

@@ -87,6 +87,38 @@ function parseBearerHeader(
   return { present: true, valid: true, token: match[1] };
 }
 
+const BYOK_HEADER_MAP: ReadonlyArray<
+  readonly [keyof SessionByokCredentials, string, boolean]
+> = [
+  ["daytonaApiKey", "X-Kubik-Daytona-Key", true],
+  ["blaxelApiKey", "X-Kubik-Blaxel-Key", true],
+  ["blaxelWorkspace", "X-Kubik-Blaxel-Workspace", false],
+  ["instaboxApiKey", "X-Kubik-Instabox-Key", true],
+  ["boxdApiKey", "X-Kubik-Boxd-Key", true],
+  ["boxdRegion", "X-Kubik-Boxd-Region", false],
+];
+
+function extractCallerByok(req: Request): {
+  remoteByok?: SessionByokCredentials;
+  knownSecrets: string[];
+} {
+  const byok: SessionByokCredentials = {};
+  const secrets: string[] = [];
+  for (const [field, headerName, isSecret] of BYOK_HEADER_MAP) {
+    const val = req.header(headerName)?.trim();
+    if (val) {
+      byok[field] = val;
+      if (isSecret) {
+        secrets.push(val);
+      }
+    }
+  }
+  return {
+    remoteByok: Object.keys(byok).length > 0 ? byok : undefined,
+    knownSecrets: secrets,
+  };
+}
+
 function sendUnauthorized(res: Response, description: string): void {
   res
     .status(401)
@@ -213,10 +245,16 @@ export function createKubikHttpApp(options: KubikHttpAppOptions): KubikHttpApp {
           baseUrl: config.baseUrl,
           apiKey: parsed.token,
         });
-        // Multi-tenant callers never inherit server operator BYOK secrets.
+        const callerByok = extractCallerByok(req);
+        // Multi-tenant callers never inherit server operator BYOK secrets; only explicit request headers attach.
         attachAuthContext(req, next, parsed.token, "kubik-remote-bearer", {
           kubikClient: requestClient,
-          knownSecrets: [...config.knownSecrets, parsed.token],
+          knownSecrets: [
+            ...config.knownSecrets,
+            parsed.token,
+            ...callerByok.knownSecrets,
+          ],
+          ...(callerByok.remoteByok ? { remoteByok: callerByok.remoteByok } : {}),
         });
         return;
       }
@@ -256,7 +294,6 @@ export function createKubikHttpApp(options: KubikHttpAppOptions): KubikHttpApp {
   };
 
   app.all("/", authenticateMcpRequest, handleMcpRequest);
-  app.all("/mcp", authenticateMcpRequest, handleMcpRequest);
 
   const exposedApp: KubikHttpAppHandler = Object.assign(
     (req: unknown, res: unknown, next?: (err?: unknown) => void) => {

@@ -8,6 +8,7 @@ import {
 } from "@kubik-dev/sdk/remote";
 import * as z from "zod/v4";
 import { MAX_INLINE_FILE_WRITE_BYTES } from "../constants.js";
+import { redactSensitiveText } from "../redact.js";
 import {
   buildToolResponse,
   executeTool,
@@ -140,6 +141,10 @@ Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portabl
         try {
           detail = await session.refresh({ signal: ctx.mcpReq.signal });
         } catch {
+          if (ctx.mcpReq.signal.aborted) {
+            await session.close().catch(() => {});
+            throw createAbortError();
+          }
           detail = {
             session: session.info,
             commands: [],
@@ -158,23 +163,27 @@ Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portabl
       title: "List Kubik Sessions",
       description:
         "List active and recent stateful Sessions with pagination (limit and offset) and Sandbox Lease status.",
-      inputSchema: z.strictObject({
-        limit: z
-          .number()
-          .int()
-          .min(1)
-          .max(100)
-          .default(20)
-          .describe("Maximum number of Sessions to return (1..100, default 20)"),
-        offset: z
-          .number()
-          .int()
-          .min(0)
-          .max(99)
-          .default(0)
-          .describe("Number of Sessions to skip for pagination (0..99)"),
-        response_format: ResponseFormatSchema,
-      }),
+      inputSchema: z
+        .strictObject({
+          limit: z
+            .number()
+            .int()
+            .min(1)
+            .max(100)
+            .default(20)
+            .describe("Maximum number of Sessions to return (1..100, default 20)"),
+          offset: z
+            .number()
+            .int()
+            .min(0)
+            .max(99)
+            .default(0)
+            .describe("Number of Sessions to skip for pagination (0..99)"),
+          response_format: ResponseFormatSchema,
+        })
+        .refine(({ limit, offset }) => offset + limit <= 100, {
+          message: "offset + limit must be <= 100",
+        }),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -190,7 +199,7 @@ Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portabl
           signal: ctx.mcpReq.signal,
         });
         const pageItems = raw.slice(offset, offset + limit);
-        const hasMoreSource = raw.length > offset + limit;
+        const hasMoreSource = offset + limit < 100 && raw.length > offset + limit;
         return paginateAndBoundList(
           pageItems,
           hasMoreSource,
@@ -608,10 +617,14 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
           ...(timeout_ms !== undefined ? { timeoutMs: timeout_ms } : {}),
           signal: ctx.mcpReq.signal,
         });
+        const decodedUtf8 = new TextDecoder().decode(bytes);
+        const scrubbedUtf8 = redactSensitiveText(decodedUtf8, deps.knownSecrets);
         const encodedContent =
           encoding === "base64"
-            ? Buffer.from(bytes).toString("base64")
-            : new TextDecoder().decode(bytes);
+            ? scrubbedUtf8 !== decodedUtf8
+              ? Buffer.from(scrubbedUtf8, "utf8").toString("base64")
+              : Buffer.from(bytes).toString("base64")
+            : scrubbedUtf8;
         return formatFileReadResult({
           sessionId: session_id,
           path,

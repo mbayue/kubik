@@ -19,6 +19,7 @@ export const RoutingPolicySchema = z
 /** Shared optional idempotency key schema for retrying Run, Race, and Session mutations. */
 export const IdempotencyKeySchema = z
   .string()
+  .trim()
   .min(1)
   .max(200)
   .optional()

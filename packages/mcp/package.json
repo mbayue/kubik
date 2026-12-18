@@ -1,7 +1,7 @@
 {
   "name": "@kubik-dev/mcp",
   "version": "0.1.0",
-  "description": "MCP server for Kubik: multi-provider cloud sandbox routing, racing, and 1h+ stateful sessions across Daytona, Blaxel, InstaBox, and Boxd (Official SaaS, Self-Hosted, or Standalone).",
+  "description": "MCP server for Kubik: multi-provider cloud sandbox routing, racing, and 1h+ stateful sessions across Daytona, Blaxel, InstaBox, and Boxd (Hosted Kubik, Self-Hosted, or Standalone).",
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
@@ -94,6 +94,6 @@
     "build": "npm run clean && tsc -p tsconfig.build.json",
     "start": "node dist/index.js",
     "smoke": "bun scripts/smoke.ts",
-    "prepublishOnly": "npm run build && bun run --cwd ../.. mcp:verify"
+    "prepublishOnly": "bun run --cwd ../.. sdk:build && npm run build && bun run --cwd ../.. mcp:verify"
   }
 }

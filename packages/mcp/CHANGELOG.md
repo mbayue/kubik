@@ -6,7 +6,7 @@ All notable changes to `@kubik-dev/mcp` (`kubik-mcp-server`) are documented in t
 
 ### Added
 - Initial release of `@kubik-dev/mcp` built on `@modelcontextprotocol/server` v2, `zod` v4, and `@kubik-dev/sdk@0.3.0`.
-- Unified support for **Official Kubik SaaS** (`https://api.kubik.my.id`), **Self-Hosted Kubik** (`KUBIK_BASE_URL` / `KUBIK_HTTP_URL`), and **Standalone** in-process Provider execution across Daytona, Blaxel, InstaBox, and Boxd.
+- Unified support for **Hosted Kubik** (`https://api.kubik.my.id`), **Self-Hosted Kubik** (`KUBIK_BASE_URL` / `KUBIK_HTTP_URL`), and **Standalone** in-process Provider execution across Daytona, Blaxel, InstaBox, and Boxd.
 - Dual transports from one binary (`kubik-mcp-server`): `stdio` by default and opt-in stateless Streamable HTTP (`TRANSPORT=http`) with Host/Origin protection, multi-tenant per-request `Bearer` pass-through, and optional `MCP_AUTH_TOKEN` gating.
 - 18 scoped tools covering **Providers**, **Route Preview**, ephemeral **Runs**, parallel **Races**, stateful **Sessions**, foreground `exec`, detached **Session Commands**, and inline UTF-8/base64 file read/write (`<= 1 MiB` writes, `CHARACTER_LIMIT = 25,000` response bounding).
 - 4 read-only MCP Resources (`kubik://providers`, `kubik://runs/{runId}`, `kubik://races/{raceId}`, `kubik://sessions/{sessionId}`) and 2 workflow Prompts (`kubik_race_and_recommend`, `kubik_debug_in_session`).

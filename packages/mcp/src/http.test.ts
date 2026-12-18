@@ -24,7 +24,7 @@ async function rawHttpPost(
       {
         hostname: "127.0.0.1",
         port,
-        path: "/mcp",
+        path: "/",
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -104,25 +104,33 @@ describe("kubik-mcp Streamable HTTP transport", () => {
       });
 
       // Missing Authorization header rejected 401 when no shared KUBIK_API_KEY
-      const unauthRes = await fetch(`${srv.url}/mcp`, {
+      const unauthRes = await fetch(`${srv.url}/`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: "{}",
       });
       expect(unauthRes.status).toBe(401);
 
+      // Legacy /mcp path returns 404 (root / is the single MCP endpoint)
+      const aliasRes = await fetch(`${srv.url}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      expect(aliasRes.status).toBe(404);
+
       const clientA = new Client({ name: "tenant-a", version: "1.0.0" });
       const clientB = new Client({ name: "tenant-b", version: "1.0.0" });
 
       await clientA.connect(
-        new StreamableHTTPClientTransport(new URL(`${srv.url}/mcp`), {
+        new StreamableHTTPClientTransport(new URL(`${srv.url}/`), {
           requestInit: {
             headers: { Authorization: "Bearer kbk_tenant_a" },
           },
         }),
       );
       await clientB.connect(
-        new StreamableHTTPClientTransport(new URL(`${srv.url}/mcp`), {
+        new StreamableHTTPClientTransport(new URL(`${srv.url}/`), {
           requestInit: {
             headers: { Authorization: "Bearer kbk_tenant_b" },
           },
@@ -179,7 +187,7 @@ describe("kubik-mcp Streamable HTTP transport", () => {
       });
       expect(unauthRootRes.status).toBe(401);
 
-      const badTokenRes = await fetch(`${srv.url}/mcp`, {
+      const badTokenRes = await fetch(`${srv.url}/`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -200,18 +208,6 @@ describe("kubik-mcp Streamable HTTP transport", () => {
       const { tools: rootTools } = await rootClient.listTools();
       expect(rootTools).toHaveLength(18);
       await rootClient.close();
-
-      const client = new Client({ name: "gated-client", version: "1.0.0" });
-      await client.connect(
-        new StreamableHTTPClientTransport(new URL(`${srv.url}/mcp`), {
-          requestInit: {
-            headers: { Authorization: "Bearer secret_gate_token" },
-          },
-        }),
-      );
-      const { tools } = await client.listTools();
-      expect(tools).toHaveLength(18);
-      await client.close();
     } finally {
       await srv.close();
     }
@@ -316,6 +312,30 @@ describe("kubik-mcp Streamable HTTP transport", () => {
       );
       expect(createRes.status).toBe(200);
       expect(seenByok).toEqual([undefined]);
+
+      // External tenant passing explicit X-Kubik-* BYOK headers gets those forwarded safely
+      const byokRes = await rawHttpPost(
+        srv.port,
+        {
+          Host: "mcp.example.com",
+          Authorization: "Bearer kbk_external_tenant",
+          "X-Kubik-Daytona-Key": "dtn_caller_explicit_123",
+        },
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 20,
+          method: "tools/call",
+          params: {
+            name: "kubik_create_session",
+            arguments: { provider: "daytona", response_format: "json" },
+          },
+        }),
+      );
+      expect(byokRes.status).toBe(200);
+      expect(seenByok).toEqual([
+        undefined,
+        { daytonaApiKey: "dtn_caller_explicit_123" },
+      ]);
 
       // Escaped 1 MiB UTF-8 payload (>2 MiB JSON body) accepted under 6mb jsonLimit
       const oneMibNewlines = "\n".repeat(MAX_INLINE_FILE_WRITE_BYTES);

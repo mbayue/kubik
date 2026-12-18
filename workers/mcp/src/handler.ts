@@ -269,11 +269,11 @@ export async function handleMcpWorkerRequest(
     );
   }
 
-  if (url.pathname !== "/" && url.pathname !== "/mcp") {
+  if (url.pathname !== "/") {
     return jsonErrorResponse(
       404,
       "not_found",
-      "Route not found. Connect MCP clients to / or /mcp, or inspect GET /health.",
+      "Route not found. Connect MCP clients to /, or inspect GET /health.",
       validatedOrigin,
     );
   }
@@ -287,15 +287,13 @@ export async function handleMcpWorkerRequest(
 
   const acceptHeader = (request.headers.get("accept") ?? "").toLowerCase();
   if (
-    url.pathname === "/" &&
-    (request.method === "HEAD" ||
-      (request.method === "GET" && !acceptHeader.includes("text/event-stream")))
+    request.method === "HEAD" ||
+    (request.method === "GET" && !acceptHeader.includes("text/event-stream"))
   ) {
     return jsonResponse(
       200,
       {
         ...buildServiceMetadata(),
-        aliasEndpoint: "https://mcp.kubik.my.id/mcp",
         auth: "Authorization: Bearer <KUBIK_API_KEY>",
       },
       validatedOrigin,

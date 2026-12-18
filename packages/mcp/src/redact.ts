@@ -1,10 +1,13 @@
 const SENSITIVE_FIELD_PATTERN =
   /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi;
 
+const SENSITIVE_KEY_PATTERN =
+  /^(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken)$/i;
+
 const SENSITIVE_PARAM_PATTERN =
   /((?:api[-_]?key|token|secret|authorization|ownerSecret)=)([^&\s]+)/gi;
 
-const BEARER_PATTERN = /Bearer\s+[A-Za-z0-9._~+/=-]{4,}/gi;
+const BEARER_PATTERN = /Bearer\s+[A-Za-z0-9._~+/=-]+/gi;
 
 const KEY_PREFIX_PATTERN =
   /(?<![A-Za-z0-9])(?:kbk|dtn|bl|ibk|bxd)_[A-Za-z0-9._-]{3,}/g;
@@ -57,7 +60,16 @@ export function redactDeep<T>(value: T, extraSecrets?: readonly string[]): T {
     if (proto === Object.prototype || proto === null) {
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(value)) {
-        out[k] = redactDeep(v, extraSecrets);
+        if (
+          SENSITIVE_KEY_PATTERN.test(k) &&
+          v !== null &&
+          v !== undefined &&
+          v !== ""
+        ) {
+          out[k] = "[REDACTED]";
+        } else {
+          out[k] = redactDeep(v, extraSecrets);
+        }
       }
       return out as T;
     }

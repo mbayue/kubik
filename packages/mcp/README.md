@@ -4,7 +4,7 @@ Official Model Context Protocol (MCP) server for [Kubik](https://kubik.my.id): m
 
 Works identically with:
 - **Hosted Kubik MCP** (`https://mcp.kubik.my.id`, Streamable HTTP over Bearer `KUBIK_API_KEY`)
-- **Official Kubik SaaS** (`https://api.kubik.my.id`)
+- **Hosted Kubik (`stdio`)** (`https://api.kubik.my.id`)
 - **Self-Hosted Kubik** (any `https://` deployment or loopback `http://` server via `KUBIK_BASE_URL`)
 - **Standalone Mode** (no Kubik control plane required; routes directly via installed Provider SDKs)
 
@@ -12,7 +12,7 @@ Works identically with:
 
 ## Hosted Remote Endpoint (`https://mcp.kubik.my.id`)
 
-Connect any Streamable HTTP MCP client directly to **`https://mcp.kubik.my.id`** (or compatibility alias `https://mcp.kubik.my.id/mcp`, with `GET /health`) using your Kubik `kbk_...` API key:
+Connect any Streamable HTTP MCP client directly to **`https://mcp.kubik.my.id`** (`GET /health` exposes service status) using your Kubik `kbk_...` API key:
 
 ```json
 {
@@ -36,21 +36,21 @@ Pass optional per-request `X-Kubik-*` BYOK headers (`X-Kubik-Daytona-Key`, `X-Ku
 Run directly via `npx` over `stdio` (zero optional Provider packages installed in Remote modes):
 
 ```bash
-# Official SaaS
+# Hosted Kubik
 KUBIK_API_KEY=kbk_... npx -y @kubik-dev/mcp
 
 # Self-Hosted Kubik instance
 KUBIK_BASE_URL=https://sandbox.example.com KUBIK_API_KEY=kbk_... npx -y @kubik-dev/mcp
 
-# Standalone (direct Provider SDKs; install needed @daytonaio/sdk, @blaxel/core, @insforge/instabox-sdk, @boxd-sh/sdk)
-DAYTONA_API_KEY=dtn_... INSTABOX_API_KEY=ibk_... npx -y @kubik-dev/mcp
+# Standalone (provisions selected Provider SDKs alongside @kubik-dev/mcp)
+DAYTONA_API_KEY=dtn_... INSTABOX_API_KEY=ibk_... npx -y -p @kubik-dev/mcp -p @daytonaio/sdk -p @insforge/instabox-sdk kubik-mcp-server
 ```
 
 ---
 
 ## Client Configurations
 
-### Official SaaS (`stdio`)
+### Hosted Kubik (`stdio`)
 
 ```json
 {
@@ -90,7 +90,16 @@ DAYTONA_API_KEY=dtn_... INSTABOX_API_KEY=ibk_... npx -y @kubik-dev/mcp
   "mcpServers": {
     "kubik": {
       "command": "npx",
-      "args": ["-y", "@kubik-dev/mcp"],
+      "args": [
+        "-y",
+        "-p",
+        "@kubik-dev/mcp",
+        "-p",
+        "@daytonaio/sdk",
+        "-p",
+        "@insforge/instabox-sdk",
+        "kubik-mcp-server"
+      ],
       "env": {
         "KUBIK_MODE": "standalone",
         "KUBIK_ROUTING_POLICY": "cheapest",
@@ -106,7 +115,7 @@ DAYTONA_API_KEY=dtn_... INSTABOX_API_KEY=ibk_... npx -y @kubik-dev/mcp
 
 ## Streamable HTTP Transport (`TRANSPORT=http`)
 
-Start a stateless Streamable HTTP server (exposing `/` as the canonical endpoint, `/mcp` as a compatibility alias, and `GET /health`):
+Start a stateless Streamable HTTP server (exposing `/` and `GET /health`):
 
 ```bash
 # Multi-tenant Remote HTTP server (callers pass their own Authorization: Bearer kbk_... header)
@@ -127,7 +136,7 @@ ALLOWED_HOSTS=mcp.internal.example \
 KUBIK_MODE=standalone \
 MCP_AUTH_TOKEN=replace_with_long_random_secret \
 DAYTONA_API_KEY=dtn_... \
-npx -y @kubik-dev/mcp
+npx -y -p @kubik-dev/mcp -p @daytonaio/sdk kubik-mcp-server
 ```
 
 > **Fail-closed defaults:** Non-loopback HTTP binds require `ALLOWED_HOSTS` (Origin validation defaults to `ALLOWED_HOSTS` or explicit `ALLOWED_ORIGINS`). Standalone mode exposed beyond loopback also requires `MCP_AUTH_TOKEN`. On loopback (`127.0.0.1` / `localhost` / `::1`), `createMcpExpressApp` enforces Host and Origin checks automatically.
@@ -145,7 +154,7 @@ npx -y @kubik-dev/mcp
 | `HOST`, `PORT` | `127.0.0.1`, `3000` | HTTP bind host and port. |
 | `ALLOWED_HOSTS` | Loopback only | Comma-separated Host allowlist required when binding `HOST` beyond loopback. |
 | `ALLOWED_ORIGINS` | `ALLOWED_HOSTS` (or loopback) | Optional comma-separated Origin hostname allowlist for non-loopback browser/extension CORS/CSRF checks (defaults to `ALLOWED_HOSTS` when `ALLOWED_HOSTS` is set). |
-| `MCP_AUTH_TOKEN` | Unset | Static bearer token required on `/` and `/mcp` when gating a shared-key Remote or non-loopback Standalone HTTP server. |
+| `MCP_AUTH_TOKEN` | Unset | Static bearer token required on `/` when gating a shared-key Remote or non-loopback Standalone HTTP server. |
 | `KUBIK_CLOSE_ON_EXIT` | `true` (Standalone) / `false` (Remote) | Call `closeAll()` on `SIGINT`/`SIGTERM`/stdin close. Keeps Remote Convex-managed **Sessions** alive across reconnects while ensuring zero Standalone Sandbox Lease leaks. |
 | `KUBIK_ROUTING_POLICY` | `fastest` | Standalone **Routing Policy**: `"fastest"`, `"cheapest"`, or `"failover_chain"`. |
 | `KUBIK_ROUTING_CHAIN` | `daytona,blaxel,instabox,boxd` | Comma-separated Standalone Provider failover order. |

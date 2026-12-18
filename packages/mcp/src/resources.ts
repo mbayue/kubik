@@ -6,7 +6,8 @@ import {
   ResourceTemplate,
 } from "@modelcontextprotocol/server";
 import { KubikError, type KubikClient, type SessionByokCredentials } from "@kubik-dev/sdk/remote";
-import { redactDeep, redactSensitiveText } from "./redact.js";
+import { serializeBoundedResourceJson } from "./formatting.js";
+import { redactSensitiveText } from "./redact.js";
 
 /** Dependencies required to register read-only Kubik MCP Resources. */
 export interface ResourceDeps {
@@ -76,11 +77,7 @@ export function registerKubikResources(
             {
               uri: uri.href,
               mimeType: "application/json",
-              text: JSON.stringify(
-                redactDeep({ providers }, deps.knownSecrets),
-                null,
-                2,
-              ),
+              text: serializeBoundedResourceJson({ providers }, deps.knownSecrets),
             },
           ],
         };
@@ -106,11 +103,7 @@ export function registerKubikResources(
             {
               uri: uri.href,
               mimeType: "application/json",
-              text: JSON.stringify(
-                redactDeep(detail, deps.knownSecrets),
-                null,
-                2,
-              ),
+              text: serializeBoundedResourceJson(detail, deps.knownSecrets),
             },
           ],
         };
@@ -137,11 +130,7 @@ export function registerKubikResources(
             {
               uri: uri.href,
               mimeType: "application/json",
-              text: JSON.stringify(
-                redactDeep(detail, deps.knownSecrets),
-                null,
-                2,
-              ),
+              text: serializeBoundedResourceJson(detail, deps.knownSecrets),
             },
           ],
         };
@@ -169,11 +158,7 @@ export function registerKubikResources(
             {
               uri: uri.href,
               mimeType: "application/json",
-              text: JSON.stringify(
-                redactDeep(detail, deps.knownSecrets),
-                null,
-                2,
-              ),
+              text: serializeBoundedResourceJson(detail, deps.knownSecrets),
             },
           ],
         };

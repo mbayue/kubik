@@ -151,6 +151,7 @@ Examples:
         progress.report(
           `Race ${created.raceId} launched (${args.providers.length} lanes)...`,
           args.providers.length,
+          0,
         );
 
         let detail: RaceDetail;
@@ -191,6 +192,7 @@ Examples:
             progress.report(
               `Race ${created.raceId}: ${detail.completedCount}/${detail.totalCount} lanes finished`,
               detail.totalCount,
+              detail.completedCount,
             );
           }
           if (detail.status !== "running") {
