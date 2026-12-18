@@ -1,0 +1,126 @@
+import type { DocPage } from "./types";
+
+export function getSessionsDocPage(_base: string): DocPage {
+  return {
+    slug: "sessions",
+    chapter: "04",
+    kicker: "04 / 1h+ stateful sessions",
+    title: "1h+ stateful sessions",
+    group: "Core platform",
+    summary:
+      "Persistent sandboxes, 2s to 10s adaptive detached polling, <= 25 MiB Convex File Storage relays, 24h max TTL renewals, and exact lease settlement.",
+    sections: [
+      {
+        id: "session-lifecycle",
+        title: "Session lifecycle & boot guards",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "Sessions follow queued -> booting -> ready -> closing -> closed | killed | timed_out | failed (while their underlying Sandbox Lease transitions through active -> released | reaped | killed). During boot, cancelRequestedAt guards prevent close or kill requests issued mid-provision from transitioning a dying session into ready or leaving dangling active leases.",
+          },
+          {
+            kind: "table",
+            caption: "Session lifetime limits from convex/guardrails.ts",
+            columns: ["Parameter", "Value / range", "Enforcement"],
+            rows: [
+              [
+                "Default TTL (SESSION_DEFAULT_TTL_SECONDS)",
+                "3600s (1 hour)",
+                "Applied when ttlSeconds is omitted",
+              ],
+              [
+                "Minimum TTL (SESSION_MIN_TTL_SECONDS)",
+                "60s",
+                "Lower clamp bound",
+              ],
+              [
+                "Configurable Max TTL (SESSION_MAX_TTL_SECONDS)",
+                "14400s default (4h)",
+                "Environment override capped by hard limit",
+              ],
+              [
+                "Hard TTL Ceiling (HARD_SESSION_MAX_TTL_SECONDS)",
+                "86400s (24 hours)",
+                "renewTtl rejects remainingSeconds <= 0 with 409 conflict",
+              ],
+              [
+                "Foreground exec cap",
+                "300s (MAX_FOREGROUND_EXEC_SECONDS)",
+                "Use detached startCommand for longer Session Commands",
+              ],
+              [
+                "Concurrent detached commands",
+                "4 active commands per Session",
+                "5th concurrent start returns 429 concurrency_limit",
+              ],
+            ],
+          },
+        ],
+      },
+      {
+        id: "detached-polling",
+        title: "Adaptive detached command polling",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "Convex Node actions have a 10-minute runtime ceiling, so 1h+ dev servers, test suites, or model builds cannot block in one action. Instead, POST /v1/sessions/:id/commands launches the process detached inside the provider sandbox and schedules short adaptive poll ticks (2s while output flows, stepping back to 5s and 10s while idle) that stream incremental stdout/stderr into sessionLogs and pack oversized output chunks safely.",
+          },
+          {
+            kind: "bullets",
+            items: [
+              {
+                label: "UTF-8 split safety",
+                text: "Multi-byte characters split across poll boundaries are buffered cleanly in convex/providers/utf8.ts so logs never emit corrupted replacement glyphs.",
+              },
+              {
+                label: "Incremental cursors",
+                text: "GET /v1/sessions/:id and GET /v1/sessions/:id/commands/:commandId accept ?afterSeq=N and return nextAfterSeq for O(new lines) tailing.",
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "file-and-archive-relay",
+        title: "File & archive relay (<= 25 MiB)",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "To bypass Convex's 5 MiB Node action argument limit without buffering unbounded HTTP bodies, file and .tar.gz archive transfers stream through ephemeral Convex File Storage (ctx.storage) with a strict 25 MiB limit (MAX_SESSION_TRANSFER_BYTES = 26,214,400 bytes).",
+          },
+          {
+            kind: "bullets",
+            items: [
+              {
+                label: "Streaming upload guard",
+                text: "readBoundedRequestBlob cancels the ReadableStream as soon as cumulative bytes cross 25 MiB, returning 413 payload_too_large.",
+              },
+              {
+                label: "Pre-download size check",
+                text: "Adapters run remote wc -c checks (assertRemoteByteCountWithinLimit) prior to downloading archives or files.",
+              },
+              {
+                label: "Tar sanitization & MIME safety",
+                text: "extractTarGz rejects symlinks, hardlinks, PAX headers, absolute paths, and '..' traversal. Stored relay blobs explicitly specify application/gzip or application/octet-stream so Convex's Node storage client sends valid Content-Type headers.",
+              },
+              {
+                label: "Zero-leak blob cleanup",
+                text: "Staged blobs are deleted in HTTP finally blocks and tracked in stagedRelayBlobs with a 10-minute cleanup cron in convex/crons.ts (internalSweepExpiredRelayBlobs).",
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "ttl-renewal-and-settlement",
+        title: "Live TTL renewal & post-delete settlement",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "POST /v1/sessions/:id/renew updates both remote provider TTLs (where supported, such as Daytona setTtl and Blaxel metadata renewal) and Convex lease expirations guarded by expectedExpiresAt so stale reapers never kill a renewed session. When a session closes, expires, or is killed, Convex queries provider usage summaries where available or settles elapsed wall-clock cost into sessionBudgetLedger.",
+          },
+        ],
+      },
+    ],
+  };
+}

@@ -17,5 +17,11 @@ Judgement-call engineering conventions not already enforced by TypeScript, ESLin
 
 - **Failure boundaries:** Fail over only on `infra` errors during boot (`setup` auth/spec mistakes fail immediately; `command` exits never re-run on another Provider). Isolate `byokOnly: true` and fault-injected attempts from shared server env vars and from both failure and success cooldown/metric writes.
 - **Portable sandbox paths:** Multi-provider scripts, quickstarts, and tests must write under `/tmp/...` rather than assuming `/workspace`, because Providers such as InstaBox run machines as non-root `uid=1000(user)`.
-- **Security hygiene:** Never read or log `.env.local`, `.env.convex`, BYOK secrets, or `ownerSecret`. Keep all Sentry `beforeSend` / `scrubPayload` redaction helpers in sync when adding new key prefixes or BYOK fields.
+- **Security hygiene & response bounds:** Never read or log `.env.local`, `.env.convex`, BYOK secrets, or `ownerSecret`. Keep all redaction helpers (Sentry `beforeSend` / `scrubPayload`, MCP tools and resources, HTTP responses, encoded/base64 payloads, and sensitive object keys) in sync when adding key prefixes or BYOK fields, and enforce `CHARACTER_LIMIT` caps across every output format (`json`, `markdown`, and resources).
 - **SDK cancellation & teardown:** Keep timeouts and `AbortSignal` listeners bound through full response body reads, untrack client resources only after confirmed teardown (`2xx`/`404`/`409`), and reject promptly on caller abort while detaching late provider cleanups.
+
+## Tests & Runnable Docs
+
+- **Concrete test assertions:** Assert rejected error classes (such as `ResourceNotFoundError`) with `expect(...).rejects.toThrow(...)` rather than broad `try/catch` blocks, inspect HTTP status codes and wire headers (such as `Idempotency-Key`) directly on captured requests and responses, trigger `AbortSignal` mid-flight when testing server-side cancellation, and treat split or moved test blocks with the same assertion rigor as new tests.
+- **Faithful stateful mocks:** Keep `makeMockKubikClient` aligned with real handle lifecycles (`refresh`, `renewTtl`, shared command sequence numbers, terminal states, and `cancelRequestedAt`).
+- **Copy-pasteable docs:** Include required `byok` / `X-Kubik-*` credentials in `sessions:demo` examples, optional Provider SDK installs in standalone quickstarts, and accurate consequences in ADRs.

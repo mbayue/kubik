@@ -1,0 +1,187 @@
+import type { DocPage } from "./types";
+
+export function getSdkDocPage(base: string): DocPage {
+  return {
+    slug: "sdk",
+    chapter: "06",
+    kicker: "06 / TypeScript SDK",
+    title: "TypeScript SDK",
+    group: "Core platform",
+    summary:
+      "Unified @kubik-dev/sdk package supporting both Remote Convex control-plane execution (@kubik-dev/sdk/remote) and direct in-process Standalone execution, with retries, AbortSignal, and Symbol.asyncDispose cleanup.",
+    sections: [
+      {
+        id: "client-configuration",
+        title: "Client configuration & transport security",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "@kubik-dev/sdk exports createKubikClient across Bun, Node 20+, and edge runtimes. Public entrypoints are @kubik-dev/sdk, @kubik-dev/sdk/remote, @kubik-dev/sdk/standalone, and @kubik-dev/sdk/routing (provider-specific subpaths @kubik-dev/sdk/providers/* are internal adapter bindings). Pass baseUrl and apiKey for Remote mode against Kubik's Convex HTTP Actions, or omit both to run Standalone in-process directly against installed Provider SDKs. Outside loopback hosts (localhost, 127.0.0.1, ::1), Remote mode requires https: base URLs and sets redirect: \"error\" on every fetch call so Authorization Bearer and X-Kubik-* BYOK headers cannot leak across plaintext HTTP or redirects.",
+          },
+          {
+            kind: "table",
+            caption: "KubikClientOptions fields",
+            columns: ["Option", "Default", "Purpose"],
+            rows: [
+              ["baseUrl", "Optional (remote mode)", "Kubik HTTP API origin (for example https://api.kubik.my.id or your self-hosted Convex site URL); omit with apiKey for Standalone mode"],
+              ["apiKey", "Optional (remote mode)", "Bearer kbk_ token; omit with baseUrl for Standalone mode"],
+              ["credentials", "process.env", "Standalone mode provider credentials (daytonaApiKey, blaxelApiKey, blaxelWorkspace, instaboxApiKey, boxdApiKey, boxdRegion)"],
+              ["policy", "fastest", "Standalone mode Routing Policy ({ strategy, chain, quickFallbackMs })"],
+              ["fetch", "globalThis.fetch", "Custom fetch implementation for Remote mode tests or proxies"],
+              ["defaultTimeoutMs", "90000", "Client-side wait ceiling for awaited runs (90s); detached cmd.wait() defaults to 4h (14400000ms)"],
+              ["pollIntervalMs", "200", "Polling interval while waiting for run or command completion"],
+              ["requestTimeoutMs", "30000", "Per-HTTP request AbortController timeout"],
+              ["maxRetries", "2", "Maximum transient HTTP retries for GET, PUT, idempotent control routes, or requests with idempotencyKey"],
+              ["retryBaseDelayMs", "250", "Initial exponential retry delay ceiling before equal jitter"],
+              ["retryMaxDelayMs", "5000", "Maximum delay cap in ms for retry sleeps and parsed Retry-After headers"],
+              ["onRetry", "Optional", "Telemetry callback receiving sanitized KubikRetryEvent details before each retry sleep"],
+            ],
+          },
+          {
+            kind: "code",
+            title: "Remote mode vs. Standalone mode initialization",
+            tabs: [
+              {
+                label: "Remote mode (Convex)",
+                code: `import { createKubikClient } from "@kubik-dev/sdk/remote";
+
+const kubik = createKubikClient({
+  baseUrl: "${base}",
+  apiKey: process.env.KUBIK_API_KEY!,
+});`,
+              },
+              {
+                label: "Standalone mode (no Convex)",
+                code: `import { createKubikClient } from "@kubik-dev/sdk/standalone";
+
+const kubik = createKubikClient({
+  policy: { strategy: "fastest" },
+  credentials: {
+    daytonaApiKey: process.env.DAYTONA_API_KEY,
+    instaboxApiKey: process.env.INSTABOX_API_KEY,
+  },
+});`,
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "ephemeral-runs-and-races",
+        title: "Ephemeral Runs & Races",
+        blocks: [
+          {
+            kind: "code",
+            title: "Runs, status polling, kill switches, and parallel Races",
+            code: `import { createKubikClient } from "@kubik-dev/sdk";
+
+const kubik = createKubikClient({
+  baseUrl: "${base}",
+  apiKey: process.env.KUBIK_API_KEY!,
+});
+
+// 1. Async fire-and-poll or immediate kill
+const submitted = await kubik.run({
+  command: "node -e 'setTimeout(() => console.log(\\"done\\"), 5000)'",
+  runtime: "node",
+  wait: false,
+});
+const detail = await kubik.getRun(submitted.runId);
+if (detail.run.status === "running") {
+  await kubik.kill(submitted.runId);
+}
+
+// 2. Compare 2 to 4 providers side-by-side
+const race = await kubik.race({
+  command: "python3 -c 'print(2 ** 64)'",
+  runtime: "python",
+  providers: ["daytona", "blaxel", "instabox", "boxd"],
+});
+const raceResult = await kubik.getRace(race.raceId);
+console.log("Fastest:", raceResult.fastestProviderId, "Cheapest:", raceResult.cheapestProviderId);`,
+          },
+        ],
+      },
+      {
+        id: "stateful-sessions-api",
+        title: "SessionHandle, files & detached commands",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "kubik.sessions exposes create(), attach(), get(), list(), close(), and kill(). Remote mode persists Leases in Convex for cross-process sessions.attach(), while Standalone sessions.attach() resolves sessions created in the same process. SessionHandle and the KubikClient itself implement [Symbol.asyncDispose] (plus kubik.closeAll()) so active sandboxes close cleanly even when an intermediate operation throws or AbortSignal cancels waiting.",
+          },
+          {
+            kind: "code",
+            title: "File sync, TTL renewal, cancellation, and detached polling",
+            code: `await using kubik = createKubikClient({ baseUrl: "${base}", apiKey: process.env.KUBIK_API_KEY! });
+// Omit byok when using an operator sessions-scoped key
+await using session = await kubik.sessions.create({
+  policy: "cheapest",
+  ttlSeconds: 3600,
+  visibility: "private",
+  byok: { instaboxApiKey: process.env.INSTABOX_API_KEY! },
+});
+
+// Upload & read files under /tmp
+await session.files.write("/tmp/app/input.json", JSON.stringify({ hello: "kubik" }));
+const bytes = await session.files.read("/tmp/app/input.json");
+console.log("Bytes read:", bytes.byteLength);
+
+// Extend lease up to the 24h ceiling
+await session.renewTtl(7200);
+
+// Detach long command and stream incrementally with optional AbortSignal
+const controller = new AbortController();
+const cmd = await session.startCommand("python3 -u -c 'import time; print(1); time.sleep(2); print(2)'");
+const finished = await cmd.wait({
+  signal: controller.signal,
+  onStdout: (chunk) => process.stdout.write(chunk),
+  timeoutMs: 120_000,
+});
+console.log("Completed status:", finished.command.status);`,
+          },
+        ],
+      },
+      {
+        id: "typed-error-handling",
+        title: "Retries, AbortSignal & KubikError",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "Remote transport automatically retries GET, PUT, and idempotent POST requests on 408/429/5xx or network drops while respecting Retry-After headers, and poll loops tolerate up to 10 consecutive transient poll errors. Caller AbortSignal cancellation rejects with KubikError(499, \"aborted\", ..., false), matching isAbortError(error).",
+          },
+          {
+            kind: "code",
+            title: "Catch typed KubikError responses",
+            code: `import { isAbortError, KubikError } from "@kubik-dev/sdk";
+
+try {
+  await kubik.run({ command: "echo ok", timeoutSeconds: 30 });
+} catch (error) {
+  if (isAbortError(error)) {
+    console.log("Aborted by caller signal");
+  } else if (error instanceof KubikError) {
+    console.error({
+      status: error.status,
+      code: error.code,
+      retryable: error.retryable,
+      retryAfterMs: error.retryAfterMs,
+      message: error.message,
+    });
+  }
+}`,
+          },
+          {
+            kind: "actions",
+            items: [
+              {
+                label: "Open MCP server guide",
+                target: { type: "doc", slug: "mcp" },
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+}

@@ -1,0 +1,208 @@
+import type { DocPage } from "./types";
+
+export function getQuickstartDocPage(base: string): DocPage {
+  return {
+    slug: "quickstart",
+    chapter: "01",
+    kicker: "01 / Quickstart",
+    title: "Quickstart",
+    group: "Getting started",
+    summary:
+      "Route ephemeral commands and 1h+ stateful sessions across Daytona, Blaxel, InstaBox, and Boxd through one Convex control plane.",
+    sections: [
+      {
+        id: "what-kubik-routes",
+        title: "What Kubik routes",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "Kubik separates compute into two first-class primitives backed by Convex realtime state: ephemeral Runs (one freshly booted sandbox per Attempt with automatic teardown and action-retrier cleanup) and long-lived stateful Sessions (persistent filesystems, foreground commands up to 300s, 1h+ detached Session Commands, file/archive relay, and live TTL renewal).",
+          },
+          {
+            kind: "bullets",
+            items: [
+              {
+                label: "Runs & Races",
+                text: "Use ephemeral Runs for stateless script grading, untrusted code execution, and side-by-side latency/cost races across 2 to 4 providers.",
+              },
+              {
+                label: "Stateful Sessions",
+                text: "Use kubik.sessions when multiple commands, builds, dev servers, or browser test suites share a filesystem across minutes or hours.",
+              },
+              {
+                label: "Tracked Sandbox Leases",
+                text: "Every Attempt and Session owns an explicit Sandbox Lease with expectedExpiresAt-guarded TTL reaping and @convex-dev/action-retrier cleanup.",
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "explore-without-signup",
+        title: "Try the live workspace without signup",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "Kubik requires no account or login: each browser stores a local workspace token (kubik_owner_secret) hashed via SHA-256 on Convex so your private BYOK runs, routing policies, fault toggles, and API keys stay isolated while public UI demos remain inspectable read-only.",
+          },
+          {
+            kind: "actions",
+            items: [
+              {
+                label: "Open Mission Control",
+                target: { type: "view", view: "console" },
+              },
+              {
+                label: "Open Race Playground",
+                target: { type: "view", view: "race" },
+              },
+              {
+                label: "Configure Session BYOK",
+                target: { type: "byok" },
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "create-api-key",
+        title: "Generate an API key",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "Create a hashed kbk_ Bearer token from Routing & SDK (self-serve workspace keys carry [\"runs\", \"sessions:demo\"] scopes and require stateless X-Kubik-* BYOK headers to launch real Sessions) or mint an operator key with full deployment-credential session access via Convex CLI.",
+          },
+          {
+            kind: "code",
+            title: "Mint an operator key (Convex CLI)",
+            code: `npx convex run apiKeys:internalCreateApiKey '{"name":"prod-agent","scopes":["runs","sessions"]}'`,
+          },
+          {
+            kind: "actions",
+            items: [
+              {
+                label: "Manage keys in Routing & SDK",
+                target: { type: "view", view: "routing" },
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "first-ephemeral-run",
+        title: "First ephemeral run",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "Execute a single command through the active workspace Routing Policy using the zero-dependency @kubik-dev/sdk package or plain curl.",
+          },
+          {
+            kind: "code",
+            title: "Run an ephemeral command",
+            tabs: [
+              {
+                label: "TypeScript SDK",
+                code: `import { createKubikClient } from "@kubik-dev/sdk";
+
+const kubik = createKubikClient({
+  baseUrl: "${base}",
+  apiKey: process.env.KUBIK_API_KEY!,
+});
+
+const result = await kubik.run({
+  command: "python3 -c 'print(sum(range(1000)))'",
+  runtime: "python",
+  idempotencyKey: "quickstart-run-001",
+  onStdout: (chunk) => process.stdout.write(chunk),
+  onStderr: (chunk) => process.stderr.write(chunk),
+});
+
+console.log(result.run.status, result.run.selectedProvider, result.run.costUsd);`,
+              },
+              {
+                label: "curl",
+                code: `curl -X POST "${base}/v1/runs" \\
+  -H "Authorization: Bearer $KUBIK_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -H "Idempotency-Key: quickstart-run-001" \\
+  -d '{"command":"python3 -c '\\''print(sum(range(1000)))'\\''","runtime":"python","wait":true}'`,
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "first-stateful-session",
+        title: "First 1h+ stateful session",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "Create a persistent Session handle with automatic disposal (await using), upload files to portable /tmp paths, run commands, and stream detached Session Commands.",
+          },
+          {
+            kind: "callout",
+            tone: "note",
+            title: "Portable /tmp workspace convention",
+            text: "Built-in Kubik demos and multi-provider examples write under /tmp (for example /tmp/hello.txt) because providers such as InstaBox run machines as non-root uid=1000(user) with root-owned / and no default /workspace directory.",
+          },
+          {
+            kind: "code",
+            title: "Run a stateful session with file relay and detached command",
+            tabs: [
+              {
+                label: "TypeScript SDK",
+                code: `import { createKubikClient } from "@kubik-dev/sdk";
+
+const kubik = createKubikClient({
+  baseUrl: "${base}",
+  apiKey: process.env.KUBIK_API_KEY!,
+});
+
+// Omit byok when using an operator sessions-scoped key
+await using session = await kubik.sessions.create({
+  provider: "instabox",
+  ttlSeconds: 3600,
+  byok: { instaboxApiKey: process.env.INSTABOX_API_KEY! },
+});
+
+await session.files.write("/tmp/hello.txt", "kubik-ok\\n");
+const text = await session.files.readText("/tmp/hello.txt");
+console.log("File contents:", text.trim());
+
+const cmd = await session.startCommand("cat /tmp/hello.txt && uname -a");
+const finished = await cmd.wait({
+  onStdout: (chunk) => process.stdout.write(chunk),
+  onStderr: (chunk) => process.stderr.write(chunk),
+});
+
+console.log("Exit code:", finished.command.exitCode);`,
+              },
+              {
+                label: "curl",
+                code: `# Omit X-Kubik-* header when using an operator sessions-scoped key
+SESSION_ID=$(curl -sS -X POST "${base}/v1/sessions" \\
+  -H "Authorization: Bearer $KUBIK_API_KEY" \\
+  -H "X-Kubik-Instabox-Key: $INSTABOX_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"provider":"instabox","ttlSeconds":3600}' | jq -r '.session._id')
+
+curl -sS -X PUT "${base}/v1/sessions/$SESSION_ID/files?path=%2Ftmp%2Fhello.txt" \\
+  -H "Authorization: Bearer $KUBIK_API_KEY" \\
+  --data-binary $'kubik-ok\\n'
+
+curl -sS -X POST "${base}/v1/sessions/$SESSION_ID/exec" \\
+  -H "Authorization: Bearer $KUBIK_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"command":"cat /tmp/hello.txt","runtime":"bash"}'
+
+curl -sS -X POST "${base}/v1/sessions/$SESSION_ID/close" \\
+  -H "Authorization: Bearer $KUBIK_API_KEY" \\
+  -H "Content-Type: application/json" -d '{}'`,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+}

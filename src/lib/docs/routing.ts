@@ -1,0 +1,144 @@
+import type { DocPage } from "./types";
+
+export function getRoutingDocPage(): DocPage {
+  return {
+    slug: "routing",
+    chapter: "02",
+    kicker: "02 / Routing & failover",
+    title: "Routing & failover",
+    group: "Getting started",
+    summary:
+      "Deterministic provider selection, bounded quickFallbackMs stall hedging, 3-class error classification, cooldown isolation, and Race promotion.",
+    sections: [
+      {
+        id: "routing-policies",
+        title: "Routing Policies",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "Every unpinned Run or Session resolves candidate order through convex/routing/engine.ts against the caller's workspace Routing Policy (stored per workspaceKey in routingPolicies). Route Preview stays reactive in Convex queries without Date.now() jitter.",
+          },
+          {
+            kind: "table",
+            caption: "Routing Policies evaluated in convex/routing/engine.ts",
+            columns: ["Routing Policy", "Ranking criterion", "Tie-breaker & behavior"],
+            rows: [
+              [
+                "fastest",
+                "Lowest expected total duration (medianBootMs + medianExecMs)",
+                "Tries fastest configured non-cooldown provider first; falls back across remaining candidates on infra errors.",
+              ],
+              [
+                "cheapest",
+                "Lowest estimated hourlyUsd for expected duration",
+                "10% price tie-breaker (PRICE_TIE_RATIO = 0.1): candidates within 10% of minimum cost sort by lower total latency.",
+              ],
+              [
+                "failover_chain",
+                "Explicit ordered chain (default: daytona, blaxel, instabox, boxd)",
+                "Boots candidate 1 with quickFallbackMs timer (clamped 1500ms to 30000ms, default 2000ms). Late creates abort and clean up.",
+              ],
+            ],
+          },
+        ],
+      },
+      {
+        id: "failure-taxonomy",
+        title: "Error classification & failover boundaries",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "Provider adapters normalize raw SDK errors into three failure classes. Only infra failures trigger automatic multi-provider failover during boot; setup errors (such as auth or invalid spec) fail immediately with provider_setup_error (HTTP 502), and once user code runs inside a sandbox, non-zero exit codes or command timeouts never re-run blindly on another provider.",
+          },
+          {
+            kind: "table",
+            caption: "Failure classes across adapters and execution loops",
+            columns: ["Failure class", "Typical cause", "Fails over?", "Counts toward cooldown?"],
+            rows: [
+              [
+                "command",
+                "Non-zero script exit or guest command timeout",
+                "No (command executed)",
+                "No",
+              ],
+              [
+                "setup",
+                "Auth error (401/403), bad spec (400/422 validation), missing key, path error",
+                "No (fails immediately with provider_setup_error / 502)",
+                "No (bad config does not quarantine shared fleet)",
+              ],
+              [
+                "infra",
+                "Boot timeout / stall, 429 rate limit, 5xx upstream outage, quickFallbackMs exceed",
+                "Yes (next healthy candidate)",
+                "Yes (only on shared non-BYOK non-fault attempts)",
+              ],
+            ],
+          },
+        ],
+      },
+      {
+        id: "quick-fallback-and-cleanup",
+        title: "quickFallbackMs & late-creation cleanup",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "When failover_chain races against quickFallbackMs (minimum 1500ms), raceCreateWithDeadline passes an AbortSignal to adapter.create or adapter.createSessionSandbox and tracks the slow promise synchronously. If a slow create settles after fallback triggers, Kubik immediately kills the superseded remote sandbox before returning (and enqueues @convex-dev/action-retrier if immediate teardown throws).",
+          },
+          {
+            kind: "callout",
+            tone: "warning",
+            title: "Session failover stops after boot",
+            text: "Once a stateful Session marks ready, Kubik never fails over mid-session to a second provider because filesystem state on the original VM cannot be transparently cloned after commands begin.",
+          },
+        ],
+      },
+      {
+        id: "cooldowns-and-faults",
+        title: "Cooldown isolation & $0 pre-call fault injection",
+        blocks: [
+          {
+            kind: "bullets",
+            items: [
+              {
+                label: "2-failure 60s quarantine",
+                text: "Two consecutive shared-key infra failures place a provider into cooldown for 60s with a scheduled idempotent internalClearCooldown recovery.",
+              },
+              {
+                label: "BYOK & fault isolation",
+                text: "recordProviderAttemptOutcome ignores BYOK requests and fault-injected chaos attempts so external callers cannot poison global public routing.",
+              },
+              {
+                label: "Operator-only cooldown reset",
+                text: "Manual cooldown clearing is restricted to internalResetProviderCooldown via Convex CLI; public browsers display live remaining cooldown countdowns only.",
+              },
+              {
+                label: "$0 pre-call fault injection",
+                text: "Per-workspace providerFaults (forceBootError, forceSlowBoot 3500ms) fire before any remote SDK billable call so failover can be rehearsed locally at zero cost.",
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "race-playground",
+        title: "Side-by-Side Race Playground",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "The /race workspace and POST /v1/races execute the same runtime and command simultaneously across 2 to 4 selected providers, comparing boot ms vs execution ms stacked bars, live stdout/stderr lanes, Fastest and Cheapest badges, and 1-click workspace policy promotion.",
+          },
+          {
+            kind: "actions",
+            items: [
+              {
+                label: "Launch Race Playground",
+                target: { type: "view", view: "race" },
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+}

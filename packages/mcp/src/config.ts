@@ -43,6 +43,21 @@ const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const PROVIDER_SET = new Set<string>(PROVIDER_IDS);
 const POLICY_SET = new Set<string>(ROUTING_POLICIES);
 
+const REMOTE_BYOK_ENV_FIELDS: ReadonlyArray<
+  readonly [keyof SessionByokCredentials, string, string]
+> = [
+  ["daytonaApiKey", "KUBIK_BYOK_DAYTONA_API_KEY", "DAYTONA_API_KEY"],
+  ["blaxelApiKey", "KUBIK_BYOK_BL_API_KEY", "BL_API_KEY"],
+  ["blaxelWorkspace", "KUBIK_BYOK_BL_WORKSPACE", "BL_WORKSPACE"],
+  ["instaboxApiKey", "KUBIK_BYOK_INSTABOX_API_KEY", "INSTABOX_API_KEY"],
+  ["boxdApiKey", "KUBIK_BYOK_BOXD_API_KEY", "BOXD_API_KEY"],
+  ["boxdRegion", "KUBIK_BYOK_BOXD_REGION", "BOXD_REGION"],
+];
+
+/** Canonical explicit Remote BYOK environment variable names supported by `@kubik-dev/mcp`. */
+export const REMOTE_BYOK_ENV_VARS: readonly string[] =
+  REMOTE_BYOK_ENV_FIELDS.map(([, explicitKey]) => explicitKey);
+
 /** Returns true when `host` refers strictly to a loopback address. */
 export function isLoopbackHost(host: string): boolean {
   return LOOPBACK_HOSTS.has(host.trim().toLowerCase());
@@ -175,16 +190,8 @@ function resolveRemoteByok(
     readTrimmed(env, explicitKey) ??
     (allowAmbientFallback ? readTrimmed(env, ambientKey) : undefined);
 
-  const byokFields: Array<[keyof SessionByokCredentials, string, string]> = [
-    ["daytonaApiKey", "KUBIK_BYOK_DAYTONA_API_KEY", "DAYTONA_API_KEY"],
-    ["blaxelApiKey", "KUBIK_BYOK_BL_API_KEY", "BL_API_KEY"],
-    ["blaxelWorkspace", "KUBIK_BYOK_BL_WORKSPACE", "BL_WORKSPACE"],
-    ["instaboxApiKey", "KUBIK_BYOK_INSTABOX_API_KEY", "INSTABOX_API_KEY"],
-    ["boxdApiKey", "KUBIK_BYOK_BOXD_API_KEY", "BOXD_API_KEY"],
-    ["boxdRegion", "KUBIK_BYOK_BOXD_REGION", "BOXD_REGION"],
-  ];
   const byok: SessionByokCredentials = {};
-  for (const [field, explicitKey, ambientKey] of byokFields) {
+  for (const [field, explicitKey, ambientKey] of REMOTE_BYOK_ENV_FIELDS) {
     const val = pick(explicitKey, ambientKey);
     if (val !== undefined) {
       byok[field] = val;

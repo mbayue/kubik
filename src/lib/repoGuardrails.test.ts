@@ -9,12 +9,14 @@ import {
   DEFAULT_SESSION_WAIT_TIMEOUT_MS,
   DEFAULT_WAIT_TIMEOUT_MS,
 } from "../../packages/sdk/src/index";
+import { REMOTE_BYOK_ENV_VARS } from "../../packages/mcp/src/config";
 import {
   CHARACTER_LIMIT as MCP_CHARACTER_LIMIT,
   MAX_INLINE_FILE_WRITE_BYTES,
   SERVER_NAME as MCP_SERVER_NAME,
 } from "../../packages/mcp/src/constants";
 import { getDocsPages } from "./docsContent";
+import { parseDocPath } from "./docsRoutes";
 import { isPlainLeftClick } from "./navigation";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
@@ -39,6 +41,84 @@ function collectSourceFiles(dirRel: string): string[] {
     }
   }
   return files;
+}
+
+function collectAllFiles(dirRel: string): string[] {
+  const root = path.join(REPO_ROOT, dirRel);
+  const files: string[] = [];
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    const abs = path.join(root, entry.name);
+    const rel = path.relative(REPO_ROOT, abs).replace(/\\/g, "/");
+    if (entry.isDirectory()) {
+      if (entry.name !== "node_modules") {
+        files.push(...collectAllFiles(rel));
+      }
+    } else {
+      files.push(rel);
+    }
+  }
+  return files;
+}
+
+function globSegmentToRegex(glob: string): RegExp {
+  let regexStr = "^";
+  for (let i = 0; i < glob.length; i++) {
+    const ch = glob[i];
+    if (ch === "*") {
+      if (glob[i + 1] === "*") {
+        if (glob[i + 2] === "/") {
+          regexStr += "(?:.*/)?";
+          i += 2;
+        } else {
+          regexStr += ".*";
+          i += 1;
+        }
+      } else {
+        regexStr += "[^/]*";
+      }
+    } else if (ch === "?") {
+      regexStr += "[^/]";
+    } else {
+      regexStr += ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }
+  }
+  regexStr += "$";
+  return new RegExp(regexStr);
+}
+
+function matchesVercelIgnoreRule(rule: string, relPath: string): boolean {
+  const normalizedPath = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
+  const segments = normalizedPath.split("/");
+  const dirOnly = rule.endsWith("/");
+  const trimmedRule = dirOnly ? rule.slice(0, -1) : rule;
+  if (!trimmedRule) return false;
+
+  const anchoredToRoot = trimmedRule.startsWith("/");
+  const pattern = anchoredToRoot ? trimmedRule.slice(1) : trimmedRule;
+  if (!pattern) return false;
+
+  const matcher = globSegmentToRegex(pattern);
+
+  if (anchoredToRoot) {
+    for (let end = 1; end < segments.length; end++) {
+      if (matcher.test(segments.slice(0, end).join("/"))) {
+        return true;
+      }
+    }
+    return !dirOnly && matcher.test(normalizedPath);
+  }
+
+  for (let start = 0; start < segments.length; start++) {
+    for (let end = start + 1; end < segments.length; end++) {
+      if (matcher.test(segments.slice(start, end).join("/"))) {
+        return true;
+      }
+    }
+    if (!dirOnly && matcher.test(segments.slice(start).join("/"))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function parseCspDirectives(cspValue: string): Map<string, string[]> {
@@ -249,6 +329,7 @@ describe("repoGuardrails", () => {
     expect(setupRow?.[2]).toMatch(/^No\b/);
 
     const mcpGuide = JSON.stringify(bySlug.get("mcp"));
+    const mcpReadme = readRepoFile("packages/mcp/README.md");
     expect(mcpGuide).toContain(MCP_SERVER_NAME);
     expect(mcpGuide).toContain("https://mcp.kubik.my.id");
     expect(mcpGuide).toContain("npx -y @kubik-dev/mcp");
@@ -258,6 +339,138 @@ describe("repoGuardrails", () => {
     expect(mcpGuide).toContain("ALLOWED_ORIGINS");
     expect(mcpGuide).toContain(String(MCP_CHARACTER_LIMIT));
     expect(mcpGuide).toContain(`${Math.round(MAX_INLINE_FILE_WRITE_BYTES / (1024 * 1024))} MiB`);
+    for (const envVar of REMOTE_BYOK_ENV_VARS) {
+      expect(mcpGuide, `/docs/mcp must document ${envVar}`).toContain(envVar);
+      expect(mcpReadme, `packages/mcp/README.md must document ${envVar}`).toContain(
+        envVar,
+      );
+    }
+  });
+
+  it("keeps /docs links valid, package licenses owned by Kubik, and copy free of internal jargon", () => {
+    const docLinkFiles = [
+      ...collectSourceFiles("src"),
+      ...collectSourceFiles("workers/api-proxy/src"),
+      ...collectSourceFiles("workers/mcp/src"),
+      ...collectSourceFiles("packages/sdk/src"),
+      ...collectSourceFiles("packages/mcp/src"),
+      "README.md",
+      "packages/sdk/README.md",
+      "packages/mcp/README.md",
+    ];
+    const docsPathPattern =
+      /(?<![A-Za-z0-9._-])(?:https:\/\/kubik\.my\.id)?\/docs\/([A-Za-z0-9_-]+)/g;
+    for (const relPath of docLinkFiles) {
+      const content = readRepoFile(relPath);
+      for (const match of content.matchAll(docsPathPattern)) {
+        const slug = match[1];
+        expect(
+          parseDocPath(`/docs/${slug}`).notFoundSlug,
+          `${relPath} references unknown docs path /docs/${slug}`,
+        ).toBeNull();
+      }
+    }
+
+    const jargonScanFiles = [
+      ...collectSourceFiles("src"),
+      ...collectSourceFiles("workers/api-proxy/src"),
+      ...collectSourceFiles("workers/mcp/src"),
+      "README.md",
+      "packages/sdk/README.md",
+      "packages/mcp/README.md",
+    ];
+    const forbiddenCopyPatterns: ReadonlyArray<{ label: string; rx: RegExp }> =
+      [
+        { label: "Mode B+", rx: /Mode B\+/ },
+        { label: "Official SaaS", rx: /Official SaaS/ },
+        { label: "compatibility alias", rx: /compatibility alias/ },
+        { label: "bold-caiman-375", rx: /bold-caiman-375/ },
+        { label: "sandbox backends", rx: /sandbox backends/i },
+        { label: "background jobs", rx: /background jobs/i },
+        { label: "Selection strategies", rx: /Selection strategies/i },
+      ];
+    for (const relPath of jargonScanFiles) {
+      const content = readRepoFile(relPath);
+      for (const { label, rx } of forbiddenCopyPatterns) {
+        expect(
+          content,
+          `${relPath} must not contain internal/banned term "${label}"`,
+        ).not.toMatch(rx);
+      }
+    }
+
+    for (const licenseRel of [
+      "LICENSE.txt",
+      "packages/sdk/LICENSE.txt",
+      "packages/mcp/LICENSE.txt",
+    ]) {
+      const license = readRepoFile(licenseRel);
+      expect(
+        license,
+        `${licenseRel} must include Kubik copyright notice`,
+      ).toContain("Copyright 2026 Kubik Contributors (mbayue/kubik)");
+      expect(
+        license,
+        `${licenseRel} must not contain upstream Convex copyright notice`,
+      ).not.toContain("Convex, Inc.");
+    }
+
+    const vercelIgnoreLines = readRepoFile(".vercelignore")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && !line.startsWith("#"));
+    expect(vercelIgnoreLines).toContain("/docs");
+    const unanchoredDocsRules = vercelIgnoreLines.filter(
+      (line) =>
+        !line.startsWith("!") &&
+        /(?:^|\/)docs(?:\/|$)/.test(line) &&
+        !/^\/docs(?:\/|$)/.test(line),
+    );
+    expect(
+      unanchoredDocsRules,
+      `.vercelignore contains non-root-anchored docs rules that can strip src/lib/docs/: ${unanchoredDocsRules.join(", ")}`,
+    ).toEqual([]);
+
+    expect(matchesVercelIgnoreRule("docs", "src/lib/docs/api.ts")).toBe(true);
+    expect(matchesVercelIgnoreRule("docs/", "src/lib/docs/api.ts")).toBe(true);
+    expect(matchesVercelIgnoreRule("docs/*", "src/lib/docs/api.ts")).toBe(true);
+    expect(matchesVercelIgnoreRule("**/docs", "src/lib/docs/api.ts")).toBe(true);
+    expect(matchesVercelIgnoreRule("/docs", "src/lib/docs/api.ts")).toBe(false);
+    expect(matchesVercelIgnoreRule("/docs", "docs/adr/0001.md")).toBe(true);
+
+    const buildInputs = [
+      ...collectAllFiles("src"),
+      ...collectAllFiles("packages/sdk/src"),
+      ...collectAllFiles("packages/mcp/src"),
+      ...collectAllFiles("convex"),
+      ...collectAllFiles("public"),
+      "index.html",
+      "package.json",
+      "vite.config.ts",
+      "vercel.json",
+      "tsconfig.json",
+      "tsconfig.app.json",
+      "tsconfig.node.json",
+      "packages/sdk/package.json",
+      "packages/sdk/tsconfig.json",
+      "packages/sdk/tsconfig.build.json",
+      "packages/mcp/package.json",
+      "packages/mcp/tsconfig.json",
+      "packages/mcp/tsconfig.build.json",
+    ];
+    const ignoredBuildInputs: string[] = [];
+    for (const rule of vercelIgnoreLines) {
+      if (rule.startsWith("!")) continue;
+      for (const file of buildInputs) {
+        if (matchesVercelIgnoreRule(rule, file)) {
+          ignoredBuildInputs.push(`${rule} matches ${file}`);
+        }
+      }
+    }
+    expect(
+      ignoredBuildInputs,
+      `.vercelignore rules must not exclude build inputs:\n${ignoredBuildInputs.join("\n")}`,
+    ).toEqual([]);
   });
 
   it("preserves modifier/middle clicks on SPA navigation links via isPlainLeftClick", () => {

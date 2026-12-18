@@ -1,0 +1,277 @@
+import type { DocPage } from "./types";
+
+export function getApiDocPage(base: string): DocPage {
+  return {
+    slug: "api",
+    chapter: "05",
+    kicker: "05 / HTTP API reference",
+    title: "HTTP API reference",
+    group: "Core platform",
+    summary:
+      "Complete reference for all 21 /v1/* HTTP endpoints, Bearer key scopes, ownership enforcement, and KubikError JSON envelopes.",
+    sections: [
+      {
+        id: "auth-and-scopes",
+        title: "Authentication, scopes & ownership",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: `Every HTTP request targets ${base} and authenticates with Authorization: Bearer kbk_... (verified by SHA-256 hash against apiKeys). API routes strictly enforce doc.apiKeyId === auth.apiKeyId across runs, races, and sessions, returning 403 forbidden on cross-key resource access.`,
+          },
+          {
+            kind: "table",
+            caption: "API key scopes and issuance paths",
+            columns: ["Scope", "Issued via", "Allowed capabilities"],
+            rows: [
+              [
+                "runs",
+                "UI (/routing) & CLI",
+                "Submit POST /v1/runs and POST /v1/races (provider reads, route preview, and owner-checked Run/Race inspection/kill accept any valid kbk_ key)",
+              ],
+              [
+                "sessions:demo",
+                "UI (/routing) default",
+                "Create/manage Sessions only when valid X-Kubik-* BYOK headers are provided (stateless caller billing)",
+              ],
+              [
+                "sessions",
+                "Operator CLI (internalCreateApiKey)",
+                "Create/manage Sessions using shared deployment provider keys (hidden from public UI lists)",
+              ],
+            ],
+          },
+          {
+            kind: "bullets",
+            items: [
+              {
+                label: "Idempotency-Key",
+                text: "HTTP endpoints read only the Idempotency-Key request header on POST /v1/runs, POST /v1/races, POST /v1/sessions, and POST /v1/sessions/:id/commands (@kubik-dev/sdk sets that header automatically from its idempotencyKey option).",
+              },
+              {
+                label: "visibility flag",
+                text: "SDK and HTTP resources default to \"private\". Pass \"visibility\": \"public\" in JSON bodies to make a Run, Race, or Session inspectable read-only in Mission Control.",
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "runs-and-routing-endpoints",
+        title: "Runs, Races & Routing endpoints",
+        blocks: [
+          {
+            kind: "endpoints",
+            items: [
+              {
+                method: "GET",
+                path: "/v1/providers",
+                scope: "any valid kbk_ key",
+                summary:
+                  "List all 4 configured cloud providers, pricing metadata, median latencies, and cooldown state.",
+              },
+              {
+                method: "POST",
+                path: "/v1/route-preview",
+                scope: "any valid kbk_ key",
+                summary:
+                  "Compute ordered candidate providers and cost/boot estimates without provisioning a sandbox.",
+                notes: "Body: { provider?, policy?, expectedSeconds? }",
+              },
+              {
+                method: "POST",
+                path: "/v1/runs",
+                scope: "runs",
+                summary:
+                  "Submit an ephemeral Run. With wait: true (default), polls up to 45s and returns 200 if terminal, or HTTP 202 with { runId, status } if still running.",
+                notes:
+                  "Header: Idempotency-Key? · Body: { command, runtime?, provider?, policy?, timeoutSeconds?, visibility?, wait? }",
+              },
+              {
+                method: "GET",
+                path: "/v1/runs/:id",
+                scope: "any valid kbk_ key (owner-checked)",
+                summary:
+                  "Fetch Run detail, Attempts, Leases, and ordered logs with optional ?afterSeq=N cursor.",
+              },
+              {
+                method: "POST",
+                path: "/v1/runs/:id/kill",
+                scope: "any valid kbk_ key (owner-checked)",
+                summary:
+                  "Idempotent kill switch terminating an in-flight Run and tearing down its Sandbox Lease.",
+              },
+              {
+                method: "POST",
+                path: "/v1/races",
+                scope: "runs",
+                summary:
+                  "Launch a parallel 2-to-4 provider Race running the same command across distinct providers.",
+                notes:
+                  "Header: Idempotency-Key? · Body: { command, runtime?, providers[], presetId?, timeoutSeconds?, visibility? }",
+              },
+              {
+                method: "GET",
+                path: "/v1/races/:id",
+                scope: "any valid kbk_ key (owner-checked)",
+                summary:
+                  "Read Race progress, Fastest and Cheapest winners, and per-provider telemetry.",
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "sessions-endpoints",
+        title: "Stateful Sessions endpoints",
+        blocks: [
+          {
+            kind: "endpoints",
+            items: [
+              {
+                method: "POST",
+                path: "/v1/sessions",
+                scope: "sessions (or sessions:demo + BYOK)",
+                summary:
+                  "Provision and wait for a stateful Session sandbox, tracking TTL lease and initial state.",
+                notes:
+                  "Header: Idempotency-Key? · Body: { provider?, policy?, ttlSeconds?, visibility? }",
+              },
+              {
+                method: "GET",
+                path: "/v1/sessions",
+                scope: "sessions | sessions:demo",
+                summary:
+                  "List Sessions belonging to the authenticated apiKeyId (supports ?limit=N, default 25, max 100).",
+              },
+              {
+                method: "GET",
+                path: "/v1/sessions/:id",
+                scope: "sessions | sessions:demo",
+                summary:
+                  "Get Session detail, active commands, Leases, and ordered logs (?afterSeq=N).",
+              },
+              {
+                method: "POST",
+                path: "/v1/sessions/:id/renew",
+                scope: "sessions | sessions:demo",
+                summary:
+                  "Extend TTL from now up to HARD_SESSION_MAX_TTL_SECONDS (86400s from createdAt).",
+                notes: "Body: { ttlSeconds }",
+              },
+              {
+                method: "POST",
+                path: "/v1/sessions/:id/close",
+                scope: "sessions | sessions:demo",
+                summary:
+                  "Gracefully tear down the sandbox, settle final USD usage, and release the Sandbox Lease.",
+              },
+              {
+                method: "POST",
+                path: "/v1/sessions/:id/kill",
+                scope: "sessions | sessions:demo",
+                summary:
+                  "Force-kill the sandbox and cancel active leases (guarded against close-during-boot races).",
+              },
+              {
+                method: "POST",
+                path: "/v1/sessions/:id/exec",
+                scope: "sessions | sessions:demo",
+                summary:
+                  "Run a synchronous foreground command bounded to <= 300s inside the Session.",
+                notes: "Body: { command, runtime?, cwd?, timeoutSeconds? }",
+              },
+              {
+                method: "POST",
+                path: "/v1/sessions/:id/commands",
+                scope: "sessions | sessions:demo",
+                summary:
+                  "Start a detached 1h+ Session Command (max 4 concurrent active commands per Session).",
+                notes: "Header: Idempotency-Key? · Body: { command, runtime?, cwd? }",
+              },
+              {
+                method: "GET",
+                path: "/v1/sessions/:id/commands/:commandId",
+                scope: "sessions | sessions:demo",
+                summary:
+                  "Poll detached command status, exit code, and incremental stdout/stderr (?afterSeq=N).",
+              },
+              {
+                method: "POST",
+                path: "/v1/sessions/:id/commands/:commandId/kill",
+                scope: "sessions | sessions:demo",
+                summary:
+                  "Terminate a running detached process inside the Session.",
+              },
+              {
+                method: "PUT",
+                path: "/v1/sessions/:id/files?path=...",
+                scope: "sessions | sessions:demo",
+                summary:
+                  "Stream raw file bytes (<= 25 MiB) into the Session sandbox via ephemeral File Storage.",
+              },
+              {
+                method: "GET",
+                path: "/v1/sessions/:id/files?path=...",
+                scope: "sessions | sessions:demo",
+                summary:
+                  "Download raw file bytes (<= 25 MiB) with Cache-Control: no-store and nosniff headers.",
+              },
+              {
+                method: "PUT",
+                path: "/v1/sessions/:id/archive?dir=...",
+                scope: "sessions | sessions:demo",
+                summary:
+                  "Upload and safely unpack a sanitized .tar.gz directory archive (<= 25 MiB compressed).",
+              },
+              {
+                method: "GET",
+                path: "/v1/sessions/:id/archive?dir=...",
+                scope: "sessions | sessions:demo",
+                summary:
+                  "Pack a sandbox directory on remote host and stream back the .tar.gz archive (<= 25 MiB).",
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "error-envelope",
+        title: "Uniform error envelope & status codes",
+        blocks: [
+          {
+            kind: "code",
+            title: "JSON error payload format",
+            code: `{
+  "error": {
+    "code": "rate_limited",
+    "message": "Shared real-session per-minute rate limit reached.",
+    "retryable": true,
+    "details": {
+      "retryAfterMs": 12000
+    }
+  }
+}`,
+          },
+          {
+            kind: "table",
+            caption: "HTTP status mappings returned by mapConvexErrorToResponse",
+            columns: ["Status", "Error code", "Retryable", "Meaning"],
+            rows: [
+              ["400", "bad_request", "false", "Invalid arguments, malformed JSON, or path error"],
+              ["401", "unauthorized", "false", "Missing or invalid Bearer kbk_ API key"],
+              ["403", "forbidden", "false", "Missing scope, cross-key access, or missing BYOK headers"],
+              ["404", "not_found", "false", "Unknown endpoint, runId, sessionId, or remote file"],
+              ["409", "conflict", "false", "Session not ready or hard 24h TTL ceiling exhausted"],
+              ["413", "payload_too_large", "false", "Upload or remote file/archive exceeds 25 MiB"],
+              ["422", "no_provider", "false", "No configured healthy non-cooldown provider matched"],
+              ["429", "rate_limited / concurrency_limit / budget_exceeded", "true / false", "Quota or concurrency limit hit; inspect retryAfterMs"],
+              ["502", "provider_setup_error", "false", "Upstream provider rejected setup/auth configuration"],
+              ["503", "all_providers_failed", "true", "All candidate providers failed during failover"],
+              ["504", "timeout", "true", "Upstream Convex action or provider request exceeded deadline (POST /v1/runs returns 202 when the 45s sync wait expires)"],
+            ],
+          },
+        ],
+      },
+    ],
+  };
+}
