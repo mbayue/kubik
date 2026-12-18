@@ -29,3 +29,6 @@ work.
 - **SDK changes (`packages/sdk/src/`):** Run `bun run sdk:build`, `bun run sdk:verify`, and `npx convex dev --once` so Convex re-bundles `kubik-sdk/dist` (gitignored) and clean-room TypeScript consumer declarations are validated.
 - **TypeScript 6 CLI path:** Under `"typescript": "npm:@typescript/typescript6@^6.0.2"`, Node CLI scripts must invoke `node_modules/typescript/lib/tsc.js` rather than `bin/tsc`.
 - **Live provider gate:** `scripts/smoke-sessions.ts` validates real HTTP/session/relay behavior across configured Providers when `.env.convex` keys are loaded.
+- **Cloudflare API proxy (`workers/api-proxy/`):** Run `npm` and `npx cf` with Node (`cloudflare.config.ts` is unsupported on Bun).
+- **Production deploy parity:** Changes in `convex/` or `packages/sdk/src/` require Convex prod deploy (`bold-caiman-375`); `workers/api-proxy/` requires `npx cf deploy`; `src/` or `vercel.json` requires Vercel prod deploy.
+- **Windows Convex CLI scripts:** Invoke `node node_modules/convex/bin/main.js` directly in scripts so JSON arguments bypass `npx`/`cmd.exe` quoting issues.

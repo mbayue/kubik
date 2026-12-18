@@ -23,5 +23,11 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Run full verification suite
         run: bun run check
-      - name: Verify clean-room kubik-sdk tarball
-        run: bun run sdk:verify
+      - name: Verify clean-room kubik-sdk prepublish and pack
+        working-directory: packages/sdk
+        env:
+          npm_config_dry_run: "true"
+        run: npm run prepublishOnly && npm pack --dry-run
+      - name: Build Cloudflare API proxy Worker
+        working-directory: workers/api-proxy
+        run: npm ci && npm run build

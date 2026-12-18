@@ -82,6 +82,7 @@ describe("repoGuardrails", () => {
     expect(connectSrc).toContain("'self'");
     expect(connectSrc).toContain("https://*.convex.cloud");
     expect(connectSrc).toContain("wss://*.convex.cloud");
+    expect(connectSrc).toContain("https://api.kubik.my.id");
     expect(connectSrc).toContain("https://*.convex.site");
     expect(connectSrc).toContain("https://*.ingest.us.sentry.io");
     expect(connectSrc).not.toContain("https:");
@@ -137,8 +138,14 @@ describe("repoGuardrails", () => {
       expect(content, `${relPath} contains asChild`).not.toContain("asChild");
     }
 
+    for (const relPath of collectSourceFiles("workers/api-proxy/src")) {
+      const content = readRepoFile(relPath);
+      expect(content, `${relPath} contains em dash`).not.toContain("\u2014");
+    }
+
     for (const readmeRel of [
       "README.md",
+      "hackathon.md",
       "packages/sdk/README.md",
       "packages/sdk/CHANGELOG.md",
     ]) {
@@ -171,6 +178,19 @@ describe("repoGuardrails", () => {
         `README.md link #${anchor[1]} must match an existing heading`,
       ).toBe(true);
     }
+  });
+
+  it("keeps hackathon.md free of email addresses and leaked key prefixes", () => {
+    const hackathon = readRepoFile("hackathon.md");
+    const emailMatches = (
+      hackathon.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) ?? []
+    ).filter((match) => !/^[^@]+@\d+\.\d+\.\d+$/.test(match));
+    const secretMatches =
+      hackathon.match(
+        /\b(kbk_|dtn_|bl_|ibk_|bxd_|sk_|ghp_|npm_)[A-Za-z0-9_-]{8,}\b/g,
+      ) ?? [];
+    expect(emailMatches).toEqual([]);
+    expect(secretMatches).toEqual([]);
   });
 
   it("keeps docsContent accurate against SDK defaults and Convex backend constants", () => {
