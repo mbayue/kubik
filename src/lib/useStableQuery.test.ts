@@ -122,6 +122,7 @@ describe("SectionErrorBoundary and AsyncStates", () => {
       renderToStaticMarkup(createElement(RaceLanesSkeleton)),
       renderToStaticMarkup(createElement(WorkspacePageSkeleton, { view: "console" })),
       renderToStaticMarkup(createElement(WorkspacePageSkeleton, { view: "docs" })),
+      renderToStaticMarkup(createElement(WorkspacePageSkeleton, { view: "not-found" })),
       renderToStaticMarkup(
         createElement(EmptyState, {
           title: "No runs yet",

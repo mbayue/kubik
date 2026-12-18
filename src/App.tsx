@@ -21,6 +21,7 @@ import {
   loadByokDrawer,
   loadDocsPage,
   loadMissionControl,
+  loadNotFoundPage,
   loadRacePlayground,
   loadRoutingSdkView,
   prefetchByokDrawer,
@@ -47,6 +48,11 @@ const RoutingSdkView = lazy(() =>
 const DocsPage = lazy(() =>
   loadDocsPage().then((module) => ({
     default: module.DocsPage,
+  })),
+);
+const NotFoundPage = lazy(() =>
+  loadNotFoundPage().then((module) => ({
+    default: module.NotFoundPage,
   })),
 );
 const ByokDrawer = lazy(() =>
@@ -87,7 +93,9 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (activeView !== "docs") {
+    if (activeView === "not-found") {
+      document.title = "404: Page not found | Kubik";
+    } else if (activeView !== "docs") {
       document.title = "Kubik: Sandbox Router and Mission Control";
     }
   }, [activeView]);
@@ -207,6 +215,12 @@ export default function App() {
                     prefetchByokDrawer();
                     setDrawerOpen(true);
                   }}
+                />
+              ) : activeView === "not-found" ? (
+                <NotFoundPage
+                  pathname={pathname}
+                  onNavigate={handleNavigate}
+                  onPrefetchView={prefetchView}
                 />
               ) : (
                 <MissionControl

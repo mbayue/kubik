@@ -2,7 +2,7 @@ import { Component, useEffect, useRef, type ErrorInfo, type ReactNode } from "re
 import { RefreshCwIcon, WifiOffIcon } from "lucide-react";
 import { SentryErrorFallback } from "@/components/SentryErrorFallback";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { AppView } from "@/lib/navigation";
+import type { RouteView } from "@/lib/navigation";
 import { getConvexHttpBaseUrl } from "@/lib/runDisplay";
 import { captureFrontendException } from "@/lib/sentry";
 import {
@@ -492,7 +492,42 @@ export function RaceLanesSkeleton() {
 }
 
 /** Route-matched workspace skeleton keeping footer below fold while JS chunks stream. */
-export function WorkspacePageSkeleton({ view }: { view: AppView }) {
+export function WorkspacePageSkeleton({ view }: { view: RouteView }) {
+  if (view === "not-found") {
+    return (
+      <main
+        id="main-content"
+        tabIndex={-1}
+        aria-busy="true"
+        className="core-wrap core-page-shell flex flex-col gap-6 py-8 sm:py-12"
+      >
+        <div className="flex flex-col justify-between gap-4 border-b border-[var(--core-line)] pb-6 lg:flex-row lg:items-end">
+          <div className="flex max-w-2xl flex-col gap-2.5">
+            <Skeleton className="h-4 w-36" />
+            <Skeleton className="h-10 w-56" />
+            <Skeleton className="h-5 w-80 max-w-full" />
+          </div>
+          <Skeleton className="h-14 w-64 max-w-full rounded-[8px]" />
+        </div>
+        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
+          <div className="flex flex-col gap-4">
+            <Skeleton className="h-28 w-full rounded-[8px]" />
+            <div className="flex gap-3">
+              <Skeleton className="h-11 w-40 rounded-[6px]" />
+              <Skeleton className="h-11 w-28 rounded-[6px]" />
+            </div>
+          </div>
+          <div className="core-panel flex flex-col gap-3 p-4">
+            <Skeleton className="h-5 w-40" />
+            {[0, 1, 2, 3, 4].map((i) => (
+              <Skeleton key={i} className="h-12 w-full rounded-[6px]" />
+            ))}
+          </div>
+        </div>
+      </main>
+    );
+  }
+
   if (view === "docs") {
     return (
       <main

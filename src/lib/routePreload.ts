@@ -8,6 +8,8 @@ let routingSdkPromise: Promise<typeof import("@/components/RoutingSdkView")> | n
   null;
 let docsPagePromise: Promise<typeof import("@/components/DocsPage")> | null =
   null;
+let notFoundPagePromise: Promise<typeof import("@/components/NotFoundPage")> | null =
+  null;
 let byokDrawerPromise: Promise<typeof import("@/components/ByokDrawer")> | null =
   null;
 let landingRunOptionsPromise: Promise<
@@ -60,6 +62,17 @@ export function loadDocsPage() {
     });
   }
   return docsPagePromise;
+}
+
+/** Lazy loader for the dedicated 404 Not Found recovery view. */
+export function loadNotFoundPage() {
+  if (!notFoundPagePromise) {
+    notFoundPagePromise = import("@/components/NotFoundPage").catch((err) => {
+      notFoundPagePromise = null;
+      throw err;
+    });
+  }
+  return notFoundPagePromise;
 }
 
 /** Lazy loader for the Session BYOK slide-over drawer. */

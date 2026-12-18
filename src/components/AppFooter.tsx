@@ -3,10 +3,11 @@ import {
   WORKSPACE_NAV_ITEMS,
   isPlainLeftClick,
   type AppView,
+  type RouteView,
 } from "@/lib/navigation";
 
 export interface AppFooterProps {
-  activeView: AppView;
+  activeView: RouteView;
   onNavigate: (view: AppView) => void;
   onPrefetchView?: (view: AppView) => void;
   onOpenByok: () => void;

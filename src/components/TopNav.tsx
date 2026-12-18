@@ -9,6 +9,7 @@ import {
   WORKSPACE_NAV_ITEMS,
   isPlainLeftClick,
   type AppView,
+  type RouteView,
 } from "@/lib/navigation";
 import type { KubikTheme } from "@/lib/theme";
 
@@ -17,7 +18,7 @@ export type { AppView };
 interface TopNavProps {
   theme: KubikTheme;
   onToggleTheme: () => void;
-  activeView: AppView;
+  activeView: RouteView;
   onNavigate: (view: AppView) => void;
   onPrefetchView?: (view: AppView) => void;
   byokCount: number;
