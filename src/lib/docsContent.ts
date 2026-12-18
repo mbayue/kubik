@@ -139,7 +139,7 @@ export function filterDocsIndex(
   return results;
 }
 
-/** Return the full suite of 7 Core Print-Lab developer guides with live base URL examples. */
+/** Return the full suite of 8 Core Print-Lab developer guides with live base URL examples. */
 export function getDocsPages(httpBaseUrl: string): DocPage[] {
   const base = httpBaseUrl.replace(/\/+$/, "");
 
@@ -1197,14 +1197,314 @@ try {
   }
 }`,
             },
+            {
+              kind: "actions",
+              items: [
+                {
+                  label: "Open MCP server guide",
+                  target: { type: "doc", slug: "mcp" },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      slug: "mcp",
+      chapter: "07",
+      kicker: "07 / MCP server",
+      title: "MCP server",
+      group: "Core platform",
+      summary:
+        "Model Context Protocol server (kubik-mcp-server via @kubik-dev/mcp) supporting hosted https://mcp.kubik.my.id, local npx -y @kubik-dev/mcp stdio, Self-Hosted Kubik deployments, and Standalone direct Provider execution.",
+      sections: [
+        {
+          id: "hosted-endpoint",
+          title: "Hosted remote endpoint",
+          blocks: [
+            {
+              kind: "paragraph",
+              text: "Connect Streamable HTTP MCP clients directly to https://mcp.kubik.my.id using a Workspace kbk_ API key in Authorization: Bearer. Root / is canonical, /mcp acts as a compatibility alias, and GET /health exposes service status.",
+            },
+            {
+              kind: "code",
+              title: "Hosted MCP client config (https://mcp.kubik.my.id)",
+              tabs: [
+                {
+                  label: "MCP JSON",
+                  code: `{
+  "mcpServers": {
+    "kubik": {
+      "url": "https://mcp.kubik.my.id",
+      "headers": {
+        "Authorization": "Bearer kbk_your_api_key"
+      }
+    }
+  }
+}`,
+                },
+                {
+                  label: "curl probe",
+                  code: `curl -sS https://mcp.kubik.my.id/health
+
+curl -sS -X POST https://mcp.kubik.my.id \\
+  -H "Content-Type: application/json" \\
+  -H "Accept: application/json, text/event-stream" \\
+  -H "MCP-Protocol-Version: 2025-11-25" \\
+  -H "Authorization: Bearer kbk_your_api_key" \\
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'`,
+                },
+              ],
+            },
+            {
+              kind: "callout",
+              tone: "note",
+              title: "Optional per-request BYOK headers",
+              text: "Self-serve API keys with sessions:demo scope can pass X-Kubik-Daytona-Key, X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace, X-Kubik-Instabox-Key, or X-Kubik-Boxd-Key (+ optional X-Kubik-Boxd-Region) headers to provision real-provider Sessions without persisting keys on the server.",
+            },
+            {
+              kind: "actions",
+              items: [
+                {
+                  label: "Generate API key",
+                  target: { type: "view", view: "routing" },
+                },
+                {
+                  label: "Review Sessions guide",
+                  target: { type: "doc", slug: "sessions" },
+                },
+              ],
+            },
+          ],
+        },
+        {
+          id: "local-stdio",
+          title: "Local stdio with npx",
+          blocks: [
+            {
+              kind: "paragraph",
+              text: "Run kubik-mcp-server locally over standard input/output via npx -y @kubik-dev/mcp. Auto-detection targets Official SaaS (https://api.kubik.my.id) or a Self-Hosted server when KUBIK_API_KEY is present, and falls back to Standalone in-process Provider execution otherwise.",
+            },
+            {
+              kind: "code",
+              title: "Local stdio MCP configs across Official SaaS, Self-Hosted, and Standalone",
+              tabs: [
+                {
+                  label: "Official SaaS",
+                  code: `{
+  "mcpServers": {
+    "kubik": {
+      "command": "npx",
+      "args": ["-y", "@kubik-dev/mcp"],
+      "env": {
+        "KUBIK_API_KEY": "kbk_your_api_key"
+      }
+    }
+  }
+}`,
+                },
+                {
+                  label: "Self-Hosted",
+                  code: `{
+  "mcpServers": {
+    "kubik": {
+      "command": "npx",
+      "args": ["-y", "@kubik-dev/mcp"],
+      "env": {
+        "KUBIK_BASE_URL": "https://kubik.internal.company.com",
+        "KUBIK_API_KEY": "kbk_your_self_hosted_key"
+      }
+    }
+  }
+}`,
+                },
+                {
+                  label: "Standalone",
+                  code: `{
+  "mcpServers": {
+    "kubik": {
+      "command": "npx",
+      "args": ["-y", "@kubik-dev/mcp"],
+      "env": {
+        "KUBIK_MODE": "standalone",
+        "KUBIK_ROUTING_POLICY": "cheapest",
+        "DAYTONA_API_KEY": "dtn_...",
+        "INSTABOX_API_KEY": "ibk_..."
+      }
+    }
+  }
+}`,
+                },
+              ],
+            },
+            {
+              kind: "callout",
+              tone: "note",
+              title: "Optional peer Provider packages",
+              text: "Remote modes install zero cloud Provider SDKs. Only Standalone mode loads @daytonaio/sdk, @blaxel/core, @insforge/instabox-sdk, or @boxd-sh/sdk for the Providers you enable.",
+            },
+          ],
+        },
+        {
+          id: "self-hosted-http",
+          title: "Self-hosted Streamable HTTP & Cloudflare Worker",
+          blocks: [
+            {
+              kind: "paragraph",
+              text: "Run your own HTTP MCP server either via Node Express (TRANSPORT=http) or deploy the edge Cloudflare Worker from workers/mcp/ in front of your Self-Hosted or Convex deployment.",
+            },
+            {
+              kind: "code",
+              title: "Self-hosted Streamable HTTP & Cloudflare Worker deployment",
+              tabs: [
+                {
+                  label: "Node HTTP (TRANSPORT=http)",
+                  code: `# Multi-tenant Remote HTTP server (root / + /mcp + GET /health)
+TRANSPORT=http \\
+HOST=0.0.0.0 \\
+PORT=3000 \\
+ALLOWED_HOSTS=mcp.company.internal \\
+ALLOWED_ORIGINS=mcp.company.internal,app.company.internal \\
+KUBIK_BASE_URL=https://api.company.internal \\
+npx -y @kubik-dev/mcp
+
+# Single-key Standalone HTTP server behind MCP_AUTH_TOKEN
+TRANSPORT=http \\
+HOST=0.0.0.0 \\
+PORT=3000 \\
+ALLOWED_HOSTS=mcp.company.internal \\
+KUBIK_MODE=standalone \\
+MCP_AUTH_TOKEN=replace_with_long_random_secret \\
+DAYTONA_API_KEY=dtn_... \\
+npx -y @kubik-dev/mcp`,
+                },
+                {
+                  label: "Cloudflare Worker",
+                  code: `# Deploy workers/mcp/ with Node (npm + cf)
+cd workers/mcp
+npm install
+npx cf deploy
+
+# Configured bindings in workers/mcp/cloudflare.config.ts:
+# KUBIK_API_ORIGIN = "https://bold-caiman-375.convex.site"
+# ALLOWED_HOSTS    = "mcp.kubik.my.id"
+# ALLOWED_ORIGINS  = "mcp.kubik.my.id,kubik.my.id"`,
+                },
+              ],
+            },
+          ],
+        },
+        {
+          id: "configuration-reference",
+          title: "Configuration & environment variables",
+          blocks: [
+            {
+              kind: "table",
+              caption: "@kubik-dev/mcp runtime configuration and defaults",
+              columns: ["Variable", "Default", "Purpose"],
+              rows: [
+                ["KUBIK_MODE", "Auto", "Force remote or standalone mode (auto-selects remote when KUBIK_API_KEY is set or on unconfigured HTTP)"],
+                ["KUBIK_API_KEY", "Unset", "Kubik kbk_ API key (required in remote stdio; optional on HTTP when callers pass Bearer tokens)"],
+                ["KUBIK_BASE_URL / KUBIK_HTTP_URL", "https://api.kubik.my.id", "Remote Kubik HTTP origin (non-loopback targets require https://; KUBIK_BASE_URL takes precedence)"],
+                ["TRANSPORT", "stdio", "stdio or http (mounts Streamable HTTP on / and /mcp plus GET /health)"],
+                ["HOST / PORT", "127.0.0.1 / 3000", "HTTP listen host and TCP port when TRANSPORT=http"],
+                ["ALLOWED_HOSTS", "Loopback only", "Required comma-separated Host allowlist when binding HTTP beyond loopback"],
+                ["ALLOWED_ORIGINS", "ALLOWED_HOSTS", "Optional comma-separated bare Origin hostnames (e.g. mcp.kubik.my.id,kubik.my.id) for browser/extension CSRF checks on non-loopback HTTP binds"],
+                ["MCP_AUTH_TOKEN", "Unset", "Static Bearer token required when exposing Standalone mode on non-loopback HTTP, and also gates shared-key Remote HTTP when paired with KUBIK_API_KEY"],
+                ["KUBIK_CLOSE_ON_EXIT", "true (Standalone) / false (Remote)", "Call closeAll() on exit signals/stdin close so Standalone Leases close cleanly while Remote Sessions persist"],
+                ["KUBIK_ROUTING_POLICY", "fastest", "Standalone Routing Policy (fastest, cheapest, or failover_chain)"],
+                ["KUBIK_ROUTING_CHAIN", "daytona,blaxel,instabox,boxd", "Comma-separated Standalone Provider failover order"],
+                ["KUBIK_QUICK_FALLBACK_MS", "2000", "Standalone failover_chain stall deadline in milliseconds"],
+                ["KUBIK_BYOK_*", "Unset", "Explicit Remote BYOK secrets (KUBIK_BYOK_DAYTONA_API_KEY, BL_API_KEY, BL_WORKSPACE, INSTABOX_API_KEY, BOXD_API_KEY, BOXD_REGION)"],
+                ["KUBIK_REMOTE_BYOK", "false", "Set true to opt into forwarding ambient shell Provider keys as Remote BYOK headers"],
+              ],
+            },
+          ],
+        },
+        {
+          id: "tools-resources-prompts",
+          title: "Tools, Resources, and Prompts",
+          blocks: [
+            {
+              kind: "table",
+              caption: "18 MCP tools exposed by kubik-mcp-server",
+              columns: ["Category", "Tools", "Highlights"],
+              rows: [
+                ["Providers & Routing (2)", "kubik_list_providers, kubik_route_preview", "Inspect health, hourly pricing, Cooldown state, and compute a read-only Route Preview"],
+                ["Ephemeral Runs (3)", "kubik_create_run, kubik_get_run, kubik_kill_run", "Routed single-command Runs with progress streaming, after_seq log pagination, and kill"],
+                ["Parallel Races (2)", "kubik_create_race, kubik_get_race", "Simultaneous 2-to-4 Provider Races comparing boot, command time, and USD cost"],
+                ["Sessions & Commands (9)", "kubik_create_session, kubik_list_sessions, kubik_get_session, kubik_renew_session_ttl, kubik_close_session, kubik_exec_session, kubik_start_session_command, kubik_get_session_command, kubik_kill_session_command", "Stateful 1h+ Sessions with <= 300s foreground exec, detached commands, TTL renewal, and settlement"],
+                ["Inline Files (2)", "kubik_write_session_file, kubik_read_session_file", "Inline UTF-8 or base64 single-file read/write under /tmp/... (<= 1 MiB decoded write limit)"],
+              ],
+            },
+            {
+              kind: "bullets",
+              items: [
+                {
+                  label: "4 read-only JSON Resources",
+                  text: "Read kubik://providers, kubik://runs/{runId}, kubik://races/{raceId}, and kubik://sessions/{sessionId} with automatic secret scrubbing.",
+                },
+                {
+                  label: "2 workflow Prompts",
+                  text: "Use kubik_race_and_recommend (with runtime autocompletion) to compare Providers and recommend a Routing Policy, or kubik_debug_in_session (with Provider autocompletion) to iterate under /tmp/... and close cleanly.",
+                },
+              ],
+            },
+            {
+              kind: "callout",
+              tone: "warning",
+              title: "Portable paths and Session teardown",
+              text: "Write files under /tmp/... (for example /tmp/work/main.py) because Providers such as InstaBox run sandboxes as non-root uid=1000, keep inline file writes within 1 MiB, and call kubik_close_session when finished to settle cost and release the Sandbox Lease.",
+            },
+          ],
+        },
+        {
+          id: "security-and-lifecycle",
+          title: "Security boundaries & exit teardown",
+          blocks: [
+            {
+              kind: "bullets",
+              items: [
+                {
+                  label: "Multi-tenant Bearer isolation",
+                  text: "HTTP deployments construct a fresh KubikClient and McpServer per request from the caller's Authorization Bearer header and never inject server KUBIK_BYOK_* keys onto external tenant requests.",
+                },
+                {
+                  label: "Fail-closed HTTP & Origin checks",
+                  text: "Non-loopback HTTP binds reject startup without ALLOWED_HOSTS (and MCP_AUTH_TOKEN in Standalone mode) and enforce Origin validation against ALLOWED_ORIGINS / ALLOWED_HOSTS.",
+                },
+                {
+                  label: "25,000-character budget & redaction",
+                  text: "All tool Markdown/JSON outputs stay within 25,000 characters (CHARACTER_LIMIT = 25000) via binary-search fitting and log truncation while scrubbing kbk_*, dtn_*, bl_*, ibk_*, bxd_*, Bearer tokens, and configured secrets from tools, Resources, progress notifications, and stderr logs.",
+                },
+                {
+                  label: "Host filesystem isolation",
+                  text: "Inline file tools never read local host paths and reject .. traversal segments and NUL bytes.",
+                },
+              ],
+            },
+            {
+              kind: "actions",
+              items: [
+                {
+                  label: "Generate API key",
+                  target: { type: "view", view: "routing" },
+                },
+                {
+                  label: "Open Security & self-hosting",
+                  target: { type: "doc", slug: "security" },
+                },
+              ],
+            },
           ],
         },
       ],
     },
     {
       slug: "security",
-      chapter: "07",
-      kicker: "07 / Security & self-hosting",
+      chapter: "08",
+      kicker: "08 / Security & self-hosting",
       title: "Security & self-hosting",
       group: "Operations",
       summary:

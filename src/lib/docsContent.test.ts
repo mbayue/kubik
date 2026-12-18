@@ -20,6 +20,14 @@ describe("docsContent", () => {
       slug: "sessions",
       notFoundSlug: null,
     });
+    expect(parseDocPath("/docs/mcp")).toEqual({
+      slug: "mcp",
+      notFoundSlug: null,
+    });
+    expect(parseDocPath("/docs/MCP/")).toEqual({
+      slug: "mcp",
+      notFoundSlug: null,
+    });
     expect(parseDocPath("/docs/does-not-exist")).toEqual({
       slug: "quickstart",
       notFoundSlug: "does-not-exist",
@@ -34,15 +42,15 @@ describe("docsContent", () => {
     });
   });
 
-  it("provides 7 complete guides with chapters, unique IDs, clean code blocks, and glossary compliance", () => {
+  it("provides 8 complete guides with chapters, unique IDs, clean code blocks, and glossary compliance", () => {
     const pages = getDocsPages("https://demo.convex.site/");
-    expect(pages).toHaveLength(7);
+    expect(pages).toHaveLength(8);
 
     const slugSet = new Set(pages.map((page) => page.slug));
-    expect(slugSet.size).toBe(7);
+    expect(slugSet.size).toBe(8);
 
     for (const page of pages) {
-      expect(page.chapter).toMatch(/^0[1-7]$/);
+      expect(page.chapter).toMatch(/^0[1-8]$/);
       expect(page.sections.length).toBeGreaterThan(0);
       expect(page.title).not.toContain("\u2014");
       expect(page.summary).not.toContain("\u2014");
@@ -75,7 +83,17 @@ describe("docsContent", () => {
     const pages = getDocsPages("https://demo.convex.site");
 
     const all = filterDocsIndex(pages, "");
-    expect(all).toHaveLength(7);
+    expect(all).toHaveLength(8);
+
+    const mcpHostedMatches = filterDocsIndex(pages, "mcp.kubik.my.id");
+    expect(mcpHostedMatches.some((entry) => entry.page.slug === "mcp")).toBe(
+      true,
+    );
+
+    const mcpNpxMatches = filterDocsIndex(pages, "@kubik-dev/mcp");
+    expect(mcpNpxMatches.some((entry) => entry.page.slug === "mcp")).toBe(
+      true,
+    );
 
     const ttlMatches = filterDocsIndex(pages, "renewTtl");
     expect(ttlMatches.length).toBeGreaterThanOrEqual(1);

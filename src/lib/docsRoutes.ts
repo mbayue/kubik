@@ -5,6 +5,7 @@ export type DocSlug =
   | "sessions"
   | "api"
   | "sdk"
+  | "mcp"
   | "security";
 
 export interface ParsedDocRoute {
@@ -19,6 +20,7 @@ export const VALID_DOC_SLUGS: ReadonlySet<DocSlug> = new Set<DocSlug>([
   "sessions",
   "api",
   "sdk",
+  "mcp",
   "security",
 ]);
 

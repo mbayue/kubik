@@ -9,6 +9,11 @@ import {
   DEFAULT_SESSION_WAIT_TIMEOUT_MS,
   DEFAULT_WAIT_TIMEOUT_MS,
 } from "../../packages/sdk/src/index";
+import {
+  CHARACTER_LIMIT as MCP_CHARACTER_LIMIT,
+  MAX_INLINE_FILE_WRITE_BYTES,
+  SERVER_NAME as MCP_SERVER_NAME,
+} from "../../packages/mcp/src/constants";
 import { getDocsPages } from "./docsContent";
 import { isPlainLeftClick } from "./navigation";
 
@@ -138,7 +143,11 @@ describe("repoGuardrails", () => {
       expect(content, `${relPath} contains asChild`).not.toContain("asChild");
     }
 
-    for (const relPath of collectSourceFiles("workers/api-proxy/src")) {
+    for (const relPath of [
+      ...collectSourceFiles("workers/api-proxy/src"),
+      ...collectSourceFiles("workers/mcp/src"),
+      ...collectSourceFiles("packages/mcp/src"),
+    ]) {
       const content = readRepoFile(relPath);
       expect(content, `${relPath} contains em dash`).not.toContain("\u2014");
     }
@@ -148,6 +157,9 @@ describe("repoGuardrails", () => {
       "hackathon.md",
       "packages/sdk/README.md",
       "packages/sdk/CHANGELOG.md",
+      "packages/mcp/README.md",
+      "packages/mcp/CHANGELOG.md",
+      "packages/mcp/package.json",
     ]) {
       const readme = readRepoFile(readmeRel);
       expect(readme, `${readmeRel} contains em dash`).not.toContain("\u2014");
@@ -235,6 +247,17 @@ describe("repoGuardrails", () => {
       .find((b) => b.kind === "table")
       ?.rows.find((r) => r[0] === "setup");
     expect(setupRow?.[2]).toMatch(/^No\b/);
+
+    const mcpGuide = JSON.stringify(bySlug.get("mcp"));
+    expect(mcpGuide).toContain(MCP_SERVER_NAME);
+    expect(mcpGuide).toContain("https://mcp.kubik.my.id");
+    expect(mcpGuide).toContain("npx -y @kubik-dev/mcp");
+    expect(mcpGuide).toContain("KUBIK_BASE_URL");
+    expect(mcpGuide).toContain("KUBIK_ROUTING_POLICY");
+    expect(mcpGuide).toContain("ALLOWED_HOSTS");
+    expect(mcpGuide).toContain("ALLOWED_ORIGINS");
+    expect(mcpGuide).toContain(String(MCP_CHARACTER_LIMIT));
+    expect(mcpGuide).toContain(`${Math.round(MAX_INLINE_FILE_WRITE_BYTES / (1024 * 1024))} MiB`);
   });
 
   it("preserves modifier/middle clicks on SPA navigation links via isPlainLeftClick", () => {
