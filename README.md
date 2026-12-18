@@ -6,6 +6,7 @@
   *One command. Any sandbox. Real-time sandbox router, race playground, 1h+ stateful sessions, and Mission Control on Convex.*
 
   [![CI](https://img.shields.io/github/actions/workflow/status/mbayue/kubik/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/mbayue/kubik/actions/workflows/ci.yml)
+  [![npm](https://img.shields.io/npm/v/kubik-sdk?style=flat-square&label=kubik-sdk&color=193FDE)](https://www.npmjs.com/package/kubik-sdk)
   [![Convex](https://img.shields.io/badge/Convex-1.51-ff5f00?style=flat-square)](https://www.convex.dev/)
   [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
   [![Bun](https://img.shields.io/badge/Bun-workspaces-14151a?style=flat-square&logo=bun&logoColor=white)](https://bun.sh/)
@@ -139,6 +140,10 @@ npx convex run apiKeys:internalCreateApiKey '{"name":"ops-cli","scopes":["runs",
 
 > [!TIP]
 > Write multi-provider session files and scripts under `/tmp/...` (for example `/tmp/hello.txt`), because Providers such as InstaBox run sandboxes as non-root `uid=1000(user)` without a writable `/workspace` directory.
+
+```bash
+npm install kubik-sdk
+```
 
 ```ts
 import { createKubikClient } from "kubik-sdk";

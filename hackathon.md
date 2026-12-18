@@ -13,7 +13,7 @@
 - **Auth:** none
 - **AI models:** none
 - **Started:** 2026-12-15T17:17:58Z
-- **Last updated:** 2026-12-17T15:31:04Z
+- **Last updated:** 2026-12-18T03:41:04Z
 
 ## Partner evidence
 
@@ -68,3 +68,6 @@ Configured Cloudflare DNS (`kubik.my.id`) via `cf`, cut live URL references to `
 
 ### 2026-12-17 - 6df7800
 Split `kubik-sdk` into standalone and remote subpaths backed by thin Convex provider wrappers, fixed Daytona detached command exit capture via subshell wrapping and kept normal session TTL expirations distinct (`failureClass: null` / `TTL expired`), hardened frontend CSP (`/theme-init.js` + strict `script-src`/`connect-src`), lazy-split `LandingRunOptionsPanel` and tree-shaken `sentryRuntime` (`394.88 KiB` main entry, `89.97 KiB` Sentry chunk), isolated 1 Hz `<SessionCountdown />` renders and deduplicated canvas dithering, restored modifier-click and semantic anchor links, fixed `ByokDrawer` focus trapping/scroll lock, and added timed two-click key confirmations via `useConfirmWindow`; verified locally with `bun run check` (`22/22` Vitest files, `138/138` tests, `verify-build OK`) and headless Chromium QA against the local dev deployment ahead of production release (`packages/sdk/`, `convex/providers/daytona.ts`, `convex/runs.ts`, `public/theme-init.js`, `vercel.json`, `src/lib/sentryRuntime.ts`, `src/lib/useConfirmWindow.ts`, `src/components/LandingRunOptionsPanel.tsx`, `src/components/ByokDrawer.tsx`, `src/components/MissionControl.tsx`, `scripts/verify-build.ts`).
+
+### 2026-12-18 - 93990d8
+Hardened and published `kubik-sdk@0.2.0` to npm with idempotent HTTP retries (`Retry-After` parsing), transient poll recovery, caller `AbortSignal` support (`isAbortError`), client-level `closeAll()` + `await using` (`Symbol.asyncDispose`), and `NodeNext`-compatible `.js` declaration specifiers (`packages/sdk/package.json`, `packages/sdk/CHANGELOG.md`, `packages/sdk/src/transport.ts`, `packages/sdk/src/polling.ts`, `packages/sdk/src/lifecycle.ts`, `packages/sdk/src/errors.ts`, `packages/sdk/src/remote.ts`, `packages/sdk/src/standalone/index.ts`, `src/lib/docsContent.ts`). Added clean-room Node 22 `.tgz` consumer verification (`scripts/verify-sdk-package.ts`, `scripts/sdkDistCheck.ts`, `.github/workflows/ci.yml`) verified in GitHub Actions CI alongside `bun run check`. Synced the production Convex deployment (`bold-caiman-375`) with the unified `kubik-sdk@0.2.0` provider engine and Daytona detached-exit / TTL-expiration fixes (`providers:listProviders` returning all 4 healthy providers), verified live Vercel production (`https://kubik.my.id`) with strict CSP/HSTS/`X-Frame-Options` headers, and verified `npm install kubik-sdk@0.2.0` against live prod HTTP endpoints.
