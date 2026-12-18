@@ -64,7 +64,7 @@ try {
   runCommand(npmCmd, ["pack", "--pack-destination", tmpRoot], SDK_DIR, "npm pack");
   const tarballs = fs
     .readdirSync(tmpRoot)
-    .filter((f) => /^kubik-sdk-.*\.tgz$/.test(f));
+    .filter((f) => /^kubik-dev-sdk-.*\.tgz$/.test(f));
   assert.equal(tarballs.length, 1, `Expected 1 tarball in ${tmpRoot}, found ${tarballs.join(", ")}`);
   const tarballPath = path.join(tmpRoot, tarballs[0]);
 
@@ -101,19 +101,19 @@ try {
 
   const smokeScript = `
 import assert from "node:assert/strict";
-import { createKubikClient, DEFAULT_MAX_RETRIES, isAbortError } from "kubik-sdk";
-import { createRemoteKubikClient } from "kubik-sdk/remote";
-import { createStandaloneClient } from "kubik-sdk/standalone";
-import { computeRoutePreview, DEFAULT_ROUTING_CHAIN } from "kubik-sdk/routing";
-import { ProviderAdapterError, estimateRunCostUsd } from "kubik-sdk/providers/adapter";
-import { assertSafeSandboxPath, shellQuote } from "kubik-sdk/providers/archive";
-import { decodeUtf8BoundarySafe } from "kubik-sdk/providers/utf8";
-import { PROVIDER_CATALOG } from "kubik-sdk/providers/catalog";
-import { raceCreateWithDeadline } from "kubik-sdk/providers/deadline";
-import { createDaytonaAdapter, DAYTONA_DESCRIPTOR } from "kubik-sdk/providers/daytona";
-import { createBlaxelAdapter, BLAXEL_DESCRIPTOR } from "kubik-sdk/providers/blaxel";
-import { createInstaboxAdapter, INSTABOX_DESCRIPTOR } from "kubik-sdk/providers/instabox";
-import { createBoxdAdapter, BOXD_DESCRIPTOR } from "kubik-sdk/providers/boxd";
+import { createKubikClient, DEFAULT_MAX_RETRIES, isAbortError } from "@kubik-dev/sdk";
+import { createRemoteKubikClient } from "@kubik-dev/sdk/remote";
+import { createStandaloneClient } from "@kubik-dev/sdk/standalone";
+import { computeRoutePreview, DEFAULT_ROUTING_CHAIN } from "@kubik-dev/sdk/routing";
+import { ProviderAdapterError, estimateRunCostUsd } from "@kubik-dev/sdk/providers/adapter";
+import { assertSafeSandboxPath, shellQuote } from "@kubik-dev/sdk/providers/archive";
+import { decodeUtf8BoundarySafe } from "@kubik-dev/sdk/providers/utf8";
+import { PROVIDER_CATALOG } from "@kubik-dev/sdk/providers/catalog";
+import { raceCreateWithDeadline } from "@kubik-dev/sdk/providers/deadline";
+import { createDaytonaAdapter, DAYTONA_DESCRIPTOR } from "@kubik-dev/sdk/providers/daytona";
+import { createBlaxelAdapter, BLAXEL_DESCRIPTOR } from "@kubik-dev/sdk/providers/blaxel";
+import { createInstaboxAdapter, INSTABOX_DESCRIPTOR } from "@kubik-dev/sdk/providers/instabox";
+import { createBoxdAdapter, BOXD_DESCRIPTOR } from "@kubik-dev/sdk/providers/boxd";
 
 assert.equal(DEFAULT_MAX_RETRIES, 2);
 assert.equal(DEFAULT_ROUTING_CHAIN.length, 4);
@@ -265,23 +265,26 @@ import {
   type CloseAllResult,
   type KubikClient,
   type KubikRetryEvent,
+  type SessionCommandDetail,
+  type SessionCommandKillResult,
   type SessionFileTransferOptions,
-} from "kubik-sdk";
-import { createRemoteKubikClient } from "kubik-sdk/remote";
-import { createStandaloneClient } from "kubik-sdk/standalone";
-import { computeRoutePreview, DEFAULT_ROUTING_CHAIN } from "kubik-sdk/routing";
+  type SessionHandle,
+} from "@kubik-dev/sdk";
+import { createRemoteKubikClient } from "@kubik-dev/sdk/remote";
+import { createStandaloneClient } from "@kubik-dev/sdk/standalone";
+import { computeRoutePreview, DEFAULT_ROUTING_CHAIN } from "@kubik-dev/sdk/routing";
 import {
   ProviderAdapterError,
   type ProviderDescriptor,
-} from "kubik-sdk/providers/adapter";
-import { assertSafeSandboxPath } from "kubik-sdk/providers/archive";
-import { decodeUtf8BoundarySafe } from "kubik-sdk/providers/utf8";
-import { PROVIDER_CATALOG } from "kubik-sdk/providers/catalog";
-import { raceCreateWithDeadline } from "kubik-sdk/providers/deadline";
-import { createDaytonaAdapter, DAYTONA_DESCRIPTOR } from "kubik-sdk/providers/daytona";
-import { createBlaxelAdapter, BLAXEL_DESCRIPTOR } from "kubik-sdk/providers/blaxel";
-import { createInstaboxAdapter, INSTABOX_DESCRIPTOR } from "kubik-sdk/providers/instabox";
-import { createBoxdAdapter, BOXD_DESCRIPTOR } from "kubik-sdk/providers/boxd";
+} from "@kubik-dev/sdk/providers/adapter";
+import { assertSafeSandboxPath } from "@kubik-dev/sdk/providers/archive";
+import { decodeUtf8BoundarySafe } from "@kubik-dev/sdk/providers/utf8";
+import { PROVIDER_CATALOG } from "@kubik-dev/sdk/providers/catalog";
+import { raceCreateWithDeadline } from "@kubik-dev/sdk/providers/deadline";
+import { createDaytonaAdapter, DAYTONA_DESCRIPTOR } from "@kubik-dev/sdk/providers/daytona";
+import { createBlaxelAdapter, BLAXEL_DESCRIPTOR } from "@kubik-dev/sdk/providers/blaxel";
+import { createInstaboxAdapter, INSTABOX_DESCRIPTOR } from "@kubik-dev/sdk/providers/instabox";
+import { createBoxdAdapter, BOXD_DESCRIPTOR } from "@kubik-dev/sdk/providers/boxd";
 
 export async function verifyConsumerTypes(): Promise<CloseAllResult> {
   const events: KubikRetryEvent[] = [];
@@ -308,6 +311,16 @@ export async function verifyConsumerTypes(): Promise<CloseAllResult> {
     policy: { strategy: "fastest", chain: DEFAULT_ROUTING_CHAIN, quickFallbackMs: 2000 },
   });
   void fileOpts;
+  const verifyAttachCommandTypes = async (
+    handle: SessionHandle,
+  ): Promise<[SessionCommandDetail, SessionCommandDetail, SessionCommandKillResult]> => {
+    return [
+      await handle.getCommand("cmd_1", { afterSeq: 0, signal: ac.signal }),
+      await handle.waitCommand("cmd_1", { signal: ac.signal }),
+      await handle.killCommand("cmd_1", { signal: ac.signal }),
+    ];
+  };
+  void verifyAttachCommandTypes;
   const descriptors: ProviderDescriptor[] = [
     DAYTONA_DESCRIPTOR,
     BLAXEL_DESCRIPTOR,

@@ -1,0 +1,212 @@
+# `@kubik-dev/mcp` (`kubik-mcp-server`)
+
+Official Model Context Protocol (MCP) server for [Kubik](https://kubik.my.id): multi-**Provider** cloud sandbox routing, parallel **Races**, ephemeral **Runs**, and 1h+ stateful **Sessions** across Daytona, Blaxel, InstaBox, and Boxd.
+
+Works identically with:
+- **Hosted Kubik MCP** (`https://mcp.kubik.my.id`, Streamable HTTP over Bearer `KUBIK_API_KEY`)
+- **Hosted Kubik (`stdio`)** (`https://api.kubik.my.id`)
+- **Self-Hosted Kubik** (any `https://` deployment or loopback `http://` server via `KUBIK_BASE_URL`)
+- **Standalone Mode** (no Kubik control plane required; routes directly via installed Provider SDKs)
+
+---
+
+## Hosted Remote Endpoint (`https://mcp.kubik.my.id`)
+
+Connect any Streamable HTTP MCP client directly to **`https://mcp.kubik.my.id`** (`GET /health` exposes service status) using your Kubik `kbk_...` API key:
+
+```json
+{
+  "mcpServers": {
+    "kubik": {
+      "url": "https://mcp.kubik.my.id",
+      "headers": {
+        "Authorization": "Bearer kbk_your_api_key"
+      }
+    }
+  }
+}
+```
+
+Pass optional per-request `X-Kubik-*` BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key`, `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Boxd-Region`) alongside `Authorization` when creating non-demo remote Sessions with a self-serve key.
+
+---
+
+## Quick Start (`stdio`)
+
+Run directly via `npx` over `stdio` (zero optional Provider packages installed in Remote modes):
+
+```bash
+# Hosted Kubik
+KUBIK_API_KEY=kbk_... npx -y @kubik-dev/mcp
+
+# Self-Hosted Kubik instance
+KUBIK_BASE_URL=https://sandbox.example.com KUBIK_API_KEY=kbk_... npx -y @kubik-dev/mcp
+
+# Standalone (provisions selected Provider SDKs alongside @kubik-dev/mcp)
+DAYTONA_API_KEY=dtn_... INSTABOX_API_KEY=ibk_... npx -y -p @kubik-dev/mcp -p @daytonaio/sdk -p @insforge/instabox-sdk kubik-mcp-server
+```
+
+---
+
+## Client Configurations
+
+### Hosted Kubik (`stdio`)
+
+```json
+{
+  "mcpServers": {
+    "kubik": {
+      "command": "npx",
+      "args": ["-y", "@kubik-dev/mcp"],
+      "env": {
+        "KUBIK_API_KEY": "kbk_your_api_key"
+      }
+    }
+  }
+}
+```
+
+### Self-Hosted Kubik (`stdio`)
+
+```json
+{
+  "mcpServers": {
+    "kubik": {
+      "command": "npx",
+      "args": ["-y", "@kubik-dev/mcp"],
+      "env": {
+        "KUBIK_BASE_URL": "https://kubik.internal.company.com",
+        "KUBIK_API_KEY": "kbk_your_self_hosted_key"
+      }
+    }
+  }
+}
+```
+
+### Standalone Direct Providers (`stdio`)
+
+```json
+{
+  "mcpServers": {
+    "kubik": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "-p",
+        "@kubik-dev/mcp",
+        "-p",
+        "@daytonaio/sdk",
+        "-p",
+        "@insforge/instabox-sdk",
+        "kubik-mcp-server"
+      ],
+      "env": {
+        "KUBIK_MODE": "standalone",
+        "KUBIK_ROUTING_POLICY": "cheapest",
+        "DAYTONA_API_KEY": "dtn_...",
+        "INSTABOX_API_KEY": "ibk_..."
+      }
+    }
+  }
+}
+```
+
+---
+
+## Streamable HTTP Transport (`TRANSPORT=http`)
+
+Start a stateless Streamable HTTP server (exposing `/` and `GET /health`):
+
+```bash
+# Multi-tenant Remote HTTP server (callers pass their own Authorization: Bearer kbk_... header)
+TRANSPORT=http \
+HOST=0.0.0.0 \
+PORT=3000 \
+ALLOWED_HOSTS=mcp.example.com \
+KUBIK_BASE_URL=https://api.kubik.my.id \
+npx -y @kubik-dev/mcp
+```
+
+```bash
+# Single-key / Standalone HTTP server behind a shared bearer gate
+TRANSPORT=http \
+HOST=0.0.0.0 \
+PORT=3000 \
+ALLOWED_HOSTS=mcp.internal.example \
+KUBIK_MODE=standalone \
+MCP_AUTH_TOKEN=replace_with_long_random_secret \
+DAYTONA_API_KEY=dtn_... \
+npx -y -p @kubik-dev/mcp -p @daytonaio/sdk kubik-mcp-server
+```
+
+> **Fail-closed defaults:** Non-loopback HTTP binds require `ALLOWED_HOSTS` (Origin validation defaults to `ALLOWED_HOSTS` or explicit `ALLOWED_ORIGINS`). Standalone mode exposed beyond loopback also requires `MCP_AUTH_TOKEN`. On loopback (`127.0.0.1` / `localhost` / `::1`), `createMcpExpressApp` enforces Host and Origin checks automatically.
+
+---
+
+## Configuration Reference
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `KUBIK_MODE` | Auto | `"remote"` or `"standalone"`. Auto-selects `"remote"` when `KUBIK_API_KEY` is set (or on HTTP without Provider keys), otherwise `"standalone"`. |
+| `KUBIK_API_KEY` | Unset | Kubik `kbk_...` API key for Remote mode (required for `stdio`; optional on HTTP when callers send per-request `Authorization: Bearer kbk_...`). |
+| `KUBIK_BASE_URL` / `KUBIK_HTTP_URL` | `https://api.kubik.my.id` | Remote Kubik HTTP origin (`KUBIK_BASE_URL` takes precedence; non-loopback URLs must use `https://`). |
+| `TRANSPORT` | `stdio` | `"stdio"` or `"http"`. |
+| `HOST`, `PORT` | `127.0.0.1`, `3000` | HTTP bind host and port. |
+| `ALLOWED_HOSTS` | Loopback only | Comma-separated Host allowlist required when binding `HOST` beyond loopback. |
+| `ALLOWED_ORIGINS` | `ALLOWED_HOSTS` (or loopback) | Optional comma-separated Origin hostname allowlist for non-loopback browser/extension CORS/CSRF checks (defaults to `ALLOWED_HOSTS` when `ALLOWED_HOSTS` is set). |
+| `MCP_AUTH_TOKEN` | Unset | Static bearer token required on `/` when gating a shared-key Remote or non-loopback Standalone HTTP server. |
+| `KUBIK_CLOSE_ON_EXIT` | `true` (Standalone) / `false` (Remote) | Call `closeAll()` on `SIGINT`/`SIGTERM`/stdin close. Keeps Remote Convex-managed **Sessions** alive across reconnects while ensuring zero Standalone Sandbox Lease leaks. |
+| `KUBIK_ROUTING_POLICY` | `fastest` | Standalone **Routing Policy**: `"fastest"`, `"cheapest"`, or `"failover_chain"`. |
+| `KUBIK_ROUTING_CHAIN` | `daytona,blaxel,instabox,boxd` | Comma-separated Standalone Provider failover order. |
+| `KUBIK_QUICK_FALLBACK_MS` | `2000` | Standalone `failover_chain` boot stall deadline in ms. |
+| `KUBIK_BYOK_*` | Unset | Explicit Remote BYOK headers (`KUBIK_BYOK_DAYTONA_API_KEY`, `KUBIK_BYOK_BL_API_KEY`, `KUBIK_BYOK_BL_WORKSPACE`, `KUBIK_BYOK_INSTABOX_API_KEY`, `KUBIK_BYOK_BOXD_API_KEY`, `KUBIK_BYOK_BOXD_REGION`). |
+| `KUBIK_REMOTE_BYOK` | `false` | Set `"true"` to forward ambient Provider env vars (`DAYTONA_API_KEY`, etc.) as Remote BYOK headers when `KUBIK_BYOK_*` is unset. |
+
+---
+
+## Tools (18)
+
+All tools accept `response_format`: `"markdown"` (default) or `"json"` (returns `structuredContent` + matching JSON text) and stay within `CHARACTER_LIMIT = 25,000`.
+
+### Providers & Routing (2)
+- `kubik_list_providers`: List **Providers**, health status, hourly pricing, median boot/exec latency, active **Sandbox Leases**, and **Cooldown** state.
+- `kubik_route_preview`: Compute a read-only **Route Preview** showing selected **Provider**, candidate order, and estimated cost/latency.
+
+### Ephemeral Runs (3)
+- `kubik_create_run`: Execute a command in a fresh ephemeral sandbox (`wait=true` by default with progress updates; `wait=false` returns `runId` immediately).
+- `kubik_get_run`: Inspect **Run** lifecycle, **Attempts**, **Sandbox Leases**, cost, and incremental logs (`after_seq`).
+- `kubik_kill_run`: Cancel a queued/running **Run** and tear down its **Sandbox Lease**.
+
+### Parallel Races (2)
+- `kubik_create_race`: Run the same command simultaneously across 2-4 distinct **Providers** (`wait=true` by default until lanes settle).
+- `kubik_get_race`: Inspect **Race** fastest/cheapest winners, lane statuses, and outputs.
+
+### Stateful Sessions, Session Commands & Files (11)
+> **Path portability:** Write files and working directories under `/tmp/...` (e.g. `/tmp/app`), because Providers such as InstaBox run sandboxes as non-root `uid=1000(user)`.
+
+- `kubik_create_session`: Provision a long-lived stateful **Session** (60s-86,400s TTL).
+- `kubik_list_sessions`: Paginated (`limit`, `offset`) list of **Sessions**.
+- `kubik_get_session`: Inspect **Session** state, TTL, **Session Commands**, **Sandbox Leases**, and incremental logs (`after_seq`).
+- `kubik_renew_session_ttl`: Extend an active **Session** TTL up to the 24h hard ceiling.
+- `kubik_close_session`: Tear down a **Session** and settle cost (`force=true` skips settlement via `kill`).
+- `kubik_exec_session`: Execute a bounded foreground command (`<= 300s`) inside a ready **Session**.
+- `kubik_start_session_command`: Launch a detached 1h+ background **Session Command** (max 4 concurrent per **Session**).
+- `kubik_get_session_command`: Inspect a detached **Session Command** (`after_seq`) or set `wait=true` to stream progress until completion.
+- `kubik_kill_session_command`: Terminate a running detached **Session Command** without closing its parent **Session**.
+- `kubik_write_session_file`: Write inline UTF-8 text or base64 bytes (`<= 1 MiB` decoded) into a **Session** file.
+- `kubik_read_session_file`: Read a **Session** file inline as UTF-8 or base64 (large files truncate cleanly with slice guidance).
+
+## Resources & Prompts
+
+- **Resources:** `kubik://providers`, `kubik://runs/{runId}`, `kubik://races/{raceId}`, `kubik://sessions/{sessionId}`
+- **Prompts:** `kubik_race_and_recommend`, `kubik_debug_in_session`
+
+## Security Boundaries
+
+- **No host filesystem access:** File tools operate strictly on inline UTF-8/base64 payloads (`<= 1 MiB` write) and reject `..` path traversal segments.
+- **No secret tool parameters:** Credentials come strictly from environment variables or HTTP `Authorization` headers; logs and error text redact `kbk_*`, `dtn_*`, `bl_*`, `ibk_*`, `bxd_*`, and `Bearer` tokens.
+- **Explicit Remote BYOK:** Ambient shell Provider keys are never forwarded as `X-Kubik-*` BYOK headers in Remote mode unless `KUBIK_BYOK_*` or `KUBIK_REMOTE_BYOK=true` is explicitly set.
+
+## License
+
+Apache-2.0

@@ -19,7 +19,7 @@ import {
   makeRunDetail,
 } from "./testHelpers.js";
 
-describe("kubik-sdk runs & races", () => {
+describe("@kubik-dev/sdk runs & races", () => {
   afterEach(() => {
     vi.useRealTimers();
   });

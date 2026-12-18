@@ -325,7 +325,7 @@ export function LandingPage({
   ];
 
   const httpBaseUrl = getConvexHttpBaseUrl();
-  const sdkSnippet = `import { createKubikClient } from "kubik-sdk";
+  const sdkSnippet = `import { createKubikClient } from "@kubik-dev/sdk";
 
 const kubik = createKubikClient({
   baseUrl: "${httpBaseUrl}",
@@ -1165,10 +1165,10 @@ const result = await kubik.run({
         </div>
       </section>
 
-      {/* Band 3: Side-by-Side Benchmarking */}
+      {/* Band 3: Side-by-Side Racing */}
       <section
         id="race"
-        aria-label="Race Playground benchmarks"
+        aria-label="Race Playground"
         className="border-b border-[var(--core-line)]"
       >
         <div className="core-wrap grid grid-cols-1 gap-10 py-16 lg:grid-cols-12 lg:items-start lg:py-20">
@@ -1238,7 +1238,7 @@ const result = await kubik.run({
           </div>
 
           <div className="order-1 flex min-w-0 flex-col gap-4 lg:order-2 lg:col-span-5">
-            <div className="core-kicker mb-0">02 / Benchmarking</div>
+            <div className="core-kicker mb-0">02 / Parallel racing</div>
             <h2 className="font-display text-3xl leading-[1.06] font-[550] tracking-[-0.04em] [text-wrap:balance] text-[var(--core-fg)] sm:text-4xl">
               Compare cold boots side by side
             </h2>
@@ -1344,7 +1344,7 @@ const result = await kubik.run({
           >
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-2.5">
               <span className="font-mono text-[13px] font-medium">
-                kubik-sdk quickstart
+                @kubik-dev/sdk quickstart
               </span>
               <button
                 type="button"

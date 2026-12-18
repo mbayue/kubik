@@ -11,6 +11,7 @@ export default defineConfig([
     ignores: [
       "dist",
       "packages/sdk/dist",
+      "packages/mcp/dist",
       "eslint.config.js",
       "convex/_generated",
       "postcss.config.js",
@@ -24,6 +25,11 @@ export default defineConfig([
       "workers/api-proxy/cloudflare.config.ts",
       "workers/api-proxy/vite.config.ts",
       "workers/api-proxy/src/index.ts",
+      "workers/mcp/node_modules",
+      "workers/mcp/.cloudflare",
+      "workers/mcp/cloudflare.config.ts",
+      "workers/mcp/vite.config.ts",
+      "workers/mcp/src/index.ts",
     ],
   },
   {
@@ -44,6 +50,7 @@ export default defineConfig([
           "./tsconfig.app.json",
           "./convex/tsconfig.json",
           "./packages/sdk/tsconfig.json",
+          "./packages/mcp/tsconfig.json",
         ],
       },
     },

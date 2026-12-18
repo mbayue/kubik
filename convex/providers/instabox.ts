@@ -15,7 +15,7 @@ import {
   type InstaboxOperationLike,
   type InstaboxSandboxLike,
   type InstaboxSandboxUsageLike,
-} from "kubik-sdk/providers/instabox";
+} from "@kubik-dev/sdk/providers/instabox";
 import { env } from "../_generated/server";
 import type { SandboxProviderAdapter } from "./adapter";
 

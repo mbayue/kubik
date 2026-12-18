@@ -14,7 +14,7 @@ import {
   makeProvider,
 } from "./testHelpers.js";
 
-describe("kubik-sdk createKubikClient", () => {
+describe("@kubik-dev/sdk createKubikClient", () => {
   it("validates baseUrl and apiKey and normalizes trailing slashes", async () => {
     expect(() =>
       createKubikClient({ baseUrl: "   ", apiKey: "kbk_test" }),

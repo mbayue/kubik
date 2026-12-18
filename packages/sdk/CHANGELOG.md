@@ -1,6 +1,14 @@
 # Changelog
 
-All notable changes to `kubik-sdk` are documented in this file.
+All notable changes to `@kubik-dev/sdk` are documented in this file.
+
+## 0.3.0 - 2026-12-18
+
+### Changed
+- **Package rename:** Renamed package from `kubik-sdk` to `@kubik-dev/sdk` (imports and subpaths now `@kubik-dev/sdk`, `@kubik-dev/sdk/remote`, `@kubik-dev/sdk/standalone`, `@kubik-dev/sdk/routing`, and `@kubik-dev/sdk/providers/*`).
+
+### Added
+- **Direct detached command operations on `SessionHandle`:** Added `getCommand(commandId, opts)`, `waitCommand(commandId, opts)`, and `killCommand(commandId, opts)` to `SessionHandle` in both Remote (`@kubik-dev/sdk/remote`) and Standalone (`@kubik-dev/sdk/standalone`) clients so callers can inspect, stream/wait on, or kill detached `Session Command`s by ID after `kubik.sessions.attach(...)` without holding process-local `SessionCommandHandle` state.
 
 ## 0.2.0 - 2026-12-17
 

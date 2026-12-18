@@ -552,7 +552,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
         <section aria-label="Empty race state" className="core-panel">
           <EmptyState
             title="No races recorded yet"
-            description="Choose a preset or command above, select 2 to 4 providers, and click Launch race to stream parallel executions side by side."
+            description="Choose a preset or command above, select 2 to 4 providers, and click Launch race to stream parallel runs side by side."
           />
         </section>
       ) : detail === undefined ? (

@@ -139,7 +139,7 @@ export function filterDocsIndex(
   return results;
 }
 
-/** Return the full suite of 7 Core Print-Lab developer guides with live base URL examples. */
+/** Return the full suite of 8 Core Print-Lab developer guides with live base URL examples. */
 export function getDocsPages(httpBaseUrl: string): DocPage[] {
   const base = httpBaseUrl.replace(/\/+$/, "");
 
@@ -186,7 +186,7 @@ export function getDocsPages(httpBaseUrl: string): DocPage[] {
           blocks: [
             {
               kind: "paragraph",
-              text: "Kubik opens directly in Mode B+ (zero login required). Each browser stores a local workspace token (kubik_owner_secret) hashed via SHA-256 on Convex so your private BYOK runs, routing policies, fault toggles, and API keys stay isolated while public UI demos remain inspectable read-only.",
+              text: "Kubik requires no account or login: each browser stores a local workspace token (kubik_owner_secret) hashed via SHA-256 on Convex so your private BYOK runs, routing policies, fault toggles, and API keys stay isolated while public UI demos remain inspectable read-only.",
             },
             {
               kind: "actions",
@@ -237,7 +237,7 @@ export function getDocsPages(httpBaseUrl: string): DocPage[] {
           blocks: [
             {
               kind: "paragraph",
-              text: "Execute a single command through the active workspace Routing Policy using the zero-dependency kubik-sdk package or plain curl.",
+              text: "Execute a single command through the active workspace Routing Policy using the zero-dependency @kubik-dev/sdk package or plain curl.",
             },
             {
               kind: "code",
@@ -245,7 +245,7 @@ export function getDocsPages(httpBaseUrl: string): DocPage[] {
               tabs: [
                 {
                   label: "TypeScript SDK",
-                  code: `import { createKubikClient } from "kubik-sdk";
+                  code: `import { createKubikClient } from "@kubik-dev/sdk";
 
 const kubik = createKubikClient({
   baseUrl: "${base}",
@@ -294,16 +294,18 @@ console.log(result.run.status, result.run.selectedProvider, result.run.costUsd);
               tabs: [
                 {
                   label: "TypeScript SDK",
-                  code: `import { createKubikClient } from "kubik-sdk";
+                  code: `import { createKubikClient } from "@kubik-dev/sdk";
 
 const kubik = createKubikClient({
   baseUrl: "${base}",
   apiKey: process.env.KUBIK_API_KEY!,
 });
 
+// Omit byok when using an operator sessions-scoped key
 await using session = await kubik.sessions.create({
   provider: "instabox",
   ttlSeconds: 3600,
+  byok: { instaboxApiKey: process.env.INSTABOX_API_KEY! },
 });
 
 await session.files.write("/tmp/hello.txt", "kubik-ok\\n");
@@ -320,8 +322,10 @@ console.log("Exit code:", finished.command.exitCode);`,
                 },
                 {
                   label: "curl",
-                  code: `SESSION_ID=$(curl -sS -X POST "${base}/v1/sessions" \\
+                  code: `# Omit X-Kubik-* header when using an operator sessions-scoped key
+SESSION_ID=$(curl -sS -X POST "${base}/v1/sessions" \\
   -H "Authorization: Bearer $KUBIK_API_KEY" \\
+  -H "X-Kubik-Instabox-Key: $INSTABOX_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{"provider":"instabox","ttlSeconds":3600}' | jq -r '.session._id')
 
@@ -555,7 +559,7 @@ curl -sS -X POST "${base}/v1/sessions/$SESSION_ID/close" \\
                 },
                 {
                   label: "Visibility default",
-                  text: "BYOK runs and sessions default to visibility: \"private\" under Mode B+ so other visitors cannot read logs or touch your sandboxes.",
+                  text: "BYOK runs and sessions default to visibility: \"private\" under workspace owner isolation so other visitors cannot read logs or touch your sandboxes.",
                 },
               ],
             },
@@ -576,7 +580,7 @@ curl -sS -X POST "${base}/v1/sessions/$SESSION_ID/close" \\
           blocks: [
             {
               kind: "paragraph",
-              text: "Pass stateless BYOK headers on HTTP API requests directly or via the byok option in kubik-sdk. Self-serve keys with sessions:demo scope require at least one complete provider credential set via X-Kubik-* headers to create real-provider Sessions.",
+              text: "Pass stateless BYOK headers on HTTP API requests directly or via the byok option in @kubik-dev/sdk. Self-serve keys with sessions:demo scope require at least one complete provider credential set via X-Kubik-* headers to create real-provider Sessions.",
             },
             {
               kind: "table",
@@ -800,7 +804,7 @@ curl -sS -X POST "${base}/v1/sessions/$SESSION_ID/close" \\
               items: [
                 {
                   label: "Idempotency-Key",
-                  text: "HTTP endpoints read only the Idempotency-Key request header on POST /v1/runs, POST /v1/races, POST /v1/sessions, and POST /v1/sessions/:id/commands (kubik-sdk sets that header automatically from its idempotencyKey option).",
+                  text: "HTTP endpoints read only the Idempotency-Key request header on POST /v1/runs, POST /v1/races, POST /v1/sessions, and POST /v1/sessions/:id/commands (@kubik-dev/sdk sets that header automatically from its idempotencyKey option).",
                 },
                 {
                   label: "visibility flag",
@@ -1036,7 +1040,7 @@ curl -sS -X POST "${base}/v1/sessions/$SESSION_ID/close" \\
       title: "TypeScript SDK",
       group: "Core platform",
       summary:
-        "Unified kubik-sdk package supporting both Remote Convex control-plane execution (kubik-sdk/remote) and direct in-process Standalone execution, with retries, AbortSignal, and Symbol.asyncDispose cleanup.",
+        "Unified @kubik-dev/sdk package supporting both Remote Convex control-plane execution (@kubik-dev/sdk/remote) and direct in-process Standalone execution, with retries, AbortSignal, and Symbol.asyncDispose cleanup.",
       sections: [
         {
           id: "client-configuration",
@@ -1044,14 +1048,14 @@ curl -sS -X POST "${base}/v1/sessions/$SESSION_ID/close" \\
           blocks: [
             {
               kind: "paragraph",
-              text: "kubik-sdk exports createKubikClient across Bun, Node 20+, and edge runtimes. Public entrypoints are kubik-sdk, kubik-sdk/remote, kubik-sdk/standalone, and kubik-sdk/routing (provider-specific subpaths kubik-sdk/providers/* are internal adapter bindings). Pass baseUrl and apiKey for Remote mode against Kubik's Convex HTTP Actions, or omit both to run Standalone in-process directly against installed Provider SDKs. Outside loopback hosts (localhost, 127.0.0.1, ::1), Remote mode requires https: base URLs and sets redirect: \"error\" on every fetch call so Authorization Bearer and X-Kubik-* BYOK headers cannot leak across plaintext HTTP or redirects.",
+              text: "@kubik-dev/sdk exports createKubikClient across Bun, Node 20+, and edge runtimes. Public entrypoints are @kubik-dev/sdk, @kubik-dev/sdk/remote, @kubik-dev/sdk/standalone, and @kubik-dev/sdk/routing (provider-specific subpaths @kubik-dev/sdk/providers/* are internal adapter bindings). Pass baseUrl and apiKey for Remote mode against Kubik's Convex HTTP Actions, or omit both to run Standalone in-process directly against installed Provider SDKs. Outside loopback hosts (localhost, 127.0.0.1, ::1), Remote mode requires https: base URLs and sets redirect: \"error\" on every fetch call so Authorization Bearer and X-Kubik-* BYOK headers cannot leak across plaintext HTTP or redirects.",
             },
             {
               kind: "table",
               caption: "KubikClientOptions fields",
               columns: ["Option", "Default", "Purpose"],
               rows: [
-                ["baseUrl", "Optional (remote mode)", "Convex HTTP Actions origin (VITE_CONVEX_SITE_URL); omit with apiKey for Standalone mode"],
+                ["baseUrl", "Optional (remote mode)", "Kubik HTTP API origin (for example https://api.kubik.my.id or your self-hosted Convex site URL); omit with apiKey for Standalone mode"],
                 ["apiKey", "Optional (remote mode)", "Bearer kbk_ token; omit with baseUrl for Standalone mode"],
                 ["credentials", "process.env", "Standalone mode provider credentials (daytonaApiKey, blaxelApiKey, blaxelWorkspace, instaboxApiKey, boxdApiKey, boxdRegion)"],
                 ["policy", "fastest", "Standalone mode Routing Policy ({ strategy, chain, quickFallbackMs })"],
@@ -1071,7 +1075,7 @@ curl -sS -X POST "${base}/v1/sessions/$SESSION_ID/close" \\
               tabs: [
                 {
                   label: "Remote mode (Convex)",
-                  code: `import { createKubikClient } from "kubik-sdk/remote";
+                  code: `import { createKubikClient } from "@kubik-dev/sdk/remote";
 
 const kubik = createKubikClient({
   baseUrl: "${base}",
@@ -1080,7 +1084,7 @@ const kubik = createKubikClient({
                 },
                 {
                   label: "Standalone mode (no Convex)",
-                  code: `import { createKubikClient } from "kubik-sdk/standalone";
+                  code: `import { createKubikClient } from "@kubik-dev/sdk/standalone";
 
 const kubik = createKubikClient({
   policy: { strategy: "fastest" },
@@ -1101,7 +1105,7 @@ const kubik = createKubikClient({
             {
               kind: "code",
               title: "Runs, status polling, kill switches, and parallel Races",
-              code: `import { createKubikClient } from "kubik-sdk";
+              code: `import { createKubikClient } from "@kubik-dev/sdk";
 
 const kubik = createKubikClient({
   baseUrl: "${base}",
@@ -1140,12 +1144,14 @@ console.log("Fastest:", raceResult.fastestProviderId, "Cheapest:", raceResult.ch
             },
             {
               kind: "code",
-              title: "Archive sync, TTL renewal, cancellation, and detached polling",
+              title: "File sync, TTL renewal, cancellation, and detached polling",
               code: `await using kubik = createKubikClient({ baseUrl: "${base}", apiKey: process.env.KUBIK_API_KEY! });
+// Omit byok when using an operator sessions-scoped key
 await using session = await kubik.sessions.create({
   policy: "cheapest",
   ttlSeconds: 3600,
   visibility: "private",
+  byok: { instaboxApiKey: process.env.INSTABOX_API_KEY! },
 });
 
 // Upload & read files under /tmp
@@ -1179,7 +1185,7 @@ console.log("Completed status:", finished.command.status);`,
             {
               kind: "code",
               title: "Catch typed KubikError responses",
-              code: `import { isAbortError, KubikError } from "kubik-sdk";
+              code: `import { isAbortError, KubikError } from "@kubik-dev/sdk";
 
 try {
   await kubik.run({ command: "echo ok", timeoutSeconds: 30 });
@@ -1197,22 +1203,336 @@ try {
   }
 }`,
             },
+            {
+              kind: "actions",
+              items: [
+                {
+                  label: "Open MCP server guide",
+                  target: { type: "doc", slug: "mcp" },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      slug: "mcp",
+      chapter: "07",
+      kicker: "07 / MCP server",
+      title: "MCP server",
+      group: "Core platform",
+      summary:
+        "Connect MCP-compatible coding agents to Kubik via hosted https://mcp.kubik.my.id, local stdio (npx -y @kubik-dev/mcp), self-hosted HTTP, or standalone direct Provider execution.",
+      sections: [
+        {
+          id: "hosted-endpoint",
+          title: "Hosted remote endpoint",
+          blocks: [
+            {
+              kind: "paragraph",
+              text: "Connect Streamable HTTP MCP clients directly to https://mcp.kubik.my.id using a Kubik kbk_ API key in Authorization: Bearer. GET /health returns service status.",
+            },
+            {
+              kind: "code",
+              title: "Hosted MCP client config (https://mcp.kubik.my.id)",
+              tabs: [
+                {
+                  label: "MCP JSON",
+                  code: `{
+  "mcpServers": {
+    "kubik": {
+      "url": "https://mcp.kubik.my.id",
+      "headers": {
+        "Authorization": "Bearer kbk_your_api_key"
+      }
+    }
+  }
+}`,
+                },
+                {
+                  label: "curl probe",
+                  code: `curl -sS https://mcp.kubik.my.id/health
+
+curl -sS -X POST https://mcp.kubik.my.id \\
+  -H "Content-Type: application/json" \\
+  -H "Accept: application/json, text/event-stream" \\
+  -H "MCP-Protocol-Version: 2025-11-25" \\
+  -H "Authorization: Bearer kbk_your_api_key" \\
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'`,
+                },
+              ],
+            },
+            {
+              kind: "callout",
+              tone: "note",
+              title: "Optional per-request BYOK headers",
+              text: "Self-serve API keys with sessions:demo scope can pass X-Kubik-Daytona-Key, X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace, X-Kubik-Instabox-Key, or X-Kubik-Boxd-Key (+ optional X-Kubik-Boxd-Region) headers to provision real-provider Sessions without persisting keys on the server.",
+            },
+            {
+              kind: "actions",
+              items: [
+                {
+                  label: "Generate API key",
+                  target: { type: "view", view: "routing" },
+                },
+                {
+                  label: "Review Sessions guide",
+                  target: { type: "doc", slug: "sessions" },
+                },
+              ],
+            },
+          ],
+        },
+        {
+          id: "local-stdio",
+          title: "Local stdio with npx",
+          blocks: [
+            {
+              kind: "paragraph",
+              text: "Run kubik-mcp-server locally over standard input/output via npx -y @kubik-dev/mcp. Auto-detection targets Hosted Kubik (https://api.kubik.my.id) or a Self-Hosted server when KUBIK_API_KEY is present, and falls back to Standalone in-process Provider execution otherwise.",
+            },
+            {
+              kind: "code",
+              title: "Local stdio MCP configs across Hosted Kubik, Self-Hosted, and Standalone",
+              tabs: [
+                {
+                  label: "Hosted Kubik",
+                  code: `{
+  "mcpServers": {
+    "kubik": {
+      "command": "npx",
+      "args": ["-y", "@kubik-dev/mcp"],
+      "env": {
+        "KUBIK_API_KEY": "kbk_your_api_key"
+      }
+    }
+  }
+}`,
+                },
+                {
+                  label: "Self-Hosted",
+                  code: `{
+  "mcpServers": {
+    "kubik": {
+      "command": "npx",
+      "args": ["-y", "@kubik-dev/mcp"],
+      "env": {
+        "KUBIK_BASE_URL": "https://kubik.internal.company.com",
+        "KUBIK_API_KEY": "kbk_your_self_hosted_key"
+      }
+    }
+  }
+}`,
+                },
+                {
+                  label: "Standalone",
+                  code: `{
+  "mcpServers": {
+    "kubik": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "-p",
+        "@kubik-dev/mcp",
+        "-p",
+        "@daytonaio/sdk",
+        "-p",
+        "@insforge/instabox-sdk",
+        "kubik-mcp-server"
+      ],
+      "env": {
+        "KUBIK_MODE": "standalone",
+        "KUBIK_ROUTING_POLICY": "cheapest",
+        "DAYTONA_API_KEY": "dtn_...",
+        "INSTABOX_API_KEY": "ibk_..."
+      }
+    }
+  }
+}`,
+                },
+              ],
+            },
+            {
+              kind: "callout",
+              tone: "note",
+              title: "Optional peer Provider packages",
+              text: "Remote modes install zero cloud Provider SDKs. Only Standalone mode loads @daytonaio/sdk, @blaxel/core, @insforge/instabox-sdk, or @boxd-sh/sdk for the Providers you enable.",
+            },
+          ],
+        },
+        {
+          id: "self-hosted-http",
+          title: "Self-hosted Streamable HTTP & Cloudflare Worker",
+          blocks: [
+            {
+              kind: "paragraph",
+              text: "Run your own HTTP MCP server either via Node Express (TRANSPORT=http) or deploy the edge Cloudflare Worker from workers/mcp/ in front of your Self-Hosted or Convex deployment.",
+            },
+            {
+              kind: "code",
+              title: "Self-hosted Streamable HTTP & Cloudflare Worker deployment",
+              tabs: [
+                {
+                  label: "Node HTTP (TRANSPORT=http)",
+                  code: `# Multi-tenant Remote HTTP server (/ + GET /health)
+TRANSPORT=http \\
+HOST=0.0.0.0 \\
+PORT=3000 \\
+ALLOWED_HOSTS=mcp.company.internal \\
+ALLOWED_ORIGINS=mcp.company.internal,app.company.internal \\
+KUBIK_BASE_URL=https://api.company.internal \\
+npx -y @kubik-dev/mcp
+
+# Single-key Standalone HTTP server behind MCP_AUTH_TOKEN
+TRANSPORT=http \\
+HOST=0.0.0.0 \\
+PORT=3000 \\
+ALLOWED_HOSTS=mcp.company.internal \\
+KUBIK_MODE=standalone \\
+MCP_AUTH_TOKEN=replace_with_long_random_secret \\
+DAYTONA_API_KEY=dtn_... \\
+npx -y -p @kubik-dev/mcp -p @daytonaio/sdk kubik-mcp-server`,
+                },
+                {
+                  label: "Cloudflare Worker",
+                  code: `# Build workspace packages first, then deploy workers/mcp/ with Node (npm + cf)
+bun run sdk:build && bun run mcp:build
+cd workers/mcp
+npm install
+npx cf deploy
+
+# Example bindings in workers/mcp/cloudflare.config.ts:
+# KUBIK_API_ORIGIN = "https://<your-deployment>.convex.site"
+# ALLOWED_HOSTS    = "mcp.company.internal"
+# ALLOWED_ORIGINS  = "mcp.company.internal,app.company.internal"`,
+                },
+              ],
+            },
+          ],
+        },
+        {
+          id: "configuration-reference",
+          title: "Configuration & environment variables",
+          blocks: [
+            {
+              kind: "table",
+              caption: "@kubik-dev/mcp runtime configuration and defaults",
+              columns: ["Variable", "Default", "Purpose"],
+              rows: [
+                ["KUBIK_MODE", "Auto", "Force remote or standalone mode (auto-selects remote when KUBIK_API_KEY is set or on unconfigured HTTP)"],
+                ["KUBIK_API_KEY", "Unset", "Kubik kbk_ API key (required in remote stdio; optional on HTTP when callers pass Bearer tokens)"],
+                ["KUBIK_BASE_URL / KUBIK_HTTP_URL", "https://api.kubik.my.id", "Remote Kubik HTTP origin (non-loopback targets require https://; KUBIK_BASE_URL takes precedence)"],
+                ["TRANSPORT", "stdio", "stdio or http (mounts Streamable HTTP on / plus GET /health)"],
+                ["HOST / PORT", "127.0.0.1 / 3000", "HTTP listen host and TCP port when TRANSPORT=http"],
+                ["ALLOWED_HOSTS", "Loopback only", "Required comma-separated Host allowlist when binding HTTP beyond loopback"],
+                ["ALLOWED_ORIGINS", "ALLOWED_HOSTS", "Optional comma-separated bare Origin hostnames (e.g. mcp.company.internal,app.company.internal) for browser/extension CSRF checks on non-loopback HTTP binds"],
+                ["MCP_AUTH_TOKEN", "Unset", "Static Bearer token required when exposing Standalone mode on non-loopback HTTP, and also gates shared-key Remote HTTP when paired with KUBIK_API_KEY"],
+                ["KUBIK_CLOSE_ON_EXIT", "true (Standalone) / false (Remote)", "Call closeAll() on exit signals/stdin close so Standalone Sandbox Leases close cleanly while Remote Sessions persist"],
+                ["KUBIK_ROUTING_POLICY", "fastest", "Standalone Routing Policy (fastest, cheapest, or failover_chain)"],
+                ["KUBIK_ROUTING_CHAIN", "daytona,blaxel,instabox,boxd", "Comma-separated Standalone Provider failover order"],
+                ["KUBIK_QUICK_FALLBACK_MS", "2000", "Standalone failover_chain stall deadline in milliseconds"],
+                ["KUBIK_BYOK_*", "Unset", "Explicit Remote BYOK secrets (KUBIK_BYOK_DAYTONA_API_KEY, KUBIK_BYOK_BL_API_KEY, KUBIK_BYOK_BL_WORKSPACE, KUBIK_BYOK_INSTABOX_API_KEY, KUBIK_BYOK_BOXD_API_KEY, KUBIK_BYOK_BOXD_REGION)"],
+                ["KUBIK_REMOTE_BYOK", "false", "Set true to opt into forwarding ambient shell Provider keys as Remote BYOK headers"],
+              ],
+            },
+          ],
+        },
+        {
+          id: "tools-resources-prompts",
+          title: "Tools, Resources, and Prompts",
+          blocks: [
+            {
+              kind: "table",
+              caption: "18 MCP tools exposed by kubik-mcp-server",
+              columns: ["Category", "Tools", "Highlights"],
+              rows: [
+                ["Providers & Routing (2)", "kubik_list_providers, kubik_route_preview", "Inspect health, hourly pricing, Cooldown state, and compute a read-only Route Preview"],
+                ["Ephemeral Runs (3)", "kubik_create_run, kubik_get_run, kubik_kill_run", "Routed single-command Runs with progress streaming, after_seq log pagination, and kill"],
+                ["Parallel Races (2)", "kubik_create_race, kubik_get_race", "Simultaneous 2-to-4 Provider Races comparing boot, command time, and USD cost"],
+                ["Sessions & Commands (9)", "kubik_create_session, kubik_list_sessions, kubik_get_session, kubik_renew_session_ttl, kubik_close_session, kubik_exec_session, kubik_start_session_command, kubik_get_session_command, kubik_kill_session_command", "Stateful 1h+ Sessions with <= 300s foreground exec, detached Session Commands, TTL renewal, and settlement"],
+                ["Inline Files (2)", "kubik_write_session_file, kubik_read_session_file", "Inline UTF-8 or base64 single-file read/write under /tmp/... (<= 1 MiB decoded write limit)"],
+              ],
+            },
+            {
+              kind: "bullets",
+              items: [
+                {
+                  label: "4 read-only JSON Resources",
+                  text: "Read kubik://providers, kubik://runs/{runId}, kubik://races/{raceId}, and kubik://sessions/{sessionId} with automatic secret scrubbing.",
+                },
+                {
+                  label: "2 workflow Prompts",
+                  text: "Use kubik_race_and_recommend (with runtime autocompletion) to compare Providers and recommend a Routing Policy, or kubik_debug_in_session (with Provider autocompletion) to iterate under /tmp/... and close cleanly.",
+                },
+              ],
+            },
+            {
+              kind: "callout",
+              tone: "warning",
+              title: "Portable paths and Session teardown",
+              text: "Write files under /tmp/... (for example /tmp/work/main.py) because Providers such as InstaBox run sandboxes as non-root uid=1000, keep inline file writes within 1 MiB, and call kubik_close_session when finished to settle cost and release the Sandbox Lease.",
+            },
+          ],
+        },
+        {
+          id: "security-and-lifecycle",
+          title: "Security boundaries & exit teardown",
+          blocks: [
+            {
+              kind: "bullets",
+              items: [
+                {
+                  label: "Multi-tenant Bearer isolation",
+                  text: "HTTP deployments construct a fresh KubikClient and McpServer per request from the caller's Authorization Bearer header and never inject server KUBIK_BYOK_* keys onto external tenant requests.",
+                },
+                {
+                  label: "Fail-closed HTTP & Origin checks",
+                  text: "Non-loopback HTTP binds reject startup without ALLOWED_HOSTS (and MCP_AUTH_TOKEN in Standalone mode) and enforce Origin validation against ALLOWED_ORIGINS / ALLOWED_HOSTS.",
+                },
+                {
+                  label: "25,000-character budget & redaction",
+                  text: "All tool and Resource payloads stay within 25,000 characters (CHARACTER_LIMIT = 25000) with clean log, list, and file truncation while scrubbing kbk_*, dtn_*, bl_*, ibk_*, bxd_*, Bearer tokens, and configured secrets from tools, Resources, progress notifications, and server error logs.",
+                },
+                {
+                  label: "Exit teardown (KUBIK_CLOSE_ON_EXIT)",
+                  text: "Standalone stdio processes call closeAll() on exit signals or stdin close so zero Sandbox Leases leak, while Remote servers keep durable Sessions alive across agent reconnects under Convex TTL reaping.",
+                },
+                {
+                  label: "Host filesystem isolation",
+                  text: "Inline file tools never read local host paths and reject .. traversal segments and NUL bytes.",
+                },
+              ],
+            },
+            {
+              kind: "actions",
+              items: [
+                {
+                  label: "Generate API key",
+                  target: { type: "view", view: "routing" },
+                },
+                {
+                  label: "Open Security & self-hosting",
+                  target: { type: "doc", slug: "security" },
+                },
+              ],
+            },
           ],
         },
       ],
     },
     {
       slug: "security",
-      chapter: "07",
-      kicker: "07 / Security & self-hosting",
+      chapter: "08",
+      kicker: "08 / Security & self-hosting",
       title: "Security & self-hosting",
       group: "Operations",
       summary:
-        "Mode B+ owner isolation, budget & rate-limit tables, BYOK/Sentry scrubbing, environment variables, and local/production deployment workflow.",
+        "Workspace owner isolation, budget & rate-limit tables, BYOK/Sentry scrubbing, environment variables, and local/production deployment workflow.",
       sections: [
         {
-          id: "mode-b-plus-isolation",
-          title: "Mode B+ ownership & visibility",
+          id: "ownership-and-visibility",
+          title: "Ownership & visibility",
           blocks: [
             {
               kind: "paragraph",

@@ -85,7 +85,7 @@ export async function handleApiProxyRequest(
         {
           service: "kubik-api",
           status: "ok",
-          docs: "https://kubik.my.id/docs/http-api",
+          docs: "https://kubik.my.id/docs/api",
           endpoints: "/v1/*",
         },
         request.method === "HEAD",

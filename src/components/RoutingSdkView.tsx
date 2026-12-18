@@ -112,7 +112,7 @@ export function RoutingSdkView({
 
   const operatorCliSnippet = `npx convex run apiKeys:internalCreateApiKey '{"name":"prod-agent","scopes":["runs","sessions"]}'`;
 
-  const tsRunsSnippet = `import { createKubikClient } from "kubik-sdk";
+  const tsRunsSnippet = `import { createKubikClient } from "@kubik-dev/sdk";
 
 const kubik = createKubikClient({
   baseUrl: "${httpBaseUrl}",
@@ -138,7 +138,7 @@ const race = await kubik.race({
 });
 console.log("Race ID:", race.raceId);`;
 
-  const tsSessionsSnippet = `import { createKubikClient } from "kubik-sdk";
+  const tsSessionsSnippet = `import { createKubikClient } from "@kubik-dev/sdk";
 
 const kubik = createKubikClient({
   baseUrl: "${httpBaseUrl}",
@@ -155,7 +155,7 @@ await session.files.write("/tmp/kubik-workspace/config.json", '{"env":"ci"}');
 const check = await session.exec("cat /tmp/kubik-workspace/config.json");
 console.log("Workspace config:", check.stdout);
 
-const cmd = await session.startCommand("npm run test:e2e", { cwd: "/tmp/kubik-workspace" });
+const cmd = await session.startCommand("cat config.json && node -v", { cwd: "/tmp/kubik-workspace" });
 const done = await cmd.wait({
   onStdout: (chunk) => process.stdout.write(chunk),
   onStderr: (chunk) => process.stderr.write(chunk),
@@ -467,7 +467,7 @@ console.log("Exit:", done.command.exitCode);`;
             ) : apiKeys.length === 0 ? (
               <EmptyState
                 title="No API keys created yet"
-                description="Generate an API key above to authenticate external kubik-sdk or HTTP clients against this workspace."
+                description="Generate an API key above to authenticate external @kubik-dev/sdk or HTTP clients against this workspace."
                 className="flex flex-col items-start gap-1.5 py-2"
               />
             ) : (
@@ -572,7 +572,7 @@ console.log("Exit:", done.command.exitCode);`;
                   Operator production sessions keys (CLI)
                 </span>
                 <span className="text-[var(--core-mute)]">
-                  Public keys receive{" "}
+                  Self-serve keys receive{" "}
                   <code className="font-mono">runs, sessions:demo</code>{" "}
                   (stateless X-Kubik-* BYOK sessions). Mint full{" "}
                   <code className="font-mono">sessions</code> scope via Convex

@@ -99,7 +99,7 @@ function makeMockRegistry(
   return { adapters, createCalls, killCalls };
 }
 
-describe("kubik-sdk standalone unified mode", () => {
+describe("@kubik-dev/sdk standalone unified mode", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
@@ -1444,5 +1444,208 @@ describe("kubik-sdk standalone unified mode", () => {
     expect(fileTimeoutErr.code).toBe("timeout");
     expect(fileTimeoutErr.retryable).toBe(true);
     await edgeSession.close();
+  });
+
+  it("supports getCommand, waitCommand, and killCommand on standalone SessionHandle after sessions.attach()", async () => {
+    let pollStep = 0;
+    const killedRefs: string[] = [];
+
+    const { adapters } = makeMockRegistry({
+      daytona: {
+        configured: true,
+        createSessionSandbox: async (spec) => ({
+          nativeId: `dt-attach-cmd-${spec.sessionId}`,
+          async exec() {
+            return { exitCode: 0, stdout: "", stderr: "", durationMs: 1 };
+          },
+          async startDetached(command) {
+            return { remoteCommandRef: `ref-${command}` };
+          },
+          async pollDetached(ref, opts) {
+            if (ref === "ref-long-task") {
+              pollStep += 1;
+              if (pollStep === 1) {
+                return {
+                  status: "running",
+                  stdoutChunk: "chunk-a\n",
+                  stderrChunk: "",
+                  nextStdoutOffset: opts.stdoutOffset + 8,
+                  nextStderrOffset: opts.stderrOffset,
+                };
+              }
+              return {
+                status: "exited",
+                exitCode: 0,
+                stdoutChunk: "",
+                stderrChunk: "warn-b\n",
+                nextStdoutOffset: opts.stdoutOffset,
+                nextStderrOffset: opts.stderrOffset + 7,
+              };
+            }
+            return {
+              status: "running",
+              stdoutChunk: "",
+              stderrChunk: "",
+              nextStdoutOffset: opts.stdoutOffset,
+              nextStderrOffset: opts.stderrOffset,
+            };
+          },
+          async killDetached(ref) {
+            killedRefs.push(ref);
+          },
+          async writeFile() {},
+          async readFile() {
+            return new Uint8Array(0);
+          },
+          async uploadArchive() {},
+          async downloadArchive() {
+            return new Uint8Array(0);
+          },
+          async renewTtl() {
+            return { providerRenewed: false };
+          },
+          async kill() {},
+        }),
+      },
+    });
+
+    const kubik = createKubikClient({
+      adapters,
+      policy: { strategy: "fastest" },
+      pollIntervalMs: 1,
+    });
+
+    const sess = await kubik.sessions.create({ provider: "daytona" });
+    const started1 = await sess.startCommand("long-task", { idempotencyKey: "idem-long-1" });
+    expect(started1.status).toBe("running");
+    expect(started1.deduplicated).toBe(false);
+    const started2 = await sess.startCommand("kill-target");
+
+    const attached = await kubik.sessions.attach(sess.id);
+
+    const snap = await attached.getCommand(started1.id);
+    expect(snap.command.status).toBe("running");
+    expect(snap.logs.map((l) => l.text)).toEqual(["chunk-a\n"]);
+
+    const out: string[] = [];
+    const errOut: string[] = [];
+    const waited = await attached.waitCommand(started1.id, {
+      onStdout: (c) => out.push(c),
+      onStderr: (c) => errOut.push(c),
+      timeoutMs: 2_000,
+    });
+    expect(waited.command.status).toBe("succeeded");
+    expect(out).toEqual(["chunk-a\n"]);
+    expect(errOut).toEqual(["warn-b\n"]);
+
+    const dedup1 = await sess.startCommand("long-task", { idempotencyKey: "idem-long-1" });
+    expect(dedup1.id).toBe(started1.id);
+    expect(dedup1.status).toBe("succeeded");
+    expect(dedup1.deduplicated).toBe(true);
+
+    const afterSeqSnap = await attached.getCommand(started1.id, {
+      afterSeq: snap.nextAfterSeq,
+    });
+    expect(afterSeqSnap.logs.map((l) => l.text)).toEqual(["warn-b\n"]);
+
+    const killed = await attached.killCommand(started2.id);
+    expect(killed).toEqual({
+      commandId: started2.id,
+      status: "killed",
+      alreadyTerminal: false,
+    });
+    expect(killedRefs).toEqual(["ref-kill-target"]);
+
+    const missingErr = await captureKubikError(() =>
+      attached.getCommand("cmd_nonexistent"),
+    );
+    expect(missingErr.status).toBe(404);
+    expect(missingErr.code).toBe("not_found");
+
+    const ac = new AbortController();
+    ac.abort();
+    const abortedGet = await captureKubikError(() =>
+      attached.getCommand("cmd_nonexistent", { signal: ac.signal }),
+    );
+    expect(isAbortError(abortedGet)).toBe(true);
+    const abortedWait = await captureKubikError(() =>
+      attached.waitCommand(started1.id, { signal: ac.signal }),
+    );
+    expect(isAbortError(abortedWait)).toBe(true);
+    const abortedKill = await captureKubikError(() =>
+      attached.killCommand(started2.id, { signal: ac.signal }),
+    );
+    expect(isAbortError(abortedKill)).toBe(true);
+
+    await sess.close();
+  });
+
+  it("cancels in-flight standalone getCommand() when signal aborts during pollDetached", async () => {
+    let releasePoll!: () => void;
+    const pollGate = new Promise<void>((resolve) => {
+      releasePoll = resolve;
+    });
+    let notifyPollStarted!: () => void;
+    const pollStarted = new Promise<void>((resolve) => {
+      notifyPollStarted = resolve;
+    });
+
+    const { adapters } = makeMockRegistry({
+      daytona: {
+        configured: true,
+        createSessionSandbox: async (spec) => ({
+          nativeId: `dt-abort-${spec.sessionId}`,
+          async exec() {
+            return { exitCode: 0, stdout: "", stderr: "", durationMs: 1 };
+          },
+          async startDetached() {
+            return { remoteCommandRef: "detached_abort_1" };
+          },
+          async pollDetached() {
+            notifyPollStarted();
+            await pollGate;
+            return {
+              status: "running",
+              stdoutChunk: "",
+              stderrChunk: "",
+              nextStdoutOffset: 0,
+              nextStderrOffset: 0,
+            };
+          },
+          async killDetached() {},
+          async writeFile() {},
+          async readFile() {
+            return new Uint8Array(0);
+          },
+          async uploadArchive() {},
+          async downloadArchive() {
+            return new Uint8Array(0);
+          },
+          async renewTtl() {
+            return { providerRenewed: false };
+          },
+          async kill() {},
+        }),
+      },
+    });
+
+    const kubik = createKubikClient({
+      adapters,
+      policy: { strategy: "fastest" },
+      pollIntervalMs: 1,
+    });
+    const sess = await kubik.sessions.create({ provider: "daytona" });
+    const started = await sess.startCommand("sleep 60");
+
+    const controller = new AbortController();
+    const pendingGet = sess.getCommand(started.id, { signal: controller.signal });
+    await pollStarted;
+    controller.abort();
+
+    const err = await captureKubikError(() => pendingGet);
+    expect(isAbortError(err)).toBe(true);
+
+    releasePoll();
+    await sess.close();
   });
 });

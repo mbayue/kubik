@@ -1,1 +1,1 @@
-export * from "kubik-sdk/providers/archive";
+export * from "@kubik-dev/sdk/providers/archive";

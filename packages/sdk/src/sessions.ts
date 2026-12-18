@@ -127,24 +127,27 @@ function createSessionFilesClient(
   };
 }
 
-function createCommandHandle(
+function createSessionCommandOps(
   transport: KubikTransport,
   pollConfig: PollConfig,
   sessionId: string,
-  started: SessionCommandStarted,
   byokHeaders: Record<string, string>,
-): SessionCommandHandle {
-  const commandId = started.commandId;
-  const basePath = `/v1/sessions/${encodeURIComponent(sessionId)}/commands/${encodeURIComponent(commandId)}`;
+) {
+  function commandBasePath(commandId: string): string {
+    return `/v1/sessions/${encodeURIComponent(sessionId)}/commands/${encodeURIComponent(commandId)}`;
+  }
 
-  async function fetchCommandDetail(opts?: {
-    afterSeq?: number;
-    timeoutMs?: number;
-    signal?: AbortSignal;
-  }): Promise<SessionCommandDetail> {
+  async function fetchCommandDetail(
+    commandId: string,
+    opts?: {
+      afterSeq?: number;
+      timeoutMs?: number;
+      signal?: AbortSignal;
+    },
+  ): Promise<SessionCommandDetail> {
     return await transport.requestJson<SessionCommandDetail>(
       "GET",
-      withAfterSeq(basePath, opts?.afterSeq),
+      withAfterSeq(commandBasePath(commandId), opts?.afterSeq),
       {
         headers: byokHeaders,
         timeoutMs: opts?.timeoutMs,
@@ -153,44 +156,86 @@ function createCommandHandle(
     );
   }
 
+  async function killCommandById(
+    commandId: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<SessionCommandKillResult> {
+    return await transport.requestJson<SessionCommandKillResult>(
+      "POST",
+      `${commandBasePath(commandId)}/kill`,
+      {
+        headers: byokHeaders,
+        signal: opts?.signal,
+        retrySafe: true,
+      },
+    );
+  }
+
+  async function waitCommandById(
+    commandId: string,
+    opts: SessionCommandWaitOptions = {},
+  ): Promise<SessionCommandDetail> {
+    const waitPollMs = Math.max(
+      0,
+      opts.pollIntervalMs ?? pollConfig.pollIntervalMs,
+    );
+    return await pollUntilTerminal<SessionLogEntry, SessionCommandDetail>({
+      fetchPage: (afterSeq, timeoutMs) =>
+        fetchCommandDetail(commandId, {
+          afterSeq,
+          timeoutMs,
+          signal: opts.signal,
+        }),
+      isTerminal: (detail) => isTerminalCommandStatus(detail.command.status),
+      timeoutMs: opts.timeoutMs ?? DEFAULT_SESSION_WAIT_TIMEOUT_MS,
+      pollIntervalMs: waitPollMs,
+      defaultRequestTimeoutMs: pollConfig.defaultRequestTimeoutMs,
+      timeoutMessage:
+        "Timed out waiting for Kubik session command completion",
+      signal: opts.signal,
+      onStdout: opts.onStdout,
+      onStderr: opts.onStderr,
+    });
+  }
+
+  return {
+    fetchCommandDetail,
+    killCommandById,
+    waitCommandById,
+  };
+}
+
+function createCommandHandle(
+  commandOps: ReturnType<typeof createSessionCommandOps>,
+  sessionId: string,
+  started: SessionCommandStarted,
+): SessionCommandHandle {
+  const commandId = started.commandId;
+  let currentStatus: SessionCommandStatus = started.status;
+
   return {
     id: commandId,
     sessionId,
     commandNumber: started.commandNumber,
+    get status() {
+      return currentStatus;
+    },
+    deduplicated: started.deduplicated,
 
-    get: (opts) => fetchCommandDetail(opts),
-
-    kill: (opts) =>
-      transport.requestJson<SessionCommandKillResult>(
-        "POST",
-        `${basePath}/kill`,
-        {
-          headers: byokHeaders,
-          signal: opts?.signal,
-          retrySafe: true,
-        },
-      ),
-
-    async wait(
-      opts: SessionCommandWaitOptions = {},
-    ): Promise<SessionCommandDetail> {
-      const waitPollMs = Math.max(
-        0,
-        opts.pollIntervalMs ?? pollConfig.pollIntervalMs,
-      );
-      return await pollUntilTerminal<SessionLogEntry, SessionCommandDetail>({
-        fetchPage: (afterSeq, timeoutMs) =>
-          fetchCommandDetail({ afterSeq, timeoutMs, signal: opts.signal }),
-        isTerminal: (detail) => isTerminalCommandStatus(detail.command.status),
-        timeoutMs: opts.timeoutMs ?? DEFAULT_SESSION_WAIT_TIMEOUT_MS,
-        pollIntervalMs: waitPollMs,
-        defaultRequestTimeoutMs: pollConfig.defaultRequestTimeoutMs,
-        timeoutMessage:
-          "Timed out waiting for Kubik session command completion",
-        signal: opts.signal,
-        onStdout: opts.onStdout,
-        onStderr: opts.onStderr,
-      });
+    async get(opts) {
+      const detail = await commandOps.fetchCommandDetail(commandId, opts);
+      currentStatus = detail.command.status;
+      return detail;
+    },
+    async kill(opts) {
+      const res = await commandOps.killCommandById(commandId, opts);
+      currentStatus = res.status;
+      return res;
+    },
+    async wait(opts) {
+      const detail = await commandOps.waitCommandById(commandId, opts);
+      currentStatus = detail.command.status;
+      return detail;
     },
   };
 }
@@ -204,6 +249,12 @@ function createSessionHandle(
 ): SessionHandle {
   const byokHeaders = buildByokHeaders(byok);
   const encodedId = encodeURIComponent(initialInfo._id);
+  const commandOps = createSessionCommandOps(
+    transport,
+    pollConfig,
+    initialInfo._id,
+    byokHeaders,
+  );
   let currentInfo: SessionInfo = { ...initialInfo };
 
   async function terminate(
@@ -297,14 +348,17 @@ function createSessionHandle(
           },
         },
       );
-      return createCommandHandle(
-        transport,
-        pollConfig,
-        currentInfo._id,
-        started,
-        byokHeaders,
-      );
+      return createCommandHandle(commandOps, currentInfo._id, started);
     },
+
+    getCommand: (commandId, opts) =>
+      commandOps.fetchCommandDetail(commandId, opts),
+
+    waitCommand: (commandId, opts) =>
+      commandOps.waitCommandById(commandId, opts),
+
+    killCommand: (commandId, opts) =>
+      commandOps.killCommandById(commandId, opts),
 
     files: createSessionFilesClient(transport, encodedId, byokHeaders),
 
