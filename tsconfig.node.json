@@ -24,6 +24,8 @@
     "vite.config.ts",
     "scripts/**/*.ts",
     "workers/api-proxy/src/handler.ts",
-    "workers/api-proxy/src/handler.test.ts"
+    "workers/api-proxy/src/handler.test.ts",
+    "workers/mcp/src/handler.ts",
+    "workers/mcp/src/handler.test.ts"
   ]
 }

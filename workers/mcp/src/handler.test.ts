@@ -1,0 +1,389 @@
+// @vitest-environment node
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { handleMcpWorkerRequest } from "./handler.ts";
+
+const API_ORIGIN = "https://bold-caiman-375.convex.site/";
+
+describe("kubik-mcp Cloudflare Worker handler", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("serves /health and root discovery metadata, and rejects unknown paths and unsupported /health methods", async () => {
+    const healthRes = await handleMcpWorkerRequest(
+      new Request("https://mcp.kubik.my.id/health", {
+        headers: { Host: "mcp.kubik.my.id" },
+      }),
+      { apiOrigin: API_ORIGIN },
+    );
+    expect(healthRes.status).toBe(200);
+    expect(healthRes.headers.get("strict-transport-security")).toBe(
+      "max-age=63072000; includeSubDomains",
+    );
+    expect(healthRes.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(await healthRes.json()).toMatchObject({
+      service: "kubik-mcp-server",
+      status: "ok",
+      mode: "remote",
+      transport: "streamable-http",
+      endpoint: "https://mcp.kubik.my.id",
+    });
+
+    const discoveryRes = await handleMcpWorkerRequest(
+      new Request("https://mcp.kubik.my.id/", {
+        method: "GET",
+        headers: { Host: "mcp.kubik.my.id", Accept: "application/json" },
+      }),
+      { apiOrigin: API_ORIGIN },
+    );
+    expect(discoveryRes.status).toBe(200);
+    expect(await discoveryRes.json()).toMatchObject({
+      endpoint: "https://mcp.kubik.my.id",
+      aliasEndpoint: "https://mcp.kubik.my.id/mcp",
+    });
+
+    const postHealth = await handleMcpWorkerRequest(
+      new Request("https://mcp.kubik.my.id/health", {
+        method: "POST",
+        headers: { Host: "mcp.kubik.my.id" },
+      }),
+      { apiOrigin: API_ORIGIN },
+    );
+    expect(postHealth.status).toBe(405);
+    expect(postHealth.headers.get("allow")).toBe("GET, HEAD");
+
+    const notFoundRes = await handleMcpWorkerRequest(
+      new Request("https://mcp.kubik.my.id/unknown", {
+        headers: { Host: "mcp.kubik.my.id" },
+      }),
+      { apiOrigin: API_ORIGIN },
+    );
+    expect(notFoundRes.status).toBe(404);
+  });
+
+  it("enforces ALLOWED_HOSTS, ALLOWED_ORIGINS, CORS preflight, and Bearer authentication", async () => {
+    const evilOrigin = await handleMcpWorkerRequest(
+      new Request("https://mcp.kubik.my.id/", {
+        method: "POST",
+        headers: {
+          Host: "mcp.kubik.my.id",
+          Origin: "https://evil.example",
+          Authorization: "Bearer kbk_test_1",
+        },
+        body: "{}",
+      }),
+      {
+        apiOrigin: API_ORIGIN,
+        allowedHosts: "mcp.kubik.my.id",
+        allowedOrigins: "mcp.kubik.my.id,kubik.my.id",
+      },
+    );
+    expect(evilOrigin.status).toBe(403);
+
+    const wrongHost = await handleMcpWorkerRequest(
+      new Request("https://wrong.example/", {
+        method: "POST",
+        headers: {
+          Host: "wrong.example",
+          Authorization: "Bearer kbk_test_1",
+        },
+        body: "{}",
+      }),
+      {
+        apiOrigin: API_ORIGIN,
+        allowedHosts: "mcp.kubik.my.id",
+        allowedOrigins: "mcp.kubik.my.id,kubik.my.id",
+      },
+    );
+    expect(wrongHost.status).toBe(403);
+
+    const preflight = await handleMcpWorkerRequest(
+      new Request("https://mcp.kubik.my.id/", {
+        method: "OPTIONS",
+        headers: {
+          Host: "mcp.kubik.my.id",
+          Origin: "https://kubik.my.id",
+        },
+      }),
+      {
+        apiOrigin: API_ORIGIN,
+        allowedHosts: "mcp.kubik.my.id",
+        allowedOrigins: "mcp.kubik.my.id,kubik.my.id",
+      },
+    );
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-origin")).toBe(
+      "https://kubik.my.id",
+    );
+    expect(preflight.headers.get("vary")).toContain("Origin");
+
+    const unauthRoot = await handleMcpWorkerRequest(
+      new Request("https://mcp.kubik.my.id/", {
+        method: "POST",
+        headers: {
+          Host: "mcp.kubik.my.id",
+          "Content-Type": "application/json",
+        },
+        body: "{}",
+      }),
+      { apiOrigin: API_ORIGIN },
+    );
+    expect(unauthRoot.status).toBe(401);
+    expect(unauthRoot.headers.get("www-authenticate")).toContain("Bearer");
+
+    const badFormatAlias = await handleMcpWorkerRequest(
+      new Request("https://mcp.kubik.my.id/mcp", {
+        method: "POST",
+        headers: {
+          Host: "mcp.kubik.my.id",
+          Authorization: "Basic abc123",
+          "Content-Type": "application/json",
+        },
+        body: "{}",
+      }),
+      { apiOrigin: API_ORIGIN },
+    );
+    expect(badFormatAlias.status).toBe(401);
+  });
+
+  it("serves Streamable HTTP JSON-RPC on / and /mcp with isolated per-request Bearer + BYOK forwarding and secret redaction", async () => {
+    const seenAuthHeaders: Array<string | null> = [];
+    const seenDaytonaByok: Array<string | null> = [];
+
+    const fetcherMock = vi.fn(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url;
+        const headers = new Headers(init?.headers);
+        seenAuthHeaders.push(headers.get("authorization"));
+        seenDaytonaByok.push(headers.get("x-kubik-daytona-key"));
+
+        if (url === "https://bold-caiman-375.convex.site/v1/providers") {
+          return new Response(
+            JSON.stringify({
+              providers: [
+                {
+                  providerId: "daytona",
+                  name: `Daytona ${headers.get("authorization")}`,
+                  kind: "cloud",
+                  status: "healthy",
+                  hourlyUsd: 0.08,
+                  billingModel: "per_second",
+                  medianBootMs: 420,
+                  medianExecMs: 85,
+                  activeLeases: 0,
+                  inCooldown: false,
+                  cooldownUntil: null,
+                  consecutiveInfraFailures: 0,
+                  capabilities: ["bash", "python"],
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+
+        if (url === "https://bold-caiman-375.convex.site/v1/sessions") {
+          return new Response(
+            JSON.stringify({
+              session: {
+                _id: "sess_worker_1",
+                _creationTime: 1,
+                source: "sdk",
+                visibility: "private",
+                status: "ready",
+                policyUsed: "fastest",
+                pinnedProvider: "daytona",
+                selectedProvider: "daytona",
+                isByok: true,
+                sandboxRef: "dt_worker_1",
+                bootMs: 300,
+                costUsd: 0,
+                settledCostUsd: null,
+                costSettled: false,
+                failureClass: null,
+                errorMessage: null,
+                cancelRequestedAt: null,
+                ttlSeconds: 3600,
+                ttlDeadlineAt: 1_700_003_600_000,
+                createdAt: 1,
+                readyAt: 301,
+                closedAt: null,
+              },
+              commands: [],
+              logs: [],
+              leases: [],
+              nextAfterSeq: 0,
+            }),
+            { status: 201, headers: { "Content-Type": "application/json" } },
+          );
+        }
+
+        if (
+          url === "https://bold-caiman-375.convex.site/v1/sessions/sess_worker_1"
+        ) {
+          return new Response(
+            JSON.stringify({
+              session: {
+                _id: "sess_worker_1",
+                _creationTime: 1,
+                source: "sdk",
+                visibility: "private",
+                status: "ready",
+                policyUsed: "fastest",
+                pinnedProvider: "daytona",
+                selectedProvider: "daytona",
+                isByok: true,
+                sandboxRef: "dt_worker_1",
+                bootMs: 300,
+                costUsd: 0,
+                settledCostUsd: null,
+                costSettled: false,
+                failureClass: null,
+                errorMessage: null,
+                cancelRequestedAt: null,
+                ttlSeconds: 3600,
+                ttlDeadlineAt: 1_700_003_600_000,
+                createdAt: 1,
+                readyAt: 301,
+                closedAt: null,
+              },
+              commands: [],
+              logs: [],
+              leases: [],
+              nextAfterSeq: 0,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+
+        return new Response(
+          JSON.stringify({ error: { code: "not_found", message: "missing", retryable: false } }),
+          { status: 404, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    ) as unknown as typeof fetch;
+
+    const callWorker = async (path: "/" | "/mcp", body: unknown, headers: Record<string, string>) => {
+      const res = await handleMcpWorkerRequest(
+        new Request(`https://mcp.kubik.my.id${path}`, {
+          method: "POST",
+          headers: {
+            Host: "mcp.kubik.my.id",
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+            "MCP-Protocol-Version": "2025-11-25",
+            ...headers,
+          },
+          body: JSON.stringify(body),
+        }),
+        { apiOrigin: API_ORIGIN, fetcher: fetcherMock },
+      );
+      return res;
+    };
+
+    const parseMcpResponse = async (res: Response): Promise<unknown> => {
+      const ct = res.headers.get("content-type") ?? "";
+      const raw = await res.text();
+      if (ct.includes("application/json")) {
+        return JSON.parse(raw);
+      }
+      const dataLines = raw
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).trim())
+        .filter((line) => line.length > 0 && line !== "[DONE]");
+      const last = dataLines[dataLines.length - 1];
+      if (!last) {
+        throw new Error(`No JSON-RPC payload found in response (${ct}): ${raw}`);
+      }
+      return JSON.parse(last);
+    };
+
+    // Initialize on root `/`
+    const initRoot = await callWorker(
+      "/",
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-11-25",
+          capabilities: {},
+          clientInfo: { name: "worker-test", version: "1.0.0" },
+        },
+      },
+      { Authorization: "Bearer kbk_worker_caller_a" },
+    );
+    expect(initRoot.status).toBe(200);
+    const initJson = (await parseMcpResponse(initRoot)) as {
+      result?: { serverInfo?: { name: string } };
+    };
+    expect(initJson.result?.serverInfo?.name).toBe("kubik-mcp-server");
+
+    // List tools on `/mcp` alias
+    const listAlias = await callWorker(
+      "/mcp",
+      { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+      { Authorization: "Bearer kbk_worker_caller_a" },
+    );
+    expect(listAlias.status).toBe(200);
+    const listJson = (await parseMcpResponse(listAlias)) as {
+      result?: { tools?: Array<{ name: string }> };
+    };
+    expect(listJson.result?.tools).toHaveLength(18);
+
+    // Call kubik_list_providers on `/` — verifies Bearer forwarded & secret scrubbed
+    const providersCall = await callWorker(
+      "/",
+      {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "kubik_list_providers",
+          arguments: { response_format: "json" },
+        },
+      },
+      { Authorization: "Bearer kbk_worker_caller_a" },
+    );
+    expect(providersCall.status).toBe(200);
+    const providersBody = await providersCall.text();
+    expect(providersBody).not.toContain("kbk_worker_caller_a");
+    expect(providersBody).toContain("[REDACTED]");
+
+    // Caller B sends BYOK header; ensure caller A earlier had null BYOK
+    const sessionCall = await callWorker(
+      "/",
+      {
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: {
+          name: "kubik_create_session",
+          arguments: { provider: "daytona", response_format: "json" },
+        },
+      },
+      {
+        Authorization: "Bearer kbk_worker_caller_b",
+        "X-Kubik-Daytona-Key": "dtn_caller_b_secret",
+      },
+    );
+    expect(sessionCall.status).toBe(200);
+    const sessionJson = (await parseMcpResponse(sessionCall)) as {
+      result?: { structuredContent?: { session?: { _id: string } } };
+    };
+    expect(sessionJson.result?.structuredContent?.session?._id).toBe(
+      "sess_worker_1",
+    );
+
+    expect(seenAuthHeaders[0]).toBe("Bearer kbk_worker_caller_a");
+    expect(seenDaytonaByok[0]).toBeNull();
+    expect(seenAuthHeaders[1]).toBe("Bearer kbk_worker_caller_b");
+    expect(seenDaytonaByok[1]).toBe("dtn_caller_b_secret");
+  });
+});
