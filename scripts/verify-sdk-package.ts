@@ -194,32 +194,41 @@ const fetchMock = async (input, init) => {
   );
 };
 
+const asyncDisposeSymbol = Symbol.asyncDispose ?? Symbol.for("Symbol.asyncDispose");
 {
-  await using remote = createRemoteKubikClient({
+  const remote = createRemoteKubikClient({
     baseUrl: "https://kubik.example",
     apiKey: "kbk_cleanroom",
     fetch: fetchMock,
     retryBaseDelayMs: 1,
     onRetry: (ev) => retryEvents.push(ev),
   });
-  assert.deepEqual(await remote.providers(), []);
-  assert.equal(attempts, 2);
-  assert.equal(retryEvents.length, 1);
+  try {
+    assert.deepEqual(await remote.providers(), []);
+    assert.equal(attempts, 2);
+    assert.equal(retryEvents.length, 1);
 
-  const ac = new AbortController();
-  ac.abort();
-  await assert.rejects(() => remote.providers({ signal: ac.signal }), (err) => isAbortError(err));
+    const ac = new AbortController();
+    ac.abort();
+    await assert.rejects(() => remote.providers({ signal: ac.signal }), (err) => isAbortError(err));
 
-  await remote.sessions.create();
+    await remote.sessions.create();
+  } finally {
+    await remote[asyncDisposeSymbol]();
+  }
 }
 assert.equal(closed, 1);
 
-await using standalone = createStandaloneClient({ env: {} });
-const standaloneProviders = await standalone.providers();
-assert.equal(standaloneProviders.length, 4);
-assert.equal(standaloneProviders.every((p) => p.status === "unconfigured"), true);
-const closeSummary = await standalone.closeAll();
-assert.deepEqual(closeSummary, { closedSessions: 0, killedRuns: 0, errors: [] });
+const standalone = createStandaloneClient({ env: {} });
+try {
+  const standaloneProviders = await standalone.providers();
+  assert.equal(standaloneProviders.length, 4);
+  assert.equal(standaloneProviders.every((p) => p.status === "unconfigured"), true);
+  const closeSummary = await standalone.closeAll();
+  assert.deepEqual(closeSummary, { closedSessions: 0, killedRuns: 0, errors: [] });
+} finally {
+  await standalone[asyncDisposeSymbol]();
+}
 
 const unified = createKubikClient({ env: {} });
 assert.equal((await unified.providers()).length, 4);
