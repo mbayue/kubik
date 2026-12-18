@@ -1,7 +1,7 @@
 "use node";
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { raceCreateWithDeadline } from "kubik-sdk/providers/deadline";
+import { raceCreateWithDeadline } from "@kubik-dev/sdk/providers/deadline";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import type { ActionCtx } from "../_generated/server";

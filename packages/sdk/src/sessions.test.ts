@@ -15,7 +15,7 @@ import {
   makeSessionLog,
 } from "./testHelpers.js";
 
-describe("kubik-sdk sessions", () => {
+describe("@kubik-dev/sdk sessions", () => {
   it("supports kubik.sessions lifecycle, await using auto-close, 404/409 dispose safety, and rethrows unexpected dispose errors", async () => {
     const baseSession = makeSessionInfo({
       _id: "sess_sdk_1",
@@ -292,6 +292,17 @@ describe("kubik-sdk sessions", () => {
             429,
           );
         }
+        if (startCount === 4) {
+          return jsonRes(
+            {
+              commandId: "cmd_det_1",
+              commandNumber: 1,
+              status: "succeeded",
+              deduplicated: true,
+            },
+            200,
+          );
+        }
         return jsonRes(
           {
             commandId: "cmd_det_1",
@@ -342,6 +353,8 @@ describe("kubik-sdk sessions", () => {
     const session = await kubik.sessions.create({ provider: "blaxel" });
     const cmd = await session.startCommand("npm run e2e", { cwd: "/tmp" });
     expect(cmd.id).toBe("cmd_det_1");
+    expect(cmd.status).toBe("running");
+    expect(cmd.deduplicated).toBe(false);
 
     const stdoutChunks: string[] = [];
     const stderrChunks: string[] = [];
@@ -380,6 +393,12 @@ describe("kubik-sdk sessions", () => {
     expect(cmdTimeoutErr.message).toBe(
       "Timed out waiting for Kubik session command completion",
     );
+
+    const dedupCmd = await session.startCommand("npm run e2e", {
+      idempotencyKey: "k-det-1",
+    });
+    expect(dedupCmd.status).toBe("succeeded");
+    expect(dedupCmd.deduplicated).toBe(true);
 
     // Drains >500 log entries cleanly on terminal SessionCommandHandle.wait().
     const cmdBatch1 = Array.from({ length: 500 }, (_, i) =>
@@ -1083,5 +1102,143 @@ describe("kubik-sdk sessions", () => {
       await scopedClient.sessions.create();
     }
     expect(disposedOwned).toBe(true);
+  });
+
+  it("supports getCommand, waitCommand, and killCommand directly on SessionHandle after sessions.attach()", async () => {
+    let pollCount = 0;
+    const requestedUrls: string[] = [];
+
+    const { fetchMock } = makeFetchMock((req) => {
+      requestedUrls.push(`${req.method} ${new URL(req.url).pathname}${new URL(req.url).search}`);
+      if (req.method === "GET" && req.url.endsWith("/v1/sessions/sess_attach_cmd")) {
+        return jsonRes({
+          session: makeSessionInfo({ _id: "sess_attach_cmd" }),
+          commands: [],
+          logs: [],
+          leases: [],
+          nextAfterSeq: 0,
+        });
+      }
+      if (
+        req.method === "GET" &&
+        req.url.includes("/v1/sessions/sess_attach_cmd/commands/cmd_missing")
+      ) {
+        return jsonRes(
+          { error: { code: "not_found", message: "Command not found", retryable: false } },
+          404,
+        );
+      }
+      if (
+        req.method === "GET" &&
+        req.url.includes("/v1/sessions/sess_attach_cmd/commands/cmd_attach_1")
+      ) {
+        pollCount += 1;
+        if (pollCount <= 2) {
+          return jsonRes({
+            command: makeSessionCommandInfo({
+              _id: "cmd_attach_1",
+              sessionId: "sess_attach_cmd",
+              status: "running",
+            }),
+            logs: [
+              makeSessionLog(4, "stdout", "part1\n", {
+                sessionId: "sess_attach_cmd",
+                commandId: "cmd_attach_1",
+              }),
+            ],
+            nextAfterSeq: 4,
+          });
+        }
+        return jsonRes({
+          command: makeSessionCommandInfo({
+            _id: "cmd_attach_1",
+            sessionId: "sess_attach_cmd",
+            status: "succeeded",
+            exitCode: 0,
+          }),
+          logs: [
+            makeSessionLog(5, "stderr", "err1\n", {
+              sessionId: "sess_attach_cmd",
+              commandId: "cmd_attach_1",
+            }),
+          ],
+          nextAfterSeq: 5,
+        });
+      }
+      if (
+        req.method === "POST" &&
+        req.url.endsWith("/v1/sessions/sess_attach_cmd/commands/cmd_attach_2/kill")
+      ) {
+        return jsonRes({
+          commandId: "cmd_attach_2",
+          status: "killed",
+          alreadyTerminal: false,
+        });
+      }
+      return jsonRes(
+        { error: { code: "not_found", message: "missing", retryable: false } },
+        404,
+      );
+    });
+
+    const kubik = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_attach_cmd",
+      fetch: fetchMock,
+      maxRetries: 0,
+      pollIntervalMs: 1,
+    });
+
+    const attached = await kubik.sessions.attach("sess_attach_cmd", {
+      byok: { instaboxApiKey: "ibk_attach_cmd" },
+    });
+
+    const snap = await attached.getCommand("cmd_attach_1", { afterSeq: 3 });
+    expect(snap.command.status).toBe("running");
+    expect(snap.logs).toHaveLength(1);
+    expect(snap.nextAfterSeq).toBe(4);
+
+    const out: string[] = [];
+    const errOut: string[] = [];
+    const waited = await attached.waitCommand("cmd_attach_1", {
+      onStdout: (c) => out.push(c),
+      onStderr: (c) => errOut.push(c),
+      timeoutMs: 2_000,
+    });
+    expect(waited.command.status).toBe("succeeded");
+    expect(out).toEqual(["part1\n"]);
+    expect(errOut).toEqual(["err1\n"]);
+
+    const killed = await attached.killCommand("cmd_attach_2");
+    expect(killed).toEqual({
+      commandId: "cmd_attach_2",
+      status: "killed",
+      alreadyTerminal: false,
+    });
+
+    const missingErr = await captureKubikError(() =>
+      attached.getCommand("cmd_missing"),
+    );
+    expect(missingErr.status).toBe(404);
+    expect(missingErr.code).toBe("not_found");
+
+    const ac = new AbortController();
+    ac.abort();
+    const abortedGet = await captureKubikError(() =>
+      attached.getCommand("cmd_attach_1", { signal: ac.signal }),
+    );
+    expect(isAbortError(abortedGet)).toBe(true);
+    const abortedWait = await captureKubikError(() =>
+      attached.waitCommand("cmd_attach_1", { signal: ac.signal }),
+    );
+    expect(isAbortError(abortedWait)).toBe(true);
+    const abortedKill = await captureKubikError(() =>
+      attached.killCommand("cmd_attach_2", { signal: ac.signal }),
+    );
+    expect(isAbortError(abortedKill)).toBe(true);
+
+    expect(requestedUrls).toContain(
+      "GET /v1/sessions/sess_attach_cmd/commands/cmd_attach_1?afterSeq=3",
+    );
   });
 });

@@ -1,4 +1,4 @@
-# kubik-sdk
+# @kubik-dev/sdk
 
 Unified cloud sandbox router, parallel provider race runner, and 1h+ stateful session SDK across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), and [Boxd](https://boxd.sh/).
 
@@ -10,12 +10,12 @@ Use `createKubikClient(...)` in either mode with the exact same interface:
 ## Installation
 
 ```bash
-npm install kubik-sdk
+npm install @kubik-dev/sdk
 # or
-bun add kubik-sdk
+bun add @kubik-dev/sdk
 ```
 
-In **Remote mode**, no extra packages are needed, and browser or edge workers can import from `kubik-sdk/remote` to exclude standalone adapter code from their bundle. In **Standalone mode** (import from `kubik-sdk` or `kubik-sdk/standalone`), install the official SDK(s) for the cloud providers you enable:
+In **Remote mode**, no extra packages are needed, and browser or edge workers can import from `@kubik-dev/sdk/remote` to exclude standalone adapter code from their bundle. In **Standalone mode** (import from `@kubik-dev/sdk` or `@kubik-dev/sdk/standalone`), install the official SDK(s) for the cloud providers you enable:
 
 ```bash
 npm install @daytonaio/sdk @blaxel/core @insforge/instabox-sdk @boxd-sh/sdk
@@ -23,15 +23,15 @@ npm install @daytonaio/sdk @blaxel/core @insforge/instabox-sdk @boxd-sh/sdk
 
 ### Package Entrypoints
 
-- **Stable public entrypoints:** `kubik-sdk`, `kubik-sdk/remote`, `kubik-sdk/standalone`, and `kubik-sdk/routing`.
-- **Provider-adapter subpaths:** `kubik-sdk/providers/*` are exported for runtime adapter integrations (such as Kubik's own Convex server wrappers) and may evolve alongside upstream provider SDK changes.
+- **Stable public entrypoints:** `@kubik-dev/sdk`, `@kubik-dev/sdk/remote`, `@kubik-dev/sdk/standalone`, and `@kubik-dev/sdk/routing`.
+- **Provider-adapter subpaths:** `@kubik-dev/sdk/providers/*` are exported for runtime adapter integrations (such as Kubik's own Convex server wrappers) and may evolve alongside upstream provider SDK changes.
 
 ## Quick Start: Standalone Mode (No Convex)
 
 Set provider keys in the environment (`DAYTONA_API_KEY`, `BL_API_KEY` + `BL_WORKSPACE`, `INSTABOX_API_KEY`, `BOXD_API_KEY`) or pass them via `credentials`:
 
 ```ts
-import { createKubikClient } from "kubik-sdk";
+import { createKubikClient } from "@kubik-dev/sdk";
 
 await using kubik = createKubikClient({
   policy: { strategy: "fastest" }, // "fastest" | "cheapest" | "failover_chain"
@@ -55,7 +55,7 @@ console.log(run.run.status, run.run.costUsd);
 ## Quick Start: Remote Mode (Convex)
 
 ```ts
-import { createKubikClient } from "kubik-sdk";
+import { createKubikClient } from "@kubik-dev/sdk";
 
 await using kubik = createKubikClient({
   baseUrl: process.env.KUBIK_HTTP_URL!,
@@ -118,7 +118,7 @@ console.log("Fastest:", summary.fastestProviderId, "Cheapest:", summary.cheapest
 ## Typed Error Handling
 
 ```ts
-import { isAbortError, KubikError } from "kubik-sdk";
+import { isAbortError, KubikError } from "@kubik-dev/sdk";
 
 try {
   await kubik.run({ command: "echo ok" });

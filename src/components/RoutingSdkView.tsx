@@ -112,7 +112,7 @@ export function RoutingSdkView({
 
   const operatorCliSnippet = `npx convex run apiKeys:internalCreateApiKey '{"name":"prod-agent","scopes":["runs","sessions"]}'`;
 
-  const tsRunsSnippet = `import { createKubikClient } from "kubik-sdk";
+  const tsRunsSnippet = `import { createKubikClient } from "@kubik-dev/sdk";
 
 const kubik = createKubikClient({
   baseUrl: "${httpBaseUrl}",
@@ -138,7 +138,7 @@ const race = await kubik.race({
 });
 console.log("Race ID:", race.raceId);`;
 
-  const tsSessionsSnippet = `import { createKubikClient } from "kubik-sdk";
+  const tsSessionsSnippet = `import { createKubikClient } from "@kubik-dev/sdk";
 
 const kubik = createKubikClient({
   baseUrl: "${httpBaseUrl}",
@@ -467,7 +467,7 @@ console.log("Exit:", done.command.exitCode);`;
             ) : apiKeys.length === 0 ? (
               <EmptyState
                 title="No API keys created yet"
-                description="Generate an API key above to authenticate external kubik-sdk or HTTP clients against this workspace."
+                description="Generate an API key above to authenticate external @kubik-dev/sdk or HTTP clients against this workspace."
                 className="flex flex-col items-start gap-1.5 py-2"
               />
             ) : (

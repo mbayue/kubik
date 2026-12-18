@@ -1,7 +1,7 @@
 import {
   isProviderConfiguredWithEnv,
   PROVIDER_CATALOG,
-} from "kubik-sdk/providers/catalog";
+} from "@kubik-dev/sdk/providers/catalog";
 import { env } from "../_generated/server";
 import type {
   ProviderCredentials,

@@ -253,6 +253,8 @@ export interface SessionCommandHandle {
   readonly id: string;
   readonly sessionId: string;
   readonly commandNumber: number;
+  readonly status: SessionCommandStatus;
+  readonly deduplicated: boolean;
   get(opts?: {
     afterSeq?: number;
     signal?: AbortSignal;
@@ -274,6 +276,18 @@ export interface SessionHandle {
     command: string,
     opts?: SessionStartCommandOptions,
   ): Promise<SessionCommandHandle>;
+  getCommand(
+    commandId: string,
+    opts?: { afterSeq?: number; signal?: AbortSignal },
+  ): Promise<SessionCommandDetail>;
+  waitCommand(
+    commandId: string,
+    opts?: SessionCommandWaitOptions,
+  ): Promise<SessionCommandDetail>;
+  killCommand(
+    commandId: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<SessionCommandKillResult>;
   readonly files: SessionFilesClient;
   renewTtl(
     ttlSeconds: number,

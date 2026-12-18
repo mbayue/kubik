@@ -805,7 +805,7 @@ export function MissionControl({
             ) : sessions.length === 0 ? (
               <EmptyState
                 title="No stateful sessions yet"
-                description="Click Launch demo session (2m) to boot a 2-minute real cloud session, or connect via kubik.sessions in kubik-sdk."
+                description="Click Launch demo session (2m) to boot a 2-minute real cloud session, or connect via kubik.sessions in @kubik-dev/sdk."
                 actionLabel="Launch demo session (2m)"
                 onAction={() => {
                   void handleLaunchDemoSession();

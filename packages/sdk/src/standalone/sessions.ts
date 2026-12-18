@@ -433,6 +433,7 @@ export function createStandaloneSessionsNamespace(
   function createCommandHandle(
     stored: StoredSession,
     cmdInfo: SessionCommandInfo,
+    deduplicated = false,
   ): SessionCommandHandle {
     async function pollAndReadDetail(opts?: {
       afterSeq?: number;
@@ -508,6 +509,10 @@ export function createStandaloneSessionsNamespace(
       id: cmdInfo._id,
       sessionId: stored.info._id,
       commandNumber: cmdInfo.commandNumber,
+      get status() {
+        return cmdInfo.status;
+      },
+      deduplicated,
 
       get: (opts) => {
         throwIfAborted(opts?.signal);
@@ -563,6 +568,22 @@ export function createStandaloneSessionsNamespace(
         });
       },
     };
+  }
+
+  function requireStoredCommand(
+    stored: StoredSession,
+    commandId: string,
+  ): SessionCommandInfo {
+    const cmdInfo = stored.commandIndex.get(commandId);
+    if (!cmdInfo) {
+      throw new KubikError(
+        404,
+        "not_found",
+        "Session command not found",
+        false,
+      );
+    }
+    return cmdInfo;
   }
 
   function buildSessionHandle(stored: StoredSession): SessionHandle {
@@ -765,7 +786,7 @@ export function createStandaloneSessionsNamespace(
             ? stored.commandIndex.get(existingCmdId)
             : undefined;
           if (existingCmd) {
-            return createCommandHandle(stored, existingCmd);
+            return createCommandHandle(stored, existingCmd, true);
           }
         }
 
@@ -851,7 +872,34 @@ export function createStandaloneSessionsNamespace(
             cmdId,
           );
         }
-        return createCommandHandle(stored, cmdInfo);
+        return createCommandHandle(stored, cmdInfo, false);
+      },
+
+      async getCommand(
+        commandId: string,
+        opts?: { afterSeq?: number; signal?: AbortSignal },
+      ): Promise<SessionCommandDetail> {
+        throwIfAborted(opts?.signal);
+        const cmdInfo = requireStoredCommand(stored, commandId);
+        return await createCommandHandle(stored, cmdInfo).get(opts);
+      },
+
+      async waitCommand(
+        commandId: string,
+        opts?: SessionCommandWaitOptions,
+      ): Promise<SessionCommandDetail> {
+        throwIfAborted(opts?.signal);
+        const cmdInfo = requireStoredCommand(stored, commandId);
+        return await createCommandHandle(stored, cmdInfo).wait(opts);
+      },
+
+      async killCommand(
+        commandId: string,
+        opts?: { signal?: AbortSignal },
+      ): Promise<SessionCommandKillResult> {
+        throwIfAborted(opts?.signal);
+        const cmdInfo = requireStoredCommand(stored, commandId);
+        return await createCommandHandle(stored, cmdInfo).kill(opts);
       },
 
       files,

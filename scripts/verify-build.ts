@@ -134,7 +134,7 @@ if (fs.existsSync(sdkDistDir)) {
   const standaloneEntry = path.join(sdkDistDir, "standalone/index.js");
   if (!fs.existsSync(remoteEntry) || !fs.existsSync(standaloneEntry)) {
     throw new Error(
-      "Missing built kubik-sdk subpath bundles (remote.js / standalone/index.js)",
+      "Missing built @kubik-dev/sdk subpath bundles (remote.js / standalone/index.js)",
     );
   }
 

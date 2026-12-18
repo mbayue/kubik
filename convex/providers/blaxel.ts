@@ -7,7 +7,7 @@ import {
   type BlaxelSandboxLike,
   type BlaxelSdkFactory,
   type BlaxelSdkLike,
-} from "kubik-sdk/providers/blaxel";
+} from "@kubik-dev/sdk/providers/blaxel";
 import { env } from "../_generated/server";
 import type { SandboxProviderAdapter } from "./adapter";
 

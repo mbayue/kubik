@@ -11,7 +11,7 @@ import {
   type BoxdClientLike,
   type BoxdExecStreamLike,
   type ResolvedBoxdCredentials,
-} from "kubik-sdk/providers/boxd";
+} from "@kubik-dev/sdk/providers/boxd";
 import { env } from "../_generated/server";
 import type { SandboxProviderAdapter } from "./adapter";
 

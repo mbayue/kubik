@@ -325,7 +325,7 @@ export function LandingPage({
   ];
 
   const httpBaseUrl = getConvexHttpBaseUrl();
-  const sdkSnippet = `import { createKubikClient } from "kubik-sdk";
+  const sdkSnippet = `import { createKubikClient } from "@kubik-dev/sdk";
 
 const kubik = createKubikClient({
   baseUrl: "${httpBaseUrl}",
@@ -1344,7 +1344,7 @@ const result = await kubik.run({
           >
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-2.5">
               <span className="font-mono text-[13px] font-medium">
-                kubik-sdk quickstart
+                @kubik-dev/sdk quickstart
               </span>
               <button
                 type="button"

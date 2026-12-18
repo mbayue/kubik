@@ -1,1 +1,1 @@
-export * from "kubik-sdk/providers/utf8";
+export * from "@kubik-dev/sdk/providers/utf8";

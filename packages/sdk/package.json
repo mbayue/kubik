@@ -1,10 +1,13 @@
 {
-  "name": "kubik-sdk",
-  "version": "0.2.0",
+  "name": "@kubik-dev/sdk",
+  "version": "0.3.0",
   "description": "Unified cloud sandbox router, race runner, and 1h+ stateful session SDK for Daytona, Blaxel, InstaBox, and Boxd (standalone or Convex-backed).",
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
+  "publishConfig": {
+    "access": "public"
+  },
   "homepage": "https://kubik.my.id",
   "repository": {
     "type": "git",

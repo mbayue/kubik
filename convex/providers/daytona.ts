@@ -7,7 +7,7 @@ import {
   type DaytonaFsLike,
   type DaytonaProcessLike,
   type DaytonaSandboxLike,
-} from "kubik-sdk/providers/daytona";
+} from "@kubik-dev/sdk/providers/daytona";
 import { env } from "../_generated/server";
 import type { SandboxProviderAdapter } from "./adapter";
 
