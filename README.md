@@ -263,5 +263,5 @@ vercel domains add kubik.my.id
   - [ADR 0003](docs/adr/0003-zero-login-public-demo-with-session-byok-and-budget-guardrails.md): Zero-login demo with session BYOK and budget guardrails
   - [ADR 0004](docs/adr/0004-direct-provider-sdks-over-convex-sandbox-components.md): Direct Provider SDKs over sandbox components
   - [ADR 0005](docs/adr/0005-first-class-stateful-sessions-with-detached-polling-and-scoped-keys.md): First-class stateful Sessions with detached polling and scoped keys
-  - [ADR 0006](docs/adr/0006-mode-b-plus-owner-isolation-and-visibility.md): Mode B+ owner isolation and visibility
+  - [ADR 0006](docs/adr/0006-mode-b-plus-owner-isolation-and-visibility.md): Owner isolation and visibility
   - [ADR 0007](docs/adr/0007-kubik-mcp-server-and-open-core-tooling-boundary.md): Kubik MCP Server (`@kubik-dev/mcp`) and open-core tooling boundary

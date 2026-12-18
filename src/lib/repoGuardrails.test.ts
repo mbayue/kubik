@@ -9,12 +9,14 @@ import {
   DEFAULT_SESSION_WAIT_TIMEOUT_MS,
   DEFAULT_WAIT_TIMEOUT_MS,
 } from "../../packages/sdk/src/index";
+import { REMOTE_BYOK_ENV_VARS } from "../../packages/mcp/src/config";
 import {
   CHARACTER_LIMIT as MCP_CHARACTER_LIMIT,
   MAX_INLINE_FILE_WRITE_BYTES,
   SERVER_NAME as MCP_SERVER_NAME,
 } from "../../packages/mcp/src/constants";
 import { getDocsPages } from "./docsContent";
+import { parseDocPath } from "./docsRoutes";
 import { isPlainLeftClick } from "./navigation";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
@@ -249,6 +251,7 @@ describe("repoGuardrails", () => {
     expect(setupRow?.[2]).toMatch(/^No\b/);
 
     const mcpGuide = JSON.stringify(bySlug.get("mcp"));
+    const mcpReadme = readRepoFile("packages/mcp/README.md");
     expect(mcpGuide).toContain(MCP_SERVER_NAME);
     expect(mcpGuide).toContain("https://mcp.kubik.my.id");
     expect(mcpGuide).toContain("npx -y @kubik-dev/mcp");
@@ -258,6 +261,81 @@ describe("repoGuardrails", () => {
     expect(mcpGuide).toContain("ALLOWED_ORIGINS");
     expect(mcpGuide).toContain(String(MCP_CHARACTER_LIMIT));
     expect(mcpGuide).toContain(`${Math.round(MAX_INLINE_FILE_WRITE_BYTES / (1024 * 1024))} MiB`);
+    for (const envVar of REMOTE_BYOK_ENV_VARS) {
+      expect(mcpGuide, `/docs/mcp must document ${envVar}`).toContain(envVar);
+      expect(mcpReadme, `packages/mcp/README.md must document ${envVar}`).toContain(
+        envVar,
+      );
+    }
+  });
+
+  it("keeps /docs links valid, package licenses owned by Kubik, and copy free of internal jargon", () => {
+    const docLinkFiles = [
+      ...collectSourceFiles("src"),
+      ...collectSourceFiles("workers/api-proxy/src"),
+      ...collectSourceFiles("workers/mcp/src"),
+      ...collectSourceFiles("packages/sdk/src"),
+      ...collectSourceFiles("packages/mcp/src"),
+      "README.md",
+      "packages/sdk/README.md",
+      "packages/mcp/README.md",
+    ];
+    const docsPathPattern =
+      /(?<![A-Za-z0-9._-])(?:https:\/\/kubik\.my\.id)?\/docs\/([A-Za-z0-9_-]+)/g;
+    for (const relPath of docLinkFiles) {
+      const content = readRepoFile(relPath);
+      for (const match of content.matchAll(docsPathPattern)) {
+        const slug = match[1];
+        expect(
+          parseDocPath(`/docs/${slug}`).notFoundSlug,
+          `${relPath} references unknown docs path /docs/${slug}`,
+        ).toBeNull();
+      }
+    }
+
+    const jargonScanFiles = [
+      ...collectSourceFiles("src"),
+      ...collectSourceFiles("workers/api-proxy/src"),
+      ...collectSourceFiles("workers/mcp/src"),
+      "README.md",
+      "packages/sdk/README.md",
+      "packages/mcp/README.md",
+    ];
+    const forbiddenCopyPatterns: ReadonlyArray<{ label: string; rx: RegExp }> =
+      [
+        { label: "Mode B+", rx: /Mode B\+/ },
+        { label: "Official SaaS", rx: /Official SaaS/ },
+        { label: "compatibility alias", rx: /compatibility alias/ },
+        { label: "bold-caiman-375", rx: /bold-caiman-375/ },
+        { label: "sandbox backends", rx: /sandbox backends/i },
+        { label: "background jobs", rx: /background jobs/i },
+        { label: "Selection strategies", rx: /Selection strategies/i },
+      ];
+    for (const relPath of jargonScanFiles) {
+      const content = readRepoFile(relPath);
+      for (const { label, rx } of forbiddenCopyPatterns) {
+        expect(
+          content,
+          `${relPath} must not contain internal/banned term "${label}"`,
+        ).not.toMatch(rx);
+      }
+    }
+
+    for (const licenseRel of [
+      "LICENSE.txt",
+      "packages/sdk/LICENSE.txt",
+      "packages/mcp/LICENSE.txt",
+    ]) {
+      const license = readRepoFile(licenseRel);
+      expect(
+        license,
+        `${licenseRel} must include Kubik copyright notice`,
+      ).toContain("Copyright 2026 Kubik Contributors (mbayue/kubik)");
+      expect(
+        license,
+        `${licenseRel} must not contain upstream Convex copyright notice`,
+      ).not.toContain("Convex, Inc.");
+    }
   });
 
   it("preserves modifier/middle clicks on SPA navigation links via isPlainLeftClick", () => {

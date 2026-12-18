@@ -28,6 +28,7 @@
     "mcp:verify": "bun scripts/verify-mcp-package.ts",
     "verify:build": "bun scripts/verify-build.ts",
     "check": "bun run sdk:build && bun run mcp:build && bun run typecheck && bun run lint:eslint && bun run test && bun run build:vite && bun run verify:build",
+    "check:ci": "bun run check && bun run mcp:smoke && bun run sdk:verify && bun run mcp:verify && npm --prefix workers/api-proxy run build && npm --prefix workers/mcp run build",
     "preview": "vite preview"
   },
   "dependencies": {
