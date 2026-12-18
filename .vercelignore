@@ -9,11 +9,11 @@ dist-ssr
 .env*.local
 .agents
 .claude
-.scratch
-opendesign
-docs
-logs
-workers
+/.scratch
+/opendesign
+/docs
+/logs
+/workers
 *.log
 .vscode
 .idea

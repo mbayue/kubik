@@ -26,10 +26,10 @@ work.
 
 ## Non-discoverable environment gotchas
 
-- **Workspace packages (`packages/sdk/src/`, `packages/mcp/src/`):** Rebuild and verify with `bun run sdk:build`, `bun run mcp:build`, `bun run sdk:verify`, `bun run mcp:smoke`, `bun run mcp:verify`, and `npx convex dev --once` (or `bun run check:ci` before a PR). `workers/mcp` links local `packages/{sdk,mcp}/dist` (gitignored), so both must be built before `npx cf build` or `deploy`.
+- **Workspace packages (`packages/sdk/src/`, `packages/mcp/src/`):** For `packages/sdk/src/` changes, run `bun run sdk:build`, `bun run sdk:verify`, and `npx convex dev --once` (mandatory so Convex re-bundles `@kubik-dev/sdk/dist`). For `packages/mcp/src/` changes, run `bun run mcp:build`, `bun run mcp:smoke`, and `bun run mcp:verify`. Run `bun run check:ci` before opening a PR; `workers/mcp` links local `packages/{sdk,mcp}/dist` (gitignored), so both must be built before `npx cf build` or `deploy`.
 - **TypeScript 6 CLI path:** Under `"typescript": "npm:@typescript/typescript6@^6.0.2"`, Node CLI scripts must invoke `node_modules/typescript/lib/tsc.js` rather than `bin/tsc`.
 - **Live provider gate:** `scripts/smoke-sessions.ts` validates real HTTP/session/relay behavior across configured Providers when `.env.convex` keys are loaded.
 - **Cloudflare Workers (`workers/api-proxy/`, `workers/mcp/`):** Run `npm` and `npx cf` with Node (`cloudflare.config.ts` is unsupported on Bun).
-- **Production deploy parity:** Changes in `convex/` or `packages/sdk/src/` require Convex prod deploy (`bold-caiman-375`); `workers/api-proxy/` and `workers/mcp/` require `npx cf deploy`; `src/` or `vercel.json` requires Vercel prod deploy.
-- **Windows Convex CLI scripts:** Invoke `node node_modules/convex/bin/main.js` directly in scripts so JSON arguments bypass `npx`/`cmd.exe` quoting issues; pass `-y` for non-interactive `deploy` after explicit production confirmation.
+- **Production deploy parity:** Changes in `convex/` or `packages/sdk/src/` require Convex prod deploy (`bold-caiman-375`; confirm target `bold-caiman-375` and obtain fresh explicit production consent before running `node node_modules/convex/bin/main.js deploy -y`); `workers/api-proxy/` and `workers/mcp/` require `npx cf deploy`; `src/` or `vercel.json` requires Vercel prod deploy.
+- **Windows Convex CLI scripts:** Invoke `node node_modules/convex/bin/main.js` directly in scripts so JSON arguments bypass `npx`/`cmd.exe` quoting issues.
 - **GitHub CLI on Windows:** Use `gh` CLI (and `gh event listen` when waiting on PR reviews) instead of the `github` MCP server, which fails on Windows with `Mcp-Param-repo` header mismatches.

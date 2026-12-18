@@ -20,7 +20,7 @@ export function getProvidersDocPage(): DocPage {
           },
           {
             kind: "table",
-            caption: "Verified provider defaults from convex/providers/registry.ts",
+            caption: "Verified provider defaults from packages/sdk/src/providers/catalog.ts",
             columns: ["Provider ID", "SDK package", "Default size", "Rate & billing model", "Capabilities"],
             rows: [
               [

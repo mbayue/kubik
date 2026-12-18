@@ -14,13 +14,14 @@ describe("kubik-mcp server (sessions, commands, files)", () => {
   it("handles full Session lifecycle, pagination, detached Session Commands, inline files, scrubbing, and cancellation", async () => {
     let seenCreateByok: unknown;
     let seenCloseMode: "close" | "kill" | null = null;
+    let killedCmdCall: { sessionId: string; commandId: string } | null = null;
     let seenAbortSignalAborted = false;
     let notifyRunStarted!: () => void;
     const runStarted = new Promise<void>((resolve) => {
       notifyRunStarted = resolve;
     });
     const writtenFiles = new Map<string, Uint8Array>();
-    const longSessions = Array.from({ length: 5 }, (_, i) =>
+    const longSessions = Array.from({ length: 6 }, (_, i) =>
       makeSessionInfo({
         _id: `sess_p_${i + 1}`,
         errorMessage: "y".repeat(6_000),
@@ -124,6 +125,14 @@ describe("kubik-mcp server (sessions, commands, files)", () => {
           nextAfterSeq: 1,
         };
       },
+      sessionKillCommand: async (sessionId, commandId) => {
+        killedCmdCall = { sessionId, commandId };
+        return {
+          commandId,
+          status: "killed",
+          alreadyTerminal: false,
+        };
+      },
       sessionWriteFile: async (_sid, path, data) => {
         const bytes =
           data instanceof Uint8Array
@@ -167,7 +176,18 @@ describe("kubik-mcp server (sessions, commands, files)", () => {
       expect(created.isError).not.toBe(true);
       expect(seenCreateByok).toEqual({ instaboxApiKey: "ibk_explicit_1" });
 
-      // Pagination + CHARACTER_LIMIT item reduction (each session is ~6KB, so 5 items > 25KB -> halved)
+      // Pagination without truncation (limit: 1 with 6 sessions) + CHARACTER_LIMIT item reduction (limit: 5)
+      const firstPageRes = await client.callTool({
+        name: "kubik_list_sessions",
+        arguments: { limit: 1, offset: 0, response_format: "json" },
+      });
+      expect(firstPageRes.isError).not.toBe(true);
+      expect(firstPageRes.structuredContent).toMatchObject({
+        count: 1,
+        has_more: true,
+        next_offset: 1,
+      });
+
       const listRes = await client.callTool({
         name: "kubik_list_sessions",
         arguments: { limit: 5, offset: 0, response_format: "json" },
@@ -231,9 +251,22 @@ describe("kubik-mcp server (sessions, commands, files)", () => {
 
       const killCmd = await client.callTool({
         name: "kubik_kill_session_command",
-        arguments: { session_id: "sess_1", command_id: "cmd_bg_1" },
+        arguments: {
+          session_id: "sess_1",
+          command_id: "cmd_bg_1",
+          response_format: "json",
+        },
       });
       expect(killCmd.isError).not.toBe(true);
+      expect(killedCmdCall).toEqual({
+        sessionId: "sess_1",
+        commandId: "cmd_bg_1",
+      });
+      expect(killCmd.structuredContent).toMatchObject({
+        commandId: "cmd_bg_1",
+        status: "killed",
+        alreadyTerminal: false,
+      });
 
       // File write & read (utf8 + base64 + traversal rejection + 1 MiB cap + truncation)
       const wrUtf8 = await client.callTool({

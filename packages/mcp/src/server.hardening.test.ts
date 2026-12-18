@@ -19,6 +19,7 @@ import {
 describe("kubik-mcp server (redaction, bounds, hardening)", () => {
   it("scrubs secrets in Resources/progress, bounds JSON escaped responses under CHARACTER_LIMIT, prevents Session Lease loss on refresh error, bounds stalled Race polls, and reports detached deduplicated status", async () => {
     const notifications: string[] = [];
+    let closedFallbackSession = false;
 
     const mock = makeMockKubikClient({
       run: async (opts) => {
@@ -41,6 +42,19 @@ describe("kubik-mcp server (redaction, bounds, hardening)", () => {
           throw new Error("transient refresh error");
         }
         return makeSessionDetail({ session: makeSessionInfo({ _id: sid }) });
+      },
+      sessionClose: async (sessionId) => {
+        if (sessionId === "sess_refresh_fallback") {
+          closedFallbackSession = true;
+        }
+        return {
+          sessionId,
+          status: "closed",
+          alreadyTerminal: false,
+          costUsd: 0,
+          settledCostUsd: 0,
+          costSettled: true,
+        };
       },
       sessionExec: async () => ({
         commandId: "cmd_escaped",
@@ -133,6 +147,7 @@ describe("kubik-mcp server (redaction, bounds, hardening)", () => {
           },
         },
       );
+      expect(notifications.some((m) => m.includes("[REDACTED]"))).toBe(true);
       expect(notifications.some((m) => m.includes("stream_tok_secret"))).toBe(false);
       expect(notifications.some((m) => m.includes("dtn_stream_abc"))).toBe(false);
 
@@ -170,6 +185,7 @@ describe("kubik-mcp server (redaction, bounds, hardening)", () => {
       expect(
         (createdSess.structuredContent as { session: { _id: string } }).session._id,
       ).toBe("sess_refresh_fallback");
+      expect(closedFallbackSession).toBe(false);
 
       // 5. Honest detached command start status & deduplicated propagation
       const startedCmd = await client.callTool({

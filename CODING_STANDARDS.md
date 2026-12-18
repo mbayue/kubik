@@ -22,6 +22,6 @@ Judgement-call engineering conventions not already enforced by TypeScript, ESLin
 
 ## Tests & Runnable Docs
 
-- **Concrete test assertions:** Assert specific error classes, HTTP status codes, and wire headers (such as `ResourceNotFoundError` and `Idempotency-Key`) via `expect(...).rejects.toThrow(...)` rather than broad `try/catch` blocks, and trigger `AbortSignal` mid-flight when testing server-side cancellation.
+- **Concrete test assertions:** Assert rejected error classes (such as `ResourceNotFoundError`) with `expect(...).rejects.toThrow(...)` rather than broad `try/catch` blocks, inspect HTTP status codes and wire headers (such as `Idempotency-Key`) directly on captured requests and responses, and trigger `AbortSignal` mid-flight when testing server-side cancellation.
 - **Faithful stateful mocks:** Keep `makeMockKubikClient` aligned with real handle lifecycles (`refresh`, `renewTtl`, shared command sequence numbers, terminal states, and `cancelRequestedAt`).
 - **Copy-pasteable docs:** Include required `byok` / `X-Kubik-*` credentials in `sessions:demo` examples, optional Provider SDK installs in standalone quickstarts, and accurate consequences in ADRs.

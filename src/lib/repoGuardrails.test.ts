@@ -336,6 +336,13 @@ describe("repoGuardrails", () => {
         `${licenseRel} must not contain upstream Convex copyright notice`,
       ).not.toContain("Convex, Inc.");
     }
+
+    const vercelIgnoreLines = readRepoFile(".vercelignore")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && !line.startsWith("#"));
+    expect(vercelIgnoreLines).toContain("/docs");
+    expect(vercelIgnoreLines).not.toContain("docs");
   });
 
   it("preserves modifier/middle clicks on SPA navigation links via isPlainLeftClick", () => {

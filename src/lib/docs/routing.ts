@@ -63,7 +63,7 @@ export function getRoutingDocPage(): DocPage {
               ],
               [
                 "setup",
-                "Auth error (401/403), bad spec (400/422), missing key, path error",
+                "Auth error (401/403), bad spec (400/422 validation), missing key, path error",
                 "No (fails immediately with provider_setup_error / 502)",
                 "No (bad config does not quarantine shared fleet)",
               ],
