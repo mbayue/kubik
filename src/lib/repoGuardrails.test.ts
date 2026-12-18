@@ -43,6 +43,84 @@ function collectSourceFiles(dirRel: string): string[] {
   return files;
 }
 
+function collectAllFiles(dirRel: string): string[] {
+  const root = path.join(REPO_ROOT, dirRel);
+  const files: string[] = [];
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    const abs = path.join(root, entry.name);
+    const rel = path.relative(REPO_ROOT, abs).replace(/\\/g, "/");
+    if (entry.isDirectory()) {
+      if (entry.name !== "node_modules") {
+        files.push(...collectAllFiles(rel));
+      }
+    } else {
+      files.push(rel);
+    }
+  }
+  return files;
+}
+
+function globSegmentToRegex(glob: string): RegExp {
+  let regexStr = "^";
+  for (let i = 0; i < glob.length; i++) {
+    const ch = glob[i];
+    if (ch === "*") {
+      if (glob[i + 1] === "*") {
+        if (glob[i + 2] === "/") {
+          regexStr += "(?:.*/)?";
+          i += 2;
+        } else {
+          regexStr += ".*";
+          i += 1;
+        }
+      } else {
+        regexStr += "[^/]*";
+      }
+    } else if (ch === "?") {
+      regexStr += "[^/]";
+    } else {
+      regexStr += ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }
+  }
+  regexStr += "$";
+  return new RegExp(regexStr);
+}
+
+function matchesVercelIgnoreRule(rule: string, relPath: string): boolean {
+  const normalizedPath = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
+  const segments = normalizedPath.split("/");
+  const dirOnly = rule.endsWith("/");
+  const trimmedRule = dirOnly ? rule.slice(0, -1) : rule;
+  if (!trimmedRule) return false;
+
+  const anchoredToRoot = trimmedRule.startsWith("/");
+  const pattern = anchoredToRoot ? trimmedRule.slice(1) : trimmedRule;
+  if (!pattern) return false;
+
+  const matcher = globSegmentToRegex(pattern);
+
+  if (anchoredToRoot) {
+    for (let end = 1; end < segments.length; end++) {
+      if (matcher.test(segments.slice(0, end).join("/"))) {
+        return true;
+      }
+    }
+    return !dirOnly && matcher.test(normalizedPath);
+  }
+
+  for (let start = 0; start < segments.length; start++) {
+    for (let end = start + 1; end < segments.length; end++) {
+      if (matcher.test(segments.slice(start, end).join("/"))) {
+        return true;
+      }
+    }
+    if (!dirOnly && matcher.test(segments.slice(start).join("/"))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function parseCspDirectives(cspValue: string): Map<string, string[]> {
   const map = new Map<string, string[]>();
   for (const part of cspValue.split(";")) {
@@ -351,6 +429,47 @@ describe("repoGuardrails", () => {
     expect(
       unanchoredDocsRules,
       `.vercelignore contains non-root-anchored docs rules that can strip src/lib/docs/: ${unanchoredDocsRules.join(", ")}`,
+    ).toEqual([]);
+
+    expect(matchesVercelIgnoreRule("docs", "src/lib/docs/api.ts")).toBe(true);
+    expect(matchesVercelIgnoreRule("docs/", "src/lib/docs/api.ts")).toBe(true);
+    expect(matchesVercelIgnoreRule("docs/*", "src/lib/docs/api.ts")).toBe(true);
+    expect(matchesVercelIgnoreRule("**/docs", "src/lib/docs/api.ts")).toBe(true);
+    expect(matchesVercelIgnoreRule("/docs", "src/lib/docs/api.ts")).toBe(false);
+    expect(matchesVercelIgnoreRule("/docs", "docs/adr/0001.md")).toBe(true);
+
+    const buildInputs = [
+      ...collectAllFiles("src"),
+      ...collectAllFiles("packages/sdk/src"),
+      ...collectAllFiles("packages/mcp/src"),
+      ...collectAllFiles("convex"),
+      ...collectAllFiles("public"),
+      "index.html",
+      "package.json",
+      "vite.config.ts",
+      "vercel.json",
+      "tsconfig.json",
+      "tsconfig.app.json",
+      "tsconfig.node.json",
+      "packages/sdk/package.json",
+      "packages/sdk/tsconfig.json",
+      "packages/sdk/tsconfig.build.json",
+      "packages/mcp/package.json",
+      "packages/mcp/tsconfig.json",
+      "packages/mcp/tsconfig.build.json",
+    ];
+    const ignoredBuildInputs: string[] = [];
+    for (const rule of vercelIgnoreLines) {
+      if (rule.startsWith("!")) continue;
+      for (const file of buildInputs) {
+        if (matchesVercelIgnoreRule(rule, file)) {
+          ignoredBuildInputs.push(`${rule} matches ${file}`);
+        }
+      }
+    }
+    expect(
+      ignoredBuildInputs,
+      `.vercelignore rules must not exclude build inputs:\n${ignoredBuildInputs.join("\n")}`,
     ).toEqual([]);
   });
 
