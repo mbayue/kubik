@@ -342,7 +342,16 @@ describe("repoGuardrails", () => {
       .map((line) => line.trim())
       .filter((line) => line.length > 0 && !line.startsWith("#"));
     expect(vercelIgnoreLines).toContain("/docs");
-    expect(vercelIgnoreLines).not.toContain("docs");
+    const unanchoredDocsRules = vercelIgnoreLines.filter(
+      (line) =>
+        !line.startsWith("!") &&
+        /(?:^|\/)docs(?:\/|$)/.test(line) &&
+        !/^\/docs(?:\/|$)/.test(line),
+    );
+    expect(
+      unanchoredDocsRules,
+      `.vercelignore contains non-root-anchored docs rules that can strip src/lib/docs/: ${unanchoredDocsRules.join(", ")}`,
+    ).toEqual([]);
   });
 
   it("preserves modifier/middle clicks on SPA navigation links via isPlainLeftClick", () => {
