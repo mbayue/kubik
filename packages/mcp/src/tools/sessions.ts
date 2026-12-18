@@ -270,6 +270,7 @@ Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portabl
           response_format,
           renewed,
           formatSessionRenewMarkdown,
+          deps.knownSecrets,
         );
       }),
   );
@@ -308,6 +309,7 @@ Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portabl
           response_format,
           res,
           formatSessionCloseMarkdown,
+          deps.knownSecrets,
         );
       }),
   );
@@ -409,7 +411,8 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
         return buildToolResponse(
           response_format,
           { sessionId: handle.sessionId, ...started },
-          () => formatSessionCommandStartedMarkdown(handle.sessionId, started),
+          (safe) => formatSessionCommandStartedMarkdown(safe.sessionId, safe),
+          deps.knownSecrets,
         );
       }),
   );
@@ -512,7 +515,8 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
         return buildToolResponse(
           response_format,
           { sessionId: session_id, ...res },
-          () => formatSessionCommandKillMarkdown(session_id, res),
+          (safe) => formatSessionCommandKillMarkdown(safe.sessionId, safe),
+          deps.knownSecrets,
         );
       }),
   );
@@ -562,7 +566,8 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
         return buildToolResponse(
           response_format,
           { sessionId: session_id, ...res },
-          () => formatFileWriteMarkdown(session_id, res),
+          (safe) => formatFileWriteMarkdown(safe.sessionId, safe),
+          deps.knownSecrets,
         );
       }),
   );
@@ -614,6 +619,7 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
           byteLength: bytes.byteLength,
           encodedContent,
           format: response_format,
+          knownSecrets: deps.knownSecrets,
         });
       }),
   );

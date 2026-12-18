@@ -54,14 +54,14 @@ describe("kubik-mcp config & redaction", () => {
       TRANSPORT: "http",
       HOST: "0.0.0.0",
       ALLOWED_HOSTS: "mcp.kubik.my.id, localhost",
-      ALLOWED_ORIGINS: "https://app.kubik.my.id, localhost",
+      ALLOWED_ORIGINS: "app.kubik.my.id, localhost",
     });
     expect(multiTenantHttp.mode).toBe("remote");
     expect(multiTenantHttp.transport).toBe("http");
     expect(multiTenantHttp.apiKey).toBeUndefined();
     expect(multiTenantHttp.allowedHosts).toEqual(["mcp.kubik.my.id", "localhost"]);
     expect(multiTenantHttp.allowedOrigins).toEqual([
-      "https://app.kubik.my.id",
+      "app.kubik.my.id",
       "localhost",
     ]);
   });

@@ -24,30 +24,28 @@ export interface McpWorkerConfig {
 
 const DEFAULT_ALLOWED_HOSTS = ["mcp.kubik.my.id"];
 const MAX_WORKER_REQUEST_BODY_BYTES = 6 * 1024 * 1024;
+const BYOK_HEADER_MAP: ReadonlyArray<
+  readonly [keyof SessionByokCredentials, string, boolean]
+> = [
+  ["daytonaApiKey", "X-Kubik-Daytona-Key", true],
+  ["blaxelApiKey", "X-Kubik-Blaxel-Key", true],
+  ["blaxelWorkspace", "X-Kubik-Blaxel-Workspace", false],
+  ["instaboxApiKey", "X-Kubik-Instabox-Key", true],
+  ["boxdApiKey", "X-Kubik-Boxd-Key", true],
+  ["boxdRegion", "X-Kubik-Boxd-Region", false],
+];
+
 const CORS_ALLOWED_HEADERS = [
   "Authorization",
   "Content-Type",
   "Accept",
   "MCP-Protocol-Version",
   "Mcp-Session-Id",
-  "X-Kubik-Daytona-Key",
-  "X-Kubik-Blaxel-Key",
-  "X-Kubik-Blaxel-Workspace",
-  "X-Kubik-Instabox-Key",
-  "X-Kubik-Boxd-Key",
-  "X-Kubik-Boxd-Region",
+  "MCP-Method",
+  "MCP-Name",
+  "Last-Event-ID",
+  ...BYOK_HEADER_MAP.map(([, headerName]) => headerName),
 ].join(", ");
-
-const BYOK_HEADER_MAP: ReadonlyArray<
-  readonly [keyof SessionByokCredentials, string, boolean]
-> = [
-  ["daytonaApiKey", "x-kubik-daytona-key", true],
-  ["blaxelApiKey", "x-kubik-blaxel-key", true],
-  ["blaxelWorkspace", "x-kubik-blaxel-workspace", false],
-  ["instaboxApiKey", "x-kubik-instabox-key", true],
-  ["boxdApiKey", "x-kubik-boxd-key", true],
-  ["boxdRegion", "x-kubik-boxd-region", false],
-];
 
 function parseCommaList(raw: string | undefined, fallback: string[]): string[] {
   const trimmed = raw?.trim();
@@ -159,6 +157,34 @@ function unauthorizedResponse(
   );
 }
 
+function buildServiceMetadata() {
+  return {
+    service: SERVER_NAME,
+    version: SERVER_VERSION,
+    status: "ok",
+    mode: "remote",
+    transport: "streamable-http",
+    endpoint: "https://mcp.kubik.my.id",
+    docs: "https://kubik.my.id/docs/mcp",
+  };
+}
+
+function corsPreflightResponse(
+  allowMethods: string,
+  validatedOrigin: string | null,
+): Response {
+  const headers = applySecurityAndCorsHeaders(
+    new Headers({
+      "Access-Control-Allow-Methods": allowMethods,
+      "Access-Control-Allow-Headers": CORS_ALLOWED_HEADERS,
+      "Access-Control-Max-Age": "86400",
+      "Cache-Control": "no-store",
+    }),
+    validatedOrigin,
+  );
+  return new Response(null, { status: 204, headers });
+}
+
 function parseBearerToken(headerValue: string | null): {
   present: boolean;
   valid: boolean;
@@ -223,18 +249,13 @@ export async function handleMcpWorkerRequest(
 
   const url = new URL(request.url);
   if (url.pathname === "/health") {
+    if (request.method === "OPTIONS") {
+      return corsPreflightResponse("GET, HEAD, OPTIONS", validatedOrigin);
+    }
     if (request.method === "GET" || request.method === "HEAD") {
       return jsonResponse(
         200,
-        {
-          service: SERVER_NAME,
-          version: SERVER_VERSION,
-          status: "ok",
-          mode: "remote",
-          transport: "streamable-http",
-          endpoint: "https://mcp.kubik.my.id",
-          docs: "https://kubik.my.id/docs",
-        },
+        buildServiceMetadata(),
         validatedOrigin,
         request.method === "HEAD",
       );
@@ -244,7 +265,7 @@ export async function handleMcpWorkerRequest(
       "method_not_allowed",
       "Method not allowed",
       validatedOrigin,
-      { Allow: "GET, HEAD" },
+      { Allow: "GET, HEAD, OPTIONS" },
     );
   }
 
@@ -258,16 +279,10 @@ export async function handleMcpWorkerRequest(
   }
 
   if (request.method === "OPTIONS") {
-    const headers = applySecurityAndCorsHeaders(
-      new Headers({
-        "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-        "Access-Control-Allow-Headers": CORS_ALLOWED_HEADERS,
-        "Access-Control-Max-Age": "86400",
-        "Cache-Control": "no-store",
-      }),
+    return corsPreflightResponse(
+      "GET, POST, DELETE, OPTIONS",
       validatedOrigin,
     );
-    return new Response(null, { status: 204, headers });
   }
 
   const acceptHeader = (request.headers.get("accept") ?? "").toLowerCase();
@@ -279,15 +294,9 @@ export async function handleMcpWorkerRequest(
     return jsonResponse(
       200,
       {
-        service: SERVER_NAME,
-        version: SERVER_VERSION,
-        status: "ok",
-        mode: "remote",
-        transport: "streamable-http",
-        endpoint: "https://mcp.kubik.my.id",
+        ...buildServiceMetadata(),
         aliasEndpoint: "https://mcp.kubik.my.id/mcp",
         auth: "Authorization: Bearer <KUBIK_API_KEY>",
-        docs: "https://kubik.my.id/docs",
       },
       validatedOrigin,
       request.method === "HEAD",

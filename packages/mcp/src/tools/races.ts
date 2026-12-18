@@ -140,6 +140,7 @@ Examples:
             args.response_format,
             created,
             formatRaceCreatedMarkdown,
+            deps.knownSecrets,
           );
         }
 

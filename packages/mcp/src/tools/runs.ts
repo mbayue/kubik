@@ -113,6 +113,7 @@ Examples:
             args.response_format,
             submitted,
             formatRunSubmittedMarkdown,
+            deps.knownSecrets,
           );
         }
 
@@ -193,6 +194,7 @@ Examples:
           response_format,
           res,
           formatKillRunMarkdown,
+          deps.knownSecrets,
         );
       }),
   );

@@ -27,7 +27,33 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
       mode: "remote",
       transport: "streamable-http",
       endpoint: "https://mcp.kubik.my.id",
+      docs: "https://kubik.my.id/docs/mcp",
     });
+
+    const healthPreflight = await handleMcpWorkerRequest(
+      new Request("https://mcp.kubik.my.id/health", {
+        method: "OPTIONS",
+        headers: {
+          Host: "mcp.kubik.my.id",
+          Origin: "https://kubik.my.id",
+        },
+      }),
+      {
+        apiOrigin: API_ORIGIN,
+        allowedHosts: "mcp.kubik.my.id",
+        allowedOrigins: "mcp.kubik.my.id,kubik.my.id",
+      },
+    );
+    expect(healthPreflight.status).toBe(204);
+    expect(healthPreflight.headers.get("access-control-allow-origin")).toBe(
+      "https://kubik.my.id",
+    );
+    expect(healthPreflight.headers.get("access-control-allow-headers")).toContain(
+      "MCP-Method",
+    );
+    expect(healthPreflight.headers.get("access-control-allow-headers")).toContain(
+      "Last-Event-ID",
+    );
 
     const discoveryRes = await handleMcpWorkerRequest(
       new Request("https://mcp.kubik.my.id/", {
@@ -40,6 +66,7 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
     expect(await discoveryRes.json()).toMatchObject({
       endpoint: "https://mcp.kubik.my.id",
       aliasEndpoint: "https://mcp.kubik.my.id/mcp",
+      docs: "https://kubik.my.id/docs/mcp",
     });
 
     const postHealth = await handleMcpWorkerRequest(
@@ -50,7 +77,7 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
       { apiOrigin: API_ORIGIN },
     );
     expect(postHealth.status).toBe(405);
-    expect(postHealth.headers.get("allow")).toBe("GET, HEAD");
+    expect(postHealth.headers.get("allow")).toBe("GET, HEAD, OPTIONS");
 
     const notFoundRes = await handleMcpWorkerRequest(
       new Request("https://mcp.kubik.my.id/unknown", {
@@ -337,7 +364,7 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
     };
     expect(listJson.result?.tools).toHaveLength(18);
 
-    // Call kubik_list_providers on `/` — verifies Bearer forwarded & secret scrubbed
+    // Call kubik_list_providers on `/` - verifies Bearer forwarded & secret scrubbed
     const providersCall = await callWorker(
       "/",
       {

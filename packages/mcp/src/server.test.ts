@@ -847,4 +847,78 @@ describe("kubik-mcp server", () => {
       await close();
     }
   });
+
+  it("redacts built-in secrets in kubik_read_session_file and when knownSecrets is omitted", async () => {
+    const mock = makeMockKubikClient({
+      sessionReadFile: async () =>
+        new TextEncoder().encode(
+          "KUBIK_API_KEY=kbk_file_secret_999\nDAYTONA_API_KEY=dtn_file_secret_888\nCUSTOM=extra_file_secret\n",
+        ),
+      sessionRenew: async (sessionId, ttlSeconds) => ({
+        sessionId,
+        ttlSeconds,
+        ttlDeadlineAt: 9_999,
+        providerRenewed: true,
+        note: "Bearer kbk_leaked_note_secret",
+      }),
+    });
+
+    const withSecrets = await connectTestClient({
+      client: mock,
+      mode: "remote",
+      knownSecrets: ["extra_file_secret"],
+    });
+    try {
+      const readMd = await withSecrets.client.callTool({
+        name: "kubik_read_session_file",
+        arguments: {
+          session_id: "sess_1",
+          path: "/tmp/.env",
+          response_format: "markdown",
+        },
+      });
+      const readMdText = (readMd.content[0] as { text: string }).text;
+      expect(readMdText).not.toContain("kbk_file_secret_999");
+      expect(readMdText).not.toContain("dtn_file_secret_888");
+      expect(readMdText).not.toContain("extra_file_secret");
+      expect(readMdText).toContain("[REDACTED]");
+
+      const readJson = await withSecrets.client.callTool({
+        name: "kubik_read_session_file",
+        arguments: {
+          session_id: "sess_1",
+          path: "/tmp/.env",
+          response_format: "json",
+        },
+      });
+      const readJsonText = (readJson.content[0] as { text: string }).text;
+      expect(readJsonText).not.toContain("kbk_file_secret_999");
+      expect(readJsonText).not.toContain("dtn_file_secret_888");
+      expect(readJsonText).not.toContain("extra_file_secret");
+      expect(readJsonText).toContain("[REDACTED]");
+    } finally {
+      await withSecrets.close();
+    }
+
+    // Even when library callers omit knownSecrets, built-in key patterns remain scrubbed.
+    const withoutSecrets = await connectTestClient({
+      client: mock,
+      mode: "remote",
+    });
+    try {
+      const renewed = await withoutSecrets.client.callTool({
+        name: "kubik_renew_session_ttl",
+        arguments: {
+          session_id: "sess_1",
+          ttl_seconds: 300,
+          response_format: "json",
+        },
+      });
+      const renewedText = (renewed.content[0] as { text: string }).text;
+      expect(renewedText).not.toContain("kbk_leaked_note_secret");
+      expect(renewedText).toContain("[REDACTED]");
+    } finally {
+      await withoutSecrets.close();
+    }
+  });
 });

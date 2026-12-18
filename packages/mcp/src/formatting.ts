@@ -20,7 +20,7 @@ import type {
 } from "@kubik-dev/sdk/remote";
 import { CHARACTER_LIMIT } from "./constants.js";
 import { formatToolError } from "./errors.js";
-import { redactDeep } from "./redact.js";
+import { redactDeep, redactSensitiveText } from "./redact.js";
 
 /** Supported tool output formats. */
 export type ResponseFormat = "markdown" | "json";
@@ -59,7 +59,7 @@ export function buildToolResponse<T extends object>(
   renderMarkdown: (value: T) => string,
   knownSecrets?: readonly string[],
 ): FormattedToolResult {
-  const safeData = knownSecrets ? redactDeep(data, knownSecrets) : data;
+  const safeData = redactDeep(data, knownSecrets);
   if (format === "json") {
     return {
       content: [{ type: "text", text: JSON.stringify(safeData, null, 2) }],
@@ -95,12 +95,12 @@ export function truncateString(
   };
 }
 
-function fitStringToJsonBudget(
-  buildPayload: (text: string, truncated: boolean) => Record<string, unknown>,
+function fitStringToJsonBudget<T extends object>(
+  buildPayload: (text: string, truncated: boolean) => T,
   raw: string,
   encoding: "utf8" | "base64" = "utf8",
   maxTotalChars = CHARACTER_LIMIT,
-): { payload: Record<string, unknown>; text: string; truncated: boolean } {
+): { payload: T; text: string; truncated: boolean } {
   const initialPayload = buildPayload(raw, false);
   if (JSON.stringify(initialPayload, null, 2).length <= maxTotalChars) {
     return { payload: initialPayload, text: raw, truncated: false };
@@ -150,9 +150,7 @@ export function paginateAndBoundList<T>(
   ) => string,
   knownSecrets?: readonly string[],
 ): FormattedToolResult {
-  const safePageItems = knownSecrets
-    ? redactDeep(pageItems, knownSecrets)
-    : pageItems;
+  const safePageItems = redactDeep(pageItems, knownSecrets);
   let current = safePageItems;
 
   const renderFor = (items: T[]) => {
@@ -323,7 +321,7 @@ export function formatRoutePreviewMarkdown(preview: RoutePreview): string {
       "## Candidate order",
       ...preview.candidates.map(
         (c, idx) =>
-          `${idx + 1}. ${c.providerName} (\`${c.providerId}\`) — est ${formatUsd(c.estimatedCostUsd)}, boot ${c.expectedBootMs}ms, total ${c.expectedTotalMs}ms`,
+          `${idx + 1}. ${c.providerName} (\`${c.providerId}\`): est ${formatUsd(c.estimatedCostUsd)}, boot ${c.expectedBootMs}ms, total ${c.expectedTotalMs}ms`,
       ),
     );
   }
@@ -734,32 +732,36 @@ export function formatFileReadResult(params: {
   byteLength: number;
   encodedContent: string;
   format: ResponseFormat;
+  knownSecrets?: readonly string[];
 }): FormattedToolResult {
-  const buildFilePayload = (
-    text: string,
-    truncated: boolean,
-  ): Record<string, unknown> => ({
+  const safeEncodedContent =
+    params.encoding === "utf8"
+      ? redactSensitiveText(params.encodedContent, params.knownSecrets)
+      : params.encodedContent;
+
+  const buildFilePayload = (text: string, isTruncated: boolean) => ({
     sessionId: params.sessionId,
     path: params.path,
     encoding: params.encoding,
     byteLength: params.byteLength,
     content: text,
-    truncated,
-    ...(truncated
+    truncated: isTruncated,
+    ...(isTruncated
       ? {
           hint: "File exceeds MCP response character limit; use kubik_exec_session with sed, head, or tail to inspect slices.",
         }
       : {}),
   });
 
+  type FileReadPayload = ReturnType<typeof buildFilePayload>;
   let content: string;
   let truncated: boolean;
-  let payload: Record<string, unknown>;
+  let payload: FileReadPayload;
 
   if (params.format === "json") {
     const fitted = fitStringToJsonBudget(
       buildFilePayload,
-      params.encodedContent,
+      safeEncodedContent,
       params.encoding,
       CHARACTER_LIMIT,
     );
@@ -768,36 +770,41 @@ export function formatFileReadResult(params: {
     payload = fitted.payload;
   } else {
     const maxContentChars = CHARACTER_LIMIT - 2_000;
-    content = params.encodedContent;
+    content = safeEncodedContent;
     truncated = false;
     if (content.length > maxContentChars) {
       truncated = true;
       if (params.encoding === "base64") {
         const alignedLimit = Math.floor(maxContentChars / 4) * 4;
-        content = params.encodedContent.slice(0, alignedLimit);
+        content = safeEncodedContent.slice(0, alignedLimit);
       } else {
-        content = truncateString(params.encodedContent, maxContentChars).text;
+        content = truncateString(safeEncodedContent, maxContentChars).text;
       }
     }
     payload = buildFilePayload(content, truncated);
   }
 
-  return buildToolResponse(params.format, payload, () => {
-    const lines = [
-      `# Session file \`${params.path}\``,
-      `- Session ID: \`${params.sessionId}\``,
-      `- Encoding: \`${params.encoding}\``,
-      `- Total bytes: ${params.byteLength}`,
-      ...(truncated
-        ? [
-            `- Truncated: true (returned ${content.length} ${params.encoding} chars; use \`kubik_exec_session\` with \`sed\` / \`head\` / \`tail\` to read specific byte/line ranges)`,
-          ]
-        : []),
-      "",
-      "```text",
-      content,
-      "```",
-    ];
-    return lines.join("\n");
-  });
+  return buildToolResponse(
+    params.format,
+    payload,
+    (safePayload) => {
+      const lines = [
+        `# Session file \`${safePayload.path}\``,
+        `- Session ID: \`${safePayload.sessionId}\``,
+        `- Encoding: \`${params.encoding}\``,
+        `- Total bytes: ${params.byteLength}`,
+        ...(truncated
+          ? [
+              `- Truncated: true (returned ${safePayload.content.length} ${params.encoding} chars; use \`kubik_exec_session\` with \`sed\` / \`head\` / \`tail\` to read specific byte/line ranges)`,
+            ]
+          : []),
+        "",
+        "```text",
+        safePayload.content,
+        "```",
+      ];
+      return lines.join("\n");
+    },
+    params.knownSecrets,
+  );
 }
