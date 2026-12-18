@@ -16,6 +16,17 @@ const OPTIONAL_PEERS = [
   "@boxd-sh/sdk",
 ];
 
+function sanitizedChildEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (key.toLowerCase().replace(/-/g, "_") === "npm_config_dry_run") {
+      continue;
+    }
+    env[key] = value;
+  }
+  return env;
+}
+
 function runCommand(
   cmd: string,
   args: string[],
@@ -28,6 +39,7 @@ function runCommand(
     encoding: "utf8",
     stdio: "pipe",
     shell: useShell,
+    env: sanitizedChildEnv(),
   });
   if (result.error) {
     throw new Error(`${label} failed to spawn: ${result.error.message}`);
