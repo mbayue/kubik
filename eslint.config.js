@@ -19,6 +19,11 @@ export default defineConfig([
       "vitest.config.ts",
       "opendesign",
       ".vercel",
+      "workers/api-proxy/node_modules",
+      "workers/api-proxy/.cloudflare",
+      "workers/api-proxy/cloudflare.config.ts",
+      "workers/api-proxy/vite.config.ts",
+      "workers/api-proxy/src/index.ts",
     ],
   },
   {

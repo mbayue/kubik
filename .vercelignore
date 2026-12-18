@@ -13,6 +13,7 @@ dist-ssr
 opendesign
 docs
 logs
+workers
 *.log
 .vscode
 .idea

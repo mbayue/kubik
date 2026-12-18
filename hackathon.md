@@ -13,7 +13,7 @@
 - **Auth:** none
 - **AI models:** none
 - **Started:** 2026-12-15T17:17:58Z
-- **Last updated:** 2026-12-18T03:41:04Z
+- **Last updated:** 2026-12-18T04:36:31Z
 
 ## Partner evidence
 
@@ -71,3 +71,6 @@ Split `kubik-sdk` into standalone and remote subpaths backed by thin Convex prov
 
 ### 2026-12-18 - 93990d8
 Hardened and published `kubik-sdk@0.2.0` to npm with idempotent HTTP retries (`Retry-After` parsing), transient poll recovery, caller `AbortSignal` support (`isAbortError`), client-level `closeAll()` + `await using` (`Symbol.asyncDispose`), and `NodeNext`-compatible `.js` declaration specifiers (`packages/sdk/package.json`, `packages/sdk/CHANGELOG.md`, `packages/sdk/src/transport.ts`, `packages/sdk/src/polling.ts`, `packages/sdk/src/lifecycle.ts`, `packages/sdk/src/errors.ts`, `packages/sdk/src/remote.ts`, `packages/sdk/src/standalone/index.ts`, `src/lib/docsContent.ts`). Added clean-room Node 22 `.tgz` consumer verification (`scripts/verify-sdk-package.ts`, `scripts/sdkDistCheck.ts`, `.github/workflows/ci.yml`) verified in GitHub Actions CI alongside `bun run check`. Synced the production Convex deployment (`bold-caiman-375`) with the unified `kubik-sdk@0.2.0` provider engine and Daytona detached-exit / TTL-expiration fixes (`providers:listProviders` returning all 4 healthy providers), verified live Vercel production (`https://kubik.my.id`) with strict CSP/HSTS/`X-Frame-Options` headers, and verified `npm install kubik-sdk@0.2.0` against live prod HTTP endpoints.
+
+### 2026-12-18
+Deployed the stateless `kubik-api-proxy` Cloudflare Worker (`workers/api-proxy/cloudflare.config.ts`, `workers/api-proxy/src/index.ts`, `workers/api-proxy/src/handler.ts`, `workers/api-proxy/src/handler.test.ts`) on custom domain `https://api.kubik.my.id` to stream `/v1/*` API traffic to `https://bold-caiman-375.convex.site` while preserving `Authorization`, `Idempotency-Key`, and `X-Kubik-*` headers, enforcing HSTS/`nosniff`, and serving `/health`. Updated Vercel `VITE_CONVEX_SITE_URL=https://api.kubik.my.id`, updated CSP `connect-src` in `vercel.json`, updated `README.md`, and verified live `kubik-sdk@0.2.0` calls from npm against `https://api.kubik.my.id`.

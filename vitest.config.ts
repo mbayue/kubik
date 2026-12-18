@@ -14,6 +14,7 @@ export default defineConfig({
       "convex/**/*.test.ts",
       "packages/sdk/src/**/*.test.ts",
       "src/**/*.test.ts",
+      "workers/api-proxy/src/**/*.test.ts",
     ],
     server: {
       deps: {

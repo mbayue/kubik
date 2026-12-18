@@ -62,6 +62,7 @@ flowchart LR
 - [`src/`](src/): React 19 UI, lazy workspace routes (`/console`, `/race`, `/routing`, `/docs/*`), Core Print-Lab CSS system, and static/parity guardrail tests.
 - [`convex/`](convex/): Schema, Mode B+ ownership helpers (`ownership.ts`), routing engine, rate limits & budget ledgers (`guardrails.ts`), HTTP router (`http.ts`), Run/Session runners, cron reaper/sweeper, `storeRelayBlob`, and Provider adapters.
 - [`packages/sdk/`](packages/sdk/): Unified `kubik-sdk` TypeScript client (both direct in-process Standalone mode and zero-dependency `kubik-sdk/remote` Convex HTTP mode) with `kubik.run()`, `kubik.race()`, and `kubik.sessions` (`SessionHandle` supporting `await using` via `Symbol.asyncDispose`).
+- [`workers/api-proxy/`](workers/api-proxy/): Stateless Cloudflare Worker reverse proxy (`kubik-api-proxy`) serving `https://api.kubik.my.id` for `/v1/*` and `/health` in front of `bold-caiman-375.convex.site`.
 - [`scripts/`](scripts/): Build lazy-split verifier (`verify-build.ts`) and env-gated live cloud smoke checks (`smoke-*.ts`).
 
 ## Providers
@@ -128,7 +129,7 @@ bun --env-file=.env.convex run scripts/smoke-sessions.ts
 
 ## HTTP API & `kubik-sdk`
 
-All 21 `/v1/*` routes on `VITE_CONVEX_SITE_URL` authenticate via SHA-256-hashed `Authorization: Bearer kbk_...` keys and enforce `doc.apiKeyId === auth.apiKeyId` (`403 forbidden` on cross-key reads/writes). `kubik-sdk` works either **Standalone** (`kubik-sdk/standalone`, or omit `baseUrl`/`apiKey` to route directly against installed Provider SDKs) or **Remote** (`baseUrl` + `apiKey`, with tree-shakable `kubik-sdk/remote`), requiring `https:` outside loopback hosts (`localhost`, `127.0.0.1`, `::1`) and sending `redirect: "error"` on every request.
+All 21 `/v1/*` routes on `https://api.kubik.my.id` (`VITE_CONVEX_SITE_URL`, backed by the stateless `kubik-api-proxy` Cloudflare Worker and `bold-caiman-375.convex.site`) authenticate via SHA-256-hashed `Authorization: Bearer kbk_...` keys and enforce `doc.apiKeyId === auth.apiKeyId` (`403 forbidden` on cross-key reads/writes), with `/health` returning service status metadata. `kubik-sdk` works either **Standalone** (`kubik-sdk/standalone`, or omit `baseUrl`/`apiKey` to route directly against installed Provider SDKs) or **Remote** (`baseUrl` + `apiKey`, with tree-shakable `kubik-sdk/remote`), requiring `https:` outside loopback hosts (`localhost`, `127.0.0.1`, `::1`) and sending `redirect: "error"` on every request.
 
 - **Runs, Races & Routing (7 routes):** `GET /v1/providers`, `POST /v1/route-preview`, `POST /v1/runs` (`runs` scope; polls up to 45s on `wait: true` and returns HTTP `202` with `{ runId, status }` if still running), `GET /v1/runs/:id`, `POST /v1/runs/:id/kill`, `POST /v1/races` (`runs` scope), `GET /v1/races/:id`.
 - **Stateful 1h+ Sessions (14 routes):** `POST /v1/sessions`, `GET /v1/sessions` (`?limit=N`, default `25`, max `100`), `GET /v1/sessions/:id`, `POST /v1/sessions/:id/renew`, `POST /v1/sessions/:id/close`, `POST /v1/sessions/:id/kill`, `POST /v1/sessions/:id/exec`, `POST /v1/sessions/:id/commands` (max 4 concurrent active commands per Session), `GET /v1/sessions/:id/commands/:commandId`, `POST /v1/sessions/:id/commands/:commandId/kill`, `PUT|GET /v1/sessions/:id/files?path=...`, `PUT|GET /v1/sessions/:id/archive?dir=...`.
@@ -208,7 +209,10 @@ bunx convex deploy
 bunx convex run providers:seedProviders --prod
 bun run env:sync:prod
 
-# 2. Deploy preview & production SPA to Vercel (configure VITE_* env vars in Vercel first)
+# 2. Deploy the Cloudflare Worker custom domain proxy (https://api.kubik.my.id)
+cd workers/api-proxy && npm install && npx cf deploy
+
+# 3. Deploy preview & production SPA to Vercel (configure VITE_* env vars in Vercel first)
 bun run deploy:preview
 bun run deploy
 vercel domains add kubik.my.id
