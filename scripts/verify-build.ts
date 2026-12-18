@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { assertCleanSdkDist } from "./sdkDistCheck.js";
 
 const distDir = path.resolve(import.meta.dirname, "../dist");
 const assetsDir = path.join(distDir, "assets");
@@ -127,6 +128,8 @@ if (sentryRuntimeChunk) {
 const sdkDistDir = path.resolve(import.meta.dirname, "../packages/sdk/dist");
 let sdkSummary = "";
 if (fs.existsSync(sdkDistDir)) {
+  assertCleanSdkDist(sdkDistDir);
+
   const remoteEntry = path.join(sdkDistDir, "remote.js");
   const standaloneEntry = path.join(sdkDistDir, "standalone/index.js");
   if (!fs.existsSync(remoteEntry) || !fs.existsSync(standaloneEntry)) {
@@ -153,7 +156,7 @@ if (fs.existsSync(sdkDistDir)) {
 
   const remoteKiB = (fs.statSync(remoteEntry).size / 1024).toFixed(2);
   const standaloneKiB = (fs.statSync(standaloneEntry).size / 1024).toFixed(2);
-  sdkSummary = `, remote.js (${remoteKiB} KiB), standalone/index.js (${standaloneKiB} KiB)`;
+  sdkSummary = `, remote.js (${remoteKiB} KiB), standalone/index.js (${standaloneKiB} KiB), 0 .ts specifiers`;
 }
 
 const indexKiBNum = fs.statSync(indexPath).size / 1024;

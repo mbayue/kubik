@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_MAX_RETRIES,
   DEFAULT_POLL_INTERVAL_MS,
   DEFAULT_REQUEST_TIMEOUT_MS,
   DEFAULT_SESSION_WAIT_TIMEOUT_MS,
@@ -136,7 +137,11 @@ describe("repoGuardrails", () => {
       expect(content, `${relPath} contains asChild`).not.toContain("asChild");
     }
 
-    for (const readmeRel of ["README.md", "packages/sdk/README.md"]) {
+    for (const readmeRel of [
+      "README.md",
+      "packages/sdk/README.md",
+      "packages/sdk/CHANGELOG.md",
+    ]) {
       const readme = readRepoFile(readmeRel);
       expect(readme, `${readmeRel} contains em dash`).not.toContain("\u2014");
     }
@@ -177,6 +182,7 @@ describe("repoGuardrails", () => {
     expect(sdkGuide).toContain(String(DEFAULT_POLL_INTERVAL_MS));
     expect(sdkGuide).toContain(String(DEFAULT_REQUEST_TIMEOUT_MS));
     expect(sdkGuide).toContain(String(DEFAULT_SESSION_WAIT_TIMEOUT_MS));
+    expect(sdkGuide).toContain(String(DEFAULT_MAX_RETRIES));
 
     const runnerSrc = readRepoFile("convex/sessionRunner.ts");
     expect(runnerSrc).toContain("POLL_ACTIVE_INTERVAL_MS = 2_000");

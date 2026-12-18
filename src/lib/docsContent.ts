@@ -1036,7 +1036,7 @@ curl -sS -X POST "${base}/v1/sessions/$SESSION_ID/close" \\
       title: "TypeScript SDK",
       group: "Core platform",
       summary:
-        "Unified kubik-sdk workspace package supporting both Remote Convex control-plane execution (kubik-sdk/remote) and direct in-process Standalone execution, with Symbol.asyncDispose cleanup.",
+        "Unified kubik-sdk package supporting both Remote Convex control-plane execution (kubik-sdk/remote) and direct in-process Standalone execution, with retries, AbortSignal, and Symbol.asyncDispose cleanup.",
       sections: [
         {
           id: "client-configuration",
@@ -1044,7 +1044,7 @@ curl -sS -X POST "${base}/v1/sessions/$SESSION_ID/close" \\
           blocks: [
             {
               kind: "paragraph",
-              text: "packages/sdk exports createKubikClient across Bun, Node 20+, and edge runtimes. Pass baseUrl and apiKey for Remote mode against Kubik's Convex HTTP Actions (or import from \"kubik-sdk/remote\" in browser/edge bundles to tree-shake standalone adapters), or omit both to run Standalone in-process directly against installed provider SDKs. Outside loopback hosts (localhost, 127.0.0.1, ::1), Remote mode requires https: base URLs and sets redirect: \"error\" on every fetch call so Authorization Bearer and X-Kubik-* BYOK headers cannot leak across plaintext HTTP or redirects.",
+              text: "kubik-sdk exports createKubikClient across Bun, Node 20+, and edge runtimes. Public entrypoints are kubik-sdk, kubik-sdk/remote, kubik-sdk/standalone, and kubik-sdk/routing (provider-specific subpaths kubik-sdk/providers/* are internal adapter bindings). Pass baseUrl and apiKey for Remote mode against Kubik's Convex HTTP Actions, or omit both to run Standalone in-process directly against installed Provider SDKs. Outside loopback hosts (localhost, 127.0.0.1, ::1), Remote mode requires https: base URLs and sets redirect: \"error\" on every fetch call so Authorization Bearer and X-Kubik-* BYOK headers cannot leak across plaintext HTTP or redirects.",
             },
             {
               kind: "table",
@@ -1059,6 +1059,10 @@ curl -sS -X POST "${base}/v1/sessions/$SESSION_ID/close" \\
                 ["defaultTimeoutMs", "90000", "Client-side wait ceiling for awaited runs (90s); detached cmd.wait() defaults to 4h (14400000ms)"],
                 ["pollIntervalMs", "200", "Polling interval while waiting for run or command completion"],
                 ["requestTimeoutMs", "30000", "Per-HTTP request AbortController timeout"],
+                ["maxRetries", "2", "Maximum transient HTTP retries for GET, PUT, idempotent control routes, or requests with idempotencyKey"],
+                ["retryBaseDelayMs", "250", "Initial exponential retry delay ceiling before equal jitter"],
+                ["retryMaxDelayMs", "5000", "Maximum delay cap in ms for retry sleeps and parsed Retry-After headers"],
+                ["onRetry", "Optional", "Telemetry callback receiving sanitized KubikRetryEvent details before each retry sleep"],
               ],
             },
             {
@@ -1132,12 +1136,13 @@ console.log("Fastest:", raceResult.fastestProviderId, "Cheapest:", raceResult.ch
           blocks: [
             {
               kind: "paragraph",
-              text: "kubik.sessions exposes create(), attach(), get(), list(), close(), and kill(). SessionHandle implements [Symbol.asyncDispose] so TypeScript `await using` blocks automatically close remote sandboxes even when an intermediate operation throws.",
+              text: "kubik.sessions exposes create(), attach(), get(), list(), close(), and kill(). Remote mode persists Leases in Convex for cross-process sessions.attach(), while Standalone sessions.attach() resolves sessions created in the same process. SessionHandle and the KubikClient itself implement [Symbol.asyncDispose] (plus kubik.closeAll()) so active sandboxes close cleanly even when an intermediate operation throws or AbortSignal cancels waiting.",
             },
             {
               kind: "code",
-              title: "Archive sync, TTL renewal, and detached polling",
-              code: `await using session = await kubik.sessions.create({
+              title: "Archive sync, TTL renewal, cancellation, and detached polling",
+              code: `await using kubik = createKubikClient({ baseUrl: "${base}", apiKey: process.env.KUBIK_API_KEY! });
+await using session = await kubik.sessions.create({
   policy: "cheapest",
   ttlSeconds: 3600,
   visibility: "private",
@@ -1151,9 +1156,11 @@ console.log("Bytes read:", bytes.byteLength);
 // Extend lease up to the 24h ceiling
 await session.renewTtl(7200);
 
-// Detach long command and stream incrementally
+// Detach long command and stream incrementally with optional AbortSignal
+const controller = new AbortController();
 const cmd = await session.startCommand("python3 -u -c 'import time; print(1); time.sleep(2); print(2)'");
 const finished = await cmd.wait({
+  signal: controller.signal,
   onStdout: (chunk) => process.stdout.write(chunk),
   timeoutMs: 120_000,
 });
@@ -1163,17 +1170,23 @@ console.log("Completed status:", finished.command.status);`,
         },
         {
           id: "typed-error-handling",
-          title: "Handling KubikError cleanly",
+          title: "Retries, AbortSignal & KubikError",
           blocks: [
+            {
+              kind: "paragraph",
+              text: "Remote transport automatically retries GET, PUT, and idempotent POST requests on 408/429/5xx or network drops while respecting Retry-After headers, and poll loops tolerate up to 10 consecutive transient poll errors. Caller AbortSignal cancellation rejects with KubikError(499, \"aborted\", ..., false), matching isAbortError(error).",
+            },
             {
               kind: "code",
               title: "Catch typed KubikError responses",
-              code: `import { KubikError } from "kubik-sdk";
+              code: `import { isAbortError, KubikError } from "kubik-sdk";
 
 try {
   await kubik.run({ command: "echo ok", timeoutSeconds: 30 });
 } catch (error) {
-  if (error instanceof KubikError) {
+  if (isAbortError(error)) {
+    console.log("Aborted by caller signal");
+  } else if (error instanceof KubikError) {
     console.error({
       status: error.status,
       code: error.code,

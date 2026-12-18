@@ -19,21 +19,13 @@ work.
 
 ## Agent skills
 
-### Issue tracker
+- Issue tracker: local `.scratch/` files (`docs/agents/issue-tracker.md`)
+- Triage labels: `docs/agents/triage-labels.md`
+- Domain docs (`GLOSSARY.md`, `docs/adr/`): `docs/agents/domain.md`
+- Design & coding standards (UI, docs, `convex/`): `CODING_STANDARDS.md`, `DESIGN.md`, `GLOSSARY.md`
 
-Local-only markdown files under `.scratch/` (gitignored on clean clones). See `docs/agents/issue-tracker.md`.
+## Non-discoverable environment gotchas
 
-### Triage labels
-
-Default five canonical labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
-
-### Domain docs
-
-Single-context (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
-
-## Repository pointers
-
-- **Verification gate:** Run `bun run check`. Also run `bun run codegen` when `convex/` schemas or signatures change, and run `bun run sdk:build` + `npx convex dev --once` after editing `packages/sdk/src/` so Convex re-bundles `kubik-sdk/dist`.
-- **Design & coding standards:** Read `CODING_STANDARDS.md`, `DESIGN.md`, and `GLOSSARY.md` before editing UI, docs, or `convex/` modules.
-- **Portable sandbox paths:** Use `/tmp/...` in built-in demos, SDK examples, and tests because providers such as InstaBox run as non-root `uid=1000`.
-- **Live provider gate:** `scripts/smoke-sessions.ts` validates real HTTP/session/relay behavior across configured providers when `.env.convex` keys are loaded.
+- **SDK changes (`packages/sdk/src/`):** Run `bun run sdk:build`, `bun run sdk:verify`, and `npx convex dev --once` so Convex re-bundles `kubik-sdk/dist` (gitignored) and clean-room TypeScript consumer declarations are validated.
+- **TypeScript 6 CLI path:** Under `"typescript": "npm:@typescript/typescript6@^6.0.2"`, Node CLI scripts must invoke `node_modules/typescript/lib/tsc.js` rather than `bin/tsc`.
+- **Live provider gate:** `scripts/smoke-sessions.ts` validates real HTTP/session/relay behavior across configured Providers when `.env.convex` keys are loaded.

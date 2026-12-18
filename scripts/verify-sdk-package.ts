@@ -1,0 +1,358 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { assertCleanSdkDist } from "./sdkDistCheck.js";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "..");
+const SDK_DIR = path.join(REPO_ROOT, "packages/sdk");
+const SDK_DIST = path.join(SDK_DIR, "dist");
+const TSC_BIN = path.join(REPO_ROOT, "node_modules/typescript/lib/tsc.js");
+const OPTIONAL_PEERS = [
+  "@daytonaio/sdk",
+  "@blaxel/core",
+  "@insforge/instabox-sdk",
+  "@boxd-sh/sdk",
+];
+
+function runCommand(
+  cmd: string,
+  args: string[],
+  cwd: string,
+  label: string,
+): string {
+  const useShell = process.platform === "win32" && cmd === "npm";
+  const result = spawnSync(cmd, args, {
+    cwd,
+    encoding: "utf8",
+    stdio: "pipe",
+    shell: useShell,
+  });
+  if (result.error) {
+    throw new Error(`${label} failed to spawn: ${result.error.message}`);
+  }
+  if (result.status !== 0) {
+    const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`.trim();
+    throw new Error(`${label} exited ${result.status}:\n${output}`);
+  }
+  return (result.stdout ?? "").trim();
+}
+
+if (!fs.existsSync(SDK_DIST)) {
+  throw new Error(`Missing built SDK dist directory: ${SDK_DIST}. Run bun run sdk:build first.`);
+}
+
+assertCleanSdkDist(SDK_DIST);
+
+const npmCmd = "npm";
+const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kubik-sdk-verify-"));
+
+try {
+  runCommand(npmCmd, ["pack", "--pack-destination", tmpRoot], SDK_DIR, "npm pack");
+  const tarballs = fs
+    .readdirSync(tmpRoot)
+    .filter((f) => /^kubik-sdk-.*\.tgz$/.test(f));
+  assert.equal(tarballs.length, 1, `Expected 1 tarball in ${tmpRoot}, found ${tarballs.join(", ")}`);
+  const tarballPath = path.join(tmpRoot, tarballs[0]);
+
+  const consumerDir = path.join(tmpRoot, "consumer");
+  fs.mkdirSync(consumerDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(consumerDir, "package.json"),
+    JSON.stringify(
+      {
+        name: "kubik-sdk-cleanroom-consumer",
+        private: true,
+        type: "module",
+      },
+      null,
+      2,
+    ),
+  );
+
+  runCommand(
+    npmCmd,
+    ["install", "--no-audit", "--no-fund", tarballPath],
+    consumerDir,
+    "npm install cleanroom tarball",
+  );
+
+  for (const peerPkg of OPTIONAL_PEERS) {
+    const peerDir = path.join(consumerDir, "node_modules", peerPkg);
+    assert.equal(
+      fs.existsSync(peerDir),
+      false,
+      `Expected clean-room consumer node_modules to exclude optional peer ${peerPkg}`,
+    );
+  }
+
+  const smokeScript = `
+import assert from "node:assert/strict";
+import { createKubikClient, DEFAULT_MAX_RETRIES, isAbortError } from "kubik-sdk";
+import { createRemoteKubikClient } from "kubik-sdk/remote";
+import { createStandaloneClient } from "kubik-sdk/standalone";
+import { computeRoutePreview, DEFAULT_ROUTING_CHAIN } from "kubik-sdk/routing";
+import { ProviderAdapterError, estimateRunCostUsd } from "kubik-sdk/providers/adapter";
+import { assertSafeSandboxPath, shellQuote } from "kubik-sdk/providers/archive";
+import { decodeUtf8BoundarySafe } from "kubik-sdk/providers/utf8";
+import { PROVIDER_CATALOG } from "kubik-sdk/providers/catalog";
+import { raceCreateWithDeadline } from "kubik-sdk/providers/deadline";
+import { createDaytonaAdapter, DAYTONA_DESCRIPTOR } from "kubik-sdk/providers/daytona";
+import { createBlaxelAdapter, BLAXEL_DESCRIPTOR } from "kubik-sdk/providers/blaxel";
+import { createInstaboxAdapter, INSTABOX_DESCRIPTOR } from "kubik-sdk/providers/instabox";
+import { createBoxdAdapter, BOXD_DESCRIPTOR } from "kubik-sdk/providers/boxd";
+
+assert.equal(DEFAULT_MAX_RETRIES, 2);
+assert.equal(DEFAULT_ROUTING_CHAIN.length, 4);
+assert.equal(PROVIDER_CATALOG.length, 4);
+assert.equal(typeof ProviderAdapterError, "function");
+assert.equal(typeof estimateRunCostUsd, "function");
+assert.equal(assertSafeSandboxPath("/tmp/ok"), "/tmp/ok");
+assert.equal(typeof shellQuote, "function");
+assert.equal(typeof decodeUtf8BoundarySafe, "function");
+assert.equal(typeof raceCreateWithDeadline, "function");
+assert.equal(DAYTONA_DESCRIPTOR.id, "daytona");
+assert.equal(BLAXEL_DESCRIPTOR.id, "blaxel");
+assert.equal(INSTABOX_DESCRIPTOR.id, "instabox");
+assert.equal(BOXD_DESCRIPTOR.id, "boxd");
+assert.equal(typeof createDaytonaAdapter, "function");
+assert.equal(typeof createBlaxelAdapter, "function");
+assert.equal(typeof createInstaboxAdapter, "function");
+assert.equal(typeof createBoxdAdapter, "function");
+
+let attempts = 0;
+let closed = 0;
+const retryEvents = [];
+const fetchMock = async (input, init) => {
+  const url = typeof input === "string" ? input : input.url;
+  const method = (init?.method ?? "GET").toUpperCase();
+  if (url.endsWith("/v1/providers")) {
+    attempts += 1;
+    if (attempts === 1) {
+      return new Response(
+        JSON.stringify({ error: { code: "upstream", message: "retry me", retryable: true } }),
+        { status: 503, headers: { "Content-Type": "application/json", "Retry-After": "0" } },
+      );
+    }
+    return new Response(JSON.stringify({ providers: [] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  if (method === "POST" && url.endsWith("/v1/sessions")) {
+    return new Response(
+      JSON.stringify({
+        session: {
+          _id: "sess_clean",
+          _creationTime: 1,
+          source: "sdk",
+          status: "ready",
+          policyUsed: "fastest",
+          pinnedProvider: null,
+          selectedProvider: "blaxel",
+          isByok: false,
+          sandboxRef: "sb_clean",
+          bootMs: 10,
+          costUsd: 0,
+          settledCostUsd: null,
+          costSettled: false,
+          failureClass: null,
+          errorMessage: null,
+          cancelRequestedAt: null,
+          ttlSeconds: 300,
+          ttlDeadlineAt: Date.now() + 300_000,
+          createdAt: 1,
+          readyAt: 11,
+          closedAt: null,
+        },
+        commands: [],
+        logs: [],
+        leases: [],
+        nextAfterSeq: 0,
+      }),
+      { status: 201, headers: { "Content-Type": "application/json" } },
+    );
+  }
+  if (method === "POST" && url.endsWith("/close")) {
+    closed += 1;
+    return new Response(
+      JSON.stringify({
+        sessionId: "sess_clean",
+        status: "closed",
+        alreadyTerminal: false,
+        costUsd: 0.001,
+        settledCostUsd: 0.001,
+        costSettled: true,
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  }
+  return new Response(
+    JSON.stringify({ error: { code: "not_found", message: "missing", retryable: false } }),
+    { status: 404, headers: { "Content-Type": "application/json" } },
+  );
+};
+
+{
+  await using remote = createRemoteKubikClient({
+    baseUrl: "https://kubik.example",
+    apiKey: "kbk_cleanroom",
+    fetch: fetchMock,
+    retryBaseDelayMs: 1,
+    onRetry: (ev) => retryEvents.push(ev),
+  });
+  assert.deepEqual(await remote.providers(), []);
+  assert.equal(attempts, 2);
+  assert.equal(retryEvents.length, 1);
+
+  const ac = new AbortController();
+  ac.abort();
+  await assert.rejects(() => remote.providers({ signal: ac.signal }), (err) => isAbortError(err));
+
+  await remote.sessions.create();
+}
+assert.equal(closed, 1);
+
+await using standalone = createStandaloneClient({ env: {} });
+const standaloneProviders = await standalone.providers();
+assert.equal(standaloneProviders.length, 4);
+assert.equal(standaloneProviders.every((p) => p.status === "unconfigured"), true);
+const closeSummary = await standalone.closeAll();
+assert.deepEqual(closeSummary, { closedSessions: 0, killedRuns: 0, errors: [] });
+
+const unified = createKubikClient({ env: {} });
+assert.equal((await unified.providers()).length, 4);
+
+const preview = computeRoutePreview({
+  providers: [],
+  policy: { strategy: "fastest", chain: DEFAULT_ROUTING_CHAIN, quickFallbackMs: 2000 },
+});
+assert.equal(preview.providerId, null);
+console.log("Clean-room Node ESM smoke OK");
+`;
+
+  fs.writeFileSync(path.join(consumerDir, "smoke.mjs"), smokeScript);
+  const smokeOut = runCommand("node", ["smoke.mjs"], consumerDir, "Node ESM clean-room smoke");
+
+  const tsConsumer = `
+import {
+  createKubikClient,
+  DEFAULT_MAX_CONSECUTIVE_POLL_FAILURES,
+  DEFAULT_MAX_RETRIES,
+  isAbortError,
+  type CloseAllResult,
+  type KubikClient,
+  type KubikRetryEvent,
+  type SessionFileTransferOptions,
+} from "kubik-sdk";
+import { createRemoteKubikClient } from "kubik-sdk/remote";
+import { createStandaloneClient } from "kubik-sdk/standalone";
+import { computeRoutePreview, DEFAULT_ROUTING_CHAIN } from "kubik-sdk/routing";
+import {
+  ProviderAdapterError,
+  type ProviderDescriptor,
+} from "kubik-sdk/providers/adapter";
+import { assertSafeSandboxPath } from "kubik-sdk/providers/archive";
+import { decodeUtf8BoundarySafe } from "kubik-sdk/providers/utf8";
+import { PROVIDER_CATALOG } from "kubik-sdk/providers/catalog";
+import { raceCreateWithDeadline } from "kubik-sdk/providers/deadline";
+import { createDaytonaAdapter, DAYTONA_DESCRIPTOR } from "kubik-sdk/providers/daytona";
+import { createBlaxelAdapter, BLAXEL_DESCRIPTOR } from "kubik-sdk/providers/blaxel";
+import { createInstaboxAdapter, INSTABOX_DESCRIPTOR } from "kubik-sdk/providers/instabox";
+import { createBoxdAdapter, BOXD_DESCRIPTOR } from "kubik-sdk/providers/boxd";
+
+export async function verifyConsumerTypes(): Promise<CloseAllResult> {
+  const events: KubikRetryEvent[] = [];
+  const fileOpts: SessionFileTransferOptions = { timeoutMs: 5000 };
+  const ac = new AbortController();
+
+  await using remote: KubikClient = createRemoteKubikClient({
+    baseUrl: "https://kubik.example",
+    apiKey: "kbk_types",
+    maxRetries: DEFAULT_MAX_RETRIES,
+    retryBaseDelayMs: 50,
+    retryMaxDelayMs: 1000,
+    onRetry: (ev) => events.push(ev),
+  });
+
+  await using standalone: KubikClient = createStandaloneClient({ env: {} });
+  const unified: KubikClient = createKubikClient({ env: {} });
+
+  void unified.routePreview({ signal: ac.signal });
+  void remote.providers({ signal: ac.signal }).catch((err) => isAbortError(err));
+  void DEFAULT_MAX_CONSECUTIVE_POLL_FAILURES;
+  void computeRoutePreview({
+    providers: [],
+    policy: { strategy: "fastest", chain: DEFAULT_ROUTING_CHAIN, quickFallbackMs: 2000 },
+  });
+  void fileOpts;
+  const descriptors: ProviderDescriptor[] = [
+    DAYTONA_DESCRIPTOR,
+    BLAXEL_DESCRIPTOR,
+    INSTABOX_DESCRIPTOR,
+    BOXD_DESCRIPTOR,
+  ];
+  void [
+    descriptors,
+    PROVIDER_CATALOG,
+    ProviderAdapterError,
+    assertSafeSandboxPath("/tmp/a"),
+    decodeUtf8BoundarySafe,
+    raceCreateWithDeadline,
+    createDaytonaAdapter(),
+    createBlaxelAdapter(),
+    createInstaboxAdapter(),
+    createBoxdAdapter(),
+  ];
+
+  return await standalone.closeAll({ signal: ac.signal });
+}
+`;
+  fs.writeFileSync(path.join(consumerDir, "consumer.ts"), tsConsumer);
+
+  const nodeNextConfig = {
+    compilerOptions: {
+      target: "ES2022",
+      lib: ["ES2022", "ESNext.Disposable", "DOM"],
+      module: "NodeNext",
+      moduleResolution: "NodeNext",
+      strict: true,
+      skipLibCheck: false,
+      types: [],
+      noEmit: true,
+    },
+    files: ["consumer.ts"],
+  };
+  const bundlerConfig = {
+    compilerOptions: {
+      target: "ES2022",
+      lib: ["ES2022", "ESNext.Disposable", "DOM"],
+      module: "ESNext",
+      moduleResolution: "Bundler",
+      strict: true,
+      skipLibCheck: false,
+      types: [],
+      noEmit: true,
+    },
+    files: ["consumer.ts"],
+  };
+
+  fs.writeFileSync(
+    path.join(consumerDir, "tsconfig.nodenext.json"),
+    JSON.stringify(nodeNextConfig, null, 2),
+  );
+  fs.writeFileSync(
+    path.join(consumerDir, "tsconfig.bundler.json"),
+    JSON.stringify(bundlerConfig, null, 2),
+  );
+
+  runCommand("node", [TSC_BIN, "-p", "tsconfig.nodenext.json"], consumerDir, "tsc NodeNext consumer check");
+  runCommand("node", [TSC_BIN, "-p", "tsconfig.bundler.json"], consumerDir, "tsc Bundler consumer check");
+
+  console.log(
+    `verify-sdk-package OK: ${tarballs[0]}, ${smokeOut}, tsc --skipLibCheck false (NodeNext + Bundler) passed.`,
+  );
+} finally {
+  fs.rmSync(tmpRoot, { recursive: true, force: true });
+}
