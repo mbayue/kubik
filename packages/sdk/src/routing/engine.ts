@@ -1,4 +1,4 @@
-import type { ProviderId, ProviderKind } from "../providers/adapter.ts";
+import type { ProviderId, ProviderKind } from "../providers/adapter.js";
 
 export const PRICE_TIE_RATIO = 0.1;
 export const DEFAULT_ROUTING_CHAIN: ProviderId[] = [

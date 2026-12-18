@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   createKubikClient,
+  isAbortError,
   KubikError,
   type SessionCommandDetail,
   type SessionDetail,
-} from "./index.ts";
+} from "./index.js";
 import {
   captureKubikError,
   jsonRes,
@@ -12,7 +13,7 @@ import {
   makeSessionCommandInfo,
   makeSessionInfo,
   makeSessionLog,
-} from "./testHelpers.ts";
+} from "./testHelpers.js";
 
 describe("kubik-sdk sessions", () => {
   it("supports kubik.sessions lifecycle, await using auto-close, 404/409 dispose safety, and rethrows unexpected dispose errors", async () => {
@@ -707,5 +708,380 @@ describe("kubik-sdk sessions", () => {
     const clonedSnapshot = session.info as unknown as { visibility?: string };
     clonedSnapshot.visibility = "private";
     expect(session.info.visibility).toBe("public");
+  });
+
+  it("recovers cmd.wait() from transient poll errors, cancels cmd.wait({ signal }) without killing command, and implements remote closeAll() + await using", async () => {
+    let pollStep = 0;
+    const cmdKillCalls: string[] = [];
+
+    const { fetchMock } = makeFetchMock((req) => {
+      if (req.method === "POST" && req.url.endsWith("/v1/sessions")) {
+        return jsonRes(
+          {
+            session: makeSessionInfo({ _id: "sess_wait_res" }),
+            commands: [],
+            logs: [],
+            leases: [],
+            nextAfterSeq: 0,
+          },
+          201,
+        );
+      }
+      if (req.method === "POST" && req.url.endsWith("/commands")) {
+        return jsonRes(
+          {
+            commandId: "cmd_wait_res",
+            commandNumber: 1,
+            status: "running",
+            deduplicated: false,
+          },
+          202,
+        );
+      }
+      if (req.method === "POST" && req.url.endsWith("/kill")) {
+        cmdKillCalls.push(req.url);
+        return jsonRes({
+          commandId: "cmd_wait_res",
+          status: "killed",
+          alreadyTerminal: false,
+        });
+      }
+      pollStep += 1;
+      if (pollStep === 1) {
+        return jsonRes({
+          command: makeSessionCommandInfo({
+            _id: "cmd_wait_res",
+            sessionId: "sess_wait_res",
+            status: "running",
+          }),
+          logs: [
+            makeSessionLog(1, "stdout", "s1", {
+              sessionId: "sess_wait_res",
+              commandId: "cmd_wait_res",
+            }),
+          ],
+          nextAfterSeq: 1,
+        });
+      }
+      if (pollStep === 2) {
+        return jsonRes(
+          { error: { code: "upstream", message: "503", retryable: true } },
+          503,
+        );
+      }
+      if (pollStep === 3) {
+        throw new KubikError(504, "timeout", "transient cmd poll timeout", true);
+      }
+      return jsonRes({
+        command: makeSessionCommandInfo({
+          _id: "cmd_wait_res",
+          sessionId: "sess_wait_res",
+          status: "succeeded",
+          exitCode: 0,
+        }),
+        logs: [
+          makeSessionLog(1, "stdout", "s1", {
+            sessionId: "sess_wait_res",
+            commandId: "cmd_wait_res",
+          }),
+          makeSessionLog(2, "stdout", "s2", {
+            sessionId: "sess_wait_res",
+            commandId: "cmd_wait_res",
+          }),
+        ],
+        nextAfterSeq: 2,
+      });
+    });
+
+    const waitClient = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_cmd_res",
+      fetch: fetchMock,
+      maxRetries: 0,
+      pollIntervalMs: 1,
+    });
+    const session = await waitClient.sessions.create();
+    const cmd = await session.startCommand("echo wait");
+    const streamed: string[] = [];
+    const done = await cmd.wait({
+      onStdout: (c) => streamed.push(c),
+      timeoutMs: 5_000,
+    });
+    expect(done.command.status).toBe("succeeded");
+    expect(streamed).toEqual(["s1", "s2"]);
+
+    // Non-retryable 404 aborts cmd.wait() immediately
+    let missPolls = 0;
+    const { fetchMock: missFetch } = makeFetchMock((req) => {
+      if (req.method === "POST" && req.url.endsWith("/v1/sessions")) {
+        return jsonRes({
+          session: makeSessionInfo({ _id: "sess_miss" }),
+          commands: [],
+          logs: [],
+          leases: [],
+          nextAfterSeq: 0,
+        }, 201);
+      }
+      if (req.method === "POST" && req.url.endsWith("/commands")) {
+        return jsonRes({
+          commandId: "cmd_miss",
+          commandNumber: 1,
+          status: "running",
+          deduplicated: false,
+        }, 202);
+      }
+      missPolls += 1;
+      return jsonRes(
+        { error: { code: "not_found", message: "Missing", retryable: false } },
+        404,
+      );
+    });
+    const missClient = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_cmd_404",
+      maxRetries: 0,
+      pollIntervalMs: 1,
+      fetch: missFetch,
+    });
+    const missSess = await missClient.sessions.create();
+    const missCmd = await missSess.startCommand("echo miss");
+    const e404 = await captureKubikError(() => missCmd.wait({ timeoutMs: 2_000 }));
+    expect(e404.status).toBe(404);
+    expect(missPolls).toBe(1);
+
+    // cmd.wait({ signal }) stops waiting WITHOUT killing the remote command
+    const ac = new AbortController();
+    let keepRunningPolls = 0;
+    cmdKillCalls.length = 0;
+    const { fetchMock: signalFetch } = makeFetchMock((req) => {
+      if (req.method === "POST" && req.url.endsWith("/v1/sessions")) {
+        return jsonRes({
+          session: makeSessionInfo({ _id: "sess_sig" }),
+          commands: [],
+          logs: [],
+          leases: [],
+          nextAfterSeq: 0,
+        }, 201);
+      }
+      if (req.method === "POST" && req.url.endsWith("/commands")) {
+        return jsonRes({
+          commandId: "cmd_sig",
+          commandNumber: 1,
+          status: "running",
+          deduplicated: false,
+        }, 202);
+      }
+      if (req.method === "POST" && req.url.endsWith("/kill")) {
+        cmdKillCalls.push(req.url);
+        return jsonRes({ commandId: "cmd_sig", status: "killed", alreadyTerminal: false });
+      }
+      keepRunningPolls += 1;
+      setTimeout(() => ac.abort(), 5);
+      return jsonRes({
+        command: makeSessionCommandInfo({
+          _id: "cmd_sig",
+          sessionId: "sess_sig",
+          status: "running",
+        }),
+        logs: [],
+        nextAfterSeq: 0,
+      });
+    });
+    const signalClient = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_cmd_abort",
+      maxRetries: 0,
+      pollIntervalMs: 500,
+      fetch: signalFetch,
+    });
+    const sigSess = await signalClient.sessions.create();
+    const sigCmd = await sigSess.startCommand("sleep 60");
+    const abortErr = await captureKubikError(() => sigCmd.wait({ signal: ac.signal }));
+    expect(isAbortError(abortErr)).toBe(true);
+    expect(keepRunningPolls).toBe(1);
+    expect(cmdKillCalls).toHaveLength(0);
+
+    // Remote closeAll() and await using close owned sessions (preserving BYOK, skipping attached, aggregating 500s) + kill in-flight runs
+    let nextCreateNum = 0;
+    let failOwned3 = true;
+    const closedPaths: Array<{ path: string; byokHeader?: string }> = [];
+    const killedRunPaths: string[] = [];
+
+    const { fetchMock: teardownFetch } = makeFetchMock((req) => {
+      if (req.method === "POST" && req.url.endsWith("/v1/sessions")) {
+        nextCreateNum += 1;
+        return jsonRes(
+          {
+            session: makeSessionInfo({ _id: `sess_owned_${nextCreateNum}` }),
+            commands: [],
+            logs: [],
+            leases: [],
+            nextAfterSeq: 0,
+          },
+          201,
+        );
+      }
+      if (req.method === "GET" && req.url.endsWith("/v1/sessions/sess_attached")) {
+        return jsonRes({
+          session: makeSessionInfo({ _id: "sess_attached" }),
+          commands: [],
+          logs: [],
+          leases: [],
+          nextAfterSeq: 0,
+        });
+      }
+      if (req.method === "POST" && req.url.endsWith("/close")) {
+        const pathname = new URL(req.url).pathname;
+        closedPaths.push({
+          path: pathname,
+          byokHeader: req.headers["x-kubik-instabox-key"],
+        });
+        if (pathname.includes("sess_owned_2")) {
+          return jsonRes(
+            { error: { code: "conflict", message: "Already closed", retryable: false } },
+            409,
+          );
+        }
+        if (failOwned3 && pathname.includes("sess_owned_3")) {
+          return jsonRes(
+            { error: { code: "internal_error", message: "Cleanup failed", retryable: true } },
+            500,
+          );
+        }
+        return jsonRes({
+          sessionId: "ok",
+          status: "closed",
+          alreadyTerminal: false,
+          costUsd: 0.01,
+          settledCostUsd: 0.01,
+          costSettled: true,
+        });
+      }
+      if (req.method === "POST" && req.url.endsWith("/v1/runs")) {
+        return jsonRes(
+          { runId: "run_inflight", status: "queued", deduplicated: false },
+          202,
+        );
+      }
+      if (req.method === "GET" && req.url.includes("/v1/runs/run_inflight")) {
+        return jsonRes({
+          run: {
+            _id: "run_inflight",
+            _creationTime: 1,
+            source: "sdk",
+            command: "sleep 10",
+            runtime: "bash",
+            policyUsed: "fastest",
+            pinnedProvider: null,
+            selectedProvider: "blaxel",
+            raceId: null,
+            status: "running",
+            bootMs: 10,
+            execMs: 0,
+            costUsd: 0,
+            exitCode: null,
+            failureClass: null,
+            errorMessage: null,
+            cancelRequestedAt: null,
+            ttlDeadlineAt: 999999,
+            createdAt: 1,
+            completedAt: null,
+          },
+          attempts: [],
+          logs: [],
+          leases: [],
+          nextAfterSeq: 0,
+        });
+      }
+      if (req.method === "POST" && req.url.endsWith("/v1/runs/run_inflight/kill")) {
+        killedRunPaths.push(new URL(req.url).pathname);
+        return jsonRes({ runId: "run_inflight", status: "killed", alreadyTerminal: false });
+      }
+      return jsonRes({ error: { code: "not_found", message: "missing", retryable: false } }, 404);
+    });
+
+    const cleanupClient = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_cleanup",
+      fetch: teardownFetch,
+      maxRetries: 0,
+      pollIntervalMs: 15,
+    });
+
+    await cleanupClient.sessions.create({ byok: { instaboxApiKey: "ibk_owned_1" } });
+    await cleanupClient.sessions.create(); // sess_owned_2 -> 409 swallowed
+    await cleanupClient.sessions.create(); // sess_owned_3 -> 500 aggregated
+    await cleanupClient.sessions.attach("sess_attached"); // NOT owned -> NOT closed
+
+    const inflightPromise = cleanupClient.run({
+      command: "sleep 10",
+      waitTimeoutMs: 2_000,
+    });
+    await new Promise((r) => setTimeout(r, 10));
+
+    const summary = await cleanupClient.closeAll();
+    expect(summary.closedSessions).toBe(1);
+    expect(summary.killedRuns).toBe(1);
+    expect(summary.errors).toEqual([
+      { kind: "session", id: "sess_owned_3", message: "Cleanup failed" },
+    ]);
+    expect(closedPaths.some((c) => c.path.includes("sess_owned_1") && c.byokHeader === "ibk_owned_1")).toBe(true);
+    expect(closedPaths.some((c) => c.path.includes("sess_attached"))).toBe(false);
+    expect(killedRunPaths).toEqual(["/v1/runs/run_inflight/kill"]);
+
+    // Drain in-flight promise cleanly (times out quickly on waitTimeoutMs or kill; attach catch so no unhandled rejection)
+    await inflightPromise.catch(() => {});
+
+    // Retrying closeAll() closes only the previously failed sess_owned_3
+    failOwned3 = false;
+    closedPaths.length = 0;
+    const retryCloseSummary = await cleanupClient.closeAll();
+    expect(retryCloseSummary).toEqual({
+      closedSessions: 1,
+      killedRuns: 0,
+      errors: [],
+    });
+    expect(closedPaths.map((c) => c.path)).toEqual([
+      "/v1/sessions/sess_owned_3/close",
+    ]);
+
+    // await using client invokes closeAll() automatically
+    let disposedOwned = false;
+    {
+      const { fetchMock: scopedFetch } = makeFetchMock((req) => {
+        if (req.method === "POST" && req.url.endsWith("/v1/sessions")) {
+          return jsonRes(
+            {
+              session: makeSessionInfo({ _id: "sess_scoped" }),
+              commands: [],
+              logs: [],
+              leases: [],
+              nextAfterSeq: 0,
+            },
+            201,
+          );
+        }
+        if (req.method === "POST" && req.url.endsWith("/close")) {
+          disposedOwned = true;
+          return jsonRes({
+            sessionId: "sess_scoped",
+            status: "closed",
+            alreadyTerminal: false,
+            costUsd: 0.002,
+            settledCostUsd: 0.002,
+            costSettled: true,
+          });
+        }
+        return jsonRes({ error: { code: "not_found", message: "missing", retryable: false } }, 404);
+      });
+      await using scopedClient = createKubikClient({
+        baseUrl: "https://kubik.example",
+        apiKey: "kbk_scoped",
+        maxRetries: 0,
+        fetch: scopedFetch,
+      });
+      await scopedClient.sessions.create();
+    }
+    expect(disposedOwned).toBe(true);
   });
 });

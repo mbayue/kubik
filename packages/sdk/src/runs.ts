@@ -1,7 +1,8 @@
-import { pollUntilTerminal, type PollConfig } from "./polling.ts";
-import type { SessionsNamespace } from "./sessionTypes.ts";
-import { withAfterSeq, type KubikTransport } from "./transport.ts";
+import { pollUntilTerminal, type PollConfig } from "./polling.js";
+import type { SessionsNamespace } from "./sessionTypes.js";
+import { withAfterSeq, type KubikTransport } from "./transport.js";
 import type {
+  CloseAllResult,
   KillRunResult,
   ProviderInfo,
   RaceCreated,
@@ -14,24 +15,38 @@ import type {
   RunOptions,
   RunStatus,
   RunSubmitted,
-} from "./types.ts";
+} from "./types.js";
 
 /** Provider discovery, route previews, ephemeral runs, and side-by-side races. */
 export interface RunsOperations {
-  providers(): Promise<ProviderInfo[]>;
+  providers(opts?: { signal?: AbortSignal }): Promise<ProviderInfo[]>;
   routePreview(opts?: RoutePreviewOptions): Promise<RoutePreview>;
   run(opts: RunOptions & { wait: false }): Promise<RunSubmitted>;
   run(opts: RunOptions & { wait?: true }): Promise<RunDetail>;
   run(opts: RunOptions): Promise<RunSubmitted | RunDetail>;
-  getRun(runId: string, opts?: { afterSeq?: number }): Promise<RunDetail>;
-  kill(runId: string): Promise<KillRunResult>;
+  getRun(
+    runId: string,
+    opts?: { afterSeq?: number; signal?: AbortSignal },
+  ): Promise<RunDetail>;
+  kill(runId: string, opts?: { signal?: AbortSignal }): Promise<KillRunResult>;
   race(opts: RaceOptions): Promise<RaceCreated>;
-  getRace(raceId: string): Promise<RaceDetail>;
+  getRace(
+    raceId: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<RaceDetail>;
 }
 
 /** Unified client interface returned by remote, standalone, and default Kubik clients. */
 export interface KubikClient extends RunsOperations {
   readonly sessions: SessionsNamespace;
+  closeAll(opts?: { signal?: AbortSignal }): Promise<CloseAllResult>;
+  [Symbol.asyncDispose](): Promise<void>;
+}
+
+/** Internal lifecycle hooks for tracking in-flight awaited runs across `closeAll()`. */
+export interface RunLifecycleTracker {
+  trackRun(runId: string): void;
+  untrackRun(runId: string): void;
 }
 
 function isTerminalRunStatus(status: RunStatus): boolean {
@@ -47,11 +62,15 @@ function isTerminalRunStatus(status: RunStatus): boolean {
 export function createRunsOperations(
   transport: KubikTransport,
   pollConfig: PollConfig,
+  lifecycle?: RunLifecycleTracker,
 ): RunsOperations {
-  async function providers(): Promise<ProviderInfo[]> {
+  async function providers(opts?: {
+    signal?: AbortSignal;
+  }): Promise<ProviderInfo[]> {
     const res = await transport.requestJson<{ providers: ProviderInfo[] }>(
       "GET",
       "/v1/providers",
+      { signal: opts?.signal },
     );
     return res.providers;
   }
@@ -59,16 +78,17 @@ export function createRunsOperations(
   async function routePreview(
     opts: RoutePreviewOptions = {},
   ): Promise<RoutePreview> {
+    const { signal, ...body } = opts;
     return await transport.requestJson<RoutePreview>(
       "POST",
       "/v1/route-preview",
-      { body: opts },
+      { body, signal, retrySafe: true },
     );
   }
 
   async function fetchRunDetail(
     runId: string,
-    opts?: { afterSeq?: number; timeoutMs?: number },
+    opts?: { afterSeq?: number; timeoutMs?: number; signal?: AbortSignal },
   ): Promise<RunDetail> {
     const path = withAfterSeq(
       `/v1/runs/${encodeURIComponent(runId)}`,
@@ -76,12 +96,13 @@ export function createRunsOperations(
     );
     return await transport.requestJson<RunDetail>("GET", path, {
       timeoutMs: opts?.timeoutMs,
+      signal: opts?.signal,
     });
   }
 
   async function getRun(
     runId: string,
-    opts?: { afterSeq?: number },
+    opts?: { afterSeq?: number; signal?: AbortSignal },
   ): Promise<RunDetail> {
     return await fetchRunDetail(runId, opts);
   }
@@ -104,6 +125,7 @@ export function createRunsOperations(
           wait: false,
         },
         idempotencyKey: opts.idempotencyKey,
+        signal: opts.signal,
       },
     );
 
@@ -111,24 +133,40 @@ export function createRunsOperations(
       return submitted;
     }
 
-    return await pollUntilTerminal<RunLogEntry, RunDetail>({
-      fetchPage: (afterSeq, timeoutMs) =>
-        fetchRunDetail(submitted.runId, { afterSeq, timeoutMs }),
-      isTerminal: (detail) => isTerminalRunStatus(detail.run.status),
-      timeoutMs: opts.waitTimeoutMs ?? pollConfig.defaultWaitTimeoutMs,
-      pollIntervalMs: pollConfig.pollIntervalMs,
-      defaultRequestTimeoutMs: pollConfig.defaultRequestTimeoutMs,
-      timeoutMessage: "Timed out waiting for Kubik run completion",
-      onStdout: opts.onStdout,
-      onStderr: opts.onStderr,
-    });
+    lifecycle?.trackRun(submitted.runId);
+    try {
+      return await pollUntilTerminal<RunLogEntry, RunDetail>({
+        fetchPage: (afterSeq, timeoutMs) =>
+          fetchRunDetail(submitted.runId, {
+            afterSeq,
+            timeoutMs,
+            signal: opts.signal,
+          }),
+        isTerminal: (detail) => isTerminalRunStatus(detail.run.status),
+        timeoutMs: opts.waitTimeoutMs ?? pollConfig.defaultWaitTimeoutMs,
+        pollIntervalMs: pollConfig.pollIntervalMs,
+        defaultRequestTimeoutMs: pollConfig.defaultRequestTimeoutMs,
+        timeoutMessage: "Timed out waiting for Kubik run completion",
+        signal: opts.signal,
+        onStdout: opts.onStdout,
+        onStderr: opts.onStderr,
+      });
+    } finally {
+      lifecycle?.untrackRun(submitted.runId);
+    }
   }
 
-  async function kill(runId: string): Promise<KillRunResult> {
-    return await transport.requestJson<KillRunResult>(
+  async function kill(
+    runId: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<KillRunResult> {
+    const res = await transport.requestJson<KillRunResult>(
       "POST",
       `/v1/runs/${encodeURIComponent(runId)}/kill`,
+      { signal: opts?.signal, retrySafe: true },
     );
+    lifecycle?.untrackRun(runId);
+    return res;
   }
 
   async function race(opts: RaceOptions): Promise<RaceCreated> {
@@ -142,13 +180,18 @@ export function createRunsOperations(
         visibility: opts.visibility,
       },
       idempotencyKey: opts.idempotencyKey,
+      signal: opts.signal,
     });
   }
 
-  async function getRace(raceId: string): Promise<RaceDetail> {
+  async function getRace(
+    raceId: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<RaceDetail> {
     return await transport.requestJson<RaceDetail>(
       "GET",
       `/v1/races/${encodeURIComponent(raceId)}`,
+      { signal: opts?.signal },
     );
   }
 

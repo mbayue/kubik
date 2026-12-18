@@ -1,6 +1,6 @@
 {
   "name": "kubik-sdk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Unified cloud sandbox router, race runner, and 1h+ stateful session SDK for Daytona, Blaxel, InstaBox, and Boxd (standalone or Convex-backed).",
   "license": "Apache-2.0",
   "type": "module",
@@ -33,6 +33,7 @@
   "files": [
     "dist",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE.txt"
   ],
   "exports": {
@@ -112,6 +113,6 @@
   "scripts": {
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "build": "npm run clean && tsc -p tsconfig.build.json",
-    "prepublishOnly": "npm run build"
+    "prepublishOnly": "npm run build && bun run --cwd ../.. sdk:verify"
   }
 }

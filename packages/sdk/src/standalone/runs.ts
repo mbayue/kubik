@@ -1,17 +1,17 @@
-import { KubikError } from "../errors.ts";
+import { createAbortError, KubikError, throwIfAborted } from "../errors.js";
 import {
   estimateRunCostUsd,
   ProviderAdapterError,
   type FailureClass,
   type ProviderId,
   type SandboxHandle,
-} from "../providers/adapter.ts";
-import { raceCreateWithDeadline } from "../providers/deadline.ts";
+} from "../providers/adapter.js";
+import { raceCreateWithDeadline } from "../providers/deadline.js";
 import {
   computeRoutePreview,
   type RoutePreviewResult,
-} from "../routing/engine.ts";
-import type { RunsOperations } from "../runs.ts";
+} from "../routing/engine.js";
+import type { RunsOperations } from "../runs.js";
 import type {
   AttemptInfo,
   KillRunResult,
@@ -29,25 +29,17 @@ import type {
   RunOptions,
   RunSubmitted,
   SandboxLeaseInfo,
-} from "../types.ts";
+} from "../types.js";
 import {
+  isTerminalRunStatus,
   MAX_STORED_LOGS,
   type StandaloneState,
   type StoredRun,
-} from "./state.ts";
+} from "./state.js";
 
 const DEFAULT_TIMEOUT_SECONDS = 30;
 const MIN_TIMEOUT_SECONDS = 5;
 const MAX_TIMEOUT_SECONDS = 60;
-
-function isTerminalRunStatus(status: RunInfo["status"]): boolean {
-  return (
-    status === "succeeded" ||
-    status === "failed" ||
-    status === "killed" ||
-    status === "timed_out"
-  );
-}
 
 function clampRunTimeoutSeconds(raw?: number): number {
   if (raw === undefined || !Number.isFinite(raw)) {
@@ -119,7 +111,10 @@ export function createStandaloneRunsOperations(
   state: StandaloneState,
   defaultWaitTimeoutMs: number,
 ): RunsOperations {
-  async function providers(): Promise<ProviderInfo[]> {
+  async function providers(opts?: {
+    signal?: AbortSignal;
+  }): Promise<ProviderInfo[]> {
+    throwIfAborted(opts?.signal);
     return state.listProviders();
   }
 
@@ -139,6 +134,7 @@ export function createStandaloneRunsOperations(
   async function routePreview(
     opts: RoutePreviewOptions = {},
   ): Promise<RoutePreview> {
+    throwIfAborted(opts.signal);
     return computePreview(opts);
   }
 
@@ -471,6 +467,7 @@ export function createStandaloneRunsOperations(
       cancelController: new AbortController(),
       completionPromise,
       resolveCompletion,
+      inFlightKill: null,
     };
 
     state.runs.set(runId, stored);
@@ -498,6 +495,7 @@ export function createStandaloneRunsOperations(
   function run(opts: RunOptions & { wait?: true }): Promise<RunDetail>;
   function run(opts: RunOptions): Promise<RunSubmitted | RunDetail>;
   async function run(opts: RunOptions): Promise<RunSubmitted | RunDetail> {
+    throwIfAborted(opts.signal);
     const { stored, deduplicated } = startRun(opts, null);
 
     if (opts.wait === false) {
@@ -510,6 +508,7 @@ export function createStandaloneRunsOperations(
 
     const waitMs = Math.max(0, opts.waitTimeoutMs ?? defaultWaitTimeoutMs);
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
     try {
       return await Promise.race([
         stored.completionPromise,
@@ -524,19 +523,34 @@ export function createStandaloneRunsOperations(
               ),
             );
           }, waitMs);
+          if (opts.signal) {
+            onAbort = () => {
+              void kill(stored.run._id).catch(() => {});
+              reject(createAbortError());
+            };
+            if (opts.signal.aborted) {
+              onAbort();
+            } else {
+              opts.signal.addEventListener("abort", onAbort, { once: true });
+            }
+          }
         }),
       ]);
     } finally {
       if (timer !== undefined) {
         clearTimeout(timer);
       }
+      if (opts.signal && onAbort) {
+        opts.signal.removeEventListener("abort", onAbort);
+      }
     }
   }
 
   async function getRun(
     runId: string,
-    opts?: { afterSeq?: number },
+    opts?: { afterSeq?: number; signal?: AbortSignal },
   ): Promise<RunDetail> {
+    throwIfAborted(opts?.signal);
     const stored = state.runs.get(runId);
     if (!stored) {
       throw new KubikError(404, "not_found", "Run not found", false);
@@ -544,10 +558,17 @@ export function createStandaloneRunsOperations(
     return buildRunDetail(stored, opts?.afterSeq);
   }
 
-  async function kill(runId: string): Promise<KillRunResult> {
+  async function kill(
+    runId: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<KillRunResult> {
+    throwIfAborted(opts?.signal);
     const stored = state.runs.get(runId);
     if (!stored) {
       throw new KubikError(404, "not_found", "Run not found", false);
+    }
+    if (stored.inFlightKill) {
+      return await stored.inFlightKill;
     }
     if (isTerminalRunStatus(stored.run.status)) {
       return {
@@ -557,35 +578,45 @@ export function createStandaloneRunsOperations(
       };
     }
 
-    const killedAt = Date.now();
-    stored.run.cancelRequestedAt = killedAt;
-    stored.run.status = "killed";
-    stored.run.completedAt = stored.run.completedAt ?? killedAt;
-    stored.cancelController.abort();
-    const handleToKill = stored.activeHandle;
-    stored.activeHandle = null;
-    await handleToKill?.kill().catch(() => {});
-    for (const lease of stored.leases) {
-      if (lease.status === "active") {
-        lease.status = "killed";
-        state.adjustLeases(lease.providerId, -1);
-        appendRunLog(
-          stored,
-          "system",
-          "Lease killed",
-          lease.attemptId ?? null,
-        );
+    const work = (async (): Promise<KillRunResult> => {
+      const killedAt = Date.now();
+      stored.run.cancelRequestedAt = killedAt;
+      stored.run.status = "killed";
+      stored.run.completedAt = stored.run.completedAt ?? killedAt;
+      stored.cancelController.abort();
+      const handleToKill = stored.activeHandle;
+      stored.activeHandle = null;
+      await handleToKill?.kill().catch(() => {});
+      for (const lease of stored.leases) {
+        if (lease.status === "active") {
+          lease.status = "killed";
+          state.adjustLeases(lease.providerId, -1);
+          appendRunLog(
+            stored,
+            "system",
+            "Lease killed",
+            lease.attemptId ?? null,
+          );
+        }
       }
+      stored.resolveCompletion(buildRunDetail(stored));
+      return {
+        runId,
+        status: "killed",
+        alreadyTerminal: false,
+      };
+    })();
+
+    stored.inFlightKill = work;
+    try {
+      return await work;
+    } finally {
+      stored.inFlightKill = null;
     }
-    stored.resolveCompletion(buildRunDetail(stored));
-    return {
-      runId,
-      status: "killed",
-      alreadyTerminal: false,
-    };
   }
 
   async function race(opts: RaceOptions): Promise<RaceCreated> {
+    throwIfAborted(opts.signal);
     const trimmedKey = opts.idempotencyKey?.trim();
     if (trimmedKey) {
       const existingId = state.idempotency.get(`race:${trimmedKey}`);
@@ -670,7 +701,11 @@ export function createStandaloneRunsOperations(
     };
   }
 
-  async function getRace(raceId: string): Promise<RaceDetail> {
+  async function getRace(
+    raceId: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<RaceDetail> {
+    throwIfAborted(opts?.signal);
     const storedRace = state.races.get(raceId);
     if (!storedRace) {
       throw new KubikError(404, "not_found", "Race not found", false);

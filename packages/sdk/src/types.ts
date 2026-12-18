@@ -1,8 +1,8 @@
 import type {
   ProviderCredentials,
   ProviderRegistry,
-} from "./providers/adapter.ts";
-import type { ProviderEnv } from "./providers/env.ts";
+} from "./providers/adapter.js";
+import type { ProviderEnv } from "./providers/env.js";
 
 /** Supported cloud sandbox provider identifiers. */
 export type ProviderId = "daytona" | "blaxel" | "instabox" | "boxd";
@@ -247,6 +247,25 @@ export interface RaceDetail {
   lanes: RaceLaneDetail[];
 }
 
+/** Retry telemetry emitted before sleeping between transient HTTP retries. */
+export interface KubikRetryEvent {
+  method: "GET" | "POST" | "PUT";
+  path: string;
+  attempt: number;
+  maxRetries: number;
+  delayMs: number;
+  status?: number;
+  code?: string;
+  message: string;
+}
+
+/** Summary returned by `kubik.closeAll()` after tearing down active client resources. */
+export interface CloseAllResult {
+  closedSessions: number;
+  killedRuns: number;
+  errors: Array<{ kind: "session" | "run"; id: string; message: string }>;
+}
+
 /** Configuration options for connecting `createKubikClient` to a remote Kubik deployment. */
 export interface RemoteKubikClientOptions {
   baseUrl: string;
@@ -255,6 +274,10 @@ export interface RemoteKubikClientOptions {
   defaultTimeoutMs?: number;
   pollIntervalMs?: number;
   requestTimeoutMs?: number;
+  maxRetries?: number;
+  retryBaseDelayMs?: number;
+  retryMaxDelayMs?: number;
+  onRetry?: (event: KubikRetryEvent) => void;
 }
 
 /** Routing policy overrides for in-process standalone mode. */
@@ -300,6 +323,7 @@ export interface RunOptions {
   wait?: boolean;
   waitTimeoutMs?: number;
   idempotencyKey?: string;
+  signal?: AbortSignal;
   onStdout?: (chunk: string) => void;
   onStderr?: (chunk: string) => void;
 }
@@ -313,6 +337,7 @@ export interface RaceOptions {
   timeoutSeconds?: number;
   visibility?: ResourceVisibility;
   idempotencyKey?: string;
+  signal?: AbortSignal;
 }
 
 /** Options for previewing routing selection without executing a sandbox. */
@@ -320,4 +345,5 @@ export interface RoutePreviewOptions {
   provider?: ProviderId | null;
   policy?: RoutingStrategy;
   expectedSeconds?: number;
+  signal?: AbortSignal;
 }

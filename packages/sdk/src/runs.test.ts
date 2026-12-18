@@ -1,19 +1,29 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createKubikClient,
+  DEFAULT_MAX_CONSECUTIVE_POLL_FAILURES,
+  isAbortError,
+  KubikError,
   type KillRunResult,
   type RaceCreated,
   type RaceDetail,
-} from "./index.ts";
+  type RunDetail,
+  type RunLogEntry,
+} from "./index.js";
+import { pollUntilTerminal } from "./polling.js";
 import {
   captureKubikError,
   jsonRes,
   makeFetchMock,
   makeLog,
   makeRunDetail,
-} from "./testHelpers.ts";
+} from "./testHelpers.js";
 
 describe("kubik-sdk runs & races", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("run({ wait: false, idempotencyKey }) sends wait: false and Idempotency-Key without polling", async () => {
     const { fetchMock, requests } = makeFetchMock(() =>
       jsonRes(
@@ -388,5 +398,168 @@ describe("kubik-sdk runs & races", () => {
     expect((requests[1].body as { visibility?: string }).visibility).toBe(
       "public",
     );
+  });
+
+  it("recovers from transient 503/504/network poll errors during run(), fails immediately on 401/404, and supports run({ signal }) cancellation", async () => {
+    let pollStep = 0;
+    const { fetchMock: resilientFetch } = makeFetchMock((req) => {
+      if (req.method === "POST" && req.url.endsWith("/v1/runs")) {
+        return jsonRes(
+          { runId: "run_res", status: "queued", deduplicated: false },
+          202,
+        );
+      }
+      pollStep += 1;
+      if (pollStep === 1) {
+        return jsonRes(
+          makeRunDetail("running", [makeLog(1, "stdout", "chunk-a\n")], 1),
+        );
+      }
+      if (pollStep === 2) {
+        return jsonRes(
+          { error: { code: "upstream", message: "503", retryable: true } },
+          503,
+        );
+      }
+      if (pollStep === 3) {
+        throw new KubikError(504, "timeout", "transient poll timeout", true);
+      }
+      if (pollStep === 4) {
+        throw new TypeError("socket reset");
+      }
+      return jsonRes(
+        makeRunDetail(
+          "succeeded",
+          [
+            makeLog(1, "stdout", "chunk-a\n"),
+            makeLog(2, "stdout", "chunk-b\n"),
+          ],
+          2,
+        ),
+      );
+    });
+    const client = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_poll_resilient",
+      maxRetries: 0,
+      pollIntervalMs: 1,
+      fetch: resilientFetch,
+    });
+
+    const out: string[] = [];
+    const detail = await client.run({
+      command: "echo resilient",
+      onStdout: (c) => out.push(c),
+      waitTimeoutMs: 5_000,
+    });
+    expect(detail.run.status).toBe("succeeded");
+    expect(out).toEqual(["chunk-a\n", "chunk-b\n"]);
+    expect(pollStep).toBe(5);
+
+    // Non-retryable 404/401 during poll fails immediately
+    let failPollCalls = 0;
+    const { fetchMock: failFetch } = makeFetchMock((req) => {
+      if (req.method === "POST" && req.url.endsWith("/v1/runs")) {
+        return jsonRes(
+          { runId: "run_missing", status: "queued", deduplicated: false },
+          202,
+        );
+      }
+      failPollCalls += 1;
+      return jsonRes(
+        { error: { code: "not_found", message: "Gone", retryable: false } },
+        404,
+      );
+    });
+    const failClient = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_poll_fail",
+      maxRetries: 0,
+      pollIntervalMs: 1,
+      fetch: failFetch,
+    });
+    const e404 = await captureKubikError(() =>
+      failClient.run({ command: "echo fail", waitTimeoutMs: 2_000 }),
+    );
+    expect(e404.status).toBe(404);
+    expect(failPollCalls).toBe(1);
+
+    // AbortSignal cancels active poll sleep cleanly
+    const ac = new AbortController();
+    const { fetchMock: abortFetch } = makeFetchMock((req) => {
+      if (req.method === "POST" && req.url.endsWith("/v1/runs")) {
+        return jsonRes(
+          { runId: "run_abort", status: "queued", deduplicated: false },
+          202,
+        );
+      }
+      setTimeout(() => ac.abort(), 5);
+      return jsonRes(makeRunDetail("running", [], 0));
+    });
+    const abortClient = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_poll_abort",
+      maxRetries: 0,
+      pollIntervalMs: 500,
+      fetch: abortFetch,
+    });
+    const abortErr = await captureKubikError(() =>
+      abortClient.run({ command: "sleep 10", signal: ac.signal }),
+    );
+    expect(isAbortError(abortErr)).toBe(true);
+    expect(abortErr.status).toBe(499);
+  });
+
+  it("rethrows after exceeding maxConsecutiveFailures / DEFAULT_MAX_CONSECUTIVE_POLL_FAILURES", async () => {
+    let directPolls = 0;
+    const directErr = await captureKubikError(() =>
+      pollUntilTerminal<RunLogEntry, RunDetail>({
+        fetchPage: async () => {
+          directPolls += 1;
+          throw new KubikError(503, "upstream", "poll outage", true);
+        },
+        isTerminal: (d) => d.run.status === "succeeded",
+        timeoutMs: 5_000,
+        pollIntervalMs: 1,
+        defaultRequestTimeoutMs: 1_000,
+        timeoutMessage: "Timed out",
+        maxConsecutiveFailures: 2,
+      }),
+    );
+    expect(directErr.status).toBe(503);
+    expect(directPolls).toBe(3);
+
+    vi.useFakeTimers();
+    let exhaustPolls = 0;
+    const { fetchMock: exhaustFetch } = makeFetchMock((req) => {
+      if (req.method === "POST" && req.url.endsWith("/v1/runs")) {
+        return jsonRes(
+          { runId: "run_exhaust", status: "queued", deduplicated: false },
+          202,
+        );
+      }
+      exhaustPolls += 1;
+      return jsonRes(
+        { error: { code: "upstream", message: "persistent 503", retryable: true } },
+        503,
+      );
+    });
+    const exhaustClient = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_exhaust",
+      maxRetries: 0,
+      pollIntervalMs: 1,
+      fetch: exhaustFetch,
+    });
+    const exhaustPromise = captureKubikError(() =>
+      exhaustClient.run({ command: "echo exhaust", waitTimeoutMs: 60_000 }),
+    );
+    for (let i = 0; i < 12; i += 1) {
+      await vi.advanceTimersByTimeAsync(5_500);
+    }
+    const exhaustErr = await exhaustPromise;
+    expect(exhaustErr.status).toBe(503);
+    expect(exhaustErr.message).toBe("persistent 503");
+    expect(exhaustPolls).toBe(DEFAULT_MAX_CONSECUTIVE_POLL_FAILURES + 1);
   });
 });

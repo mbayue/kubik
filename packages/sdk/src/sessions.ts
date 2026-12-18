@@ -1,9 +1,10 @@
-import { KubikError } from "./errors.ts";
+import { KubikError } from "./errors.js";
+import { ASYNC_DISPOSE } from "./lifecycle.js";
 import {
   DEFAULT_SESSION_WAIT_TIMEOUT_MS,
   pollUntilTerminal,
   type PollConfig,
-} from "./polling.ts";
+} from "./polling.js";
 import type {
   SessionAttachOptions,
   SessionByokCredentials,
@@ -26,17 +27,18 @@ import type {
   SessionsNamespace,
   SessionStartCommandOptions,
   SessionUploadResult,
-} from "./sessionTypes.ts";
-import { withAfterSeq, type KubikTransport } from "./transport.ts";
+} from "./sessionTypes.js";
+import { withAfterSeq, type KubikTransport } from "./transport.js";
 
 const SESSION_CREATE_TIMEOUT_FLOOR_MS = 90_000;
 const SESSION_EXEC_TIMEOUT_FLOOR_MS = 315_000;
 const SESSION_EXEC_OVERHEAD_SECONDS = 15;
 
-const ASYNC_DISPOSE: typeof Symbol.asyncDispose =
-  (Symbol as { asyncDispose?: symbol }).asyncDispose !== undefined
-    ? Symbol.asyncDispose
-    : (Symbol.for("Symbol.asyncDispose") as unknown as typeof Symbol.asyncDispose);
+/** Internal lifecycle hooks for tracking created sessions across `closeAll()`. */
+export interface SessionLifecycleTracker {
+  trackSession(sessionId: string, byok?: SessionByokCredentials): void;
+  untrackSession(sessionId: string): void;
+}
 
 const BYOK_HEADERS: ReadonlyArray<
   readonly [keyof SessionByokCredentials, string]
@@ -86,26 +88,42 @@ function createSessionFilesClient(
     `/v1/sessions/${encodedSessionId}/archive?dir=${encodeURIComponent(dir)}`;
 
   return {
-    write: (path, data) =>
+    write: (path, data, opts) =>
       transport.uploadBinary<SessionUploadResult>(filePath(path), data, {
         headers: byokHeaders,
+        signal: opts?.signal,
+        timeoutMs: opts?.timeoutMs,
       }),
-    read: (path) =>
-      transport.downloadBinary(filePath(path), { headers: byokHeaders }),
-    async readText(path): Promise<string> {
+    read: (path, opts) =>
+      transport.downloadBinary(filePath(path), {
+        headers: byokHeaders,
+        signal: opts?.signal,
+        timeoutMs: opts?.timeoutMs,
+      }),
+    async readText(path, opts): Promise<string> {
       const bytes = await transport.downloadBinary(filePath(path), {
         headers: byokHeaders,
+        signal: opts?.signal,
+        timeoutMs: opts?.timeoutMs,
       });
       return new TextDecoder().decode(bytes);
     },
-    uploadArchive: (dir, tarGzBytes) =>
+    uploadArchive: (dir, tarGzBytes, opts) =>
       transport.uploadBinary<SessionUploadResult>(
         archivePath(dir),
         tarGzBytes,
-        { headers: byokHeaders },
+        {
+          headers: byokHeaders,
+          signal: opts?.signal,
+          timeoutMs: opts?.timeoutMs,
+        },
       ),
-    downloadArchive: (dir) =>
-      transport.downloadBinary(archivePath(dir), { headers: byokHeaders }),
+    downloadArchive: (dir, opts) =>
+      transport.downloadBinary(archivePath(dir), {
+        headers: byokHeaders,
+        signal: opts?.signal,
+        timeoutMs: opts?.timeoutMs,
+      }),
   };
 }
 
@@ -122,11 +140,16 @@ function createCommandHandle(
   async function fetchCommandDetail(opts?: {
     afterSeq?: number;
     timeoutMs?: number;
+    signal?: AbortSignal;
   }): Promise<SessionCommandDetail> {
     return await transport.requestJson<SessionCommandDetail>(
       "GET",
       withAfterSeq(basePath, opts?.afterSeq),
-      { headers: byokHeaders, timeoutMs: opts?.timeoutMs },
+      {
+        headers: byokHeaders,
+        timeoutMs: opts?.timeoutMs,
+        signal: opts?.signal,
+      },
     );
   }
 
@@ -137,11 +160,15 @@ function createCommandHandle(
 
     get: (opts) => fetchCommandDetail(opts),
 
-    kill: () =>
+    kill: (opts) =>
       transport.requestJson<SessionCommandKillResult>(
         "POST",
         `${basePath}/kill`,
-        { headers: byokHeaders },
+        {
+          headers: byokHeaders,
+          signal: opts?.signal,
+          retrySafe: true,
+        },
       ),
 
     async wait(
@@ -153,13 +180,14 @@ function createCommandHandle(
       );
       return await pollUntilTerminal<SessionLogEntry, SessionCommandDetail>({
         fetchPage: (afterSeq, timeoutMs) =>
-          fetchCommandDetail({ afterSeq, timeoutMs }),
+          fetchCommandDetail({ afterSeq, timeoutMs, signal: opts.signal }),
         isTerminal: (detail) => isTerminalCommandStatus(detail.command.status),
         timeoutMs: opts.timeoutMs ?? DEFAULT_SESSION_WAIT_TIMEOUT_MS,
         pollIntervalMs: waitPollMs,
         defaultRequestTimeoutMs: pollConfig.defaultRequestTimeoutMs,
         timeoutMessage:
           "Timed out waiting for Kubik session command completion",
+        signal: opts.signal,
         onStdout: opts.onStdout,
         onStderr: opts.onStderr,
       });
@@ -172,6 +200,7 @@ function createSessionHandle(
   pollConfig: PollConfig,
   initialInfo: SessionInfo,
   byok?: SessionByokCredentials,
+  lifecycle?: SessionLifecycleTracker,
 ): SessionHandle {
   const byokHeaders = buildByokHeaders(byok);
   const encodedId = encodeURIComponent(initialInfo._id);
@@ -179,12 +208,14 @@ function createSessionHandle(
 
   async function terminate(
     action: "close" | "kill",
+    signal?: AbortSignal,
   ): Promise<SessionCloseResult> {
     const res = await transport.requestJson<SessionCloseResult>(
       "POST",
       `/v1/sessions/${encodedId}/${action}`,
-      { headers: byokHeaders },
+      { headers: byokHeaders, signal, retrySafe: true },
     );
+    lifecycle?.untrackSession(initialInfo._id);
     currentInfo = {
       ...currentInfo,
       status: res.status,
@@ -202,11 +233,14 @@ function createSessionHandle(
       return { ...currentInfo };
     },
 
-    async refresh(opts?: { afterSeq?: number }): Promise<SessionDetail> {
+    async refresh(opts?: {
+      afterSeq?: number;
+      signal?: AbortSignal;
+    }): Promise<SessionDetail> {
       const detail = await transport.requestJson<SessionDetail>(
         "GET",
         withAfterSeq(`/v1/sessions/${encodedId}`, opts?.afterSeq),
-        { headers: byokHeaders },
+        { headers: byokHeaders, signal: opts?.signal },
       );
       currentInfo = { ...detail.session };
       return detail;
@@ -234,6 +268,7 @@ function createSessionHandle(
         {
           headers: byokHeaders,
           timeoutMs,
+          signal: opts.signal,
           body: {
             command,
             runtime: opts.runtime,
@@ -254,6 +289,7 @@ function createSessionHandle(
         {
           headers: byokHeaders,
           idempotencyKey: opts.idempotencyKey,
+          signal: opts.signal,
           body: {
             command,
             runtime: opts.runtime,
@@ -272,12 +308,17 @@ function createSessionHandle(
 
     files: createSessionFilesClient(transport, encodedId, byokHeaders),
 
-    async renewTtl(ttlSeconds: number): Promise<SessionRenewResult> {
+    async renewTtl(
+      ttlSeconds: number,
+      opts?: { signal?: AbortSignal },
+    ): Promise<SessionRenewResult> {
       const renewed = await transport.requestJson<SessionRenewResult>(
         "POST",
         `/v1/sessions/${encodedId}/renew`,
         {
           headers: byokHeaders,
+          signal: opts?.signal,
+          retrySafe: true,
           body: { ttlSeconds },
         },
       );
@@ -289,8 +330,8 @@ function createSessionHandle(
       return renewed;
     },
 
-    close: () => terminate("close"),
-    kill: () => terminate("kill"),
+    close: (opts) => terminate("close", opts?.signal),
+    kill: (opts) => terminate("kill", opts?.signal),
 
     async [ASYNC_DISPOSE](): Promise<void> {
       try {
@@ -301,6 +342,7 @@ function createSessionHandle(
           error instanceof KubikError &&
           (error.status === 404 || error.status === 409)
         ) {
+          lifecycle?.untrackSession(initialInfo._id);
           return;
         }
         throw error;
@@ -313,10 +355,15 @@ function createSessionHandle(
 export function createSessionsNamespace(
   transport: KubikTransport,
   pollConfig: PollConfig,
+  lifecycle?: SessionLifecycleTracker,
 ): SessionsNamespace {
   async function get(
     sessionId: string,
-    opts?: { afterSeq?: number; byok?: SessionByokCredentials },
+    opts?: {
+      afterSeq?: number;
+      byok?: SessionByokCredentials;
+      signal?: AbortSignal;
+    },
   ): Promise<SessionDetail> {
     return await transport.requestJson<SessionDetail>(
       "GET",
@@ -324,7 +371,7 @@ export function createSessionsNamespace(
         `/v1/sessions/${encodeURIComponent(sessionId)}`,
         opts?.afterSeq,
       ),
-      { headers: buildByokHeaders(opts?.byok) },
+      { headers: buildByokHeaders(opts?.byok), signal: opts?.signal },
     );
   }
 
@@ -337,6 +384,7 @@ export function createSessionsNamespace(
         {
           headers: byokHeaders,
           idempotencyKey: opts.idempotencyKey,
+          signal: opts.signal,
           timeoutMs: Math.max(
             transport.defaultRequestTimeoutMs,
             SESSION_CREATE_TIMEOUT_FLOOR_MS,
@@ -349,7 +397,14 @@ export function createSessionsNamespace(
           },
         },
       );
-      return createSessionHandle(transport, pollConfig, detail.session, opts.byok);
+      lifecycle?.trackSession(detail.session._id, opts.byok);
+      return createSessionHandle(
+        transport,
+        pollConfig,
+        detail.session,
+        opts.byok,
+        lifecycle,
+      );
     },
 
     get,
@@ -358,32 +413,65 @@ export function createSessionsNamespace(
       sessionId: string,
       opts?: SessionAttachOptions,
     ): Promise<SessionHandle> {
-      const detail = await get(sessionId, { byok: opts?.byok });
-      return createSessionHandle(transport, pollConfig, detail.session, opts?.byok);
+      const detail = await get(sessionId, {
+        byok: opts?.byok,
+        signal: opts?.signal,
+      });
+      return createSessionHandle(
+        transport,
+        pollConfig,
+        detail.session,
+        opts?.byok,
+        lifecycle,
+      );
     },
 
-    async list(opts?: { limit?: number }): Promise<SessionInfo[]> {
+    async list(opts?: {
+      limit?: number;
+      signal?: AbortSignal;
+    }): Promise<SessionInfo[]> {
       const query =
         opts?.limit !== undefined ? `?limit=${Math.floor(opts.limit)}` : "";
       const res = await transport.requestJson<{ sessions: SessionInfo[] }>(
         "GET",
         `/v1/sessions${query}`,
+        { signal: opts?.signal },
       );
       return res.sessions;
     },
 
-    close: (sessionId, opts) =>
-      transport.requestJson<SessionCloseResult>(
+    async close(
+      sessionId: string,
+      opts?: { byok?: SessionByokCredentials; signal?: AbortSignal },
+    ): Promise<SessionCloseResult> {
+      const res = await transport.requestJson<SessionCloseResult>(
         "POST",
         `/v1/sessions/${encodeURIComponent(sessionId)}/close`,
-        { headers: buildByokHeaders(opts?.byok) },
-      ),
+        {
+          headers: buildByokHeaders(opts?.byok),
+          signal: opts?.signal,
+          retrySafe: true,
+        },
+      );
+      lifecycle?.untrackSession(sessionId);
+      return res;
+    },
 
-    kill: (sessionId, opts) =>
-      transport.requestJson<SessionCloseResult>(
+    async kill(
+      sessionId: string,
+      opts?: { byok?: SessionByokCredentials; signal?: AbortSignal },
+    ): Promise<SessionCloseResult> {
+      const res = await transport.requestJson<SessionCloseResult>(
         "POST",
         `/v1/sessions/${encodeURIComponent(sessionId)}/kill`,
-        { headers: buildByokHeaders(opts?.byok) },
-      ),
+        {
+          headers: buildByokHeaders(opts?.byok),
+          signal: opts?.signal,
+          retrySafe: true,
+        },
+      );
+      lifecycle?.untrackSession(sessionId);
+      return res;
+    },
   };
 }

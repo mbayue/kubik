@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createKubikClient,
+  isAbortError,
   PROVIDER_CATALOG,
   ProviderAdapterError,
   type DetachedPollOptions,
@@ -15,19 +16,19 @@ import {
   type SandboxProviderAdapter,
   type SessionCreateSpec,
   type SessionSandboxHandle,
-} from "./index.ts";
-import { importOptionalPackage } from "./providers/env.ts";
-import { createRemoteKubikClient } from "./remote.ts";
+} from "./index.js";
+import { importOptionalPackage } from "./providers/env.js";
+import { createRemoteKubikClient } from "./remote.js";
 import {
   createStandaloneClient,
   DEFAULT_POLL_INTERVAL_MS,
   DEFAULT_REQUEST_TIMEOUT_MS,
   DEFAULT_SESSION_WAIT_TIMEOUT_MS,
   DEFAULT_WAIT_TIMEOUT_MS,
-} from "./standalone/index.ts";
-import { createStandaloneRunsOperations } from "./standalone/runs.ts";
-import { createStandaloneState } from "./standalone/state.ts";
-import { captureKubikError, jsonRes, makeFetchMock } from "./testHelpers.ts";
+} from "./standalone/index.js";
+import { createStandaloneRunsOperations } from "./standalone/runs.js";
+import { createStandaloneState } from "./standalone/state.js";
+import { captureKubikError, jsonRes, makeFetchMock } from "./testHelpers.js";
 
 interface MockAdapterHooks {
   configured?: boolean | ((creds?: ProviderCredentials) => boolean);
@@ -1078,5 +1079,370 @@ describe("kubik-sdk standalone unified mode", () => {
     boundedState.pruneRuns(2);
     const raceDetail = await ops.getRace(race.raceId);
     expect(raceDetail.lanes).toHaveLength(2);
+  });
+
+  it("recovers standalone cmd.wait() from transient pollDetached infra failure, handles AbortSignal on sessions/runs cleanly, and tears down via closeAll() / await using", async () => {
+    let pollAttempts = 0;
+    let bootKilledCount = 0;
+    let runKilledCount = 0;
+    let sessionKilledCount = 0;
+    let releaseSlowRun!: (res: ExecResult) => void;
+    let releaseMidBoot!: (handle: SessionSandboxHandle) => void;
+    let bootCall = 0;
+
+    const { adapters } = makeMockRegistry({
+      blaxel: {
+        configured: true,
+        create: async (spec) => ({
+          nativeId: `bl-run-${spec.runId}`,
+          async exec() {
+            return await new Promise<ExecResult>((resolve) => {
+              releaseSlowRun = resolve;
+            });
+          },
+          async kill() {
+            runKilledCount += 1;
+          },
+        }),
+        createSessionSandbox: async (spec) => {
+          bootCall += 1;
+          if (bootCall === 1) {
+            return {
+              nativeId: `bl-sess-poll-${spec.sessionId}`,
+              async exec() {
+                return { exitCode: 0, stdout: "", stderr: "", durationMs: 5 };
+              },
+              async startDetached() {
+                return { remoteCommandRef: "cmd-ref-1" };
+              },
+              async pollDetached(_ref, opts) {
+                pollAttempts += 1;
+                if (pollAttempts === 1) {
+                  throw new ProviderAdapterError("blaxel", "infra", "transient poll 503", 503);
+                }
+                return {
+                  status: "exited",
+                  exitCode: 0,
+                  stdoutChunk: "recovered-output\n",
+                  stderrChunk: "",
+                  nextStdoutOffset: opts.stdoutOffset + 17,
+                  nextStderrOffset: opts.stderrOffset,
+                };
+              },
+              async killDetached() {},
+              async writeFile() {},
+              async readFile() {
+                return new Uint8Array(0);
+              },
+              async uploadArchive() {},
+              async downloadArchive() {
+                return new Uint8Array(0);
+              },
+              async renewTtl() {
+                return { providerRenewed: false };
+              },
+              async kill() {
+                sessionKilledCount += 1;
+              },
+            };
+          }
+          if (bootCall === 2) {
+            // Slow boot killed via sessions.create({ signal })
+            return await new Promise<SessionSandboxHandle>((resolve) => {
+              releaseMidBoot = resolve;
+            });
+          }
+          return {
+            nativeId: `bl-sess-live-${spec.sessionId}`,
+            async exec() {
+              return { exitCode: 0, stdout: "", stderr: "", durationMs: 5 };
+            },
+            async startDetached() {
+              return { remoteCommandRef: "cmd-ref-live" };
+            },
+            async pollDetached(_r, opts) {
+              return {
+                status: "running",
+                stdoutChunk: "",
+                stderrChunk: "",
+                nextStdoutOffset: opts.stdoutOffset,
+                nextStderrOffset: opts.stderrOffset,
+              };
+            },
+            async killDetached() {},
+            async writeFile() {},
+            async readFile() {
+              return new Uint8Array(0);
+            },
+            async uploadArchive() {},
+            async downloadArchive() {
+              return new Uint8Array(0);
+            },
+            async renewTtl() {
+              return { providerRenewed: false };
+            },
+            async kill() {
+              sessionKilledCount += 1;
+            },
+          };
+        },
+      },
+      daytona: {
+        configured: true,
+        createSessionSandbox: async () => {
+          throw new Error("AbortSignal must skip failover to Daytona");
+        },
+      },
+    });
+
+    const kubik = createKubikClient({
+      adapters,
+      policy: { strategy: "failover_chain", chain: ["blaxel", "daytona"] },
+      pollIntervalMs: 1,
+    });
+
+    // 1. Transient pollDetached failure recovers without losing stdout
+    const sess1 = await kubik.sessions.create();
+    const cmd1 = await sess1.startCommand("echo ok");
+    const chunks: string[] = [];
+    const done1 = await cmd1.wait({
+      onStdout: (c) => chunks.push(c),
+      timeoutMs: 2_000,
+    });
+    expect(done1.command.status).toBe("succeeded");
+    expect(chunks).toEqual(["recovered-output\n"]);
+    expect(pollAttempts).toBe(2);
+    await sess1.close();
+
+    // 2. sessions.create({ signal }) rejects immediately BEFORE late create resolves, skips failover & cooldown, and still kills late sandbox
+    const bootAc = new AbortController();
+    const bootPromise = kubik.sessions.create({ signal: bootAc.signal });
+    await Promise.resolve();
+    bootAc.abort();
+    const bootAbortErr = await captureKubikError(() => bootPromise);
+    expect(isAbortError(bootAbortErr)).toBe(true);
+    expect(bootKilledCount).toBe(0);
+    releaseMidBoot({
+      nativeId: "late-boot-sandbox",
+      async exec() {
+        return { exitCode: 0, stdout: "", stderr: "", durationMs: 1 };
+      },
+      async startDetached() {
+        return { remoteCommandRef: "r" };
+      },
+      async pollDetached(_r, opts) {
+        return {
+          status: "exited",
+          exitCode: 0,
+          stdoutChunk: "",
+          stderrChunk: "",
+          nextStdoutOffset: opts.stdoutOffset,
+          nextStderrOffset: opts.stderrOffset,
+        };
+      },
+      async killDetached() {},
+      async writeFile() {},
+      async readFile() {
+        return new Uint8Array(0);
+      },
+      async uploadArchive() {},
+      async downloadArchive() {
+        return new Uint8Array(0);
+      },
+      async renewTtl() {
+        return { providerRenewed: false };
+      },
+      async kill() {
+        bootKilledCount += 1;
+      },
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(bootKilledCount).toBe(1);
+    const blaxelAfterBootAbort = (await kubik.providers()).find(
+      (p) => p.providerId === "blaxel",
+    )!;
+    expect(blaxelAfterBootAbort.consecutiveInfraFailures).toBe(0);
+    expect(blaxelAfterBootAbort.inCooldown).toBe(false);
+
+    // 3. run({ signal }) aborts awaited run cleanly and immediate closeAll() awaits in-flight kill & restores activeLeases=0
+    let delayedRunKills = 0;
+    const { adapters: delayedKillAdapters } = makeMockRegistry({
+      blaxel: {
+        configured: true,
+        create: async (spec) => ({
+          nativeId: `bl-delayed-${spec.runId}`,
+          async exec() {
+            return await new Promise<ExecResult>((resolve) => {
+              releaseSlowRun = resolve;
+            });
+          },
+          async kill() {
+            await new Promise((r) => setTimeout(r, 15));
+            delayedRunKills += 1;
+          },
+        }),
+      },
+    });
+    const delayedClient = createKubikClient({
+      adapters: delayedKillAdapters,
+      policy: { strategy: "fastest" },
+    });
+    const runAc = new AbortController();
+    const runPromise = delayedClient.run({
+      command: "sleep 30",
+      provider: "blaxel",
+      signal: runAc.signal,
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    runAc.abort();
+    const runAbortErr = await captureKubikError(() => runPromise);
+    expect(isAbortError(runAbortErr)).toBe(true);
+    const immediateClose = await delayedClient.closeAll();
+    expect(immediateClose.killedRuns).toBe(1);
+    expect(delayedRunKills).toBe(1);
+    expect(
+      (await delayedClient.providers()).find((p) => p.providerId === "blaxel")
+        ?.activeLeases,
+    ).toBe(0);
+    releaseSlowRun?.({ exitCode: 0, stdout: "", stderr: "", durationMs: 10 });
+
+    // 4. await using standalone client + closeAll() kills active run and closes active session
+    {
+      await using scoped = createKubikClient({
+        adapters,
+        policy: { strategy: "fastest" },
+      });
+      await scoped.sessions.create({ provider: "blaxel" });
+      await scoped.run({ command: "hang", provider: "blaxel", wait: false });
+      await new Promise((r) => setTimeout(r, 10));
+      const closeRes = await scoped.closeAll();
+      expect(closeRes.closedSessions).toBe(1);
+      expect(closeRes.killedRuns).toBe(1);
+      expect(closeRes.errors).toEqual([]);
+      releaseSlowRun?.({ exitCode: 0, stdout: "", stderr: "", durationMs: 1 });
+    }
+    expect(runKilledCount).toBe(1);
+    expect(sessionKilledCount).toBe(2);
+    expect(
+      (await kubik.providers()).find((p) => p.providerId === "blaxel")?.activeLeases,
+    ).toBe(0);
+
+    // 5. closeAll() aborts mid-boot sessions immediately and still cleans up late sandbox
+    bootCall = 1; // Next createSessionSandbox call hits bootCall === 2 (slow boot waiting on releaseMidBoot)
+    const midBootClient = createKubikClient({
+      adapters,
+      policy: { strategy: "fastest" },
+    });
+    const midBootPromise = midBootClient.sessions.create({ provider: "blaxel" });
+    await Promise.resolve();
+    const midBootClose = await midBootClient.closeAll();
+    expect(midBootClose).toEqual({ closedSessions: 0, killedRuns: 0, errors: [] });
+    const midBootErr = await captureKubikError(() => midBootPromise);
+    expect(isAbortError(midBootErr)).toBe(true);
+    releaseMidBoot({
+      nativeId: "late-closeall-sandbox",
+      async exec() {
+        return { exitCode: 0, stdout: "", stderr: "", durationMs: 1 };
+      },
+      async startDetached() {
+        return { remoteCommandRef: "r2" };
+      },
+      async pollDetached(_r, opts) {
+        return {
+          status: "exited",
+          exitCode: 0,
+          stdoutChunk: "",
+          stderrChunk: "",
+          nextStdoutOffset: opts.stdoutOffset,
+          nextStderrOffset: opts.stderrOffset,
+        };
+      },
+      async killDetached() {},
+      async writeFile() {},
+      async readFile() {
+        return new Uint8Array(0);
+      },
+      async uploadArchive() {},
+      async downloadArchive() {
+        return new Uint8Array(0);
+      },
+      async renewTtl() {
+        return { providerRenewed: false };
+      },
+      async kill() {
+        bootKilledCount += 1;
+      },
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(bootKilledCount).toBe(2);
+
+    // 6. startCommand({ signal }) kills orphaned remoteCommandRef on post-startDetached abort + files.read timeoutMs honors 504 timeout
+    let releaseDetached!: (res: { remoteCommandRef: string }) => void;
+    const killedOrphanCmds: string[] = [];
+    const { adapters: edgeAdapters } = makeMockRegistry({
+      blaxel: {
+        configured: true,
+        createSessionSandbox: async (spec) => ({
+          nativeId: `bl-edge-${spec.sessionId}`,
+          async exec() {
+            return { exitCode: 0, stdout: "", stderr: "", durationMs: 1 };
+          },
+          async startDetached() {
+            return await new Promise<{ remoteCommandRef: string }>((resolve) => {
+              releaseDetached = resolve;
+            });
+          },
+          async pollDetached(_r, opts) {
+            return {
+              status: "exited",
+              exitCode: 0,
+              stdoutChunk: "",
+              stderrChunk: "",
+              nextStdoutOffset: opts.stdoutOffset,
+              nextStderrOffset: opts.stderrOffset,
+            };
+          },
+          async killDetached(ref) {
+            killedOrphanCmds.push(ref);
+          },
+          async writeFile() {},
+          async readFile() {
+            return await new Promise<Uint8Array>(() => {});
+          },
+          async uploadArchive() {},
+          async downloadArchive() {
+            return new Uint8Array(0);
+          },
+          async renewTtl() {
+            return { providerRenewed: false };
+          },
+          async kill() {},
+        }),
+      },
+    });
+
+    const edgeClient = createKubikClient({
+      adapters: edgeAdapters,
+      policy: { strategy: "fastest" },
+    });
+    const edgeSession = await edgeClient.sessions.create();
+    const cmdAc = new AbortController();
+    const pendingCmd = edgeSession.startCommand("orphan-cmd", {
+      signal: cmdAc.signal,
+    });
+    await Promise.resolve();
+    cmdAc.abort();
+    releaseDetached({ remoteCommandRef: "orphan-cmd-ref-1" });
+    const cmdAbortErr = await captureKubikError(() => pendingCmd);
+    expect(isAbortError(cmdAbortErr)).toBe(true);
+    expect(killedOrphanCmds).toEqual(["orphan-cmd-ref-1"]);
+
+    const fileTimeoutErr = await captureKubikError(() =>
+      edgeSession.files.read("/tmp/hung.bin", { timeoutMs: 15 }),
+    );
+    expect(fileTimeoutErr.status).toBe(504);
+    expect(fileTimeoutErr.code).toBe("timeout");
+    expect(fileTimeoutErr.retryable).toBe(true);
+    await edgeSession.close();
   });
 });

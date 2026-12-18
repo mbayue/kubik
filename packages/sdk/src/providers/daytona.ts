@@ -14,20 +14,20 @@ import {
   type SessionCreateSpec,
   type SessionExecOptions,
   type SessionSandboxHandle,
-} from "./adapter.ts";
+} from "./adapter.js";
 import {
   assertSafeSandboxPath,
   createTarGz,
   extractTarGz,
   shellQuote,
-} from "./archive.ts";
-import { PROVIDER_CATALOG } from "./catalog.ts";
+} from "./archive.js";
+import { PROVIDER_CATALOG } from "./catalog.js";
 import {
   getDefaultProcessEnv,
   importOptionalPackage,
   type ProviderEnv,
-} from "./env.ts";
-import { decodeUtf8BoundarySafe } from "./utf8.ts";
+} from "./env.js";
+import { decodeUtf8BoundarySafe } from "./utf8.js";
 
 export const DAYTONA_DESCRIPTOR: ProviderDescriptor = PROVIDER_CATALOG.find(
   (p) => p.id === "daytona",

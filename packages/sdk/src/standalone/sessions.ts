@@ -1,9 +1,15 @@
-import { KubikError } from "../errors.ts";
+import {
+  createAbortError,
+  isAbortError,
+  KubikError,
+  throwIfAborted,
+} from "../errors.js";
+import { ASYNC_DISPOSE } from "../lifecycle.js";
 import {
   DEFAULT_SESSION_WAIT_TIMEOUT_MS,
   pollUntilTerminal,
   type PollConfig,
-} from "../polling.ts";
+} from "../polling.js";
 import {
   estimateRunCostUsd,
   ProviderAdapterError,
@@ -11,10 +17,10 @@ import {
   type ProviderCredentials,
   type ProviderId,
   type SessionSandboxHandle,
-} from "../providers/adapter.ts";
-import { assertSafeSandboxPath } from "../providers/archive.ts";
-import { raceCreateWithDeadline } from "../providers/deadline.ts";
-import { computeRoutePreview } from "../routing/engine.ts";
+} from "../providers/adapter.js";
+import { assertSafeSandboxPath } from "../providers/archive.js";
+import { raceCreateWithDeadline } from "../providers/deadline.js";
+import { computeRoutePreview } from "../routing/engine.js";
 import type {
   SessionAttachOptions,
   SessionByokCredentials,
@@ -30,6 +36,7 @@ import type {
   SessionExecOptions,
   SessionExecResult,
   SessionFilesClient,
+  SessionFileTransferOptions,
   SessionHandle,
   SessionInfo,
   SessionLogEntry,
@@ -37,13 +44,14 @@ import type {
   SessionsNamespace,
   SessionStartCommandOptions,
   SessionUploadResult,
-} from "../sessionTypes.ts";
-import type { SandboxLeaseInfo } from "../types.ts";
+} from "../sessionTypes.js";
+import type { SandboxLeaseInfo } from "../types.js";
 import {
+  isTerminalSessionStatus,
   MAX_STORED_LOGS,
   type StandaloneState,
   type StoredSession,
-} from "./state.ts";
+} from "./state.js";
 
 const SESSION_DEFAULT_TTL_SECONDS = 3600;
 const SESSION_MIN_TTL_SECONDS = 60;
@@ -52,20 +60,6 @@ const MAX_FOREGROUND_EXEC_SECONDS = 300;
 const MAX_SESSION_TRANSFER_BYTES = 25 * 1024 * 1024;
 const MAX_CONCURRENT_SESSION_COMMANDS = 4;
 const MAX_DETACHED_POLL_SLICE_BYTES = 256 * 1024;
-
-const ASYNC_DISPOSE: typeof Symbol.asyncDispose =
-  (Symbol as { asyncDispose?: symbol }).asyncDispose !== undefined
-    ? Symbol.asyncDispose
-    : (Symbol.for("Symbol.asyncDispose") as unknown as typeof Symbol.asyncDispose);
-
-function isTerminalSessionStatus(status: SessionInfo["status"]): boolean {
-  return (
-    status === "closed" ||
-    status === "failed" ||
-    status === "killed" ||
-    status === "timed_out"
-  );
-}
 
 function isTerminalCommandStatus(status: SessionCommandStatus): boolean {
   return (
@@ -203,6 +197,67 @@ function safePathOrThrow(rawPath: string): string {
       false,
     );
   }
+}
+
+async function runWithTransferOptions<T>(
+  operation: Promise<T>,
+  opts: SessionFileTransferOptions | undefined,
+  timeoutMessage: string,
+): Promise<T> {
+  throwIfAborted(opts?.signal);
+  const timeoutMs =
+    opts?.timeoutMs !== undefined &&
+    Number.isFinite(opts.timeoutMs) &&
+    opts.timeoutMs > 0
+      ? opts.timeoutMs
+      : undefined;
+  if (timeoutMs === undefined && !opts?.signal) {
+    try {
+      return await operation;
+    } catch (error) {
+      throw toKubikError(error);
+    }
+  }
+
+  operation.catch(() => {});
+
+  return await new Promise<T>((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      reject(createAbortError());
+    };
+
+    if (timeoutMs !== undefined) {
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        opts?.signal?.removeEventListener("abort", onAbort);
+        reject(new KubikError(504, "timeout", timeoutMessage, true));
+      }, timeoutMs);
+    }
+    opts?.signal?.addEventListener("abort", onAbort, { once: true });
+
+    operation.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        if (timer !== undefined) clearTimeout(timer);
+        opts?.signal?.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        if (settled) return;
+        settled = true;
+        if (timer !== undefined) clearTimeout(timer);
+        opts?.signal?.removeEventListener("abort", onAbort);
+        reject(toKubikError(error));
+      },
+    );
+  });
 }
 
 /** Creates the in-process `kubik.sessions` namespace for standalone mode. */
@@ -454,9 +509,15 @@ export function createStandaloneSessionsNamespace(
       sessionId: stored.info._id,
       commandNumber: cmdInfo.commandNumber,
 
-      get: (opts) => pollAndReadDetail(opts),
+      get: (opts) => {
+        throwIfAborted(opts?.signal);
+        return pollAndReadDetail(opts);
+      },
 
-      async kill(): Promise<SessionCommandKillResult> {
+      async kill(opts?: {
+        signal?: AbortSignal;
+      }): Promise<SessionCommandKillResult> {
+        throwIfAborted(opts?.signal);
         if (isTerminalCommandStatus(cmdInfo.status)) {
           return {
             commandId: cmdInfo._id,
@@ -496,6 +557,7 @@ export function createStandaloneSessionsNamespace(
           defaultRequestTimeoutMs: pollConfig.defaultRequestTimeoutMs,
           timeoutMessage:
             "Timed out waiting for Kubik session command completion",
+          signal: opts.signal,
           onStdout: opts.onStdout,
           onStderr: opts.onStderr,
         });
@@ -507,7 +569,8 @@ export function createStandaloneSessionsNamespace(
     let cachedInfo: SessionInfo = { ...stored.info };
 
     const files: SessionFilesClient = {
-      async write(path, data): Promise<SessionUploadResult> {
+      async write(path, data, opts): Promise<SessionUploadResult> {
+        throwIfAborted(opts?.signal);
         const { sandbox } = requireReadySession(stored);
         const safePath = safePathOrThrow(path);
         const bytes = await toUint8Array(data);
@@ -519,32 +582,34 @@ export function createStandaloneSessionsNamespace(
             false,
           );
         }
-        try {
-          await sandbox.writeFile(safePath, bytes);
-        } catch (error) {
-          throw toKubikError(error);
-        }
+        await runWithTransferOptions(
+          sandbox.writeFile(safePath, bytes),
+          opts,
+          "Kubik file upload timed out",
+        );
         return { ok: true, path: safePath, byteLength: bytes.byteLength };
       },
 
-      async read(path): Promise<Uint8Array> {
+      async read(path, opts): Promise<Uint8Array> {
+        throwIfAborted(opts?.signal);
         const { sandbox } = requireReadySession(stored);
         const safePath = safePathOrThrow(path);
-        try {
-          return await sandbox.readFile(safePath, MAX_SESSION_TRANSFER_BYTES);
-        } catch (error) {
-          throw toKubikError(error);
-        }
+        return await runWithTransferOptions(
+          sandbox.readFile(safePath, MAX_SESSION_TRANSFER_BYTES),
+          opts,
+          "Kubik file download timed out",
+        );
       },
 
-      async readText(path): Promise<string> {
-        const bytes = await files.read(path);
+      async readText(path, opts): Promise<string> {
+        const bytes = await files.read(path, opts);
         return new TextDecoder().decode(bytes);
       },
 
-      async uploadArchive(dir, tarGzBytes): Promise<SessionUploadResult> {
+      async uploadArchive(path, tarGzBytes, opts): Promise<SessionUploadResult> {
+        throwIfAborted(opts?.signal);
         const { sandbox } = requireReadySession(stored);
-        const safeDir = safePathOrThrow(dir);
+        const safeDir = safePathOrThrow(path);
         const bytes = await toUint8Array(tarGzBytes);
         if (bytes.byteLength > MAX_SESSION_TRANSFER_BYTES) {
           throw new KubikError(
@@ -554,25 +619,23 @@ export function createStandaloneSessionsNamespace(
             false,
           );
         }
-        try {
-          await sandbox.uploadArchive(safeDir, bytes);
-        } catch (error) {
-          throw toKubikError(error);
-        }
+        await runWithTransferOptions(
+          sandbox.uploadArchive(safeDir, bytes),
+          opts,
+          "Kubik archive upload timed out",
+        );
         return { ok: true, path: safeDir, byteLength: bytes.byteLength };
       },
 
-      async downloadArchive(dir): Promise<Uint8Array> {
+      async downloadArchive(dir, opts): Promise<Uint8Array> {
+        throwIfAborted(opts?.signal);
         const { sandbox } = requireReadySession(stored);
         const safeDir = safePathOrThrow(dir);
-        try {
-          return await sandbox.downloadArchive(
-            safeDir,
-            MAX_SESSION_TRANSFER_BYTES,
-          );
-        } catch (error) {
-          throw toKubikError(error);
-        }
+        return await runWithTransferOptions(
+          sandbox.downloadArchive(safeDir, MAX_SESSION_TRANSFER_BYTES),
+          opts,
+          "Kubik archive download timed out",
+        );
       },
     };
 
@@ -584,7 +647,11 @@ export function createStandaloneSessionsNamespace(
         return cachedInfo;
       },
 
-      async refresh(opts?: { afterSeq?: number }): Promise<SessionDetail> {
+      async refresh(opts?: {
+        afterSeq?: number;
+        signal?: AbortSignal;
+      }): Promise<SessionDetail> {
+        throwIfAborted(opts?.signal);
         const detail = buildSessionDetail(stored, opts?.afterSeq);
         cachedInfo = { ...detail.session };
         return detail;
@@ -594,6 +661,7 @@ export function createStandaloneSessionsNamespace(
         command: string,
         opts: SessionExecOptions = {},
       ): Promise<SessionExecResult> {
+        throwIfAborted(opts.signal);
         const { sandbox } = requireReadySession(stored);
         const timeoutSeconds =
           opts.timeoutSeconds !== undefined &&
@@ -687,6 +755,7 @@ export function createStandaloneSessionsNamespace(
         command: string,
         opts: SessionStartCommandOptions = {},
       ): Promise<SessionCommandHandle> {
+        throwIfAborted(opts.signal);
         const trimmedKey = opts.idempotencyKey?.trim();
         if (trimmedKey) {
           const existingCmdId = state.idempotency.get(
@@ -748,10 +817,17 @@ export function createStandaloneSessionsNamespace(
             cwd: opts.cwd,
             cmdId,
           });
-          if (stored.info.status !== "ready" || stored.sandbox !== activeSandbox) {
+          if (
+            opts.signal?.aborted ||
+            stored.info.status !== "ready" ||
+            stored.sandbox !== activeSandbox
+          ) {
             await activeSandbox
               .killDetached(launched.remoteCommandRef)
               .catch(() => {});
+            if (opts.signal?.aborted) {
+              throw createAbortError();
+            }
             throw new KubikError(
               409,
               "conflict",
@@ -761,6 +837,9 @@ export function createStandaloneSessionsNamespace(
           }
           cmdInfo.remoteCommandRef = launched.remoteCommandRef;
         } catch (error) {
+          if (opts.signal?.aborted || isAbortError(error)) {
+            throw createAbortError();
+          }
           throw toKubikError(error);
         }
 
@@ -777,7 +856,11 @@ export function createStandaloneSessionsNamespace(
 
       files,
 
-      async renewTtl(ttlSeconds: number): Promise<SessionRenewResult> {
+      async renewTtl(
+        ttlSeconds: number,
+        opts?: { signal?: AbortSignal },
+      ): Promise<SessionRenewResult> {
+        throwIfAborted(opts?.signal);
         const { sandbox } = requireReadySession(stored);
         const clamped = clampSessionTtl(ttlSeconds);
         const hardCapAt =
@@ -820,13 +903,15 @@ export function createStandaloneSessionsNamespace(
         };
       },
 
-      close: async () => {
+      close: async (opts?: { signal?: AbortSignal }) => {
+        throwIfAborted(opts?.signal);
         const res = await terminateSession(stored, "closed");
         cachedInfo = { ...stored.info };
         return res;
       },
 
-      kill: async () => {
+      kill: async (opts?: { signal?: AbortSignal }) => {
+        throwIfAborted(opts?.signal);
         const res = await terminateSession(stored, "killed");
         cachedInfo = { ...stored.info };
         return res;
@@ -858,6 +943,7 @@ export function createStandaloneSessionsNamespace(
 
   return {
     async create(opts: SessionCreateOptions = {}): Promise<SessionHandle> {
+      throwIfAborted(opts.signal);
       const trimmedKey = opts.idempotencyKey?.trim();
       if (trimmedKey) {
         const existingId = state.idempotency.get(`session:${trimmedKey}`);
@@ -912,6 +998,13 @@ export function createStandaloneSessionsNamespace(
       const candidates = preview.candidates.map((c) => c.providerId);
       const pendingTimeoutKills: Array<Promise<void>> = [];
 
+      const bootController = new AbortController();
+      state.bootAbortControllers.add(bootController);
+      const onCallerAbort = () => {
+        bootController.abort();
+      };
+      opts.signal?.addEventListener("abort", onCallerAbort, { once: true });
+
       const stored: StoredSession = {
         info: {
           _id: sessionId,
@@ -954,6 +1047,9 @@ export function createStandaloneSessionsNamespace(
       let lastFailure: KubikError | null = null;
       try {
         for (let idx = 0; idx < candidates.length; idx++) {
+          if (bootController.signal.aborted || opts.signal?.aborted) {
+            throw createAbortError();
+          }
           const providerId = candidates[idx];
           const attemptNumber = idx + 1;
           const hasMore = idx < candidates.length - 1;
@@ -986,11 +1082,17 @@ export function createStandaloneSessionsNamespace(
               },
               quickFallbackMs: hasMore ? preview.quickFallbackMs : null,
               timeoutLabel: "Session boot",
+              cancelSignal: bootController.signal,
               create: (specWithSignal) => createFn(specWithSignal, sessionCreds),
               onTimeoutKill: (killPromise) => {
                 pendingTimeoutKills.push(killPromise);
               },
             });
+
+            if (bootController.signal.aborted || opts.signal?.aborted) {
+              pendingTimeoutKills.push(sandbox.kill().catch(() => {}));
+              throw createAbortError();
+            }
 
             const readyAt = Date.now();
             const bootMs = Math.max(1, readyAt - bootStartedAt);
@@ -1034,6 +1136,13 @@ export function createStandaloneSessionsNamespace(
             );
             return buildSessionHandle(stored);
           } catch (error) {
+            if (
+              bootController.signal.aborted ||
+              opts.signal?.aborted ||
+              isAbortError(error)
+            ) {
+              throw createAbortError();
+            }
             const failureClass: FailureClass =
               error instanceof ProviderAdapterError ? error.failureClass : "infra";
             const kubikErr = toKubikError(error);
@@ -1051,8 +1160,21 @@ export function createStandaloneSessionsNamespace(
           }
         }
       } finally {
+        state.bootAbortControllers.delete(bootController);
+        opts.signal?.removeEventListener("abort", onCallerAbort);
         if (pendingTimeoutKills.length > 0) {
-          await Promise.allSettled(pendingTimeoutKills);
+          if (bootController.signal.aborted || opts.signal?.aborted) {
+            for (const killPromise of pendingTimeoutKills) {
+              const tracked = killPromise
+                .catch(() => {})
+                .finally(() => {
+                  state.pendingBackgroundKills.delete(tracked);
+                });
+              state.pendingBackgroundKills.add(tracked);
+            }
+          } else {
+            await Promise.allSettled(pendingTimeoutKills);
+          }
         }
       }
 
@@ -1069,21 +1191,31 @@ export function createStandaloneSessionsNamespace(
 
     async get(
       sessionId: string,
-      opts?: { afterSeq?: number; byok?: SessionByokCredentials },
+      opts?: {
+        afterSeq?: number;
+        byok?: SessionByokCredentials;
+        signal?: AbortSignal;
+      },
     ): Promise<SessionDetail> {
+      throwIfAborted(opts?.signal);
       const stored = requireStoredSession(sessionId);
       return buildSessionDetail(stored, opts?.afterSeq);
     },
 
     async attach(
       sessionId: string,
-      _opts?: SessionAttachOptions,
+      opts?: SessionAttachOptions,
     ): Promise<SessionHandle> {
+      throwIfAborted(opts?.signal);
       const stored = requireStoredSession(sessionId);
       return buildSessionHandle(stored);
     },
 
-    async list(opts?: { limit?: number }): Promise<SessionInfo[]> {
+    async list(opts?: {
+      limit?: number;
+      signal?: AbortSignal;
+    }): Promise<SessionInfo[]> {
+      throwIfAborted(opts?.signal);
       const all = [...state.sessions.values()]
         .map((s) => ({ ...s.info }))
         .sort((a, b) => b.createdAt - a.createdAt);
@@ -1096,16 +1228,18 @@ export function createStandaloneSessionsNamespace(
 
     async close(
       sessionId: string,
-      _opts?: { byok?: SessionByokCredentials },
+      opts?: { byok?: SessionByokCredentials; signal?: AbortSignal },
     ): Promise<SessionCloseResult> {
+      throwIfAborted(opts?.signal);
       const stored = requireStoredSession(sessionId);
       return await terminateSession(stored, "closed");
     },
 
     async kill(
       sessionId: string,
-      _opts?: { byok?: SessionByokCredentials },
+      opts?: { byok?: SessionByokCredentials; signal?: AbortSignal },
     ): Promise<SessionCloseResult> {
+      throwIfAborted(opts?.signal);
       const stored = requireStoredSession(sessionId);
       return await terminateSession(stored, "killed");
     },

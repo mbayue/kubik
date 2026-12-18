@@ -8,7 +8,7 @@ import {
   type SessionCommandInfo,
   type SessionInfo,
   type SessionLogEntry,
-} from "./index.ts";
+} from "./index.js";
 
 export interface RecordedRequest {
   url: string;

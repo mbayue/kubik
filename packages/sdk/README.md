@@ -4,7 +4,7 @@ Unified cloud sandbox router, parallel provider race runner, and 1h+ stateful se
 
 Use `createKubikClient(...)` in either mode with the exact same interface:
 
-- **Standalone mode (no Convex required):** Omit `baseUrl` and `apiKey` to route, race, and manage stateful sessions directly in-process using your provider credentials or environment variables.
+- **Standalone mode (no Convex required):** Omit `baseUrl` and `apiKey` to route, race, and manage stateful sessions directly in-process using your provider credentials or environment variables (`sessions.attach()` resolves sessions created within the same process).
 - **Remote mode (Convex control plane):** Pass `baseUrl` and `apiKey` for a zero-dependency HTTPS client backed by Kubik's Convex control plane (shared Mission Control UI, durable TTL reapers, budgets, and cross-process `sessions.attach()`).
 
 ## Installation
@@ -21,6 +21,11 @@ In **Remote mode**, no extra packages are needed, and browser or edge workers ca
 npm install @daytonaio/sdk @blaxel/core @insforge/instabox-sdk @boxd-sh/sdk
 ```
 
+### Package Entrypoints
+
+- **Stable public entrypoints:** `kubik-sdk`, `kubik-sdk/remote`, `kubik-sdk/standalone`, and `kubik-sdk/routing`.
+- **Provider-adapter subpaths:** `kubik-sdk/providers/*` are exported for runtime adapter integrations (such as Kubik's own Convex server wrappers) and may evolve alongside upstream provider SDK changes.
+
 ## Quick Start: Standalone Mode (No Convex)
 
 Set provider keys in the environment (`DAYTONA_API_KEY`, `BL_API_KEY` + `BL_WORKSPACE`, `INSTABOX_API_KEY`, `BOXD_API_KEY`) or pass them via `credentials`:
@@ -28,7 +33,7 @@ Set provider keys in the environment (`DAYTONA_API_KEY`, `BL_API_KEY` + `BL_WORK
 ```ts
 import { createKubikClient } from "kubik-sdk";
 
-const kubik = createKubikClient({
+await using kubik = createKubikClient({
   policy: { strategy: "fastest" }, // "fastest" | "cheapest" | "failover_chain"
   credentials: {
     daytonaApiKey: process.env.DAYTONA_API_KEY,
@@ -52,9 +57,15 @@ console.log(run.run.status, run.run.costUsd);
 ```ts
 import { createKubikClient } from "kubik-sdk";
 
-const kubik = createKubikClient({
+await using kubik = createKubikClient({
   baseUrl: process.env.KUBIK_HTTP_URL!,
   apiKey: process.env.KUBIK_API_KEY!,
+  maxRetries: 2, // default 2 transient retries for GET/PUT/idempotent requests
+  retryBaseDelayMs: 250,
+  retryMaxDelayMs: 5_000,
+  onRetry: (event) => {
+    console.warn("Retrying Kubik request", event.method, event.path, event.attempt);
+  },
 });
 ```
 
@@ -90,6 +101,13 @@ const summary = await kubik.getRace(race.raceId);
 console.log("Fastest:", summary.fastestProviderId, "Cheapest:", summary.cheapestProviderId);
 ```
 
+## Retries, Cancellation & Client Teardown
+
+- **Automatic transient HTTP retries (Remote mode):** Safe `GET` requests, `PUT` file/archive transfers, explicitly idempotent endpoints (`routePreview`, `kill`, `close`, `renewTtl`), and `POST` calls with `idempotencyKey` automatically retry `408`/`429`/`5xx` and network errors with jittered exponential delay (default `maxRetries: 2`, `retryBaseDelayMs: 250`, `retryMaxDelayMs: 5000`), honoring `Retry-After` headers. Non-idempotent `POST /v1/runs`, `POST /v1/races`, `POST /v1/sessions` without `idempotencyKey`, and `session.exec()` never retry automatically.
+- **Polling resilience:** Awaited `kubik.run()` and detached `cmd.wait()` tolerate up to `10` consecutive transient poll errors or poll request timeouts within `waitTimeoutMs` while keeping `afterSeq` output deduplicated.
+- **Caller `AbortSignal`:** Pass `signal` to any run, race, route preview, session, file transfer, or command wait call to cancel cleanly with `KubikError` (`status: 499`, `code: "aborted"`, checkable via `isAbortError(err)`). Aborting an awaited standalone `kubik.run()` also tears down its in-process sandbox; aborting `cmd.wait({ signal })` stops waiting without killing the detached background command.
+- **Clean client shutdown:** Call `await kubik.closeAll()` (returns `CloseAllResult`) or bind the client with `await using kubik = createKubikClient(...)` to close owned active sessions and kill in-flight runs in parallel.
+
 ## Routing Policies & Failover
 
 - **`fastest`:** Ranks configured, non-cooldown providers by lowest rolling `bootMs + execMs`.
@@ -100,13 +118,15 @@ console.log("Fastest:", summary.fastestProviderId, "Cheapest:", summary.cheapest
 ## Typed Error Handling
 
 ```ts
-import { KubikError } from "kubik-sdk";
+import { isAbortError, KubikError } from "kubik-sdk";
 
 try {
   await kubik.run({ command: "echo ok" });
 } catch (error) {
-  if (error instanceof KubikError) {
-    console.error(error.status, error.code, error.retryable, error.message);
+  if (isAbortError(error)) {
+    console.log("Cancelled by caller");
+  } else if (error instanceof KubikError) {
+    console.error(error.status, error.code, error.retryable, error.retryAfterMs, error.message);
   }
 }
 ```

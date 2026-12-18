@@ -1,11 +1,18 @@
-import { KubikError, type KubikErrorEnvelope } from "../errors.ts";
 import {
+  createAbortError,
+  isAbortError,
+  KubikError,
+  type KubikErrorEnvelope,
+} from "../errors.js";
+import { ASYNC_DISPOSE, runTeardownTasks } from "../lifecycle.js";
+import {
+  DEFAULT_MAX_CONSECUTIVE_POLL_FAILURES,
   DEFAULT_POLL_INTERVAL_MS,
   DEFAULT_REQUEST_TIMEOUT_MS,
   DEFAULT_SESSION_WAIT_TIMEOUT_MS,
   DEFAULT_WAIT_TIMEOUT_MS,
   type PollConfig,
-} from "../polling.ts";
+} from "../polling.js";
 import {
   ProviderAdapterError,
   type Capability,
@@ -24,19 +31,19 @@ import {
   type SessionCreateSpec,
   type SessionExecOptions as ProviderSessionExecOptions,
   type SessionSandboxHandle,
-} from "../providers/adapter.ts";
-import { createBlaxelAdapter } from "../providers/blaxel.ts";
-import { createBoxdAdapter } from "../providers/boxd.ts";
-import { PROVIDER_CATALOG } from "../providers/catalog.ts";
-import { createDaytonaAdapter } from "../providers/daytona.ts";
-import { getDefaultProcessEnv, type ProviderEnv } from "../providers/env.ts";
-import { createInstaboxAdapter } from "../providers/instabox.ts";
+} from "../providers/adapter.js";
+import { createBlaxelAdapter } from "../providers/blaxel.js";
+import { createBoxdAdapter } from "../providers/boxd.js";
+import { PROVIDER_CATALOG } from "../providers/catalog.js";
+import { createDaytonaAdapter } from "../providers/daytona.js";
+import { getDefaultProcessEnv, type ProviderEnv } from "../providers/env.js";
+import { createInstaboxAdapter } from "../providers/instabox.js";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
   type RoutingPolicyConfig,
-} from "../routing/engine.ts";
-import type { KubikClient } from "../runs.ts";
+} from "../routing/engine.js";
+import type { KubikClient } from "../runs.js";
 import type {
   ApiKeyScope,
   SessionAttachOptions,
@@ -55,6 +62,7 @@ import type {
   SessionExecOptions,
   SessionExecResult,
   SessionFilesClient,
+  SessionFileTransferOptions,
   SessionHandle,
   SessionInfo,
   SessionLogEntry,
@@ -63,11 +71,12 @@ import type {
   SessionStartCommandOptions,
   SessionStatus,
   SessionUploadResult,
-} from "../sessionTypes.ts";
+} from "../sessionTypes.js";
 import type {
   AttemptInfo,
   AttemptStatus,
   BillingModel,
+  CloseAllResult,
   FailureClass,
   FaultMode,
   KillRunResult,
@@ -100,15 +109,20 @@ import type {
   StandaloneKubikClientOptions,
   StandaloneProviderFault,
   StandaloneRoutingPolicy,
-} from "../types.ts";
-import { createStandaloneRunsOperations } from "./runs.ts";
-import { createStandaloneSessionsNamespace } from "./sessions.ts";
-import { createStandaloneState } from "./state.ts";
+} from "../types.js";
+import { createStandaloneRunsOperations } from "./runs.js";
+import { createStandaloneSessionsNamespace } from "./sessions.js";
+import {
+  createStandaloneState,
+  isTerminalRunStatus,
+  isTerminalSessionStatus,
+} from "./state.js";
 
 export type {
   AttemptInfo,
   AttemptStatus,
   BillingModel,
+  CloseAllResult,
   FailureClass,
   FaultMode,
   KillRunResult,
@@ -161,6 +175,7 @@ export type {
   SessionExecOptions,
   SessionExecResult,
   SessionFilesClient,
+  SessionFileTransferOptions,
   SessionHandle,
   SessionInfo,
   SessionLogEntry,
@@ -171,8 +186,14 @@ export type {
   SessionUploadResult,
 };
 
-export { KubikError, type KubikErrorEnvelope };
 export {
+  createAbortError,
+  isAbortError,
+  KubikError,
+  type KubikErrorEnvelope,
+};
+export {
+  DEFAULT_MAX_CONSECUTIVE_POLL_FAILURES,
   DEFAULT_POLL_INTERVAL_MS,
   DEFAULT_REQUEST_TIMEOUT_MS,
   DEFAULT_SESSION_WAIT_TIMEOUT_MS,
@@ -257,12 +278,53 @@ export function createStandaloneClient(
     faults: options.faults,
   });
 
+  const runs = createStandaloneRunsOperations(
+    state,
+    resolvedPollConfig.defaultWaitTimeoutMs,
+  );
+  const sessions = createStandaloneSessionsNamespace(state, resolvedPollConfig);
+
+  async function closeAll(opts?: {
+    signal?: AbortSignal;
+  }): Promise<CloseAllResult> {
+    for (const controller of state.bootAbortControllers) {
+      controller.abort();
+    }
+
+    const runTasks = [...state.runs.entries()]
+      .filter(
+        ([, stored]) =>
+          !isTerminalRunStatus(stored.run.status) ||
+          stored.inFlightKill !== null,
+      )
+      .map(([runId]) => ({
+        kind: "run" as const,
+        id: runId,
+        run: () => runs.kill(runId, opts),
+      }));
+
+    const sessionTasks = [...state.sessions.entries()]
+      .filter(
+        ([, stored]) =>
+          !isTerminalSessionStatus(stored.info.status) ||
+          stored.inFlightClose !== null,
+      )
+      .map(([sessionId]) => ({
+        kind: "session" as const,
+        id: sessionId,
+        run: () => sessions.close(sessionId, opts),
+      }));
+
+    return await runTeardownTasks([...runTasks, ...sessionTasks]);
+  }
+
   return {
-    ...createStandaloneRunsOperations(
-      state,
-      resolvedPollConfig.defaultWaitTimeoutMs,
-    ),
-    sessions: createStandaloneSessionsNamespace(state, resolvedPollConfig),
+    ...runs,
+    sessions,
+    closeAll,
+    async [ASYNC_DISPOSE](): Promise<void> {
+      await closeAll();
+    },
   };
 }
 

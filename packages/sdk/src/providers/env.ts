@@ -1,4 +1,4 @@
-import { ProviderAdapterError, type ProviderId } from "./adapter.ts";
+import { ProviderAdapterError, type ProviderId } from "./adapter.js";
 
 /** Environment variables consulted by provider adapters for fallback credentials. */
 export interface ProviderEnv {

@@ -2,8 +2,8 @@ import type {
   ProviderCredentials,
   ProviderDescriptor,
   ProviderId,
-} from "./adapter.ts";
-import { getDefaultProcessEnv, type ProviderEnv } from "./env.ts";
+} from "./adapter.js";
+import { getDefaultProcessEnv, type ProviderEnv } from "./env.js";
 
 export const PROVIDER_CATALOG: ProviderDescriptor[] = [
   {

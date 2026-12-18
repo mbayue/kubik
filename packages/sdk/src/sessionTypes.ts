@@ -7,7 +7,7 @@ import type {
   RunSource,
   Runtime,
   SandboxLeaseInfo,
-} from "./types.ts";
+} from "./types.js";
 
 /** Granted API key scopes. */
 export type ApiKeyScope = "runs" | "sessions:demo" | "sessions";
@@ -180,6 +180,12 @@ export interface SessionUploadResult {
   filesCount?: number;
 }
 
+/** Options for session file and archive transfer operations. */
+export interface SessionFileTransferOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
 /** Options for creating a stateful session. */
 export interface SessionCreateOptions {
   provider?: ProviderId;
@@ -188,11 +194,13 @@ export interface SessionCreateOptions {
   visibility?: ResourceVisibility;
   idempotencyKey?: string;
   byok?: SessionByokCredentials;
+  signal?: AbortSignal;
 }
 
 /** Options for attaching to an existing session. */
 export interface SessionAttachOptions {
   byok?: SessionByokCredentials;
+  signal?: AbortSignal;
 }
 
 /** Options for executing a bounded foreground command (`<= 300s`). */
@@ -200,6 +208,7 @@ export interface SessionExecOptions {
   runtime?: Runtime;
   cwd?: string;
   timeoutSeconds?: number;
+  signal?: AbortSignal;
 }
 
 /** Options for launching a 1h+ detached background command. */
@@ -207,6 +216,7 @@ export interface SessionStartCommandOptions {
   runtime?: Runtime;
   cwd?: string;
   idempotencyKey?: string;
+  signal?: AbortSignal;
 }
 
 /** Options for awaiting a detached command with incremental output streaming. */
@@ -215,6 +225,7 @@ export interface SessionCommandWaitOptions {
   onStderr?: (chunk: string) => void;
   timeoutMs?: number;
   pollIntervalMs?: number;
+  signal?: AbortSignal;
 }
 
 /** File and archive transfer helpers bound to a session. */
@@ -222,14 +233,19 @@ export interface SessionFilesClient {
   write(
     path: string,
     data: string | Uint8Array | ArrayBuffer | Blob,
+    opts?: SessionFileTransferOptions,
   ): Promise<SessionUploadResult>;
-  read(path: string): Promise<Uint8Array>;
-  readText(path: string): Promise<string>;
+  read(path: string, opts?: SessionFileTransferOptions): Promise<Uint8Array>;
+  readText(path: string, opts?: SessionFileTransferOptions): Promise<string>;
   uploadArchive(
     dir: string,
     tarGzBytes: Uint8Array | ArrayBuffer | Blob,
+    opts?: SessionFileTransferOptions,
   ): Promise<SessionUploadResult>;
-  downloadArchive(dir: string): Promise<Uint8Array>;
+  downloadArchive(
+    dir: string,
+    opts?: SessionFileTransferOptions,
+  ): Promise<Uint8Array>;
 }
 
 /** Bound handle to a detached background command inside a session. */
@@ -237,8 +253,11 @@ export interface SessionCommandHandle {
   readonly id: string;
   readonly sessionId: string;
   readonly commandNumber: number;
-  get(opts?: { afterSeq?: number }): Promise<SessionCommandDetail>;
-  kill(): Promise<SessionCommandKillResult>;
+  get(opts?: {
+    afterSeq?: number;
+    signal?: AbortSignal;
+  }): Promise<SessionCommandDetail>;
+  kill(opts?: { signal?: AbortSignal }): Promise<SessionCommandKillResult>;
   wait(opts?: SessionCommandWaitOptions): Promise<SessionCommandDetail>;
 }
 
@@ -246,16 +265,22 @@ export interface SessionCommandHandle {
 export interface SessionHandle {
   readonly id: string;
   readonly info: SessionInfo;
-  refresh(opts?: { afterSeq?: number }): Promise<SessionDetail>;
+  refresh(opts?: {
+    afterSeq?: number;
+    signal?: AbortSignal;
+  }): Promise<SessionDetail>;
   exec(command: string, opts?: SessionExecOptions): Promise<SessionExecResult>;
   startCommand(
     command: string,
     opts?: SessionStartCommandOptions,
   ): Promise<SessionCommandHandle>;
   readonly files: SessionFilesClient;
-  renewTtl(ttlSeconds: number): Promise<SessionRenewResult>;
-  close(): Promise<SessionCloseResult>;
-  kill(): Promise<SessionCloseResult>;
+  renewTtl(
+    ttlSeconds: number,
+    opts?: { signal?: AbortSignal },
+  ): Promise<SessionRenewResult>;
+  close(opts?: { signal?: AbortSignal }): Promise<SessionCloseResult>;
+  kill(opts?: { signal?: AbortSignal }): Promise<SessionCloseResult>;
   [Symbol.asyncDispose](): Promise<void>;
 }
 
@@ -264,16 +289,20 @@ export interface SessionsNamespace {
   create(opts?: SessionCreateOptions): Promise<SessionHandle>;
   get(
     sessionId: string,
-    opts?: { afterSeq?: number; byok?: SessionByokCredentials },
+    opts?: {
+      afterSeq?: number;
+      byok?: SessionByokCredentials;
+      signal?: AbortSignal;
+    },
   ): Promise<SessionDetail>;
   attach(sessionId: string, opts?: SessionAttachOptions): Promise<SessionHandle>;
-  list(opts?: { limit?: number }): Promise<SessionInfo[]>;
+  list(opts?: { limit?: number; signal?: AbortSignal }): Promise<SessionInfo[]>;
   close(
     sessionId: string,
-    opts?: { byok?: SessionByokCredentials },
+    opts?: { byok?: SessionByokCredentials; signal?: AbortSignal },
   ): Promise<SessionCloseResult>;
   kill(
     sessionId: string,
-    opts?: { byok?: SessionByokCredentials },
+    opts?: { byok?: SessionByokCredentials; signal?: AbortSignal },
   ): Promise<SessionCloseResult>;
 }

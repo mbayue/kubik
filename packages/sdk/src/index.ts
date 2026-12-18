@@ -1,18 +1,20 @@
-import { createRemoteKubikClient, type KubikClient } from "./remote.ts";
-import { createStandaloneClient } from "./standalone/index.ts";
+import { createRemoteKubikClient, type KubikClient } from "./remote.js";
+import { createStandaloneClient } from "./standalone/index.js";
 import type {
   KubikClientOptions,
   RemoteKubikClientOptions,
-} from "./types.ts";
+} from "./types.js";
 
 export type {
   AttemptInfo,
   AttemptStatus,
   BillingModel,
+  CloseAllResult,
   FailureClass,
   FaultMode,
   KillRunResult,
   KubikClientOptions,
+  KubikRetryEvent,
   LeaseStatus,
   LogStream,
   ProviderId,
@@ -43,7 +45,7 @@ export type {
   StandaloneKubikClientOptions,
   StandaloneProviderFault,
   StandaloneRoutingPolicy,
-} from "./types.ts";
+} from "./types.js";
 
 export type {
   ApiKeyScope,
@@ -63,6 +65,7 @@ export type {
   SessionExecOptions,
   SessionExecResult,
   SessionFilesClient,
+  SessionFileTransferOptions,
   SessionHandle,
   SessionInfo,
   SessionLogEntry,
@@ -71,15 +74,26 @@ export type {
   SessionStartCommandOptions,
   SessionStatus,
   SessionUploadResult,
-} from "./sessionTypes.ts";
+} from "./sessionTypes.js";
 
-export { KubikError, type KubikErrorEnvelope } from "./errors.ts";
 export {
+  createAbortError,
+  isAbortError,
+  KubikError,
+  type KubikErrorEnvelope,
+} from "./errors.js";
+export {
+  DEFAULT_MAX_CONSECUTIVE_POLL_FAILURES,
   DEFAULT_POLL_INTERVAL_MS,
   DEFAULT_SESSION_WAIT_TIMEOUT_MS,
   DEFAULT_WAIT_TIMEOUT_MS,
-} from "./polling.ts";
-export { DEFAULT_REQUEST_TIMEOUT_MS } from "./transport.ts";
+} from "./polling.js";
+export {
+  DEFAULT_MAX_RETRIES,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  DEFAULT_RETRY_BASE_DELAY_MS,
+  DEFAULT_RETRY_MAX_DELAY_MS,
+} from "./transport.js";
 
 export {
   ProviderAdapterError,
@@ -99,16 +113,16 @@ export {
   type SessionCreateSpec,
   type SessionExecOptions as ProviderSessionExecOptions,
   type SessionSandboxHandle,
-} from "./providers/adapter.ts";
-export { PROVIDER_CATALOG } from "./providers/catalog.ts";
-export type { ProviderEnv } from "./providers/env.ts";
+} from "./providers/adapter.js";
+export { PROVIDER_CATALOG } from "./providers/catalog.js";
+export type { ProviderEnv } from "./providers/env.js";
 export {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
-} from "./routing/engine.ts";
+} from "./routing/engine.js";
 
-export { createRemoteKubikClient, type KubikClient } from "./remote.ts";
-export { createStandaloneClient } from "./standalone/index.ts";
+export { createRemoteKubikClient, type KubikClient } from "./remote.js";
+export { createStandaloneClient } from "./standalone/index.js";
 
 function isRemoteOptions(
   options: KubikClientOptions,

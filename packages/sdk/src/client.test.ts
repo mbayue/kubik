@@ -1,15 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createKubikClient,
+  DEFAULT_MAX_RETRIES,
+  isAbortError,
+  type KubikRetryEvent,
   type ProviderInfo,
   type RoutePreview,
-} from "./index.ts";
+} from "./index.js";
 import {
   captureKubikError,
   jsonRes,
   makeFetchMock,
   makeProvider,
-} from "./testHelpers.ts";
+} from "./testHelpers.js";
 
 describe("kubik-sdk createKubikClient", () => {
   it("validates baseUrl and apiKey and normalizes trailing slashes", async () => {
@@ -178,6 +181,7 @@ describe("kubik-sdk createKubikClient", () => {
       baseUrl: "https://kubik.example",
       apiKey: "kbk_err",
       fetch: fetchMock,
+      maxRetries: 0,
     });
 
     const e401 = await captureKubikError(() => client.providers());
@@ -240,5 +244,567 @@ describe("kubik-sdk createKubikClient", () => {
     expect(err.code).toBe("timeout");
     expect(err.retryable).toBe(true);
     expect(err.message).toBe("Kubik HTTP request timed out");
+  });
+
+  it("retries GET on 502/503/429 (with Retry-After header & telemetry) and network TypeError without retrying permanent errors", async () => {
+    expect(DEFAULT_MAX_RETRIES).toBe(2);
+    const retryEvents: KubikRetryEvent[] = [];
+
+    let getCalls = 0;
+    const { fetchMock } = makeFetchMock((req) => {
+      if (req.url.endsWith("/v1/providers")) {
+        getCalls += 1;
+        if (getCalls === 1) {
+          return new Response("Bad Gateway", { status: 502, statusText: "Bad Gateway" });
+        }
+        if (getCalls === 2) {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: "rate_limited",
+                message: "Slow down",
+                retryable: true,
+              },
+            }),
+            {
+              status: 429,
+              headers: {
+                "Content-Type": "application/json",
+                "Retry-After": "0",
+              },
+            },
+          );
+        }
+        return jsonRes({ providers: [makeProvider("blaxel")] });
+      }
+      if (req.url.endsWith("/v1/runs/missing")) {
+        return jsonRes(
+          { error: { code: "not_found", message: "Run not found", retryable: false } },
+          404,
+        );
+      }
+      if (req.url.endsWith("/v1/runs/unauth")) {
+        return jsonRes(
+          { error: { code: "unauthorized", message: "Bad key", retryable: false } },
+          401,
+        );
+      }
+      if (req.url.endsWith("/v1/runs/forbid")) {
+        return jsonRes(
+          { error: { code: "forbidden", message: "Forbidden", retryable: false } },
+          403,
+        );
+      }
+      if (req.url.endsWith("/v1/runs/conflict")) {
+        return jsonRes(
+          { error: { code: "conflict", message: "Already closed", retryable: false } },
+          409,
+        );
+      }
+      if (req.method === "POST" && req.url.endsWith("/v1/runs")) {
+        return jsonRes(
+          {
+            error: {
+              code: "budget_exceeded",
+              message: "Budget hit",
+              retryable: false,
+            },
+          },
+          429,
+          "Too Many Requests",
+        );
+      }
+      return jsonRes({ ok: true });
+    });
+
+    const client = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_retry",
+      fetch: fetchMock,
+      maxRetries: 2,
+      retryBaseDelayMs: 1,
+      retryMaxDelayMs: 5,
+      onRetry: (event) => {
+        retryEvents.push(event);
+        if (event.attempt === 1) {
+          throw new Error("Telemetry callback boom should be ignored");
+        }
+      },
+    });
+
+    const providers = await client.providers();
+    expect(providers).toHaveLength(1);
+    expect(getCalls).toBe(3);
+    expect(retryEvents).toHaveLength(2);
+    expect(retryEvents[0]).toMatchObject({
+      method: "GET",
+      path: "/v1/providers",
+      attempt: 1,
+      maxRetries: 2,
+      status: 502,
+      code: "http_error",
+    });
+    expect(retryEvents[1]).toMatchObject({
+      method: "GET",
+      path: "/v1/providers",
+      attempt: 2,
+      maxRetries: 2,
+      delayMs: 0,
+      status: 429,
+      code: "rate_limited",
+    });
+
+    // Network TypeError retry recovery
+    let netCalls = 0;
+    const netClient = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_net",
+      retryBaseDelayMs: 1,
+      retryMaxDelayMs: 5,
+      fetch: async () => {
+        netCalls += 1;
+        if (netCalls === 1) {
+          throw new TypeError("network socket hang up");
+        }
+        return jsonRes({ providers: [makeProvider("daytona")] });
+      },
+    });
+    const recovered = await netClient.providers();
+    expect(recovered[0].providerId).toBe("daytona");
+    expect(netCalls).toBe(2);
+
+    // Non-retryable 401/403/404/409/429(budget_exceeded) must never retry
+    let permanentAttempts = 0;
+    const permClient = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_perm",
+      retryBaseDelayMs: 1,
+      fetch: async (input, init) => {
+        permanentAttempts += 1;
+        return await fetchMock(input, init);
+      },
+    });
+    await captureKubikError(() => permClient.getRun("missing"));
+    await captureKubikError(() => permClient.getRun("unauth"));
+    await captureKubikError(() => permClient.getRun("forbid"));
+    await captureKubikError(() => permClient.getRun("conflict"));
+    await captureKubikError(() =>
+      permClient.run({ command: "echo no", idempotencyKey: "k-budget" }),
+    );
+    expect(permanentAttempts).toBe(5);
+
+    // HTTP-date Retry-After fallback populates retryAfterMs
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-17T00:00:00.000Z"));
+      const dateClient = createKubikClient({
+        baseUrl: "https://kubik.example",
+        apiKey: "kbk_date",
+        maxRetries: 0,
+        fetch: async () =>
+          new Response("Rate limit", {
+            status: 429,
+            headers: { "Retry-After": "Thu, 17 Dec 2026 00:00:03 GMT" },
+          }),
+      });
+      const eDate = await captureKubikError(() => dateClient.providers());
+      expect(eDate.status).toBe(429);
+      expect(eDate.retryAfterMs).toBe(3000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries idempotent POST/PUT routes, skips POST retries without idempotencyKey, never retries exec(), and handles AbortSignal across phases", async () => {
+    const counts = {
+      postRunNoKey: 0,
+      postRunWithKey: 0,
+      routePreview: 0,
+      kill: 0,
+      putFile: 0,
+      exec: 0,
+    };
+    let capturedPreviewBody: unknown;
+
+    const { fetchMock } = makeFetchMock((req) => {
+      if (req.method === "POST" && req.url.endsWith("/v1/runs")) {
+        if (!req.headers["idempotency-key"]) {
+          counts.postRunNoKey += 1;
+          return jsonRes(
+            { error: { code: "upstream", message: "503", retryable: true } },
+            503,
+          );
+        }
+        counts.postRunWithKey += 1;
+        if (counts.postRunWithKey === 1) {
+          return jsonRes(
+            { error: { code: "upstream", message: "503", retryable: true } },
+            503,
+          );
+        }
+        return jsonRes(
+          { runId: "run_idem", status: "queued", deduplicated: false },
+          202,
+        );
+      }
+      if (req.method === "POST" && req.url.endsWith("/v1/route-preview")) {
+        capturedPreviewBody = req.body;
+        counts.routePreview += 1;
+        if (counts.routePreview === 1) {
+          return jsonRes(
+            { error: { code: "upstream", message: "503", retryable: true } },
+            503,
+          );
+        }
+        return jsonRes({
+          providerId: "blaxel",
+          providerName: "Blaxel",
+          strategy: "fastest",
+          estimatedCostUsd: 0.0001,
+          expectedBootMs: 100,
+          expectedTotalMs: 150,
+          quickFallbackMs: null,
+          candidates: [],
+          reason: "ok",
+        });
+      }
+      if (req.method === "POST" && req.url.endsWith("/kill")) {
+        counts.kill += 1;
+        if (counts.kill === 1) {
+          return jsonRes(
+            { error: { code: "upstream", message: "503", retryable: true } },
+            503,
+          );
+        }
+        return jsonRes({ runId: "r1", status: "killed", alreadyTerminal: false });
+      }
+      if (req.method === "POST" && req.url.endsWith("/v1/sessions")) {
+        return jsonRes(
+          {
+            session: {
+              _id: "s1",
+              _creationTime: 1,
+              source: "sdk",
+              status: "ready",
+              policyUsed: "fastest",
+              pinnedProvider: null,
+              selectedProvider: "blaxel",
+              isByok: false,
+              sandboxRef: "sb1",
+              bootMs: 10,
+              costUsd: 0,
+              settledCostUsd: null,
+              costSettled: false,
+              failureClass: null,
+              errorMessage: null,
+              cancelRequestedAt: null,
+              ttlSeconds: 300,
+              ttlDeadlineAt: 999999,
+              createdAt: 1,
+              readyAt: 10,
+              closedAt: null,
+            },
+            commands: [],
+            logs: [],
+            leases: [],
+            nextAfterSeq: 0,
+          },
+          201,
+        );
+      }
+      if (req.method === "PUT" && req.url.includes("/files?")) {
+        counts.putFile += 1;
+        if (counts.putFile === 1) {
+          return jsonRes(
+            { error: { code: "upstream", message: "503", retryable: true } },
+            503,
+          );
+        }
+        return jsonRes({ ok: true, path: "/tmp/a.txt", byteLength: 3 });
+      }
+      if (req.method === "POST" && req.url.endsWith("/exec")) {
+        counts.exec += 1;
+        return jsonRes(
+          { error: { code: "upstream", message: "503", retryable: true } },
+          503,
+        );
+      }
+      return jsonRes({ error: { code: "not_found", message: "missing", retryable: false } }, 404);
+    });
+
+    const client = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_safe",
+      fetch: fetchMock,
+      maxRetries: 2,
+      retryBaseDelayMs: 1,
+      retryMaxDelayMs: 5,
+    });
+
+    // POST /v1/runs without idempotencyKey fails after 1 attempt
+    await captureKubikError(() => client.run({ command: "echo no-key", wait: false }));
+    expect(counts.postRunNoKey).toBe(1);
+
+    // POST /v1/runs WITH idempotencyKey retries safely
+    const sub = await client.run({
+      command: "echo key",
+      wait: false,
+      idempotencyKey: "idem-run-1",
+    });
+    expect(sub.runId).toBe("run_idem");
+    expect(counts.postRunWithKey).toBe(2);
+
+    // routePreview + kill + PUT file retry safely; signal is stripped from JSON body
+    const liveAc = new AbortController();
+    const prev = await client.routePreview({ policy: "fastest", signal: liveAc.signal });
+    expect(prev.providerId).toBe("blaxel");
+    expect(counts.routePreview).toBe(2);
+    expect(capturedPreviewBody).toEqual({ policy: "fastest" });
+
+    expect((await client.kill("r1")).status).toBe("killed");
+    expect(counts.kill).toBe(2);
+
+    const session = await client.sessions.create();
+    expect((await session.files.write("/tmp/a.txt", "abc")).ok).toBe(true);
+    expect(counts.putFile).toBe(2);
+
+    // session.exec NEVER retries even on 503
+    const execErr = await captureKubikError(() => session.exec("echo hi"));
+    expect(execErr.status).toBe(503);
+    expect(counts.exec).toBe(1);
+
+    // AbortSignal 1: pre-aborted makes 0 fetch calls
+    const preAborted = new AbortController();
+    preAborted.abort();
+    let abortedCalls = 0;
+    const abortClient = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_abort_sig",
+      maxRetries: 2,
+      retryBaseDelayMs: 100,
+      fetch: async () => {
+        abortedCalls += 1;
+        return jsonRes({ providers: [] });
+      },
+    });
+    const preErr = await captureKubikError(() =>
+      abortClient.providers({ signal: preAborted.signal }),
+    );
+    expect(preErr.status).toBe(499);
+    expect(preErr.code).toBe("aborted");
+    expect(preErr.retryable).toBe(false);
+    expect(isAbortError(preErr)).toBe(true);
+    expect(abortedCalls).toBe(0);
+
+    // AbortSignal 2: aborted mid-flight fetch rejects 499 aborted without retries
+    let midFlightCalls = 0;
+    const midAc = new AbortController();
+    const midClient = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_mid",
+      maxRetries: 2,
+      retryBaseDelayMs: 5,
+      fetch: (_input, init) => {
+        midFlightCalls += 1;
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(new DOMException("Aborted", "AbortError")),
+            { once: true },
+          );
+          setTimeout(() => midAc.abort(), 1);
+        });
+      },
+    });
+    const midErr = await captureKubikError(() =>
+      midClient.providers({ signal: midAc.signal }),
+    );
+    expect(midErr.status).toBe(499);
+    expect(midErr.code).toBe("aborted");
+    expect(midFlightCalls).toBe(1);
+
+    // AbortSignal 3: aborted during retry backoff sleep wakes immediately with 499
+    const sleepAc = new AbortController();
+    const sleepClient = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_sleep_abort",
+      maxRetries: 2,
+      retryBaseDelayMs: 5_000,
+      retryMaxDelayMs: 5_000,
+      fetch: async () => {
+        setTimeout(() => sleepAc.abort(), 5);
+        return jsonRes(
+          { error: { code: "upstream", message: "503", retryable: true } },
+          503,
+        );
+      },
+    });
+    const sleepErr = await captureKubikError(() =>
+      sleepClient.providers({ signal: sleepAc.signal }),
+    );
+    expect(sleepErr.status).toBe(499);
+    expect(sleepErr.code).toBe("aborted");
+  });
+
+  it("retries HTTP 408, ignores invalid/negative Retry-After headers, caps retryMaxDelayMs below default base delay, and aborts hung body reads", async () => {
+    // 1. Plain HTTP 408 (text & JSON without explicit retryable) defaults to retryable: true and retries on GET
+    let err408Attempts = 0;
+    const { fetchMock: fetch408 } = makeFetchMock((req) => {
+      if (req.url.endsWith("/v1/providers")) {
+        err408Attempts += 1;
+        if (err408Attempts === 1) {
+          return new Response("Request Timeout", {
+            status: 408,
+            statusText: "Request Timeout",
+          });
+        }
+        if (err408Attempts === 2) {
+          return jsonRes(
+            { error: { code: "request_timeout", message: "HTTP 408 JSON" } },
+            408,
+          );
+        }
+        return jsonRes({ providers: [makeProvider("instabox")] });
+      }
+      return jsonRes({ error: { code: "not_found", message: "missing", retryable: false } }, 404);
+    });
+    const client408 = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_408",
+      fetch: fetch408,
+      retryBaseDelayMs: 1,
+      retryMaxDelayMs: 5,
+    });
+    const prov408 = await client408.providers();
+    expect(prov408[0].providerId).toBe("instabox");
+    expect(err408Attempts).toBe(3);
+
+    // 2. Invalid / negative Retry-After values leave retryAfterMs undefined
+    for (const badHeader of ["-5", "garbage", "   "]) {
+      const badHeaderClient = createKubikClient({
+        baseUrl: "https://kubik.example",
+        apiKey: "kbk_bad_ra",
+        maxRetries: 0,
+        fetch: async () =>
+          new Response("Rate limited", {
+            status: 429,
+            headers: { "Retry-After": badHeader },
+          }),
+      });
+      const errBad = await captureKubikError(() => badHeaderClient.providers());
+      expect(errBad.retryAfterMs).toBeUndefined();
+    }
+
+    // 3. Explicit retryMaxDelayMs: 100 with default retryBaseDelayMs (250) caps delayMs <= 100
+    const cappedDelays: number[] = [];
+    let capAttempts = 0;
+    const cappedClient = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_cap",
+      maxRetries: 1,
+      retryMaxDelayMs: 100,
+      onRetry: (ev) => {
+        cappedDelays.push(ev.delayMs);
+      },
+      fetch: async () => {
+        capAttempts += 1;
+        if (capAttempts === 1) {
+          return jsonRes(
+            {
+              error: {
+                code: "rate_limited",
+                message: "Cap test",
+                retryable: true,
+                details: { retryAfterMs: 5_000 },
+              },
+            },
+            429,
+          );
+        }
+        return jsonRes({ providers: [] });
+      },
+    });
+    await cappedClient.providers();
+    expect(cappedDelays).toEqual([100]);
+
+    // 4. Mid-body timeout on requestJson and mid-body caller abort on downloadBinary settle promptly
+    const stalledJsonClient = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_stalled_json",
+      maxRetries: 0,
+      requestTimeoutMs: 15,
+      fetch: async () =>
+        new Response(new ReadableStream({ start() {} }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    });
+    const bodyTimeoutErr = await captureKubikError(() =>
+      stalledJsonClient.providers(),
+    );
+    expect(bodyTimeoutErr.status).toBe(504);
+    expect(bodyTimeoutErr.code).toBe("timeout");
+
+    let sessionCreated = false;
+    const stalledDownloadAc = new AbortController();
+    const stalledBinaryClient = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_stalled_bin",
+      maxRetries: 0,
+      fetch: async (input) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        if (!sessionCreated && url.endsWith("/v1/sessions")) {
+          sessionCreated = true;
+          return jsonRes(
+            {
+              session: {
+                _id: "sess_stream_abort",
+                _creationTime: 1,
+                source: "sdk",
+                status: "ready",
+                policyUsed: "fastest",
+                pinnedProvider: null,
+                selectedProvider: "blaxel",
+                isByok: false,
+                sandboxRef: "sb_stream",
+                bootMs: 10,
+                costUsd: 0,
+                settledCostUsd: null,
+                costSettled: false,
+                failureClass: null,
+                errorMessage: null,
+                cancelRequestedAt: null,
+                ttlSeconds: 300,
+                ttlDeadlineAt: 999999,
+                createdAt: 1,
+                readyAt: 10,
+                closedAt: null,
+              },
+              commands: [],
+              logs: [],
+              leases: [],
+              nextAfterSeq: 0,
+            },
+            201,
+          );
+        }
+        setTimeout(() => stalledDownloadAc.abort(), 10);
+        return new Response(new ReadableStream({ start() {} }), {
+          status: 200,
+          headers: { "Content-Type": "application/octet-stream" },
+        });
+      },
+    });
+    const streamSess = await stalledBinaryClient.sessions.create();
+    const bodyAbortErr = await captureKubikError(() =>
+      streamSess.files.read("/tmp/hung.bin", { signal: stalledDownloadAc.signal }),
+    );
+    expect(isAbortError(bodyAbortErr)).toBe(true);
+    expect(bodyAbortErr.status).toBe(499);
   });
 });

@@ -1,0 +1,23 @@
+# Changelog
+
+All notable changes to `kubik-sdk` are documented in this file.
+
+## 0.2.0 - 2026-12-17
+
+### Added
+- **Resilient HTTP transport retries:** Remote `GET` requests, `PUT` binary transfers, explicitly idempotent control endpoints (`POST /v1/route-preview`, `/kill`, `/close`, `/renew`), and `POST` calls with `idempotencyKey` now automatically retry transient `408`, `429`, `500`, `502`, `503`, and `504` responses (plus network drops) with exponential jitter or `Retry-After` delays. Non-idempotent `POST` requests without `idempotencyKey` and `session.exec()` are never retried automatically.
+- **Retry telemetry and configuration:** Added `maxRetries` (default `2`), `retryBaseDelayMs` (default `250`), `retryMaxDelayMs` (default `5000`), and `onRetry` (`KubikRetryEvent`) to `RemoteKubikClientOptions`.
+- **`Retry-After` header parsing:** `parseErrorResponse` now parses numeric-second and HTTP-date `Retry-After` headers into `KubikError.retryAfterMs` when omitted from JSON error details.
+- **Transient poll recovery:** `pollUntilTerminal` (used by awaited `kubik.run()` and detached `cmd.wait()`) now tolerates up to `DEFAULT_MAX_CONSECUTIVE_POLL_FAILURES` (`10`) consecutive transient poll errors or poll request timeouts within `waitTimeoutMs` while deduplicating `afterSeq` logs.
+- **Caller `AbortSignal` support:** Added `signal?: AbortSignal` across run, race, route preview, session, file transfer (`SessionFileTransferOptions`), and session command operations, normalizing caller cancellations to `KubikError(499, "aborted", ..., false)` with `createAbortError()` and `isAbortError()` helpers.
+- **Client-level teardown:** Added `kubik.closeAll()` (returning `CloseAllResult`) and `await using kubik = createKubikClient(...)` (`[Symbol.asyncDispose]`) to both Remote and Standalone clients for deterministic cleanup of owned active sessions and in-flight runs.
+- **Clean-room consumer verification:** Added `scripts/verify-sdk-package.ts` (`bun run sdk:verify`) covering `.tgz` installation with zero optional peer dependencies and TypeScript `--skipLibCheck false` compilation under both `NodeNext` and `Bundler`.
+
+### Fixed
+- **Declaration relative import specifiers:** Switched internal relative module specifiers from `.ts` to `.js` (and removed `rewriteRelativeImportExtensions`) so generated `.d.ts` files resolve cleanly for external TypeScript `NodeNext` consumers.
+
+## 0.1.0 - 2026-12-17
+
+### Added
+- Initial release of `kubik-sdk` with unified `createKubikClient(...)`, Remote Convex mode (`kubik-sdk/remote`), in-process Standalone mode (`kubik-sdk/standalone`), and shared routing engine (`kubik-sdk/routing`) across Daytona, Blaxel, InstaBox, and Boxd.
+- Ephemeral Runs, side-by-side Races, and 1h+ stateful Sessions (`exec`, detached `startCommand` + incremental `cmd.wait()`, file/archive transfers, TTL renewal, and `await using` disposal).

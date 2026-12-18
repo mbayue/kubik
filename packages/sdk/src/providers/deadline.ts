@@ -1,4 +1,4 @@
-import { ProviderAdapterError, type ProviderId } from "./adapter.ts";
+import { ProviderAdapterError, type ProviderId } from "./adapter.js";
 
 /** Races a provider sandbox boot against `quickFallbackMs` and optional cancellation, killing late creates cleanly. */
 export async function raceCreateWithDeadline<

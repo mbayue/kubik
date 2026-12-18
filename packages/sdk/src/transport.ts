@@ -1,10 +1,27 @@
-import { KubikError, parseErrorResponse, readResponseBody } from "./errors.ts";
-import { DEFAULT_REQUEST_TIMEOUT_MS } from "./polling.ts";
-import type { RemoteKubikClientOptions } from "./types.ts";
+import {
+  createAbortError,
+  isAbortError,
+  KubikError,
+  parseErrorResponse,
+  readResponseBody,
+  throwIfAborted,
+} from "./errors.js";
+import { DEFAULT_REQUEST_TIMEOUT_MS, sleepWithSignal } from "./polling.js";
+import type { KubikRetryEvent, RemoteKubikClientOptions } from "./types.js";
 
 export { DEFAULT_REQUEST_TIMEOUT_MS };
 
+/** Default maximum retries for safe or idempotent remote HTTP requests. */
+export const DEFAULT_MAX_RETRIES = 2;
+
+/** Default initial exponential backoff delay in milliseconds before equal jitter. */
+export const DEFAULT_RETRY_BASE_DELAY_MS = 250;
+
+/** Default upper bound for transient retry backoff delays in milliseconds. */
+export const DEFAULT_RETRY_MAX_DELAY_MS = 5_000;
+
 const BINARY_TRANSFER_TIMEOUT_FLOOR_MS = 120_000;
+const RETRYABLE_HTTP_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
 
 /** Supported binary or text payloads for file and archive uploads. */
 export type BinaryPayload = string | Uint8Array | ArrayBuffer | Blob;
@@ -15,12 +32,15 @@ export interface JsonRequestOptions {
   idempotencyKey?: string;
   timeoutMs?: number;
   headers?: Record<string, string>;
+  signal?: AbortSignal;
+  retrySafe?: boolean;
 }
 
 /** Options for binary upload and download requests sent over KubikTransport. */
 export interface BinaryRequestOptions {
   headers?: Record<string, string>;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 /** Internal HTTP transport seam hiding auth, URL normalization, timeouts, and error decoding. */
@@ -51,6 +71,24 @@ function resolvePositiveTimeout(
   return candidate !== undefined && Number.isFinite(candidate) && candidate > 0
     ? candidate
     : fallbackMs;
+}
+
+function resolveNonNegativeInt(
+  candidate: number | undefined,
+  fallback: number,
+): number {
+  return candidate !== undefined && Number.isFinite(candidate) && candidate >= 0
+    ? Math.floor(candidate)
+    : fallback;
+}
+
+function resolveNonNegativeNumber(
+  candidate: number | undefined,
+  fallback: number,
+): number {
+  return candidate !== undefined && Number.isFinite(candidate) && candidate >= 0
+    ? candidate
+    : fallback;
 }
 
 function normalizeKubikBaseUrl(rawBaseUrl: string): string {
@@ -106,6 +144,58 @@ function toBinaryBody(data: BinaryPayload): NonNullable<RequestInit["body"]> {
   return data;
 }
 
+function isTransientRetryableError(error: unknown): boolean {
+  if (isAbortError(error)) {
+    return false;
+  }
+  if (error instanceof KubikError) {
+    return (
+      error.retryable === true &&
+      error.code !== "timeout" &&
+      RETRYABLE_HTTP_STATUSES.has(error.status)
+    );
+  }
+  return !(error instanceof Error && error.name === "AbortError");
+}
+
+function computeRetryDelayMs(
+  error: unknown,
+  attempt: number,
+  baseDelayMs: number,
+  maxDelayMs: number,
+): number {
+  if (error instanceof KubikError && error.retryAfterMs !== undefined) {
+    return Math.min(maxDelayMs, Math.max(0, Math.round(error.retryAfterMs)));
+  }
+  const expCeiling = Math.min(maxDelayMs, baseDelayMs * 2 ** (attempt - 1));
+  return Math.round(expCeiling * (0.5 + Math.random() * 0.5));
+}
+
+async function awaitWithAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => {});
+    throw new DOMException("Aborted", "AbortError");
+  }
+  let onAbort: (() => void) | undefined;
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    onAbort = () => {
+      promise.catch(() => {});
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([promise, abortPromise]);
+  } finally {
+    if (onAbort) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+}
+
 /** Creates a validated HTTP transport bound to a single Kubik origin and API key. */
 export function createTransport(
   options: RemoteKubikClientOptions,
@@ -139,49 +229,134 @@ export function createTransport(
     defaultRequestTimeoutMs,
     BINARY_TRANSFER_TIMEOUT_FLOOR_MS,
   );
+  const maxRetries = resolveNonNegativeInt(
+    options.maxRetries,
+    DEFAULT_MAX_RETRIES,
+  );
+  const explicitMaxDelay =
+    options.retryMaxDelayMs !== undefined &&
+    Number.isFinite(options.retryMaxDelayMs) &&
+    options.retryMaxDelayMs >= 0
+      ? options.retryMaxDelayMs
+      : undefined;
+  const requestedBaseDelay = resolveNonNegativeNumber(
+    options.retryBaseDelayMs,
+    DEFAULT_RETRY_BASE_DELAY_MS,
+  );
+  const retryMaxDelayMs =
+    explicitMaxDelay !== undefined
+      ? explicitMaxDelay
+      : Math.max(DEFAULT_RETRY_MAX_DELAY_MS, requestedBaseDelay);
+  const retryBaseDelayMs = Math.min(requestedBaseDelay, retryMaxDelayMs);
 
-  async function send(req: {
+  async function send<T>(req: {
     method: "GET" | "POST" | "PUT";
     path: string;
     headers?: Record<string, string>;
     body?: NonNullable<RequestInit["body"]>;
     timeoutMs: number;
     timeoutMessage: string;
-  }): Promise<Response> {
+    signal?: AbortSignal;
+    retrySafe?: boolean;
+    hasIdempotencyKey?: boolean;
+    consumeBody: (response: Response) => Promise<T>;
+  }): Promise<T> {
+    throwIfAborted(req.signal);
+
     const headers: Record<string, string> = {
       Authorization: `Bearer ${apiKey}`,
       ...(req.headers ?? {}),
     };
+    const canRetry =
+      req.method === "GET" ||
+      req.method === "PUT" ||
+      req.retrySafe === true ||
+      req.hasIdempotencyKey === true;
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      controller.abort();
-    }, req.timeoutMs);
+    for (let retryCount = 0; ; retryCount += 1) {
+      throwIfAborted(req.signal);
 
-    let response: Response;
-    try {
-      response = await fetchFn(`${baseUrl}${req.path}`, {
-        method: req.method,
-        headers,
-        // Disallow redirects so Bearer and BYOK headers never leak across hops.
-        redirect: "error",
-        signal: controller.signal,
-        ...(req.body !== undefined ? { body: req.body } : {}),
-      });
-    } catch (error) {
-      if (controller.signal.aborted) {
-        throw new KubikError(504, "timeout", req.timeoutMessage, true);
+      const controller = new AbortController();
+      const onCallerAbort = () => {
+        controller.abort();
+      };
+      req.signal?.addEventListener("abort", onCallerAbort, { once: true });
+      const timer = setTimeout(() => {
+        controller.abort();
+      }, req.timeoutMs);
+
+      try {
+        const response = await fetchFn(`${baseUrl}${req.path}`, {
+          method: req.method,
+          headers,
+          // Disallow redirects so Bearer and BYOK headers never leak across hops.
+          redirect: "error",
+          signal: controller.signal,
+          ...(req.body !== undefined ? { body: req.body } : {}),
+        });
+        if (!response.ok) {
+          throw await awaitWithAbort(
+            parseErrorResponse(response),
+            controller.signal,
+          );
+        }
+        return await awaitWithAbort(req.consumeBody(response), controller.signal);
+      } catch (error) {
+        if (req.signal?.aborted) {
+          throw createAbortError();
+        }
+        const normalizedError =
+          controller.signal.aborted && !(error instanceof KubikError)
+            ? new KubikError(504, "timeout", req.timeoutMessage, true)
+            : error;
+
+        const nextAttempt = retryCount + 1;
+        if (
+          !canRetry ||
+          nextAttempt > maxRetries ||
+          !isTransientRetryableError(normalizedError)
+        ) {
+          throw normalizedError;
+        }
+
+        const delayMs = computeRetryDelayMs(
+          normalizedError,
+          nextAttempt,
+          retryBaseDelayMs,
+          retryMaxDelayMs,
+        );
+        const event: KubikRetryEvent = {
+          method: req.method,
+          path: req.path,
+          attempt: nextAttempt,
+          maxRetries,
+          delayMs,
+          ...(normalizedError instanceof KubikError
+            ? {
+                status: normalizedError.status,
+                code: normalizedError.code,
+                message: normalizedError.message,
+              }
+            : {
+                message:
+                  normalizedError instanceof Error
+                    ? normalizedError.message
+                    : String(normalizedError),
+              }),
+        };
+        try {
+          options.onRetry?.(event);
+        } catch {
+          // Ignore telemetry hook errors so retries stay resilient.
+        }
+        clearTimeout(timer);
+        req.signal?.removeEventListener("abort", onCallerAbort);
+        await sleepWithSignal(delayMs, req.signal);
+      } finally {
+        clearTimeout(timer);
+        req.signal?.removeEventListener("abort", onCallerAbort);
       }
-      throw error;
-    } finally {
-      clearTimeout(timer);
     }
-
-    if (!response.ok) {
-      throw await parseErrorResponse(response);
-    }
-
-    return response;
   }
 
   return {
@@ -203,7 +378,7 @@ export function createTransport(
         headers["Idempotency-Key"] = idempotencyKey;
       }
 
-      const response = await send({
+      return await send<T>({
         method,
         path,
         headers,
@@ -213,8 +388,11 @@ export function createTransport(
           defaultRequestTimeoutMs,
         ),
         timeoutMessage: "Kubik HTTP request timed out",
+        signal: opts?.signal,
+        retrySafe: opts?.retrySafe,
+        hasIdempotencyKey: Boolean(idempotencyKey),
+        consumeBody: async (response) => (await readResponseBody(response)) as T,
       });
-      return (await readResponseBody(response)) as T;
     },
 
     async uploadBinary<T>(
@@ -222,29 +400,33 @@ export function createTransport(
       data: BinaryPayload,
       opts?: BinaryRequestOptions,
     ): Promise<T> {
-      const response = await send({
+      const body = toBinaryBody(data);
+      return await send<T>({
         method: "PUT",
         path,
         headers: opts?.headers,
-        body: toBinaryBody(data),
+        body,
         timeoutMs: resolvePositiveTimeout(opts?.timeoutMs, binaryTimeoutMs),
         timeoutMessage: "Kubik file upload timed out",
+        signal: opts?.signal,
+        consumeBody: async (response) => (await readResponseBody(response)) as T,
       });
-      return (await readResponseBody(response)) as T;
     },
 
     async downloadBinary(
       path: string,
       opts?: BinaryRequestOptions,
     ): Promise<Uint8Array> {
-      const response = await send({
+      return await send<Uint8Array>({
         method: "GET",
         path,
         headers: opts?.headers,
         timeoutMs: resolvePositiveTimeout(opts?.timeoutMs, binaryTimeoutMs),
         timeoutMessage: "Kubik file download timed out",
+        signal: opts?.signal,
+        consumeBody: async (response) =>
+          new Uint8Array(await response.arrayBuffer()),
       });
-      return new Uint8Array(await response.arrayBuffer());
     },
   };
 }

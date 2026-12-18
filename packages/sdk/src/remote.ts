@@ -1,23 +1,38 @@
-import { KubikError, type KubikErrorEnvelope } from "./errors.ts";
 import {
+  createAbortError,
+  isAbortError,
+  KubikError,
+  type KubikErrorEnvelope,
+} from "./errors.js";
+import { ASYNC_DISPOSE, runTeardownTasks } from "./lifecycle.js";
+import {
+  DEFAULT_MAX_CONSECUTIVE_POLL_FAILURES,
   DEFAULT_POLL_INTERVAL_MS,
   DEFAULT_REQUEST_TIMEOUT_MS,
   DEFAULT_SESSION_WAIT_TIMEOUT_MS,
   DEFAULT_WAIT_TIMEOUT_MS,
   type PollConfig,
-} from "./polling.ts";
-import { createRunsOperations, type KubikClient } from "./runs.ts";
-import { createSessionsNamespace } from "./sessions.ts";
-import { createTransport } from "./transport.ts";
-import type { RemoteKubikClientOptions } from "./types.ts";
+} from "./polling.js";
+import { createRunsOperations, type KubikClient } from "./runs.js";
+import { createSessionsNamespace } from "./sessions.js";
+import type { SessionByokCredentials } from "./sessionTypes.js";
+import {
+  createTransport,
+  DEFAULT_MAX_RETRIES,
+  DEFAULT_RETRY_BASE_DELAY_MS,
+  DEFAULT_RETRY_MAX_DELAY_MS,
+} from "./transport.js";
+import type { CloseAllResult, RemoteKubikClientOptions } from "./types.js";
 
 export type {
   AttemptInfo,
   AttemptStatus,
   BillingModel,
+  CloseAllResult,
   FailureClass,
   FaultMode,
   KillRunResult,
+  KubikRetryEvent,
   LeaseStatus,
   LogStream,
   ProviderId,
@@ -45,7 +60,7 @@ export type {
   RunSubmitted,
   Runtime,
   SandboxLeaseInfo,
-} from "./types.ts";
+} from "./types.js";
 
 export type {
   ApiKeyScope,
@@ -65,6 +80,7 @@ export type {
   SessionExecOptions,
   SessionExecResult,
   SessionFilesClient,
+  SessionFileTransferOptions,
   SessionHandle,
   SessionInfo,
   SessionLogEntry,
@@ -73,14 +89,23 @@ export type {
   SessionStartCommandOptions,
   SessionStatus,
   SessionUploadResult,
-} from "./sessionTypes.ts";
+} from "./sessionTypes.js";
 
-export { KubikError, type KubikErrorEnvelope };
 export {
+  createAbortError,
+  isAbortError,
+  KubikError,
+  type KubikErrorEnvelope,
+};
+export {
+  DEFAULT_MAX_CONSECUTIVE_POLL_FAILURES,
+  DEFAULT_MAX_RETRIES,
   DEFAULT_POLL_INTERVAL_MS,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  DEFAULT_RETRY_BASE_DELAY_MS,
+  DEFAULT_RETRY_MAX_DELAY_MS,
   DEFAULT_SESSION_WAIT_TIMEOUT_MS,
   DEFAULT_WAIT_TIMEOUT_MS,
-  DEFAULT_REQUEST_TIMEOUT_MS,
 };
 
 export type { KubikClient };
@@ -110,9 +135,85 @@ export function createRemoteKubikClient(
     defaultRequestTimeoutMs: transport.defaultRequestTimeoutMs,
   };
 
+  const ownedSessions = new Map<string, SessionByokCredentials | undefined>();
+  const inFlightRuns = new Set<string>();
+
+  const runs = createRunsOperations(transport, pollConfig, {
+    trackRun: (runId) => {
+      inFlightRuns.add(runId);
+    },
+    untrackRun: (runId) => {
+      inFlightRuns.delete(runId);
+    },
+  });
+
+  const sessions = createSessionsNamespace(transport, pollConfig, {
+    trackSession: (sessionId, byok) => {
+      ownedSessions.set(sessionId, byok);
+    },
+    untrackSession: (sessionId) => {
+      ownedSessions.delete(sessionId);
+    },
+  });
+
+  async function closeAll(opts?: {
+    signal?: AbortSignal;
+  }): Promise<CloseAllResult> {
+    const sessionEntries = [...ownedSessions.entries()];
+    const runIds = [...inFlightRuns];
+
+    return await runTeardownTasks([
+      ...sessionEntries.map(([sessionId, byok]) => ({
+        kind: "session" as const,
+        id: sessionId,
+        run: async () => {
+          try {
+            const res = await sessions.close(sessionId, {
+              byok,
+              signal: opts?.signal,
+            });
+            ownedSessions.delete(sessionId);
+            return res;
+          } catch (error) {
+            if (
+              error instanceof KubikError &&
+              (error.status === 404 || error.status === 409)
+            ) {
+              ownedSessions.delete(sessionId);
+            }
+            throw error;
+          }
+        },
+      })),
+      ...runIds.map((runId) => ({
+        kind: "run" as const,
+        id: runId,
+        run: async () => {
+          try {
+            const res = await runs.kill(runId, { signal: opts?.signal });
+            inFlightRuns.delete(runId);
+            return res;
+          } catch (error) {
+            if (
+              error instanceof KubikError &&
+              (error.status === 404 || error.status === 409)
+            ) {
+              inFlightRuns.delete(runId);
+            }
+            throw error;
+          }
+        },
+      })),
+    ]);
+  }
+
   return {
-    ...createRunsOperations(transport, pollConfig),
-    sessions: createSessionsNamespace(transport, pollConfig),
+    ...runs,
+    sessions,
+    closeAll,
+    async [ASYNC_DISPOSE](): Promise<void> {
+      await closeAll();
+    },
   };
 }
 

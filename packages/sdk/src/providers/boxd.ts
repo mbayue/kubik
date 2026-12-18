@@ -15,24 +15,24 @@ import {
   type SessionCreateSpec,
   type SessionExecOptions,
   type SessionSandboxHandle,
-} from "./adapter.ts";
+} from "./adapter.js";
 import {
   assertSafeSandboxPath,
   createTarGz,
   extractTarGz,
   shellQuote,
-} from "./archive.ts";
-import { PROVIDER_CATALOG } from "./catalog.ts";
+} from "./archive.js";
+import { PROVIDER_CATALOG } from "./catalog.js";
 import {
   getDefaultProcessEnv,
   importOptionalPackage,
   type ProviderEnv,
-} from "./env.ts";
+} from "./env.js";
 import {
   base64ToUint8Array,
   decodeUtf8BoundarySafe,
   uint8ArrayToBase64,
-} from "./utf8.ts";
+} from "./utf8.js";
 
 export const BOXD_DESCRIPTOR: ProviderDescriptor = PROVIDER_CATALOG.find(
   (p) => p.id === "boxd",

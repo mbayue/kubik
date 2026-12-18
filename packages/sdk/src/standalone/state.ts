@@ -4,19 +4,22 @@ import type {
   ProviderRegistry,
   SandboxHandle,
   SessionSandboxHandle,
-} from "../providers/adapter.ts";
-import { getDefaultProcessEnv, type ProviderEnv } from "../providers/env.ts";
+} from "../providers/adapter.js";
+import { getDefaultProcessEnv, type ProviderEnv } from "../providers/env.js";
 import type {
   RoutingPolicyConfig,
   RoutingProviderSnapshot,
-} from "../routing/engine.ts";
+} from "../routing/engine.js";
 import type {
+  SessionCloseResult,
   SessionCommandInfo,
+  SessionInfo,
   SessionLogEntry,
-} from "../sessionTypes.ts";
+} from "../sessionTypes.js";
 import type {
   AttemptInfo,
   FaultMode,
+  KillRunResult,
   ProviderInfo,
   ProviderStatus,
   RaceInfo,
@@ -25,7 +28,7 @@ import type {
   RunLogEntry,
   SandboxLeaseInfo,
   StandaloneProviderFault,
-} from "../types.ts";
+} from "../types.js";
 
 export const COOLDOWN_FAILURE_THRESHOLD = 2;
 export const COOLDOWN_DURATION_MS = 60_000;
@@ -34,6 +37,26 @@ export const MAX_STORED_RUNS = 200;
 export const MAX_STORED_RACES = 100;
 export const MAX_STORED_SESSIONS = 100;
 export const MAX_STORED_LOGS = 2_000;
+
+/** Returns true once a standalone run reaches any terminal lifecycle status. */
+export function isTerminalRunStatus(status: RunInfo["status"]): boolean {
+  return (
+    status === "succeeded" ||
+    status === "failed" ||
+    status === "killed" ||
+    status === "timed_out"
+  );
+}
+
+/** Returns true once a standalone session reaches any terminal lifecycle status. */
+export function isTerminalSessionStatus(status: SessionInfo["status"]): boolean {
+  return (
+    status === "closed" ||
+    status === "failed" ||
+    status === "killed" ||
+    status === "timed_out"
+  );
+}
 
 interface ProviderRuntimeMetrics {
   bootSamples: number[];
@@ -55,6 +78,7 @@ export interface StoredRun {
   cancelController: AbortController;
   completionPromise: Promise<RunDetail>;
   resolveCompletion: (detail: RunDetail) => void;
+  inFlightKill: Promise<KillRunResult> | null;
 }
 
 export interface StoredRace {
@@ -62,7 +86,7 @@ export interface StoredRace {
 }
 
 export interface StoredSession {
-  info: import("../sessionTypes.ts").SessionInfo;
+  info: SessionInfo;
   commands: SessionCommandInfo[];
   commandIndex: Map<string, SessionCommandInfo>;
   logs: SessionLogEntry[];
@@ -72,7 +96,7 @@ export interface StoredSession {
   byok?: ProviderCredentials;
   sandbox: SessionSandboxHandle | null;
   reapTimer: ReturnType<typeof setTimeout> | null;
-  inFlightClose: Promise<import("../sessionTypes.ts").SessionCloseResult> | null;
+  inFlightClose: Promise<SessionCloseResult> | null;
 }
 
 export interface StandaloneState {
@@ -84,6 +108,8 @@ export interface StandaloneState {
   readonly races: Map<string, StoredRace>;
   readonly sessions: Map<string, StoredSession>;
   readonly idempotency: Map<string, string>;
+  readonly bootAbortControllers: Set<AbortController>;
+  readonly pendingBackgroundKills: Set<Promise<void>>;
   nextId(prefix: string): string;
   mergeCredentials(override?: ProviderCredentials): ProviderCredentials | undefined;
   unlockedByokProviders(override?: ProviderCredentials): ProviderId[];
@@ -227,6 +253,8 @@ export function createStandaloneState(opts: {
   const races = new Map<string, StoredRace>();
   const sessions = new Map<string, StoredSession>();
   const idempotency = new Map<string, string>();
+  const bootAbortControllers = new Set<AbortController>();
+  const pendingBackgroundKills = new Set<Promise<void>>();
   const isTerminalStatus = (status: string): boolean =>
     status === "succeeded" ||
     status === "failed" ||
@@ -254,6 +282,8 @@ export function createStandaloneState(opts: {
     races,
     sessions,
     idempotency,
+    bootAbortControllers,
+    pendingBackgroundKills,
 
     nextId(prefix: string): string {
       idCounter += 1;
