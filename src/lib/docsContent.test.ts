@@ -77,6 +77,11 @@ describe("docsContent", () => {
     expect(serializedAll).not.toMatch(/sandbox backends/i);
     expect(serializedAll).not.toMatch(/background jobs/i);
     expect(serializedAll).not.toMatch(/Selection strategies/i);
+    expect(serializedAll).not.toContain("Mode B+");
+    expect(serializedAll).not.toContain("Official SaaS");
+    expect(serializedAll).not.toContain("compatibility alias");
+    expect(serializedAll).not.toContain("bold-caiman-375");
+    expect(serializedAll).toContain("KUBIK_BYOK_BL_API_KEY");
   });
 
   it("filters guides and section headings cleanly", () => {

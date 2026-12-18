@@ -672,7 +672,7 @@ export function MissionControl({
                 </span>
                 {runDetail.attempts.length === 0 ? (
                   <div className="text-xs text-[var(--core-mute)]">
-                    Waiting for worker assignment...
+                    Waiting for Provider assignment...
                   </div>
                 ) : (
                   <div className="flex flex-col gap-2">

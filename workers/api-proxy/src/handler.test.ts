@@ -24,7 +24,7 @@ describe("kubik-api-proxy handler", () => {
     expect(await rootRes.json()).toEqual({
       service: "kubik-api",
       status: "ok",
-      docs: "https://kubik.my.id/docs/http-api",
+      docs: "https://kubik.my.id/docs/api",
       endpoints: "/v1/*",
     });
 
@@ -36,7 +36,7 @@ describe("kubik-api-proxy handler", () => {
     expect(await healthRes.json()).toEqual({
       service: "kubik-api",
       status: "ok",
-      docs: "https://kubik.my.id/docs/http-api",
+      docs: "https://kubik.my.id/docs/api",
       endpoints: "/v1/*",
     });
 

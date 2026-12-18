@@ -17,10 +17,10 @@
 
 <br />
 
-Kubik is a multi-provider cloud sandbox router and operational console built on [Convex](https://www.convex.dev/). It routes ephemeral commands (`Runs`), parallel multi-provider benchmarks (`Races`), and 1h+ stateful workspaces (`Sessions`) across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), and [Boxd](https://boxd.sh/), with redacted error telemetry via [Sentry](https://sentry.io/).
+Kubik is a multi-provider cloud sandbox router and operational console built on [Convex](https://www.convex.dev/). It routes ephemeral commands (`Runs`), parallel multi-provider `Races`, and 1h+ stateful workspaces (`Sessions`) across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), and [Boxd](https://boxd.sh/), with redacted error telemetry via [Sentry](https://sentry.io/).
 
 > [!NOTE]
-> Kubik opens in zero-login Mode B+ isolation: each browser workspace holds a SHA-256-hashed `kubik_owner_secret` so private runs, BYOK credentials, fault toggles, Routing Policies, and API keys stay isolated while public UI demos remain inspectable read-only. Shared deployment keys are protected by `@convex-dev/rate-limiter`, `5s` to `60s` timeout clamping, and separate daily USD circuit breakers (`$2.00/day` for Runs, `$5.00/day` for Sessions, and a `$0.50/day` sub-cap with max 1 active slot reserving operator capacity for UI demo sessions).
+> Kubik opens in zero-login workspace isolation: each browser workspace holds a SHA-256-hashed `kubik_owner_secret` so private runs, BYOK credentials, fault toggles, Routing Policies, and API keys stay isolated while public UI demos remain inspectable read-only. Shared deployment keys are protected by `@convex-dev/rate-limiter`, `5s` to `60s` timeout clamping, and separate daily USD circuit breakers (`$2.00/day` for Runs, `$5.00/day` for Sessions, and a `$0.50/day` sub-cap with max 1 active slot reserving operator capacity for UI demo sessions).
 
 ## Overview
 
@@ -60,11 +60,11 @@ flowchart LR
 ### Repository layout
 
 - [`src/`](src/): React 19 UI, lazy workspace routes (`/console`, `/race`, `/routing`, `/docs/*`), Core Print-Lab CSS system, and static/parity guardrail tests.
-- [`convex/`](convex/): Schema, Mode B+ ownership helpers (`ownership.ts`), routing engine, rate limits & budget ledgers (`guardrails.ts`), HTTP router (`http.ts`), Run/Session runners, cron reaper/sweeper, `storeRelayBlob`, and Provider adapters.
+- [`convex/`](convex/): Schema, workspace ownership helpers (`ownership.ts`), routing engine, rate limits & budget ledgers (`guardrails.ts`), HTTP router (`http.ts`), Run/Session runners, cron reaper/sweeper, `storeRelayBlob`, and Provider adapters.
 - [`packages/sdk/`](packages/sdk/): Unified `@kubik-dev/sdk` TypeScript client (both direct in-process Standalone mode and zero-dependency `@kubik-dev/sdk/remote` Convex HTTP mode) with `kubik.run()`, `kubik.race()`, and `kubik.sessions` (`SessionHandle` supporting `await using` via `Symbol.asyncDispose`).
-- [`packages/mcp/`](packages/mcp/): `@kubik-dev/mcp` (`kubik-mcp-server`) MCP TypeScript SDK v2 server (`stdio` and Streamable HTTP) layered on `@kubik-dev/sdk` for **Official SaaS**, **Self-Hosted** (`KUBIK_BASE_URL`), and **Standalone** workflows.
-- [`workers/api-proxy/`](workers/api-proxy/): Stateless Cloudflare Worker reverse proxy (`kubik-api-proxy`) serving `https://api.kubik.my.id` for `/v1/*` and `/health` in front of `bold-caiman-375.convex.site`.
-- [`workers/mcp/`](workers/mcp/): Hosted Streamable HTTP Cloudflare Worker (`kubik-mcp`) serving [`@kubik-dev/mcp`](packages/mcp/) at `https://mcp.kubik.my.id` (and `/mcp`, `/health`) over `@kubik-dev/sdk/remote`.
+- [`packages/mcp/`](packages/mcp/): `@kubik-dev/mcp` (`kubik-mcp-server`) MCP TypeScript SDK v2 server (`stdio` and Streamable HTTP) layered on `@kubik-dev/sdk` for **Hosted Kubik**, **Self-Hosted** (`KUBIK_BASE_URL`), and **Standalone** workflows.
+- [`workers/api-proxy/`](workers/api-proxy/): Stateless Cloudflare Worker reverse proxy (`kubik-api-proxy`) serving `https://api.kubik.my.id` for `/v1/*` and `/health` in front of Convex HTTP Actions.
+- [`workers/mcp/`](workers/mcp/): Hosted Streamable HTTP Cloudflare Worker (`kubik-mcp`) serving [`@kubik-dev/mcp`](packages/mcp/) at `https://mcp.kubik.my.id` (`/` and `/health`) over `@kubik-dev/sdk/remote`.
 - [`scripts/`](scripts/): Build lazy-split verifier (`verify-build.ts`) and env-gated live cloud smoke checks (`smoke-*.ts`).
 
 ## Providers
@@ -115,7 +115,7 @@ bun run env:sync
 
 ```bash
 bun run codegen
-# Runs sdk:build -> typecheck -> eslint --max-warnings 0 -> Vitest suite -> vite build -> verify-build
+# Runs sdk:build -> mcp:build -> typecheck -> eslint --max-warnings 0 -> Vitest suite -> vite build -> verify-build
 bun run check
 ```
 
@@ -131,7 +131,7 @@ bun --env-file=.env.convex run scripts/smoke-sessions.ts
 
 ## HTTP API & `@kubik-dev/sdk`
 
-All 21 `/v1/*` routes on `https://api.kubik.my.id` (`VITE_CONVEX_SITE_URL`, backed by the stateless `kubik-api-proxy` Cloudflare Worker and `bold-caiman-375.convex.site`) authenticate via SHA-256-hashed `Authorization: Bearer kbk_...` keys and enforce `doc.apiKeyId === auth.apiKeyId` (`403 forbidden` on cross-key reads/writes), with `/health` returning service status metadata. `@kubik-dev/sdk` works either **Standalone** (`@kubik-dev/sdk/standalone`, or omit `baseUrl`/`apiKey` to route directly against installed Provider SDKs) or **Remote** (`baseUrl` + `apiKey`, with tree-shakable `@kubik-dev/sdk/remote`), requiring `https:` outside loopback hosts (`localhost`, `127.0.0.1`, `::1`) and sending `redirect: "error"` on every request.
+All 21 `/v1/*` routes on `https://api.kubik.my.id` (backed by the stateless `kubik-api-proxy` Cloudflare Worker in front of your Convex HTTP Actions origin) authenticate via SHA-256-hashed `Authorization: Bearer kbk_...` keys and enforce `doc.apiKeyId === auth.apiKeyId` (`403 forbidden` on cross-key reads/writes), with `/health` returning service status metadata. `@kubik-dev/sdk` works either **Standalone** (`@kubik-dev/sdk/standalone`, or omit `baseUrl`/`apiKey` to route directly against installed Provider SDKs) or **Remote** (`baseUrl` + `apiKey`, with tree-shakable `@kubik-dev/sdk/remote`), requiring `https:` outside loopback hosts (`localhost`, `127.0.0.1`, `::1`) and sending `redirect: "error"` on every request.
 
 - **Runs, Races & Routing (7 routes):** `GET /v1/providers`, `POST /v1/route-preview`, `POST /v1/runs` (`runs` scope; polls up to 45s on `wait: true` and returns HTTP `202` with `{ runId, status }` if still running), `GET /v1/runs/:id`, `POST /v1/runs/:id/kill`, `POST /v1/races` (`runs` scope), `GET /v1/races/:id`.
 - **Stateful 1h+ Sessions (14 routes):** `POST /v1/sessions`, `GET /v1/sessions` (`?limit=N`, default `25`, max `100`), `GET /v1/sessions/:id`, `POST /v1/sessions/:id/renew`, `POST /v1/sessions/:id/close`, `POST /v1/sessions/:id/kill`, `POST /v1/sessions/:id/exec`, `POST /v1/sessions/:id/commands` (max 4 concurrent active commands per Session), `GET /v1/sessions/:id/commands/:commandId`, `POST /v1/sessions/:id/commands/:commandId/kill`, `PUT|GET /v1/sessions/:id/files?path=...`, `PUT|GET /v1/sessions/:id/archive?dir=...`.
@@ -152,7 +152,7 @@ npm install @kubik-dev/sdk
 import { createKubikClient } from "@kubik-dev/sdk";
 
 const kubik = createKubikClient({
-  baseUrl: process.env.VITE_CONVEX_SITE_URL!,
+  baseUrl: process.env.KUBIK_BASE_URL ?? "https://api.kubik.my.id",
   apiKey: process.env.KUBIK_API_KEY!,
 });
 
@@ -166,6 +166,7 @@ const run = await kubik.run({
 console.log(run.run.status, run.run.costUsd);
 
 // Stateful 1h+ Session (automatically closed on scope exit via Symbol.asyncDispose)
+// Pass byok: { instaboxApiKey: process.env.INSTABOX_API_KEY! } with self-serve sessions:demo keys
 await using session = await kubik.sessions.create({
   provider: "instabox",
   ttlSeconds: 3600,
@@ -196,11 +197,11 @@ Connect remotely to hosted **`https://mcp.kubik.my.id`** (`Authorization: Bearer
 ```
 
 ```bash
-# Official SaaS stdio (default https://api.kubik.my.id) or Self-Hosted (add KUBIK_BASE_URL=...)
+# Hosted Kubik stdio (default https://api.kubik.my.id) or Self-Hosted (add KUBIK_BASE_URL=...)
 KUBIK_API_KEY=kbk_... npx -y @kubik-dev/mcp
 
-# Standalone (direct Provider SDKs, no Kubik control plane)
-DAYTONA_API_KEY=dtn_... INSTABOX_API_KEY=ibk_... npx -y @kubik-dev/mcp
+# Standalone (direct Provider SDKs alongside @kubik-dev/mcp, no Kubik control plane)
+DAYTONA_API_KEY=dtn_... INSTABOX_API_KEY=ibk_... npx -y -p @kubik-dev/mcp -p @daytonaio/sdk -p @insforge/instabox-sdk kubik-mcp-server
 ```
 
 See [`packages/mcp/README.md`](packages/mcp/README.md) for client configs, multi-tenant HTTP auth, 18 tool specs, Resources, Prompts, and security boundaries.
@@ -238,7 +239,8 @@ bunx convex deploy
 bunx convex run providers:seedProviders --prod
 bun run env:sync:prod
 
-# 2. Deploy Cloudflare Workers (`https://api.kubik.my.id` and `https://mcp.kubik.my.id`)
+# 2. Build workspace packages, then deploy Cloudflare Workers (`https://api.kubik.my.id` and `https://mcp.kubik.my.id`)
+bun run sdk:build && bun run mcp:build
 cd workers/api-proxy && npm install && npx cf deploy
 cd ../../workers/mcp && npm install && npx cf deploy
 

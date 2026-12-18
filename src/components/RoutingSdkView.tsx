@@ -155,7 +155,7 @@ await session.files.write("/tmp/kubik-workspace/config.json", '{"env":"ci"}');
 const check = await session.exec("cat /tmp/kubik-workspace/config.json");
 console.log("Workspace config:", check.stdout);
 
-const cmd = await session.startCommand("npm run test:e2e", { cwd: "/tmp/kubik-workspace" });
+const cmd = await session.startCommand("cat config.json && node -v", { cwd: "/tmp/kubik-workspace" });
 const done = await cmd.wait({
   onStdout: (chunk) => process.stdout.write(chunk),
   onStderr: (chunk) => process.stderr.write(chunk),
@@ -572,7 +572,7 @@ console.log("Exit:", done.command.exitCode);`;
                   Operator production sessions keys (CLI)
                 </span>
                 <span className="text-[var(--core-mute)]">
-                  Public keys receive{" "}
+                  Self-serve keys receive{" "}
                   <code className="font-mono">runs, sessions:demo</code>{" "}
                   (stateless X-Kubik-* BYOK sessions). Mint full{" "}
                   <code className="font-mono">sessions</code> scope via Convex
