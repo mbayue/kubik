@@ -54,30 +54,14 @@ function ByokDrawerPanel({
   );
   const [boxdApiKey, setBoxdApiKey] = useState(credentials.boxdApiKey ?? "");
   const [boxdRegion, setBoxdRegion] = useState(credentials.boxdRegion ?? "");
-  const clearConfirm = useConfirmWindow<true>(5000);
-  const clearButtonRef = useRef<HTMLButtonElement | null>(null);
-  const wasClearConfirmPendingRef = useRef(false);
+  const clearConfirm = useConfirmWindow<true>({
+    resetMs: 5000,
+    getFallbackFocus: () => firstInputRef.current,
+  });
 
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
-
-  useEffect(() => {
-    if (clearConfirm.pending !== null) {
-      wasClearConfirmPendingRef.current = true;
-      return;
-    }
-    if (!wasClearConfirmPendingRef.current) return;
-    wasClearConfirmPendingRef.current = false;
-    const active = document.activeElement;
-    if (active instanceof HTMLElement && active !== document.body) return;
-    const clearButton = clearButtonRef.current;
-    if (clearButton && !clearButton.disabled) {
-      clearButton.focus();
-    } else {
-      firstInputRef.current?.focus();
-    }
-  }, [clearConfirm.pending]);
 
   useEffect(() => {
     const previousActive =
@@ -452,11 +436,12 @@ function ByokDrawerPanel({
               </div>
             ) : (
               <button
-                ref={clearButtonRef}
                 type="button"
                 className="core-btn-secondary"
                 disabled={!hasAnyDraftOrSaved}
-                onClick={() => clearConfirm.arm(true)}
+                onClick={(event) =>
+                  clearConfirm.arm(true, event.currentTarget)
+                }
               >
                 Clear keys
               </button>

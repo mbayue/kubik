@@ -164,8 +164,9 @@ export async function pollUntilTerminal<
           Math.max(MIN_POLL_RETRY_BASE_MS, waitPollMs) *
             2 ** (consecutiveFailures - 1),
         );
-      await sleepWithSignal(Math.min(remainingMs, backoffMs), opts.signal);
-      if (Date.now() >= deadline) {
+      const retrySleepMs = Math.min(remainingMs, backoffMs);
+      await sleepWithSignal(retrySleepMs, opts.signal);
+      if (retrySleepMs >= remainingMs || Date.now() >= deadline) {
         finalDeadlineCheckDone = true;
       }
       continue;
@@ -207,8 +208,9 @@ export async function pollUntilTerminal<
       throw new KubikError(504, "timeout", opts.timeoutMessage, true);
     }
 
-    await sleepWithSignal(Math.min(waitPollMs, remainingMs), opts.signal);
-    if (Date.now() >= deadline) {
+    const pollSleepMs = Math.min(waitPollMs, remainingMs);
+    await sleepWithSignal(pollSleepMs, opts.signal);
+    if (pollSleepMs >= remainingMs || Date.now() >= deadline) {
       finalDeadlineCheckDone = true;
     }
   }

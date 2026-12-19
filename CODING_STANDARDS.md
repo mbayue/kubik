@@ -6,12 +6,19 @@ Judgement-call engineering conventions not already enforced by TypeScript, ESLin
 
 - **Domain terms:** Follow [`GLOSSARY.md`](GLOSSARY.md) across UI copy, API responses, docs, and new identifiers. Use `Provider`, `Run`, `Attempt`, `Race`, `Routing Policy`, `Route Preview`, `Cooldown`, `Sandbox Lease`, `Session`, and `Session Command` instead of banned synonyms.
 - **Visual, copy, & accessibility rules:** Follow [`DESIGN.md`](DESIGN.md) (sentence case for headings/buttons, `>= 13px` interactive text above the fold, `>= 44px` mobile tap targets, and no nested bordered cards inside `.core-panel`).
+- **Live regions & confirmations:** Keep high-volume terminal streams out of live announcements (`role="log"` requires `aria-live="off"`), keep ticking countdowns out of `role="status"` text (pair a static `sr-only` message with an `aria-hidden` visual timer), and restore keyboard focus when a confirmation closes, falling back to an enabled control when the trigger is disabled or removed.
 
 ## Architecture & Module Boundaries
 
 - **Bundle splitting:** Keep heavy route data (such as [`src/lib/docsContent.ts`](src/lib/docsContent.ts)) imported only by lazy-loaded workspace components. Lightweight path parsers (`src/lib/docsRoutes.ts`) and shared route tables (`src/lib/navigation.ts`) belong in tiny pure modules.
-- **Shared stateful hooks:** Extract repeated UI state machines (such as clipboard feedback timers via `useCopyFeedback`) instead of duplicating timers across views.
+- **Shared stateful hooks:** Extract repeated UI state machines (such as clipboard feedback timers via `useCopyFeedback` and timed confirmations with focus return via `useConfirmWindow`) instead of duplicating timers or focus effects across views.
 - **Single-purpose Convex runtimes:** Files with `"use node"` (for example `convex/sessionRunner.ts` and Node provider adapters) must never be imported by default V8 files (`convex/http.ts`, `convex/providers.ts`). Keep cross-runtime helpers such as [`convex/relayStorage.ts`](convex/relayStorage.ts) pure.
+
+## Canvas Rendering
+
+- **Compositing order:** Preserve per-draw compositing order when batching translucent or overlapping canvas draws.
+- **Backing store:** Keep the canvas backing store at least the CSS layout size (`dpr >= 1`); cap DPR only above 1.
+- **Cancellation:** Cancel in-flight animation-frame work on every early return from the paint scheduler, including cached-size hits.
 
 ## Convex & Sandbox Provider Discipline
 
