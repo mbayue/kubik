@@ -1,6 +1,6 @@
 # Luxor Agent Cloud Sandbox Research (5th Provider)
 
-- **Scope:** Verify the assumptions in [`.scratch/luxor-provider/plan.md`](../../.scratch/luxor-provider/plan.md) before adding Luxor (`@luxorai/sandbox`, formerly Tenki) as Kubik's 5th Provider: detached jobs, Convex bundling, file paths, exec timeouts, create errors, lifetime, cost, client lifecycle and limits.
+- **Scope:** Verify the assumptions in the local, uncommitted plan `.scratch/luxor-provider/plan.md` before adding Luxor (`@luxorai/sandbox`, formerly Tenki) as Kubik's 5th Provider: detached jobs, Convex bundling, file paths, exec timeouts, create errors, lifetime, cost, client lifecycle and limits.
 - **Sources:** `@luxorai/sandbox@1.12.3` package (`npm pack`, cited as `sdk:dist/esm/<file>:<line>`; source repo [LuxorLabs/tenki-sdk-es](https://github.com/LuxorLabs/tenki-sdk-es)), Luxor docs ([SDK](https://luxor.ai/docs/sandbox/sdk.md), [Sessions](https://luxor.ai/docs/sandbox/sessions.md), [Troubleshooting](https://luxor.ai/docs/sandbox/troubleshooting.md), [Pricing](https://luxor.ai/docs/pricing.md), [Changelog](https://luxor.ai/docs/changelog.md)), `convex@1.51.2` docs in `node_modules/convex/docs/`, and one live probe.
 - **Live probe:** one session (`01a28ee6-f7cd-75d2-a519-7c7333084f98`), 1 vCPU / 1024 MB, `maxDurationMs: 300000`, `allowInbound: false`, tag `kubik-research`, closed in `finally`, run from `%TEMP%\luxor-probe` with Node 26. Key loaded from `.env.convex` inside the process and never printed. Billed 37 s, `$0.000685`.
 - **Date inspected:** 2026-12-19

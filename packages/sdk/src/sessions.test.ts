@@ -178,7 +178,7 @@ describe("@kubik-dev/sdk sessions", () => {
     expect(killed.status).toBe("killed");
   });
 
-  it("maps all 6 BYOK fields into trimmed headers and omits blank entries", async () => {
+  it("maps all 7 BYOK fields into trimmed headers and omits blank entries", async () => {
     const { fetchMock, requests } = makeFetchMock(() =>
       jsonRes(
         {

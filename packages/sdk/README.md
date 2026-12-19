@@ -21,6 +21,8 @@ In **Remote mode**, no extra packages are needed, and browser or edge workers ca
 npm install @daytonaio/sdk @blaxel/core @insforge/instabox-sdk @boxd-sh/sdk @luxorai/sandbox
 ```
 
+`@luxorai/sandbox` requires Node 22+ or Bun.
+
 ### Package Entrypoints
 
 - **Stable public entrypoints:** `@kubik-dev/sdk`, `@kubik-dev/sdk/remote`, `@kubik-dev/sdk/standalone`, and `@kubik-dev/sdk/routing`.
@@ -78,7 +80,7 @@ Outside loopback hosts (`localhost`, `127.0.0.1`, `::1`), remote mode requires `
 
 > A Luxor workspace that has never purchased credits can only reach common developer services, so commands that download from other hosts fail there.
 
-Remote sessions accept per-request BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Luxor-Key`) or the `byok` option.
+Remote sessions accept per-request BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key` + `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Luxor-Key`) or the `byok` option.
 
 ```ts
 // Auto-closes remote sandboxes on block exit via Symbol.asyncDispose

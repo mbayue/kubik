@@ -46,7 +46,7 @@ KUBIK_BASE_URL=https://sandbox.example.com KUBIK_API_KEY=kbk_... npx -y @kubik-d
 DAYTONA_API_KEY=dtn_... INSTABOX_API_KEY=ibk_... npx -y -p @kubik-dev/mcp -p @daytonaio/sdk -p @insforge/instabox-sdk kubik-mcp-server
 ```
 
-Standalone mode loads the optional Provider SDK you enable, including `@luxorai/sandbox` for Luxor. Set `DAYTONA_API_KEY`, `BL_API_KEY` + `BL_WORKSPACE`, `INSTABOX_API_KEY`, `BOXD_API_KEY`, or `LUXOR_API_KEY`.
+Standalone mode loads the optional Provider SDK you enable, including `@luxorai/sandbox` for Luxor (Luxor requires Node 22+ or Bun). Set `DAYTONA_API_KEY`, `BL_API_KEY` + `BL_WORKSPACE`, `INSTABOX_API_KEY`, `BOXD_API_KEY`, or `LUXOR_API_KEY`.
 
 > A Luxor workspace that has never purchased credits can only reach common developer services, so commands that download from other hosts fail there.
 

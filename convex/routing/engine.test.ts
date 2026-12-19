@@ -265,13 +265,10 @@ describe("selectCandidates - failover_chain strategy", () => {
       }),
     });
 
-    expect(candidates.map((c) => c.providerId)).toEqual([
-      "boxd",
-      "instabox",
-    ]);
+    expect(candidates.map((c) => c.providerId)).toEqual(["boxd", "instabox"]);
   });
 
-  it("falls through the default chain to luxor last when every earlier Provider is unavailable", () => {
+  it("falls through the default chain to luxor after boxd when earlier Providers are unavailable", () => {
     const providers = [
       makeProvider({ providerId: "daytona", status: "unconfigured" }),
       makeProvider({ providerId: "luxor" }),
@@ -314,7 +311,11 @@ describe("selectCandidates - luxor in cost and latency strategies", () => {
   it("routes fastest to luxor only when its expected latency wins", () => {
     const providers = [
       makeProvider({ providerId: "daytona" }),
-      makeProvider({ providerId: "luxor", medianBootMs: 200, medianExecMs: 100 }),
+      makeProvider({
+        providerId: "luxor",
+        medianBootMs: 200,
+        medianExecMs: 100,
+      }),
     ];
 
     expect(

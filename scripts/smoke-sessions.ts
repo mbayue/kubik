@@ -94,7 +94,10 @@ async function main() {
       );
       // GNU tar emits a "./" entry that extractTarGz rejects, so inspect the raw tar instead.
       const tar = new TextDecoder().decode(gunzipSync(downloaded));
-      if (!tar.includes("nested/hello.txt") || !tar.includes("archive-smoke-ok\n")) {
+      if (
+        !tar.includes("nested/hello.txt") ||
+        !tar.includes("archive-smoke-ok\n")
+      ) {
         throw new Error("Archive round trip lost nested/hello.txt");
       }
     });
@@ -121,10 +124,22 @@ async function main() {
       `[smoke:sessions] Renewed ttl=${renewed.ttlSeconds}s providerRenewed=${renewed.providerRenewed}${renewed.note ? ` note=${JSON.stringify(renewed.note)}` : ""}`,
     );
   } finally {
-    const closed = await timed("Close", () => session.close());
-    console.log(
-      `[smoke:sessions] Closed status=${closed.status} costUsd=${closed.costUsd} settledCostUsd=${closed.settledCostUsd} costSettled=${closed.costSettled}`,
+    const closed = await timed("Close", () => session.close()).catch(
+      (error: unknown) => {
+        const status = (error as { status?: number }).status;
+        if (status === 404 || status === 409) return null;
+        throw error;
+      },
     );
+    if (closed) {
+      console.log(
+        `[smoke:sessions] Closed status=${closed.status} costUsd=${closed.costUsd} settledCostUsd=${closed.settledCostUsd} costSettled=${closed.costSettled}`,
+      );
+    } else {
+      console.log(
+        "[smoke:sessions] Close skipped: session already closed or missing",
+      );
+    }
   }
 }
 

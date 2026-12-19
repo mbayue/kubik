@@ -20,7 +20,7 @@ export function getRoutingDocPage(): DocPage {
           },
           {
             kind: "paragraph",
-            text: "Candidates include luxor (@luxorai/sandbox), appended last to the default chain so existing routing is unchanged. Shared credentials come from Convex env vars such as LUXOR_API_KEY; per-request BYOK uses X-Kubik-* headers including X-Kubik-Luxor-Key.",
+            text: "Candidates include luxor (@luxorai/sandbox), appended last to the default failover chain. Stored chains that omit luxor gain it at the end, and fastest or cheapest policies can select it when it ranks first. Shared credentials come from Convex env vars such as LUXOR_API_KEY; per-request BYOK uses X-Kubik-* headers including X-Kubik-Luxor-Key.",
           },
           {
             kind: "table",

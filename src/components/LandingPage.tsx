@@ -1202,8 +1202,9 @@ const result = await kubik.run({
             </h2>
             <p className="text-[15px] leading-relaxed text-[var(--core-mute)]">
               Dispatch identical commands across Daytona, Blaxel, InstaBox,
-              Boxd, and Luxor concurrently. Compare stacked boot and execution
-              latency bars alongside cost, then promote the winner straight
+              Boxd, and Luxor concurrently, up to four per race. Compare
+              stacked boot and execution latency bars alongside cost, then
+              promote the winner straight
               into your routing policy.
             </p>
             <div className="pt-1">

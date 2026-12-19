@@ -527,7 +527,9 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
     );
 
     expect(res.status).toBe(200);
-    expect(await res.text()).not.toContain("lx_worker_secret");
+    const body = await res.text();
+    expect(body).toContain("sess_worker_luxor");
+    expect(body).not.toContain("lx_worker_secret");
     expect(seenLuxorHeaders.length).toBeGreaterThan(0);
     expect(
       seenLuxorHeaders.every((header) => header === "lx_worker_secret"),
