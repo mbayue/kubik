@@ -283,6 +283,30 @@ describe("repoGuardrails", () => {
     }
   });
 
+  it("keeps high-volume logs and ticking countdowns out of live-region announcements", () => {
+    for (const relPath of collectSourceFiles("src")) {
+      if (!relPath.endsWith(".tsx")) continue;
+      const content = readRepoFile(relPath);
+      for (const match of content.matchAll(
+        /<[A-Za-z][^>]*\brole="log"[^>]*>/g,
+      )) {
+        expect(
+          match[0],
+          `${relPath} role="log" must set aria-live="off"`,
+        ).toMatch(/\baria-live="off"/);
+      }
+      if (
+        content.includes('role="status"') &&
+        content.includes("remainingSeconds")
+      ) {
+        expect(
+          content,
+          `${relPath} countdown inside role="status" must be aria-hidden`,
+        ).toMatch(/aria-hidden="true"[\s\S]{0,400}\{remainingSeconds\}/);
+      }
+    }
+  });
+
   it("keeps hackathon.md free of email addresses and leaked key prefixes", () => {
     const hackathon = readRepoFile("hackathon.md");
     const emailMatches = (
