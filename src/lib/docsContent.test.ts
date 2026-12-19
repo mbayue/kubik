@@ -52,6 +52,18 @@ describe("docsContent", () => {
       slug: "quickstart",
       notFoundSlug: "does-not-exist",
     });
+    expect(parseDocPath("/docs?x=1")).toEqual({
+      slug: "quickstart",
+      notFoundSlug: null,
+    });
+    expect(parseDocPath("/docs/mcp#top")).toEqual({
+      slug: "mcp",
+      notFoundSlug: null,
+    });
+    expect(parseDocPath("/docs/unknown?x=1")).toEqual({
+      slug: "quickstart",
+      notFoundSlug: "unknown",
+    });
   });
 
   it("provides 8 complete guides with chapters, unique IDs, clean code blocks, and glossary compliance", () => {
