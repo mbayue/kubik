@@ -26,6 +26,7 @@
     "mcp:build": "bun run --cwd packages/mcp build",
     "mcp:smoke": "bun run --cwd packages/mcp smoke",
     "mcp:verify": "bun scripts/verify-mcp-package.ts",
+    "smoke:luxor": "bun --env-file=.env.convex scripts/smoke-luxor.ts",
     "verify:build": "bun scripts/verify-build.ts",
     "check": "bun run sdk:build && bun run mcp:build && bun run typecheck && bun run lint:eslint && bun run test && bun run build:vite && bun run verify:build",
     "check:ci": "bun run check && bun run mcp:smoke && bun run sdk:verify && bun run mcp:verify && npm --prefix workers/api-proxy ci && npm --prefix workers/api-proxy run build && npm --prefix workers/mcp ci && npm --prefix workers/mcp run build",
