@@ -3,6 +3,11 @@ import { env } from "../_generated/server";
 import { PROVIDER_CATALOG, isProviderConfigured } from "./registry";
 import { ProviderAdapterError } from "./adapter";
 import { DEFAULT_ROUTING_CHAIN } from "../routing/engine";
+import { createTarGz, extractTarGz } from "./archive";
+import {
+  buildBoxdDetachedPollScript,
+  buildBoxdDetachedStartScript,
+} from "./boxd";
 import {
   buildLuxorClientOptions,
   classifyLuxorError,
@@ -13,6 +18,7 @@ import {
   type LuxorCreateOptionsLike,
   type LuxorExecOptionsLike,
   type LuxorExecResultLike,
+  type LuxorSessionCostLike,
   type LuxorSessionLike,
   type ResolvedLuxorCredentials,
 } from "./luxor";
@@ -90,8 +96,15 @@ interface FakeLuxor {
   execCalls: FakeExecCall[];
   factoryCalls: ResolvedLuxorCredentials[];
   sessionClose: ReturnType<typeof vi.fn>;
+  sessionRelease: ReturnType<typeof vi.fn>;
+  sessionRefresh: ReturnType<typeof vi.fn>;
+  sessionExtend: ReturnType<typeof vi.fn>;
   clientClose: ReturnType<typeof vi.fn>;
   getCalls: string[];
+  costCalls: string[];
+  /** Files written through the fake, keyed by path; seeded entries are readable. */
+  files: Map<string, Uint8Array>;
+  fileCalls: Array<{ op: "write" | "read" | "stat"; path: string; user?: string }>;
   factory: LuxorClientFactory;
 }
 
@@ -116,23 +129,59 @@ function makeFakeLuxor(
     ) => Promise<LuxorExecResultLike>;
     create?: (options: LuxorCreateOptionsLike) => Promise<LuxorSessionLike>;
     get?: (id: string) => Promise<LuxorSessionLike>;
+    cost?: (id: string) => Promise<LuxorSessionCostLike>;
+    timeoutAt?: Date;
+    /** Deadline the server reports on refresh(); defaults to the current timeoutAt. */
+    refreshedTimeoutAt?: Date;
   } = {},
 ): FakeLuxor {
   const createCalls: LuxorCreateOptionsLike[] = [];
   const execCalls: FakeExecCall[] = [];
   const factoryCalls: ResolvedLuxorCredentials[] = [];
   const getCalls: string[] = [];
+  const costCalls: string[] = [];
+  const files = new Map<string, Uint8Array>();
+  const fileCalls: FakeLuxor["fileCalls"] = [];
   const sessionClose = vi.fn(async () => {});
   const clientClose = vi.fn(() => {});
+  const sessionRelease = vi.fn(() => {});
 
   const session: LuxorSessionLike = {
     id: "lx_session_1",
+    timeoutAt: opts.timeoutAt ?? new Date(Date.now() + 30 * 60_000),
     exec: async (command, options) => {
       execCalls.push({ command, options });
       return opts.exec ? await opts.exec(command, options) : okResult();
     },
     close: sessionClose,
+    release: sessionRelease,
+    refresh: async () => {},
+    extend: async () => {},
+    writeFile: async (path, data, options) => {
+      fileCalls.push({ op: "write", path, user: options?.user });
+      files.set(path, data);
+    },
+    readFile: async (path, options) => {
+      fileCalls.push({ op: "read", path, user: options?.user });
+      const data = files.get(path);
+      if (!data) throw namedError("FileNotFoundError");
+      return data;
+    },
+    stat: async (path, options) => {
+      fileCalls.push({ op: "stat", path, user: options?.user });
+      const data = files.get(path);
+      if (!data) throw namedError("FileNotFoundError");
+      return { size: BigInt(data.byteLength) };
+    },
   };
+  const sessionRefresh = vi.fn(async () => {
+    if (opts.refreshedTimeoutAt) session.timeoutAt = opts.refreshedTimeoutAt;
+  });
+  const sessionExtend = vi.fn(async (additionalMs: number) => {
+    session.timeoutAt = new Date(session.timeoutAt.getTime() + additionalMs);
+  });
+  session.refresh = sessionRefresh;
+  session.extend = sessionExtend;
 
   const client: LuxorClientLike = {
     create: async (options) => {
@@ -142,6 +191,11 @@ function makeFakeLuxor(
     get: async (id) => {
       getCalls.push(id);
       return opts.get ? await opts.get(id) : session;
+    },
+    getSessionCost: async (id) => {
+      costCalls.push(id);
+      if (opts.cost) return await opts.cost(id);
+      return { status: "FINAL", totalUsd: "0", billedRunningSeconds: 0 };
     },
     close: clientClose,
   };
@@ -153,8 +207,14 @@ function makeFakeLuxor(
     execCalls,
     factoryCalls,
     sessionClose,
+    sessionRelease,
+    sessionRefresh,
+    sessionExtend,
     clientClose,
     getCalls,
+    costCalls,
+    files,
+    fileCalls,
     factory: async (creds) => {
       factoryCalls.push(creds);
       return client;
@@ -360,6 +420,7 @@ describe("Luxor error classification and cleanup", () => {
     ["InvalidArgumentError", "setup", 400],
     ["InvalidResourceConfigError", "setup", 400],
     ["FileTooLargeError", "setup", 413],
+    ["FileNotFoundError", "setup", 404],
     ["UnavailableError", "infra", 503],
     ["CapacityUnavailableError", "infra", 503],
     ["CapabilityUnavailableError", "infra", 501],
@@ -404,8 +465,8 @@ describe("Luxor error classification and cleanup", () => {
     async (name) => {
       const admittedClose = vi.fn(async () => {});
       const admitted: LuxorSessionLike = {
+        ...makeFakeLuxor().session,
         id: "lx_admitted",
-        exec: vi.fn(),
         close: admittedClose,
       };
       const fake = makeFakeLuxor({
@@ -512,5 +573,426 @@ describe("Luxor error classification and cleanup", () => {
       createLuxorAdapter(fake.factory).killByRef("lx_session_1"),
     ).rejects.toMatchObject({ failureClass: "setup", status: 401 });
     expect(fake.factoryCalls).toHaveLength(0);
+  });
+});
+
+describe("Luxor Sessions", () => {
+  const sessionSpec = (ttlSeconds: number) => ({
+    sessionId: "sess_luxor_1",
+    ttlSeconds,
+    maxTtlSeconds: 86_400,
+    attemptNumber: 1,
+  });
+
+  async function openSession(fake: FakeLuxor, ttlSeconds = 3600) {
+    const adapter = createLuxorAdapter(fake.factory);
+    return await adapter.createSessionSandbox!(sessionSpec(ttlSeconds), {
+      luxorApiKey: "lx_user",
+    });
+  }
+
+  it("creates a session sandbox with kubik-session tags, Session metadata and maxDurationMs = TTL + margin capped at 24 h", async () => {
+    const fake = makeFakeLuxor();
+
+    const handle = await openSession(fake, 3600);
+    await openSession(fake, 90_000);
+
+    expect(handle.nativeId).toBe("lx_session_1");
+    expect(fake.createCalls[0]).toMatchObject({
+      cpuCores: 1,
+      memoryMb: 1024,
+      allowInbound: false,
+      maxDurationMs: 3_720_000,
+      tags: ["kubik", "kubik-session"],
+      metadata: { "kubik-session": "sess_luxor_1", "kubik-attempt": "1" },
+    });
+    expect(fake.createCalls[1].maxDurationMs).toBe(86_400_000);
+  });
+
+  it("runs foreground Session Commands through bash -lc and passes cwd through", async () => {
+    const fake = makeFakeLuxor();
+    const handle = await openSession(fake);
+
+    await handle.exec("ls", { timeoutSeconds: 10, cwd: "/tmp/app" });
+    await handle.exec("pwd", { timeoutSeconds: 10 });
+
+    expect(fake.execCalls[0].options).toMatchObject({
+      args: ["-lc", "ls"],
+      cwd: "/tmp/app",
+      timeoutMs: 10_000,
+    });
+    expect(fake.execCalls[1].options).not.toHaveProperty("cwd");
+  });
+
+  it("passes user tenki on every file call and round-trips a /tmp file", async () => {
+    const fake = makeFakeLuxor();
+    const handle = await openSession(fake);
+    const bytes = new TextEncoder().encode("kubik-session-smoke-ok\n");
+
+    await handle.writeFile("/tmp/a.txt", bytes);
+    const read = await handle.readFile("/tmp/a.txt", 1024);
+
+    expect(new TextDecoder().decode(read)).toBe("kubik-session-smoke-ok\n");
+    expect(fake.fileCalls.length).toBeGreaterThanOrEqual(2);
+    for (const call of fake.fileCalls) {
+      expect(call).toMatchObject({ path: "/tmp/a.txt", user: "tenki" });
+    }
+  });
+
+  it("rejects a file read above maxBytes with 413 before reading it", async () => {
+    const fake = makeFakeLuxor();
+    fake.files.set("/tmp/big.bin", new Uint8Array(2048));
+    const handle = await openSession(fake);
+
+    await expect(handle.readFile("/tmp/big.bin", 1024)).rejects.toMatchObject({
+      providerId: "luxor",
+      failureClass: "setup",
+      status: 413,
+    });
+    expect(fake.fileCalls.some((call) => call.op === "read")).toBe(false);
+  });
+
+  it("maps a missing file to setup 404", async () => {
+    const fake = makeFakeLuxor();
+    const handle = await openSession(fake);
+
+    await expect(handle.readFile("/tmp/missing.txt", 1024)).rejects.toMatchObject({
+      providerId: "luxor",
+      failureClass: "setup",
+      status: 404,
+    });
+  });
+
+  it("uploads a tar.gz by writing a /tmp temp file as tenki, extracting it with tar, then removing the temp file", async () => {
+    const fake = makeFakeLuxor();
+    const handle = await openSession(fake);
+    const tarGz = await createTarGz([
+      { path: "hello.txt", bytes: new TextEncoder().encode("hi\n") },
+    ]);
+
+    await handle.uploadArchive("/tmp/app", tarGz);
+
+    const write = fake.fileCalls.find((call) => call.op === "write");
+    expect(write?.path).toMatch(/^\/tmp\/kubik-arc-[0-9a-f-]+\.tar\.gz$/);
+    expect(write?.user).toBe("tenki");
+    const written = await extractTarGz(fake.files.get(write!.path)!, 64 * 1024);
+    expect(written.map((entry) => entry.path)).toEqual(["hello.txt"]);
+    const scripts = fake.execCalls.map((call) => call.options?.args?.[1] ?? "");
+    expect(scripts[0]).toBe(
+      `mkdir -p '/tmp/app' && tar -xzf '${write!.path}' -C '/tmp/app'`,
+    );
+    expect(scripts[1]).toBe(`rm -f '${write!.path}'`);
+  });
+
+  it("fails an upload whose tar exits non-zero as setup 400 and still removes the temp file", async () => {
+    const fake = makeFakeLuxor({
+      exec: async (_command, options) =>
+        options?.args?.[1]?.includes("tar -xzf")
+          ? okResult({ status: "FAILED", exitCode: 2, stderr: new TextEncoder().encode("tar: bad") })
+          : okResult(),
+    });
+    const handle = await openSession(fake);
+    const tarGz = await createTarGz([{ path: "a", bytes: new Uint8Array([1]) }]);
+
+    await expect(handle.uploadArchive("/tmp/app", tarGz)).rejects.toMatchObject({
+      failureClass: "setup",
+      status: 400,
+      message: "tar: bad",
+    });
+    expect(fake.execCalls.at(-1)?.options?.args?.[1]).toMatch(/^rm -f '\/tmp\/kubik-arc-/);
+  });
+
+  it("downloads a tar.gz by packing it into a /tmp temp file and reading it back as tenki", async () => {
+    const tarGz = await createTarGz([
+      { path: "out.txt", bytes: new TextEncoder().encode("result\n") },
+    ]);
+    let fake!: FakeLuxor;
+    fake = makeFakeLuxor({
+      exec: async (_command, options) => {
+        const script = options?.args?.[1] ?? "";
+        const tmp = /tar -czf '([^']+)'/.exec(script)?.[1];
+        if (tmp) {
+          fake.files.set(tmp, tarGz);
+          return okResult({ stdout: new TextEncoder().encode(`${tarGz.byteLength}\n`) });
+        }
+        return okResult();
+      },
+    });
+    const handle = await openSession(fake);
+
+    const bytes = await handle.downloadArchive("/tmp/app", 1024 * 1024);
+
+    expect(bytes).toEqual(tarGz);
+    const scripts = fake.execCalls.map((call) => call.options?.args?.[1] ?? "");
+    expect(scripts[0]).toMatch(
+      /^tar -czf '\/tmp\/kubik-arc-[0-9a-f-]+\.tar\.gz' -C '\/tmp\/app' \. && wc -c < '\/tmp\/kubik-arc-[0-9a-f-]+\.tar\.gz'$/,
+    );
+    expect(scripts.at(-1)).toMatch(/^rm -f '\/tmp\/kubik-arc-/);
+    const read = fake.fileCalls.find((call) => call.op === "read");
+    expect(read?.user).toBe("tenki");
+  });
+
+  it("rejects an archive above maxBytes with 413 before reading it", async () => {
+    const fake = makeFakeLuxor({
+      exec: async (_command, options) =>
+        options?.args?.[1]?.startsWith("tar -czf")
+          ? okResult({ stdout: new TextEncoder().encode("5000000\n") })
+          : okResult(),
+    });
+    const handle = await openSession(fake);
+
+    await expect(handle.downloadArchive("/tmp/app", 1024)).rejects.toMatchObject({
+      failureClass: "setup",
+      status: 413,
+    });
+    expect(fake.fileCalls.some((call) => call.op === "read")).toBe(false);
+    expect(fake.execCalls.at(-1)?.options?.args?.[1]).toMatch(/^rm -f '\/tmp\/kubik-arc-/);
+  });
+
+  it("starts a detached command with the Boxd start script under /tmp/.kubik-jobs and returns a <token>:<pid> ref", async () => {
+    const fake = makeFakeLuxor({
+      exec: async () => okResult({ stdout: new TextEncoder().encode("4242\n") }),
+    });
+    const handle = await openSession(fake);
+
+    const started = await handle.startDetached("sleep 20; exit 3", {
+      cwd: "/tmp/app",
+      cmdId: "cmd_abc-123",
+    });
+
+    expect(started).toEqual({ remoteCommandRef: "cmd_abc-123:4242", pid: 4242 });
+    expect(fake.execCalls[0].options?.args).toEqual([
+      "-lc",
+      buildBoxdDetachedStartScript(
+        "/tmp/.kubik-jobs/cmd_abc-123",
+        "sleep 20; exit 3",
+        "/tmp/app",
+      ),
+    ]);
+    expect(fake.execCalls[0].options?.args?.[1]).toContain("setsid -f");
+  });
+
+  it("fails a detached start that exits non-zero or prints no PID as infra", async () => {
+    const failing = makeFakeLuxor({
+      exec: async () =>
+        okResult({ status: "FAILED", exitCode: 1, stderr: new TextEncoder().encode("job failed to start") }),
+    });
+    await expect(
+      (await openSession(failing)).startDetached("true"),
+    ).rejects.toMatchObject({ failureClass: "infra", message: "job failed to start" });
+
+    const noPid = makeFakeLuxor({
+      exec: async () => okResult({ stdout: new TextEncoder().encode("nope\n") }),
+    });
+    await expect(
+      (await openSession(noPid)).startDetached("true"),
+    ).rejects.toMatchObject({ failureClass: "infra" });
+  });
+
+  it("polls a detached command with the Boxd poll script and reports its output and real exit code", async () => {
+    const encoder = new TextEncoder();
+    const out = Buffer.from("done\n").toString("base64");
+    const err = Buffer.from("oops\n").toString("base64");
+    const fake = makeFakeLuxor({
+      exec: async () =>
+        okResult({
+          stdout: encoder.encode(`STATUS exited 3\nOUT 5 ${out}\nERR 5 ${err}\n`),
+        }),
+    });
+    const handle = await openSession(fake);
+
+    const polled = await handle.pollDetached("cmd_abc-123:4242", {
+      stdoutOffset: 0,
+      stderrOffset: 0,
+      maxBytes: 65536,
+    });
+
+    expect(polled).toEqual({
+      status: "exited",
+      exitCode: 3,
+      stdoutChunk: "done\n",
+      stderrChunk: "oops\n",
+      nextStdoutOffset: 5,
+      nextStderrOffset: 5,
+    });
+    expect(fake.execCalls[0].options?.args?.[1]).toBe(
+      buildBoxdDetachedPollScript("/tmp/.kubik-jobs/cmd_abc-123", 0, 0, 65536),
+    );
+  });
+
+  it("polls a malformed command ref as lost without running anything", async () => {
+    const fake = makeFakeLuxor();
+    const handle = await openSession(fake);
+
+    const polled = await handle.pollDetached("../etc:1", {
+      stdoutOffset: 7,
+      stderrOffset: 2,
+      maxBytes: 1024,
+    });
+
+    expect(polled).toEqual({
+      status: "lost",
+      stdoutChunk: "",
+      stderrChunk: "",
+      nextStdoutOffset: 7,
+      nextStderrOffset: 2,
+    });
+    expect(fake.execCalls).toHaveLength(0);
+  });
+
+  it("polls as lost when the sandbox is gone", async () => {
+    const fake = makeFakeLuxor({
+      exec: async () => {
+        throw namedError("SessionNotFoundError");
+      },
+    });
+    const handle = await openSession(fake);
+
+    await expect(
+      handle.pollDetached("cmd_abc-123:4242", { stdoutOffset: 0, stderrOffset: 0, maxBytes: 1024 }),
+    ).resolves.toMatchObject({ status: "lost" });
+  });
+
+  it("cancels a detached command by signalling its whole process group", async () => {
+    const fake = makeFakeLuxor();
+    const handle = await openSession(fake);
+
+    await handle.killDetached("cmd_abc-123:4242");
+    await handle.killDetached("cmd_abc-123:not-a-pid");
+
+    expect(fake.execCalls).toHaveLength(1);
+    expect(fake.execCalls[0].options?.args?.[1]).toBe(
+      "kill -TERM -- -4242 2>/dev/null || true; sleep 0.2; kill -KILL -- -4242 2>/dev/null || true",
+    );
+  });
+
+  it("renewTtl re-reads timeoutAt and extends Luxor's deadline only by the missing amount", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-20T00:00:00Z"));
+      const tenMinutes = new Date(Date.now() + 600_000);
+      const fake = makeFakeLuxor({
+        timeoutAt: new Date(Date.now() + 60_000),
+        refreshedTimeoutAt: tenMinutes,
+      });
+      const handle = await openSession(fake);
+
+      const renewed = await handle.renewTtl(3600);
+
+      expect(fake.sessionRefresh).toHaveBeenCalledTimes(1);
+      expect(fake.sessionExtend).toHaveBeenCalledTimes(1);
+      expect(fake.sessionExtend).toHaveBeenCalledWith(3_120_000);
+      expect(fake.sessionRefresh.mock.invocationCallOrder[0]).toBeLessThan(
+        fake.sessionExtend.mock.invocationCallOrder[0],
+      );
+      expect(renewed.providerRenewed).toBe(true);
+      expect(fake.session.timeoutAt.getTime()).toBe(Date.now() + 3_720_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("renewTtl skips extend when Luxor's deadline is already late enough and still reports providerRenewed", async () => {
+    const twoHours = new Date(Date.now() + 2 * 3_600_000);
+    const fake = makeFakeLuxor({ timeoutAt: twoHours, refreshedTimeoutAt: twoHours });
+    const handle = await openSession(fake);
+
+    const renewed = await handle.renewTtl(600);
+
+    expect(fake.sessionExtend).not.toHaveBeenCalled();
+    expect(renewed.providerRenewed).toBe(true);
+  });
+
+  it("kill terminates the session sandbox and closes the client", async () => {
+    const fake = makeFakeLuxor();
+    const handle = await openSession(fake);
+
+    await handle.kill();
+
+    expect(fake.sessionClose).toHaveBeenCalledTimes(1);
+    expect(fake.clientClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("connectSessionSandbox reaches the same sandbox via client.get from a fresh client, and dispose never terminates it", async () => {
+    const fake = makeFakeLuxor();
+    const adapter = createLuxorAdapter(fake.factory);
+
+    const handle = await adapter.connectSessionSandbox!("lx_session_1", {
+      luxorApiKey: "lx_user",
+    });
+    await handle.exec("true", { timeoutSeconds: 5 });
+    await handle.dispose!();
+
+    expect(fake.factoryCalls).toEqual([{ apiKey: "lx_user", isByok: true }]);
+    expect(fake.getCalls).toEqual(["lx_session_1"]);
+    expect(handle.nativeId).toBe("lx_session_1");
+    expect(fake.execCalls).toHaveLength(1);
+    expect(fake.sessionRelease).toHaveBeenCalledTimes(1);
+    expect(fake.clientClose).toHaveBeenCalledTimes(1);
+    expect(fake.sessionClose).not.toHaveBeenCalled();
+    expect(fake.createCalls).toHaveLength(0);
+  });
+
+  it("connectSessionSandbox classifies a gone sandbox and closes the client", async () => {
+    const fake = makeFakeLuxor({
+      get: async () => {
+        throw namedError("SessionNotFoundError");
+      },
+    });
+
+    await expect(
+      createLuxorAdapter(fake.factory).connectSessionSandbox!("lx_gone", {
+        luxorApiKey: "lx_user",
+      }),
+    ).rejects.toMatchObject({ providerId: "luxor", failureClass: "infra", status: 404 });
+    expect(fake.clientClose).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [
+      "FINAL",
+      { status: "FINAL", totalUsd: "0.0123", billedRunningSeconds: 400 },
+      { costUsd: 0.0123, exact: true, runningSeconds: 400, currency: "USD" },
+    ],
+    [
+      "ACCRUING with billed seconds",
+      { status: "ACCRUING", totalUsd: "0.000518", billedRunningSeconds: 37 },
+      { costUsd: 0.000518, exact: false, runningSeconds: 37, currency: "USD" },
+    ],
+    ["ACCRUING with zero billed seconds", { status: "ACCRUING", totalUsd: "0", billedRunningSeconds: 0 }, null],
+    ["UNAVAILABLE", { status: "UNAVAILABLE", billedRunningSeconds: 0 }, null],
+    ["FINAL without a total", { status: "FINAL", billedRunningSeconds: 12 }, null],
+  ] as const)("getUsageByRef maps %s", async (_label, cost, expected) => {
+    const fake = makeFakeLuxor({ cost: async () => ({ ...cost }) });
+
+    const usage = await createLuxorAdapter(fake.factory).getUsageByRef!(
+      "lx_session_1",
+      { luxorApiKey: "lx_user" },
+    );
+
+    expect(usage).toEqual(expected);
+    expect(fake.costCalls).toEqual(["lx_session_1"]);
+    expect(fake.clientClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("getUsageByRef returns null on an error or without credentials", async () => {
+    const fake = makeFakeLuxor({
+      cost: async () => {
+        throw namedError("UnavailableError");
+      },
+    });
+    await expect(
+      createLuxorAdapter(fake.factory).getUsageByRef!("lx_session_1", {
+        luxorApiKey: "lx_user",
+      }),
+    ).resolves.toBeNull();
+    expect(fake.clientClose).toHaveBeenCalledTimes(1);
+
+    delete mutableEnv.LUXOR_API_KEY;
+    const noKey = makeFakeLuxor();
+    await expect(
+      createLuxorAdapter(noKey.factory).getUsageByRef!("lx_session_1"),
+    ).resolves.toBeNull();
+    expect(noKey.factoryCalls).toHaveLength(0);
   });
 });

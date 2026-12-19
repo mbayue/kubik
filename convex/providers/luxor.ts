@@ -10,6 +10,8 @@ import {
   type LuxorCreateOptionsLike,
   type LuxorExecOptionsLike,
   type LuxorExecResultLike,
+  type LuxorFileOptionsLike,
+  type LuxorSessionCostLike,
   type LuxorSessionLike,
   type ResolvedLuxorCredentials,
 } from "@kubik-dev/sdk/providers/luxor";
@@ -25,6 +27,8 @@ export {
   type LuxorCreateOptionsLike,
   type LuxorExecOptionsLike,
   type LuxorExecResultLike,
+  type LuxorFileOptionsLike,
+  type LuxorSessionCostLike,
   type LuxorSessionLike,
   type ResolvedLuxorCredentials,
 };

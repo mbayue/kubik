@@ -1,13 +1,32 @@
 import {
+  assertRemoteByteCountWithinLimit,
   ProviderAdapterError,
+  type DetachedPollOptions,
+  type DetachedPollResult,
+  type DetachedStartResult,
   type ExecOptions,
   type ExecResult,
   type ProviderCredentials,
   type ProviderDescriptor,
+  type ProviderUsageSummary,
   type SandboxCreateSpec,
   type SandboxHandle,
   type SandboxProviderAdapter,
+  type SessionCreateSpec,
+  type SessionExecOptions,
+  type SessionSandboxHandle,
 } from "./adapter.js";
+import {
+  assertSafeSandboxPath,
+  createTarGz,
+  extractTarGz,
+  shellQuote,
+} from "./archive.js";
+import {
+  buildBoxdDetachedPollScript,
+  buildBoxdDetachedStartScript,
+  parseBoxdDetachedPollOutput,
+} from "./boxd.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
 import { getDefaultProcessEnv, importOptionalPackage, type ProviderEnv } from "./env.js";
 
@@ -20,8 +39,15 @@ export const LUXOR_BASE_URL = "https://api.luxor.ai";
 
 const MAX_DURATION_CAP_MS = 24 * 60 * 60 * 1000;
 const RUN_DURATION_MARGIN_SECONDS = 60;
+/** Session sandboxes outlive Kubik's TTL deadline by this much so the reaper, not Luxor, ends them. */
+const SESSION_DURATION_MARGIN_SECONDS = 120;
 /** Backstop for execs that outlive their budget (a grandchild holding the pipe kept one open 5.3 s for a 1 s budget). */
 const EXEC_ABORT_GRACE_MS = 5_000;
+/** Luxor roots file calls at /home/tenki unless they act as a user; Kubik writes under /tmp. Needs SDK >= 1.12.0. */
+export const LUXOR_FILE_USER = "tenki";
+const LUXOR_FILE_OPTIONS: LuxorFileOptionsLike = { user: LUXOR_FILE_USER };
+/** Detached Session Command job dirs; the Boxd start/poll scripts work unchanged on Luxor (research Q1). */
+const LUXOR_JOBS_DIR = "/tmp/.kubik-jobs";
 
 /** Luxor error names that mean the request or credentials are wrong (never fail over). */
 const LUXOR_SETUP_ERRORS: Record<string, number> = {
@@ -32,6 +58,7 @@ const LUXOR_SETUP_ERRORS: Record<string, number> = {
   InvalidArgumentError: 400,
   InvalidResourceConfigError: 400,
   FileTooLargeError: 413,
+  FileNotFoundError: 404,
 };
 
 /** HTTP-like statuses for known infra errors; unknown names are infra without a status. */
@@ -83,11 +110,31 @@ export interface LuxorExecResultLike {
 
 export interface LuxorSessionLike {
   readonly id: string;
+  /** Luxor's own deadline; `extend` moves it on the handle, `refresh` re-reads it. */
+  timeoutAt: Date;
   exec(
     command: string,
     options?: LuxorExecOptionsLike,
   ): Promise<LuxorExecResultLike>;
+  writeFile(path: string, data: Uint8Array, options?: LuxorFileOptionsLike): Promise<void>;
+  readFile(path: string, options?: LuxorFileOptionsLike): Promise<Uint8Array>;
+  stat(path: string, options?: LuxorFileOptionsLike): Promise<{ size: bigint | number }>;
+  extend(additionalMs: number): Promise<void>;
+  refresh(): Promise<void>;
+  /** Drops this handle's data-plane connections without terminating the sandbox. */
+  release(): void;
   close(): Promise<void>;
+}
+
+export interface LuxorFileOptionsLike {
+  user?: string;
+}
+
+export interface LuxorSessionCostLike {
+  status: string;
+  /** Decimal USD; unset while nothing has been metered. */
+  totalUsd?: string;
+  billedRunningSeconds: number;
 }
 
 export interface LuxorCreateOptionsLike {
@@ -104,6 +151,7 @@ export interface LuxorCreateOptionsLike {
 export interface LuxorClientLike {
   create(options: LuxorCreateOptionsLike): Promise<LuxorSessionLike>;
   get(sessionId: string): Promise<LuxorSessionLike>;
+  getSessionCost(sessionId: string): Promise<LuxorSessionCostLike>;
   close(): void;
 }
 
@@ -223,6 +271,10 @@ function luxorErrorName(err: unknown): string {
 }
 
 function isLuxorSessionGone(err: unknown): boolean {
+  if (err instanceof ProviderAdapterError) {
+    // execLuxorCommand classifies; SessionNotFoundError is the only infra 404 in the taxonomy.
+    return err.providerId === "luxor" && err.failureClass === "infra" && err.status === 404;
+  }
   return luxorErrorName(err) === "SessionNotFoundError";
 }
 
@@ -267,6 +319,37 @@ async function buildClient(
   } catch (error) {
     throw classifyLuxorError(error);
   }
+}
+
+/** Creates a sandbox; on failure closes any admitted-but-not-ready sandbox and the client, then throws classified. */
+async function createLuxorSession(
+  client: LuxorClientLike,
+  options: LuxorCreateOptionsLike,
+): Promise<LuxorSessionLike> {
+  try {
+    return await client.create(options);
+  } catch (error) {
+    // An admitted-but-not-ready sandbox bills until closed; close it before reporting the failure.
+    await admittedSessionOf(error)?.close().catch(() => {});
+    closeClientQuietly(client);
+    throw classifyLuxorError(error);
+  }
+}
+
+function createWaitTimeoutMs(seconds: number): number {
+  return Math.min(180_000, Math.max(30_000, Math.ceil(seconds) * 1000));
+}
+
+function fileTooLargeError(
+  label: "Remote file" | "Archive",
+  maxBytes: number,
+): ProviderAdapterError {
+  return new ProviderAdapterError(
+    "luxor",
+    "setup",
+    `${label} exceeds ${maxBytes} bytes limit`,
+    413,
+  );
 }
 
 function commandTimeoutError(timeoutSeconds: number): ProviderAdapterError {
@@ -333,6 +416,268 @@ async function execLuxorCommand(
   }
 }
 
+/**
+ * Maps Luxor's session cost to Kubik's usage summary. `FINAL` is exact; `ACCRUING` with billed seconds is a
+ * running figure. Right after close Luxor reports `ACCRUING` with `totalUsd: "0"` for ~1 min, so zero billed
+ * seconds, `UNAVAILABLE` or a missing/invalid total mean "not yet known" (null), never a false $0.
+ */
+function luxorUsageFromCost(cost: LuxorSessionCostLike): ProviderUsageSummary | null {
+  const total = cost.totalUsd === undefined ? Number.NaN : Number(cost.totalUsd);
+  if (!Number.isFinite(total) || total < 0) return null;
+  const exact = cost.status === "FINAL";
+  if (!exact && !(cost.status === "ACCRUING" && cost.billedRunningSeconds > 0)) {
+    return null;
+  }
+  return {
+    costUsd: Number(total.toFixed(6)),
+    exact,
+    runningSeconds: cost.billedRunningSeconds,
+    currency: "USD",
+  };
+}
+
+function buildLuxorSessionHandle(
+  client: LuxorClientLike,
+  session: LuxorSessionLike,
+): SessionSandboxHandle {
+  const execForeground = async (
+    command: string,
+    opts: SessionExecOptions,
+  ): Promise<ExecResult> => {
+    const cwd = opts.cwd?.trim() ? assertSafeSandboxPath(opts.cwd) : undefined;
+    return await execLuxorCommand(session, command, { ...opts, cwd });
+  };
+
+  const archiveTempPath = () =>
+    `/tmp/kubik-arc-${globalThis.crypto.randomUUID()}.tar.gz`;
+
+  const removeTempFile = async (tmpPath: string): Promise<void> => {
+    await execForeground(`rm -f ${shellQuote(tmpPath)}`, {
+      timeoutSeconds: 15,
+    }).catch(() => {});
+  };
+
+  return {
+    nativeId: session.id,
+
+    exec: execForeground,
+
+    async startDetached(
+      command: string,
+      opts?: { cwd?: string; cmdId?: string },
+    ): Promise<DetachedStartResult> {
+      const cmdToken = (opts?.cmdId ?? globalThis.crypto.randomUUID())
+        .replace(/[^a-zA-Z0-9_-]/g, "")
+        .slice(0, 48);
+      const startScript = buildBoxdDetachedStartScript(
+        `${LUXOR_JOBS_DIR}/${cmdToken}`,
+        command,
+        opts?.cwd,
+      );
+
+      const res = await execForeground(startScript, { timeoutSeconds: 30 });
+      if (res.exitCode !== 0) {
+        throw new ProviderAdapterError(
+          "luxor",
+          "infra",
+          res.stderr || "Luxor detached job failed to start",
+          500,
+        );
+      }
+      const pid = Number.parseInt(res.stdout.trim(), 10);
+      if (!Number.isSafeInteger(pid) || pid <= 0) {
+        throw new ProviderAdapterError(
+          "luxor",
+          "infra",
+          `Invalid Luxor detached PID: ${res.stdout.trim()}`,
+          500,
+        );
+      }
+      return { remoteCommandRef: `${cmdToken}:${pid}`, pid };
+    },
+
+    async pollDetached(
+      remoteCommandRef: string,
+      opts: DetachedPollOptions,
+    ): Promise<DetachedPollResult> {
+      const lost: DetachedPollResult = {
+        status: "lost",
+        stdoutChunk: "",
+        stderrChunk: "",
+        nextStdoutOffset: opts.stdoutOffset,
+        nextStderrOffset: opts.stderrOffset,
+      };
+      const colonIdx = remoteCommandRef.indexOf(":");
+      const cmdToken =
+        colonIdx > 0 ? remoteCommandRef.slice(0, colonIdx) : remoteCommandRef;
+      if (!/^[a-zA-Z0-9_-]{4,64}$/.test(cmdToken)) {
+        return lost;
+      }
+
+      const pollScript = buildBoxdDetachedPollScript(
+        `${LUXOR_JOBS_DIR}/${cmdToken}`,
+        opts.stdoutOffset,
+        opts.stderrOffset,
+        opts.maxBytes,
+      );
+      try {
+        const res = await execLuxorCommand(session, pollScript, { timeoutSeconds: 15 });
+        return parseBoxdDetachedPollOutput(
+          res.stdout,
+          opts.stdoutOffset,
+          opts.stderrOffset,
+        );
+      } catch (error) {
+        if (isLuxorSessionGone(error)) return lost;
+        throw classifyLuxorError(error);
+      }
+    },
+
+    async killDetached(remoteCommandRef: string): Promise<void> {
+      const colonIdx = remoteCommandRef.indexOf(":");
+      const pidText = colonIdx > 0 ? remoteCommandRef.slice(colonIdx + 1) : "";
+      if (!/^\d+$/.test(pidText)) return;
+      const pid = Number.parseInt(pidText, 10);
+      if (!Number.isSafeInteger(pid) || pid <= 0) return;
+
+      try {
+        await execLuxorCommand(
+          session,
+          `kill -TERM -- -${pid} 2>/dev/null || true; sleep 0.2; kill -KILL -- -${pid} 2>/dev/null || true`,
+          { timeoutSeconds: 15 },
+        );
+      } catch (error) {
+        if (isLuxorSessionGone(error)) return;
+        throw classifyLuxorError(error);
+      }
+    },
+
+    async writeFile(path: string, bytes: Uint8Array): Promise<void> {
+      const safePath = assertSafeSandboxPath(path);
+      try {
+        await session.writeFile(safePath, bytes, LUXOR_FILE_OPTIONS);
+      } catch (error) {
+        throw classifyLuxorError(error);
+      }
+    },
+
+    async readFile(path: string, maxBytes: number): Promise<Uint8Array> {
+      const safePath = assertSafeSandboxPath(path);
+      try {
+        const info = await session.stat(safePath, LUXOR_FILE_OPTIONS);
+        if (Number(info.size) > maxBytes) {
+          throw fileTooLargeError("Remote file", maxBytes);
+        }
+        const bytes = await session.readFile(safePath, LUXOR_FILE_OPTIONS);
+        if (bytes.byteLength > maxBytes) {
+          throw fileTooLargeError("Remote file", maxBytes);
+        }
+        return bytes;
+      } catch (error) {
+        throw classifyLuxorError(error);
+      }
+    },
+
+    async uploadArchive(dir: string, tarGzBytes: Uint8Array): Promise<void> {
+      const safeDir = assertSafeSandboxPath(dir);
+      const entries = await extractTarGz(tarGzBytes, 64 * 1024 * 1024);
+      const sanitizedTarGz = await createTarGz(entries);
+      const tmpPath = archiveTempPath();
+      try {
+        await session.writeFile(tmpPath, sanitizedTarGz, LUXOR_FILE_OPTIONS);
+        const unpackRes = await execForeground(
+          `mkdir -p ${shellQuote(safeDir)} && tar -xzf ${shellQuote(tmpPath)} -C ${shellQuote(safeDir)}`,
+          { timeoutSeconds: 60 },
+        );
+        if (unpackRes.exitCode !== 0) {
+          throw new ProviderAdapterError(
+            "luxor",
+            "setup",
+            unpackRes.stderr || `Failed to unpack archive into ${safeDir}`,
+            400,
+          );
+        }
+      } catch (error) {
+        throw classifyLuxorError(error);
+      } finally {
+        await removeTempFile(tmpPath);
+      }
+    },
+
+    async downloadArchive(dir: string, maxBytes: number): Promise<Uint8Array> {
+      const safeDir = assertSafeSandboxPath(dir);
+      const tmpPath = archiveTempPath();
+      try {
+        const packRes = await execForeground(
+          `tar -czf ${shellQuote(tmpPath)} -C ${shellQuote(safeDir)} . && wc -c < ${shellQuote(tmpPath)}`,
+          { timeoutSeconds: 60 },
+        );
+        if (packRes.exitCode !== 0) {
+          throw new ProviderAdapterError(
+            "luxor",
+            "setup",
+            packRes.stderr || `Failed to pack archive from ${safeDir}`,
+            404,
+          );
+        }
+        assertRemoteByteCountWithinLimit(packRes.stdout, maxBytes, "luxor", "Archive");
+        const bytes = await session.readFile(tmpPath, LUXOR_FILE_OPTIONS);
+        if (bytes.byteLength > maxBytes) {
+          throw fileTooLargeError("Archive", maxBytes);
+        }
+        return bytes;
+      } catch (error) {
+        throw classifyLuxorError(error);
+      } finally {
+        await removeTempFile(tmpPath);
+      }
+    },
+
+    async renewTtl(
+      ttlSeconds: number,
+    ): Promise<{ providerRenewed: boolean; note?: string }> {
+      try {
+        await session.refresh();
+        const targetMs =
+          Date.now() +
+          (Math.max(1, Math.ceil(ttlSeconds)) + SESSION_DURATION_MARGIN_SECONDS) * 1000;
+        const missingMs = Math.ceil(targetMs - session.timeoutAt.getTime());
+        if (missingMs <= 0) {
+          return {
+            providerRenewed: true,
+            note: "Luxor deadline already covers the TTL",
+          };
+        }
+        // One extend adds at most 24 h; Luxor silently caps anything larger.
+        const extendMs = Math.min(missingMs, MAX_DURATION_CAP_MS);
+        await session.extend(extendMs);
+        return {
+          providerRenewed: true,
+          note: `Luxor deadline extended by ${Math.round(extendMs / 1000)}s`,
+        };
+      } catch (error) {
+        throw classifyLuxorError(error);
+      }
+    },
+
+    async kill(): Promise<void> {
+      try {
+        await closeLuxorSession(session);
+      } finally {
+        closeClientQuietly(client);
+      }
+    },
+
+    async dispose(): Promise<void> {
+      try {
+        session.release();
+      } finally {
+        closeClientQuietly(client);
+      }
+    },
+  };
+}
+
 export function createLuxorAdapter(
   clientFactory: LuxorClientFactory = defaultLuxorClientFactory,
   env: ProviderEnv = getDefaultProcessEnv(),
@@ -350,33 +695,22 @@ export function createLuxorAdapter(
     ): Promise<SandboxHandle> {
       const resolved = requireLuxorCredentials(creds, env);
       const client = await buildClient(clientFactory, resolved);
-      let session: LuxorSessionLike;
-      try {
-        session = await client.create({
-          name: buildSessionName(spec.runId, spec.attemptNumber),
-          cpuCores: LUXOR_DESCRIPTOR.defaultSize.vcpu,
-          memoryMb: LUXOR_DESCRIPTOR.defaultSize.memoryGb * 1024,
-          allowInbound: false,
-          maxDurationMs: maxDurationMsFor(
-            spec.timeoutSeconds,
-            RUN_DURATION_MARGIN_SECONDS,
-          ),
-          waitTimeoutMs: Math.min(
-            180_000,
-            Math.max(30_000, Math.ceil(spec.timeoutSeconds) * 1000),
-          ),
-          tags: ["kubik", "kubik-run"],
-          metadata: {
-            "kubik-run": spec.runId,
-            "kubik-attempt": String(spec.attemptNumber),
-          },
-        });
-      } catch (error) {
-        // An admitted-but-not-ready sandbox bills until closed; close it before reporting the failure.
-        await admittedSessionOf(error)?.close().catch(() => {});
-        closeClientQuietly(client);
-        throw classifyLuxorError(error);
-      }
+      const session = await createLuxorSession(client, {
+        name: buildSessionName(spec.runId, spec.attemptNumber),
+        cpuCores: LUXOR_DESCRIPTOR.defaultSize.vcpu,
+        memoryMb: LUXOR_DESCRIPTOR.defaultSize.memoryGb * 1024,
+        allowInbound: false,
+        maxDurationMs: maxDurationMsFor(
+          spec.timeoutSeconds,
+          RUN_DURATION_MARGIN_SECONDS,
+        ),
+        waitTimeoutMs: createWaitTimeoutMs(spec.timeoutSeconds),
+        tags: ["kubik", "kubik-run"],
+        metadata: {
+          "kubik-run": spec.runId,
+          "kubik-attempt": String(spec.attemptNumber),
+        },
+      });
 
       return {
         nativeId: session.id,
@@ -409,6 +743,63 @@ export function createLuxorAdapter(
         throw classifyLuxorError(error);
       } finally {
         closeClientQuietly(client);
+      }
+    },
+
+    async createSessionSandbox(
+      spec: SessionCreateSpec,
+      creds?: ProviderCredentials,
+    ): Promise<SessionSandboxHandle> {
+      const resolved = requireLuxorCredentials(creds, env);
+      const client = await buildClient(clientFactory, resolved);
+      const session = await createLuxorSession(client, {
+        name: buildSessionName(spec.sessionId, spec.attemptNumber),
+        cpuCores: LUXOR_DESCRIPTOR.defaultSize.vcpu,
+        memoryMb: LUXOR_DESCRIPTOR.defaultSize.memoryGb * 1024,
+        allowInbound: false,
+        maxDurationMs: maxDurationMsFor(
+          spec.ttlSeconds,
+          SESSION_DURATION_MARGIN_SECONDS,
+        ),
+        waitTimeoutMs: createWaitTimeoutMs(spec.ttlSeconds),
+        tags: ["kubik", "kubik-session"],
+        metadata: {
+          "kubik-session": spec.sessionId,
+          "kubik-attempt": String(spec.attemptNumber),
+        },
+      });
+      return buildLuxorSessionHandle(client, session);
+    },
+
+    async connectSessionSandbox(
+      sandboxRef: string,
+      creds?: ProviderCredentials,
+    ): Promise<SessionSandboxHandle> {
+      const resolved = requireLuxorCredentials(creds, env);
+      const client = await buildClient(clientFactory, resolved);
+      try {
+        const session = await client.get(sandboxRef);
+        return buildLuxorSessionHandle(client, session);
+      } catch (error) {
+        closeClientQuietly(client);
+        throw classifyLuxorError(error);
+      }
+    },
+
+    async getUsageByRef(
+      sandboxRef: string,
+      creds?: ProviderCredentials,
+    ): Promise<ProviderUsageSummary | null> {
+      const resolved = resolveLuxorCredentials(creds, env);
+      if (!resolved) return null;
+      let client: LuxorClientLike | null = null;
+      try {
+        client = await clientFactory(resolved);
+        return luxorUsageFromCost(await client.getSessionCost(sandboxRef));
+      } catch {
+        return null;
+      } finally {
+        if (client) closeClientQuietly(client);
       }
     },
   };
