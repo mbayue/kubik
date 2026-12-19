@@ -1,6 +1,6 @@
 # `@kubik-dev/mcp` (`kubik-mcp-server`)
 
-Official Model Context Protocol (MCP) server for [Kubik](https://kubik.my.id): multi-**Provider** cloud sandbox routing, parallel **Races**, ephemeral **Runs**, and 1h+ stateful **Sessions** across Daytona, Blaxel, InstaBox, and Boxd.
+Official Model Context Protocol (MCP) server for [Kubik](https://kubik.my.id): multi-**Provider** cloud sandbox routing, parallel **Races**, ephemeral **Runs**, and 1h+ stateful **Sessions** across Daytona, Blaxel, InstaBox, Boxd, and Luxor.
 
 Works identically with:
 - **Hosted Kubik MCP** (`https://mcp.kubik.my.id`, Streamable HTTP over Bearer `KUBIK_API_KEY`)
@@ -27,7 +27,7 @@ Connect any Streamable HTTP MCP client directly to **`https://mcp.kubik.my.id`**
 }
 ```
 
-Pass optional per-request `X-Kubik-*` BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key`, `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Boxd-Region`) alongside `Authorization` when creating non-demo remote Sessions with a self-serve key.
+Pass optional per-request `X-Kubik-*` BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key`, `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Boxd-Region`, `X-Kubik-Luxor-Key`) alongside `Authorization` when creating non-demo remote Sessions with a self-serve key.
 
 ---
 
@@ -45,6 +45,10 @@ KUBIK_BASE_URL=https://sandbox.example.com KUBIK_API_KEY=kbk_... npx -y @kubik-d
 # Standalone (provisions selected Provider SDKs alongside @kubik-dev/mcp)
 DAYTONA_API_KEY=dtn_... INSTABOX_API_KEY=ibk_... npx -y -p @kubik-dev/mcp -p @daytonaio/sdk -p @insforge/instabox-sdk kubik-mcp-server
 ```
+
+Standalone mode loads the optional Provider SDK you enable, including `@luxorai/sandbox` for Luxor. Set `DAYTONA_API_KEY`, `BL_API_KEY` + `BL_WORKSPACE`, `INSTABOX_API_KEY`, `BOXD_API_KEY`, or `LUXOR_API_KEY`.
+
+> A Luxor workspace that has never purchased credits can only reach common developer services, so commands that download from other hosts fail there.
 
 ---
 
@@ -157,9 +161,9 @@ npx -y -p @kubik-dev/mcp -p @daytonaio/sdk kubik-mcp-server
 | `MCP_AUTH_TOKEN` | Unset | Static bearer token required on `/` when gating a shared-key Remote or non-loopback Standalone HTTP server. |
 | `KUBIK_CLOSE_ON_EXIT` | `true` (Standalone) / `false` (Remote) | Call `closeAll()` on `SIGINT`/`SIGTERM`/stdin close. Keeps Remote Convex-managed **Sessions** alive across reconnects while ensuring zero Standalone Sandbox Lease leaks. |
 | `KUBIK_ROUTING_POLICY` | `fastest` | Standalone **Routing Policy**: `"fastest"`, `"cheapest"`, or `"failover_chain"`. |
-| `KUBIK_ROUTING_CHAIN` | `daytona,blaxel,instabox,boxd` | Comma-separated Standalone Provider failover order. |
+| `KUBIK_ROUTING_CHAIN` | `daytona,blaxel,instabox,boxd,luxor` | Comma-separated Standalone Provider failover order. |
 | `KUBIK_QUICK_FALLBACK_MS` | `2000` | Standalone `failover_chain` boot stall deadline in ms. |
-| `KUBIK_BYOK_*` | Unset | Explicit Remote BYOK headers (`KUBIK_BYOK_DAYTONA_API_KEY`, `KUBIK_BYOK_BL_API_KEY`, `KUBIK_BYOK_BL_WORKSPACE`, `KUBIK_BYOK_INSTABOX_API_KEY`, `KUBIK_BYOK_BOXD_API_KEY`, `KUBIK_BYOK_BOXD_REGION`). |
+| `KUBIK_BYOK_*` | Unset | Explicit Remote BYOK headers (`KUBIK_BYOK_DAYTONA_API_KEY`, `KUBIK_BYOK_BL_API_KEY`, `KUBIK_BYOK_BL_WORKSPACE`, `KUBIK_BYOK_INSTABOX_API_KEY`, `KUBIK_BYOK_BOXD_API_KEY`, `KUBIK_BYOK_BOXD_REGION`, `KUBIK_BYOK_LUXOR_API_KEY`). |
 | `KUBIK_REMOTE_BYOK` | `false` | Set `"true"` to forward ambient Provider env vars (`DAYTONA_API_KEY`, etc.) as Remote BYOK headers when `KUBIK_BYOK_*` is unset. |
 
 ---
@@ -204,7 +208,7 @@ All tools accept `response_format`: `"markdown"` (default) or `"json"` (returns 
 ## Security Boundaries
 
 - **No host filesystem access:** File tools operate strictly on inline UTF-8/base64 payloads (`<= 1 MiB` write) and reject `..` path traversal segments.
-- **No secret tool parameters:** Credentials come strictly from environment variables or HTTP `Authorization` headers; logs and error text redact `kbk_*`, `dtn_*`, `bl_*`, `ibk_*`, `bxd_*`, and `Bearer` tokens.
+- **No secret tool parameters:** Credentials come strictly from environment variables or HTTP `Authorization` headers; logs and error text redact `kbk_*`, `dtn_*`, `bl_*`, `ibk_*`, `bxd_*`, `lx_*`, `tk_*`, and `Bearer` tokens.
 - **Explicit Remote BYOK:** Ambient shell Provider keys are never forwarded as `X-Kubik-*` BYOK headers in Remote mode unless `KUBIK_BYOK_*` or `KUBIK_REMOTE_BYOK=true` is explicitly set.
 
 ## License
