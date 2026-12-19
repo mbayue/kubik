@@ -8,7 +8,14 @@ export interface UseConfirmWindowOptions {
 function isFocusableElement(
   element: HTMLElement | null,
 ): element is HTMLElement {
-  if (!element || !element.isConnected) return false;
+  if (
+    !element ||
+    element === document.body ||
+    !element.isConnected ||
+    element.tabIndex < 0
+  ) {
+    return false;
+  }
   if (element.getAttribute("aria-disabled") === "true") return false;
   return !(
     "disabled" in element && Boolean((element as HTMLButtonElement).disabled)

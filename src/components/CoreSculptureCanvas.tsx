@@ -524,7 +524,10 @@ export function CoreSculptureCanvas({
       if (disposed) return;
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
-      if (w <= 0 || h <= 0) return;
+      if (w <= 0 || h <= 0) {
+        cancelActiveJob();
+        return;
+      }
 
       const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 1.5));
       const fontsLoaded =

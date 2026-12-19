@@ -18,7 +18,7 @@ Judgement-call engineering conventions and review rules that complement TypeScri
 
 - **Compositing order:** Preserve per-draw compositing order when batching translucent or overlapping canvas draws.
 - **Backing store:** Keep the canvas backing store at least the CSS layout size (`dpr >= 1`); cap DPR only above 1.
-- **Cancellation:** Cancel in-flight animation-frame work on every early return from the paint scheduler, including cached-size hits.
+- **Cancellation:** Cancel stale in-flight animation-frame work when superseding a paint or returning from a cached-size hit; preserve matching in-flight jobs on deduplicated returns.
 
 ## Convex & Sandbox Provider Discipline
 

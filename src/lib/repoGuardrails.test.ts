@@ -293,8 +293,17 @@ describe("repoGuardrails", () => {
       for (const property of element.attributes.properties) {
         if (!ts.isJsxAttribute(property)) continue;
         if (property.name.getText(sourceFile) !== name) continue;
-        if (property.initializer && ts.isStringLiteral(property.initializer)) {
-          return property.initializer.text;
+        const initializer = property.initializer;
+        if (initializer && ts.isStringLiteral(initializer)) {
+          return initializer.text;
+        }
+        if (
+          initializer &&
+          ts.isJsxExpression(initializer) &&
+          initializer.expression &&
+          ts.isStringLiteral(initializer.expression)
+        ) {
+          return initializer.expression.text;
         }
       }
       return undefined;
