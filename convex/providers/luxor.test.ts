@@ -4,6 +4,7 @@ import { PROVIDER_CATALOG, isProviderConfigured } from "./registry";
 import { ProviderAdapterError } from "./adapter";
 import { DEFAULT_ROUTING_CHAIN } from "../routing/engine";
 import {
+  buildLuxorClientOptions,
   classifyLuxorError,
   createLuxorAdapter,
   LUXOR_DESCRIPTOR,
@@ -333,6 +334,24 @@ describe("Luxor one-shot Attempts", () => {
 });
 
 describe("Luxor error classification and cleanup", () => {
+  it("builds client options with the explicit key, the fixed Luxor endpoint and a silent warning handler", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const options = buildLuxorClientOptions({
+        apiKey: "lx_user",
+        isByok: true,
+      });
+      expect(options.authToken).toBe("lx_user");
+      expect(options.baseUrl).toBe("https://api.luxor.ai");
+      options.warningHandler({
+        code: "RESTRICTED_NETWORK",
+        message: "restricted",
+      });
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
   it.each([
     ["UnauthorizedError", "setup", 401],
     ["InvalidAuthTokenError", "setup", 401],

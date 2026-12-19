@@ -164,7 +164,8 @@ function maxDurationMsFor(seconds: number, marginSeconds: number): number {
 
 /**
  * Client options for `new LuxorSandbox(...)`: an explicit key and endpoint (so env vars can never swap or
- * redirect a key) and a warning handler (so create warnings skip `console.warn`).
+ * redirect a key) and a warning handler. Create warnings (such as `RESTRICTED_NETWORK`) are dropped
+ * rather than printed with `console.warn`; Kubik's adapters never log from the SDK package.
  */
 export function buildLuxorClientOptions(creds: ResolvedLuxorCredentials): {
   authToken: string;
@@ -174,9 +175,7 @@ export function buildLuxorClientOptions(creds: ResolvedLuxorCredentials): {
   return {
     authToken: creds.apiKey,
     baseUrl: LUXOR_BASE_URL,
-    warningHandler: (warning) => {
-      console.info(`[luxor] create warning ${warning.code}`);
-    },
+    warningHandler: () => {},
   };
 }
 

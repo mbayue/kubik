@@ -17,6 +17,7 @@ import { env } from "../_generated/server";
 import type { SandboxProviderAdapter } from "./adapter";
 
 export {
+  buildLuxorClientOptions,
   classifyLuxorError,
   LUXOR_DESCRIPTOR,
   type LuxorClientFactory,
