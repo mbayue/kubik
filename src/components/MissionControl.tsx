@@ -252,8 +252,9 @@ export function MissionControl({
           <div className="core-kicker mb-2">01 / Mission control</div>
           <h1 className="core-workspace-h1">Mission Control</h1>
           <p className="mt-1.5 text-[15px] leading-relaxed text-[var(--core-mute)]">
-            Live sandbox execution, routing policy control, failover telemetry,
-            and tracked sandbox leases.
+            Live sandbox execution across Daytona, Blaxel, InstaBox, Boxd, and
+            Luxor, routing policy control, failover
+            telemetry, and tracked sandbox leases.
           </p>
         </div>
 
@@ -358,7 +359,7 @@ export function MissionControl({
             <span>
               Daily shared real-provider cap reached ($
               {budgetStatus.capUsd.toFixed(2)}/day). Session BYOK keys can
-              still run Daytona, Blaxel, InstaBox, or Boxd.
+              still run Daytona, Blaxel, InstaBox, Boxd, or Luxor.
             </span>
             <button
               type="button"

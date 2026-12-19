@@ -19,6 +19,10 @@ export function getRoutingDocPage(): DocPage {
             text: "Every unpinned Run or Session resolves candidate order through convex/routing/engine.ts against the caller's workspace Routing Policy (stored per workspaceKey in routingPolicies). Route Preview stays reactive in Convex queries without Date.now() jitter.",
           },
           {
+            kind: "paragraph",
+            text: "Candidates include luxor (@luxorai/sandbox), appended last to the default failover chain. Stored chains that omit luxor gain it at the end, and fastest or cheapest policies can select it when it ranks first. Shared credentials come from Convex env vars such as LUXOR_API_KEY; per-request BYOK uses X-Kubik-* headers including X-Kubik-Luxor-Key.",
+          },
+          {
             kind: "table",
             caption: "Routing Policies evaluated in convex/routing/engine.ts",
             columns: ["Routing Policy", "Ranking criterion", "Tie-breaker & behavior"],
@@ -35,7 +39,7 @@ export function getRoutingDocPage(): DocPage {
               ],
               [
                 "failover_chain",
-                "Explicit ordered chain (default: daytona, blaxel, instabox, boxd)",
+                "Explicit ordered chain (default: daytona, blaxel, instabox, boxd, luxor)",
                 "Boots candidate 1 with quickFallbackMs timer (clamped 1500ms to 30000ms, default 2000ms). Late creates abort and clean up.",
               ],
             ],

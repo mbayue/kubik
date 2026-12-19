@@ -109,7 +109,8 @@ export function isRealProvider(providerId: ProviderId): boolean {
     providerId === "daytona" ||
     providerId === "blaxel" ||
     providerId === "instabox" ||
-    providerId === "boxd"
+    providerId === "boxd" ||
+    providerId === "luxor"
   );
 }
 

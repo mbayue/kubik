@@ -12,6 +12,7 @@ const app = defineApp({
     INSTABOX_API_KEY: v.optional(v.string()),
     BOXD_API_KEY: v.optional(v.string()),
     BOXD_REGION: v.optional(v.string()),
+    LUXOR_API_KEY: v.optional(v.string()),
     DAILY_BUDGET_CAP_USD: v.optional(v.string()),
     SESSION_DAILY_BUDGET_CAP_USD: v.optional(v.string()),
     SESSION_MAX_TTL_SECONDS: v.optional(v.string()),

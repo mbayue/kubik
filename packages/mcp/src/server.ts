@@ -30,7 +30,7 @@ export function createKubikMcpServer(deps: KubikMcpServerDeps): McpServer {
       version: SERVER_VERSION,
     },
     {
-      instructions: `Kubik MCP Server (${deps.mode} mode) routes ephemeral Runs, multi-Provider Races, and 1h+ stateful Sessions across Daytona, Blaxel, InstaBox, and Boxd. Use /tmp/... paths inside Sessions for cross-Provider portability and close Sessions with kubik_close_session when finished.`,
+      instructions: `Kubik MCP Server (${deps.mode} mode) routes ephemeral Runs, multi-Provider Races, and 1h+ stateful Sessions across Daytona, Blaxel, InstaBox, Boxd, and Luxor. Use /tmp/... paths inside Sessions for cross-Provider portability and close Sessions with kubik_close_session when finished.`,
     },
   );
 

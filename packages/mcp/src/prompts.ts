@@ -56,7 +56,9 @@ export function registerKubikPrompts(server: McpServer): void {
           z
             .string()
             .optional()
-            .describe("Optional Provider ID ('daytona', 'blaxel', 'instabox', 'boxd')"),
+            .describe(
+              "Optional Provider ID ('daytona', 'blaxel', 'instabox', 'boxd', 'luxor')",
+            ),
           (value) => {
             const prefix = value ?? "";
             return PROVIDER_IDS.filter((id) => id.startsWith(prefix));

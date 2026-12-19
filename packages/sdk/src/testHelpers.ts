@@ -85,6 +85,7 @@ export function makeProvider(id: ProviderInfo["providerId"]): ProviderInfo {
     instabox: "InstaBox",
     boxd: "Boxd",
     daytona: "Daytona",
+    luxor: "Luxor",
   };
   return {
     _id: `prov_${id}`,

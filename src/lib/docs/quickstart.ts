@@ -8,7 +8,7 @@ export function getQuickstartDocPage(base: string): DocPage {
     title: "Quickstart",
     group: "Getting started",
     summary:
-      "Route ephemeral commands and 1h+ stateful sessions across Daytona, Blaxel, InstaBox, and Boxd through one Convex control plane.",
+      "Route ephemeral commands and 1h+ stateful sessions across Daytona, Blaxel, InstaBox, Boxd, and Luxor through one Convex control plane.",
     sections: [
       {
         id: "what-kubik-routes",
@@ -144,6 +144,12 @@ console.log(result.run.status, result.run.selectedProvider, result.run.costUsd);
             tone: "note",
             title: "Portable /tmp workspace convention",
             text: "Built-in Kubik demos and multi-provider examples write under /tmp (for example /tmp/hello.txt) because providers such as InstaBox run machines as non-root uid=1000(user) with root-owned / and no default /workspace directory.",
+          },
+          {
+            kind: "callout",
+            tone: "note",
+            title: "Provider keys and BYOK headers",
+            text: "Shared deployment keys live in Convex env vars (DAYTONA_API_KEY, BL_API_KEY + BL_WORKSPACE, INSTABOX_API_KEY, BOXD_API_KEY, LUXOR_API_KEY). Per-request BYOK uses X-Kubik-Daytona-Key, X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace, X-Kubik-Instabox-Key, X-Kubik-Boxd-Key, or X-Kubik-Luxor-Key. Standalone mode installs the matching SDK package, including @luxorai/sandbox for Luxor.",
           },
           {
             kind: "code",

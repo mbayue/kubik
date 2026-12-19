@@ -178,7 +178,7 @@ describe("@kubik-dev/sdk sessions", () => {
     expect(killed.status).toBe("killed");
   });
 
-  it("maps all 6 BYOK fields into trimmed headers and omits blank entries", async () => {
+  it("maps all 7 BYOK fields into trimmed headers and omits blank entries", async () => {
     const { fetchMock, requests } = makeFetchMock(() =>
       jsonRes(
         {
@@ -206,6 +206,7 @@ describe("@kubik-dev/sdk sessions", () => {
         instaboxApiKey: "  ib_key ",
         boxdApiKey: "  bxd_key ",
         boxdRegion: "  us-east ",
+        luxorApiKey: "  lx_key ",
       },
     });
     await kubik.sessions.get("sess_byok", {
@@ -223,10 +224,12 @@ describe("@kubik-dev/sdk sessions", () => {
       "x-kubik-instabox-key": "ib_key",
       "x-kubik-boxd-key": "bxd_key",
       "x-kubik-boxd-region": "us-east",
+      "x-kubik-luxor-key": "lx_key",
     });
     expect(requests[1].headers["x-kubik-daytona-key"]).toBeUndefined();
     expect(requests[1].headers["x-kubik-blaxel-key"]).toBeUndefined();
     expect(requests[1].headers["x-kubik-instabox-key"]).toBe("ib_only");
+    expect(requests[1].headers["x-kubik-luxor-key"]).toBeUndefined();
   });
 
   it("streams detached SessionCommandHandle.wait incrementally, handles timeouts, drains >500 logs, and maps 429 errors", async () => {

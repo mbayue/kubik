@@ -96,6 +96,7 @@ const BYOK_HEADER_MAP: ReadonlyArray<
   ["instaboxApiKey", "X-Kubik-Instabox-Key", true],
   ["boxdApiKey", "X-Kubik-Boxd-Key", true],
   ["boxdRegion", "X-Kubik-Boxd-Region", false],
+  ["luxorApiKey", "X-Kubik-Luxor-Key", true],
 ];
 
 function extractCallerByok(req: Request): {

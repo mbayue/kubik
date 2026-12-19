@@ -416,7 +416,7 @@ export function createMockProviderRegistry(options: {
   adapters?: Partial<ProviderRegistry>;
 } = {}): ProviderRegistry {
   const configuredSet = new Set<ProviderId>(options.configured ?? []);
-  const ids: ProviderId[] = ["daytona", "blaxel", "instabox", "boxd"];
+  const ids: ProviderId[] = ["daytona", "blaxel", "instabox", "boxd", "luxor"];
 
   const entries = ids.map((id) => {
     const overrideAdapter = options.adapters?.[id];

@@ -138,7 +138,7 @@ console.log("Status:", result.run.status, "Cost:", result.run.costUsd);
 const race = await kubik.race({
   command: "uname -a && node -v",
   runtime: "bash",
-  providers: ["daytona", "blaxel", "instabox", "boxd"],
+  providers: ["daytona", "blaxel", "instabox", "luxor"],
 });
 console.log("Race ID:", race.raceId);`;
 

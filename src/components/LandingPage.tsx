@@ -1038,9 +1038,10 @@ const result = await kubik.run({
               Live fleet telemetry and lease accounting
             </h2>
             <p className="text-[15px] leading-relaxed text-[var(--core-mute)]">
-              Inspect active runs alongside attempt trails, two-failure cooldown
-              circuit breakers, daily shared spend caps, and tracked sandbox
-              leases inside Mission Control&apos;s persistent two-pane layout.
+              Track Daytona, Blaxel, InstaBox, Boxd, and Luxor with active
+              runs, attempt trails, two-failure cooldown circuit
+              breakers, daily shared spend caps, and tracked sandbox leases
+              inside Mission Control&apos;s persistent two-pane layout.
             </p>
             <div className="flex flex-wrap gap-3 pt-1">
               <a
@@ -1200,10 +1201,11 @@ const result = await kubik.run({
               Compare cold boots side by side
             </h2>
             <p className="text-[15px] leading-relaxed text-[var(--core-mute)]">
-              Dispatch identical commands across Daytona, Blaxel, InstaBox, and
-              Boxd concurrently. Compare stacked boot and execution latency
-              bars alongside cost, then promote the winner straight into your
-              routing policy.
+              Dispatch identical commands across Daytona, Blaxel, InstaBox,
+              Boxd, and Luxor concurrently, up to four per race. Compare
+              stacked boot and execution latency bars alongside cost, then
+              promote the winner straight
+              into your routing policy.
             </p>
             <div className="pt-1">
               <a

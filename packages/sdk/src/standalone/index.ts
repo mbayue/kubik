@@ -38,6 +38,7 @@ import { PROVIDER_CATALOG } from "../providers/catalog.js";
 import { createDaytonaAdapter } from "../providers/daytona.js";
 import { getDefaultProcessEnv, type ProviderEnv } from "../providers/env.js";
 import { createInstaboxAdapter } from "../providers/instabox.js";
+import { createLuxorAdapter } from "../providers/luxor.js";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
@@ -255,6 +256,7 @@ export function createStandaloneClient(
     instabox:
       options.adapters?.instabox ?? createInstaboxAdapter(undefined, env),
     boxd: options.adapters?.boxd ?? createBoxdAdapter(undefined, env),
+    luxor: options.adapters?.luxor ?? createLuxorAdapter(undefined, env),
   };
 
   const policy: RoutingPolicyConfig = {

@@ -49,6 +49,7 @@ const BYOK_HEADERS: ReadonlyArray<
   ["instaboxApiKey", "X-Kubik-Instabox-Key"],
   ["boxdApiKey", "X-Kubik-Boxd-Key"],
   ["boxdRegion", "X-Kubik-Boxd-Region"],
+  ["luxorApiKey", "X-Kubik-Luxor-Key"],
 ];
 
 function buildByokHeaders(

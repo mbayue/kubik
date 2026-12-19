@@ -8,7 +8,7 @@ export function getProvidersDocPage(): DocPage {
     title: "Providers & BYOK",
     group: "Getting started",
     summary:
-      "Four real cloud sandbox Providers behind SandboxProviderAdapter plus zero-persistence sessionStorage BYOK and HTTP header passthrough.",
+      "Five real cloud sandbox Providers behind SandboxProviderAdapter plus zero-persistence sessionStorage BYOK and HTTP header passthrough.",
     sections: [
       {
         id: "provider-catalog",
@@ -16,7 +16,7 @@ export function getProvidersDocPage(): DocPage {
         blocks: [
           {
             kind: "paragraph",
-            text: "Kubik ships zero simulators in production code: every run and session executes on real cloud infrastructure from Daytona, Blaxel, InstaBox, or Boxd.",
+            text: "Kubik ships zero simulators in production code: every run and session executes on real cloud infrastructure from Daytona, Blaxel, InstaBox, Boxd, or Luxor.",
           },
           {
             kind: "table",
@@ -51,7 +51,18 @@ export function getProvidersDocPage(): DocPage {
                 "$0.2060/hr (active-cpu)",
                 "ports, pause, background, custom-image",
               ],
+              [
+                "luxor",
+                "@luxorai/sandbox",
+                "1 vCPU / 1 GB",
+                "$0.0666/hr (allocated)",
+                "pause, background, custom-image",
+              ],
             ],
+          },
+          {
+            kind: "paragraph",
+            text: "A Luxor workspace that has never purchased credits can only reach common developer services, so commands that download from other hosts fail there.",
           },
         ],
       },
@@ -118,6 +129,7 @@ export function getProvidersDocPage(): DocPage {
                 "boxd",
                 "Optional region override alongside Boxd key",
               ],
+              ["X-Kubik-Luxor-Key", "luxor", "Single API key"],
             ],
           },
         ],
@@ -144,6 +156,10 @@ export function getProvidersDocPage(): DocPage {
               {
                 label: "Boxd",
                 text: "Uses machines.fs binary transfers and POSIX-safe base64 shell piping for archive packing, checking remote file sizes prior to transfer.",
+              },
+              {
+                label: "Luxor",
+                text: "Uses @luxorai/sandbox with an explicit key and baseUrl, 1 vCPU / 1024 MB sandboxes with inbound disabled, user tenki for /tmp file access, and session.close() on every end path. Shared key LUXOR_API_KEY; per-request key X-Kubik-Luxor-Key.",
               },
             ],
           },

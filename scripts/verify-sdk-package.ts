@@ -14,6 +14,7 @@ const OPTIONAL_PEERS = [
   "@blaxel/core",
   "@insforge/instabox-sdk",
   "@boxd-sh/sdk",
+  "@luxorai/sandbox",
 ];
 
 function sanitizedChildEnv(): NodeJS.ProcessEnv {
@@ -114,10 +115,11 @@ import { createDaytonaAdapter, DAYTONA_DESCRIPTOR } from "@kubik-dev/sdk/provide
 import { createBlaxelAdapter, BLAXEL_DESCRIPTOR } from "@kubik-dev/sdk/providers/blaxel";
 import { createInstaboxAdapter, INSTABOX_DESCRIPTOR } from "@kubik-dev/sdk/providers/instabox";
 import { createBoxdAdapter, BOXD_DESCRIPTOR } from "@kubik-dev/sdk/providers/boxd";
+import { createLuxorAdapter, LUXOR_DESCRIPTOR } from "@kubik-dev/sdk/providers/luxor";
 
 assert.equal(DEFAULT_MAX_RETRIES, 2);
-assert.equal(DEFAULT_ROUTING_CHAIN.length, 4);
-assert.equal(PROVIDER_CATALOG.length, 4);
+assert.equal(DEFAULT_ROUTING_CHAIN.length, 5);
+assert.equal(PROVIDER_CATALOG.length, 5);
 assert.equal(typeof ProviderAdapterError, "function");
 assert.equal(typeof estimateRunCostUsd, "function");
 assert.equal(assertSafeSandboxPath("/tmp/ok"), "/tmp/ok");
@@ -128,10 +130,12 @@ assert.equal(DAYTONA_DESCRIPTOR.id, "daytona");
 assert.equal(BLAXEL_DESCRIPTOR.id, "blaxel");
 assert.equal(INSTABOX_DESCRIPTOR.id, "instabox");
 assert.equal(BOXD_DESCRIPTOR.id, "boxd");
+assert.equal(LUXOR_DESCRIPTOR.id, "luxor");
 assert.equal(typeof createDaytonaAdapter, "function");
 assert.equal(typeof createBlaxelAdapter, "function");
 assert.equal(typeof createInstaboxAdapter, "function");
 assert.equal(typeof createBoxdAdapter, "function");
+assert.equal(typeof createLuxorAdapter, "function");
 
 let attempts = 0;
 let closed = 0;
@@ -234,7 +238,7 @@ assert.equal(closed, 1);
 const standalone = createStandaloneClient({ env: {} });
 try {
   const standaloneProviders = await standalone.providers();
-  assert.equal(standaloneProviders.length, 4);
+  assert.equal(standaloneProviders.length, 5);
   assert.equal(standaloneProviders.every((p) => p.status === "unconfigured"), true);
   const closeSummary = await standalone.closeAll();
   assert.deepEqual(closeSummary, { closedSessions: 0, killedRuns: 0, errors: [] });
@@ -243,7 +247,7 @@ try {
 }
 
 const unified = createKubikClient({ env: {} });
-assert.equal((await unified.providers()).length, 4);
+assert.equal((await unified.providers()).length, 5);
 
 const preview = computeRoutePreview({
   providers: [],
@@ -285,6 +289,7 @@ import { createDaytonaAdapter, DAYTONA_DESCRIPTOR } from "@kubik-dev/sdk/provide
 import { createBlaxelAdapter, BLAXEL_DESCRIPTOR } from "@kubik-dev/sdk/providers/blaxel";
 import { createInstaboxAdapter, INSTABOX_DESCRIPTOR } from "@kubik-dev/sdk/providers/instabox";
 import { createBoxdAdapter, BOXD_DESCRIPTOR } from "@kubik-dev/sdk/providers/boxd";
+import { createLuxorAdapter, LUXOR_DESCRIPTOR } from "@kubik-dev/sdk/providers/luxor";
 
 export async function verifyConsumerTypes(): Promise<CloseAllResult> {
   const events: KubikRetryEvent[] = [];
@@ -326,6 +331,7 @@ export async function verifyConsumerTypes(): Promise<CloseAllResult> {
     BLAXEL_DESCRIPTOR,
     INSTABOX_DESCRIPTOR,
     BOXD_DESCRIPTOR,
+    LUXOR_DESCRIPTOR,
   ];
   void [
     descriptors,
@@ -338,6 +344,7 @@ export async function verifyConsumerTypes(): Promise<CloseAllResult> {
     createBlaxelAdapter(),
     createInstaboxAdapter(),
     createBoxdAdapter(),
+    createLuxorAdapter(),
   ];
 
   return await standalone.closeAll({ signal: ac.signal });

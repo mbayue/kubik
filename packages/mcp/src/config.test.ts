@@ -45,9 +45,9 @@ describe("kubik-mcp config & redaction", () => {
       chain: ["instabox", "daytona"],
       quickFallbackMs: 2500,
     });
-    expect(redactSensitiveText("kubik_list_providers", standalone.knownSecrets)).toBe(
-      "kubik_list_providers",
-    );
+    expect(
+      redactSensitiveText("kubik_list_providers", standalone.knownSecrets),
+    ).toBe("kubik_list_providers");
 
     // 4. Multi-tenant HTTP remote defaults to remote without server KUBIK_API_KEY when no provider env is present
     const multiTenantHttp = resolveMcpConfig({
@@ -59,11 +59,34 @@ describe("kubik-mcp config & redaction", () => {
     expect(multiTenantHttp.mode).toBe("remote");
     expect(multiTenantHttp.transport).toBe("http");
     expect(multiTenantHttp.apiKey).toBeUndefined();
-    expect(multiTenantHttp.allowedHosts).toEqual(["mcp.kubik.my.id", "localhost"]);
+    expect(multiTenantHttp.allowedHosts).toEqual([
+      "mcp.kubik.my.id",
+      "localhost",
+    ]);
     expect(multiTenantHttp.allowedOrigins).toEqual([
       "app.kubik.my.id",
       "localhost",
     ]);
+  });
+
+  it("parses luxor in KUBIK_ROUTING_CHAIN and resolves Luxor Standalone and Remote BYOK config", () => {
+    const luxorChain = resolveMcpConfig({
+      KUBIK_MODE: "standalone",
+      KUBIK_ROUTING_CHAIN: "luxor,daytona",
+    });
+    expect(luxorChain.standalonePolicy).toEqual({
+      chain: ["luxor", "daytona"],
+    });
+
+    const standalone = resolveMcpConfig({ LUXOR_API_KEY: "lx_standalone_1" });
+    expect(standalone.mode).toBe("standalone");
+    expect(standalone.knownSecrets).toContain("lx_standalone_1");
+
+    const remoteByok = resolveMcpConfig({
+      KUBIK_API_KEY: "kbk_demo_luxor",
+      KUBIK_BYOK_LUXOR_API_KEY: "lx_remote_byok",
+    });
+    expect(remoteByok.remoteByok).toEqual({ luxorApiKey: "lx_remote_byok" });
   });
 
   it("isolates ambient provider keys from Remote BYOK unless KUBIK_REMOTE_BYOK=true or KUBIK_BYOK_* is set", () => {
@@ -108,9 +131,9 @@ describe("kubik-mcp config & redaction", () => {
     expect(isLoopbackHost("[::1]")).toBe(true);
     expect(isLoopbackHost("0.0.0.0")).toBe(false);
 
-    expect(() =>
-      resolveMcpConfig({ KUBIK_MODE: "remote" }),
-    ).toThrow(/KUBIK_API_KEY is required/);
+    expect(() => resolveMcpConfig({ KUBIK_MODE: "remote" })).toThrow(
+      /KUBIK_API_KEY is required/,
+    );
 
     expect(() =>
       resolveMcpConfig({
@@ -184,26 +207,47 @@ describe("kubik-mcp config & redaction", () => {
 
   it("redacts API keys, short/long Bearer headers, JSON/object secret fields, and extra runtime secrets", () => {
     const raw =
-      'Auth failed with Authorization: Bearer secret_token_xyz, short Bearer ab, key kbk_live_987, dtn_abc123, {"daytonaApiKey":"custom-raw-val"}, ?apiKey=query_secret_1';
+      'Auth failed with Authorization: Bearer secret_token_xyz, short Bearer ab, key kbk_live_987, dtn_abc123, lx_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v, tk_abcdefghij0123456789abcdefghij, {"daytonaApiKey":"custom-raw-val","luxorApiKey":"plainluxorsecret123"}, ?apiKey=query_secret_1';
     const scrubbed = redactSensitiveText(raw, ["custom-raw-val"]);
     expect(scrubbed).not.toContain("secret_token_xyz");
     expect(scrubbed).not.toContain("Bearer ab");
     expect(scrubbed).not.toContain("kbk_live_987");
     expect(scrubbed).not.toContain("dtn_abc123");
+    expect(scrubbed).not.toContain(
+      "lx_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v",
+    );
+    expect(scrubbed).not.toContain("tk_abcdefghij0123456789abcdefghij");
+    expect(scrubbed).not.toContain("plainluxorsecret123");
     expect(scrubbed).not.toContain("custom-raw-val");
     expect(scrubbed).not.toContain("query_secret_1");
     expect(scrubbed).toContain("Bearer [REDACTED]");
     expect(scrubbed).toContain("[REDACTED]");
 
+    // Ordinary identifiers and short values with lx_/tk_ prefixes are not credential-shaped and stay visible.
+    const benign = redactSensitiveText(
+      "tk_size and lx_session_1 and const tk_value = 1",
+    );
+    expect(benign).toBe("tk_size and lx_session_1 and const tk_value = 1");
+
     const objScrubbed = redactDeep({
       ok: true,
       apiKey: "unprefixed_raw_secret",
-      nested: { token: "tok_val", blaxelWorkspace: "my-ws", safe: "public" },
+      nested: {
+        token: "tok_val",
+        blaxelWorkspace: "my-ws",
+        luxorApiKey: "lx_obj_secret",
+        safe: "public",
+      },
     });
     expect(objScrubbed).toEqual({
       ok: true,
       apiKey: "[REDACTED]",
-      nested: { token: "[REDACTED]", blaxelWorkspace: "[REDACTED]", safe: "public" },
+      nested: {
+        token: "[REDACTED]",
+        blaxelWorkspace: "[REDACTED]",
+        luxorApiKey: "[REDACTED]",
+        safe: "public",
+      },
     });
   });
 });

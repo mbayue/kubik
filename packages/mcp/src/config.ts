@@ -52,6 +52,7 @@ const REMOTE_BYOK_ENV_FIELDS: ReadonlyArray<
   ["instaboxApiKey", "KUBIK_BYOK_INSTABOX_API_KEY", "INSTABOX_API_KEY"],
   ["boxdApiKey", "KUBIK_BYOK_BOXD_API_KEY", "BOXD_API_KEY"],
   ["boxdRegion", "KUBIK_BYOK_BOXD_REGION", "BOXD_REGION"],
+  ["luxorApiKey", "KUBIK_BYOK_LUXOR_API_KEY", "LUXOR_API_KEY"],
 ];
 
 /** Canonical explicit Remote BYOK environment variable names supported by `@kubik-dev/mcp`. */
@@ -172,7 +173,8 @@ function hasStandaloneProviderEnv(env: McpEnvMap): boolean {
     readTrimmed(env, "DAYTONA_API_KEY") ||
       (readTrimmed(env, "BL_API_KEY") && readTrimmed(env, "BL_WORKSPACE")) ||
       readTrimmed(env, "INSTABOX_API_KEY") ||
-      readTrimmed(env, "BOXD_API_KEY"),
+      readTrimmed(env, "BOXD_API_KEY") ||
+      readTrimmed(env, "LUXOR_API_KEY"),
   );
 }
 
@@ -297,10 +299,12 @@ export function collectKnownSecrets(env: McpEnvMap = process.env): string[] {
     "BL_API_KEY",
     "INSTABOX_API_KEY",
     "BOXD_API_KEY",
+    "LUXOR_API_KEY",
     "KUBIK_BYOK_DAYTONA_API_KEY",
     "KUBIK_BYOK_BL_API_KEY",
     "KUBIK_BYOK_INSTABOX_API_KEY",
     "KUBIK_BYOK_BOXD_API_KEY",
+    "KUBIK_BYOK_LUXOR_API_KEY",
   ];
   const secrets: string[] = [];
   for (const key of keys) {

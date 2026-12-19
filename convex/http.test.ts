@@ -1,7 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "./_generated/api";
+import { env } from "./_generated/server";
 import { getUtcDayKey } from "./guardrails";
-import type { ProviderRegistry } from "./providers/adapter";
+import type {
+  ProviderCredentials,
+  ProviderRegistry,
+} from "./providers/adapter";
+import {
+  createLuxorAdapter,
+  type ResolvedLuxorCredentials,
+} from "./providers/luxor";
 import {
   resetProviderRegistryForTests,
   setProviderRegistryForTests,
@@ -11,7 +19,9 @@ import {
   createMockProviderRegistry,
 } from "./test.setup";
 
-function createHttpTestRegistry(overrides?: Partial<ProviderRegistry>): ProviderRegistry {
+function createHttpTestRegistry(
+  overrides?: Partial<ProviderRegistry>,
+): ProviderRegistry {
   return createMockProviderRegistry({
     configured: ["blaxel", "instabox"],
     adapters: overrides,
@@ -19,6 +29,8 @@ function createHttpTestRegistry(overrides?: Partial<ProviderRegistry>): Provider
 }
 
 const TEST_OWNER_SECRET = "http-test-owner-secret-1234";
+const mutableEnv = env as Record<string, string | undefined>;
+const ORIGINAL_LUXOR_API_KEY = mutableEnv.LUXOR_API_KEY;
 
 describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
   beforeEach(() => {
@@ -27,6 +39,11 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
   });
 
   afterEach(() => {
+    if (ORIGINAL_LUXOR_API_KEY === undefined) {
+      delete mutableEnv.LUXOR_API_KEY;
+    } else {
+      mutableEnv.LUXOR_API_KEY = ORIGINAL_LUXOR_API_KEY;
+    }
     resetProviderRegistryForTests();
     vi.useRealTimers();
   });
@@ -64,7 +81,7 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     });
     expect(okResp.status).toBe(200);
     const okBody = await okResp.json();
-    expect(okBody.providers).toHaveLength(4);
+    expect(okBody.providers).toHaveLength(5);
 
     // Revoking immediately rejects subsequent requests.
     await t.mutation(api.apiKeys.revokeApiKey, {
@@ -263,5 +280,104 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     });
     expect(instaboxPreview.status).toBe(200);
     expect((await instaboxPreview.json()).strategy).toBe("pinned");
+  });
+
+  it("reads X-Kubik-Luxor-Key into session-only credentials and adds luxor to the BYOK provider list", async () => {
+    let receivedCreds: ProviderCredentials | undefined;
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        mockOptions: {
+          luxor: {
+            configured: (creds) => Boolean(creds?.luxorApiKey),
+            onCreateCreds: (creds) => {
+              receivedCreds = creds;
+            },
+          },
+        },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(api.apiKeys.createApiKey, {
+      name: "luxor-byok-client",
+      ownerSecret: TEST_OWNER_SECRET,
+    });
+
+    const preflight = await t.fetch("/v1/sessions", { method: "OPTIONS" });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("Access-Control-Allow-Headers")).toContain(
+      "X-Kubik-Luxor-Key",
+    );
+
+    const res = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${rawKey}`,
+        "Content-Type": "application/json",
+        "X-Kubik-Luxor-Key": "lx_hdr_123",
+      },
+      body: JSON.stringify({ provider: "luxor", ttlSeconds: 300 }),
+    });
+    expect(res.status).toBe(201);
+    const body = await res.json();
+    expect(body.session.isByok).toBe(true);
+    expect(body.session.selectedProvider).toBe("luxor");
+    expect(body.session.status).toBe("ready");
+    expect(receivedCreds).toMatchObject({
+      luxorApiKey: "lx_hdr_123",
+      byokOnly: true,
+    });
+    expect(receivedCreds?.daytonaApiKey).toBeUndefined();
+    expect(JSON.stringify(body)).not.toContain("lx_hdr_123");
+  });
+
+  it("returns a clear setup error for a malformed X-Kubik-Luxor-Key and redacts luxor keys from HTTP error payloads", async () => {
+    mutableEnv.LUXOR_API_KEY = "lx_shared_env_key";
+    const factoryCalls: ResolvedLuxorCredentials[] = [];
+    const luxorAdapter = createLuxorAdapter((creds) => {
+      factoryCalls.push(creds);
+      const err = new Error(
+        `InvalidAuthTokenError from Luxor for {"luxorApiKey":"${creds.apiKey}"} and lx_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v tk_abcdefghij0123456789abcdefghij tk_size lx_session_1`,
+      );
+      err.name = "InvalidAuthTokenError";
+      throw err;
+    });
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        adapters: { luxor: luxorAdapter },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(api.apiKeys.createApiKey, {
+      name: "luxor-bad-key-client",
+      ownerSecret: TEST_OWNER_SECRET,
+    });
+
+    const res = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${rawKey}`,
+        "Content-Type": "application/json",
+        "X-Kubik-Luxor-Key": "bogus-key",
+      },
+      body: JSON.stringify({ provider: "luxor", ttlSeconds: 300 }),
+    });
+    expect(res.status).toBe(502);
+    const body = await res.json();
+    expect(body.error.code).toBe("provider_setup_error");
+    expect(body.error.message).toContain("InvalidAuthTokenError");
+    expect(JSON.stringify(body)).not.toContain("bogus-key");
+    expect(JSON.stringify(body)).not.toContain("lx_shared_env_key");
+    expect(JSON.stringify(body)).not.toContain(
+      "lx_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v",
+    );
+    expect(JSON.stringify(body)).not.toContain(
+      "tk_abcdefghij0123456789abcdefghij",
+    );
+    expect(JSON.stringify(body)).toContain("[REDACTED]");
+    expect(body.error.message).toContain("tk_size");
+    expect(body.error.message).toContain("lx_session_1");
+    expect(factoryCalls).toEqual([{ apiKey: "bogus-key", isByok: true }]);
   });
 });

@@ -67,7 +67,7 @@ export function getApiDocPage(base: string): DocPage {
                 path: "/v1/providers",
                 scope: "any valid kbk_ key",
                 summary:
-                  "List all 4 configured cloud providers, pricing metadata, median latencies, and cooldown state.",
+                  "List all 5 configured cloud providers, pricing metadata, median latencies, and cooldown state.",
               },
               {
                 method: "POST",

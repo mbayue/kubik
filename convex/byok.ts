@@ -31,6 +31,7 @@ export const executeRunWithByok = action({
       instaboxApiKey: v.optional(v.string()),
       boxdApiKey: v.optional(v.string()),
       boxdRegion: v.optional(v.string()),
+      luxorApiKey: v.optional(v.string()),
     }),
   },
   returns: v.id("runs"),
@@ -42,6 +43,7 @@ export const executeRunWithByok = action({
       instaboxApiKey: args.credentials.instaboxApiKey?.trim() || undefined,
       boxdApiKey: args.credentials.boxdApiKey?.trim() || undefined,
       boxdRegion: args.credentials.boxdRegion?.trim() || undefined,
+      luxorApiKey: args.credentials.luxorApiKey?.trim() || undefined,
       byokOnly: true,
     };
 
@@ -58,12 +60,15 @@ export const executeRunWithByok = action({
     if (credentials.boxdApiKey) {
       byokProviders.push("boxd");
     }
+    if (credentials.luxorApiKey) {
+      byokProviders.push("luxor");
+    }
 
     if (byokProviders.length === 0) {
       throw new ConvexError({
         code: "bad_request",
         message:
-          "Provide Daytona, Blaxel, InstaBox, or Boxd credentials to run in BYOK mode.",
+          "Provide Daytona, Blaxel, InstaBox, Boxd, or Luxor credentials to run in BYOK mode.",
       });
     }
 

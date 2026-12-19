@@ -2,6 +2,11 @@
 
 All notable changes to `@kubik-dev/sdk` are documented in this file.
 
+## Unreleased
+
+### Added
+- **Luxor Provider:** Added `luxor` as a fifth real Provider with `ProviderId`, catalog entry, `LUXOR_API_KEY`, `luxorApiKey` credentials and `X-Kubik-Luxor-Key` BYOK header, a `./providers/luxor` export with `@luxorai/sandbox` as an optional peer dependency, and one-shot Runs/Races plus 1h+ Sessions support.
+
 ## 0.3.0 - 2026-12-18
 
 ### Changed
