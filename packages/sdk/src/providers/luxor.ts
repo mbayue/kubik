@@ -321,6 +321,26 @@ async function buildClient(
   }
 }
 
+const ADMITTED_CLOSE_RETRY_DELAYS_MS = [100, 400];
+
+/**
+ * Closes an admitted-but-not-ready sandbox, retrying transient failures so a
+ * billing sandbox is not dropped on the first error. If every attempt fails,
+ * the never-used sandbox is still terminated by Luxor at its `maxDurationMs`.
+ */
+async function closeAdmittedSession(session: LuxorSessionLike): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await closeLuxorSession(session);
+      return;
+    } catch {
+      const delay = ADMITTED_CLOSE_RETRY_DELAYS_MS[attempt];
+      if (delay === undefined) return;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+
 /** Creates a sandbox; on failure closes any admitted-but-not-ready sandbox and the client, then throws classified. */
 async function createLuxorSession(
   client: LuxorClientLike,
@@ -330,7 +350,8 @@ async function createLuxorSession(
     return await client.create(options);
   } catch (error) {
     // An admitted-but-not-ready sandbox bills until closed; close it before reporting the failure.
-    await admittedSessionOf(error)?.close().catch(() => {});
+    const admitted = admittedSessionOf(error);
+    if (admitted) await closeAdmittedSession(admitted);
     closeClientQuietly(client);
     throw classifyLuxorError(error);
   }

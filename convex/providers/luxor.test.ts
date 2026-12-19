@@ -487,6 +487,63 @@ describe("Luxor error classification and cleanup", () => {
     },
   );
 
+  it("retries closing an admitted sandbox when the first close attempts fail", async () => {
+    const admittedClose = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(namedError("UnavailableError"))
+      .mockRejectedValueOnce(namedError("UnavailableError"))
+      .mockResolvedValueOnce(undefined);
+    const admitted: LuxorSessionLike = {
+      ...makeFakeLuxor().session,
+      id: "lx_admitted_flaky",
+      close: admittedClose,
+    };
+    const fake = makeFakeLuxor({
+      create: async () => {
+        throw namedError("WaitReadyFailedError", { session: admitted });
+      },
+    });
+    const adapter = createLuxorAdapter(fake.factory);
+
+    await expect(
+      adapter.create(
+        { runId: "run_flakyclose", attemptNumber: 1, timeoutSeconds: 10 },
+        { luxorApiKey: "lx_user" },
+      ),
+    ).rejects.toMatchObject({ providerId: "luxor", failureClass: "infra" });
+    expect(admittedClose).toHaveBeenCalledTimes(3);
+  });
+
+  it("stops after three close attempts and still throws the original create error", async () => {
+    const admittedClose = vi.fn(async () => {
+      throw namedError("UnavailableError");
+    });
+    const admitted: LuxorSessionLike = {
+      ...makeFakeLuxor().session,
+      id: "lx_admitted_stuck",
+      close: admittedClose,
+    };
+    const fake = makeFakeLuxor({
+      create: async () => {
+        throw namedError("WaitReadyFailedError", { session: admitted });
+      },
+    });
+    const adapter = createLuxorAdapter(fake.factory);
+
+    await expect(
+      adapter.create(
+        { runId: "run_stuckclose", attemptNumber: 1, timeoutSeconds: 10 },
+        { luxorApiKey: "lx_user" },
+      ),
+    ).rejects.toMatchObject({
+      providerId: "luxor",
+      failureClass: "infra",
+      message: expect.stringContaining("WaitReadyFailedError"),
+    });
+    expect(admittedClose).toHaveBeenCalledTimes(3);
+    expect(fake.clientClose).toHaveBeenCalledTimes(1);
+  });
+
   it("closes the client and classifies a create error that admitted nothing", async () => {
     const fake = makeFakeLuxor({
       create: async () => {
