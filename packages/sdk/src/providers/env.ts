@@ -9,6 +9,7 @@ export interface ProviderEnv {
   INSTABOX_API_KEY?: string;
   BOXD_API_KEY?: string;
   BOXD_REGION?: string;
+  LUXOR_API_KEY?: string;
 }
 
 /** Reads `process.env` dynamically without referencing Node-only global types. */

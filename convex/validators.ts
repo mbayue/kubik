@@ -5,6 +5,7 @@ export const providerIdValidator = v.union(
   v.literal("blaxel"),
   v.literal("instabox"),
   v.literal("boxd"),
+  v.literal("luxor"),
 );
 
 export const providerKindValidator = v.literal("real");

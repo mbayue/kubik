@@ -22,20 +22,21 @@ describe("Mission Control tracer bullet", () => {
     vi.useRealTimers();
   });
 
-  it("seeds all four cloud providers cleanly and stays idempotent", async () => {
+  it("seeds all five cloud providers cleanly and stays idempotent", async () => {
     const t = createKubikConvexTest();
 
     await t.mutation(internal.providers.seedProviders, {});
     await t.mutation(internal.providers.seedProviders, {});
 
     const providers = await t.query(api.providers.listProviders, {});
-    expect(providers).toHaveLength(4);
+    expect(providers).toHaveLength(5);
 
     const byId = new Map(providers.map((p) => [p.providerId, p]));
     expect(byId.get("daytona")?.status).toBe("unconfigured");
     expect(byId.get("blaxel")?.status).toBe("healthy");
     expect(byId.get("instabox")?.status).toBe("healthy");
     expect(byId.get("boxd")?.status).toBe("unconfigured");
+    expect(byId.get("luxor")?.status).toBe("unconfigured");
   });
 
   it("executes a command end-to-end on blaxel, streams ordered logs, and releases the sandbox lease", async () => {
@@ -142,6 +143,7 @@ describe("Mission Control tracer bullet", () => {
       "daytona",
       "instabox",
       "boxd",
+      "luxor",
     ]);
 
     const ownerSecret = "runs-test-owner-secret-1";
@@ -163,6 +165,7 @@ describe("Mission Control tracer bullet", () => {
       "daytona",
       "instabox",
       "boxd",
+      "luxor",
     ]);
   });
 });

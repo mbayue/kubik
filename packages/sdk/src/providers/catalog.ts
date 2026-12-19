@@ -66,6 +66,21 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     baselineBootMs: 880,
     baselineExecMs: 200,
   },
+  {
+    id: "luxor",
+    name: "Luxor",
+    kind: "real",
+    capabilities: ["pause", "background", "custom-image"],
+    pricing: {
+      vcpuHourUsd: 0.0504,
+      gbHourUsd: 0.0162,
+      hourlyUsd: 0.0666,
+      billingModel: "allocated",
+    },
+    defaultSize: { vcpu: 1, memoryGb: 1 },
+    baselineBootMs: 3500,
+    baselineExecMs: 230,
+  },
 ];
 
 /** Checks whether a provider has credentials via explicit input or environment fallback. */
@@ -93,6 +108,12 @@ export function isProviderConfiguredWithEnv(
     return Boolean(
       creds?.instaboxApiKey?.trim() ||
         (!creds?.byokOnly && env.INSTABOX_API_KEY?.trim()),
+    );
+  }
+  if (id === "luxor") {
+    return Boolean(
+      creds?.luxorApiKey?.trim() ||
+        (!creds?.byokOnly && env.LUXOR_API_KEY?.trim()),
     );
   }
   return Boolean(

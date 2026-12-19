@@ -446,6 +446,7 @@ const VALID_PROVIDERS = new Set<ProviderId>([
   "blaxel",
   "instabox",
   "boxd",
+  "luxor",
 ]);
 const VALID_RUNTIMES = new Set(["bash", "python", "node"]);
 const VALID_STRATEGIES = new Set(["fastest", "cheapest", "failover_chain"]);

@@ -5,7 +5,7 @@ import type {
 import type { ProviderEnv } from "./providers/env.js";
 
 /** Supported cloud sandbox provider identifiers. */
-export type ProviderId = "daytona" | "blaxel" | "instabox" | "boxd";
+export type ProviderId = "daytona" | "blaxel" | "instabox" | "boxd" | "luxor";
 
 /** Supported workspace routing strategies. */
 export type RoutingStrategy = "fastest" | "cheapest" | "failover_chain";

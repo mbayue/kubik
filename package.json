@@ -42,6 +42,7 @@
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "@insforge/instabox-sdk": "^0.11.0",
     "@kubik-dev/sdk": "workspace:*",
+    "@luxorai/sandbox": "^1.12.3",
     "@sentry/react": "^11.27.0",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",

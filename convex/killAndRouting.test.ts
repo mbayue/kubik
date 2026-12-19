@@ -916,4 +916,128 @@ describe("Ticket 03: Routing Policy, Failover, Cooldown, and Route Preview", () 
     expect(daytona.consecutiveInfraFailures).toBe(0);
     expect(daytona.inCooldown).toBe(false);
   });
+
+  it("routes the default chain to luxor last, fails over to it on a $0 injected fault, and refuses a faulted luxor at $0", async () => {
+    const boxdMock = createMockProviderAdapter("boxd", { configured: true });
+    const luxorMock = createMockProviderAdapter("luxor", { configured: true });
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        adapters: { boxd: boxdMock.adapter, luxor: luxorMock.adapter },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const ownerSecret = "luxor-routing-owner-secret-17";
+
+    const policy = await t.query(api.routing.getRoutingPolicy, { ownerSecret });
+    expect(policy.chain.at(-1)).toBe("luxor");
+    const preview = await t.query(api.routing.getRoutePreview, { ownerSecret });
+    expect(preview.providerId).toBe("boxd");
+    expect(preview.candidates.map((c) => c.providerId)).toEqual([
+      "boxd",
+      "luxor",
+    ]);
+
+    await t.mutation(api.providers.toggleProviderFault, {
+      providerId: "boxd",
+      faultMode: "forceBootError",
+      ownerSecret,
+    });
+    const failoverRunId = await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      runtime: "bash",
+      ownerSecret,
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    expect(boxdMock.createCalls).toBe(0);
+    const failover = await t.query(api.runs.getRunDetail, {
+      runId: failoverRunId,
+      ownerSecret,
+    });
+    expect(failover?.run.status).toBe("succeeded");
+    expect(failover?.run.selectedProvider).toBe("luxor");
+    expect(failover?.attempts.map((a) => a.providerId)).toEqual([
+      "boxd",
+      "luxor",
+    ]);
+    expect(luxorMock.createCalls).toBe(1);
+
+    await t.mutation(api.providers.toggleProviderFault, {
+      providerId: "luxor",
+      faultMode: "forceBootError",
+      ownerSecret,
+    });
+    const pinnedRunId = await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      providerId: "luxor",
+      runtime: "bash",
+      ownerSecret,
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    expect(luxorMock.createCalls).toBe(1);
+    const pinned = await t.query(api.runs.getRunDetail, {
+      runId: pinnedRunId,
+      ownerSecret,
+    });
+    expect(pinned?.run.status).toBe("failed");
+    expect(pinned?.attempts[0].providerId).toBe("luxor");
+    expect(pinned?.attempts[0].failureClass).toBe("infra");
+  });
+
+  it("puts luxor into cooldown after 2 consecutive infra failures and routes around it", async () => {
+    const luxorDesc = PROVIDER_CATALOG.find((p) => p.id === "luxor")!;
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["instabox"],
+        adapters: {
+          luxor: {
+            descriptor: luxorDesc,
+            configured: () => true,
+            async create() {
+              throw new ProviderAdapterError(
+                "luxor",
+                "infra",
+                "Simulated Luxor UnavailableError",
+                503,
+              );
+            },
+            async killByRef() {},
+          },
+        },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const ownerSecret = "luxor-cooldown-owner-secret-18";
+
+    for (let i = 0; i < 2; i += 1) {
+      await t.mutation(api.runs.submitRun, {
+        command: "uname -a",
+        providerId: "luxor",
+        runtime: "bash",
+        ownerSecret,
+      });
+      vi.advanceTimersByTime(100);
+      await t.finishInProgressScheduledFunctions();
+    }
+
+    const providers = await t.query(api.providers.listProviders, {
+      ownerSecret,
+    });
+    const luxor = providers.find((p) => p.providerId === "luxor")!;
+    expect(luxor.consecutiveInfraFailures).toBe(2);
+    expect(luxor.inCooldown).toBe(true);
+    expect(luxor.status).toBe("cooldown");
+
+    await t.mutation(api.routing.updateRoutingPolicy, {
+      strategy: "failover_chain",
+      chain: ["luxor", "instabox"],
+      quickFallbackMs: 2000,
+      ownerSecret,
+    });
+    const preview = await t.query(api.routing.getRoutePreview, { ownerSecret });
+    expect(preview.providerId).toBe("instabox");
+  });
 });

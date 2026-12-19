@@ -1,4 +1,4 @@
-export type ProviderId = "daytona" | "blaxel" | "instabox" | "boxd";
+export type ProviderId = "daytona" | "blaxel" | "instabox" | "boxd" | "luxor";
 export type ProviderKind = "real";
 export type Capability =
   | "ports"
@@ -35,6 +35,7 @@ export interface ProviderCredentials {
   instaboxApiKey?: string;
   boxdApiKey?: string;
   boxdRegion?: string;
+  luxorApiKey?: string;
   byokOnly?: boolean;
 }
 

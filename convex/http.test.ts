@@ -64,7 +64,7 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     });
     expect(okResp.status).toBe(200);
     const okBody = await okResp.json();
-    expect(okBody.providers).toHaveLength(4);
+    expect(okBody.providers).toHaveLength(5);
 
     // Revoking immediately rejects subsequent requests.
     await t.mutation(api.apiKeys.revokeApiKey, {

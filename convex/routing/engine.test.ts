@@ -63,6 +63,17 @@ function makeProvider(
       inCooldown: false,
       cooldownUntil: null,
     },
+    luxor: {
+      providerId: "luxor",
+      name: "Luxor",
+      kind: "real",
+      status: "healthy",
+      hourlyUsd: 0.0666,
+      medianBootMs: 3500,
+      medianExecMs: 230,
+      inCooldown: false,
+      cooldownUntil: null,
+    },
   };
 
   return {
@@ -258,6 +269,66 @@ describe("selectCandidates - failover_chain strategy", () => {
       "boxd",
       "instabox",
     ]);
+  });
+
+  it("falls through the default chain to luxor last when every earlier Provider is unavailable", () => {
+    const providers = [
+      makeProvider({ providerId: "daytona", status: "unconfigured" }),
+      makeProvider({ providerId: "luxor" }),
+      makeProvider({
+        providerId: "blaxel",
+        status: "cooldown",
+        inCooldown: true,
+        cooldownUntil: 1_700_000_060_000,
+      }),
+      makeProvider({ providerId: "instabox", status: "unconfigured" }),
+      makeProvider({ providerId: "boxd" }),
+    ];
+
+    const candidates = selectCandidates({
+      providers,
+      policy: makePolicy({ strategy: "failover_chain" }),
+    });
+
+    expect(candidates.map((c) => c.providerId)).toEqual(["boxd", "luxor"]);
+  });
+});
+
+describe("selectCandidates - luxor in cost and latency strategies", () => {
+  it("routes cheapest to luxor when it undercuts the other configured Providers", () => {
+    const providers = [
+      makeProvider({ providerId: "boxd" }),
+      makeProvider({ providerId: "blaxel" }),
+      makeProvider({ providerId: "luxor", hourlyUsd: 0.02 }),
+    ];
+
+    const candidates = selectCandidates({
+      providers,
+      policy: makePolicy({ strategy: "cheapest" }),
+      expectedSeconds: 3600,
+    });
+
+    expect(candidates[0].providerId).toBe("luxor");
+  });
+
+  it("routes fastest to luxor only when its expected latency wins", () => {
+    const providers = [
+      makeProvider({ providerId: "daytona" }),
+      makeProvider({ providerId: "luxor", medianBootMs: 200, medianExecMs: 100 }),
+    ];
+
+    expect(
+      selectCandidates({ providers, policy: makePolicy() })[0].providerId,
+    ).toBe("luxor");
+    expect(
+      selectCandidates({
+        providers: [
+          makeProvider({ providerId: "daytona" }),
+          makeProvider({ providerId: "luxor" }),
+        ],
+        policy: makePolicy(),
+      })[0].providerId,
+    ).toBe("daytona");
   });
 });
 

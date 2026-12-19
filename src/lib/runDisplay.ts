@@ -147,12 +147,18 @@ export function formatCountdownMs(remainingMs: number): string {
   return `${minutes}m ${String(seconds).padStart(2, "0")}s`;
 }
 
-const REAL_BYOK_PROVIDERS = new Set<ByokProviderId>([
+const REAL_BYOK_PROVIDERS: ReadonlySet<string> = new Set<ByokProviderId>([
   "daytona",
   "blaxel",
   "instabox",
   "boxd",
 ]);
+
+function isByokProviderId(
+  providerId: Doc<"providers">["providerId"],
+): providerId is ByokProviderId {
+  return REAL_BYOK_PROVIDERS.has(providerId);
+}
 
 /** Return whether the target provider should execute using session BYOK keys. */
 export function isByokTarget(
@@ -161,7 +167,7 @@ export function isByokTarget(
 ): boolean {
   return (
     targetProvider !== null &&
-    REAL_BYOK_PROVIDERS.has(targetProvider) &&
+    isByokProviderId(targetProvider) &&
     byokProviders.includes(targetProvider)
   );
 }
