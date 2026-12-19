@@ -71,7 +71,12 @@ function ByokDrawerPanel({
     wasClearConfirmPendingRef.current = false;
     const active = document.activeElement;
     if (active instanceof HTMLElement && active !== document.body) return;
-    clearButtonRef.current?.focus();
+    const clearButton = clearButtonRef.current;
+    if (clearButton && !clearButton.disabled) {
+      clearButton.focus();
+    } else {
+      firstInputRef.current?.focus();
+    }
   }, [clearConfirm.pending]);
 
   useEffect(() => {
