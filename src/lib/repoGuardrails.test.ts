@@ -1,6 +1,7 @@
 // @vitest-environment node
 import fs from "node:fs";
 import path from "node:path";
+import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_MAX_RETRIES,
@@ -284,44 +285,74 @@ describe("repoGuardrails", () => {
   });
 
   it("keeps high-volume logs and ticking countdowns out of live-region announcements", () => {
+    const getAttr = (
+      element: ts.JsxOpeningElement | ts.JsxSelfClosingElement,
+      name: string,
+      sourceFile: ts.SourceFile,
+    ): string | undefined => {
+      for (const property of element.attributes.properties) {
+        if (!ts.isJsxAttribute(property)) continue;
+        if (property.name.getText(sourceFile) !== name) continue;
+        if (property.initializer && ts.isStringLiteral(property.initializer)) {
+          return property.initializer.text;
+        }
+      }
+      return undefined;
+    };
+
     for (const relPath of collectSourceFiles("src")) {
       if (!relPath.endsWith(".tsx")) continue;
       const content = readRepoFile(relPath);
-      for (const match of content.matchAll(
-        /<[A-Za-z][^>]*\brole=(["'])log\1[^>]*>/g,
-      )) {
-        expect(
-          match[0],
-          `${relPath} role="log" must set aria-live="off"`,
-        ).toMatch(/\baria-live=(["'])off\1/);
-      }
-      if (
-        /role=(["'])status\1/.test(content) &&
-        content.includes("{remainingSeconds}")
-      ) {
-        for (const match of content.matchAll(/\{remainingSeconds\}/g)) {
-          const index = match.index ?? 0;
-          const openStart = content.lastIndexOf("<", index);
-          const openEnd = content.indexOf(">", openStart);
-          expect(
-            openStart,
-            `${relPath} countdown must be inside an element`,
-          ).toBeGreaterThanOrEqual(0);
-          expect(
-            openEnd,
-            `${relPath} countdown element must close before its text`,
-          ).toBeGreaterThan(openStart);
-          expect(
-            openEnd,
-            `${relPath} countdown element must close before its text`,
-          ).toBeLessThan(index);
-          const openingTag = content.slice(openStart, openEnd + 1);
-          expect(
-            openingTag,
-            `${relPath} countdown inside role="status" must be aria-hidden`,
-          ).toMatch(/\baria-hidden=(["'])true\1/);
+      const sourceFile = ts.createSourceFile(
+        relPath,
+        content,
+        ts.ScriptTarget.Latest,
+        true,
+        ts.ScriptKind.TSX,
+      );
+      const visit = (
+        node: ts.Node,
+        elementStack: Array<ts.JsxOpeningElement | ts.JsxSelfClosingElement>,
+      ) => {
+        if (ts.isJsxElement(node)) {
+          const opening = node.openingElement;
+          if (getAttr(opening, "role", sourceFile) === "log") {
+            expect(
+              getAttr(opening, "aria-live", sourceFile),
+              `${relPath} role="log" must set aria-live="off"`,
+            ).toBe("off");
+          }
+          const nextStack = [...elementStack, opening];
+          ts.forEachChild(node, (child) => visit(child, nextStack));
+          return;
         }
-      }
+        if (ts.isJsxSelfClosingElement(node)) {
+          if (getAttr(node, "role", sourceFile) === "log") {
+            expect(
+              getAttr(node, "aria-live", sourceFile),
+              `${relPath} role="log" must set aria-live="off"`,
+            ).toBe("off");
+          }
+        }
+        if (
+          ts.isJsxExpression(node) &&
+          node.expression?.getText(sourceFile) === "remainingSeconds"
+        ) {
+          const inStatusRegion = elementStack.some(
+            (element) => getAttr(element, "role", sourceFile) === "status",
+          );
+          if (inStatusRegion) {
+            const countdownElement = elementStack[elementStack.length - 1];
+            expect(
+              countdownElement &&
+                getAttr(countdownElement, "aria-hidden", sourceFile),
+              `${relPath} countdown inside role="status" must be aria-hidden`,
+            ).toBe("true");
+          }
+        }
+        ts.forEachChild(node, (child) => visit(child, elementStack));
+      };
+      visit(sourceFile, []);
     }
   });
 
