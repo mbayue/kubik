@@ -22,7 +22,9 @@ function isFocusableElement(
 export function useConfirmWindow<T>(options: UseConfirmWindowOptions = {}) {
   const resetMs = options.resetMs ?? 5000;
   const [pending, setPending] = useState<T | null>(null);
-  const triggerRef = useRef<HTMLElement | null>(null);
+  const triggersRef = useRef(new Map<T, HTMLElement>());
+  const lastTargetRef = useRef<T | null>(null);
+  const activeAtArmRef = useRef<HTMLElement | null>(null);
   const wasPendingRef = useRef(false);
   const getFallbackFocusRef = useRef(options.getFallbackFocus);
 
@@ -45,12 +47,25 @@ export function useConfirmWindow<T>(options: UseConfirmWindowOptions = {}) {
     }
     if (!wasPendingRef.current) return;
     wasPendingRef.current = false;
-    const trigger = triggerRef.current;
-    triggerRef.current = null;
+    const target = lastTargetRef.current;
+    lastTargetRef.current = null;
+    const activeAtArm = activeAtArmRef.current;
+    activeAtArmRef.current = null;
+    const trigger =
+      target !== null ? (triggersRef.current.get(target) ?? null) : null;
     const active = document.activeElement;
-    if (active instanceof HTMLElement && active !== document.body) return;
+    const focusLost =
+      !(active instanceof HTMLElement) ||
+      active === document.body ||
+      active === trigger ||
+      !isFocusableElement(active);
+    if (!focusLost) return;
     if (isFocusableElement(trigger)) {
       trigger.focus();
+      return;
+    }
+    if (isFocusableElement(activeAtArm) && activeAtArm !== trigger) {
+      activeAtArm.focus();
       return;
     }
     const fallback = getFallbackFocusRef.current?.() ?? null;
@@ -59,12 +74,23 @@ export function useConfirmWindow<T>(options: UseConfirmWindowOptions = {}) {
     }
   }, [pending]);
 
-  const arm = useCallback((target: T, trigger?: HTMLElement | null) => {
-    triggerRef.current =
-      trigger ??
-      (document.activeElement instanceof HTMLElement
+  const registerTrigger = useCallback(
+    (target: T, element: HTMLElement | null) => {
+      if (element) {
+        triggersRef.current.set(target, element);
+      } else {
+        triggersRef.current.delete(target);
+      }
+    },
+    [],
+  );
+
+  const arm = useCallback((target: T) => {
+    lastTargetRef.current = target;
+    activeAtArmRef.current =
+      document.activeElement instanceof HTMLElement
         ? document.activeElement
-        : null);
+        : null;
     setPending(target);
   }, []);
 
@@ -74,5 +100,5 @@ export function useConfirmWindow<T>(options: UseConfirmWindowOptions = {}) {
 
   const isArmed = useCallback((target: T) => pending === target, [pending]);
 
-  return { pending, arm, cancel, isArmed };
+  return { pending, arm, cancel, isArmed, registerTrigger };
 }

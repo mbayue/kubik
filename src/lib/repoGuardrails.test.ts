@@ -288,21 +288,39 @@ describe("repoGuardrails", () => {
       if (!relPath.endsWith(".tsx")) continue;
       const content = readRepoFile(relPath);
       for (const match of content.matchAll(
-        /<[A-Za-z][^>]*\brole="log"[^>]*>/g,
+        /<[A-Za-z][^>]*\brole=(["'])log\1[^>]*>/g,
       )) {
         expect(
           match[0],
           `${relPath} role="log" must set aria-live="off"`,
-        ).toMatch(/\baria-live="off"/);
+        ).toMatch(/\baria-live=(["'])off\1/);
       }
       if (
-        content.includes('role="status"') &&
-        content.includes("remainingSeconds")
+        /role=(["'])status\1/.test(content) &&
+        content.includes("{remainingSeconds}")
       ) {
-        expect(
-          content,
-          `${relPath} countdown inside role="status" must be aria-hidden`,
-        ).toMatch(/aria-hidden="true"[\s\S]{0,400}\{remainingSeconds\}/);
+        for (const match of content.matchAll(/\{remainingSeconds\}/g)) {
+          const index = match.index ?? 0;
+          const openStart = content.lastIndexOf("<", index);
+          const openEnd = content.indexOf(">", openStart);
+          expect(
+            openStart,
+            `${relPath} countdown must be inside an element`,
+          ).toBeGreaterThanOrEqual(0);
+          expect(
+            openEnd,
+            `${relPath} countdown element must close before its text`,
+          ).toBeGreaterThan(openStart);
+          expect(
+            openEnd,
+            `${relPath} countdown element must close before its text`,
+          ).toBeLessThan(index);
+          const openingTag = content.slice(openStart, openEnd + 1);
+          expect(
+            openingTag,
+            `${relPath} countdown inside role="status" must be aria-hidden`,
+          ).toMatch(/\baria-hidden=(["'])true\1/);
+        }
       }
     }
   });
