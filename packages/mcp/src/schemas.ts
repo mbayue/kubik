@@ -9,7 +9,9 @@ import {
 /** Supported Kubik sandbox Provider identifier schema. */
 export const ProviderIdSchema = z
   .enum(PROVIDER_IDS)
-  .describe("Cloud sandbox Provider identifier: daytona, blaxel, instabox, or boxd");
+  .describe(
+    "Cloud sandbox Provider identifier: daytona, blaxel, instabox, boxd, or luxor",
+  );
 
 /** Supported Kubik Routing Policy schema. */
 export const RoutingPolicySchema = z

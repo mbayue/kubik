@@ -337,6 +337,31 @@ describe("kubik-mcp Streamable HTTP transport", () => {
         { daytonaApiKey: "dtn_caller_explicit_123" },
       ]);
 
+      const luxorByokRes = await rawHttpPost(
+        srv.port,
+        {
+          Host: "mcp.example.com",
+          Authorization: "Bearer kbk_external_tenant",
+          "X-Kubik-Luxor-Key": "lx_caller_explicit_456",
+        },
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 21,
+          method: "tools/call",
+          params: {
+            name: "kubik_create_session",
+            arguments: { provider: "luxor", response_format: "json" },
+          },
+        }),
+      );
+      expect(luxorByokRes.status).toBe(200);
+      expect(luxorByokRes.body).not.toContain("lx_caller_explicit_456");
+      expect(seenByok).toEqual([
+        undefined,
+        { daytonaApiKey: "dtn_caller_explicit_123" },
+        { luxorApiKey: "lx_caller_explicit_456" },
+      ]);
+
       // Escaped 1 MiB UTF-8 payload (>2 MiB JSON body) accepted under 6mb jsonLimit
       const oneMibNewlines = "\n".repeat(MAX_INLINE_FILE_WRITE_BYTES);
       const writeRes = await rawHttpPost(

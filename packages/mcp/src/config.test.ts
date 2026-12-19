@@ -66,6 +66,26 @@ describe("kubik-mcp config & redaction", () => {
     ]);
   });
 
+  it("parses luxor in KUBIK_ROUTING_CHAIN and resolves Luxor Standalone and Remote BYOK config", () => {
+    const luxorChain = resolveMcpConfig({
+      KUBIK_MODE: "standalone",
+      KUBIK_ROUTING_CHAIN: "luxor,daytona",
+    });
+    expect(luxorChain.standalonePolicy).toEqual({
+      chain: ["luxor", "daytona"],
+    });
+
+    const standalone = resolveMcpConfig({ LUXOR_API_KEY: "lx_standalone_1" });
+    expect(standalone.mode).toBe("standalone");
+    expect(standalone.knownSecrets).toContain("lx_standalone_1");
+
+    const remoteByok = resolveMcpConfig({
+      KUBIK_API_KEY: "kbk_demo_luxor",
+      KUBIK_BYOK_LUXOR_API_KEY: "lx_remote_byok",
+    });
+    expect(remoteByok.remoteByok).toEqual({ luxorApiKey: "lx_remote_byok" });
+  });
+
   it("isolates ambient provider keys from Remote BYOK unless KUBIK_REMOTE_BYOK=true or KUBIK_BYOK_* is set", () => {
     const remoteAmbientIgnored = resolveMcpConfig({
       KUBIK_API_KEY: "kbk_op_1",

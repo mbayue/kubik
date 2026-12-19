@@ -58,7 +58,11 @@ try {
   const structured = providersJson.structuredContent as {
     providers: Array<{ providerId: string }>;
   };
-  assert.equal(structured.providers.length, 4);
+  assert.equal(structured.providers.length, 5);
+  assert.equal(
+    structured.providers.some((provider) => provider.providerId === "luxor"),
+    true,
+  );
 
   const providersMd = await client.callTool({
     name: "kubik_list_providers",

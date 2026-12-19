@@ -17,6 +17,7 @@ const OPTIONAL_PEERS = [
   "@blaxel/core",
   "@insforge/instabox-sdk",
   "@boxd-sh/sdk",
+  "@luxorai/sandbox",
 ];
 
 function sanitizedChildEnv(): NodeJS.ProcessEnv {
