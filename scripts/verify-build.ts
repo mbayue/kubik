@@ -37,6 +37,7 @@ for (const fontPrefix of [
       /\brel="preload"/i.test(tag) &&
       /\bas="font"/i.test(tag) &&
       /\btype="font\/woff2"/i.test(tag) &&
+      /\bcrossorigin\b/i.test(tag) &&
       hrefPattern.test(tag),
   );
   if (!hasPreload) {

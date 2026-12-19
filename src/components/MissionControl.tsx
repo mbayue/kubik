@@ -757,6 +757,7 @@ export function MissionControl({
 
                 <div
                   role="log"
+                  aria-live="off"
                   aria-label="Streaming terminal logs"
                   className="log-stream-container min-h-56 max-h-96 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-[12px] leading-relaxed"
                 >
@@ -1120,6 +1121,7 @@ export function MissionControl({
 
                   <div
                     role="log"
+                    aria-live="off"
                     aria-label="Session terminal logs"
                     className="log-stream-container min-h-48 max-h-80 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-[12px] leading-relaxed"
                   >

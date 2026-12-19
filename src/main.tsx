@@ -19,16 +19,14 @@ createRoot(document.getElementById("root")!).render(
 
 if (isFrontendSentryEnabled()) {
   const scheduleSentryInit = () => {
-    window.setTimeout(() => {
-      const start = () => {
-        void initFrontendSentry();
-      };
-      if (typeof window.requestIdleCallback === "function") {
-        window.requestIdleCallback(start, { timeout: 2000 });
-      } else {
-        start();
-      }
-    }, 3500);
+    const start = () => {
+      void initFrontendSentry();
+    };
+    if (typeof window.requestIdleCallback === "function") {
+      window.requestIdleCallback(start, { timeout: 2000 });
+    } else {
+      start();
+    }
   };
 
   if (document.readyState === "complete") {

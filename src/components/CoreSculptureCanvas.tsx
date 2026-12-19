@@ -381,17 +381,13 @@ function drawCoreVectors(
       );
     }
 
-    const lightGrain: number[] = [];
-    const darkGrain: number[] = [];
     for (let k = 0; k < 1600; k++) {
       const x = rand() * 408 + 96;
       const yy = y + Math.abs(300 - x) * 0.505 + rand() * 45 - 100;
       const b = rand() * 1.8;
-      const target = rand() < 0.5 ? lightGrain : darkGrain;
-      target.push(x, yy, b);
+      c.fillStyle = rand() < 0.5 ? "#fff5" : "#0003";
+      c.fillRect(x, yy, b, b);
     }
-    drawBatchedDots(c, lightGrain, "#fff5");
-    drawBatchedDots(c, darkGrain, "#0003");
 
     if (layer === 0) {
       c.save();
@@ -530,8 +526,7 @@ export function CoreSculptureCanvas({
       const h = canvas.clientHeight;
       if (w <= 0 || h <= 0) return;
 
-      const maxDim = Math.max(w, h);
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5, 800 / maxDim);
+      const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 1.5));
       const fontsLoaded =
         typeof document === "undefined" ||
         !document.fonts ||
@@ -548,6 +543,7 @@ export function CoreSculptureCanvas({
         prev.theme === theme &&
         prev.fontsLoaded === fontsLoaded
       ) {
+        cancelActiveJob();
         return;
       }
       if (inFlightKey === key) {

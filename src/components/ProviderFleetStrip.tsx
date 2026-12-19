@@ -165,7 +165,11 @@ export function ProviderFleetStrip({
                   aria-label={`${provider.name} cooldown warning`}
                   className="flex items-center justify-between gap-2 rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3 py-2"
                 >
+                  <span className="sr-only">
+                    {provider.name} is in cooldown.
+                  </span>
                   <span
+                    aria-hidden="true"
                     className="tabular-nums font-mono text-[12px] font-medium"
                     style={{ color: "var(--status-warn)" }}
                   >

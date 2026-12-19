@@ -757,6 +757,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
 
                         <div
                           role="log"
+                          aria-live="off"
                           aria-label={`${providerName} streaming logs`}
                           className="log-stream-container min-h-48 max-h-80 flex-1 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-[12px] leading-relaxed"
                         >

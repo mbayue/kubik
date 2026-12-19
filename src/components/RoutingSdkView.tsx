@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   BookOpenIcon,
   CheckIcon,
@@ -98,7 +98,22 @@ export function RoutingSdkView({
     null,
   );
   const revokeConfirm = useConfirmWindow<Id<"apiKeys">>(5000);
+  const revokeButtonRefs = useRef(new Map<Id<"apiKeys">, HTMLButtonElement>());
+  const lastRevokeConfirmKeyRef = useRef<Id<"apiKeys"> | null>(null);
   const [sdkTab, setSdkTab] = useState<"runs" | "sessions">("runs");
+
+  useEffect(() => {
+    if (revokeConfirm.pending !== null) {
+      lastRevokeConfirmKeyRef.current = revokeConfirm.pending;
+      return;
+    }
+    const lastKey = lastRevokeConfirmKeyRef.current;
+    if (lastKey === null) return;
+    lastRevokeConfirmKeyRef.current = null;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== document.body) return;
+    revokeButtonRefs.current.get(lastKey)?.focus();
+  }, [revokeConfirm.pending]);
   const {
     copiedKey: copiedTarget,
     copyError,
@@ -552,6 +567,13 @@ console.log("Exit:", done.command.exitCode);`;
                           </div>
                         ) : (
                           <button
+                            ref={(node) => {
+                              if (node) {
+                                revokeButtonRefs.current.set(apiKey._id, node);
+                              } else {
+                                revokeButtonRefs.current.delete(apiKey._id);
+                              }
+                            }}
                             type="button"
                             className="core-chip-btn min-h-11 sm:min-h-8"
                             disabled={isRevoking}
