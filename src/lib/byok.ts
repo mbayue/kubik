@@ -1,6 +1,11 @@
 const SESSION_BYOK_STORAGE_KEY = "kubik.byok.v1";
 
-export type ByokProviderId = "daytona" | "blaxel" | "instabox" | "boxd";
+export type ByokProviderId =
+  | "daytona"
+  | "blaxel"
+  | "instabox"
+  | "boxd"
+  | "luxor";
 
 export interface SessionByokCredentials {
   daytonaApiKey?: string;
@@ -9,6 +14,7 @@ export interface SessionByokCredentials {
   instaboxApiKey?: string;
   boxdApiKey?: string;
   boxdRegion?: string;
+  luxorApiKey?: string;
 }
 
 function normalizeCredentials(
@@ -20,6 +26,7 @@ function normalizeCredentials(
   const instaboxApiKey = creds.instaboxApiKey?.trim();
   const boxdApiKey = creds.boxdApiKey?.trim();
   const boxdRegion = creds.boxdRegion?.trim();
+  const luxorApiKey = creds.luxorApiKey?.trim();
 
   const normalized: SessionByokCredentials = {};
   if (daytonaApiKey) {
@@ -40,6 +47,9 @@ function normalizeCredentials(
   if (boxdRegion) {
     normalized.boxdRegion = boxdRegion;
   }
+  if (luxorApiKey) {
+    normalized.luxorApiKey = luxorApiKey;
+  }
   return normalized;
 }
 
@@ -50,7 +60,8 @@ function hasAnyCredential(creds: SessionByokCredentials): boolean {
       creds.blaxelWorkspace ||
       creds.instaboxApiKey ||
       creds.boxdApiKey ||
-      creds.boxdRegion,
+      creds.boxdRegion ||
+      creds.luxorApiKey,
   );
 }
 
@@ -90,6 +101,10 @@ export function readSessionByok(): SessionByokCredentials {
         typeof record.boxdApiKey === "string" ? record.boxdApiKey : undefined,
       boxdRegion:
         typeof record.boxdRegion === "string" ? record.boxdRegion : undefined,
+      luxorApiKey:
+        typeof record.luxorApiKey === "string"
+          ? record.luxorApiKey
+          : undefined,
     });
   } catch {
     return {};
@@ -149,6 +164,9 @@ export function getActiveByokProviders(
   }
   if (creds.boxdApiKey?.trim()) {
     active.push("boxd");
+  }
+  if (creds.luxorApiKey?.trim()) {
+    active.push("luxor");
   }
   return active;
 }

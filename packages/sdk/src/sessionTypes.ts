@@ -44,6 +44,7 @@ export interface SessionByokCredentials {
   instaboxApiKey?: string;
   boxdApiKey?: string;
   boxdRegion?: string;
+  luxorApiKey?: string;
 }
 
 /** Persistent session record returned by `/v1/sessions` endpoints. */

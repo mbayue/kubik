@@ -5,10 +5,10 @@ type SentryRuntimeModule = typeof import("@/lib/sentryRuntime");
 let sentryModulePromise: Promise<SentryRuntimeModule | null> | null = null;
 
 export const SENSITIVE_KEY_PATTERN =
-  /api[-_]?key|token|secret|password|authorization|cookie|credential|byok|blaxel|daytona|instabox|boxd/i;
+  /api[-_]?key|token|secret|password|authorization|cookie|credential|byok|blaxel|daytona|instabox|boxd|luxor/i;
 
 const HEADER_REDACT_PATTERN =
-  /^(?:authorization|cookie|set-cookie|x-api-key|x-daytona-.*|x-blaxel-.*|x-instabox-.*|x-boxd-.*|x-kubik-.*)$/i;
+  /^(?:authorization|cookie|set-cookie|x-api-key|x-daytona-.*|x-blaxel-.*|x-instabox-.*|x-boxd-.*|x-luxor-.*|x-kubik-.*)$/i;
 
 function getActiveSessionSecrets(): string[] {
   const creds = readSessionByok();
@@ -18,6 +18,7 @@ function getActiveSessionSecrets(): string[] {
     creds.blaxelWorkspace,
     creds.instaboxApiKey,
     creds.boxdApiKey,
+    creds.luxorApiKey,
   ];
   try {
     const ownerSecret =
@@ -56,11 +57,11 @@ export function scrubSentryString(
     "Bearer [REDACTED]",
   );
   scrubbed = scrubbed.replace(
-    /(?<![A-Za-z0-9])(?:kbk|dtn|bl|ibk|bxd)_[A-Za-z0-9._-]{3,}/g,
+    /(?<![A-Za-z0-9])(?:kbk|dtn|bl|ibk|bxd|lx|tk)_[A-Za-z0-9._-]{3,}/g,
     "[REDACTED]",
   );
   scrubbed = scrubbed.replace(
-    /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|ownerSecret|apiKey|authorization|token|secret)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
+    /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|ownerSecret|apiKey|authorization|token|secret)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
     "$1[REDACTED]$3",
   );
   scrubbed = scrubbed.replace(

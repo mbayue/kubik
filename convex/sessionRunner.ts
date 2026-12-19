@@ -66,6 +66,7 @@ function toProviderCredentials(
     instaboxApiKey?: string;
     boxdApiKey?: string;
     boxdRegion?: string;
+    luxorApiKey?: string;
     byokOnly?: boolean;
   },
 ): ProviderCredentials | undefined {
@@ -77,6 +78,7 @@ function toProviderCredentials(
     instaboxApiKey: input.instaboxApiKey?.trim() || undefined,
     boxdApiKey: input.boxdApiKey?.trim() || undefined,
     boxdRegion: input.boxdRegion?.trim() || undefined,
+    luxorApiKey: input.luxorApiKey?.trim() || undefined,
     byokOnly: input.byokOnly ?? true,
   };
 }

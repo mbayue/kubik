@@ -15,7 +15,7 @@ describe("Frontend Sentry BYOK & API key scrubbing", () => {
     const event = {
       type: undefined,
       message:
-        'Failed action with dtn_secret1234, bl_token9876, ibk_secret5555, bxd_secret4444, kbk_prod1122, Authorization: Bearer header_secret_xyz, and {"daytonaApiKey":"raw-dt","blaxelWorkspace":"ws_sensitive_alpha","instaboxApiKey":"raw-ib","boxdApiKey":"raw-bx"}',
+        'Failed action with dtn_secret1234, bl_token9876, ibk_secret5555, bxd_secret4444, lx_secret_777, tk_legacy_999, kbk_prod1122, Authorization: Bearer header_secret_xyz, and {"daytonaApiKey":"raw-dt","blaxelWorkspace":"ws_sensitive_alpha","instaboxApiKey":"raw-ib","boxdApiKey":"raw-bx","luxorApiKey":"raw-lx"}',
       exception: {
         values: [
           {
@@ -42,12 +42,15 @@ describe("Frontend Sentry BYOK & API key scrubbing", () => {
           cookie: "session=secretcookie",
           "x-kubik-instabox-key": "ibk_hdr_111",
           "x-boxd-token": "bxd_hdr_222",
+          "x-kubik-luxor-key": "lx_hdr_222",
+          "x-luxor-token": "tk_hdr_333",
           "content-type": "application/json",
         },
         query_string: "apiKey=secret_q&provider=daytona",
         data: {
           blaxelApiKey: "bl_token9876",
           blaxelWorkspace: customWorkspace,
+          luxorApiKey: "lx_secret_777",
           command: "uname -a",
         },
       },
@@ -59,6 +62,7 @@ describe("Frontend Sentry BYOK & API key scrubbing", () => {
         route: "/console",
         credentials: {
           daytonaApiKey: "dtn_secret1234",
+          luxorApiKey: "lx_secret_777",
         },
       },
       breadcrumbs: [
@@ -77,6 +81,7 @@ describe("Frontend Sentry BYOK & API key scrubbing", () => {
     const cleaned = scrubSentryEvent(event, [
       "dtn_secret1234",
       "bl_token9876",
+      "lx_secret_777",
       customWorkspace,
     ]);
     const serialized = JSON.stringify(cleaned);
@@ -85,10 +90,15 @@ describe("Frontend Sentry BYOK & API key scrubbing", () => {
     expect(serialized).not.toContain("bl_token9876");
     expect(serialized).not.toContain("ibk_secret5555");
     expect(serialized).not.toContain("bxd_secret4444");
+    expect(serialized).not.toContain("lx_secret_777");
+    expect(serialized).not.toContain("tk_legacy_999");
     expect(serialized).not.toContain("ibk_hdr_111");
     expect(serialized).not.toContain("bxd_hdr_222");
+    expect(serialized).not.toContain("lx_hdr_222");
+    expect(serialized).not.toContain("tk_hdr_333");
     expect(serialized).not.toContain("raw-ib");
     expect(serialized).not.toContain("raw-bx");
+    expect(serialized).not.toContain("raw-lx");
     expect(serialized).not.toContain("kbk_prod1122");
     expect(serialized).not.toContain("header_secret_xyz");
     expect(serialized).not.toContain("raw-dt");
@@ -123,6 +133,12 @@ describe("Frontend Sentry BYOK & API key scrubbing", () => {
     expect(
       scrubSentryString('{"ownerSecret":"secret_owner_val_123456"}'),
     ).toBe('{"ownerSecret":"[REDACTED]"}');
+    expect(scrubSentryString('{"luxorApiKey":"lx_secret_777"}')).toBe(
+      '{"luxorApiKey":"[REDACTED]"}',
+    );
+    expect(scrubSentryString("lx_abc123 and tk_legacy456")).toBe(
+      "[REDACTED] and [REDACTED]",
+    );
     expect(
       scrubSentryString("https://kubik.my.id/?ownerSecret=secret_owner_123"),
     ).toBe("https://kubik.my.id/?ownerSecret=[REDACTED]");

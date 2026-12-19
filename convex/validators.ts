@@ -135,6 +135,7 @@ export const providerCredentialsArgValidator = v.object({
   instaboxApiKey: v.optional(v.string()),
   boxdApiKey: v.optional(v.string()),
   boxdRegion: v.optional(v.string()),
+  luxorApiKey: v.optional(v.string()),
   byokOnly: v.optional(v.boolean()),
 });
 

@@ -184,12 +184,15 @@ describe("kubik-mcp config & redaction", () => {
 
   it("redacts API keys, short/long Bearer headers, JSON/object secret fields, and extra runtime secrets", () => {
     const raw =
-      'Auth failed with Authorization: Bearer secret_token_xyz, short Bearer ab, key kbk_live_987, dtn_abc123, {"daytonaApiKey":"custom-raw-val"}, ?apiKey=query_secret_1';
+      'Auth failed with Authorization: Bearer secret_token_xyz, short Bearer ab, key kbk_live_987, dtn_abc123, lx_abc123, tk_legacy456, {"daytonaApiKey":"custom-raw-val","luxorApiKey":"lx_field_789"}, ?apiKey=query_secret_1';
     const scrubbed = redactSensitiveText(raw, ["custom-raw-val"]);
     expect(scrubbed).not.toContain("secret_token_xyz");
     expect(scrubbed).not.toContain("Bearer ab");
     expect(scrubbed).not.toContain("kbk_live_987");
     expect(scrubbed).not.toContain("dtn_abc123");
+    expect(scrubbed).not.toContain("lx_abc123");
+    expect(scrubbed).not.toContain("tk_legacy456");
+    expect(scrubbed).not.toContain("lx_field_789");
     expect(scrubbed).not.toContain("custom-raw-val");
     expect(scrubbed).not.toContain("query_secret_1");
     expect(scrubbed).toContain("Bearer [REDACTED]");
@@ -198,12 +201,22 @@ describe("kubik-mcp config & redaction", () => {
     const objScrubbed = redactDeep({
       ok: true,
       apiKey: "unprefixed_raw_secret",
-      nested: { token: "tok_val", blaxelWorkspace: "my-ws", safe: "public" },
+      nested: {
+        token: "tok_val",
+        blaxelWorkspace: "my-ws",
+        luxorApiKey: "lx_obj_secret",
+        safe: "public",
+      },
     });
     expect(objScrubbed).toEqual({
       ok: true,
       apiKey: "[REDACTED]",
-      nested: { token: "[REDACTED]", blaxelWorkspace: "[REDACTED]", safe: "public" },
+      nested: {
+        token: "[REDACTED]",
+        blaxelWorkspace: "[REDACTED]",
+        luxorApiKey: "[REDACTED]",
+        safe: "public",
+      },
     });
   });
 });

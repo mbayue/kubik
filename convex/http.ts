@@ -16,7 +16,7 @@ const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
   "Access-Control-Allow-Headers":
-    "Content-Type, Authorization, Idempotency-Key, X-Kubik-Daytona-Key, X-Kubik-Blaxel-Key, X-Kubik-Blaxel-Workspace, X-Kubik-Instabox-Key, X-Kubik-Boxd-Key, X-Kubik-Boxd-Region",
+    "Content-Type, Authorization, Idempotency-Key, X-Kubik-Daytona-Key, X-Kubik-Blaxel-Key, X-Kubik-Blaxel-Workspace, X-Kubik-Instabox-Key, X-Kubik-Boxd-Key, X-Kubik-Boxd-Region, X-Kubik-Luxor-Key",
   "Access-Control-Max-Age": "86400",
 };
 
@@ -77,11 +77,11 @@ function redactHttpErrorMessage(text: string): string {
     "Bearer [REDACTED]",
   );
   scrubbed = scrubbed.replace(
-    /(?<![A-Za-z0-9])(?:kbk|dtn|bl|ibk|bxd)_[A-Za-z0-9._-]{3,}/g,
+    /(?<![A-Za-z0-9])(?:kbk|dtn|bl|ibk|bxd|lx|tk)_[A-Za-z0-9._-]{3,}/g,
     "[REDACTED]",
   );
   scrubbed = scrubbed.replace(
-    /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|ownerSecret|apiKey|authorization|token|secret)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
+    /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|ownerSecret|apiKey|authorization|token|secret)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
     "$1[REDACTED]$3",
   );
   scrubbed = scrubbed.replace(
@@ -335,6 +335,7 @@ function extractByokHeaders(request: Request): ExtractedByok {
   const instaboxApiKey = request.headers.get("x-kubik-instabox-key")?.trim() || undefined;
   const boxdApiKey = request.headers.get("x-kubik-boxd-key")?.trim() || undefined;
   const boxdRegion = request.headers.get("x-kubik-boxd-region")?.trim() || undefined;
+  const luxorApiKey = request.headers.get("x-kubik-luxor-key")?.trim() || undefined;
 
   const hasAnyHeader = Boolean(
     daytonaApiKey ||
@@ -342,7 +343,8 @@ function extractByokHeaders(request: Request): ExtractedByok {
       blaxelWorkspace ||
       instaboxApiKey ||
       boxdApiKey ||
-      boxdRegion,
+      boxdRegion ||
+      luxorApiKey,
   );
 
   const byokProviders: ProviderId[] = [];
@@ -350,6 +352,7 @@ function extractByokHeaders(request: Request): ExtractedByok {
   if (blaxelApiKey && blaxelWorkspace) byokProviders.push("blaxel");
   if (instaboxApiKey) byokProviders.push("instabox");
   if (boxdApiKey) byokProviders.push("boxd");
+  if (luxorApiKey) byokProviders.push("luxor");
 
   if (!hasAnyHeader) {
     return { hasAnyHeader: false, byokProviders: [] };
@@ -365,6 +368,7 @@ function extractByokHeaders(request: Request): ExtractedByok {
       ...(instaboxApiKey ? { instaboxApiKey } : {}),
       ...(boxdApiKey ? { boxdApiKey } : {}),
       ...(boxdRegion ? { boxdRegion } : {}),
+      ...(luxorApiKey ? { luxorApiKey } : {}),
       byokOnly: true,
     },
   };

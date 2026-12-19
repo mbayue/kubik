@@ -2,11 +2,16 @@ import { ConvexError } from "convex/values";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import { env } from "./_generated/server";
 import { getUtcDayKey } from "./guardrails";
 import type {
   ProviderCredentials,
   ProviderRegistry,
 } from "./providers/adapter";
+import {
+  createLuxorAdapter,
+  type ResolvedLuxorCredentials,
+} from "./providers/luxor";
 import {
   PROVIDER_CATALOG,
   resetProviderRegistryForTests,
@@ -40,8 +45,23 @@ function createRegistryWithMockDaytona(
         configured: (creds) => Boolean(creds?.boxdApiKey),
         emittedStdoutLine: opts.emittedStdoutLine,
       },
+      luxor: {
+        configured: (creds) => Boolean(creds?.luxorApiKey),
+        emittedStdoutLine: opts.emittedStdoutLine,
+      },
     },
   });
+}
+
+const mutableEnv = env as Record<string, string | undefined>;
+const ORIGINAL_LUXOR_API_KEY = mutableEnv.LUXOR_API_KEY;
+
+function restoreLuxorEnv(): void {
+  if (ORIGINAL_LUXOR_API_KEY === undefined) {
+    delete mutableEnv.LUXOR_API_KEY;
+  } else {
+    mutableEnv.LUXOR_API_KEY = ORIGINAL_LUXOR_API_KEY;
+  }
 }
 
 describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () => {
@@ -50,6 +70,7 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
   });
 
   afterEach(() => {
+    restoreLuxorEnv();
     resetProviderRegistryForTests();
     vi.useRealTimers();
   });
@@ -439,9 +460,10 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
     await t.finishAllScheduledFunctions(vi.runAllTimers);
   });
 
-  it("passes instabox and boxd BYOK credentials strictly in memory with zero DB or log persistence", async () => {
+  it("passes instabox, boxd and luxor BYOK credentials strictly in memory with zero DB or log persistence", async () => {
     const ibSecret = "ibk_canary_secret_9988";
     const bxSecret = "bxd_canary_secret_7766";
+    const lxSecret = "lx_canary_secret_5544";
 
     setProviderRegistryForTests(createRegistryWithMockDaytona());
 
@@ -463,18 +485,28 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
       ownerSecret,
       credentials: { boxdApiKey: bxSecret, boxdRegion: "fra" },
     });
+    const lxRunId = await t.action(api.byok.executeRunWithByok, {
+      command: "uname -a",
+      runtime: "bash",
+      providerId: "luxor",
+      ownerSecret,
+      credentials: { luxorApiKey: lxSecret },
+    });
 
     await t.finishAllScheduledFunctions(vi.runAllTimers);
 
-    const [ibDetail, bxDetail] = await Promise.all([
+    const [ibDetail, bxDetail, lxDetail] = await Promise.all([
       t.query(api.runs.getRunDetail, { runId: ibRunId, ownerSecret }),
       t.query(api.runs.getRunDetail, { runId: bxRunId, ownerSecret }),
+      t.query(api.runs.getRunDetail, { runId: lxRunId, ownerSecret }),
     ]);
 
     expect(ibDetail?.run.status).toBe("succeeded");
     expect(ibDetail?.run.selectedProvider).toBe("instabox");
     expect(bxDetail?.run.status).toBe("succeeded");
     expect(bxDetail?.run.selectedProvider).toBe("boxd");
+    expect(lxDetail?.run.status).toBe("succeeded");
+    expect(lxDetail?.run.selectedProvider).toBe("luxor");
 
     const dump = await t.run(async (ctx) => {
       const [runs, attempts, runLogs, sandboxLeases, scheduled] =
@@ -490,5 +522,50 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
 
     expect(dump).not.toContain(ibSecret);
     expect(dump).not.toContain(bxSecret);
+    expect(dump).not.toContain(lxSecret);
+  });
+
+  it("refuses a BYOK-only Luxor session boot with only LUXOR_API_KEY set as setup 401 and never spends the shared key", async () => {
+    mutableEnv.LUXOR_API_KEY = "lx_shared_env";
+    const factoryCalls: ResolvedLuxorCredentials[] = [];
+    const luxorAdapter = createLuxorAdapter((creds) => {
+      factoryCalls.push(creds);
+      throw new Error("Should not construct a Luxor client");
+    });
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        adapters: { luxor: luxorAdapter },
+      }),
+    );
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    const plan = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      {
+        source: "sdk",
+        providerId: "luxor",
+        ttlSeconds: 300,
+        isByok: true,
+        byokProviders: ["luxor"],
+        demoOnly: false,
+      },
+    );
+    const boot = await t.action(internal.sessionRunner.bootSession, {
+      sessionId: plan.sessionId,
+      candidateProviders: plan.candidateProviders,
+      quickFallbackMs: plan.quickFallbackMs,
+      ttlSeconds: plan.ttlSeconds,
+      maxTtlSeconds: 3600,
+      credentials: { byokOnly: true },
+    });
+
+    expect(boot).toMatchObject({
+      status: "failed",
+      failureClass: "setup",
+      errorMessage: "LUXOR_API_KEY is not configured",
+    });
+    expect(factoryCalls).toHaveLength(0);
   });
 });

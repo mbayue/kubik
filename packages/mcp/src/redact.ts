@@ -1,8 +1,8 @@
 const SENSITIVE_FIELD_PATTERN =
-  /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi;
+  /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi;
 
 const SENSITIVE_KEY_PATTERN =
-  /^(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken)$/i;
+  /^(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken)$/i;
 
 const SENSITIVE_PARAM_PATTERN =
   /((?:api[-_]?key|token|secret|authorization|ownerSecret)=)([^&\s]+)/gi;
@@ -10,7 +10,7 @@ const SENSITIVE_PARAM_PATTERN =
 const BEARER_PATTERN = /Bearer\s+[A-Za-z0-9._~+/=-]+/gi;
 
 const KEY_PREFIX_PATTERN =
-  /(?<![A-Za-z0-9])(?:kbk|dtn|bl|ibk|bxd)_[A-Za-z0-9._-]{3,}/g;
+  /(?<![A-Za-z0-9])(?:kbk|dtn|bl|ibk|bxd|lx|tk)_[A-Za-z0-9._-]{3,}/g;
 
 function normalizeSecrets(extraSecrets?: readonly string[]): string[] {
   if (!extraSecrets || extraSecrets.length === 0) {
