@@ -1,5 +1,10 @@
 import { ArrowLeftIcon, ArrowUpRightIcon, HomeIcon } from "lucide-react";
-import { isPlainLeftClick, type AppView } from "@/lib/navigation";
+import {
+  WORKSPACE_NAV_ITEMS,
+  isPlainLeftClick,
+  viewToPath,
+  type AppView,
+} from "@/lib/navigation";
 
 export interface NotFoundPageProps {
   pathname: string;
@@ -14,38 +19,29 @@ interface RecoveryRoute {
   description: string;
 }
 
+const ROUTE_DESCRIPTIONS: Record<AppView, string> = {
+  landing:
+    "Interactive Sandbox Router workbench, Route Preview, and live Provider fleet",
+  console: "Live Runs, stateful Sessions, Sandbox Leases, and kill controls",
+  race: "Side-by-side multi-Provider command racing and Routing Policy promotion",
+  routing:
+    "Workspace Routing Policies, API keys, and TypeScript SDK quickstart",
+  docs: "Developer guides covering Routing, Providers, Sessions, HTTP API, SDK, and MCP",
+};
+
 const RECOVERY_ROUTES: ReadonlyArray<RecoveryRoute> = [
   {
     view: "landing",
-    href: "/",
+    href: viewToPath("landing"),
     label: "Overview",
-    description: "Interactive Sandbox Router preview and live provider fleet",
+    description: ROUTE_DESCRIPTIONS.landing,
   },
-  {
-    view: "console",
-    href: "/console",
-    label: "Mission Control",
-    description: "Live Runs, stateful Sessions, Sandbox Leases, and kill controls",
-  },
-  {
-    view: "race",
-    href: "/race",
-    label: "Race Playground",
-    description: "Side-by-side multi-provider command racing and policy promotion",
-  },
-  {
-    view: "routing",
-    href: "/routing",
-    label: "Routing & SDK",
-    description: "Workspace Routing Policies, API keys, and TypeScript SDK quickstart",
-  },
-  {
-    view: "docs",
-    href: "/docs",
-    label: "Docs",
-    description:
-      "Developer guides covering Routing, Providers, Sessions, HTTP API, SDK, and MCP",
-  },
+  ...WORKSPACE_NAV_ITEMS.map((item) => ({
+    view: item.view,
+    href: viewToPath(item.view),
+    label: item.label,
+    description: ROUTE_DESCRIPTIONS[item.view],
+  })),
 ];
 
 function formatRequestedPath(raw: string): string {
@@ -75,8 +71,8 @@ export function NotFoundPage({
           <div className="core-kicker mb-2">404 / Route not found</div>
           <h1 className="core-workspace-h1">Page not found</h1>
           <p className="mt-1.5 max-w-2xl text-[15px] leading-relaxed text-[var(--core-mute)]">
-            No Kubik view matches the requested path. Return to the overview or
-            jump directly to an active workspace.
+            No page matches this path. Return to the overview or open one of the
+            pages below.
           </p>
         </div>
 
@@ -95,27 +91,27 @@ export function NotFoundPage({
           <div className="core-terminal">
             <div className="core-term-head">
               <span>Route diagnostics</span>
-              <span>HTTP 404</span>
+              <span>Unmatched route</span>
             </div>
             <div className="flex flex-col gap-1.5 px-4 py-4 font-mono text-[13px] leading-relaxed">
               <div
                 className="break-all"
                 style={{ color: "var(--terminal-muted)" }}
               >
-                $ GET {displayPath}
+                path: {displayPath}
               </div>
               <div
                 className="break-words"
                 style={{ color: "var(--terminal-err)" }}
               >
-                404 not_found: no matching route on kubik.my.id
+                not_found: no matching page for this path
               </div>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
             <a
-              href="/"
+              href={viewToPath("landing")}
               onPointerEnter={() => {
                 onPrefetchView?.("landing");
               }}
@@ -159,10 +155,10 @@ export function NotFoundPage({
         >
           <div className="core-panel-head">
             <h2 id="not-found-routes-heading" className="core-panel-title">
-              Available workspaces
+              Available pages
             </h2>
             <span className="font-mono text-[12px] text-[var(--core-mute)]">
-              {RECOVERY_ROUTES.length} routes
+              {RECOVERY_ROUTES.length} pages
             </span>
           </div>
 

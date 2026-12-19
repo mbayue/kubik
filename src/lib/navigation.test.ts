@@ -20,7 +20,9 @@ describe("navigation & NotFoundPage", () => {
     expect(parsePathToView("/docs")).toBe("docs");
     expect(parsePathToView("/docs/")).toBe("docs");
     expect(parsePathToView("/docs/mcp")).toBe("docs");
+    expect(parsePathToView("/Docs/mcp")).toBe("docs");
     expect(parsePathToView("/docs/does-not-exist")).toBe("docs");
+    expect(parsePathToView("/DOCS/does-not-exist")).toBe("docs");
 
     for (const unknown of [
       "/unknown",
@@ -58,12 +60,19 @@ describe("navigation & NotFoundPage", () => {
     expect(markup).toContain('id="main-content"');
     expect(markup).toContain("404 / Route not found");
     expect(markup).toContain("Page not found");
+    expect(markup).toContain("Unmatched route");
+    expect(markup).toContain("Available pages");
+    expect(markup).toContain("path: /missing/route");
+    expect(markup).toContain("not_found: no matching page for this path");
     expect(markup).toContain("/missing/route");
     expect(markup).toContain('href="/"');
     expect(markup).toContain('href="/console"');
     expect(markup).toContain('href="/race"');
     expect(markup).toContain('href="/routing"');
     expect(markup).toContain('href="/docs"');
+    expect(markup).not.toContain("HTTP 404");
+    expect(markup).not.toContain("kubik.my.id");
+    expect(markup).not.toContain("Kubik view");
     expect(markup).not.toContain("\u2014");
     expect(markup).not.toContain("transition-all");
   });
