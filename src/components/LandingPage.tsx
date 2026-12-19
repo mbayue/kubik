@@ -237,10 +237,26 @@ export function LandingPage({
     return submittedRunId ?? runs?.[0]?._id ?? null;
   }, [runs, submittedRunId]);
 
+  const activeRunSummary = useMemo(
+    () =>
+      activeRunId
+        ? (runs?.find((run) => run._id === activeRunId) ?? null)
+        : null,
+    [activeRunId, runs],
+  );
+
+  const shouldSubscribeRunDetail = Boolean(
+    activeRunId && (outputOpen || submittedRunId !== null),
+  );
+
   const { data: runDetail } = useStableQuery(
     api.runs.getRunDetail,
-    activeRunId ? { runId: activeRunId, ownerSecret } : "skip",
+    shouldSubscribeRunDetail && activeRunId
+      ? { runId: activeRunId, ownerSecret }
+      : "skip",
   );
+
+  const activeRunStatus = runDetail?.run.status ?? activeRunSummary?.status;
 
   const isViewingSubmittedRun = Boolean(
     submittedRunId && runDetail && runDetail.run._id === submittedRunId,
@@ -251,7 +267,7 @@ export function LandingPage({
     isActiveRunStatus(runDetail.run.status),
   );
   const isAnyRunActive = Boolean(
-    runDetail && isActiveRunStatus(runDetail.run.status),
+    activeRunStatus && isActiveRunStatus(activeRunStatus),
   );
 
   const activePolicyMeta =
@@ -593,6 +609,9 @@ const result = await kubik.run({
                 </b>
                 <input
                   type="text"
+                  name="command"
+                  autoComplete="off"
+                  spellCheck={false}
                   aria-label="Sandbox command"
                   value={command}
                   onChange={(event) => {
@@ -638,6 +657,7 @@ const result = await kubik.run({
               )}
 
               <div
+                role="status"
                 className="core-result tabular-nums"
                 aria-label="Live route preview"
                 aria-live="polite"
@@ -741,10 +761,10 @@ const result = await kubik.run({
                     ) : (
                       <>
                         Live output
-                        {runDetail && (
+                        {activeRunStatus && (
                           <span className="hidden sm:inline">
                             {" "}
-                            ({runDetail.run.status.replace("_", " ")})
+                            ({activeRunStatus.replace("_", " ")})
                           </span>
                         )}
                       </>
@@ -803,6 +823,7 @@ const result = await kubik.run({
               {/* Collapsible / Auto-opening Live Sandbox Output Stream */}
               {outputOpen && (
                 <div
+                  role="region"
                   aria-label="Live sandbox output"
                   className="mt-3 overflow-hidden rounded-[8px] border border-white/10"
                   style={{
@@ -860,13 +881,13 @@ const result = await kubik.run({
                           onClick={() => {
                             void handleKillActiveRun(runDetail.run._id);
                           }}
-                          className="inline-flex min-h-11 items-center gap-1 rounded-[4px] border border-[var(--terminal-err)] px-2.5 text-[12px] font-semibold text-[var(--terminal-err)] transition-colors hover:bg-[var(--terminal-err)]/15 sm:min-h-7"
+                          className="inline-flex min-h-11 items-center gap-1 rounded-[4px] border border-[var(--terminal-err)] px-2.5 text-[12px] font-semibold text-[var(--terminal-err)] transition-colors hover:bg-[var(--terminal-err)]/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white sm:min-h-7"
                         >
                           <OctagonXIcon
                             className="h-3.5 w-3.5"
                             aria-hidden="true"
                           />
-                          <span>{killing ? "Killing..." : "Kill run"}</span>
+                          <span>{killing ? "Killing…" : "Kill run"}</span>
                         </button>
                       )}
                       <a
@@ -882,7 +903,7 @@ const result = await kubik.run({
                           event.preventDefault();
                           onNavigate("console");
                         }}
-                        className="inline-flex min-h-11 items-center gap-1 rounded-[4px] border border-white/20 px-2.5 text-[12px] text-[var(--terminal-fg)] no-underline transition-colors hover:border-white/40 hover:bg-white/10 sm:min-h-7"
+                        className="inline-flex min-h-11 items-center gap-1 rounded-[4px] border border-white/20 px-2.5 text-[12px] text-[var(--terminal-fg)] no-underline transition-colors hover:border-white/40 hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white sm:min-h-7"
                       >
                         <span>Console</span>
                         <ArrowUpRightIcon
@@ -895,6 +916,7 @@ const result = await kubik.run({
 
                   {killError && (
                     <div
+                      role="alert"
                       className="border-b border-white/10 px-3.5 py-2 text-[12px]"
                       style={{ color: "var(--terminal-err)" }}
                     >
@@ -902,7 +924,7 @@ const result = await kubik.run({
                     </div>
                   )}
 
-                  <div className="log-stream-container min-h-28 max-h-48 overflow-y-auto px-3.5 py-2.5 font-mono text-[12px] leading-relaxed">
+                  <div className="log-stream-container min-h-28 max-h-48 overflow-y-auto overscroll-contain px-3.5 py-2.5 font-mono text-[12px] leading-relaxed">
                     {runs === undefined ? (
                       <div className="flex flex-col gap-2">
                         <Skeleton className="h-3.5 w-3/4 bg-white/15" />
@@ -938,7 +960,7 @@ const result = await kubik.run({
                           >
                             [{entry.stream}]
                           </span>
-                          <span className="whitespace-pre-wrap">
+                          <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
                             {entry.text}
                           </span>
                         </div>
@@ -1172,7 +1194,43 @@ const result = await kubik.run({
         className="border-b border-[var(--core-line)]"
       >
         <div className="core-wrap grid grid-cols-1 gap-10 py-16 lg:grid-cols-12 lg:items-start lg:py-20">
-          <div className="order-2 min-w-0 overflow-hidden rounded-[8px] border border-[var(--core-line)] bg-[var(--core-surface)] lg:order-1 lg:col-span-7">
+          <div className="flex min-w-0 flex-col gap-4 lg:order-2 lg:col-span-5">
+            <div className="core-kicker mb-0">02 / Parallel racing</div>
+            <h2 className="font-display text-3xl leading-[1.06] font-[550] tracking-[-0.04em] [text-wrap:balance] text-[var(--core-fg)] sm:text-4xl">
+              Compare cold boots side by side
+            </h2>
+            <p className="text-[15px] leading-relaxed text-[var(--core-mute)]">
+              Dispatch identical commands across Daytona, Blaxel, InstaBox, and
+              Boxd concurrently. Compare stacked boot and execution latency
+              bars alongside cost, then promote the winner straight into your
+              routing policy.
+            </p>
+            <div className="pt-1">
+              <a
+                href="/race"
+                onPointerEnter={() => {
+                  onPrefetchView?.("race");
+                }}
+                onFocus={() => {
+                  onPrefetchView?.("race");
+                }}
+                onClick={(event) => {
+                  if (!isPlainLeftClick(event)) return;
+                  event.preventDefault();
+                  onNavigate("race");
+                }}
+                className="core-btn-secondary"
+              >
+                <span>Open Race Playground</span>
+                <ArrowUpRightIcon
+                  className="h-4 w-4 text-[var(--core-accent)]"
+                  aria-hidden="true"
+                />
+              </a>
+            </div>
+          </div>
+
+          <div className="min-w-0 overflow-hidden rounded-[8px] border border-[var(--core-line)] bg-[var(--core-surface)] lg:order-1 lg:col-span-7">
             <div className="tabular-nums flex items-center justify-between gap-2 border-b border-[var(--core-line)] px-4 py-3">
               <h3 className="font-mono text-[12px] font-bold tracking-[0.08em] text-[var(--core-accent)] uppercase">
                 Curated race workloads
@@ -1234,42 +1292,6 @@ const result = await kubik.run({
                   runtime side by side.
                 </span>
               )}
-            </div>
-          </div>
-
-          <div className="order-1 flex min-w-0 flex-col gap-4 lg:order-2 lg:col-span-5">
-            <div className="core-kicker mb-0">02 / Parallel racing</div>
-            <h2 className="font-display text-3xl leading-[1.06] font-[550] tracking-[-0.04em] [text-wrap:balance] text-[var(--core-fg)] sm:text-4xl">
-              Compare cold boots side by side
-            </h2>
-            <p className="text-[15px] leading-relaxed text-[var(--core-mute)]">
-              Dispatch identical commands across Daytona, Blaxel, InstaBox, and
-              Boxd concurrently. Compare stacked boot and execution latency
-              bars alongside cost, then promote the winner straight into your
-              routing policy.
-            </p>
-            <div className="pt-1">
-              <a
-                href="/race"
-                onPointerEnter={() => {
-                  onPrefetchView?.("race");
-                }}
-                onFocus={() => {
-                  onPrefetchView?.("race");
-                }}
-                onClick={(event) => {
-                  if (!isPlainLeftClick(event)) return;
-                  event.preventDefault();
-                  onNavigate("race");
-                }}
-                className="core-btn-secondary"
-              >
-                <span>Open Race Playground</span>
-                <ArrowUpRightIcon
-                  className="h-4 w-4 text-[var(--core-accent)]"
-                  aria-hidden="true"
-                />
-              </a>
             </div>
           </div>
         </div>
@@ -1351,7 +1373,7 @@ const result = await kubik.run({
                 onClick={() => {
                   void handleCopySdkSnippet();
                 }}
-                className="inline-flex min-h-9 items-center gap-1.5 rounded-[5px] border border-white/25 bg-transparent px-3 text-[13px] text-[var(--terminal-fg)] transition-colors hover:border-white/45 hover:bg-white/10"
+                className="core-term-btn"
               >
                 {copiedSdk ? (
                   <CheckIcon className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1364,6 +1386,7 @@ const result = await kubik.run({
 
             {copyError && (
               <div
+                role="alert"
                 className="border-b border-white/10 px-4 py-2 text-[13px]"
                 style={{ color: "var(--terminal-err)" }}
               >
@@ -1371,7 +1394,7 @@ const result = await kubik.run({
               </div>
             )}
 
-            <pre className="overflow-x-auto p-4 font-mono text-[13px] leading-relaxed">
+            <pre className="overflow-x-auto overscroll-x-contain p-4 font-mono text-[13px] leading-relaxed">
               <code>{sdkSnippet}</code>
             </pre>
           </div>

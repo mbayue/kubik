@@ -131,6 +131,7 @@ export function QuickRunBar({
         </div>
 
         <div
+          role="status"
           aria-label="Live route preview"
           aria-live="polite"
           className="tabular-nums flex flex-wrap items-center gap-2 font-mono text-[12px] text-[var(--core-mute)]"
@@ -245,6 +246,9 @@ export function QuickRunBar({
           </b>
           <input
             type="text"
+            name="command"
+            autoComplete="off"
+            spellCheck={false}
             aria-label="Sandbox command"
             value={command}
             onChange={(event) => {
@@ -274,7 +278,7 @@ export function QuickRunBar({
             >
               <path d="M6 5v14l12-7Z" fill="currentColor" />
             </svg>
-            <span>{submitting ? "Submitting..." : "Execute run"}</span>
+            <span>{submitting ? "Submitting…" : "Execute run"}</span>
           </button>
         </form>
 

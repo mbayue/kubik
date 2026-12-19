@@ -49,7 +49,7 @@ function formatRequestedPath(raw: string): string {
   if (trimmed.length <= 120) {
     return trimmed;
   }
-  return `${trimmed.slice(0, 117)}...`;
+  return `${trimmed.slice(0, 117)}…`;
 }
 
 /** Dedicated Core Print-Lab 404 Not Found recovery view for unknown SPA routes. */

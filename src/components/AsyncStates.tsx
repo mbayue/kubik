@@ -163,8 +163,8 @@ export function ConnectionStatusBanner() {
   const label = !network.isOnline
     ? "Offline mode. Live updates will resume once connected."
     : network.isReconnecting
-      ? "Reconnecting to live control plane..."
-      : "Slow connection detected. Waiting for live state...";
+      ? "Reconnecting to live control plane…"
+      : "Slow connection detected. Waiting for live state…";
 
   return (
     <div
@@ -237,7 +237,7 @@ export function EmptyState({
 /** Delayed subtle refresh badge rendered inside fixed panel headers without shifting layout. */
 export function InlineRefreshingHint({
   active,
-  label = "Updating...",
+  label = "Updating…",
 }: {
   active: boolean;
   label?: string;
@@ -320,7 +320,7 @@ export function RoutingPolicySkeleton() {
 /** Layout-matched Route Preview skeleton reserving header badges and 4 candidate rows. */
 export function RoutePreviewSkeleton() {
   return (
-    <div aria-label="Route preview loading" className="core-panel">
+    <div role="status" aria-label="Route preview loading" className="core-panel">
       <div className="core-panel-head">
         <div className="flex flex-wrap items-center gap-2.5">
           <h2 className="core-panel-title">Route preview</h2>

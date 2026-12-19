@@ -82,6 +82,9 @@ function DocsNavPanel({
         />
         <Input
           id={inputId}
+          name="docsFilter"
+          autoComplete="off"
+          spellCheck={false}
           value={searchQuery}
           onChange={(event) => onSearchChange(event.target.value)}
           onKeyDown={(event) => {
@@ -250,7 +253,7 @@ function DocsCodeBlock({
         <button
           type="button"
           className="core-term-btn"
-          aria-label={`Copy ${block.title}`}
+          aria-label={isCopied ? `Copied ${block.title}` : `Copy ${block.title}`}
           onClick={() => {
             void onCopy(blockKey, displayCode);
           }}
@@ -264,7 +267,7 @@ function DocsCodeBlock({
         </button>
       </div>
 
-      <pre className="overflow-x-auto p-4 font-mono text-[13px] leading-relaxed">
+      <pre className="overflow-x-auto overscroll-x-contain p-4 font-mono text-[13px] leading-relaxed">
         <code>{displayCode}</code>
       </pre>
     </div>
@@ -453,7 +456,7 @@ export function DocsPage({
             <div className="core-panel-head">
               <span className="core-panel-title">{block.caption}</span>
             </div>
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto overscroll-x-contain">
               <table className="w-full min-w-[520px] border-collapse text-left text-[13px]">
                 <thead>
                   <tr className="border-b border-[var(--core-line)] bg-[var(--core-paper)]">
@@ -662,7 +665,7 @@ export function DocsPage({
       </div>
 
       <div className="grid grid-cols-1 items-start gap-8 md:grid-cols-[220px_minmax(0,1fr)] xl:grid-cols-[240px_minmax(0,1fr)_200px]">
-        <aside className="sticky top-28 hidden max-h-[calc(100dvh-8rem)] overflow-y-auto pr-2 md:block">
+        <aside className="sticky top-28 hidden max-h-[calc(100dvh-8rem)] overflow-y-auto overscroll-contain p-1 pr-2 md:block">
           <DocsNavPanel
             pages={pages}
             activeSlug={activePage.slug}
@@ -749,7 +752,7 @@ export function DocsPage({
 
         <aside
           aria-label="On this page"
-          className="sticky top-28 hidden max-h-[calc(100dvh-8rem)] overflow-y-auto border-l border-[var(--core-line)] pl-4 xl:block"
+          className="sticky top-28 hidden max-h-[calc(100dvh-8rem)] overflow-y-auto overscroll-contain border-l border-[var(--core-line)] py-1 pr-1 pl-4 xl:block"
         >
           <span className="font-mono text-[11px] font-bold tracking-[0.08em] text-[var(--core-mute)] uppercase">
             On this page

@@ -19,11 +19,19 @@ createRoot(document.getElementById("root")!).render(
 
 if (isFrontendSentryEnabled()) {
   const scheduleSentryInit = () => {
-    void initFrontendSentry();
+    const start = () => {
+      void initFrontendSentry();
+    };
+    if (typeof window.requestIdleCallback === "function") {
+      window.requestIdleCallback(start, { timeout: 2000 });
+    } else {
+      start();
+    }
   };
-  if (typeof window.requestIdleCallback === "function") {
-    window.requestIdleCallback(scheduleSentryInit, { timeout: 2000 });
+
+  if (document.readyState === "complete") {
+    scheduleSentryInit();
   } else {
-    window.setTimeout(scheduleSentryInit, 0);
+    window.addEventListener("load", scheduleSentryInit, { once: true });
   }
 }

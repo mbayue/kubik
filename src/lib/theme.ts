@@ -21,6 +21,14 @@ export function applyTheme(theme: KubikTheme): void {
     root.classList.remove("dark");
   }
 
+  const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+  if (themeColorMeta) {
+    themeColorMeta.setAttribute(
+      "content",
+      theme === "dark" ? "#0d1017" : "#f7f7f2",
+    );
+  }
+
   try {
     localStorage.setItem(STORAGE_KEY, theme);
   } catch {

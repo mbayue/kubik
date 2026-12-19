@@ -323,6 +323,7 @@
   font-weight: 550;
   font-size: clamp(62px, 6.45vw, 118px);
   color: var(--core-fg);
+  text-wrap: balance;
 }
 
 .core-h1 span {
@@ -792,6 +793,7 @@
   line-height: 1.04;
   letter-spacing: -0.045em;
   color: var(--core-fg);
+  text-wrap: balance;
 }
 
 .core-panel {

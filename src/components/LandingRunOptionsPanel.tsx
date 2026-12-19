@@ -62,6 +62,7 @@ export function LandingRunOptionsPanel({
 }: LandingRunOptionsPanelProps) {
   return (
     <div
+      role="region"
       aria-label="Run options"
       className="mt-3 flex flex-col gap-3 rounded-[8px] border border-[var(--core-line)] bg-[var(--core-surface)] p-3.5 text-[13px]"
     >

@@ -53,12 +53,23 @@ function rng(seed: number): () => number {
   };
 }
 
-function sat(v: number): number {
-  return Math.max(0, Math.min(1, v));
-}
-
 function mix(a: number, b: number, t: number): number {
   return a + (b - a) * t;
+}
+
+function drawBatchedDots(
+  c: CanvasRenderingContext2D,
+  dots: readonly number[],
+  color: string,
+): void {
+  if (dots.length === 0) return;
+  c.fillStyle = color;
+  c.beginPath();
+  for (let i = 0; i < dots.length; i += 3) {
+    const size = dots[i + 2];
+    c.rect(dots[i], dots[i + 1], size, size);
+  }
+  c.fill();
 }
 
 function path(
@@ -116,78 +127,99 @@ function grad(
   return g;
 }
 
-function freeze(c: CanvasRenderingContext2D): () => void {
-  const copy = document.createElement("canvas");
-  copy.width = c.canvas.width;
-  copy.height = c.canvas.height;
-  const copyCtx = copy.getContext("2d");
-  if (copyCtx) {
-    copyCtx.drawImage(c.canvas, 0, 0);
-  }
-  return () => {
-    c.save();
-    c.resetTransform();
-    c.clearRect(0, 0, copy.width, copy.height);
-    c.drawImage(copy, 0, 0);
-    c.restore();
-  };
+interface DitherLut {
+  lutR: Uint8Array;
+  lutG: Uint8Array;
+  lutB: Uint8Array;
 }
 
-function dither(
-  c: CanvasRenderingContext2D,
-  colors: readonly Rgb[],
+function createDitherLut(colors: readonly Rgb[]): DitherLut {
+  const maxStop = colors.length - 1;
+  const maxIdx = colors.length - 2;
+  const lutR = new Uint8Array(256);
+  const lutG = new Uint8Array(256);
+  const lutB = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) {
+    const t = (i / 255) * maxStop;
+    const n = t < maxIdx ? t | 0 : maxIdx;
+    const f = t - n;
+    const c0 = colors[n];
+    const c1 = colors[n + 1];
+    lutR[i] = Math.round(mix(c0[0], c1[0], f));
+    lutG[i] = Math.round(mix(c0[1], c1[1], f));
+    lutB[i] = Math.round(mix(c0[2], c1[2], f));
+  }
+  return { lutR, lutG, lutB };
+}
+
+function ditherRowRange(
+  pixels: Uint8ClampedArray,
+  w: number,
+  startY: number,
+  endY: number,
   size: number,
   amount: number,
   grain: number,
-): void {
-  const { width: w, height: h } = c.canvas;
-  if (w <= 0 || h <= 0) return;
+  lut: DitherLut,
+  seedInput: number,
+): number {
+  const { lutR, lutG, lutB } = lut;
+  const paperR = lutR[255];
+  const paperG = lutG[255];
+  const paperB = lutB[255];
+  const invSize = 1 / size;
+  const inv255 = 1 / 255;
+  const w2 = w * 2;
+  let seed = seedInput >>> 0;
 
-  const frame = c.getImageData(0, 0, w, h);
-  const pixels = frame.data;
-  const rand = rng(514);
-  const lut = Array.from({ length: 256 }, (_, i) => {
-    const t = (i / 255) * (colors.length - 1);
-    const n = Math.min(Math.floor(t), colors.length - 2);
-    return colors[n].map((v, k) => mix(v, colors[n + 1][k], t - n));
-  });
-
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const i = (y * w + x) * 4;
-      const a = pixels[i] / 255;
-      const u = (((x + y * 0.33) / size) % 1) - 0.5;
-      const v = (((y - x * 0.33 + w * 2) / size) % 1) - 0.5;
-      const t = sat(
+  for (let y = startY; y < endY; y++) {
+    const y033 = y * 0.33;
+    const yPlusW2 = y + w2;
+    let i = y * w * 4;
+    for (let x = 0; x < w; x++, i += 4) {
+      const rVal = pixels[i];
+      if (rVal === 255) {
+        pixels[i] = paperR;
+        pixels[i + 1] = paperG;
+        pixels[i + 2] = paperB;
+        continue;
+      }
+      const a = rVal * inv255;
+      const oneMinusA = 1 - a;
+      const uRaw = (x + y033) * invSize;
+      const u = uRaw - Math.floor(uRaw) - 0.5;
+      const vRaw = (yPlusW2 - x * 0.33) * invSize;
+      const v = vRaw - Math.floor(vRaw) - 0.5;
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const randVal = seed / 4294967296;
+      const ramp5 = oneMinusA * 5 < 1 ? oneMinusA * 5 : 1;
+      const ramp7 = oneMinusA * 7 < 1 ? oneMinusA * 7 : 1;
+      let t =
         a +
-          (a >= (u * u + v * v) * 2.85 ? 1 - a : -a) *
-            amount *
-            Math.min(1, 5 * (1 - a)) +
-          (rand() - 0.5) * grain * Math.min(1, 7 * (1 - a)),
-      );
-      const col = lut[Math.round(t * 255)];
-      pixels[i] = col[0];
-      pixels[i + 1] = col[1];
-      pixels[i + 2] = col[2];
+        (a >= (u * u + v * v) * 2.85 ? oneMinusA : -a) * amount * ramp5 +
+        (randVal - 0.5) * grain * ramp7;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const idx = (t * 255 + 0.5) | 0;
+      pixels[i] = lutR[idx];
+      pixels[i + 1] = lutG[idx];
+      pixels[i + 2] = lutB[idx];
     }
   }
 
-  c.putImageData(frame, 0, 0);
+  return seed;
 }
 
-function drawCore(
+function drawCoreVectors(
   c: CanvasRenderingContext2D,
   w: number,
   h: number,
-  dpr: number,
   active: CoreActiveLayer,
-  theme: KubikTheme,
-): (t: number) => void {
+): { size: number; s: number; x0: number; y0: number } {
   const size = Math.min(w, h);
   const s = size / 600;
   const x0 = (w - size) / 2;
   const y0 = (h - size) / 2;
-  const palette = CORE_PALETTES[theme];
 
   c.save();
   c.translate(x0, y0);
@@ -197,15 +229,20 @@ function drawCore(
   c.fillStyle = "#fff";
   c.fillRect(-800, -800, 2400, 2400);
 
+  const lightDots: number[] = [];
+  const darkDots: number[] = [];
   for (let i = 0; i < 7200; i++) {
     const x = rand() * 540 + 30;
     const y = rand() * 520 + 28;
     const r = Math.hypot((x - 298) * 0.88, y - 290);
     if (r > 285 || rand() > 0.12 + (260 - r) / 240) continue;
-    c.fillStyle = rand() > 0.8 ? "#777" : "#bbb";
+    const isDark = rand() > 0.8;
     const a = rand() * 2.8;
-    c.fillRect(x, y, a, a);
+    const target = isDark ? darkDots : lightDots;
+    target.push(x, y, a);
   }
+  drawBatchedDots(c, lightDots, "#bbb");
+  drawBatchedDots(c, darkDots, "#777");
 
   c.save();
   c.translate(300, 464);
@@ -364,11 +401,27 @@ function drawCore(
   }
 
   c.restore();
-  dither(c, palette.ditherColors, Math.max(2.8, 4.2 * s) * dpr, 0.62, 0.055);
-  const restore = freeze(c);
+  return { size, s, x0, y0 };
+}
+
+function createOverlayRenderer(
+  c: CanvasRenderingContext2D,
+  workCanvas: HTMLCanvasElement,
+  s: number,
+  x0: number,
+  y0: number,
+  active: CoreActiveLayer,
+  theme: KubikTheme,
+): (t: number) => void {
+  const palette = CORE_PALETTES[theme];
 
   return (t: number) => {
-    restore();
+    c.save();
+    c.resetTransform();
+    c.clearRect(0, 0, workCanvas.width, workCanvas.height);
+    c.drawImage(workCanvas, 0, 0);
+    c.restore();
+
     c.save();
     c.translate(x0, y0);
     c.scale(s, s);
@@ -453,18 +506,32 @@ export function CoreSculptureCanvas({
     if (!container || !canvas) return;
 
     let disposed = false;
+    let rafId = 0;
+    let jobId = 0;
+    let inFlightKey: string | null = null;
+    let fontTimerId: number | null = null;
 
-    const paint = () => {
+    const cancelActiveJob = () => {
+      jobId += 1;
+      inFlightKey = null;
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const startPaint = () => {
       if (disposed) return;
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
       if (w <= 0 || h <= 0) return;
 
-      const dpr = Math.min(window.devicePixelRatio || 1, 2, 2200 / w);
+      const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 1.5));
       const fontsLoaded =
         typeof document === "undefined" ||
         !document.fonts ||
         document.fonts.status === "loaded";
+      const key = `${w}x${h}@${dpr}:${activeLayer}:${theme}:${fontsLoaded}`;
       const prev = lastPaintRef.current;
       if (
         perFrameRef.current !== null &&
@@ -476,47 +543,161 @@ export function CoreSculptureCanvas({
         prev.theme === theme &&
         prev.fontsLoaded === fontsLoaded
       ) {
+        cancelActiveJob();
+        return;
+      }
+      if (inFlightKey === key) {
         return;
       }
 
-      const ctx = canvas.getContext("2d", { willReadFrequently: true });
-      if (!ctx) return;
+      cancelActiveJob();
+      const myJobId = jobId;
+      inFlightKey = key;
 
-      lastPaintRef.current = {
-        w,
-        h,
-        dpr,
-        activeLayer,
-        theme,
-        fontsLoaded,
-      };
-      canvas.width = Math.round(w * dpr);
-      canvas.height = Math.round(h * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        if (disposed || myJobId !== jobId) return;
 
-      perFrameRef.current = drawCore(ctx, w, h, dpr, activeLayer, theme);
-      perFrameRef.current(phaseRef.current);
+        const physW = Math.round(w * dpr);
+        const physH = Math.round(h * dpr);
+        if (physW <= 0 || physH <= 0) {
+          inFlightKey = null;
+          return;
+        }
+
+        const workCanvas = document.createElement("canvas");
+        workCanvas.width = physW;
+        workCanvas.height = physH;
+        const workCtx = workCanvas.getContext("2d", {
+          willReadFrequently: true,
+        });
+        if (!workCtx) {
+          inFlightKey = null;
+          return;
+        }
+
+        workCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const { s, x0, y0 } = drawCoreVectors(workCtx, w, h, activeLayer);
+        const ditherSize = Math.max(2.8, 4.2 * s) * dpr;
+        const lut = createDitherLut(CORE_PALETTES[theme].ditherColors);
+
+        rafId = window.requestAnimationFrame(() => {
+          rafId = 0;
+          if (disposed || myJobId !== jobId) return;
+
+          const frame = workCtx.getImageData(0, 0, physW, physH);
+          const pixels = frame.data;
+          let y = 0;
+          let seed = 514 >>> 0;
+          const batchRows = 32;
+
+          const runSlice = () => {
+            rafId = 0;
+            if (disposed || myJobId !== jobId) return;
+
+            const sliceStart = performance.now();
+            let batches = 0;
+            while (
+              y < physH &&
+              (batches === 0 || performance.now() - sliceStart < 6)
+            ) {
+              const endY = Math.min(physH, y + batchRows);
+              seed = ditherRowRange(
+                pixels,
+                physW,
+                y,
+                endY,
+                ditherSize,
+                0.62,
+                0.055,
+                lut,
+                seed,
+              );
+              y = endY;
+              batches += 1;
+            }
+
+            if (y < physH) {
+              rafId = window.requestAnimationFrame(runSlice);
+              return;
+            }
+
+            workCtx.putImageData(frame, 0, 0);
+            const visibleCtx = canvas.getContext("2d", {
+              willReadFrequently: true,
+            });
+            inFlightKey = null;
+            if (!visibleCtx) return;
+
+            canvas.width = physW;
+            canvas.height = physH;
+            visibleCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            lastPaintRef.current = {
+              w,
+              h,
+              dpr,
+              activeLayer,
+              theme,
+              fontsLoaded,
+            };
+            perFrameRef.current = createOverlayRenderer(
+              visibleCtx,
+              workCanvas,
+              s,
+              x0,
+              y0,
+              activeLayer,
+              theme,
+            );
+            perFrameRef.current(phaseRef.current);
+          };
+
+          runSlice();
+        });
+      });
     };
 
-    paint();
+    const waitingForFonts =
+      typeof document !== "undefined" &&
+      document.fonts &&
+      document.fonts.status !== "loaded";
+    let initialScheduled = false;
+
+    if (waitingForFonts) {
+      fontTimerId = window.setTimeout(() => {
+        fontTimerId = null;
+        initialScheduled = true;
+        startPaint();
+      }, 200);
+      void document.fonts.ready.then(() => {
+        if (disposed) return;
+        if (fontTimerId !== null) {
+          window.clearTimeout(fontTimerId);
+          fontTimerId = null;
+        }
+        if (!initialScheduled || lastPaintRef.current?.fontsLoaded !== true) {
+          initialScheduled = true;
+          startPaint();
+        }
+      });
+    } else {
+      initialScheduled = true;
+      startPaint();
+    }
 
     const observer = new ResizeObserver(() => {
-      paint();
+      if (initialScheduled || !waitingForFonts) {
+        startPaint();
+      }
     });
     observer.observe(container);
 
-    if (
-      typeof document !== "undefined" &&
-      document.fonts &&
-      document.fonts.status !== "loaded"
-    ) {
-      void document.fonts.ready.then(() => {
-        paint();
-      });
-    }
-
     return () => {
       disposed = true;
+      cancelActiveJob();
+      if (fontTimerId !== null) {
+        window.clearTimeout(fontTimerId);
+      }
       observer.disconnect();
       perFrameRef.current = null;
     };

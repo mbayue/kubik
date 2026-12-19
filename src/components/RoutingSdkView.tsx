@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   BookOpenIcon,
   CheckIcon,
@@ -98,7 +98,22 @@ export function RoutingSdkView({
     null,
   );
   const revokeConfirm = useConfirmWindow<Id<"apiKeys">>(5000);
+  const revokeButtonRefs = useRef(new Map<Id<"apiKeys">, HTMLButtonElement>());
+  const lastRevokeConfirmKeyRef = useRef<Id<"apiKeys"> | null>(null);
   const [sdkTab, setSdkTab] = useState<"runs" | "sessions">("runs");
+
+  useEffect(() => {
+    if (revokeConfirm.pending !== null) {
+      lastRevokeConfirmKeyRef.current = revokeConfirm.pending;
+      return;
+    }
+    const lastKey = lastRevokeConfirmKeyRef.current;
+    if (lastKey === null) return;
+    lastRevokeConfirmKeyRef.current = null;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== document.body) return;
+    revokeButtonRefs.current.get(lastKey)?.focus();
+  }, [revokeConfirm.pending]);
   const {
     copiedKey: copiedTarget,
     copyError,
@@ -366,6 +381,9 @@ console.log("Exit:", done.command.exitCode);`;
             className="grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_auto]"
           >
             <Input
+              name="apiKeyLabel"
+              autoComplete="off"
+              spellCheck={false}
               aria-label="API key label"
               value={keyName}
               onChange={(event) => {
@@ -384,7 +402,7 @@ console.log("Exit:", done.command.exitCode);`;
             >
               <PlusIcon className="h-4 w-4" aria-hidden="true" />
               <span>
-                {creatingKey ? "Generating..." : "Generate API key"}
+                {creatingKey ? "Generating…" : "Generate API key"}
               </span>
             </button>
           </form>
@@ -403,6 +421,7 @@ console.log("Exit:", done.command.exitCode);`;
 
           {createdKey && (
             <div
+              role="region"
               aria-label="Newly generated API key"
               className="flex flex-col gap-3 rounded-[8px] border border-[var(--core-segment-active-border)] bg-[var(--core-segment-active-bg)] p-4"
             >
@@ -438,7 +457,7 @@ console.log("Exit:", done.command.exitCode);`;
                 </button>
               </div>
 
-              <div className="core-terminal overflow-x-auto px-3.5 py-2.5 font-mono text-[13px] select-all">
+              <div className="core-terminal overflow-x-auto overscroll-x-contain px-3.5 py-2.5 font-mono text-[13px] select-all">
                 {createdKey.rawKey}
               </div>
 
@@ -492,7 +511,7 @@ console.log("Exit:", done.command.exitCode);`;
                             {apiKey.name}
                           </span>
                           <span className="font-mono text-[var(--core-mute)]">
-                            {apiKey.prefix}...
+                            {apiKey.prefix}…
                           </span>
                           <span
                             className="font-mono text-[12px] font-semibold"
@@ -528,6 +547,7 @@ console.log("Exit:", done.command.exitCode);`;
                           <div className="flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
+                              autoFocus
                               className="core-chip-btn min-h-11 sm:min-h-8"
                               aria-label={`Cancel revoking API key ${apiKey.name}`}
                               onClick={() => revokeConfirm.cancel()}
@@ -547,6 +567,13 @@ console.log("Exit:", done.command.exitCode);`;
                           </div>
                         ) : (
                           <button
+                            ref={(node) => {
+                              if (node) {
+                                revokeButtonRefs.current.set(apiKey._id, node);
+                              } else {
+                                revokeButtonRefs.current.delete(apiKey._id);
+                              }
+                            }}
                             type="button"
                             className="core-chip-btn min-h-11 sm:min-h-8"
                             disabled={isRevoking}
@@ -555,7 +582,7 @@ console.log("Exit:", done.command.exitCode);`;
                               revokeConfirm.arm(apiKey._id);
                             }}
                           >
-                            {isRevoking ? "Revoking..." : "Revoke"}
+                            {isRevoking ? "Revoking…" : "Revoke"}
                           </button>
                         ))}
                     </div>
@@ -596,7 +623,7 @@ console.log("Exit:", done.command.exitCode);`;
                 </span>
               </button>
             </div>
-            <pre className="mt-2 overflow-x-auto rounded-[4px] border border-[var(--core-line)] bg-[var(--core-surface)] px-3 py-2 font-mono text-[12px] text-[var(--core-fg)]">
+            <pre className="mt-2 overflow-x-auto overscroll-x-contain rounded-[4px] border border-[var(--core-line)] bg-[var(--core-surface)] px-3 py-2 font-mono text-[12px] text-[var(--core-fg)]">
               <code>{operatorCliSnippet}</code>
             </pre>
           </div>
@@ -668,7 +695,11 @@ console.log("Exit:", done.command.exitCode);`;
               <button
                 type="button"
                 className="core-term-btn"
-                aria-label="Copy TypeScript SDK snippet"
+                aria-label={
+                  copiedTarget === "sdkSnippet"
+                    ? "Copied: TypeScript SDK"
+                    : "Copy snippet: TypeScript SDK"
+                }
                 onClick={() => {
                   void handleCopy("sdkSnippet", activeSdkSnippet);
                 }}
@@ -683,7 +714,7 @@ console.log("Exit:", done.command.exitCode);`;
                 </span>
               </button>
             </div>
-            <pre className="overflow-x-auto p-4 font-mono text-[13px] leading-relaxed">
+            <pre className="overflow-x-auto overscroll-x-contain p-4 font-mono text-[13px] leading-relaxed">
               <code>{activeSdkSnippet}</code>
             </pre>
           </div>
@@ -696,7 +727,11 @@ console.log("Exit:", done.command.exitCode);`;
               <button
                 type="button"
                 className="core-term-btn"
-                aria-label="Copy curl snippet"
+                aria-label={
+                  copiedTarget === "curlSnippet"
+                    ? "Copied: curl"
+                    : "Copy snippet: curl"
+                }
                 onClick={() => {
                   void handleCopy("curlSnippet", curlSnippet);
                 }}
@@ -711,7 +746,7 @@ console.log("Exit:", done.command.exitCode);`;
                 </span>
               </button>
             </div>
-            <pre className="flex-1 overflow-x-auto p-4 font-mono text-[13px] leading-relaxed">
+            <pre className="flex-1 overflow-x-auto overscroll-x-contain p-4 font-mono text-[13px] leading-relaxed">
               <code>{curlSnippet}</code>
             </pre>
           </div>
