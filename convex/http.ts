@@ -77,7 +77,7 @@ function redactHttpErrorMessage(text: string): string {
     "Bearer [REDACTED]",
   );
   scrubbed = scrubbed.replace(
-    /(?<![A-Za-z0-9])(?:kbk|dtn|bl|ibk|bxd|lx|tk)_[A-Za-z0-9._-]{3,}/g,
+    /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,})/g,
     "[REDACTED]",
   );
   scrubbed = scrubbed.replace(

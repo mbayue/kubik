@@ -15,7 +15,7 @@ describe("Frontend Sentry BYOK & API key scrubbing", () => {
     const event = {
       type: undefined,
       message:
-        'Failed action with dtn_secret1234, bl_token9876, ibk_secret5555, bxd_secret4444, lx_secret_777, tk_legacy_999, kbk_prod1122, Authorization: Bearer header_secret_xyz, and {"daytonaApiKey":"raw-dt","blaxelWorkspace":"ws_sensitive_alpha","instaboxApiKey":"raw-ib","boxdApiKey":"raw-bx","luxorApiKey":"raw-lx"}',
+        'Failed action with dtn_secret1234, bl_token9876, ibk_secret5555, bxd_secret4444, lx_secret_777, tk_abcdefghij0123456789abcdefghij, kbk_prod1122, Authorization: Bearer header_secret_xyz, and {"daytonaApiKey":"raw-dt","blaxelWorkspace":"ws_sensitive_alpha","instaboxApiKey":"raw-ib","boxdApiKey":"raw-bx","luxorApiKey":"raw-lx"}',
       exception: {
         values: [
           {
@@ -91,7 +91,7 @@ describe("Frontend Sentry BYOK & API key scrubbing", () => {
     expect(serialized).not.toContain("ibk_secret5555");
     expect(serialized).not.toContain("bxd_secret4444");
     expect(serialized).not.toContain("lx_secret_777");
-    expect(serialized).not.toContain("tk_legacy_999");
+    expect(serialized).not.toContain("tk_abcdefghij0123456789abcdefghij");
     expect(serialized).not.toContain("ibk_hdr_111");
     expect(serialized).not.toContain("bxd_hdr_222");
     expect(serialized).not.toContain("lx_hdr_222");
@@ -130,15 +130,20 @@ describe("Frontend Sentry BYOK & API key scrubbing", () => {
     expect(scrubbed.message).toBe("Using [REDACTED] for run");
     expect(scrubbed.data?.token).toBe("[REDACTED]");
     expect(scrubSentryString("Bearer my_live_token")).toBe("Bearer [REDACTED]");
-    expect(
-      scrubSentryString('{"ownerSecret":"secret_owner_val_123456"}'),
-    ).toBe('{"ownerSecret":"[REDACTED]"}');
+    expect(scrubSentryString('{"ownerSecret":"secret_owner_val_123456"}')).toBe(
+      '{"ownerSecret":"[REDACTED]"}',
+    );
     expect(scrubSentryString('{"luxorApiKey":"lx_secret_777"}')).toBe(
       '{"luxorApiKey":"[REDACTED]"}',
     );
-    expect(scrubSentryString("lx_abc123 and tk_legacy456")).toBe(
-      "[REDACTED] and [REDACTED]",
-    );
+    expect(
+      scrubSentryString(
+        "lx_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v and tk_abcdefghij0123456789abcdefghij",
+      ),
+    ).toBe("[REDACTED] and [REDACTED]");
+    expect(
+      scrubSentryString("tk_size and lx_session_1 and const tk_value = 1"),
+    ).toBe("tk_size and lx_session_1 and const tk_value = 1");
     expect(
       scrubSentryString("https://kubik.my.id/?ownerSecret=secret_owner_123"),
     ).toBe("https://kubik.my.id/?ownerSecret=[REDACTED]");
@@ -161,10 +166,7 @@ describe("Frontend Sentry BYOK & API key scrubbing", () => {
     const initSentryClient = vi.fn();
     const captureSentryClientException = vi.fn();
     vi.resetModules();
-    vi.stubEnv(
-      "VITE_SENTRY_DSN",
-      "https://public@o1.ingest.us.sentry.io/1",
-    );
+    vi.stubEnv("VITE_SENTRY_DSN", "https://public@o1.ingest.us.sentry.io/1");
     vi.doMock("@/lib/sentryRuntime", () => ({
       initSentryClient,
       captureSentryClientException,

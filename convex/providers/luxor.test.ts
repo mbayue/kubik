@@ -78,9 +78,9 @@ describe("Luxor registration", () => {
     expect(isProviderConfigured("luxor")).toBe(true);
     expect(adapter.configured({ byokOnly: true })).toBe(false);
     expect(isProviderConfigured("luxor", { byokOnly: true })).toBe(false);
-    expect(
-      adapter.configured({ byokOnly: true, luxorApiKey: "lx_user" }),
-    ).toBe(true);
+    expect(adapter.configured({ byokOnly: true, luxorApiKey: "lx_user" })).toBe(
+      true,
+    );
   });
 });
 
@@ -104,7 +104,11 @@ interface FakeLuxor {
   costCalls: string[];
   /** Files written through the fake, keyed by path; seeded entries are readable. */
   files: Map<string, Uint8Array>;
-  fileCalls: Array<{ op: "write" | "read" | "stat"; path: string; user?: string }>;
+  fileCalls: Array<{
+    op: "write" | "read" | "stat";
+    path: string;
+    user?: string;
+  }>;
   factory: LuxorClientFactory;
 }
 
@@ -264,7 +268,11 @@ describe("Luxor one-shot Attempts", () => {
       { runId: "run_byok", attemptNumber: 1, timeoutSeconds: 10 },
       { luxorApiKey: "lx_user" },
     );
-    await adapter.create({ runId: "run_env", attemptNumber: 1, timeoutSeconds: 10 });
+    await adapter.create({
+      runId: "run_env",
+      attemptNumber: 1,
+      timeoutSeconds: 10,
+    });
 
     expect(fake.factoryCalls).toEqual([
       { apiKey: "lx_user", isByok: true },
@@ -295,9 +303,15 @@ describe("Luxor one-shot Attempts", () => {
     const encoder = new TextEncoder();
     const fake = makeFakeLuxor({
       exec: async (_command, options) => {
-        options?.onOutput?.({ data: encoder.encode("hello "), isStderr: false });
+        options?.onOutput?.({
+          data: encoder.encode("hello "),
+          isStderr: false,
+        });
         options?.onOutput?.({ data: encoder.encode("warn\n"), isStderr: true });
-        options?.onOutput?.({ data: encoder.encode("world\n"), isStderr: false });
+        options?.onOutput?.({
+          data: encoder.encode("world\n"),
+          isStderr: false,
+        });
         return okResult({
           status: "FAILED",
           exitCode: 3,
@@ -315,11 +329,14 @@ describe("Luxor one-shot Attempts", () => {
 
     const out: string[] = [];
     const err: string[] = [];
-    const result = await handle.exec("echo hello world; echo warn >&2; exit 3", {
-      timeoutSeconds: 5,
-      onStdout: (chunk) => out.push(chunk),
-      onStderr: (chunk) => err.push(chunk),
-    });
+    const result = await handle.exec(
+      "echo hello world; echo warn >&2; exit 3",
+      {
+        timeoutSeconds: 5,
+        onStdout: (chunk) => out.push(chunk),
+        onStderr: (chunk) => err.push(chunk),
+      },
+    );
 
     expect(fake.execCalls).toHaveLength(1);
     expect(fake.execCalls[0].command).toBe("bash");
@@ -338,8 +355,7 @@ describe("Luxor one-shot Attempts", () => {
 
   it("maps a TIMED_OUT result to a command failure with status 408", async () => {
     const fake = makeFakeLuxor({
-      exec: async () =>
-        okResult({ status: "TIMED_OUT", exitCode: -1 }),
+      exec: async () => okResult({ status: "TIMED_OUT", exitCode: -1 }),
     });
     const adapter = createLuxorAdapter(fake.factory);
     const handle = await adapter.create(
@@ -623,6 +639,27 @@ describe("Luxor error classification and cleanup", () => {
     expect(down.clientClose).toHaveBeenCalledTimes(1);
   });
 
+  it("kill and killByRef resolve quietly when close throws Luxor's terminal 410 errors", async () => {
+    for (const name of ["SessionTerminatedError", "SessionExpiredError"]) {
+      const fake = makeFakeLuxor();
+      const adapter = createLuxorAdapter(fake.factory);
+      const handle = await adapter.create(
+        { runId: `run_kill_${name}`, attemptNumber: 1, timeoutSeconds: 10 },
+        { luxorApiKey: "lx_user" },
+      );
+
+      fake.sessionClose.mockRejectedValueOnce(namedError(name));
+      await expect(handle.kill()).resolves.toBeUndefined();
+      expect(fake.clientClose).toHaveBeenCalledTimes(1);
+
+      fake.sessionClose.mockRejectedValueOnce(namedError(name));
+      await expect(
+        adapter.killByRef("lx_session_1", { luxorApiKey: "lx_user" }),
+      ).resolves.toBeUndefined();
+      expect(fake.clientClose).toHaveBeenCalledTimes(2);
+    }
+  });
+
   it("killByRef refuses without credentials", async () => {
     delete mutableEnv.LUXOR_API_KEY;
     const fake = makeFakeLuxor();
@@ -713,7 +750,9 @@ describe("Luxor Sessions", () => {
     const fake = makeFakeLuxor();
     const handle = await openSession(fake);
 
-    await expect(handle.readFile("/tmp/missing.txt", 1024)).rejects.toMatchObject({
+    await expect(
+      handle.readFile("/tmp/missing.txt", 1024),
+    ).rejects.toMatchObject({
       providerId: "luxor",
       failureClass: "setup",
       status: 404,
@@ -745,18 +784,28 @@ describe("Luxor Sessions", () => {
     const fake = makeFakeLuxor({
       exec: async (_command, options) =>
         options?.args?.[1]?.includes("tar -xzf")
-          ? okResult({ status: "FAILED", exitCode: 2, stderr: new TextEncoder().encode("tar: bad") })
+          ? okResult({
+              status: "FAILED",
+              exitCode: 2,
+              stderr: new TextEncoder().encode("tar: bad"),
+            })
           : okResult(),
     });
     const handle = await openSession(fake);
-    const tarGz = await createTarGz([{ path: "a", bytes: new Uint8Array([1]) }]);
+    const tarGz = await createTarGz([
+      { path: "a", bytes: new Uint8Array([1]) },
+    ]);
 
-    await expect(handle.uploadArchive("/tmp/app", tarGz)).rejects.toMatchObject({
-      failureClass: "setup",
-      status: 400,
-      message: "tar: bad",
-    });
-    expect(fake.execCalls.at(-1)?.options?.args?.[1]).toMatch(/^rm -f '\/tmp\/kubik-arc-/);
+    await expect(handle.uploadArchive("/tmp/app", tarGz)).rejects.toMatchObject(
+      {
+        failureClass: "setup",
+        status: 400,
+        message: "tar: bad",
+      },
+    );
+    expect(fake.execCalls.at(-1)?.options?.args?.[1]).toMatch(
+      /^rm -f '\/tmp\/kubik-arc-/,
+    );
   });
 
   it("downloads a tar.gz by packing it into a /tmp temp file and reading it back as tenki", async () => {
@@ -769,7 +818,9 @@ describe("Luxor Sessions", () => {
         const tmp = /tar -czf '([^']+)'/.exec(script)?.[1];
         if (tmp) {
           fake.files.set(tmp, tarGz);
-          return okResult({ stdout: new TextEncoder().encode(`${tarGz.byteLength}\n`) });
+          return okResult({
+            stdout: new TextEncoder().encode(`${tarGz.byteLength}\n`),
+          });
         }
         return okResult();
       },
@@ -797,17 +848,22 @@ describe("Luxor Sessions", () => {
     });
     const handle = await openSession(fake);
 
-    await expect(handle.downloadArchive("/tmp/app", 1024)).rejects.toMatchObject({
+    await expect(
+      handle.downloadArchive("/tmp/app", 1024),
+    ).rejects.toMatchObject({
       failureClass: "setup",
       status: 413,
     });
     expect(fake.fileCalls.some((call) => call.op === "read")).toBe(false);
-    expect(fake.execCalls.at(-1)?.options?.args?.[1]).toMatch(/^rm -f '\/tmp\/kubik-arc-/);
+    expect(fake.execCalls.at(-1)?.options?.args?.[1]).toMatch(
+      /^rm -f '\/tmp\/kubik-arc-/,
+    );
   });
 
   it("starts a detached command with the Boxd start script under /tmp/.kubik-jobs and returns a <token>:<pid> ref", async () => {
     const fake = makeFakeLuxor({
-      exec: async () => okResult({ stdout: new TextEncoder().encode("4242\n") }),
+      exec: async () =>
+        okResult({ stdout: new TextEncoder().encode("4242\n") }),
     });
     const handle = await openSession(fake);
 
@@ -816,7 +872,10 @@ describe("Luxor Sessions", () => {
       cmdId: "cmd_abc-123",
     });
 
-    expect(started).toEqual({ remoteCommandRef: "cmd_abc-123:4242", pid: 4242 });
+    expect(started).toEqual({
+      remoteCommandRef: "cmd_abc-123:4242",
+      pid: 4242,
+    });
     expect(fake.execCalls[0].options?.args).toEqual([
       "-lc",
       buildBoxdDetachedStartScript(
@@ -831,14 +890,22 @@ describe("Luxor Sessions", () => {
   it("fails a detached start that exits non-zero or prints no PID as infra", async () => {
     const failing = makeFakeLuxor({
       exec: async () =>
-        okResult({ status: "FAILED", exitCode: 1, stderr: new TextEncoder().encode("job failed to start") }),
+        okResult({
+          status: "FAILED",
+          exitCode: 1,
+          stderr: new TextEncoder().encode("job failed to start"),
+        }),
     });
     await expect(
       (await openSession(failing)).startDetached("true"),
-    ).rejects.toMatchObject({ failureClass: "infra", message: "job failed to start" });
+    ).rejects.toMatchObject({
+      failureClass: "infra",
+      message: "job failed to start",
+    });
 
     const noPid = makeFakeLuxor({
-      exec: async () => okResult({ stdout: new TextEncoder().encode("nope\n") }),
+      exec: async () =>
+        okResult({ stdout: new TextEncoder().encode("nope\n") }),
     });
     await expect(
       (await openSession(noPid)).startDetached("true"),
@@ -852,7 +919,9 @@ describe("Luxor Sessions", () => {
     const fake = makeFakeLuxor({
       exec: async () =>
         okResult({
-          stdout: encoder.encode(`STATUS exited 3\nOUT 5 ${out}\nERR 5 ${err}\n`),
+          stdout: encoder.encode(
+            `STATUS exited 3\nOUT 5 ${out}\nERR 5 ${err}\n`,
+          ),
         }),
     });
     const handle = await openSession(fake);
@@ -905,7 +974,11 @@ describe("Luxor Sessions", () => {
     const handle = await openSession(fake);
 
     await expect(
-      handle.pollDetached("cmd_abc-123:4242", { stdoutOffset: 0, stderrOffset: 0, maxBytes: 1024 }),
+      handle.pollDetached("cmd_abc-123:4242", {
+        stdoutOffset: 0,
+        stderrOffset: 0,
+        maxBytes: 1024,
+      }),
     ).resolves.toMatchObject({ status: "lost" });
   });
 
@@ -950,7 +1023,10 @@ describe("Luxor Sessions", () => {
 
   it("renewTtl skips extend when Luxor's deadline is already late enough and still reports providerRenewed", async () => {
     const twoHours = new Date(Date.now() + 2 * 3_600_000);
-    const fake = makeFakeLuxor({ timeoutAt: twoHours, refreshedTimeoutAt: twoHours });
+    const fake = makeFakeLuxor({
+      timeoutAt: twoHours,
+      refreshedTimeoutAt: twoHours,
+    });
     const handle = await openSession(fake);
 
     const renewed = await handle.renewTtl(600);
@@ -1000,7 +1076,11 @@ describe("Luxor Sessions", () => {
       createLuxorAdapter(fake.factory).connectSessionSandbox!("lx_gone", {
         luxorApiKey: "lx_user",
       }),
-    ).rejects.toMatchObject({ providerId: "luxor", failureClass: "infra", status: 404 });
+    ).rejects.toMatchObject({
+      providerId: "luxor",
+      failureClass: "infra",
+      status: 404,
+    });
     expect(fake.clientClose).toHaveBeenCalledTimes(1);
   });
 
@@ -1015,9 +1095,17 @@ describe("Luxor Sessions", () => {
       { status: "ACCRUING", totalUsd: "0.000518", billedRunningSeconds: 37 },
       { costUsd: 0.000518, exact: false, runningSeconds: 37, currency: "USD" },
     ],
-    ["ACCRUING with zero billed seconds", { status: "ACCRUING", totalUsd: "0", billedRunningSeconds: 0 }, null],
+    [
+      "ACCRUING with zero billed seconds",
+      { status: "ACCRUING", totalUsd: "0", billedRunningSeconds: 0 },
+      null,
+    ],
     ["UNAVAILABLE", { status: "UNAVAILABLE", billedRunningSeconds: 0 }, null],
-    ["FINAL without a total", { status: "FINAL", billedRunningSeconds: 12 }, null],
+    [
+      "FINAL without a total",
+      { status: "FINAL", billedRunningSeconds: 12 },
+      null,
+    ],
   ] as const)("getUsageByRef maps %s", async (_label, cost, expected) => {
     const fake = makeFakeLuxor({ cost: async () => ({ ...cost }) });
 

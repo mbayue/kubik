@@ -18,7 +18,9 @@ afterEach(() => {
 
 describe("Backend redacted Sentry reporter", () => {
   it("parses standard and path-prefixed Sentry DSNs and rejects invalid input", () => {
-    expect(parseSentryDsn("https://abc123@o100.ingest.us.sentry.io/42")).toEqual({
+    expect(
+      parseSentryDsn("https://abc123@o100.ingest.us.sentry.io/42"),
+    ).toEqual({
       envelopeUrl: "https://o100.ingest.us.sentry.io/api/42/envelope/",
       publicKey: "abc123",
     });
@@ -75,13 +77,13 @@ describe("Backend redacted Sentry reporter", () => {
     };
 
     const err = new Error(
-      "Daytona boot failed with key custom_daytona_secret_999, custom_instabox_secret_777, custom_boxd_secret_666, custom_luxor_secret_555, lx_secret_777, tk_legacy_888, and Bearer kbk_secret_abc on secret-team-ws",
+      "Daytona boot failed with key custom_daytona_secret_999, custom_instabox_secret_777, custom_boxd_secret_666, custom_luxor_secret_555, lx_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v, tk_abcdefghij0123456789abcdefghij, and Bearer kbk_secret_abc on secret-team-ws",
     );
 
     const sent = await reportBackendError({
       error: err,
       message:
-        'Provider failed: bl_tok777 ibk_tok555 bxd_tok444 custom_blaxel_secret_888 dtn_tok666 {"luxorApiKey":"lx_secret_777"} tk_legacy_888',
+        'Provider failed: bl_tok777 ibk_tok555 bxd_tok444 custom_blaxel_secret_888 dtn_tok666 {"luxorApiKey":"lx_secret_777"} tk_abcdefghij0123456789abcdefghij',
       level: "error",
       tags: {
         component: "executor",
@@ -118,7 +120,9 @@ describe("Backend redacted Sentry reporter", () => {
 
     expect(sent).toBe(true);
     expect(calls).toHaveLength(1);
-    expect(calls[0].url).toBe("https://o555.ingest.sentry.io/api/777/envelope/");
+    expect(calls[0].url).toBe(
+      "https://o555.ingest.sentry.io/api/777/envelope/",
+    );
     expect(calls[0].headers["X-Sentry-Auth"]).toContain("sentry_key=pubkey123");
 
     const lines = calls[0].body.split("\n");
@@ -159,8 +163,10 @@ describe("Backend redacted Sentry reporter", () => {
     expect(rawBody).not.toContain("ibk_tok555");
     expect(rawBody).not.toContain("bxd_tok444");
     expect(rawBody).not.toContain("dtn_tok666");
-    expect(rawBody).not.toContain("lx_secret_777");
-    expect(rawBody).not.toContain("tk_legacy_888");
+    expect(rawBody).not.toContain(
+      "lx_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v",
+    );
+    expect(rawBody).not.toContain("tk_abcdefghij0123456789abcdefghij");
     expect(rawBody).not.toContain("secret_header_token");
   });
 
@@ -191,9 +197,14 @@ describe("Backend redacted Sentry reporter", () => {
     expect(redactBackendText('{"luxorApiKey":"lx_secret_777"}')).toBe(
       '{"luxorApiKey":"[REDACTED]"}',
     );
-    expect(redactBackendText("lx_abc123 and tk_legacy456")).toBe(
-      "[REDACTED] and [REDACTED]",
-    );
+    expect(
+      redactBackendText(
+        "lx_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v and tk_abcdefghij0123456789abcdefghij",
+      ),
+    ).toBe("[REDACTED] and [REDACTED]");
+    expect(
+      redactBackendText("tk_size and lx_session_1 and const tk_value = 1"),
+    ).toBe("tk_size and lx_session_1 and const tk_value = 1");
     expect(
       redactBackendRecord({
         blaxelWorkspace: "my-ws",

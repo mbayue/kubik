@@ -19,7 +19,9 @@ import {
   createMockProviderRegistry,
 } from "./test.setup";
 
-function createHttpTestRegistry(overrides?: Partial<ProviderRegistry>): ProviderRegistry {
+function createHttpTestRegistry(
+  overrides?: Partial<ProviderRegistry>,
+): ProviderRegistry {
   return createMockProviderRegistry({
     configured: ["blaxel", "instabox"],
     adapters: overrides,
@@ -335,7 +337,7 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     const luxorAdapter = createLuxorAdapter((creds) => {
       factoryCalls.push(creds);
       const err = new Error(
-        `InvalidAuthTokenError from Luxor for {"luxorApiKey":"${creds.apiKey}"} and lx_secret_777 tk_legacy_888`,
+        `InvalidAuthTokenError from Luxor for {"luxorApiKey":"${creds.apiKey}"} and lx_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v tk_abcdefghij0123456789abcdefghij tk_size lx_session_1`,
       );
       err.name = "InvalidAuthTokenError";
       throw err;
@@ -367,9 +369,15 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     expect(body.error.message).toContain("InvalidAuthTokenError");
     expect(JSON.stringify(body)).not.toContain("bogus-key");
     expect(JSON.stringify(body)).not.toContain("lx_shared_env_key");
-    expect(JSON.stringify(body)).not.toContain("lx_secret_777");
-    expect(JSON.stringify(body)).not.toContain("tk_legacy_888");
+    expect(JSON.stringify(body)).not.toContain(
+      "lx_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v",
+    );
+    expect(JSON.stringify(body)).not.toContain(
+      "tk_abcdefghij0123456789abcdefghij",
+    );
     expect(JSON.stringify(body)).toContain("[REDACTED]");
+    expect(body.error.message).toContain("tk_size");
+    expect(body.error.message).toContain("lx_session_1");
     expect(factoryCalls).toEqual([{ apiKey: "bogus-key", isByok: true }]);
   });
 });

@@ -28,7 +28,11 @@ import {
   parseBoxdDetachedPollOutput,
 } from "./boxd.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
-import { getDefaultProcessEnv, importOptionalPackage, type ProviderEnv } from "./env.js";
+import {
+  getDefaultProcessEnv,
+  importOptionalPackage,
+  type ProviderEnv,
+} from "./env.js";
 
 export const LUXOR_DESCRIPTOR: ProviderDescriptor = PROVIDER_CATALOG.find(
   (p) => p.id === "luxor",
@@ -78,7 +82,8 @@ interface LuxorModuleLike {
   LuxorSandbox: new (options: {
     authToken: string;
     baseUrl: string;
-    warningHandler: ((warning: { code: string; message: string }) => void) | null;
+    warningHandler:
+      ((warning: { code: string; message: string }) => void) | null;
   }) => LuxorClientLike;
 }
 
@@ -116,9 +121,16 @@ export interface LuxorSessionLike {
     command: string,
     options?: LuxorExecOptionsLike,
   ): Promise<LuxorExecResultLike>;
-  writeFile(path: string, data: Uint8Array, options?: LuxorFileOptionsLike): Promise<void>;
+  writeFile(
+    path: string,
+    data: Uint8Array,
+    options?: LuxorFileOptionsLike,
+  ): Promise<void>;
   readFile(path: string, options?: LuxorFileOptionsLike): Promise<Uint8Array>;
-  stat(path: string, options?: LuxorFileOptionsLike): Promise<{ size: bigint | number }>;
+  stat(
+    path: string,
+    options?: LuxorFileOptionsLike,
+  ): Promise<{ size: bigint | number }>;
   extend(additionalMs: number): Promise<void>;
   refresh(): Promise<void>;
   /** Drops this handle's data-plane connections without terminating the sandbox. */
@@ -247,7 +259,9 @@ export function classifyLuxorError(err: unknown): ProviderAdapterError {
   const message =
     err instanceof Error
       ? err.message
-      : err && typeof err === "object" && typeof (err as { message?: unknown }).message === "string"
+      : err &&
+          typeof err === "object" &&
+          typeof (err as { message?: unknown }).message === "string"
         ? (err as { message: string }).message
         : "Luxor sandbox error";
   const text = message || name || "Luxor sandbox error";
@@ -259,7 +273,12 @@ export function classifyLuxorError(err: unknown): ProviderAdapterError {
   if (setupStatus !== undefined) {
     return new ProviderAdapterError("luxor", "setup", text, setupStatus);
   }
-  return new ProviderAdapterError("luxor", "infra", text, LUXOR_INFRA_ERRORS[name]);
+  return new ProviderAdapterError(
+    "luxor",
+    "infra",
+    text,
+    LUXOR_INFRA_ERRORS[name],
+  );
 }
 
 function luxorErrorName(err: unknown): string {
@@ -272,16 +291,28 @@ function luxorErrorName(err: unknown): string {
 
 function isLuxorSessionGone(err: unknown): boolean {
   if (err instanceof ProviderAdapterError) {
-    // execLuxorCommand classifies; SessionNotFoundError is the only infra 404 in the taxonomy.
-    return err.providerId === "luxor" && err.failureClass === "infra" && err.status === 404;
+    // execLuxorCommand classifies; Luxor's terminal infra statuses mean the sandbox is already
+    // gone: 404 (SessionNotFoundError) and 410 (SessionTerminatedError / SessionExpiredError).
+    return (
+      err.providerId === "luxor" &&
+      err.failureClass === "infra" &&
+      (err.status === 404 || err.status === 410)
+    );
   }
-  return luxorErrorName(err) === "SessionNotFoundError";
+  return (
+    luxorErrorName(err) === "SessionNotFoundError" ||
+    luxorErrorName(err) === "SessionTerminatedError" ||
+    luxorErrorName(err) === "SessionExpiredError"
+  );
 }
 
 /** Returns the admitted-but-not-ready session a failed create carries, if any. */
 function admittedSessionOf(err: unknown): LuxorSessionLike | null {
   const name = luxorErrorName(err);
-  if (name !== "WaitReadyFailedError" && name !== "TemplateRuntimeFailedError") {
+  if (
+    name !== "WaitReadyFailedError" &&
+    name !== "TemplateRuntimeFailedError"
+  ) {
     return null;
   }
   const session = (err as { session?: unknown }).session;
@@ -442,11 +473,17 @@ async function execLuxorCommand(
  * running figure. Right after close Luxor reports `ACCRUING` with `totalUsd: "0"` for ~1 min, so zero billed
  * seconds, `UNAVAILABLE` or a missing/invalid total mean "not yet known" (null), never a false $0.
  */
-function luxorUsageFromCost(cost: LuxorSessionCostLike): ProviderUsageSummary | null {
-  const total = cost.totalUsd === undefined ? Number.NaN : Number(cost.totalUsd);
+function luxorUsageFromCost(
+  cost: LuxorSessionCostLike,
+): ProviderUsageSummary | null {
+  const total =
+    cost.totalUsd === undefined ? Number.NaN : Number(cost.totalUsd);
   if (!Number.isFinite(total) || total < 0) return null;
   const exact = cost.status === "FINAL";
-  if (!exact && !(cost.status === "ACCRUING" && cost.billedRunningSeconds > 0)) {
+  if (
+    !exact &&
+    !(cost.status === "ACCRUING" && cost.billedRunningSeconds > 0)
+  ) {
     return null;
   }
   return {
@@ -542,7 +579,9 @@ function buildLuxorSessionHandle(
         opts.maxBytes,
       );
       try {
-        const res = await execLuxorCommand(session, pollScript, { timeoutSeconds: 15 });
+        const res = await execLuxorCommand(session, pollScript, {
+          timeoutSeconds: 15,
+        });
         return parseBoxdDetachedPollOutput(
           res.stdout,
           opts.stdoutOffset,
@@ -641,7 +680,12 @@ function buildLuxorSessionHandle(
             404,
           );
         }
-        assertRemoteByteCountWithinLimit(packRes.stdout, maxBytes, "luxor", "Archive");
+        assertRemoteByteCountWithinLimit(
+          packRes.stdout,
+          maxBytes,
+          "luxor",
+          "Archive",
+        );
         const bytes = await session.readFile(tmpPath, LUXOR_FILE_OPTIONS);
         if (bytes.byteLength > maxBytes) {
           throw fileTooLargeError("Archive", maxBytes);
@@ -661,7 +705,9 @@ function buildLuxorSessionHandle(
         await session.refresh();
         const targetMs =
           Date.now() +
-          (Math.max(1, Math.ceil(ttlSeconds)) + SESSION_DURATION_MARGIN_SECONDS) * 1000;
+          (Math.max(1, Math.ceil(ttlSeconds)) +
+            SESSION_DURATION_MARGIN_SECONDS) *
+            1000;
         const missingMs = Math.ceil(targetMs - session.timeoutAt.getTime());
         if (missingMs <= 0) {
           return {

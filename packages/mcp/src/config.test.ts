@@ -45,9 +45,9 @@ describe("kubik-mcp config & redaction", () => {
       chain: ["instabox", "daytona"],
       quickFallbackMs: 2500,
     });
-    expect(redactSensitiveText("kubik_list_providers", standalone.knownSecrets)).toBe(
-      "kubik_list_providers",
-    );
+    expect(
+      redactSensitiveText("kubik_list_providers", standalone.knownSecrets),
+    ).toBe("kubik_list_providers");
 
     // 4. Multi-tenant HTTP remote defaults to remote without server KUBIK_API_KEY when no provider env is present
     const multiTenantHttp = resolveMcpConfig({
@@ -59,7 +59,10 @@ describe("kubik-mcp config & redaction", () => {
     expect(multiTenantHttp.mode).toBe("remote");
     expect(multiTenantHttp.transport).toBe("http");
     expect(multiTenantHttp.apiKey).toBeUndefined();
-    expect(multiTenantHttp.allowedHosts).toEqual(["mcp.kubik.my.id", "localhost"]);
+    expect(multiTenantHttp.allowedHosts).toEqual([
+      "mcp.kubik.my.id",
+      "localhost",
+    ]);
     expect(multiTenantHttp.allowedOrigins).toEqual([
       "app.kubik.my.id",
       "localhost",
@@ -128,9 +131,9 @@ describe("kubik-mcp config & redaction", () => {
     expect(isLoopbackHost("[::1]")).toBe(true);
     expect(isLoopbackHost("0.0.0.0")).toBe(false);
 
-    expect(() =>
-      resolveMcpConfig({ KUBIK_MODE: "remote" }),
-    ).toThrow(/KUBIK_API_KEY is required/);
+    expect(() => resolveMcpConfig({ KUBIK_MODE: "remote" })).toThrow(
+      /KUBIK_API_KEY is required/,
+    );
 
     expect(() =>
       resolveMcpConfig({
@@ -204,19 +207,27 @@ describe("kubik-mcp config & redaction", () => {
 
   it("redacts API keys, short/long Bearer headers, JSON/object secret fields, and extra runtime secrets", () => {
     const raw =
-      'Auth failed with Authorization: Bearer secret_token_xyz, short Bearer ab, key kbk_live_987, dtn_abc123, lx_abc123, tk_legacy456, {"daytonaApiKey":"custom-raw-val","luxorApiKey":"lx_field_789"}, ?apiKey=query_secret_1';
+      'Auth failed with Authorization: Bearer secret_token_xyz, short Bearer ab, key kbk_live_987, dtn_abc123, lx_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v, tk_abcdefghij0123456789abcdefghij, {"daytonaApiKey":"custom-raw-val","luxorApiKey":"plainluxorsecret123"}, ?apiKey=query_secret_1';
     const scrubbed = redactSensitiveText(raw, ["custom-raw-val"]);
     expect(scrubbed).not.toContain("secret_token_xyz");
     expect(scrubbed).not.toContain("Bearer ab");
     expect(scrubbed).not.toContain("kbk_live_987");
     expect(scrubbed).not.toContain("dtn_abc123");
-    expect(scrubbed).not.toContain("lx_abc123");
-    expect(scrubbed).not.toContain("tk_legacy456");
-    expect(scrubbed).not.toContain("lx_field_789");
+    expect(scrubbed).not.toContain(
+      "lx_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v",
+    );
+    expect(scrubbed).not.toContain("tk_abcdefghij0123456789abcdefghij");
+    expect(scrubbed).not.toContain("plainluxorsecret123");
     expect(scrubbed).not.toContain("custom-raw-val");
     expect(scrubbed).not.toContain("query_secret_1");
     expect(scrubbed).toContain("Bearer [REDACTED]");
     expect(scrubbed).toContain("[REDACTED]");
+
+    // Ordinary identifiers and short values with lx_/tk_ prefixes are not credential-shaped and stay visible.
+    const benign = redactSensitiveText(
+      "tk_size and lx_session_1 and const tk_value = 1",
+    );
+    expect(benign).toBe("tk_size and lx_session_1 and const tk_value = 1");
 
     const objScrubbed = redactDeep({
       ok: true,

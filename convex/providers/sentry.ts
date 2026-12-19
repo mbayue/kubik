@@ -86,7 +86,7 @@ export function redactBackendText(
     "Bearer [REDACTED]",
   );
   scrubbed = scrubbed.replace(
-    /(?<![A-Za-z0-9])(?:kbk|dtn|bl|ibk|bxd|lx|tk)_[A-Za-z0-9._-]{3,}/g,
+    /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,})/g,
     "[REDACTED]",
   );
   scrubbed = scrubbed.replace(
@@ -144,12 +144,16 @@ export function redactBackendRecord(
 }
 
 function createEventId(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
     return crypto.randomUUID().replace(/-/g, "");
   }
-  const part = () => Math.floor(Math.random() * 0xffffffff)
-    .toString(16)
-    .padStart(8, "0");
+  const part = () =>
+    Math.floor(Math.random() * 0xffffffff)
+      .toString(16)
+      .padStart(8, "0");
   return `${part()}${part()}${part()}${part()}`;
 }
 

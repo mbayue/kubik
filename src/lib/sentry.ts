@@ -31,7 +31,9 @@ function getActiveSessionSecrets(): string[] {
   } catch {
     // Storage access can throw in restricted contexts.
   }
-  return secrets.filter((value): value is string => Boolean(value && value.trim()));
+  return secrets.filter((value): value is string =>
+    Boolean(value && value.trim()),
+  );
 }
 
 /** Scrub bearer tokens, provider keys, and dynamic BYOK secrets from free text. */
@@ -57,7 +59,7 @@ export function scrubSentryString(
     "Bearer [REDACTED]",
   );
   scrubbed = scrubbed.replace(
-    /(?<![A-Za-z0-9])(?:kbk|dtn|bl|ibk|bxd|lx|tk)_[A-Za-z0-9._-]{3,}/g,
+    /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,})/g,
     "[REDACTED]",
   );
   scrubbed = scrubbed.replace(
