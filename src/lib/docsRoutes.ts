@@ -34,8 +34,10 @@ function decodePathSafe(raw: string): string {
 
 /** Parse `/docs` or `/docs/:slug` into a canonical guide slug plus optional unknown fallback notice. */
 export function parseDocPath(pathname: string): ParsedDocRoute {
-  const trimmed = pathname.replace(/\/+$/, "");
-  if (trimmed === "" || trimmed === "/docs" || !trimmed.startsWith("/docs/")) {
+  const pathOnly = (pathname.split(/[?#]/, 1)[0] ?? "").trim();
+  const trimmed = pathOnly.replace(/\/+$/, "");
+  const lower = trimmed.toLowerCase();
+  if (lower === "" || lower === "/docs" || !lower.startsWith("/docs/")) {
     return { slug: "quickstart", notFoundSlug: null };
   }
 

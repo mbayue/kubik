@@ -1,5 +1,7 @@
 export type AppView = "landing" | "console" | "race" | "routing" | "docs";
 
+export type RouteView = AppView | "not-found";
+
 export interface WorkspaceNavItem {
   view: Exclude<AppView, "landing">;
   href: string;
@@ -14,21 +16,27 @@ export const WORKSPACE_NAV_ITEMS: ReadonlyArray<WorkspaceNavItem> = [
   { view: "docs", href: "/docs", label: "Docs" },
 ];
 
-/** Map URL pathname to an application workspace view. */
-export function parsePathToView(pathname: string): AppView {
-  if (pathname.startsWith("/race")) {
-    return "race";
+/** Map URL pathname strictly to a known workspace view or `"not-found"`. */
+export function parsePathToView(pathname: string): RouteView {
+  const pathOnly = (pathname.split(/[?#]/, 1)[0] ?? "").trim();
+  const normalized = pathOnly.replace(/\/+$/, "").toLowerCase();
+
+  if (normalized === "") {
+    return "landing";
   }
-  if (pathname.startsWith("/routing")) {
-    return "routing";
-  }
-  if (pathname.startsWith("/console")) {
+  if (normalized === "/console") {
     return "console";
   }
-  if (pathname === "/docs" || pathname.startsWith("/docs/")) {
+  if (normalized === "/race") {
+    return "race";
+  }
+  if (normalized === "/routing") {
+    return "routing";
+  }
+  if (normalized === "/docs" || normalized.startsWith("/docs/")) {
     return "docs";
   }
-  return "landing";
+  return "not-found";
 }
 
 /** Resolve canonical URL path for an application workspace view. */

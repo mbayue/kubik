@@ -16,6 +16,7 @@ if (!fs.existsSync(themeInitPath)) {
 const files = fs.readdirSync(assetsDir);
 const indexChunk = files.find((f) => /^index-.*\.js$/.test(f));
 const docsChunk = files.find((f) => /^DocsPage-.*\.js$/.test(f));
+const notFoundChunk = files.find((f) => /^NotFoundPage-.*\.js$/.test(f));
 const landingOptionsChunk = files.find((f) =>
   /^LandingRunOptionsPanel-.*\.js$/.test(f),
 );
@@ -29,6 +30,9 @@ if (!indexChunk) {
 }
 if (!docsChunk) {
   throw new Error("Missing lazy dist/assets/DocsPage-*.js chunk");
+}
+if (!notFoundChunk) {
+  throw new Error("Missing lazy dist/assets/NotFoundPage-*.js chunk");
 }
 if (!landingOptionsChunk) {
   throw new Error(
@@ -47,15 +51,19 @@ if (monoFonts.length === 0) {
 
 const indexPath = path.join(assetsDir, indexChunk);
 const docsPath = path.join(assetsDir, docsChunk);
+const notFoundPath = path.join(assetsDir, notFoundChunk);
 const landingOptionsPath = path.join(assetsDir, landingOptionsChunk);
 const indexCode = fs.readFileSync(indexPath, "utf8");
 const docsCode = fs.readFileSync(docsPath, "utf8");
+const notFoundCode = fs.readFileSync(notFoundPath, "utf8");
 const landingOptionsCode = fs.readFileSync(landingOptionsPath, "utf8");
 
 for (const marker of [
   "What Kubik routes",
   "HARD_SESSION_MAX_TTL_SECONDS",
   "getDocsPages",
+  "Route diagnostics",
+  "404 / Route not found",
   "sentry.javascript",
   "sentry_key",
   "select-trigger",
@@ -72,6 +80,14 @@ for (const marker of ["What Kubik routes", "HARD_SESSION_MAX_TTL_SECONDS"]) {
   if (!docsCode.includes(marker)) {
     throw new Error(
       `Lazy DocsPage chunk ${docsChunk} is missing expected marker "${marker}"`,
+    );
+  }
+}
+
+for (const marker of ["Route diagnostics", "404 / Route not found"]) {
+  if (!notFoundCode.includes(marker)) {
+    throw new Error(
+      `Lazy NotFoundPage chunk ${notFoundChunk} is missing expected marker "${marker}"`,
     );
   }
 }
@@ -161,6 +177,7 @@ if (fs.existsSync(sdkDistDir)) {
 
 const indexKiBNum = fs.statSync(indexPath).size / 1024;
 const docsKiBNum = fs.statSync(docsPath).size / 1024;
+const notFoundKiBNum = fs.statSync(notFoundPath).size / 1024;
 
 if (indexKiBNum > MAX_INDEX_KIB) {
   throw new Error(
@@ -169,5 +186,5 @@ if (indexKiBNum > MAX_INDEX_KIB) {
 }
 
 console.log(
-  `verify-build OK: ${indexChunk} (${indexKiBNum.toFixed(2)} KiB, 0 docs/Sentry/Select markers), ${docsChunk} (${docsKiBNum.toFixed(2)} KiB)${sentrySummary}, ${monoFonts.length} jetbrains-mono .woff2 files${sdkSummary}.`,
+  `verify-build OK: ${indexChunk} (${indexKiBNum.toFixed(2)} KiB, 0 docs/Sentry/Select markers), ${docsChunk} (${docsKiBNum.toFixed(2)} KiB), ${notFoundChunk} (${notFoundKiBNum.toFixed(2)} KiB)${sentrySummary}, ${monoFonts.length} jetbrains-mono .woff2 files${sdkSummary}.`,
 );
