@@ -1,6 +1,6 @@
 # Kubik Coding Standards
 
-Judgement-call engineering conventions not already enforced by TypeScript, ESLint, or automated Vitest guardrails.
+Judgement-call engineering conventions and review rules that complement TypeScript, ESLint, and automated Vitest guardrails.
 
 ## Vocabulary & Design Authority
 

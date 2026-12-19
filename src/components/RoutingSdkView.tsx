@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useRef, useState, type FormEvent } from "react";
 import {
   BookOpenIcon,
   CheckIcon,
@@ -97,7 +97,11 @@ export function RoutingSdkView({
   const [revokingKeyId, setRevokingKeyId] = useState<Id<"apiKeys"> | null>(
     null,
   );
-  const revokeConfirm = useConfirmWindow<Id<"apiKeys">>({ resetMs: 5000 });
+  const keyNameInputRef = useRef<HTMLInputElement | null>(null);
+  const revokeConfirm = useConfirmWindow<Id<"apiKeys">>({
+    resetMs: 5000,
+    getFallbackFocus: () => keyNameInputRef.current,
+  });
   const [sdkTab, setSdkTab] = useState<"runs" | "sessions">("runs");
   const {
     copiedKey: copiedTarget,
@@ -366,6 +370,7 @@ console.log("Exit:", done.command.exitCode);`;
             className="grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_auto]"
           >
             <Input
+              ref={keyNameInputRef}
               name="apiKeyLabel"
               autoComplete="off"
               spellCheck={false}
@@ -552,12 +557,18 @@ console.log("Exit:", done.command.exitCode);`;
                           </div>
                         ) : (
                           <button
+                            ref={(element) => {
+                              revokeConfirm.registerTrigger(
+                                apiKey._id,
+                                element,
+                              );
+                            }}
                             type="button"
                             className="core-chip-btn min-h-11 sm:min-h-8"
                             disabled={isRevoking}
                             aria-label={`Revoke API key ${apiKey.name}`}
-                            onClick={(event) => {
-                              revokeConfirm.arm(apiKey._id, event.currentTarget);
+                            onClick={() => {
+                              revokeConfirm.arm(apiKey._id);
                             }}
                           >
                             {isRevoking ? "Revoking…" : "Revoke"}

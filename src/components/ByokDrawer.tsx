@@ -436,12 +436,13 @@ function ByokDrawerPanel({
               </div>
             ) : (
               <button
+                ref={(element) => {
+                  clearConfirm.registerTrigger(true, element);
+                }}
                 type="button"
                 className="core-btn-secondary"
                 disabled={!hasAnyDraftOrSaved}
-                onClick={(event) =>
-                  clearConfirm.arm(true, event.currentTarget)
-                }
+                onClick={() => clearConfirm.arm(true)}
               >
                 Clear keys
               </button>
