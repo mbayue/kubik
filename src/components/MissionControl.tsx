@@ -252,8 +252,8 @@ export function MissionControl({
           <div className="core-kicker mb-2">01 / Mission control</div>
           <h1 className="core-workspace-h1">Mission Control</h1>
           <p className="mt-1.5 text-[15px] leading-relaxed text-[var(--core-mute)]">
-            Live sandbox execution across five Providers (Daytona, Blaxel,
-            InstaBox, Boxd, and Luxor), routing policy control, failover
+            Live sandbox execution across Daytona, Blaxel, InstaBox, Boxd, and
+            Luxor, routing policy control, failover
             telemetry, and tracked sandbox leases.
           </p>
         </div>

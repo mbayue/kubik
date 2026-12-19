@@ -1038,8 +1038,8 @@ const result = await kubik.run({
               Live fleet telemetry and lease accounting
             </h2>
             <p className="text-[15px] leading-relaxed text-[var(--core-mute)]">
-              Track five Providers (Daytona, Blaxel, InstaBox, Boxd, and Luxor)
-              with active runs, attempt trails, two-failure cooldown circuit
+              Track Daytona, Blaxel, InstaBox, Boxd, and Luxor with active
+              runs, attempt trails, two-failure cooldown circuit
               breakers, daily shared spend caps, and tracked sandbox leases
               inside Mission Control&apos;s persistent two-pane layout.
             </p>

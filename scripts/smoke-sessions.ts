@@ -44,6 +44,7 @@ async function main() {
         instaboxApiKey: process.env.INSTABOX_API_KEY,
         boxdApiKey: process.env.BOXD_API_KEY,
         boxdRegion: process.env.BOXD_REGION,
+        luxorApiKey: process.env.LUXOR_API_KEY,
       },
     }),
   );
