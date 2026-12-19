@@ -706,8 +706,7 @@ describe("Luxor Sessions", () => {
     const tarGz = await createTarGz([
       { path: "out.txt", bytes: new TextEncoder().encode("result\n") },
     ]);
-    let fake!: FakeLuxor;
-    fake = makeFakeLuxor({
+    const fake: FakeLuxor = makeFakeLuxor({
       exec: async (_command, options) => {
         const script = options?.args?.[1] ?? "";
         const tmp = /tar -czf '([^']+)'/.exec(script)?.[1];
