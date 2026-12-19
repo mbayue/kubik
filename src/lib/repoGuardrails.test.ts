@@ -1,6 +1,7 @@
 // @vitest-environment node
 import fs from "node:fs";
 import path from "node:path";
+import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_MAX_RETRIES,
@@ -280,6 +281,87 @@ describe("repoGuardrails", () => {
         headingSlugs.has(anchor[1]),
         `README.md link #${anchor[1]} must match an existing heading`,
       ).toBe(true);
+    }
+  });
+
+  it("keeps high-volume logs and ticking countdowns out of live-region announcements", () => {
+    const getAttr = (
+      element: ts.JsxOpeningElement | ts.JsxSelfClosingElement,
+      name: string,
+      sourceFile: ts.SourceFile,
+    ): string | undefined => {
+      for (const property of element.attributes.properties) {
+        if (!ts.isJsxAttribute(property)) continue;
+        if (property.name.getText(sourceFile) !== name) continue;
+        const initializer = property.initializer;
+        if (initializer && ts.isStringLiteral(initializer)) {
+          return initializer.text;
+        }
+        if (
+          initializer &&
+          ts.isJsxExpression(initializer) &&
+          initializer.expression &&
+          ts.isStringLiteral(initializer.expression)
+        ) {
+          return initializer.expression.text;
+        }
+      }
+      return undefined;
+    };
+
+    for (const relPath of collectSourceFiles("src")) {
+      if (!relPath.endsWith(".tsx")) continue;
+      const content = readRepoFile(relPath);
+      const sourceFile = ts.createSourceFile(
+        relPath,
+        content,
+        ts.ScriptTarget.Latest,
+        true,
+        ts.ScriptKind.TSX,
+      );
+      const visit = (
+        node: ts.Node,
+        elementStack: Array<ts.JsxOpeningElement | ts.JsxSelfClosingElement>,
+      ) => {
+        if (ts.isJsxElement(node)) {
+          const opening = node.openingElement;
+          if (getAttr(opening, "role", sourceFile) === "log") {
+            expect(
+              getAttr(opening, "aria-live", sourceFile),
+              `${relPath} role="log" must set aria-live="off"`,
+            ).toBe("off");
+          }
+          const nextStack = [...elementStack, opening];
+          ts.forEachChild(node, (child) => visit(child, nextStack));
+          return;
+        }
+        if (ts.isJsxSelfClosingElement(node)) {
+          if (getAttr(node, "role", sourceFile) === "log") {
+            expect(
+              getAttr(node, "aria-live", sourceFile),
+              `${relPath} role="log" must set aria-live="off"`,
+            ).toBe("off");
+          }
+        }
+        if (
+          ts.isJsxExpression(node) &&
+          node.expression?.getText(sourceFile) === "remainingSeconds"
+        ) {
+          const inStatusRegion = elementStack.some(
+            (element) => getAttr(element, "role", sourceFile) === "status",
+          );
+          if (inStatusRegion) {
+            const countdownElement = elementStack[elementStack.length - 1];
+            expect(
+              countdownElement &&
+                getAttr(countdownElement, "aria-hidden", sourceFile),
+              `${relPath} countdown inside role="status" must be aria-hidden`,
+            ).toBe("true");
+          }
+        }
+        ts.forEachChild(node, (child) => visit(child, elementStack));
+      };
+      visit(sourceFile, []);
     }
   });
 

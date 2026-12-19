@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useMemo, useRef, useState, type FormEvent } from "react";
 import {
   BookOpenIcon,
   CheckIcon,
@@ -97,23 +97,12 @@ export function RoutingSdkView({
   const [revokingKeyId, setRevokingKeyId] = useState<Id<"apiKeys"> | null>(
     null,
   );
-  const revokeConfirm = useConfirmWindow<Id<"apiKeys">>(5000);
-  const revokeButtonRefs = useRef(new Map<Id<"apiKeys">, HTMLButtonElement>());
-  const lastRevokeConfirmKeyRef = useRef<Id<"apiKeys"> | null>(null);
+  const keyNameInputRef = useRef<HTMLInputElement | null>(null);
+  const revokeConfirm = useConfirmWindow<Id<"apiKeys">>({
+    resetMs: 5000,
+    getFallbackFocus: () => keyNameInputRef.current,
+  });
   const [sdkTab, setSdkTab] = useState<"runs" | "sessions">("runs");
-
-  useEffect(() => {
-    if (revokeConfirm.pending !== null) {
-      lastRevokeConfirmKeyRef.current = revokeConfirm.pending;
-      return;
-    }
-    const lastKey = lastRevokeConfirmKeyRef.current;
-    if (lastKey === null) return;
-    lastRevokeConfirmKeyRef.current = null;
-    const active = document.activeElement;
-    if (active instanceof HTMLElement && active !== document.body) return;
-    revokeButtonRefs.current.get(lastKey)?.focus();
-  }, [revokeConfirm.pending]);
   const {
     copiedKey: copiedTarget,
     copyError,
@@ -381,6 +370,7 @@ console.log("Exit:", done.command.exitCode);`;
             className="grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_auto]"
           >
             <Input
+              ref={keyNameInputRef}
               name="apiKeyLabel"
               autoComplete="off"
               spellCheck={false}
@@ -567,12 +557,11 @@ console.log("Exit:", done.command.exitCode);`;
                           </div>
                         ) : (
                           <button
-                            ref={(node) => {
-                              if (node) {
-                                revokeButtonRefs.current.set(apiKey._id, node);
-                              } else {
-                                revokeButtonRefs.current.delete(apiKey._id);
-                              }
+                            ref={(element) => {
+                              revokeConfirm.registerTrigger(
+                                apiKey._id,
+                                element,
+                              );
                             }}
                             type="button"
                             className="core-chip-btn min-h-11 sm:min-h-8"
