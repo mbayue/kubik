@@ -13,7 +13,7 @@ export function SentryErrorFallback({ onReset }: SentryErrorFallbackProps) {
           className="core-panel"
         >
           <div className="core-panel-head">
-            <h2 className="core-panel-title">Runtime error boundary</h2>
+            <span className="core-panel-title">Runtime error boundary</span>
             <span className="font-mono text-[12px] text-[var(--core-mute)]">
               Kubik UI
             </span>

@@ -161,6 +161,7 @@ export function ProviderFleetStrip({
 
               {provider.inCooldown && (
                 <div
+                  role="status"
                   aria-label={`${provider.name} cooldown warning`}
                   className="flex items-center justify-between gap-2 rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3 py-2"
                 >

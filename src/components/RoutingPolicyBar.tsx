@@ -167,7 +167,7 @@ export function RoutingPolicyBar({
       <div className="core-panel-head">
         <div className="flex items-center gap-2.5">
           <h2 className="core-panel-title">Routing policy</h2>
-          <InlineRefreshingHint active={saving} label="Saving..." />
+          <InlineRefreshingHint active={saving} label="Saving…" />
         </div>
         <p className="text-[13px] text-[var(--core-mute)]">
           {activeStrategy.description}

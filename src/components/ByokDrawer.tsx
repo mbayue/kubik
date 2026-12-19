@@ -217,7 +217,7 @@ function ByokDrawerPanel({
 
         <form
           onSubmit={handleSubmit}
-          className="flex flex-1 flex-col justify-between overflow-y-auto p-5"
+          className="flex flex-1 flex-col justify-between overflow-y-auto overscroll-contain p-5"
         >
           <div className="flex flex-col gap-5">
             <div className="flex items-start gap-2.5 rounded-[8px] border border-[var(--core-line)] bg-[var(--core-paper)] p-3.5 text-xs leading-relaxed text-[var(--core-mute)]">
@@ -269,7 +269,7 @@ function ByokDrawerPanel({
                   onChange={(event) => {
                     updateField(setDaytonaApiKey, event.target.value);
                   }}
-                  placeholder="dtn_..."
+                  placeholder="dtn_…"
                   className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
                 />
               </div>
@@ -294,7 +294,7 @@ function ByokDrawerPanel({
                     onChange={(event) => {
                       updateField(setBlaxelApiKey, event.target.value);
                     }}
-                    placeholder="bl_..."
+                    placeholder="bl_…"
                     className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
                   />
                 </div>
@@ -354,7 +354,7 @@ function ByokDrawerPanel({
                   onChange={(event) => {
                     updateField(setInstaboxApiKey, event.target.value);
                   }}
-                  placeholder="ibk_..."
+                  placeholder="ibk_…"
                   className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
                 />
               </div>
@@ -379,7 +379,7 @@ function ByokDrawerPanel({
                     onChange={(event) => {
                       updateField(setBoxdApiKey, event.target.value);
                     }}
-                    placeholder="bxd_..."
+                    placeholder="bxd_…"
                     className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
                   />
                 </div>
@@ -416,6 +416,7 @@ function ByokDrawerPanel({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  autoFocus
                   className="core-chip-btn min-h-11 sm:min-h-10"
                   onClick={() => clearConfirm.cancel()}
                 >

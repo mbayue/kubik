@@ -13,6 +13,39 @@ if (!fs.existsSync(themeInitPath)) {
   throw new Error(`Missing static theme bootstrap script: ${themeInitPath}`);
 }
 
+const robotsPath = path.join(distDir, "robots.txt");
+if (!fs.existsSync(robotsPath)) {
+  throw new Error(`Missing static crawler policy: ${robotsPath}`);
+}
+
+const indexHtmlPath = path.join(distDir, "index.html");
+if (!fs.existsSync(indexHtmlPath)) {
+  throw new Error(`Missing built entry HTML: ${indexHtmlPath}`);
+}
+const indexHtml = fs.readFileSync(indexHtmlPath, "utf8");
+const linkTags = indexHtml.match(/<link\b[^>]*>/gi) ?? [];
+for (const fontPrefix of [
+  "geist-latin-wght-normal-",
+  "jetbrains-mono-latin-wght-normal-",
+]) {
+  const hrefPattern = new RegExp(
+    `\\bhref="/assets/${fontPrefix}[^"]+\\.woff2"`,
+    "i",
+  );
+  const hasPreload = linkTags.some(
+    (tag) =>
+      /\brel="preload"/i.test(tag) &&
+      /\bas="font"/i.test(tag) &&
+      /\btype="font\/woff2"/i.test(tag) &&
+      hrefPattern.test(tag),
+  );
+  if (!hasPreload) {
+    throw new Error(
+      `Missing font preload link for ${fontPrefix}*.woff2 in dist/index.html`,
+    );
+  }
+}
+
 const files = fs.readdirSync(assetsDir);
 const indexChunk = files.find((f) => /^index-.*\.js$/.test(f));
 const docsChunk = files.find((f) => /^DocsPage-.*\.js$/.test(f));

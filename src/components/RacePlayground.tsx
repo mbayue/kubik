@@ -141,15 +141,6 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
         ) ?? null)
       : null;
 
-  const trimmedCommand = command.trim();
-  const canLaunch =
-    !submitting &&
-    providers !== undefined &&
-    providers.length > 0 &&
-    selectedProviders.length >= 2 &&
-    selectedProviders.length <= 4 &&
-    trimmedCommand.length > 0;
-
   function handleSelectPreset(preset: RacePreset) {
     setCommand(preset.command);
     setRuntime(preset.runtime);
@@ -273,6 +264,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
         </div>
 
         <div
+          role="status"
           aria-label="Current routing policy summary"
           className="core-panel tabular-nums flex min-h-[42px] items-center px-3.5 py-2.5 font-mono text-[12px] text-[var(--core-mute)] lg:shrink-0"
         >
@@ -384,7 +376,9 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                           ? `(${provider.name} unconfigured)`
                           : isBudgetLocked
                             ? `(${provider.name} budget cap reached)`
-                            : `Toggle ${provider.name}`
+                            : provider.status !== "healthy"
+                              ? `Toggle ${provider.name} (${provider.status})`
+                              : `Toggle ${provider.name}`
                       }
                       disabled={isBlocked || disabledByLimit || submitting}
                       onClick={() => {
@@ -436,6 +430,9 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
             </b>
             <input
               type="text"
+              name="raceCommand"
+              autoComplete="off"
+              spellCheck={false}
               aria-label="Race command"
               value={command}
               onChange={(event) => {
@@ -456,7 +453,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
             <button
               type="submit"
               aria-busy={submitting}
-              disabled={!canLaunch}
+              disabled={submitting || !providers || providers.length === 0}
               className="core-prompt-cta"
             >
               <svg
@@ -468,7 +465,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
               >
                 <path d="M6 5v14l12-7Z" fill="currentColor" />
               </svg>
-              <span>{submitting ? "Launching..." : "Launch race"}</span>
+              <span>{submitting ? "Launching…" : "Launch race"}</span>
             </button>
           </form>
 
@@ -491,7 +488,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
             </span>
           </div>
 
-          <div className="flex gap-2.5 overflow-x-auto p-4">
+          <div className="flex gap-2.5 overflow-x-auto overscroll-x-contain p-4">
             {recentRaces.map((item) => {
               const selected = activeRaceId === item.race._id;
               const matchedPreset = item.race.presetId
@@ -605,7 +602,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
 
           {detail.lanes.length === 0 ? (
             <div className="core-panel p-6 text-sm text-[var(--core-mute)]">
-              Waiting for race lanes to start...
+              Waiting for race lanes to start…
             </div>
           ) : (
             <div className={`grid grid-cols-1 gap-5 ${laneGridCols}`}>
@@ -674,19 +671,19 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                         <div
                           role="img"
                           aria-label={`${providerName} timing: Boot ${lane.run.bootMs}ms, Exec ${lane.run.execMs}ms, Total ${totalMs}ms`}
-                          className="flex h-2.5 w-full overflow-hidden rounded-[4px] border border-[var(--core-line)] bg-[var(--core-paper)]"
+                          className="relative h-2.5 w-full overflow-hidden rounded-[4px] border border-[var(--core-line)] bg-[var(--core-paper)]"
                         >
                           <div
-                            className="h-full transition-[width] duration-300"
+                            className="absolute inset-y-0 left-0 w-full origin-left transition-transform duration-300"
                             style={{
-                              width: `${bootWidthPct}%`,
+                              transform: `scaleX(${Math.max(0, Math.min(1, bootWidthPct / 100))})`,
                               backgroundColor: "var(--status-warn)",
                             }}
                           />
                           <div
-                            className="h-full transition-[width] duration-300"
+                            className="absolute inset-y-0 left-0 w-full origin-left transition-transform duration-300"
                             style={{
-                              width: `${execWidthPct}%`,
+                              transform: `translateX(${bootWidthPct}%) scaleX(${Math.max(0, Math.min(1, execWidthPct / 100))})`,
                               backgroundColor: "var(--status-ok)",
                             }}
                           />
@@ -759,12 +756,13 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                         </div>
 
                         <div
+                          role="log"
                           aria-label={`${providerName} streaming logs`}
-                          className="log-stream-container min-h-48 max-h-80 flex-1 overflow-y-auto px-3.5 py-3 font-mono text-[12px] leading-relaxed"
+                          className="log-stream-container min-h-48 max-h-80 flex-1 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-[12px] leading-relaxed"
                         >
                           {lane.logs.length === 0 ? (
                             <div style={{ color: "var(--terminal-muted)" }}>
-                              Waiting for output...
+                              Waiting for output…
                             </div>
                           ) : (
                             lane.logs.map((entry) => (
@@ -779,7 +777,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                                 >
                                   [{entry.stream}]
                                 </span>
-                                <span className="whitespace-pre-wrap">
+                                <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
                                   {entry.text}
                                 </span>
                               </div>
@@ -804,12 +802,12 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                 <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
                   Current:{" "}
                   <strong className="font-semibold text-[var(--core-fg)]">
-                    {routingPolicy?.strategy ?? "loading..."}
+                    {routingPolicy?.strategy ?? "loading…"}
                   </strong>
                   {" · "}Route preview:{" "}
                   <strong className="font-semibold text-[var(--core-accent)]">
                     {routePreview === undefined
-                      ? "loading..."
+                      ? "loading…"
                       : (routePreview.providerName ?? "none")}
                   </strong>
                 </span>

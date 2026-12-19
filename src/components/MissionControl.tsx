@@ -258,11 +258,13 @@ export function MissionControl({
         </div>
 
         <div
+          role="region"
           aria-label="Budget and sandbox lease ledger"
           className="core-panel tabular-nums flex flex-col divide-y divide-[var(--core-line)] font-mono text-[12px] sm:flex-row sm:divide-x sm:divide-y-0 lg:shrink-0"
         >
           {budgetStatus ? (
             <div
+              role="group"
               aria-label="Daily shared budget"
               className="flex min-h-[40px] flex-wrap items-center gap-2.5 px-3.5 py-2.5 sm:flex-nowrap"
             >
@@ -278,9 +280,9 @@ export function MissionControl({
                 className="h-2 w-18 shrink-0 overflow-hidden rounded-[2px] border border-[var(--core-line)] bg-[var(--core-paper)]"
               >
                 <div
-                  className="h-full transition-[width] duration-300"
+                  className="h-full w-full origin-left transition-transform duration-300"
                   style={{
-                    width: `${budgetPct}%`,
+                    transform: `scaleX(${Math.max(0, Math.min(1, budgetPct / 100))})`,
                     backgroundColor: budgetStatus.tripped
                       ? "var(--status-err)"
                       : budgetPct >= 75
@@ -433,7 +435,7 @@ export function MissionControl({
             aria-pressed={inspectorMode === "runs"}
             onClick={() => setInspectorMode("runs")}
           >
-            Runs ({runs ? runs.length : "..."})
+            Runs ({runs ? runs.length : "…"})
           </button>
           <button
             type="button"
@@ -442,7 +444,7 @@ export function MissionControl({
               setInspectorMode("sessions");
             }}
           >
-            Sessions ({sessions ? sessions.length : "..."})
+            Sessions ({sessions ? sessions.length : "…"})
           </button>
         </div>
 
@@ -465,7 +467,7 @@ export function MissionControl({
               <PlayIcon className="h-3.5 w-3.5" aria-hidden="true" />
               <span>
                 {launchingDemoSession
-                  ? "Launching..."
+                  ? "Launching…"
                   : "Launch demo session (2m)"}
               </span>
             </button>
@@ -489,7 +491,7 @@ export function MissionControl({
               <InlineRefreshingHint active={runsRefreshing} />
             </div>
             <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
-              {runs ? `${runs.length} recent` : "Loading..."}
+              {runs ? `${runs.length} recent` : "Loading…"}
             </span>
           </div>
 
@@ -501,7 +503,7 @@ export function MissionControl({
               description="Choose a preset above and click Execute run to stream your first sandbox execution."
             />
           ) : (
-            <div className="max-h-[580px] divide-y divide-[var(--core-line)] overflow-y-auto">
+            <div className="max-h-[580px] divide-y divide-[var(--core-line)] overflow-y-auto overscroll-contain">
               {runs.map((run) => {
                 const selected = activeRunId === run._id;
                 return (
@@ -513,7 +515,7 @@ export function MissionControl({
                       setManualRunId(run._id);
                       setKillError(null);
                     }}
-                    className={`flex min-h-11 w-full shrink-0 flex-col gap-1.5 px-4 py-3 text-left transition-colors ${
+                    className={`flex min-h-11 w-full shrink-0 flex-col gap-1.5 px-4 py-3 text-left transition-colors focus-visible:outline-offset-[-2px] ${
                       selected
                         ? "bg-[var(--core-segment-active-bg)]"
                         : "bg-transparent hover:bg-[var(--core-paper)]/65"
@@ -596,7 +598,7 @@ export function MissionControl({
                       <OctagonXIcon className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>
                         {killingRunId === runDetail.run._id
-                          ? "Killing..."
+                          ? "Killing…"
                           : "Kill run"}
                       </span>
                     </button>
@@ -754,12 +756,13 @@ export function MissionControl({
                 </div>
 
                 <div
+                  role="log"
                   aria-label="Streaming terminal logs"
-                  className="log-stream-container min-h-56 max-h-96 overflow-y-auto px-3.5 py-3 font-mono text-[12px] leading-relaxed"
+                  className="log-stream-container min-h-56 max-h-96 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-[12px] leading-relaxed"
                 >
                   {runDetail.logs.length === 0 ? (
                     <div style={{ color: "var(--terminal-muted)" }}>
-                      Waiting for output...
+                      Waiting for output…
                     </div>
                   ) : (
                     runDetail.logs.map((entry) => (
@@ -774,7 +777,9 @@ export function MissionControl({
                         >
                           [{entry.stream}]
                         </span>
-                        <span className="whitespace-pre-wrap">{entry.text}</span>
+                        <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
+                          {entry.text}
+                        </span>
                       </div>
                     ))
                   )}
@@ -796,7 +801,7 @@ export function MissionControl({
                 <InlineRefreshingHint active={sessionsRefreshing} />
               </div>
               <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
-                {sessions ? `${sessions.length} recent` : "Loading..."}
+                {sessions ? `${sessions.length} recent` : "Loading…"}
               </span>
             </div>
 
@@ -813,7 +818,7 @@ export function MissionControl({
                 actionDisabled={launchingDemoSession}
               />
             ) : (
-              <div className="max-h-[580px] divide-y divide-[var(--core-line)] overflow-y-auto">
+              <div className="max-h-[580px] divide-y divide-[var(--core-line)] overflow-y-auto overscroll-contain">
                 {sessions.map((sess) => {
                   const selected = activeSessionId === sess._id;
                   const active = isActiveSessionStatus(sess.status);
@@ -827,7 +832,7 @@ export function MissionControl({
                         setManualSessionId(sess._id);
                         setSessionError(null);
                       }}
-                      className={`flex min-h-11 w-full shrink-0 flex-col gap-1.5 px-4 py-3 text-left transition-colors ${
+                      className={`flex min-h-11 w-full shrink-0 flex-col gap-1.5 px-4 py-3 text-left transition-colors focus-visible:outline-offset-[-2px] ${
                         selected
                           ? "bg-[var(--core-segment-active-bg)]"
                           : "bg-transparent hover:bg-[var(--core-paper)]/65"
@@ -876,7 +881,7 @@ export function MissionControl({
                       </div>
 
                       <div className="w-full truncate font-mono text-[12px] text-[var(--core-mute)]">
-                        {sess.sandboxRef ?? "provisioning sandbox..."}
+                        {sess.sandboxRef ?? "provisioning sandbox…"}
                       </div>
 
                       <div className="tabular-nums flex w-full items-center justify-between font-mono text-[11px] text-[var(--core-mute)]">
@@ -938,7 +943,7 @@ export function MissionControl({
                         <OctagonXIcon className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>
                           {killingSessionId === sessionDetail.session._id
-                            ? "Killing..."
+                            ? "Killing…"
                             : "Kill session"}
                         </span>
                       </button>
@@ -952,6 +957,14 @@ export function MissionControl({
                 </span>
               )}
             </div>
+
+            {sessionError && (
+              <div className="px-4 pt-4">
+                <Alert variant="destructive">
+                  <AlertDescription>{sessionError}</AlertDescription>
+                </Alert>
+              </div>
+            )}
 
             {sessionsLoading || sessionDetailLoading ? (
               <InspectorPanelSkeleton />
@@ -974,11 +987,6 @@ export function MissionControl({
               />
             ) : (
               <div className="flex flex-col gap-4 p-4">
-                {sessionError && (
-                  <Alert variant="destructive">
-                    <AlertDescription>{sessionError}</AlertDescription>
-                  </Alert>
-                )}
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
@@ -1049,7 +1057,7 @@ export function MissionControl({
                       No commands executed in this session yet.
                     </div>
                   ) : (
-                    <div className="flex max-h-48 flex-col gap-2 overflow-y-auto">
+                    <div className="flex max-h-48 flex-col gap-2 overflow-y-auto overscroll-contain">
                       {sessionDetail.commands.map((cmd) => (
                         <div
                           key={cmd._id}
@@ -1111,12 +1119,13 @@ export function MissionControl({
                   </div>
 
                   <div
+                    role="log"
                     aria-label="Session terminal logs"
-                    className="log-stream-container min-h-48 max-h-80 overflow-y-auto px-3.5 py-3 font-mono text-[12px] leading-relaxed"
+                    className="log-stream-container min-h-48 max-h-80 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-[12px] leading-relaxed"
                   >
                     {sessionDetail.logs.length === 0 ? (
                       <div style={{ color: "var(--terminal-muted)" }}>
-                        Waiting for session output...
+                        Waiting for session output…
                       </div>
                     ) : (
                       sessionDetail.logs.map((entry) => (
@@ -1131,7 +1140,9 @@ export function MissionControl({
                           >
                             [{entry.stream}]
                           </span>
-                          <span className="whitespace-pre-wrap">{entry.text}</span>
+                          <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
+                            {entry.text}
+                          </span>
                         </div>
                       ))
                     )}

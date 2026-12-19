@@ -185,6 +185,10 @@ describe("repoGuardrails", () => {
     expect(fs.existsSync(path.join(REPO_ROOT, "public/theme-init.js"))).toBe(
       true,
     );
+    expect(html).toMatch(/<meta\s+name="description"/i);
+    expect(html).toMatch(/<meta\s+name="theme-color"/i);
+    expect(fs.existsSync(path.join(REPO_ROOT, "public/robots.txt"))).toBe(true);
+    expect(readRepoFile("public/robots.txt")).toContain("User-agent:");
 
     const externalRefs = Array.from(
       html.matchAll(/<(link|script)\b[^>]*(href|src)=["'](https?:\/\/[^"']+)["'][^>]*>/gi),
