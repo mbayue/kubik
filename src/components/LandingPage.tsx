@@ -27,6 +27,7 @@ import {
 } from "@/components/CoreSculptureCanvas";
 import type { LandingRunOptionsSelectItem } from "@/components/LandingRunOptionsPanel";
 import type { ProviderSelection } from "@/components/QuickRunBar";
+import { RunExplanation } from "@/components/RunExplanation";
 import type { AppView } from "@/components/TopNav";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -972,6 +973,17 @@ const result = await kubik.run({
                     )}
                   </div>
                 </div>
+              )}
+
+              {outputOpen && runDetail && (
+                <RunExplanation
+                  runId={runDetail.run._id}
+                  runStatus={runDetail.run.status}
+                  attemptCount={runDetail.attempts.length}
+                  ownerSecret={ownerSecret}
+                  compact
+                  className="mt-3"
+                />
               )}
             </div>
           </div>

@@ -172,6 +172,16 @@ export function getProvidersDocPage(): DocPage {
           },
         ],
       },
+      {
+        id: "run-explanations",
+        title: "Run Explanations",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "Finished Runs in Mission Control and the landing page Quick Run result can request a Run Explanation written by Nebius Token Factory using the model from NEBIUS_MODEL_ID. The answer is saved once per Run and reused for every viewer; failed calls are not saved and can be retried. Limits are 10 per hour and 30 per day per owner, 2,000 per day globally, and a daily USD cap set by EXPLANATION_DAILY_BUDGET_CAP_USD (default 2.00). The Explain control is hidden when NEBIUS_API_KEY or NEBIUS_MODEL_ID is missing.",
+          },
+        ],
+      },
     ],
   };
 }
