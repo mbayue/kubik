@@ -268,11 +268,11 @@ export function ProviderFleetSkeleton() {
         <h2 className="core-panel-title">Provider fleet</h2>
         <Skeleton className="h-4 w-32" />
       </div>
-      <div className="grid grid-cols-1 gap-[1px] bg-[var(--core-line)] sm:grid-cols-2 lg:grid-cols-4">
+      <div className="-mr-px -mb-px grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))]">
         {[0, 1, 2, 3].map((slot) => (
           <div
             key={slot}
-            className="flex flex-col gap-2.5 bg-[var(--core-surface)] p-4"
+            className="flex flex-col gap-2.5 p-4 shadow-[inset_-1px_-1px_0_var(--core-line)]"
           >
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-baseline gap-2">
