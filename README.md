@@ -28,8 +28,8 @@ Kubik is a multi-provider cloud sandbox router and operational console built on 
 
 | Route      | View              | Purpose                                                                                                                    |
 | ---------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `/`        | Landing Workbench | Hero command prompt, live reactive Route Preview, collapsible stream output, and halftone sculpture                        |
-| `/console` | Mission Control   | 5-provider fleet grid, `$0` pre-call fault toggles, Routing Policy bar, and live Runs/Sessions inspector                   |
+| `/`        | Landing Workbench | Hero command prompt, live reactive Route Preview, collapsible stream output with Run Explanation, and halftone sculpture   |
+| `/console` | Mission Control   | 5-provider fleet grid, `$0` pre-call fault toggles, Routing Policy bar, live Runs/Sessions inspector, and Run Explanations |
 | `/race`    | Race Playground   | Parallel 2-to-4 provider command races with boot-vs-command timing bars and 1-click policy promotion                       |
 | `/routing` | Routing & SDK     | Live candidate ranking readout, `kbk_` API key manager, operator CLI snippet, and `@kubik-dev/sdk` quickstarts             |
 | `/docs/*`  | Developer Docs    | Searchable 8-guide reference covering Quickstart, Routing, Providers & BYOK, Sessions, `/v1/*` API, SDK, MCP, and Security |
@@ -119,7 +119,7 @@ bun run env:sync
 
 ```bash
 bun run codegen
-# Runs sdk:build -> mcp:build -> typecheck -> eslint --max-warnings 0 -> Vitest suite -> vite build -> verify-build
+# Runs prettier --check -> sdk:build -> mcp:build -> typecheck -> typecheck:convex -> eslint --max-warnings 0 -> Vitest suite -> vite build -> verify-build
 bun run check
 ```
 
@@ -274,3 +274,4 @@ vercel domains add kubik.my.id
   - [ADR 0005](docs/adr/0005-first-class-stateful-sessions-with-detached-polling-and-scoped-keys.md): First-class stateful Sessions with detached polling and scoped keys
   - [ADR 0006](docs/adr/0006-mode-b-plus-owner-isolation-and-visibility.md): Owner isolation and visibility
   - [ADR 0007](docs/adr/0007-kubik-mcp-server-and-open-core-tooling-boundary.md): Kubik MCP Server (`@kubik-dev/mcp`) and open-core tooling boundary
+  - [ADR 0008](docs/adr/0008-run-explanations-send-redacted-run-data-to-nebius.md): Run Explanations send redacted Run data to Nebius Token Factory

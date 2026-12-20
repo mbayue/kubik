@@ -49,7 +49,7 @@ Find every hardcoded provider list with `git grep -i -w <existing provider>` and
 
 ## Frontend (`src/`)
 
-- Data-driven, no edit: fleet grid and Race lane picker (`providers:listProviders`). The Race picker preselects only the first four providers by id.
+- Data-driven, no edit: fleet grid and Race lane picker (`providers:listProviders`, alphabetical by id). The Race picker preselects only the first four providers by id. The fleet grid auto-fills its columns; after adding, screenshot the `/console` fleet at 1600 and 1280 px and check the wrapped row keeps its hairlines.
 - `lib/runDisplay.ts`: `REAL_BYOK_PROVIDERS`.
 - `lib/byok.ts`, `components/ByokDrawer.tsx`.
 - `components/RoutingSdkView.tsx`, `LandingPage.tsx`, `MissionControl.tsx`: copy. Do not hardcode a provider count.
