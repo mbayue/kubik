@@ -209,6 +209,18 @@ export function getSecurityDocPage(): DocPage {
                 "Optional",
                 "Enables scrubbed Node action Envelope error reports",
               ],
+              [
+                "NEBIUS_API_KEY / NEBIUS_MODEL_ID",
+                "Convex env",
+                "Optional",
+                "Run Explanations on Nebius Token Factory; Explain is hidden unless both are set. The key is redacted by exact value",
+              ],
+              [
+                "EXPLANATION_DAILY_BUDGET_CAP_USD",
+                "Convex env",
+                "Optional",
+                "Overrides the shared Run Explanations USD cap (default 2.00)",
+              ],
             ],
           },
         ],
