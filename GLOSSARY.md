@@ -43,3 +43,7 @@ _Avoid_: Persistent run, workspace VM, long-lived container
 **Session Command**:
 A foreground or detached command executed inside an active Session, tracking its stream output, incremental cursor, exit code, and cancellation state without provisioning a new sandbox.
 _Avoid_: Job, task, background run, attempt
+
+**Run Explanation**:
+A saved, model-written account of why a finished Run took its route and, if it failed, why it failed, written once per Run and shown to everyone who can see that Run.
+_Avoid_: AI summary, insight, diagnosis, analysis
