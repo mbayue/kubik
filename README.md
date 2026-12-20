@@ -232,7 +232,7 @@ See [`.env.example`](.env.example) (frontend) and [`.env.convex.example`](.env.c
 
 ## Deployment
 
-Production builds and strict security headers (`Content-Security-Policy` with self-hosted `Geist Variable` and `JetBrains Mono Variable`, `Strict-Transport-Security`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, immutable `/assets/*` cache, and SPA rewrites) are configured in [`vercel.json`](vercel.json) and [`.vercelignore`](.vercelignore).
+Production builds and strict security headers (`Content-Security-Policy` with self-hosted `Geist Variable` and `JetBrains Mono Variable`, `Strict-Transport-Security`, `frame-ancestors https://app.merryshipmas.com` (embedding allowed only for the Merry Shipmas preview), `X-Content-Type-Options: nosniff`, immutable `/assets/*` cache, and SPA rewrites) are configured in [`vercel.json`](vercel.json) and [`.vercelignore`](.vercelignore).
 
 ```bash
 # 1. Deploy Convex functions, seed Providers, and sync production env vars

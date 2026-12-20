@@ -72,7 +72,7 @@ export function getSecurityDocPage(): DocPage {
               },
               {
                 label: "HTTP & CSP headers",
-                text: "vercel.json sets frozen-lockfile installs, Strict-Transport-Security, X-Frame-Options: DENY, X-Content-Type-Options: nosniff, Referrer-Policy, and Content-Security-Policy.",
+                text: "vercel.json sets frozen-lockfile installs, Strict-Transport-Security, X-Content-Type-Options: nosniff, Referrer-Policy, and Content-Security-Policy, whose frame-ancestors allows embedding only from https://app.merryshipmas.com.",
               },
             ],
           },
