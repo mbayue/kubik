@@ -167,3 +167,5 @@ Same streamed setup, a realistic failed-Run prompt asking for three labelled lin
 ## Model choice for Run Explanations
 
 `nvidia/Nemotron-3_5-Lightning` with `reasoning_effort: "none"`. It is an open-weight model (released 2026-08-11 under the OpenMDW 1.1 license, per the builder; the Hugging Face weights page requires sign-in, so this was not checked from this machine). Live on dev 2026-12-20: 414 to 422 ms first token, 185 to 286 tok/s, about 100 to 120 completion tokens, about $0.00006 per explanation. One request stalled with no first token and hit the 20 s timeout; the retry finished in 422 ms.
+
+- **Zero Data Retention:** enabled in the Nebius org settings by the builder on 2026-12-20, so Nebius keeps no Run Explanation prompts or outputs (ADR-0008).
