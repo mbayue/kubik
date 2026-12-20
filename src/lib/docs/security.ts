@@ -90,7 +90,7 @@ export function getSecurityDocPage(): DocPage {
               [
                 "Run Explanation rate limits",
                 "10/hr & 30/day per owner; 2,000/day global",
-                "Cached explanations are free and never count",
+                "Saved explanations are free and never count; retrying a failed one does",
               ],
               [
                 "API key creation quota",

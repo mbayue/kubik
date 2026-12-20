@@ -28,7 +28,7 @@ Kubik is a multi-provider cloud sandbox router and operational console built on 
 
 | Route      | View              | Purpose                                                                                                                    |
 | ---------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `/`        | Landing Workbench | Hero command prompt, live reactive Route Preview, collapsible stream output, and halftone sculpture                        |
+| `/`        | Landing Workbench | Hero command prompt, live reactive Route Preview, collapsible stream output with Run Explanation, and halftone sculpture   |
 | `/console` | Mission Control   | 5-provider fleet grid, `$0` pre-call fault toggles, Routing Policy bar, live Runs/Sessions inspector, and Run Explanations |
 | `/race`    | Race Playground   | Parallel 2-to-4 provider command races with boot-vs-command timing bars and 1-click policy promotion                       |
 | `/routing` | Routing & SDK     | Live candidate ranking readout, `kbk_` API key manager, operator CLI snippet, and `@kubik-dev/sdk` quickstarts             |

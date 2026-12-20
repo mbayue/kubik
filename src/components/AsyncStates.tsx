@@ -260,7 +260,7 @@ export function InlineRefreshingHint({
   );
 }
 
-/** Layout-matched 4-provider fleet skeleton reserving card height including fault rows. */
+/** Layout-matched fleet skeleton (auto-fill grid, any Provider count) reserving card height including fault rows. */
 export function ProviderFleetSkeleton() {
   return (
     <section aria-label="Provider fleet loading" className="core-panel">
