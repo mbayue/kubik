@@ -944,6 +944,12 @@
   opacity: 0.78;
 }
 
+.core-btn-secondary[data-tone="attention"] {
+  color: var(--core-accent);
+  border-color: var(--core-segment-active-border);
+  background: var(--core-segment-active-bg);
+}
+
 .core-btn-secondary:disabled {
   opacity: 0.45;
   cursor: not-allowed;

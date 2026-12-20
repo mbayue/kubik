@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckIcon, CopyIcon, RouteIcon } from "lucide-react";
 import { useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
@@ -36,6 +36,28 @@ interface RunExplanationCardProps {
 interface RunExplanationProps extends RunExplanationButtonProps {
   compact?: boolean;
   className?: string;
+}
+
+function explanationSectionId(runId: Id<"runs">): string {
+  return `run-explanation-${runId}`;
+}
+
+/** Run whose explanation section should take focus once it mounts. */
+let pendingFocusRunId: Id<"runs"> | null = null;
+
+/**
+ * Moves focus to the explanation section after a request, since the Explain
+ * button unmounts once an answer exists. If the section has not rendered yet,
+ * it takes focus when it mounts.
+ */
+function focusExplanationSection(runId: Id<"runs">): void {
+  const section = document.getElementById(explanationSectionId(runId));
+  if (section) {
+    pendingFocusRunId = null;
+    section.focus();
+  } else {
+    pendingFocusRunId = runId;
+  }
 }
 
 /** Explain control shown only for finished Runs without a saved answer. */
@@ -81,6 +103,7 @@ export function RunExplanationButton({
     setErrorState(null);
     try {
       await requestExplanation({ runId, ownerSecret });
+      focusExplanationSection(runId);
     } catch (error) {
       setErrorState({
         runId,
@@ -95,16 +118,8 @@ export function RunExplanationButton({
     <div className="flex flex-wrap items-center gap-2">
       <button
         type="button"
-        className="core-btn-secondary inline-flex min-h-11 items-center gap-1.5 px-3 font-mono text-[12px] sm:min-h-8"
-        style={
-          needsAttention
-            ? {
-                borderColor: "var(--core-segment-active-border)",
-                background: "var(--core-segment-active-bg)",
-                color: "var(--core-accent)",
-              }
-            : undefined
-        }
+        className="core-btn-secondary inline-flex min-h-11 items-center gap-1.5 px-3 font-mono text-[13px] sm:min-h-8"
+        data-tone={needsAttention ? "attention" : undefined}
         disabled={requesting}
         aria-busy={requesting}
         onClick={() => {
@@ -180,6 +195,24 @@ function ExplanationCardContent({
   const done = explanation.status === "done";
   const waiting = streaming && explanation.text.trim().length === 0;
   const parsed = parseExplanationText(explanation.text);
+  const sectionRef = useRef<HTMLElement>(null);
+  const runId = explanation.runId;
+
+  // Announce "ready" once when this view sees streaming turn into done, never
+  // for an answer that was already saved when it opened.
+  const [seenStatus, setSeenStatus] = useState(explanation.status);
+  const [announceReady, setAnnounceReady] = useState(false);
+  if (seenStatus !== explanation.status) {
+    setSeenStatus(explanation.status);
+    setAnnounceReady(seenStatus === "streaming" && done);
+  }
+
+  useEffect(() => {
+    if (pendingFocusRunId === runId) {
+      pendingFocusRunId = null;
+      sectionRef.current?.focus();
+    }
+  }, [runId]);
   const badge =
     done &&
     explanation.model.length > 0 &&
@@ -196,12 +229,18 @@ function ExplanationCardContent({
 
   return (
     <section
+      ref={sectionRef}
+      id={explanationSectionId(runId)}
+      tabIndex={-1}
       aria-label="Run explanation"
       aria-busy={streaming}
-      className={`core-expand flex min-w-0 flex-col gap-3 rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] ${
-        compact ? "px-3 py-2.5" : "px-3.5 py-3"
+      className={`core-expand flex min-w-0 flex-col gap-3 border-t border-[var(--core-line)] ${
+        compact ? "pt-3" : "pt-4"
       }`}
     >
+      <p role="status" className="sr-only">
+        {announceReady ? "Explanation ready" : ""}
+      </p>
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
         <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">
           Why this route
@@ -209,6 +248,8 @@ function ExplanationCardContent({
         {streaming && (
           <StreamingElapsed
             label={waiting ? "Waiting for first token" : "Streaming"}
+            startedAt={explanation.startedAt}
+            active={streaming}
           />
         )}
         {badge && <NebiusBadge {...badge} compact={compact} />}
@@ -242,16 +283,28 @@ function ExplanationCardContent({
   );
 }
 
-function StreamingElapsed({ label }: { label: string }) {
-  const [elapsedMs, setElapsedMs] = useState(0);
+/** Time since the explanation request started, counted from the saved `startedAt`. */
+function StreamingElapsed({
+  label,
+  startedAt,
+  active,
+}: {
+  label: string;
+  startedAt: number;
+  active: boolean;
+}) {
+  const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
-    const startedAt = performance.now();
+    if (!active) return;
     const timer = window.setInterval(() => {
-      setElapsedMs(Math.max(0, Math.round(performance.now() - startedAt)));
+      setNow(Date.now());
     }, 50);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [active]);
+
+  // Clamped because the browser clock may run slightly behind the server's.
+  const elapsedMs = Math.max(0, Math.round(now - startedAt));
 
   return (
     <>
@@ -332,8 +385,8 @@ function FixBlock({ fix }: { fix: string }) {
       </span>
       {isCommand ? (
         <>
-          <div className="flex min-w-0 items-center gap-2 rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3 py-1.5">
-            <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto font-mono text-[12px] text-[var(--core-fg)]">
+          <div className="flex min-w-0 items-center gap-2 rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3.5 py-1.5">
+            <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto font-mono text-[13px] text-[var(--core-fg)]">
               <span className="font-bold text-[var(--core-accent)]">$</span>
               <span className="whitespace-nowrap">{fix}</span>
             </div>
@@ -343,7 +396,7 @@ function FixBlock({ fix }: { fix: string }) {
                 void copy("fix", fix);
               }}
               aria-label={copied ? "Copied fix command" : "Copy fix command"}
-              className="core-chip-btn min-h-11 shrink-0 px-2.5 font-mono text-[11px] sm:min-h-8"
+              className="core-chip-btn min-h-11 shrink-0 px-2.5 font-mono text-[13px] sm:min-h-8"
             >
               {copied ? (
                 <CheckIcon className="h-3.5 w-3.5" aria-hidden="true" />
@@ -353,6 +406,9 @@ function FixBlock({ fix }: { fix: string }) {
               <span>{copied ? "Copied" : "Copy"}</span>
             </button>
           </div>
+          <p className="text-[12px] text-[var(--core-mute)]">
+            Suggested from the logs. Check it before running.
+          </p>
           {copyError && (
             <span role="alert" className="text-[12px] text-[var(--status-err)]">
               {copyError}
