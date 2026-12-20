@@ -23,6 +23,7 @@ export const EXPLANATION_SYSTEM_PROMPT = [
   "Failure classes: infra = Provider problem, Kubik fails over; setup = auth or spec mistake, no failover; command = the command itself failed, never re-run on another Provider.",
   "hourlyUsd and bootBaselineMs are today's prices and boot baselines, not a snapshot from when the Run was routed; if you cite one, call it current.",
   "Write for a developer in plain words: say hourly price, boot baseline, exit code and failure class, never the JSON field names.",
+  "Mention only facts that are present; fields with no value are left out, so never say something was null, missing or empty. For a successful single Attempt, keep What happened to one sentence.",
   "Use only the data given. Keep each line under 60 words.",
 ].join("\n");
 
@@ -117,6 +118,17 @@ export function parseRouteChain(
   return [...new Set(attemptProviders)];
 }
 
+/** Drops null and undefined values so the model never reports an absent field as "null". */
+function withoutEmpty<T extends Record<string, unknown>>(
+  record: T,
+): Partial<T> {
+  return Object.fromEntries(
+    Object.entries(record).filter(
+      ([, value]) => value !== null && value !== undefined,
+    ),
+  ) as Partial<T>;
+}
+
 /** The exact, redacted payload sent to Nebius (ADR 0008). Nothing else leaves Kubik. */
 export function buildExplanationPayload(input: ExplanationPromptInput) {
   const redact = (text: string) => redactBackendText(text);
@@ -125,18 +137,20 @@ export function buildExplanationPayload(input: ExplanationPromptInput) {
     runStatus: input.run.status,
     policyUsed: input.run.policyUsed,
     routeChain: input.routeChain,
-    attempts: input.attempts.map((attempt) => ({
-      attemptNumber: attempt.attemptNumber,
-      provider: attempt.providerId,
-      status: attempt.status,
-      bootMs: attempt.bootMs,
-      execMs: attempt.execMs,
-      costUsd: attempt.costUsd,
-      exitCode: attempt.exitCode,
-      failureClass: attempt.failureClass,
-      errorMessage:
-        attempt.errorMessage === null ? null : redact(attempt.errorMessage),
-    })),
+    attempts: input.attempts.map((attempt) =>
+      withoutEmpty({
+        attemptNumber: attempt.attemptNumber,
+        provider: attempt.providerId,
+        status: attempt.status,
+        bootMs: attempt.bootMs,
+        execMs: attempt.execMs,
+        costUsd: attempt.costUsd,
+        exitCode: attempt.exitCode,
+        failureClass: attempt.failureClass,
+        errorMessage:
+          attempt.errorMessage === null ? null : redact(attempt.errorMessage),
+      }),
+    ),
     candidateProviders: input.candidates.map((candidate) => ({
       provider: candidate.providerId,
       hourlyUsd: candidate.hourlyUsd,
