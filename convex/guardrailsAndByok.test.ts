@@ -140,9 +140,10 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
     }
 
     expect(rateError).toBeInstanceOf(ConvexError);
-    expect((rateError as ConvexError<{ code: string; retryAfterMs: number }>).data.code).toBe(
-      "rate_limited",
-    );
+    expect(
+      (rateError as ConvexError<{ code: string; retryAfterMs: number }>).data
+        .code,
+    ).toBe("rate_limited");
     expect(
       (rateError as ConvexError<{ retryAfterMs: number }>).data.retryAfterMs,
     ).toBeGreaterThan(0);
@@ -333,7 +334,9 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
         configured: () => true,
         async create() {
           blaxelCalls.push("called-shared-blaxel");
-          throw new Error("Should never execute shared Blaxel in Daytona-only BYOK");
+          throw new Error(
+            "Should never execute shared Blaxel in Daytona-only BYOK",
+          );
         },
         async killByRef() {},
       },
@@ -453,9 +456,9 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
       globalLimitErr = err;
     }
     expect(globalLimitErr).toBeInstanceOf(ConvexError);
-    expect(
-      (globalLimitErr as ConvexError<{ code: string }>).data.code,
-    ).toBe("rate_limited");
+    expect((globalLimitErr as ConvexError<{ code: string }>).data.code).toBe(
+      "rate_limited",
+    );
 
     await t.finishAllScheduledFunctions(vi.runAllTimers);
   });
@@ -517,7 +520,13 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
           ctx.db.query("sandboxLeases").collect(),
           ctx.db.system.query("_scheduled_functions").collect(),
         ]);
-      return JSON.stringify({ runs, attempts, runLogs, sandboxLeases, scheduled });
+      return JSON.stringify({
+        runs,
+        attempts,
+        runLogs,
+        sandboxLeases,
+        scheduled,
+      });
     });
 
     expect(dump).not.toContain(ibSecret);

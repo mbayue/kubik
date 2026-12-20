@@ -188,17 +188,15 @@ export function LandingPage({
   const activePolicy: RoutingStrategy =
     policyOverride ?? routingPolicy?.strategy ?? "fastest";
 
-  const {
-    data: routePreview,
-    isRefreshing: routePreviewRefreshing,
-  } = useStableQuery(api.routing.getRoutePreview, {
-    pinnedProvider: selectedTarget === "auto" ? null : selectedTarget,
-    policyOverride:
-      selectedTarget === "auto" ? (policyOverride ?? undefined) : undefined,
-    byokProviders,
-    dayKey: todayKey,
-    ownerSecret,
-  });
+  const { data: routePreview, isRefreshing: routePreviewRefreshing } =
+    useStableQuery(api.routing.getRoutePreview, {
+      pinnedProvider: selectedTarget === "auto" ? null : selectedTarget,
+      policyOverride:
+        selectedTarget === "auto" ? (policyOverride ?? undefined) : undefined,
+      byokProviders,
+      dayKey: todayKey,
+      ownerSecret,
+    });
 
   const submitRun = useMutation(api.runs.submitRun);
   const executeRunWithByok = useAction(api.byok.executeRunWithByok);
@@ -530,7 +528,9 @@ const result = await kubik.run({
     if (byokProviders.length > 0) {
       parts.push(`BYOK active (${byokProviders.join(", ")})`);
     } else {
-      parts.push(configuredCount > 0 ? "Cloud pool active" : "Add BYOK keys to run");
+      parts.push(
+        configuredCount > 0 ? "Cloud pool active" : "Add BYOK keys to run",
+      );
     }
     if (providers && providers.length > 0) {
       parts.push(`${configuredCount}/${providers.length} providers ready`);
@@ -675,7 +675,9 @@ const result = await kubik.run({
                 >
                   <path d="M3 12h5c6 0 3-7 9-7h4m-4-3 4 3-4 3M9 12c5 0 2 7 8 7h4m-4-3 4 3-4 3" />
                 </svg>
-                {routePreview === undefined && !submitting && !isViewingSubmittedRun ? (
+                {routePreview === undefined &&
+                !submitting &&
+                !isViewingSubmittedRun ? (
                   <>
                     <Skeleton className="h-4 w-52" />
                     <span className="sr-only">Resolving live route</span>
@@ -683,7 +685,9 @@ const result = await kubik.run({
                 ) : (
                   <span
                     className={`min-w-0 truncate transition-opacity duration-150 ${
-                      routePreviewRefreshing && !submitting && !isViewingSubmittedRun
+                      routePreviewRefreshing &&
+                      !submitting &&
+                      !isViewingSubmittedRun
                         ? "opacity-70"
                         : ""
                     }`}
@@ -875,21 +879,21 @@ const result = await kubik.run({
                       {runDetail &&
                         isActiveRunStatus(runDetail.run.status) &&
                         runDetail.run.isOwner && (
-                        <button
-                          type="button"
-                          disabled={killing}
-                          onClick={() => {
-                            void handleKillActiveRun(runDetail.run._id);
-                          }}
-                          className="inline-flex min-h-11 items-center gap-1 rounded-[4px] border border-[var(--terminal-err)] px-2.5 text-[12px] font-semibold text-[var(--terminal-err)] transition-colors hover:bg-[var(--terminal-err)]/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white sm:min-h-7"
-                        >
-                          <OctagonXIcon
-                            className="h-3.5 w-3.5"
-                            aria-hidden="true"
-                          />
-                          <span>{killing ? "Killing…" : "Kill run"}</span>
-                        </button>
-                      )}
+                          <button
+                            type="button"
+                            disabled={killing}
+                            onClick={() => {
+                              void handleKillActiveRun(runDetail.run._id);
+                            }}
+                            className="inline-flex min-h-11 items-center gap-1 rounded-[4px] border border-[var(--terminal-err)] px-2.5 text-[12px] font-semibold text-[var(--terminal-err)] transition-colors hover:bg-[var(--terminal-err)]/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white sm:min-h-7"
+                          >
+                            <OctagonXIcon
+                              className="h-3.5 w-3.5"
+                              aria-hidden="true"
+                            />
+                            <span>{killing ? "Killing…" : "Kill run"}</span>
+                          </button>
+                        )}
                       <a
                         href="/console"
                         onPointerEnter={() => {
@@ -1038,10 +1042,10 @@ const result = await kubik.run({
               Live fleet telemetry and lease accounting
             </h2>
             <p className="text-[15px] leading-relaxed text-[var(--core-mute)]">
-              Track Daytona, Blaxel, InstaBox, Boxd, and Luxor with active
-              runs, attempt trails, two-failure cooldown circuit
-              breakers, daily shared spend caps, and tracked sandbox leases
-              inside Mission Control&apos;s persistent two-pane layout.
+              Track Daytona, Blaxel, InstaBox, Boxd, and Luxor with active runs,
+              attempt trails, two-failure cooldown circuit breakers, daily
+              shared spend caps, and tracked sandbox leases inside Mission
+              Control&apos;s persistent two-pane layout.
             </p>
             <div className="flex flex-wrap gap-3 pt-1">
               <a
@@ -1202,10 +1206,9 @@ const result = await kubik.run({
             </h2>
             <p className="text-[15px] leading-relaxed text-[var(--core-mute)]">
               Dispatch identical commands across Daytona, Blaxel, InstaBox,
-              Boxd, and Luxor concurrently, up to four per race. Compare
-              stacked boot and execution latency bars alongside cost, then
-              promote the winner straight
-              into your routing policy.
+              Boxd, and Luxor concurrently, up to four per race. Compare stacked
+              boot and execution latency bars alongside cost, then promote the
+              winner straight into your routing policy.
             </p>
             <div className="pt-1">
               <a
@@ -1300,10 +1303,7 @@ const result = await kubik.run({
       </section>
 
       {/* Band 4: Connected TypeScript SDK and HTTP API */}
-      <section
-        id="sdk"
-        aria-label="Connected TypeScript SDK and HTTP API"
-      >
+      <section id="sdk" aria-label="Connected TypeScript SDK and HTTP API">
         <div className="core-wrap grid grid-cols-1 gap-10 py-16 lg:grid-cols-12 lg:items-start lg:py-20">
           <div className="flex min-w-0 flex-col gap-4 lg:col-span-5">
             <div className="core-kicker mb-0">03 / TypeScript SDK</div>

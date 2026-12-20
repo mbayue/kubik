@@ -49,7 +49,7 @@ export function getApiDocPage(base: string): DocPage {
               },
               {
                 label: "visibility flag",
-                text: "SDK and HTTP resources default to \"private\". Pass \"visibility\": \"public\" in JSON bodies to make a Run, Race, or Session inspectable read-only in Mission Control.",
+                text: 'SDK and HTTP resources default to "private". Pass "visibility": "public" in JSON bodies to make a Run, Race, or Session inspectable read-only in Mission Control.',
               },
             ],
           },
@@ -186,7 +186,8 @@ export function getApiDocPage(base: string): DocPage {
                 scope: "sessions | sessions:demo",
                 summary:
                   "Start a detached 1h+ Session Command (max 4 concurrent active commands per Session).",
-                notes: "Header: Idempotency-Key? · Body: { command, runtime?, cwd? }",
+                notes:
+                  "Header: Idempotency-Key? · Body: { command, runtime?, cwd? }",
               },
               {
                 method: "GET",
@@ -254,20 +255,76 @@ export function getApiDocPage(base: string): DocPage {
           },
           {
             kind: "table",
-            caption: "HTTP status mappings returned by mapConvexErrorToResponse",
+            caption:
+              "HTTP status mappings returned by mapConvexErrorToResponse",
             columns: ["Status", "Error code", "Retryable", "Meaning"],
             rows: [
-              ["400", "bad_request", "false", "Invalid arguments, malformed JSON, or path error"],
-              ["401", "unauthorized", "false", "Missing or invalid Bearer kbk_ API key"],
-              ["403", "forbidden", "false", "Missing scope, cross-key access, or missing BYOK headers"],
-              ["404", "not_found", "false", "Unknown endpoint, runId, sessionId, or remote file"],
-              ["409", "conflict", "false", "Session not ready or hard 24h TTL ceiling exhausted"],
-              ["413", "payload_too_large", "false", "Upload or remote file/archive exceeds 25 MiB"],
-              ["422", "no_provider", "false", "No configured healthy non-cooldown provider matched"],
-              ["429", "rate_limited / concurrency_limit / budget_exceeded", "true / false", "Quota or concurrency limit hit; inspect retryAfterMs"],
-              ["502", "provider_setup_error", "false", "Upstream provider rejected setup/auth configuration"],
-              ["503", "all_providers_failed", "true", "All candidate providers failed during failover"],
-              ["504", "timeout", "true", "Upstream Convex action or provider request exceeded deadline (POST /v1/runs returns 202 when the 45s sync wait expires)"],
+              [
+                "400",
+                "bad_request",
+                "false",
+                "Invalid arguments, malformed JSON, or path error",
+              ],
+              [
+                "401",
+                "unauthorized",
+                "false",
+                "Missing or invalid Bearer kbk_ API key",
+              ],
+              [
+                "403",
+                "forbidden",
+                "false",
+                "Missing scope, cross-key access, or missing BYOK headers",
+              ],
+              [
+                "404",
+                "not_found",
+                "false",
+                "Unknown endpoint, runId, sessionId, or remote file",
+              ],
+              [
+                "409",
+                "conflict",
+                "false",
+                "Session not ready or hard 24h TTL ceiling exhausted",
+              ],
+              [
+                "413",
+                "payload_too_large",
+                "false",
+                "Upload or remote file/archive exceeds 25 MiB",
+              ],
+              [
+                "422",
+                "no_provider",
+                "false",
+                "No configured healthy non-cooldown provider matched",
+              ],
+              [
+                "429",
+                "rate_limited / concurrency_limit / budget_exceeded",
+                "true / false",
+                "Quota or concurrency limit hit; inspect retryAfterMs",
+              ],
+              [
+                "502",
+                "provider_setup_error",
+                "false",
+                "Upstream provider rejected setup/auth configuration",
+              ],
+              [
+                "503",
+                "all_providers_failed",
+                "true",
+                "All candidate providers failed during failover",
+              ],
+              [
+                "504",
+                "timeout",
+                "true",
+                "Upstream Convex action or provider request exceeded deadline (POST /v1/runs returns 202 when the 45s sync wait expires)",
+              ],
             ],
           },
         ],

@@ -211,7 +211,11 @@ describe("kubik-mcp server (sessions, commands, files)", () => {
 
       const execRes = await client.callTool({
         name: "kubik_exec_session",
-        arguments: { session_id: "sess_1", command: "pwd", response_format: "json" },
+        arguments: {
+          session_id: "sess_1",
+          command: "pwd",
+          response_format: "json",
+        },
       });
       expect(execRes.structuredContent).toMatchObject({
         sessionId: "sess_1",
@@ -220,7 +224,11 @@ describe("kubik-mcp server (sessions, commands, files)", () => {
 
       const started = await client.callTool({
         name: "kubik_start_session_command",
-        arguments: { session_id: "sess_1", command: "echo bg", response_format: "json" },
+        arguments: {
+          session_id: "sess_1",
+          command: "echo bg",
+          response_format: "json",
+        },
       });
       expect(started.structuredContent).toMatchObject({
         sessionId: "sess_1",
@@ -230,7 +238,11 @@ describe("kubik-mcp server (sessions, commands, files)", () => {
 
       const snapCmd = await client.callTool({
         name: "kubik_get_session_command",
-        arguments: { session_id: "sess_1", command_id: "cmd_bg_1", response_format: "json" },
+        arguments: {
+          session_id: "sess_1",
+          command_id: "cmd_bg_1",
+          response_format: "json",
+        },
       });
       expect(snapCmd.structuredContent).toMatchObject({
         command: { status: "running" },

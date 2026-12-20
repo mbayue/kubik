@@ -27,10 +27,7 @@ import {
   importOptionalPackage,
   type ProviderEnv,
 } from "./env.js";
-import {
-  base64ToUint8Array,
-  decodeUtf8BoundarySafe,
-} from "./utf8.js";
+import { base64ToUint8Array, decodeUtf8BoundarySafe } from "./utf8.js";
 
 export const INSTABOX_DESCRIPTOR: ProviderDescriptor = PROVIDER_CATALOG.find(
   (p) => p.id === "instabox",
@@ -282,9 +279,7 @@ function extractErrorDetails(err: unknown): {
             ? record.statusCode
             : undefined,
       message:
-        typeof record.message === "string"
-          ? record.message
-          : "InstaBox error",
+        typeof record.message === "string" ? record.message : "InstaBox error",
     };
   }
   return {
@@ -308,7 +303,12 @@ export function classifyInstaboxError(err: unknown): ProviderAdapterError {
   const { name, code, status, message } = extractErrorDetails(err);
 
   if (SETUP_CODES.has(code)) {
-    return new ProviderAdapterError("instabox", "setup", message, status ?? 400);
+    return new ProviderAdapterError(
+      "instabox",
+      "setup",
+      message,
+      status ?? 400,
+    );
   }
 
   if (
@@ -480,7 +480,9 @@ export function buildInstaboxClientFromSdk(
       }
     },
 
-    async getUsage(sandboxId: string): Promise<InstaboxSandboxUsageLike | null> {
+    async getUsage(
+      sandboxId: string,
+    ): Promise<InstaboxSandboxUsageLike | null> {
       try {
         return await Sandbox.getUsage(sandboxId, { apiKey, apiUrl });
       } catch (error) {
@@ -516,8 +518,7 @@ async function waitForCreateOperation(
     if (current.state === "failed") {
       throw Object.assign(
         new Error(
-          current.error?.message ||
-            `InstaBox operation ${current.id} failed`,
+          current.error?.message || `InstaBox operation ${current.id} failed`,
         ),
         {
           code: current.error?.code || "operation_failed",
@@ -586,7 +587,8 @@ export function parseInstaboxPollOutput(
   stderrOffset: number,
 ): DetachedPollResult {
   const lines = stdout.split(/\r?\n/);
-  const statusLine = lines.find((line) => line.startsWith("STATUS ")) ?? "STATUS lost";
+  const statusLine =
+    lines.find((line) => line.startsWith("STATUS ")) ?? "STATUS lost";
   const outLine = lines.find((line) => line.startsWith("OUT ")) ?? "OUT 0 ";
 
   const statusBody = statusLine.slice("STATUS ".length).trim();
@@ -607,7 +609,9 @@ export function parseInstaboxPollOutput(
 
   const exitedMatch = /^exited\s+(-?\d+)/.exec(statusBody);
   const cmdExited = exitedMatch !== null;
-  const exitCode = exitedMatch ? Number.parseInt(exitedMatch[1], 10) : undefined;
+  const exitCode = exitedMatch
+    ? Number.parseInt(exitedMatch[1], 10)
+    : undefined;
   const hasMoreBytes = stdoutOffset + rawBytes.length < totalBytes;
 
   const decoded = decodeUtf8BoundarySafe(rawBytes, cmdExited && !hasMoreBytes);
@@ -637,7 +641,9 @@ function buildInstaboxSessionHandle(
       MAX_EXEC_TIMEOUT_MS,
       Math.max(1_000, Math.round(opts.timeoutSeconds * 1000)),
     );
-    const safeCwd = opts.cwd?.trim() ? assertSafeSandboxPath(opts.cwd) : undefined;
+    const safeCwd = opts.cwd?.trim()
+      ? assertSafeSandboxPath(opts.cwd)
+      : undefined;
 
     try {
       const res = await sandbox.commands.run(command, {
@@ -691,7 +697,9 @@ function buildInstaboxSessionHandle(
       command: string,
       opts?: { cwd?: string; cmdId?: string },
     ): Promise<DetachedStartResult> {
-      const safeCwd = opts?.cwd?.trim() ? assertSafeSandboxPath(opts.cwd) : undefined;
+      const safeCwd = opts?.cwd?.trim()
+        ? assertSafeSandboxPath(opts.cwd)
+        : undefined;
       try {
         const res = await sandbox.commands.run(command, {
           ...(safeCwd ? { cwd: safeCwd } : {}),
@@ -714,7 +722,9 @@ function buildInstaboxSessionHandle(
           throw new ProviderAdapterError(
             "instabox",
             "infra",
-            error.stderr || error.message || "InstaBox background command failed to start",
+            error.stderr ||
+              error.message ||
+              "InstaBox background command failed to start",
             500,
           );
         }
@@ -1148,7 +1158,10 @@ export function createInstaboxAdapter(
       const name = buildMachineName(spec.sessionId, spec.attemptNumber);
       const deleteAfterSeconds = Math.min(
         86_400,
-        Math.max(60, Math.ceil(Math.max(spec.ttlSeconds, spec.maxTtlSeconds)) + 120),
+        Math.max(
+          60,
+          Math.ceil(Math.max(spec.ttlSeconds, spec.maxTtlSeconds)) + 120,
+        ),
       );
       const metadata = {
         "kubik-session": spec.sessionId,

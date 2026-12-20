@@ -65,7 +65,11 @@ describe("Mission Control tracer bullet", () => {
     expect(detail!.logs.length).toBeGreaterThanOrEqual(4);
     const seqs = detail!.logs.map((l) => l.seq);
     expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
-    expect(detail!.logs.some((l) => l.stream === "stdout" && l.text.includes("Linux"))).toBe(true);
+    expect(
+      detail!.logs.some(
+        (l) => l.stream === "stdout" && l.text.includes("Linux"),
+      ),
+    ).toBe(true);
 
     expect(detail!.leases).toHaveLength(1);
     expect(detail!.leases[0].status).toBe("released");
@@ -95,7 +99,11 @@ describe("Mission Control tracer bullet", () => {
     expect(detail!.run.status).toBe("failed");
     expect(detail!.run.failureClass).toBe("command");
     expect(detail!.run.exitCode).toBe(1);
-    expect(detail!.logs.some((l) => l.stream === "stderr" && l.text.includes("status 1"))).toBe(true);
+    expect(
+      detail!.logs.some(
+        (l) => l.stream === "stderr" && l.text.includes("status 1"),
+      ),
+    ).toBe(true);
 
     const leaseSummary = await t.query(api.runs.getLeaseSummary, {});
     expect(leaseSummary.active).toBe(0);

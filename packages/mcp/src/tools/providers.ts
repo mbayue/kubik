@@ -76,7 +76,9 @@ Examples:
           .positive()
           .max(86_400)
           .optional()
-          .describe("Estimated execution duration in seconds for cost forecasting"),
+          .describe(
+            "Estimated execution duration in seconds for cost forecasting",
+          ),
         response_format: ResponseFormatSchema,
       }),
       annotations: {

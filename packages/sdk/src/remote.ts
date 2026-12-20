@@ -91,12 +91,7 @@ export type {
   SessionUploadResult,
 } from "./sessionTypes.js";
 
-export {
-  createAbortError,
-  isAbortError,
-  KubikError,
-  type KubikErrorEnvelope,
-};
+export { createAbortError, isAbortError, KubikError, type KubikErrorEnvelope };
 export {
   DEFAULT_MAX_CONSECUTIVE_POLL_FAILURES,
   DEFAULT_MAX_RETRIES,

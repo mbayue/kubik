@@ -63,18 +63,16 @@ export function nextAdaptivePollIntervalMs(
   return POLL_BACKOFF_MAX_MS;
 }
 
-function toProviderCredentials(
-  input?: {
-    daytonaApiKey?: string;
-    blaxelApiKey?: string;
-    blaxelWorkspace?: string;
-    instaboxApiKey?: string;
-    boxdApiKey?: string;
-    boxdRegion?: string;
-    luxorApiKey?: string;
-    byokOnly?: boolean;
-  },
-): ProviderCredentials | undefined {
+function toProviderCredentials(input?: {
+  daytonaApiKey?: string;
+  blaxelApiKey?: string;
+  blaxelWorkspace?: string;
+  instaboxApiKey?: string;
+  boxdApiKey?: string;
+  boxdRegion?: string;
+  luxorApiKey?: string;
+  byokOnly?: boolean;
+}): ProviderCredentials | undefined {
   if (!input) return undefined;
   return {
     daytonaApiKey: input.daytonaApiKey?.trim() || undefined,
@@ -182,172 +180,180 @@ async function executeBootSession(
     internal.sessions.internalGetSession,
     { sessionId: args.sessionId },
   );
-  const faultWorkspaceKey = resolveWorkspaceKey(initialSession?.ownerId ?? null);
+  const faultWorkspaceKey = resolveWorkspaceKey(
+    initialSession?.ownerId ?? null,
+  );
   const pendingTimeoutKills: Array<Promise<void>> = [];
 
   try {
-  for (let index = 0; index < args.candidateProviders.length; index++) {
-    const providerId = args.candidateProviders[index];
-    const attemptNumber = index + 1;
-    const hasMoreCandidates = index < args.candidateProviders.length - 1;
-    const nextProviderId = hasMoreCandidates
-      ? args.candidateProviders[index + 1]
-      : undefined;
+    for (let index = 0; index < args.candidateProviders.length; index++) {
+      const providerId = args.candidateProviders[index];
+      const attemptNumber = index + 1;
+      const hasMoreCandidates = index < args.candidateProviders.length - 1;
+      const nextProviderId = hasMoreCandidates
+        ? args.candidateProviders[index + 1]
+        : undefined;
 
-    const bootCheck = await ctx.runMutation(
-      internal.sessions.internalMarkSessionBooting,
-      {
-        sessionId: args.sessionId,
-        providerId,
-        attemptNumber,
-      },
-    );
-    if (!bootCheck.proceed) {
-      const current = await ctx.runQuery(internal.sessions.internalGetSession, {
-        sessionId: args.sessionId,
-      });
-      return {
-        status: current?.status ?? "killed",
-        selectedProvider: current?.selectedProvider ?? null,
-        sandboxRef: current?.sandboxRef ?? null,
-        failureClass: current?.failureClass ?? null,
-        errorMessage: current?.errorMessage ?? null,
-      };
-    }
-
-    const faultDoc = await ctx.runQuery(
-      internal.providers.internalGetProviderFault,
-      {
-        workspaceKey: faultWorkspaceKey,
-        providerId,
-      },
-    );
-    const adapter = getNodeProviderAdapter(providerId);
-    const bootStartedAt = Date.now();
-    let handle: SessionSandboxHandle | null = null;
-
-    try {
-      handle = await createSessionWithOptionalDeadline(
-        adapter,
-        {
-          sessionId: String(args.sessionId),
-          ttlSeconds: args.ttlSeconds,
-          maxTtlSeconds: args.maxTtlSeconds,
-          attemptNumber,
-          faultMode: faultDoc.faultMode,
-          faultSlowBootMs: faultDoc.faultSlowBootMs,
-        },
-        hasMoreCandidates ? args.quickFallbackMs : null,
-        creds,
-        (killPromise) => {
-          pendingTimeoutKills.push(killPromise);
-        },
-        async (sandboxRef) => {
-          if (!creds?.byokOnly) {
-            await ctx.runMutation(internal.sessions.internalEnqueueKillRetry, {
-              providerId,
-              sandboxRef,
-            });
-          }
-        },
-      );
-
-      const bootMs = Math.max(1, Date.now() - bootStartedAt);
-
-      let markResult: {
-        leaseId: Id<"sandboxLeases">;
-        aborted: boolean;
-        ttlDeadlineAt: number;
-      };
-      try {
-        markResult = await ctx.runMutation(
-          internal.sessions.internalMarkSessionReady,
-          {
-            sessionId: args.sessionId,
-            providerId,
-            sandboxRef: handle.nativeId,
-            bootMs,
-            skipReaper: args.skipReaper,
-            faultInjected: faultDoc.faultMode !== "none",
-          },
-        );
-      } catch (adoptionErr) {
-        await handle.kill().catch(() => {});
-        throw adoptionErr;
-      }
-
-      if (markResult.aborted) {
-        await handle.kill().catch(() => {});
-        return {
-          status: "killed",
-          selectedProvider: providerId,
-          sandboxRef: handle.nativeId,
-          failureClass: null,
-          errorMessage: "Session cancelled during boot",
-        };
-      }
-
-      await handle.dispose?.().catch(() => {});
-      return {
-        status: "ready",
-        selectedProvider: providerId,
-        sandboxRef: handle.nativeId,
-        failureClass: null,
-        errorMessage: null,
-      };
-    } catch (error) {
-      if (handle) {
-        await handle.dispose?.().catch(() => {});
-      }
-      const failureClass =
-        error instanceof ProviderAdapterError ? error.failureClass : "infra";
-      const message = redact(
-        error instanceof Error ? error.message : "Session boot failed",
-      );
-      const bootMs = Math.max(1, Date.now() - bootStartedAt);
-      const shouldFailover = failureClass === "infra" && hasMoreCandidates;
-
-      lastFailureClass = failureClass;
-      lastErrorMessage = message;
-
-      await reportBackendError({
-        error,
-        message,
-        level: failureClass === "infra" ? "error" : "warning",
-        tags: {
-          component: "sessionBoot",
-          providerId,
-          failureClass,
-          byok: String(Boolean(creds?.byokOnly)),
-          failover: String(shouldFailover),
-        },
-        extra: {
-          sessionId: String(args.sessionId),
-          attemptNumber,
-          bootMs,
-        },
-        credentials: creds,
-      });
-
-      await ctx.runMutation(
-        internal.sessions.internalRecordSessionBootFailure,
+      const bootCheck = await ctx.runMutation(
+        internal.sessions.internalMarkSessionBooting,
         {
           sessionId: args.sessionId,
           providerId,
-          bootMs,
-          failureClass,
-          errorMessage: message,
-          finalize: !shouldFailover,
-          failoverTargetProvider: shouldFailover ? nextProviderId : undefined,
-          faultInjected: faultDoc.faultMode !== "none",
+          attemptNumber,
         },
       );
+      if (!bootCheck.proceed) {
+        const current = await ctx.runQuery(
+          internal.sessions.internalGetSession,
+          {
+            sessionId: args.sessionId,
+          },
+        );
+        return {
+          status: current?.status ?? "killed",
+          selectedProvider: current?.selectedProvider ?? null,
+          sandboxRef: current?.sandboxRef ?? null,
+          failureClass: current?.failureClass ?? null,
+          errorMessage: current?.errorMessage ?? null,
+        };
+      }
 
-      if (!shouldFailover) {
-        break;
+      const faultDoc = await ctx.runQuery(
+        internal.providers.internalGetProviderFault,
+        {
+          workspaceKey: faultWorkspaceKey,
+          providerId,
+        },
+      );
+      const adapter = getNodeProviderAdapter(providerId);
+      const bootStartedAt = Date.now();
+      let handle: SessionSandboxHandle | null = null;
+
+      try {
+        handle = await createSessionWithOptionalDeadline(
+          adapter,
+          {
+            sessionId: String(args.sessionId),
+            ttlSeconds: args.ttlSeconds,
+            maxTtlSeconds: args.maxTtlSeconds,
+            attemptNumber,
+            faultMode: faultDoc.faultMode,
+            faultSlowBootMs: faultDoc.faultSlowBootMs,
+          },
+          hasMoreCandidates ? args.quickFallbackMs : null,
+          creds,
+          (killPromise) => {
+            pendingTimeoutKills.push(killPromise);
+          },
+          async (sandboxRef) => {
+            if (!creds?.byokOnly) {
+              await ctx.runMutation(
+                internal.sessions.internalEnqueueKillRetry,
+                {
+                  providerId,
+                  sandboxRef,
+                },
+              );
+            }
+          },
+        );
+
+        const bootMs = Math.max(1, Date.now() - bootStartedAt);
+
+        let markResult: {
+          leaseId: Id<"sandboxLeases">;
+          aborted: boolean;
+          ttlDeadlineAt: number;
+        };
+        try {
+          markResult = await ctx.runMutation(
+            internal.sessions.internalMarkSessionReady,
+            {
+              sessionId: args.sessionId,
+              providerId,
+              sandboxRef: handle.nativeId,
+              bootMs,
+              skipReaper: args.skipReaper,
+              faultInjected: faultDoc.faultMode !== "none",
+            },
+          );
+        } catch (adoptionErr) {
+          await handle.kill().catch(() => {});
+          throw adoptionErr;
+        }
+
+        if (markResult.aborted) {
+          await handle.kill().catch(() => {});
+          return {
+            status: "killed",
+            selectedProvider: providerId,
+            sandboxRef: handle.nativeId,
+            failureClass: null,
+            errorMessage: "Session cancelled during boot",
+          };
+        }
+
+        await handle.dispose?.().catch(() => {});
+        return {
+          status: "ready",
+          selectedProvider: providerId,
+          sandboxRef: handle.nativeId,
+          failureClass: null,
+          errorMessage: null,
+        };
+      } catch (error) {
+        if (handle) {
+          await handle.dispose?.().catch(() => {});
+        }
+        const failureClass =
+          error instanceof ProviderAdapterError ? error.failureClass : "infra";
+        const message = redact(
+          error instanceof Error ? error.message : "Session boot failed",
+        );
+        const bootMs = Math.max(1, Date.now() - bootStartedAt);
+        const shouldFailover = failureClass === "infra" && hasMoreCandidates;
+
+        lastFailureClass = failureClass;
+        lastErrorMessage = message;
+
+        await reportBackendError({
+          error,
+          message,
+          level: failureClass === "infra" ? "error" : "warning",
+          tags: {
+            component: "sessionBoot",
+            providerId,
+            failureClass,
+            byok: String(Boolean(creds?.byokOnly)),
+            failover: String(shouldFailover),
+          },
+          extra: {
+            sessionId: String(args.sessionId),
+            attemptNumber,
+            bootMs,
+          },
+          credentials: creds,
+        });
+
+        await ctx.runMutation(
+          internal.sessions.internalRecordSessionBootFailure,
+          {
+            sessionId: args.sessionId,
+            providerId,
+            bootMs,
+            failureClass,
+            errorMessage: message,
+            finalize: !shouldFailover,
+            failoverTargetProvider: shouldFailover ? nextProviderId : undefined,
+            faultInjected: faultDoc.faultMode !== "none",
+          },
+        );
+
+        if (!shouldFailover) {
+          break;
+        }
       }
     }
-  }
   } finally {
     if (pendingTimeoutKills.length > 0) {
       await Promise.allSettled(pendingTimeoutKills);
@@ -714,7 +720,8 @@ async function executeStartDetachedCommand(
     });
 
     throw new ConvexError({
-      code: failureClass === "setup" ? "provider_setup_error" : "internal_error",
+      code:
+        failureClass === "setup" ? "provider_setup_error" : "internal_error",
       message,
     });
   } finally {
@@ -845,11 +852,7 @@ export const pollSessionCommand = internalAction({
         hadOutput,
       );
 
-      let nextStatus:
-        | "succeeded"
-        | "failed"
-        | "lost"
-        | undefined;
+      let nextStatus: "succeeded" | "failed" | "lost" | undefined;
       let failureClass: "command" | "infra" | null | undefined;
       let errorMessage: string | null | undefined;
       let exitCode: number | null | undefined;
@@ -863,7 +866,8 @@ export const pollSessionCommand = internalAction({
       } else if (polled.status === "lost") {
         nextStatus = "lost";
         failureClass = "infra";
-        errorMessage = "Detached command process could not be located on sandbox";
+        errorMessage =
+          "Detached command process could not be located on sandbox";
       }
 
       const applyRes = await ctx.runMutation(
@@ -901,7 +905,10 @@ export const pollSessionCommand = internalAction({
         error instanceof Error ? error.message : "Detached poll failed",
       );
       const exhausted = nextFailures >= MAX_CONSECUTIVE_POLL_FAILURES;
-      const backoffMs = Math.min(POLL_BACKOFF_MAX_MS, POLL_ACTIVE_INTERVAL_MS * nextFailures);
+      const backoffMs = Math.min(
+        POLL_BACKOFF_MAX_MS,
+        POLL_ACTIVE_INTERVAL_MS * nextFailures,
+      );
 
       const applyRes = await ctx.runMutation(
         internal.sessions.internalApplyCommandPoll,
@@ -922,7 +929,12 @@ export const pollSessionCommand = internalAction({
         },
       );
 
-      if (!exhausted && applyRes.shouldContinue && isScheduledTick && !session.isByok) {
+      if (
+        !exhausted &&
+        applyRes.shouldContinue &&
+        isScheduledTick &&
+        !session.isByok
+      ) {
         await ctx.scheduler.runAfter(
           backoffMs,
           internal.sessionRunner.pollSessionCommand,
@@ -968,7 +980,10 @@ export const killSessionCommand = internalAction({
       sessionId: args.sessionId,
     });
     if (!session) {
-      throw new ConvexError({ code: "not_found", message: "Session not found" });
+      throw new ConvexError({
+        code: "not_found",
+        message: "Session not found",
+      });
     }
 
     const req = await ctx.runMutation(
@@ -993,7 +1008,10 @@ export const killSessionCommand = internalAction({
       if (typeof adapter.connectSessionSandbox === "function") {
         let handle: SessionSandboxHandle | null = null;
         try {
-          handle = await adapter.connectSessionSandbox(session.sandboxRef, creds);
+          handle = await adapter.connectSessionSandbox(
+            session.sandboxRef,
+            creds,
+          );
           await handle.killDetached(req.remoteCommandRef);
         } catch (error) {
           if (error instanceof ConvexError) throw error;
@@ -1060,7 +1078,10 @@ export const renewSessionTtlAction = internalAction({
       sessionId: args.sessionId,
     });
     if (!session) {
-      throw new ConvexError({ code: "not_found", message: "Session not found" });
+      throw new ConvexError({
+        code: "not_found",
+        message: "Session not found",
+      });
     }
     if (session.status !== "ready" || !session.selectedProvider) {
       throw new ConvexError({
@@ -1089,7 +1110,10 @@ export const renewSessionTtlAction = internalAction({
       if (typeof adapter.connectSessionSandbox === "function") {
         let handle: SessionSandboxHandle | null = null;
         try {
-          handle = await adapter.connectSessionSandbox(session.sandboxRef, creds);
+          handle = await adapter.connectSessionSandbox(
+            session.sandboxRef,
+            creds,
+          );
           const renewed = await handle.renewTtl(clampedTtl, session.createdAt);
           providerRenewed = renewed.providerRenewed;
           note = renewed.note;
@@ -1101,7 +1125,9 @@ export const renewSessionTtlAction = internalAction({
               : new ProviderAdapterError(
                   session.selectedProvider,
                   "infra",
-                  error instanceof Error ? error.message : "Failed to renew TTL",
+                  error instanceof Error
+                    ? error.message
+                    : "Failed to renew TTL",
                 );
           throw new ConvexError({
             code:
@@ -1211,7 +1237,10 @@ async function performRemoteTeardownAndSettle(
     settledCostUsd,
     costSettled,
     ...(teardownFailed && args.finalStatus === "closed"
-      ? { errorMessage: "Remote teardown scheduled for retry via action retrier" }
+      ? {
+          errorMessage:
+            "Remote teardown scheduled for retry via action retrier",
+        }
       : {}),
   });
 
@@ -1282,7 +1311,8 @@ export const closeOrKillSessionAction = internalAction({
       };
     }
 
-    const finalStatus = args.mode === "kill" ? ("killed" as const) : ("closed" as const);
+    const finalStatus =
+      args.mode === "kill" ? ("killed" as const) : ("closed" as const);
     if (!began.selectedProvider || !began.sandboxRef) {
       await ctx.runMutation(internal.sessions.internalFinalizeSession, {
         sessionId: args.sessionId,
@@ -1422,7 +1452,10 @@ export const uploadSessionBlob = internalAction({
       sessionId: args.sessionId,
     });
     if (!session) {
-      throw new ConvexError({ code: "not_found", message: "Session not found" });
+      throw new ConvexError({
+        code: "not_found",
+        message: "Session not found",
+      });
     }
     if (session.status !== "ready" || !session.selectedProvider) {
       throw new ConvexError({
@@ -1538,7 +1571,10 @@ export const downloadSessionBlob = internalAction({
       sessionId: args.sessionId,
     });
     if (!session) {
-      throw new ConvexError({ code: "not_found", message: "Session not found" });
+      throw new ConvexError({
+        code: "not_found",
+        message: "Session not found",
+      });
     }
     if (session.status !== "ready" || !session.selectedProvider) {
       throw new ConvexError({
@@ -1586,7 +1622,10 @@ export const downloadSessionBlob = internalAction({
       outBytes =
         args.kind === "file"
           ? await handle.readFile(safeTarget, MAX_SESSION_TRANSFER_BYTES)
-          : await handle.downloadArchive(safeTarget, MAX_SESSION_TRANSFER_BYTES);
+          : await handle.downloadArchive(
+              safeTarget,
+              MAX_SESSION_TRANSFER_BYTES,
+            );
     } catch (error) {
       if (error instanceof ConvexError) throw error;
       const classified =
@@ -1620,9 +1659,7 @@ export const downloadSessionBlob = internalAction({
     }
 
     const contentType =
-      args.kind === "archive"
-        ? "application/gzip"
-        : "application/octet-stream";
+      args.kind === "archive" ? "application/gzip" : "application/octet-stream";
     const storageId = await storeRelayBlob(ctx, outBytes, contentType);
     await ctx.runMutation(internal.sessions.internalRegisterStagedRelayBlob, {
       storageId,

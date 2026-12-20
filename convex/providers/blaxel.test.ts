@@ -50,24 +50,26 @@ describe("Blaxel adapter (Ticket 06)", () => {
   });
 
   it("creates microVMs with memory = max(memoryGb, vcpu * 2), ttl 5m, and process logging disabled", async () => {
-    const createMock = vi.fn(async (config: {
-      name?: string;
-      memory?: number;
-      ttl?: string;
-      envs?: Array<{ name: string; value: string }>;
-    }) => ({
-      metadata: { name: config.name ?? "kubik-bx-1" },
-      process: {
-        exec: vi.fn(async () => ({
-          status: "completed",
-          exitCode: 0,
-          stdout: "ok\n",
-          stderr: "",
-        })),
-        wait: vi.fn(),
-      },
-      delete: vi.fn(async () => ({})),
-    }));
+    const createMock = vi.fn(
+      async (config: {
+        name?: string;
+        memory?: number;
+        ttl?: string;
+        envs?: Array<{ name: string; value: string }>;
+      }) => ({
+        metadata: { name: config.name ?? "kubik-bx-1" },
+        process: {
+          exec: vi.fn(async () => ({
+            status: "completed",
+            exitCode: 0,
+            stdout: "ok\n",
+            stderr: "",
+          })),
+          wait: vi.fn(),
+        },
+        delete: vi.fn(async () => ({})),
+      }),
+    );
 
     const listSpy = vi.fn(async () => []);
 
@@ -285,12 +287,20 @@ describe("Blaxel adapter (Ticket 06)", () => {
     const adapter = createBlaxelAdapter(async () => mockSdk);
 
     await Promise.all([
-      adapter.create({ runId: "shared-1", attemptNumber: 1, timeoutSeconds: 30 }),
+      adapter.create({
+        runId: "shared-1",
+        attemptNumber: 1,
+        timeoutSeconds: 30,
+      }),
       adapter.create(
         { runId: "byok-1", attemptNumber: 1, timeoutSeconds: 30 },
         { blaxelApiKey: "bl_user_key", blaxelWorkspace: "ws_user" },
       ),
-      adapter.create({ runId: "shared-2", attemptNumber: 1, timeoutSeconds: 30 }),
+      adapter.create({
+        runId: "shared-2",
+        attemptNumber: 1,
+        timeoutSeconds: 30,
+      }),
     ]);
 
     const byRun = new Map(seenHeadersDuringCreate.map((x) => [x.runId, x]));
@@ -364,10 +374,10 @@ describe("Blaxel adapter (Ticket 06)", () => {
     );
     expect(created.nativeId).toBe("kubik-bx-sess-1");
 
-    const connected = await adapter.connectSessionSandbox!(
-      "kubik-bx-sess-1",
-      { blaxelApiKey: "bl_key", blaxelWorkspace: "ws_1" },
-    );
+    const connected = await adapter.connectSessionSandbox!("kubik-bx-sess-1", {
+      blaxelApiKey: "bl_key",
+      blaxelWorkspace: "ws_1",
+    });
 
     await connected.writeFile("/app/bin.dat", new Uint8Array([1, 2, 3]));
     expect(writeBinaryMock).toHaveBeenCalledWith(
@@ -377,7 +387,9 @@ describe("Blaxel adapter (Ticket 06)", () => {
     const read = await connected.readFile("/app/bin.dat", 1024);
     expect(new TextDecoder().decode(read)).toBe("blaxel bytes");
 
-    const detached = await connected.startDetached("npm run dev", { cmdId: "dev1" });
+    const detached = await connected.startDetached("npm run dev", {
+      cmdId: "dev1",
+    });
     const poll1 = await connected.pollDetached(detached.remoteCommandRef, {
       stdoutOffset: 0,
       stderrOffset: 0,

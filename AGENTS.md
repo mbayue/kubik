@@ -16,13 +16,13 @@ work.
 <!-- To turn this off, run npx convex ai-files disable. -->
 <!-- END:convex-agent-rules -->
 
-
 ## Agent skills
 
 - Issue tracker: local `.scratch/` files (`docs/agents/issue-tracker.md`)
 - Triage labels: `docs/agents/triage-labels.md`
 - Domain docs (`GLOSSARY.md`, `docs/adr/`): `docs/agents/domain.md`
 - Design & coding standards (UI, docs, `convex/`): `CODING_STANDARDS.md`, `DESIGN.md`, `GLOSSARY.md`
+- Adding or changing a Provider: follow `docs/agents/adding-a-provider.md`.
 
 ## Non-discoverable environment gotchas
 

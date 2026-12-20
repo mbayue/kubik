@@ -61,13 +61,21 @@ console.log(run.run.status, run.run.costUsd);
 import { createKubikClient } from "@kubik-dev/sdk";
 
 await using kubik = createKubikClient({
-  baseUrl: process.env.KUBIK_BASE_URL ?? process.env.KUBIK_HTTP_URL ?? "https://api.kubik.my.id",
+  baseUrl:
+    process.env.KUBIK_BASE_URL ??
+    process.env.KUBIK_HTTP_URL ??
+    "https://api.kubik.my.id",
   apiKey: process.env.KUBIK_API_KEY!,
   maxRetries: 2, // default 2 transient retries for GET/PUT/idempotent requests
   retryBaseDelayMs: 250,
   retryMaxDelayMs: 5_000,
   onRetry: (event) => {
-    console.warn("Retrying Kubik request", event.method, event.path, event.attempt);
+    console.warn(
+      "Retrying Kubik request",
+      event.method,
+      event.path,
+      event.attempt,
+    );
   },
 });
 ```
@@ -90,11 +98,16 @@ await using session = await kubik.sessions.create({
   ttlSeconds: 3600,
 });
 
-await session.files.write("/tmp/input.json", JSON.stringify({ hello: "kubik" }));
+await session.files.write(
+  "/tmp/input.json",
+  JSON.stringify({ hello: "kubik" }),
+);
 const fg = await session.exec("cat /tmp/input.json");
 console.log(fg.stdout);
 
-const cmd = await session.startCommand("python3 -u -c 'import time; print(1); time.sleep(2); print(2)'");
+const cmd = await session.startCommand(
+  "python3 -u -c 'import time; print(1); time.sleep(2); print(2)'",
+);
 const done = await cmd.wait({
   onStdout: (chunk) => process.stdout.write(chunk),
 });
@@ -106,7 +119,12 @@ const race = await kubik.race({
   providers: ["daytona", "instabox"],
 });
 const summary = await kubik.getRace(race.raceId);
-console.log("Fastest:", summary.fastestProviderId, "Cheapest:", summary.cheapestProviderId);
+console.log(
+  "Fastest:",
+  summary.fastestProviderId,
+  "Cheapest:",
+  summary.cheapestProviderId,
+);
 ```
 
 ## Retries, Cancellation & Client Teardown
@@ -134,7 +152,13 @@ try {
   if (isAbortError(error)) {
     console.log("Cancelled by caller");
   } else if (error instanceof KubikError) {
-    console.error(error.status, error.code, error.retryable, error.retryAfterMs, error.message);
+    console.error(
+      error.status,
+      error.code,
+      error.retryable,
+      error.retryAfterMs,
+      error.message,
+    );
   }
 }
 ```

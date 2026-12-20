@@ -1,17 +1,22 @@
 import type { AppView } from "@/lib/navigation";
 
-let missionControlPromise: Promise<typeof import("@/components/MissionControl")> | null =
-  null;
-let racePlaygroundPromise: Promise<typeof import("@/components/RacePlayground")> | null =
-  null;
-let routingSdkPromise: Promise<typeof import("@/components/RoutingSdkView")> | null =
-  null;
+let missionControlPromise: Promise<
+  typeof import("@/components/MissionControl")
+> | null = null;
+let racePlaygroundPromise: Promise<
+  typeof import("@/components/RacePlayground")
+> | null = null;
+let routingSdkPromise: Promise<
+  typeof import("@/components/RoutingSdkView")
+> | null = null;
 let docsPagePromise: Promise<typeof import("@/components/DocsPage")> | null =
   null;
-let notFoundPagePromise: Promise<typeof import("@/components/NotFoundPage")> | null =
-  null;
-let byokDrawerPromise: Promise<typeof import("@/components/ByokDrawer")> | null =
-  null;
+let notFoundPagePromise: Promise<
+  typeof import("@/components/NotFoundPage")
+> | null = null;
+let byokDrawerPromise: Promise<
+  typeof import("@/components/ByokDrawer")
+> | null = null;
 let landingRunOptionsPromise: Promise<
   typeof import("@/components/LandingRunOptionsPanel")
 > | null = null;
@@ -89,12 +94,11 @@ export function loadByokDrawer() {
 /** Lazy loader for the collapsible hero run options panel (splits @base-ui/react/select out of entry). */
 export function loadLandingRunOptionsPanel() {
   if (!landingRunOptionsPromise) {
-    landingRunOptionsPromise = import(
-      "@/components/LandingRunOptionsPanel"
-    ).catch((err) => {
-      landingRunOptionsPromise = null;
-      throw err;
-    });
+    landingRunOptionsPromise =
+      import("@/components/LandingRunOptionsPanel").catch((err) => {
+        landingRunOptionsPromise = null;
+        throw err;
+      });
   }
   return landingRunOptionsPromise;
 }

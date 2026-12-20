@@ -25,9 +25,10 @@ export function assertCleanSdkDist(sdkDistDir: string): void {
     }
     if (distFile.endsWith(".js") || distFile.endsWith(".d.ts")) {
       const code = fs.readFileSync(distFile, "utf8");
-      const badSpecifier = /(?:from\s+|import\s*\(|import\s+)["']\.\.?\/[^"'\r\n]*\.ts["']/.exec(
-        code,
-      );
+      const badSpecifier =
+        /(?:from\s+|import\s*\(|import\s+)["']\.\.?\/[^"'\r\n]*\.ts["']/.exec(
+          code,
+        );
       if (badSpecifier) {
         throw new Error(
           `SDK dist specifier regression in dist/${rel}: found "${badSpecifier[0]}" (must use .js)`,

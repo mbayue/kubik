@@ -1,5 +1,8 @@
 import { McpServer } from "@modelcontextprotocol/server";
-import type { KubikClient, SessionByokCredentials } from "@kubik-dev/sdk/remote";
+import type {
+  KubikClient,
+  SessionByokCredentials,
+} from "@kubik-dev/sdk/remote";
 import { SERVER_NAME, SERVER_VERSION } from "./constants.js";
 import type { KubikMcpMode } from "./config.js";
 import { registerKubikPrompts } from "./prompts.js";

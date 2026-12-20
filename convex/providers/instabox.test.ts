@@ -403,14 +403,22 @@ describe("InstaBox adapter (Phase 2 Ticket 01)", () => {
       },
       { instaboxApiKey: "ibk_test" },
     );
-    expect(putLeaseMock).toHaveBeenCalledWith("m_ib_sess_1", "kubik-session", 3600);
+    expect(putLeaseMock).toHaveBeenCalledWith(
+      "m_ib_sess_1",
+      "kubik-session",
+      3600,
+    );
 
     const detached = await handle.startDetached("echo hi");
     expect(detached.remoteCommandRef).toBe("job1234:889");
 
     const renewed = await handle.renewTtl(1800);
     expect(renewed.providerRenewed).toBe(true);
-    expect(putLeaseMock).toHaveBeenLastCalledWith("m_ib_sess_1", "kubik-session", 1800);
+    expect(putLeaseMock).toHaveBeenLastCalledWith(
+      "m_ib_sess_1",
+      "kubik-session",
+      1800,
+    );
 
     const usage = await adapter.getUsageByRef!("m_ib_sess_1", {
       instaboxApiKey: "ibk_test",

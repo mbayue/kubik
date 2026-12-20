@@ -1,6 +1,10 @@
 "use node";
 
-import type { ProviderId, ProviderRegistry, SandboxProviderAdapter } from "./adapter";
+import type {
+  ProviderId,
+  ProviderRegistry,
+  SandboxProviderAdapter,
+} from "./adapter";
 import { createBlaxelAdapter } from "./blaxel";
 import { createBoxdAdapter } from "./boxd";
 import { createDaytonaAdapter } from "./daytona";

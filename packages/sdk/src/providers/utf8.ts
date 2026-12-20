@@ -1,7 +1,10 @@
 const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
 
 type NodeBufferLike = {
-  from(input: Uint8Array | string, encoding?: string): Uint8Array & {
+  from(
+    input: Uint8Array | string,
+    encoding?: string,
+  ): Uint8Array & {
     toString(encoding?: string): string;
   };
 };

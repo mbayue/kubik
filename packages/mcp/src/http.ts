@@ -9,7 +9,11 @@ import {
   type RemoteKubikClientOptions,
   type SessionByokCredentials,
 } from "@kubik-dev/sdk/remote";
-import { isLoopbackHost, normalizeBindHost, type McpRuntimeConfig } from "./config.js";
+import {
+  isLoopbackHost,
+  normalizeBindHost,
+  type McpRuntimeConfig,
+} from "./config.js";
 import { SERVER_NAME, SERVER_VERSION } from "./constants.js";
 import { logStderr } from "./redact.js";
 import { createKubikMcpServer } from "./server.js";
@@ -24,9 +28,7 @@ export interface KubikHttpAppOptions {
 /** Minimal HTTP server handle returned by `KubikHttpAppHandler.listen`. */
 export interface KubikHttpServerHandle {
   address: () =>
-    | string
-    | { address: string; family: string; port: number }
-    | null;
+    string | { address: string; family: string; port: number } | null;
   close: (callback?: (err?: Error) => void) => unknown;
 }
 
@@ -76,7 +78,10 @@ function timingSafeTokenEqual(provided: string, expected: string): boolean {
 
 function parseBearerHeader(
   headerValue: string | undefined,
-): { present: false } | { present: true; valid: true; token: string } | { present: true; valid: false } {
+):
+  | { present: false }
+  | { present: true; valid: true; token: string }
+  | { present: true; valid: false } {
   if (!headerValue || !headerValue.trim()) {
     return { present: false };
   }
@@ -140,7 +145,8 @@ function sendUnauthorized(res: Response, description: string): void {
  */
 export function createKubikHttpApp(options: KubikHttpAppOptions): KubikHttpApp {
   const { config, sharedClient } = options;
-  const remoteClientFactory = options.createRemoteClient ?? createRemoteKubikClient;
+  const remoteClientFactory =
+    options.createRemoteClient ?? createRemoteKubikClient;
   const host = normalizeBindHost(config.host);
   const loopback = isLoopbackHost(host);
 
@@ -187,7 +193,9 @@ export function createKubikHttpApp(options: KubikHttpAppOptions): KubikHttpApp {
     ({ authInfo }) => {
       const resolved = authInfo?.extra as ResolvedRequestContext | undefined;
       if (!resolved?.kubikClient) {
-        throw new Error("Missing resolved Kubik client on HTTP request context");
+        throw new Error(
+          "Missing resolved Kubik client on HTTP request context",
+        );
       }
       return createKubikMcpServer({
         client: resolved.kubikClient,
@@ -198,14 +206,20 @@ export function createKubikHttpApp(options: KubikHttpAppOptions): KubikHttpApp {
     },
     {
       onerror: (error) => {
-        logStderr(`MCP HTTP handler error: ${error.message}`, config.knownSecrets);
+        logStderr(
+          `MCP HTTP handler error: ${error.message}`,
+          config.knownSecrets,
+        );
       },
     },
   );
 
   const nodeHandler = toNodeHandler(handler, {
     onerror: (error) => {
-      logStderr(`MCP HTTP transport error: ${error.message}`, config.knownSecrets);
+      logStderr(
+        `MCP HTTP transport error: ${error.message}`,
+        config.knownSecrets,
+      );
     },
   });
 
@@ -216,12 +230,18 @@ export function createKubikHttpApp(options: KubikHttpAppOptions): KubikHttpApp {
   ): void => {
     const parsed = parseBearerHeader(req.headers.authorization);
     if (parsed.present && !parsed.valid) {
-      sendUnauthorized(res, "Invalid Authorization header format, expected Bearer token");
+      sendUnauthorized(
+        res,
+        "Invalid Authorization header format, expected Bearer token",
+      );
       return;
     }
 
     if (config.mcpAuthToken) {
-      if (!parsed.present || !timingSafeTokenEqual(parsed.token, config.mcpAuthToken)) {
+      if (
+        !parsed.present ||
+        !timingSafeTokenEqual(parsed.token, config.mcpAuthToken)
+      ) {
         sendUnauthorized(res, "Missing or invalid MCP_AUTH_TOKEN bearer token");
         return;
       }
@@ -255,7 +275,9 @@ export function createKubikHttpApp(options: KubikHttpAppOptions): KubikHttpApp {
             parsed.token,
             ...callerByok.knownSecrets,
           ],
-          ...(callerByok.remoteByok ? { remoteByok: callerByok.remoteByok } : {}),
+          ...(callerByok.remoteByok
+            ? { remoteByok: callerByok.remoteByok }
+            : {}),
         });
         return;
       }
@@ -273,7 +295,10 @@ export function createKubikHttpApp(options: KubikHttpAppOptions): KubikHttpApp {
         );
         return;
       }
-      sendUnauthorized(res, "Authorization: Bearer <KUBIK_API_KEY> header is required");
+      sendUnauthorized(
+        res,
+        "Authorization: Bearer <KUBIK_API_KEY> header is required",
+      );
       return;
     }
 
@@ -284,10 +309,16 @@ export function createKubikHttpApp(options: KubikHttpAppOptions): KubikHttpApp {
       });
       return;
     }
-    attachAuthContext(req, next, "kubik-standalone-local", "kubik-standalone-local", {
-      kubikClient: sharedClient,
-      knownSecrets: config.knownSecrets,
-    });
+    attachAuthContext(
+      req,
+      next,
+      "kubik-standalone-local",
+      "kubik-standalone-local",
+      {
+        kubikClient: sharedClient,
+        knownSecrets: config.knownSecrets,
+      },
+    );
   };
 
   const handleMcpRequest = (req: Request, res: Response): void => {

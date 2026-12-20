@@ -108,7 +108,10 @@ describe("@kubik-dev/sdk runs & races", () => {
       return jsonRes(
         makeRunDetail(
           "succeeded",
-          [makeLog(5, "stdout", "done\n"), makeLog(6, "system", "Lease released")],
+          [
+            makeLog(5, "stdout", "done\n"),
+            makeLog(6, "system", "Lease released"),
+          ],
           6,
         ),
       );
@@ -540,7 +543,13 @@ describe("@kubik-dev/sdk runs & races", () => {
       }
       exhaustPolls += 1;
       return jsonRes(
-        { error: { code: "upstream", message: "persistent 503", retryable: true } },
+        {
+          error: {
+            code: "upstream",
+            message: "persistent 503",
+            retryable: true,
+          },
+        },
         503,
       );
     });

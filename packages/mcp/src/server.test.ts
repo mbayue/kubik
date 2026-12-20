@@ -68,16 +68,20 @@ describe("kubik-mcp server (tools, runs, races)", () => {
       // JSON mode (returns structuredContent + matching text)
       const jsonRes = await client.callTool({
         name: "kubik_route_preview",
-        arguments: { policy: "cheapest", expected_seconds: 120, response_format: "json" },
+        arguments: {
+          policy: "cheapest",
+          expected_seconds: 120,
+          response_format: "json",
+        },
       });
       expect(jsonRes.isError).not.toBe(true);
       expect(jsonRes.structuredContent).toMatchObject({
         providerId: "daytona",
         strategy: "cheapest",
       });
-      expect(
-        JSON.parse((jsonRes.content[0] as { text: string }).text),
-      ).toEqual(jsonRes.structuredContent);
+      expect(JSON.parse((jsonRes.content[0] as { text: string }).text)).toEqual(
+        jsonRes.structuredContent,
+      );
 
       // Unknown parameter rejected by strictObject
       const strictReject = await client.callTool({
@@ -95,7 +99,11 @@ describe("kubik-mcp server (tools, runs, races)", () => {
     const mock = makeMockKubikClient({
       run: async (opts) => {
         if (opts.wait === false) {
-          return { runId: "run_async_1", status: "queued", deduplicated: false };
+          return {
+            runId: "run_async_1",
+            status: "queued",
+            deduplicated: false,
+          };
         }
         opts.onStdout?.("hello stdout\n");
         return makeRunDetail();
@@ -166,7 +174,11 @@ describe("kubik-mcp server (tools, runs, races)", () => {
 
       const asyncRun = await client.callTool({
         name: "kubik_create_run",
-        arguments: { command: "sleep 10", wait: false, response_format: "json" },
+        arguments: {
+          command: "sleep 10",
+          wait: false,
+          response_format: "json",
+        },
       });
       expect(asyncRun.structuredContent).toEqual({
         runId: "run_async_1",
@@ -180,7 +192,10 @@ describe("kubik-mcp server (tools, runs, races)", () => {
       });
       const hugeText = (hugeRun.content[0] as { text: string }).text;
       expect(hugeText.length).toBeLessThanOrEqual(CHARACTER_LIMIT);
-      expect((hugeRun.structuredContent as { logsTruncated?: boolean }).logsTruncated).toBe(true);
+      expect(
+        (hugeRun.structuredContent as { logsTruncated?: boolean })
+          .logsTruncated,
+      ).toBe(true);
 
       const killRun = await client.callTool({
         name: "kubik_kill_run",

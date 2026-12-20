@@ -9,6 +9,7 @@ import {
   DEFAULT_REQUEST_TIMEOUT_MS,
   DEFAULT_SESSION_WAIT_TIMEOUT_MS,
   DEFAULT_WAIT_TIMEOUT_MS,
+  PROVIDER_CATALOG,
 } from "../../packages/sdk/src/index";
 import { REMOTE_BYOK_ENV_VARS } from "../../packages/mcp/src/config";
 import {
@@ -199,7 +200,9 @@ describe("repoGuardrails", () => {
     expect(readRepoFile("public/robots.txt")).toContain("User-agent:");
 
     const externalRefs = Array.from(
-      html.matchAll(/<(link|script)\b[^>]*(href|src)=["'](https?:\/\/[^"']+)["'][^>]*>/gi),
+      html.matchAll(
+        /<(link|script)\b[^>]*(href|src)=["'](https?:\/\/[^"']+)["'][^>]*>/gi,
+      ),
     );
     for (const match of externalRefs) {
       const tag = match[1].toLowerCase();
@@ -431,12 +434,15 @@ describe("repoGuardrails", () => {
     expect(mcpGuide).toContain("ALLOWED_HOSTS");
     expect(mcpGuide).toContain("ALLOWED_ORIGINS");
     expect(mcpGuide).toContain(String(MCP_CHARACTER_LIMIT));
-    expect(mcpGuide).toContain(`${Math.round(MAX_INLINE_FILE_WRITE_BYTES / (1024 * 1024))} MiB`);
+    expect(mcpGuide).toContain(
+      `${Math.round(MAX_INLINE_FILE_WRITE_BYTES / (1024 * 1024))} MiB`,
+    );
     for (const envVar of REMOTE_BYOK_ENV_VARS) {
       expect(mcpGuide, `/docs/mcp must document ${envVar}`).toContain(envVar);
-      expect(mcpReadme, `packages/mcp/README.md must document ${envVar}`).toContain(
-        envVar,
-      );
+      expect(
+        mcpReadme,
+        `packages/mcp/README.md must document ${envVar}`,
+      ).toContain(envVar);
     }
   });
 
@@ -527,7 +533,9 @@ describe("repoGuardrails", () => {
     expect(matchesVercelIgnoreRule("docs", "src/lib/docs/api.ts")).toBe(true);
     expect(matchesVercelIgnoreRule("docs/", "src/lib/docs/api.ts")).toBe(true);
     expect(matchesVercelIgnoreRule("docs/*", "src/lib/docs/api.ts")).toBe(true);
-    expect(matchesVercelIgnoreRule("**/docs", "src/lib/docs/api.ts")).toBe(true);
+    expect(matchesVercelIgnoreRule("**/docs", "src/lib/docs/api.ts")).toBe(
+      true,
+    );
     expect(matchesVercelIgnoreRule("/docs", "src/lib/docs/api.ts")).toBe(false);
     expect(matchesVercelIgnoreRule("/docs", "docs/adr/0001.md")).toBe(true);
 
@@ -566,6 +574,95 @@ describe("repoGuardrails", () => {
     ).toEqual([]);
   });
 
+  it("keeps Race example provider arrays within the 2 to 4 distinct Providers a Race accepts", () => {
+    for (const relPath of [
+      "src/lib/docs/sdk.ts",
+      "src/components/RoutingSdkView.tsx",
+    ]) {
+      const examples = Array.from(
+        readRepoFile(relPath).matchAll(/\bproviders:\s*\[([^\]]*)\]/g),
+      );
+      expect(examples.length, `${relPath} must keep a Race example`).toBe(1);
+      const ids = Array.from(examples[0][1].matchAll(/["']([a-z]+)["']/g)).map(
+        (match) => match[1],
+      );
+      expect(
+        new Set(ids).size,
+        `${relPath} Race example must list distinct providers`,
+      ).toBe(ids.length);
+      for (const id of ids) {
+        expect(
+          PROVIDER_CATALOG.some((provider) => provider.id === id),
+          `${relPath} Race example uses unknown Provider "${id}"`,
+        ).toBe(true);
+      }
+      expect(
+        ids.length,
+        `${relPath} Race example must list 2 to 4 providers (convex/races.ts)`,
+      ).toBeGreaterThanOrEqual(2);
+      expect(
+        ids.length,
+        `${relPath} Race example must list 2 to 4 providers (convex/races.ts)`,
+      ).toBeLessThanOrEqual(4);
+    }
+  });
+
+  it("keeps an X-Kubik-<Id>-Key BYOK header for every catalog Provider in Convex HTTP, the MCP package and the MCP Worker", () => {
+    expect(PROVIDER_CATALOG.length).toBeGreaterThan(0);
+    const httpSource = readRepoFile("convex/http.ts");
+    const headerMapSources = [
+      "packages/mcp/src/http.ts",
+      "workers/mcp/src/handler.ts",
+    ].map((relPath) => {
+      const map = /const BYOK_HEADER_MAP\b[\s\S]*?=\s*\[([\s\S]*?)\];/.exec(
+        readRepoFile(relPath),
+      )?.[1];
+      expect(map, `${relPath} must define BYOK_HEADER_MAP`).toBeDefined();
+      return { relPath, map: map ?? "" };
+    });
+    for (const { id } of PROVIDER_CATALOG) {
+      const header = `x-kubik-${id}-key`;
+      expect(
+        httpSource,
+        `convex/http.ts must read the "${header}" request header for Provider ${id}`,
+      ).toContain(`"${header}"`);
+      for (const { relPath, map } of headerMapSources) {
+        const entry = new RegExp(
+          `\\[\\s*"${id}ApiKey"\\s*,\\s*"${header}"\\s*,\\s*true\\s*\\]`,
+          "i",
+        );
+        expect(
+          entry.test(map),
+          `${relPath} BYOK_HEADER_MAP must map ${id}ApiKey to ${header} as a secret header`,
+        ).toBe(true);
+      }
+    }
+  });
+
+  it("keeps the key-prefix redaction regex identical across Convex, Sentry and MCP redaction", () => {
+    const keyPrefixLiteral = /\/\(\?<!\[A-Za-z0-9\]\)\(\?:.*?\/[dgimsuvy]*/;
+    const extracted = [
+      "convex/http.ts",
+      "convex/providers/sentry.ts",
+      "src/lib/sentry.ts",
+      "packages/mcp/src/redact.ts",
+    ].map((relPath) => {
+      const literal = keyPrefixLiteral.exec(readRepoFile(relPath))?.[0];
+      expect(
+        literal,
+        `${relPath} must define the key-prefix redaction regex`,
+      ).toBeDefined();
+      return { relPath, literal };
+    });
+    const [reference, ...rest] = extracted;
+    expect(reference.literal).toBeDefined();
+    for (const { relPath, literal } of rest) {
+      expect(
+        literal,
+        `${relPath} key-prefix redaction regex must match ${reference.relPath}`,
+      ).toBe(reference.literal);
+    }
+  });
   it("preserves modifier/middle clicks on SPA navigation links via isPlainLeftClick", () => {
     expect(
       isPlainLeftClick({

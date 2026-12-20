@@ -1,9 +1,5 @@
 import { ConvexError, v } from "convex/values";
-import {
-  internalMutation,
-  mutation,
-  query,
-} from "./_generated/server";
+import { internalMutation, mutation, query } from "./_generated/server";
 import { rateLimiter } from "./guardrails";
 import {
   OPERATOR_OWNER_ID,
@@ -11,10 +7,7 @@ import {
   resolveOwnerId,
   sha256Hex,
 } from "./ownership";
-import {
-  apiKeyPublicValidator,
-  apiKeyScopeValidator,
-} from "./validators";
+import { apiKeyPublicValidator, apiKeyScopeValidator } from "./validators";
 
 export { sha256Hex };
 
@@ -76,11 +69,14 @@ export const createApiKey = mutation({
       .withIndex("by_ownerId_createdAt", (q) => q.eq("ownerId", ownerId))
       .order("desc")
       .take(50);
-    const activeCount = recentKeys.filter((row) => row.revokedAt === null).length;
+    const activeCount = recentKeys.filter(
+      (row) => row.revokedAt === null,
+    ).length;
     if (activeCount >= 25) {
       throw new ConvexError({
         code: "bad_request",
-        message: "Active API key limit (25) reached for your workspace. Revoke an unused key first.",
+        message:
+          "Active API key limit (25) reached for your workspace. Revoke an unused key first.",
       });
     }
 
@@ -172,11 +168,14 @@ export const internalCreateApiKey = internalMutation({
       )
       .order("desc")
       .take(50);
-    const activeCount = recentKeys.filter((row) => row.revokedAt === null).length;
+    const activeCount = recentKeys.filter(
+      (row) => row.revokedAt === null,
+    ).length;
     if (activeCount >= 25) {
       throw new ConvexError({
         code: "bad_request",
-        message: "Active operator API key limit (25) reached. Revoke an unused key first.",
+        message:
+          "Active operator API key limit (25) reached. Revoke an unused key first.",
       });
     }
 

@@ -89,8 +89,18 @@ const npmCmd = "npm";
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kubik-mcp-verify-"));
 
 try {
-  runCommand(npmCmd, ["pack", "--pack-destination", tmpRoot], SDK_DIR, "npm pack sdk");
-  runCommand(npmCmd, ["pack", "--pack-destination", tmpRoot], MCP_DIR, "npm pack mcp");
+  runCommand(
+    npmCmd,
+    ["pack", "--pack-destination", tmpRoot],
+    SDK_DIR,
+    "npm pack sdk",
+  );
+  runCommand(
+    npmCmd,
+    ["pack", "--pack-destination", tmpRoot],
+    MCP_DIR,
+    "npm pack mcp",
+  );
 
   const packed = fs.readdirSync(tmpRoot);
   const sdkTarball = packed.find((f) => /^kubik-dev-sdk-.*\.tgz$/.test(f));
@@ -174,28 +184,29 @@ console.log("Clean-room MCP ESM OK");
     "dist",
     "index.js",
   );
-  const rpcInput = [
-    JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "initialize",
-      params: {
-        protocolVersion: "2025-11-25",
-        capabilities: {},
-        clientInfo: { name: "verify-cli", version: "1.0.0" },
-      },
-    }),
-    JSON.stringify({
-      jsonrpc: "2.0",
-      method: "notifications/initialized",
-    }),
-    JSON.stringify({
-      jsonrpc: "2.0",
-      id: 2,
-      method: "tools/list",
-      params: {},
-    }),
-  ].join("\n") + "\n";
+  const rpcInput =
+    [
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-11-25",
+          capabilities: {},
+          clientInfo: { name: "verify-cli", version: "1.0.0" },
+        },
+      }),
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "notifications/initialized",
+      }),
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/list",
+        params: {},
+      }),
+    ].join("\n") + "\n";
 
   const rpcStdout = runCommand(
     "node",
@@ -208,11 +219,24 @@ console.log("Clean-room MCP ESM OK");
   const frames = rpcStdout
     .split(/\r?\n/)
     .filter((line) => line.trim().length > 0)
-    .map((line) => JSON.parse(line) as { id?: number; result?: { tools?: Array<{ name: string }> } });
+    .map(
+      (line) =>
+        JSON.parse(line) as {
+          id?: number;
+          result?: { tools?: Array<{ name: string }> };
+        },
+    );
   const initFrame = frames.find((f) => f.id === 1);
   const toolsFrame = frames.find((f) => f.id === 2);
-  assert.ok(initFrame?.result, "Missing JSON-RPC initialize response on stdout");
-  assert.equal(toolsFrame?.result?.tools?.length, 18, "Expected 18 MCP tools from installed bin");
+  assert.ok(
+    initFrame?.result,
+    "Missing JSON-RPC initialize response on stdout",
+  );
+  assert.equal(
+    toolsFrame?.result?.tools?.length,
+    18,
+    "Expected 18 MCP tools from installed bin",
+  );
 
   const tsConsumer = `
 import {

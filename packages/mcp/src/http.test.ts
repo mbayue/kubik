@@ -150,10 +150,12 @@ describe("kubik-mcp Streamable HTTP transport", () => {
       ]);
 
       expect(
-        (resA.structuredContent as { providers: Array<{ name: string }> }).providers[0].name,
+        (resA.structuredContent as { providers: Array<{ name: string }> })
+          .providers[0].name,
       ).toBe("ProviderFor-TenantA [REDACTED]");
       expect(
-        (resB.structuredContent as { providers: Array<{ name: string }> }).providers[0].name,
+        (resB.structuredContent as { providers: Array<{ name: string }> })
+          .providers[0].name,
       ).toBe("ProviderFor-TenantB [REDACTED]");
 
       await clientA.close();
@@ -197,7 +199,10 @@ describe("kubik-mcp Streamable HTTP transport", () => {
       });
       expect(badTokenRes.status).toBe(401);
 
-      const rootClient = new Client({ name: "root-gated-client", version: "1.0.0" });
+      const rootClient = new Client({
+        name: "root-gated-client",
+        version: "1.0.0",
+      });
       await rootClient.connect(
         new StreamableHTTPClientTransport(new URL(`${srv.url}/`), {
           requestInit: {
@@ -232,7 +237,9 @@ describe("kubik-mcp Streamable HTTP transport", () => {
         makeMockKubikClient({
           sessionCreate: async (opts) => {
             seenByok.push(opts?.byok);
-            return makeSessionDetail({ session: makeSessionInfo({ _id: "sess_mt" }) });
+            return makeSessionDetail({
+              session: makeSessionInfo({ _id: "sess_mt" }),
+            });
           },
           sessionWriteFile: async (_sid, path, data) => {
             const bytes =

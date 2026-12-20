@@ -276,7 +276,10 @@ export function createStandaloneRunsOperations(
           }
 
           const execMs = Math.max(1, execRes.durationMs);
-          const costUsd = estimateRunCostUsd(adapter.descriptor, bootMs + execMs);
+          const costUsd = estimateRunCostUsd(
+            adapter.descriptor,
+            bootMs + execMs,
+          );
           const isSuccess = execRes.exitCode === 0;
           const completedAt = Date.now();
 
@@ -300,7 +303,8 @@ export function createStandaloneRunsOperations(
 
           state.recordSuccess(providerId, bootMs, execMs, {
             skipMetrics:
-              Boolean(state.credentials?.byokOnly) || fault.faultMode !== "none",
+              Boolean(state.credentials?.byokOnly) ||
+              fault.faultMode !== "none",
           });
           return;
         } catch (error) {
@@ -314,13 +318,18 @@ export function createStandaloneRunsOperations(
           }
 
           const failureClass: FailureClass =
-            error instanceof ProviderAdapterError ? error.failureClass : "infra";
+            error instanceof ProviderAdapterError
+              ? error.failureClass
+              : "infra";
           const message =
             error instanceof Error ? error.message : "Sandbox execution failed";
           const ranExec = execStartedAt > 0 && bootMs > 0;
           const measuredExecMs = ranExec ? Math.max(1, now - execStartedAt) : 0;
           const measuredCostUsd = ranExec
-            ? estimateRunCostUsd(adapter.descriptor, finalBootMs + measuredExecMs)
+            ? estimateRunCostUsd(
+                adapter.descriptor,
+                finalBootMs + measuredExecMs,
+              )
             : 0;
 
           appendRunLog(stored, "stderr", message, attemptId);
@@ -409,7 +418,12 @@ export function createStandaloneRunsOperations(
 
     const command = opts.command.trim();
     if (!command) {
-      throw new KubikError(400, "bad_request", "Command cannot be empty", false);
+      throw new KubikError(
+        400,
+        "bad_request",
+        "Command cannot be empty",
+        false,
+      );
     }
 
     const preview = computePreview({
@@ -437,9 +451,7 @@ export function createStandaloneRunsOperations(
       ...(opts.visibility ? { visibility: opts.visibility } : {}),
       command,
       runtime: opts.runtime ?? "bash",
-      policyUsed: opts.provider
-        ? `pinned:${opts.provider}`
-        : preview.strategy,
+      policyUsed: opts.provider ? `pinned:${opts.provider}` : preview.strategy,
       pinnedProvider: opts.provider ?? null,
       selectedProvider: preview.providerId,
       raceId,
@@ -632,7 +644,12 @@ export function createStandaloneRunsOperations(
 
     const command = opts.command.trim();
     if (!command) {
-      throw new KubikError(400, "invalid_request", "Command cannot be empty", false);
+      throw new KubikError(
+        400,
+        "invalid_request",
+        "Command cannot be empty",
+        false,
+      );
     }
 
     const uniqueProviders = [...new Set(opts.providers)];

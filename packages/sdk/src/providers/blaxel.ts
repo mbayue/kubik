@@ -343,22 +343,27 @@ function buildBlaxelSessionHandle(
     let processResult: BlaxelProcessResponseLike;
 
     try {
-      processResult = await withBlaxelCredentials(sdk, resolved, env, async () => {
-        let res = await sandbox.process.exec({
-          command,
-          ...(safeWorkingDir ? { workingDir: safeWorkingDir } : {}),
-          timeout: timeoutSeconds,
-          waitForCompletion: true,
-          onStdout: opts.onStdout,
-          onStderr: opts.onStderr,
-        });
-        if (res.status === "running" && res.pid) {
-          res = await sandbox.process.wait(res.pid, {
-            maxWait: (timeoutSeconds + 15) * 1000,
+      processResult = await withBlaxelCredentials(
+        sdk,
+        resolved,
+        env,
+        async () => {
+          let res = await sandbox.process.exec({
+            command,
+            ...(safeWorkingDir ? { workingDir: safeWorkingDir } : {}),
+            timeout: timeoutSeconds,
+            waitForCompletion: true,
+            onStdout: opts.onStdout,
+            onStderr: opts.onStderr,
           });
-        }
-        return res;
-      });
+          if (res.status === "running" && res.pid) {
+            res = await sandbox.process.wait(res.pid, {
+              maxWait: (timeoutSeconds + 15) * 1000,
+            });
+          }
+          return res;
+        },
+      );
     } catch (error) {
       const classified = classifyBlaxelError(error);
       if (
@@ -478,8 +483,14 @@ function buildBlaxelSessionHandle(
           opts.stderrOffset + opts.maxBytes,
         );
 
-        const stdoutSlice = fullStdout.subarray(opts.stdoutOffset, stdoutSliceEnd);
-        const stderrSlice = fullStderr.subarray(opts.stderrOffset, stderrSliceEnd);
+        const stdoutSlice = fullStdout.subarray(
+          opts.stdoutOffset,
+          stdoutSliceEnd,
+        );
+        const stderrSlice = fullStderr.subarray(
+          opts.stderrOffset,
+          stderrSliceEnd,
+        );
 
         const hasMoreStdout = stdoutSliceEnd < fullStdout.length;
         const hasMoreStderr = stderrSliceEnd < fullStderr.length;
@@ -726,7 +737,10 @@ function buildBlaxelSessionHandle(
       const elapsedSec = sessionCreatedAtMs
         ? Math.max(0, Math.ceil((Date.now() - sessionCreatedAtMs) / 1000))
         : 0;
-      const rawTotalSeconds = Math.max(300, elapsedSec + Math.round(ttlSeconds));
+      const rawTotalSeconds = Math.max(
+        300,
+        elapsedSec + Math.round(ttlSeconds),
+      );
       const totalSeconds = sessionCreatedAtMs
         ? Math.min(86_400, rawTotalSeconds)
         : rawTotalSeconds;
@@ -933,7 +947,10 @@ export function createBlaxelAdapter(
       }
 
       const sdk = await sdkFactory();
-      const requestedName = buildSandboxName(spec.sessionId, spec.attemptNumber);
+      const requestedName = buildSandboxName(
+        spec.sessionId,
+        spec.attemptNumber,
+      );
       const memoryGb = computeBlaxelMemoryGb(
         BLAXEL_DESCRIPTOR.defaultSize.vcpu,
         BLAXEL_DESCRIPTOR.defaultSize.memoryGb,

@@ -135,7 +135,10 @@ export const listProviders = query({
 
     const faultByProvider = new Map<
       ProviderId,
-      { faultMode: "none" | "forceBootError" | "forceSlowBoot"; faultSlowBootMs: number }
+      {
+        faultMode: "none" | "forceBootError" | "forceSlowBoot";
+        faultSlowBootMs: number;
+      }
     >();
 
     if (ownerId) {
@@ -197,7 +200,9 @@ export const internalGetProviderFault = internalQuery({
     const override = await ctx.db
       .query("providerFaults")
       .withIndex("by_workspaceKey_providerId", (q) =>
-        q.eq("workspaceKey", args.workspaceKey).eq("providerId", args.providerId),
+        q
+          .eq("workspaceKey", args.workspaceKey)
+          .eq("providerId", args.providerId),
       )
       .first();
     return {

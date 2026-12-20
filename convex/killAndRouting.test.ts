@@ -27,9 +27,7 @@ function createTestRegistry(
   });
 }
 
-function createControllableAdapter(
-  providerId: ProviderId,
-): {
+function createControllableAdapter(providerId: ProviderId): {
   adapter: SandboxProviderAdapter;
   killByRefCalls: string[];
   handleKillCalls: string[];
@@ -583,9 +581,7 @@ describe("Ticket 03: Routing Policy, Failover, Cooldown, and Route Preview", () 
   it("keeps cooldown intact on setup failures, guards NaN policy inputs, and aggregates multi-attempt metrics", async () => {
     let daytonaMode: "infra" | "setup" | "ok" = "infra";
     const controllableBlaxel = createControllableAdapter("blaxel");
-    const daytonaDescriptor = PROVIDER_CATALOG.find(
-      (p) => p.id === "daytona",
-    )!;
+    const daytonaDescriptor = PROVIDER_CATALOG.find((p) => p.id === "daytona")!;
 
     setProviderRegistryForTests(
       createTestRegistry({
@@ -648,8 +644,7 @@ describe("Ticket 03: Routing Policy, Failover, Cooldown, and Route Preview", () 
     });
     expect(
       Number.isFinite(
-        seededProviders.find((p) => p.providerId === "blaxel")!
-          .faultSlowBootMs,
+        seededProviders.find((p) => p.providerId === "blaxel")!.faultSlowBootMs,
       ),
     ).toBe(true);
 
@@ -815,7 +810,12 @@ describe("Ticket 03: Routing Policy, Failover, Cooldown, and Route Preview", () 
             return {
               nativeId: "late-daytona-1",
               async exec() {
-                return { exitCode: 0, stdout: "late", stderr: "", durationMs: 1 };
+                return {
+                  exitCode: 0,
+                  stdout: "late",
+                  stderr: "",
+                  durationMs: 1,
+                };
               },
               async kill() {
                 handleKillCalls.push("late-daytona-1");

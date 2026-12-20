@@ -30,10 +30,7 @@ export interface RunsOperations {
   ): Promise<RunDetail>;
   kill(runId: string, opts?: { signal?: AbortSignal }): Promise<KillRunResult>;
   race(opts: RaceOptions): Promise<RaceCreated>;
-  getRace(
-    raceId: string,
-    opts?: { signal?: AbortSignal },
-  ): Promise<RaceDetail>;
+  getRace(raceId: string, opts?: { signal?: AbortSignal }): Promise<RaceDetail>;
 }
 
 /** Unified client interface returned by remote, standalone, and default Kubik clients. */

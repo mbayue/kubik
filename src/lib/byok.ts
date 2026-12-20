@@ -1,11 +1,7 @@
 const SESSION_BYOK_STORAGE_KEY = "kubik.byok.v1";
 
 export type ByokProviderId =
-  | "daytona"
-  | "blaxel"
-  | "instabox"
-  | "boxd"
-  | "luxor";
+  "daytona" | "blaxel" | "instabox" | "boxd" | "luxor";
 
 export interface SessionByokCredentials {
   daytonaApiKey?: string;
@@ -56,12 +52,12 @@ function normalizeCredentials(
 function hasAnyCredential(creds: SessionByokCredentials): boolean {
   return Boolean(
     creds.daytonaApiKey ||
-      creds.blaxelApiKey ||
-      creds.blaxelWorkspace ||
-      creds.instaboxApiKey ||
-      creds.boxdApiKey ||
-      creds.boxdRegion ||
-      creds.luxorApiKey,
+    creds.blaxelApiKey ||
+    creds.blaxelWorkspace ||
+    creds.instaboxApiKey ||
+    creds.boxdApiKey ||
+    creds.boxdRegion ||
+    creds.luxorApiKey,
   );
 }
 
@@ -102,9 +98,7 @@ export function readSessionByok(): SessionByokCredentials {
       boxdRegion:
         typeof record.boxdRegion === "string" ? record.boxdRegion : undefined,
       luxorApiKey:
-        typeof record.luxorApiKey === "string"
-          ? record.luxorApiKey
-          : undefined,
+        typeof record.luxorApiKey === "string" ? record.luxorApiKey : undefined,
     });
   } catch {
     return {};

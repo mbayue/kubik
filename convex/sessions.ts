@@ -362,13 +362,11 @@ async function planAndCreateSessionInternal(
   }
 
   const effectivePolicy: RoutingPolicyConfig = {
-    strategy:
-      args.policyOverride ?? storedPolicy?.strategy ?? "failover_chain",
+    strategy: args.policyOverride ?? storedPolicy?.strategy ?? "failover_chain",
     chain: storedPolicy
       ? normalizePolicyChain(storedPolicy.chain)
       : [...DEFAULT_ROUTING_CHAIN],
-    quickFallbackMs:
-      storedPolicy?.quickFallbackMs ?? DEFAULT_QUICK_FALLBACK_MS,
+    quickFallbackMs: storedPolicy?.quickFallbackMs ?? DEFAULT_QUICK_FALLBACK_MS,
   };
 
   const eligiblePool =
@@ -609,7 +607,8 @@ export const internalMarkSessionReady = internalMutation({
   handler: async (ctx, args) => {
     const now = Date.now();
     const session = await ctx.db.get("sessions", args.sessionId);
-    const expiresAt = now + (session?.ttlSeconds ?? SESSION_DEFAULT_TTL_SECONDS) * 1000;
+    const expiresAt =
+      now + (session?.ttlSeconds ?? SESSION_DEFAULT_TTL_SECONDS) * 1000;
 
     if (
       !session ||
@@ -789,7 +788,10 @@ export const internalStartSessionCommand = internalMutation({
   handler: async (ctx, args) => {
     const session = await ctx.db.get("sessions", args.sessionId);
     if (!session) {
-      throw new ConvexError({ code: "not_found", message: "Session not found" });
+      throw new ConvexError({
+        code: "not_found",
+        message: "Session not found",
+      });
     }
     if (session.status !== "ready") {
       throw new ConvexError({
@@ -871,9 +873,7 @@ export const internalStartSessionCommand = internalMutation({
     const commandNumber = (latestCmd?.commandNumber ?? 0) + 1;
     const now = Date.now();
     const initialStatus =
-      args.mode === "foreground"
-        ? ("running" as const)
-        : ("queued" as const);
+      args.mode === "foreground" ? ("running" as const) : ("queued" as const);
 
     const commandId = await ctx.db.insert("sessionCommands", {
       sessionId: args.sessionId,
@@ -1016,7 +1016,11 @@ export const internalCompleteForegroundCommand = internalMutation({
         ts: now,
       });
     }
-    if (args.errorMessage && args.status !== "succeeded" && entries.every((e) => e.stream !== "stderr")) {
+    if (
+      args.errorMessage &&
+      args.status !== "succeeded" &&
+      entries.every((e) => e.stream !== "stderr")
+    ) {
       entries.push({
         commandId: args.commandId,
         stream: "stderr",
@@ -1249,7 +1253,10 @@ export const internalRenewSessionTtl = internalMutation({
   handler: async (ctx, args) => {
     const session = await ctx.db.get("sessions", args.sessionId);
     if (!session) {
-      throw new ConvexError({ code: "not_found", message: "Session not found" });
+      throw new ConvexError({
+        code: "not_found",
+        message: "Session not found",
+      });
     }
     if (session.status !== "ready") {
       throw new ConvexError({
@@ -1373,7 +1380,9 @@ async function beginCloseSessionInternal(
       status: "killed",
       cancelRequestedAt: now,
       errorMessage:
-        args.mode === "kill" ? "Parent session killed" : "Parent session closed",
+        args.mode === "kill"
+          ? "Parent session killed"
+          : "Parent session closed",
       completedAt: now,
     });
   }
@@ -1683,7 +1692,9 @@ export const listSessions = query({
     const [publicSessions, ownedSessions] = await Promise.all([
       ctx.db
         .query("sessions")
-        .withIndex("by_visibility_createdAt", (q) => q.eq("visibility", "public"))
+        .withIndex("by_visibility_createdAt", (q) =>
+          q.eq("visibility", "public"),
+        )
         .order("desc")
         .take(bounded),
       viewerOwnerId
@@ -1927,7 +1938,10 @@ export const killSession = mutation({
     const callerOwnerId = await requireOwnerId(ctx, args.ownerSecret);
     const session = await ctx.db.get("sessions", args.sessionId);
     if (!session) {
-      throw new ConvexError({ code: "not_found", message: "Session not found" });
+      throw new ConvexError({
+        code: "not_found",
+        message: "Session not found",
+      });
     }
     if (!canControlResource(session, callerOwnerId)) {
       throw new ConvexError({

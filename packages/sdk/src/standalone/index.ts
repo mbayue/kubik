@@ -187,12 +187,7 @@ export type {
   SessionUploadResult,
 };
 
-export {
-  createAbortError,
-  isAbortError,
-  KubikError,
-  type KubikErrorEnvelope,
-};
+export { createAbortError, isAbortError, KubikError, type KubikErrorEnvelope };
 export {
   DEFAULT_MAX_CONSECUTIVE_POLL_FAILURES,
   DEFAULT_POLL_INTERVAL_MS,
@@ -250,8 +245,7 @@ export function createStandaloneClient(
 
   const env = options.env ?? getDefaultProcessEnv();
   const adapters: ProviderRegistry = {
-    daytona:
-      options.adapters?.daytona ?? createDaytonaAdapter(undefined, env),
+    daytona: options.adapters?.daytona ?? createDaytonaAdapter(undefined, env),
     blaxel: options.adapters?.blaxel ?? createBlaxelAdapter(undefined, env),
     instabox:
       options.adapters?.instabox ?? createInstaboxAdapter(undefined, env),

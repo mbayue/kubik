@@ -159,8 +159,7 @@ export async function executeRunCandidates(
     skipReaper?: boolean;
   },
 ): Promise<null> {
-  const redact = (value: string) =>
-    redactByokSecrets(value, args.credentials);
+  const redact = (value: string) => redactByokSecrets(value, args.credentials);
   const pendingTimeoutKills: Array<Promise<void>> = [];
 
   try {
@@ -193,274 +192,285 @@ export async function executeRunCandidates(
       );
       const adapter = getNodeProviderAdapter(providerId);
 
-    const attemptId = await ctx.runMutation(
-      internal.runs.internalBeginAttempt,
-      {
-        runId: args.runId,
-        providerId,
-        attemptNumber,
-      },
-    );
-    if (!attemptId) {
-      return null;
-    }
-
-    let handle: SandboxHandle | null = null;
-    let leaseId: Id<"sandboxLeases"> | null = null;
-    const bootStartedAt = Date.now();
-    let bootMs = 0;
-    let execStartedAt = 0;
-
-    const pendingChunks: Array<{
-      stream: "stdout" | "stderr" | "system";
-      text: string;
-      ts: number;
-    }> = [];
-    let totalLogChunks = 0;
-    let totalLogBytes = 0;
-    let truncatedNoticeQueued = false;
-    let lastFlushAt = Date.now();
-    let flushChain: Promise<void> = Promise.resolve();
-
-    const drainPendingInSlices = async () => {
-      while (pendingChunks.length > 0) {
-        const batch = pendingChunks.splice(0, MAX_CHUNKS_PER_MUTATION);
-        lastFlushAt = Date.now();
-        await ctx.runMutation(internal.runs.internalAppendLogs, {
-          runId: args.runId,
-          attemptId,
-          chunks: batch,
-        });
-      }
-    };
-
-    const enqueueFlush = () => {
-      flushChain = flushChain.then(drainPendingInSlices, drainPendingInSlices);
-      return flushChain;
-    };
-
-    const flushLogs = async () => {
-      await enqueueFlush();
-    };
-
-    const pushLogChunk = (stream: "stdout" | "stderr", rawChunk: string) => {
-      const cleaned = redact(rawChunk.replace(/\n$/, ""));
-      const chunkBytes = textEncoder.encode(cleaned).byteLength;
-      if (
-        totalLogChunks >= MAX_RUN_LOG_CHUNKS ||
-        totalLogBytes + chunkBytes > MAX_RUN_LOG_BYTES
-      ) {
-        if (!truncatedNoticeQueued) {
-          truncatedNoticeQueued = true;
-          pendingChunks.push({
-            stream: "system",
-            text: "[logs truncated: per-run streaming cap reached]",
-            ts: Date.now(),
-          });
-        }
-        return;
-      }
-
-      totalLogChunks += 1;
-      totalLogBytes += chunkBytes;
-      pendingChunks.push({
-        stream,
-        text: cleaned,
-        ts: Date.now(),
-      });
-
-      const now = Date.now();
-      if (
-        pendingChunks.length >= FLUSH_BATCH_THRESHOLD ||
-        now - lastFlushAt >= FLUSH_INTERVAL_MS
-      ) {
-        void enqueueFlush().catch(() => {});
-      }
-    };
-
-    let shouldFailover = false;
-    let cancelledMidExec = false;
-
-    try {
-      const timeoutSeconds = Math.max(
-        5,
-        Math.round((run.ttlDeadlineAt - run.createdAt) / 1000),
-      );
-      const attemptTtlDeadlineAt = Date.now() + timeoutSeconds * 1000;
-
-      handle = await createWithOptionalDeadline(
-        adapter,
+      const attemptId = await ctx.runMutation(
+        internal.runs.internalBeginAttempt,
         {
           runId: args.runId,
-          attemptNumber,
-          timeoutSeconds,
-          faultMode: faultDoc.faultMode,
-          faultSlowBootMs: faultDoc.faultSlowBootMs,
-        },
-        hasMoreCandidates ? args.quickFallbackMs : null,
-        args.credentials,
-        (killPromise) => {
-          pendingTimeoutKills.push(killPromise);
-        },
-        async (sandboxRef) => {
-          if (!args.credentials?.byokOnly) {
-            await ctx.runMutation(internal.sessions.internalEnqueueKillRetry, {
-              providerId,
-              sandboxRef,
-            });
-          }
-        },
-      );
-      bootMs = Math.max(1, Date.now() - bootStartedAt);
-
-      const markResult = await ctx.runMutation(
-        internal.runs.internalMarkRunning,
-        {
-          runId: args.runId,
-          attemptId,
           providerId,
-          sandboxRef: handle.nativeId,
-          bootMs,
-          ttlDeadlineAt: attemptTtlDeadlineAt,
-          skipReaper: args.skipReaper,
+          attemptNumber,
         },
       );
-      leaseId = markResult.leaseId;
-      if (markResult.aborted) {
+      if (!attemptId) {
         return null;
       }
 
-      execStartedAt = Date.now();
-      const execResult = await execWithCancellationMonitor(
-        ctx,
-        args.runId,
-        handle,
-        run.command,
-        timeoutSeconds,
-        (chunk) => pushLogChunk("stdout", chunk),
-        (chunk) => pushLogChunk("stderr", chunk),
-      );
+      let handle: SandboxHandle | null = null;
+      let leaseId: Id<"sandboxLeases"> | null = null;
+      const bootStartedAt = Date.now();
+      let bootMs = 0;
+      let execStartedAt = 0;
 
-      await flushLogs();
+      const pendingChunks: Array<{
+        stream: "stdout" | "stderr" | "system";
+        text: string;
+        ts: number;
+      }> = [];
+      let totalLogChunks = 0;
+      let totalLogBytes = 0;
+      let truncatedNoticeQueued = false;
+      let lastFlushAt = Date.now();
+      let flushChain: Promise<void> = Promise.resolve();
 
-      const totalMs = bootMs + execResult.durationMs;
-      const costUsd = estimateRunCostUsd(adapter.descriptor, totalMs);
-      const isSuccess = execResult.exitCode === 0;
+      const drainPendingInSlices = async () => {
+        while (pendingChunks.length > 0) {
+          const batch = pendingChunks.splice(0, MAX_CHUNKS_PER_MUTATION);
+          lastFlushAt = Date.now();
+          await ctx.runMutation(internal.runs.internalAppendLogs, {
+            runId: args.runId,
+            attemptId,
+            chunks: batch,
+          });
+        }
+      };
 
-      await ctx.runMutation(internal.runs.internalCompleteAttempt, {
-        runId: args.runId,
-        attemptId,
-        providerId,
-        status: isSuccess ? "succeeded" : "failed",
-        bootMs,
-        execMs: execResult.durationMs,
-        costUsd,
-        exitCode: execResult.exitCode,
-        failureClass: isSuccess ? null : "command",
-        errorMessage: isSuccess
-          ? null
-          : `Process exited with code ${execResult.exitCode}`,
-        finalizeRun: true,
-        faultInjected: faultDoc.faultMode !== "none",
-      });
-    } catch (error) {
-      await flushLogs().catch(() => {});
-      if (error instanceof RunCancelledError) {
-        cancelledMidExec = true;
-      } else {
-        const failureClass =
-          error instanceof ProviderAdapterError ? error.failureClass : "infra";
-        const rawMessage =
-          error instanceof Error ? error.message : "Sandbox execution failed";
-        const message = redact(rawMessage);
-        const now = Date.now();
-        const elapsed = Math.max(1, now - bootStartedAt);
-        const finalBootMs = bootMs || elapsed;
-        const ranExec = execStartedAt > 0 && bootMs > 0;
-        const measuredExecMs = ranExec ? Math.max(1, now - execStartedAt) : 0;
-        const measuredCostUsd = ranExec
-          ? estimateRunCostUsd(adapter.descriptor, finalBootMs + measuredExecMs)
-          : 0;
+      const enqueueFlush = () => {
+        flushChain = flushChain.then(
+          drainPendingInSlices,
+          drainPendingInSlices,
+        );
+        return flushChain;
+      };
 
+      const flushLogs = async () => {
+        await enqueueFlush();
+      };
+
+      const pushLogChunk = (stream: "stdout" | "stderr", rawChunk: string) => {
+        const cleaned = redact(rawChunk.replace(/\n$/, ""));
+        const chunkBytes = textEncoder.encode(cleaned).byteLength;
+        if (
+          totalLogChunks >= MAX_RUN_LOG_CHUNKS ||
+          totalLogBytes + chunkBytes > MAX_RUN_LOG_BYTES
+        ) {
+          if (!truncatedNoticeQueued) {
+            truncatedNoticeQueued = true;
+            pendingChunks.push({
+              stream: "system",
+              text: "[logs truncated: per-run streaming cap reached]",
+              ts: Date.now(),
+            });
+          }
+          return;
+        }
+
+        totalLogChunks += 1;
+        totalLogBytes += chunkBytes;
         pendingChunks.push({
-          stream: "stderr",
-          text: message,
-          ts: now,
+          stream,
+          text: cleaned,
+          ts: Date.now(),
         });
-        await flushLogs().catch(() => {});
 
-        shouldFailover = failureClass === "infra" && hasMoreCandidates;
+        const now = Date.now();
+        if (
+          pendingChunks.length >= FLUSH_BATCH_THRESHOLD ||
+          now - lastFlushAt >= FLUSH_INTERVAL_MS
+        ) {
+          void enqueueFlush().catch(() => {});
+        }
+      };
 
-        await reportBackendError({
-          error,
-          message,
-          level: failureClass === "infra" ? "error" : "warning",
-          tags: {
-            component: "executor",
-            providerId,
-            failureClass,
-            byok: String(Boolean(args.credentials?.byokOnly)),
-            failover: String(shouldFailover),
-          },
-          extra: {
-            runId: String(args.runId),
+      let shouldFailover = false;
+      let cancelledMidExec = false;
+
+      try {
+        const timeoutSeconds = Math.max(
+          5,
+          Math.round((run.ttlDeadlineAt - run.createdAt) / 1000),
+        );
+        const attemptTtlDeadlineAt = Date.now() + timeoutSeconds * 1000;
+
+        handle = await createWithOptionalDeadline(
+          adapter,
+          {
+            runId: args.runId,
             attemptNumber,
-            bootMs: finalBootMs,
-            execMs: measuredExecMs,
+            timeoutSeconds,
+            faultMode: faultDoc.faultMode,
+            faultSlowBootMs: faultDoc.faultSlowBootMs,
           },
-          credentials: args.credentials,
-        });
+          hasMoreCandidates ? args.quickFallbackMs : null,
+          args.credentials,
+          (killPromise) => {
+            pendingTimeoutKills.push(killPromise);
+          },
+          async (sandboxRef) => {
+            if (!args.credentials?.byokOnly) {
+              await ctx.runMutation(
+                internal.sessions.internalEnqueueKillRetry,
+                {
+                  providerId,
+                  sandboxRef,
+                },
+              );
+            }
+          },
+        );
+        bootMs = Math.max(1, Date.now() - bootStartedAt);
+
+        const markResult = await ctx.runMutation(
+          internal.runs.internalMarkRunning,
+          {
+            runId: args.runId,
+            attemptId,
+            providerId,
+            sandboxRef: handle.nativeId,
+            bootMs,
+            ttlDeadlineAt: attemptTtlDeadlineAt,
+            skipReaper: args.skipReaper,
+          },
+        );
+        leaseId = markResult.leaseId;
+        if (markResult.aborted) {
+          return null;
+        }
+
+        execStartedAt = Date.now();
+        const execResult = await execWithCancellationMonitor(
+          ctx,
+          args.runId,
+          handle,
+          run.command,
+          timeoutSeconds,
+          (chunk) => pushLogChunk("stdout", chunk),
+          (chunk) => pushLogChunk("stderr", chunk),
+        );
+
+        await flushLogs();
+
+        const totalMs = bootMs + execResult.durationMs;
+        const costUsd = estimateRunCostUsd(adapter.descriptor, totalMs);
+        const isSuccess = execResult.exitCode === 0;
 
         await ctx.runMutation(internal.runs.internalCompleteAttempt, {
           runId: args.runId,
           attemptId,
           providerId,
-          status: "failed",
-          bootMs: finalBootMs,
-          execMs: measuredExecMs,
-          costUsd: measuredCostUsd,
-          exitCode: null,
-          failureClass,
-          errorMessage: message,
-          finalizeRun: !shouldFailover,
-          failoverTargetProvider: shouldFailover ? nextProviderId : undefined,
+          status: isSuccess ? "succeeded" : "failed",
+          bootMs,
+          execMs: execResult.durationMs,
+          costUsd,
+          exitCode: execResult.exitCode,
+          failureClass: isSuccess ? null : "command",
+          errorMessage: isSuccess
+            ? null
+            : `Process exited with code ${execResult.exitCode}`,
+          finalizeRun: true,
           faultInjected: faultDoc.faultMode !== "none",
         });
-      }
-    } finally {
-      if (handle) {
-        try {
-          await handle.kill();
-        } catch {
-          if (!args.credentials?.byokOnly) {
-            await ctx
-              .runMutation(internal.sessions.internalEnqueueKillRetry, {
-                providerId,
-                sandboxRef: handle.nativeId,
-              })
-              .catch(() => {});
-          }
-        }
-        if (leaseId) {
-          await ctx.runMutation(internal.runs.internalReleaseLease, {
-            leaseId,
+      } catch (error) {
+        await flushLogs().catch(() => {});
+        if (error instanceof RunCancelledError) {
+          cancelledMidExec = true;
+        } else {
+          const failureClass =
+            error instanceof ProviderAdapterError
+              ? error.failureClass
+              : "infra";
+          const rawMessage =
+            error instanceof Error ? error.message : "Sandbox execution failed";
+          const message = redact(rawMessage);
+          const now = Date.now();
+          const elapsed = Math.max(1, now - bootStartedAt);
+          const finalBootMs = bootMs || elapsed;
+          const ranExec = execStartedAt > 0 && bootMs > 0;
+          const measuredExecMs = ranExec ? Math.max(1, now - execStartedAt) : 0;
+          const measuredCostUsd = ranExec
+            ? estimateRunCostUsd(
+                adapter.descriptor,
+                finalBootMs + measuredExecMs,
+              )
+            : 0;
+
+          pendingChunks.push({
+            stream: "stderr",
+            text: message,
+            ts: now,
+          });
+          await flushLogs().catch(() => {});
+
+          shouldFailover = failureClass === "infra" && hasMoreCandidates;
+
+          await reportBackendError({
+            error,
+            message,
+            level: failureClass === "infra" ? "error" : "warning",
+            tags: {
+              component: "executor",
+              providerId,
+              failureClass,
+              byok: String(Boolean(args.credentials?.byokOnly)),
+              failover: String(shouldFailover),
+            },
+            extra: {
+              runId: String(args.runId),
+              attemptNumber,
+              bootMs: finalBootMs,
+              execMs: measuredExecMs,
+            },
+            credentials: args.credentials,
+          });
+
+          await ctx.runMutation(internal.runs.internalCompleteAttempt, {
             runId: args.runId,
             attemptId,
             providerId,
-            sandboxRef: handle.nativeId,
+            status: "failed",
+            bootMs: finalBootMs,
+            execMs: measuredExecMs,
+            costUsd: measuredCostUsd,
+            exitCode: null,
+            failureClass,
+            errorMessage: message,
+            finalizeRun: !shouldFailover,
+            failoverTargetProvider: shouldFailover ? nextProviderId : undefined,
+            faultInjected: faultDoc.faultMode !== "none",
           });
         }
+      } finally {
+        if (handle) {
+          try {
+            await handle.kill();
+          } catch {
+            if (!args.credentials?.byokOnly) {
+              await ctx
+                .runMutation(internal.sessions.internalEnqueueKillRetry, {
+                  providerId,
+                  sandboxRef: handle.nativeId,
+                })
+                .catch(() => {});
+            }
+          }
+          if (leaseId) {
+            await ctx.runMutation(internal.runs.internalReleaseLease, {
+              leaseId,
+              runId: args.runId,
+              attemptId,
+              providerId,
+              sandboxRef: handle.nativeId,
+            });
+          }
+        }
+      }
+
+      if (cancelledMidExec) {
+        return null;
+      }
+
+      if (!shouldFailover) {
+        break;
       }
     }
-
-    if (cancelledMidExec) {
-      return null;
-    }
-
-    if (!shouldFailover) {
-      break;
-    }
-  }
   } finally {
     if (pendingTimeoutKills.length > 0) {
       await Promise.allSettled(pendingTimeoutKills);

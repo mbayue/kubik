@@ -5,7 +5,9 @@ import type { CloseAllResult } from "./types.js";
 export const ASYNC_DISPOSE: typeof Symbol.asyncDispose =
   (Symbol as { asyncDispose?: symbol }).asyncDispose !== undefined
     ? Symbol.asyncDispose
-    : (Symbol.for("Symbol.asyncDispose") as unknown as typeof Symbol.asyncDispose);
+    : (Symbol.for(
+        "Symbol.asyncDispose",
+      ) as unknown as typeof Symbol.asyncDispose);
 
 /** Single teardown operation aggregated cleanly by `runTeardownTasks()`. */
 export interface TeardownTask {

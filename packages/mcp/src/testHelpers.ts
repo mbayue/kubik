@@ -81,9 +81,7 @@ export function makeProviderInfo(
   };
 }
 
-export function makeRunDetail(
-  overrides: Partial<RunDetail> = {},
-): RunDetail {
+export function makeRunDetail(overrides: Partial<RunDetail> = {}): RunDetail {
   return {
     run: {
       _id: "run_1",
@@ -212,15 +210,24 @@ export interface MockKubikOverrides {
     runId: string,
     opts?: { afterSeq?: number; signal?: AbortSignal },
   ) => Promise<RunDetail>;
-  kill?: (runId: string, opts?: { signal?: AbortSignal }) => Promise<KillRunResult>;
+  kill?: (
+    runId: string,
+    opts?: { signal?: AbortSignal },
+  ) => Promise<KillRunResult>;
   race?: (opts: RaceOptions) => Promise<RaceCreated>;
-  getRace?: (raceId: string, opts?: { signal?: AbortSignal }) => Promise<RaceDetail>;
+  getRace?: (
+    raceId: string,
+    opts?: { signal?: AbortSignal },
+  ) => Promise<RaceDetail>;
   sessionCreate?: (opts?: SessionCreateOptions) => Promise<SessionDetail>;
   sessionGet?: (
     sessionId: string,
     opts?: { afterSeq?: number; byok?: unknown; signal?: AbortSignal },
   ) => Promise<SessionDetail>;
-  sessionList?: (opts?: { limit?: number; signal?: AbortSignal }) => Promise<SessionInfo[]>;
+  sessionList?: (opts?: {
+    limit?: number;
+    signal?: AbortSignal;
+  }) => Promise<SessionInfo[]>;
   sessionClose?: (
     sessionId: string,
     opts?: { byok?: unknown; signal?: AbortSignal },
@@ -299,7 +306,9 @@ export function makeMockKubikClient(
           : {
               ...detail,
               session: currentInfo,
-              commands: [...defaultCommands.values()].map((cmd) => ({ ...cmd })),
+              commands: [...defaultCommands.values()].map((cmd) => ({
+                ...cmd,
+              })),
             };
         currentInfo = { ...refreshed.session };
         return refreshed;
@@ -359,8 +368,10 @@ export function makeMockKubikClient(
           },
           deduplicated: false,
           get: async (getOpts) => await handle.getCommand(commandId, getOpts),
-          wait: async (waitOpts) => await handle.waitCommand(commandId, waitOpts),
-          kill: async (killOpts) => await handle.killCommand(commandId, killOpts),
+          wait: async (waitOpts) =>
+            await handle.waitCommand(commandId, waitOpts),
+          kill: async (killOpts) =>
+            await handle.killCommand(commandId, killOpts),
         };
       },
       getCommand: async (commandId, opts) => {
@@ -375,7 +386,12 @@ export function makeMockKubikClient(
             nextAfterSeq: 0,
           };
         }
-        throw new KubikError(404, "not_found", "Session command not found", false);
+        throw new KubikError(
+          404,
+          "not_found",
+          "Session command not found",
+          false,
+        );
       },
       waitCommand: async (commandId, opts) => {
         if (overrides.sessionWaitCommand) {
@@ -399,7 +415,12 @@ export function makeMockKubikClient(
             nextAfterSeq: 0,
           };
         }
-        throw new KubikError(404, "not_found", "Session command not found", false);
+        throw new KubikError(
+          404,
+          "not_found",
+          "Session command not found",
+          false,
+        );
       },
       killCommand: async (commandId, opts) => {
         if (overrides.sessionKillCommand) {
@@ -534,7 +555,9 @@ export function makeMockKubikClient(
 
   return {
     providers: async (opts) =>
-      overrides.providers ? await overrides.providers(opts) : [makeProviderInfo()],
+      overrides.providers
+        ? await overrides.providers(opts)
+        : [makeProviderInfo()],
     routePreview: async (opts) =>
       overrides.routePreview
         ? await overrides.routePreview(opts)
@@ -614,7 +637,9 @@ export function makeMockKubikClient(
         return buildSessionHandle(detail);
       },
       list: async (opts) =>
-        overrides.sessionList ? await overrides.sessionList(opts) : [makeSessionInfo()],
+        overrides.sessionList
+          ? await overrides.sessionList(opts)
+          : [makeSessionInfo()],
       close: async (sessionId, opts) =>
         overrides.sessionClose
           ? await overrides.sessionClose(sessionId, opts)

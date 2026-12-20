@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import { MAX_SESSION_TRANSFER_BYTES } from "./guardrails";
-import type { ProviderRegistry, SessionSandboxHandle } from "./providers/adapter";
+import type {
+  ProviderRegistry,
+  SessionSandboxHandle,
+} from "./providers/adapter";
 import { createTarGz, extractTarGz } from "./providers/archive";
 import {
   resetProviderRegistryForTests,
@@ -38,7 +41,10 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
     let pollStep = 0;
     let capturedMaxTtlSeconds: number | undefined;
 
-    const createByokHandle = (ref: string, passedKey?: string): SessionSandboxHandle => ({
+    const createByokHandle = (
+      ref: string,
+      passedKey?: string,
+    ): SessionSandboxHandle => ({
       nativeId: ref,
       async exec(cmd) {
         return {
@@ -128,7 +134,9 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
       method: "OPTIONS",
     });
     expect(preflight.status).toBe(204);
-    expect(preflight.headers.get("Access-Control-Allow-Methods")).toContain("PUT");
+    expect(preflight.headers.get("Access-Control-Allow-Methods")).toContain(
+      "PUT",
+    );
     expect(preflight.headers.get("Access-Control-Allow-Headers")).toContain(
       "X-Kubik-Instabox-Key",
     );
@@ -369,9 +377,9 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
     });
     expect(listRes.status).toBe(200);
     const listJson = await listRes.json();
-    expect(listJson.sessions.some((s: { _id: string }) => s._id === sessionId)).toBe(
-      true,
-    );
+    expect(
+      listJson.sessions.some((s: { _id: string }) => s._id === sessionId),
+    ).toBe(true);
 
     // >25 MiB rejected cleanly with 413 payload_too_large via Content-Length
     const tooLarge = await t.fetch(
@@ -391,8 +399,14 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
 
     // Archive upload & download round-trip via ephemeral Convex File Storage
     const tgz = await createTarGz([
-      { path: "package.json", bytes: new TextEncoder().encode('{"name":"demo"}') },
-      { path: "sub/main.ts", bytes: new TextEncoder().encode("console.log(1)") },
+      {
+        path: "package.json",
+        bytes: new TextEncoder().encode('{"name":"demo"}'),
+      },
+      {
+        path: "sub/main.ts",
+        bytes: new TextEncoder().encode("console.log(1)"),
+      },
     ]);
     const arcBody = new Uint8Array(tgz.byteLength);
     arcBody.set(tgz);
@@ -588,12 +602,15 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
       },
     });
 
-    const streamPut = await t.fetch(`/v1/sessions/${sessionId}/files?path=/workspace/huge.bin`, {
-      method: "PUT",
-      headers: { Authorization: `Bearer ${opKey.rawKey}` },
-      body: stream,
-      duplex: "half",
-    } as RequestInit);
+    const streamPut = await t.fetch(
+      `/v1/sessions/${sessionId}/files?path=/workspace/huge.bin`,
+      {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${opKey.rawKey}` },
+        body: stream,
+        duplex: "half",
+      } as RequestInit,
+    );
     expect(streamPut.status).toBe(413);
     expect(streamCancelled).toBe(true);
     expect(chunksYielded).toBeLessThanOrEqual(27);

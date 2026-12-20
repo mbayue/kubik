@@ -35,13 +35,17 @@ export const RuntimeSchema = z
 /** Visibility scope schema. */
 export const VisibilitySchema = z
   .enum(VISIBILITIES)
-  .describe("Resource visibility: 'private' (caller only) or 'public' (read-only showcase)");
+  .describe(
+    "Resource visibility: 'private' (caller only) or 'public' (read-only showcase)",
+  );
 
 /** Tool response format schema. */
 export const ResponseFormatSchema = z
   .enum(["markdown", "json"])
   .default("markdown")
-  .describe("Output format: 'markdown' (concise human-readable text) or 'json' (machine-readable structured data)");
+  .describe(
+    "Output format: 'markdown' (concise human-readable text) or 'json' (machine-readable structured data)",
+  );
 
 /** Safe sandbox file path rejecting NUL bytes and `..` traversal segments. */
 export const SandboxPathSchema = z
@@ -57,7 +61,8 @@ export const SandboxPathSchema = z
       return !normalized.split("/").some((segment) => segment === "..");
     },
     {
-      message: "Sandbox path must be non-empty without NUL bytes or '..' traversal segments",
+      message:
+        "Sandbox path must be non-empty without NUL bytes or '..' traversal segments",
     },
   )
   .describe(

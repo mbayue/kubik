@@ -49,7 +49,9 @@ export function isTerminalRunStatus(status: RunInfo["status"]): boolean {
 }
 
 /** Returns true once a standalone session reaches any terminal lifecycle status. */
-export function isTerminalSessionStatus(status: SessionInfo["status"]): boolean {
+export function isTerminalSessionStatus(
+  status: SessionInfo["status"],
+): boolean {
   return (
     status === "closed" ||
     status === "failed" ||
@@ -111,11 +113,15 @@ export interface StandaloneState {
   readonly bootAbortControllers: Set<AbortController>;
   readonly pendingBackgroundKills: Set<Promise<void>>;
   nextId(prefix: string): string;
-  mergeCredentials(override?: ProviderCredentials): ProviderCredentials | undefined;
+  mergeCredentials(
+    override?: ProviderCredentials,
+  ): ProviderCredentials | undefined;
   unlockedByokProviders(override?: ProviderCredentials): ProviderId[];
   getFault(providerId: ProviderId): StandaloneProviderFault;
   listProviders(credsOverride?: ProviderCredentials): ProviderInfo[];
-  routingSnapshots(credsOverride?: ProviderCredentials): RoutingProviderSnapshot[];
+  routingSnapshots(
+    credsOverride?: ProviderCredentials,
+  ): RoutingProviderSnapshot[];
   adjustLeases(providerId: ProviderId, delta: number): void;
   recordSuccess(
     providerId: ProviderId,
@@ -269,7 +275,10 @@ export function createStandaloneState(opts: {
     status === "timed_out" ||
     status === "closed";
 
-  function deleteMatchingIdempotency(prefixOrValue: string, matchByKeyPrefix = false): void {
+  function deleteMatchingIdempotency(
+    prefixOrValue: string,
+    matchByKeyPrefix = false,
+  ): void {
     for (const [key, value] of idempotency.entries()) {
       if (
         (matchByKeyPrefix && key.startsWith(prefixOrValue)) ||
@@ -392,7 +401,10 @@ export function createStandaloneState(opts: {
       while (runs.size > maxEntries) {
         let evicted = false;
         for (const [id, stored] of runs.entries()) {
-          if (isTerminalStatus(stored.run.status) && !referencedByRaces.has(id)) {
+          if (
+            isTerminalStatus(stored.run.status) &&
+            !referencedByRaces.has(id)
+          ) {
             runs.delete(id);
             deleteMatchingIdempotency(id);
             evicted = true;

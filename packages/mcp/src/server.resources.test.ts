@@ -34,17 +34,32 @@ describe("kubik-mcp server (resources & prompts)", () => {
         "kubik://sessions/{sessionId}",
       ]);
 
-      const providersRes = await client.readResource({ uri: "kubik://providers" });
-      expect(JSON.parse((providersRes.contents[0] as { text: string }).text).providers).toHaveLength(1);
+      const providersRes = await client.readResource({
+        uri: "kubik://providers",
+      });
+      expect(
+        JSON.parse((providersRes.contents[0] as { text: string }).text)
+          .providers,
+      ).toHaveLength(1);
 
       const runRes = await client.readResource({ uri: "kubik://runs/run_1" });
-      expect(JSON.parse((runRes.contents[0] as { text: string }).text).run._id).toBe("run_1");
+      expect(
+        JSON.parse((runRes.contents[0] as { text: string }).text).run._id,
+      ).toBe("run_1");
 
-      const raceRes = await client.readResource({ uri: "kubik://races/race_1" });
-      expect(JSON.parse((raceRes.contents[0] as { text: string }).text).race._id).toBe("race_1");
+      const raceRes = await client.readResource({
+        uri: "kubik://races/race_1",
+      });
+      expect(
+        JSON.parse((raceRes.contents[0] as { text: string }).text).race._id,
+      ).toBe("race_1");
 
-      const sessRes = await client.readResource({ uri: "kubik://sessions/sess_1" });
-      expect(JSON.parse((sessRes.contents[0] as { text: string }).text).session._id).toBe("sess_1");
+      const sessRes = await client.readResource({
+        uri: "kubik://sessions/sess_1",
+      });
+      expect(
+        JSON.parse((sessRes.contents[0] as { text: string }).text).session._id,
+      ).toBe("sess_1");
 
       let missingRunErr: unknown;
       try {
@@ -52,9 +67,13 @@ describe("kubik-mcp server (resources & prompts)", () => {
       } catch (err) {
         missingRunErr = err;
       }
-      const expectedNotFound = new ResourceNotFoundError("kubik://runs/missing_run");
+      const expectedNotFound = new ResourceNotFoundError(
+        "kubik://runs/missing_run",
+      );
       expect(missingRunErr).toBeDefined();
-      expect((missingRunErr as { code?: number }).code).toBe(expectedNotFound.code);
+      expect((missingRunErr as { code?: number }).code).toBe(
+        expectedNotFound.code,
+      );
       expect((missingRunErr as { message?: string }).message).toContain(
         "Resource not found: kubik://runs/missing_run",
       );
@@ -69,17 +88,21 @@ describe("kubik-mcp server (resources & prompts)", () => {
         name: "kubik_race_and_recommend",
         arguments: { command: "python3 --version", runtime: "python" },
       });
-      expect((racePrompt.messages[0].content as { text: string }).text).toContain(
-        "kubik_create_race",
-      );
+      expect(
+        (racePrompt.messages[0].content as { text: string }).text,
+      ).toContain("kubik_create_race");
 
       const debugPrompt = await client.getPrompt({
         name: "kubik_debug_in_session",
-        arguments: { task: "Run pytest", provider: "daytona", ttl_seconds: "1800" },
+        arguments: {
+          task: "Run pytest",
+          provider: "daytona",
+          ttl_seconds: "1800",
+        },
       });
-      expect((debugPrompt.messages[0].content as { text: string }).text).toContain(
-        "kubik_close_session",
-      );
+      expect(
+        (debugPrompt.messages[0].content as { text: string }).text,
+      ).toContain("kubik_close_session");
     } finally {
       await close();
     }

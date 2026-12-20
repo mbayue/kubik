@@ -48,12 +48,12 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
     expect(healthPreflight.headers.get("access-control-allow-origin")).toBe(
       "https://kubik.my.id",
     );
-    expect(healthPreflight.headers.get("access-control-allow-headers")).toContain(
-      "MCP-Method",
-    );
-    expect(healthPreflight.headers.get("access-control-allow-headers")).toContain(
-      "Last-Event-ID",
-    );
+    expect(
+      healthPreflight.headers.get("access-control-allow-headers"),
+    ).toContain("MCP-Method");
+    expect(
+      healthPreflight.headers.get("access-control-allow-headers"),
+    ).toContain("Last-Event-ID");
 
     const discoveryRes = await handleMcpWorkerRequest(
       new Request("https://mcp.kubik.my.id/", {
@@ -63,7 +63,10 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
       { apiOrigin: API_ORIGIN },
     );
     expect(discoveryRes.status).toBe(200);
-    const discoveryJson = (await discoveryRes.json()) as Record<string, unknown>;
+    const discoveryJson = (await discoveryRes.json()) as Record<
+      string,
+      unknown
+    >;
     expect(discoveryJson).toMatchObject({
       endpoint: "https://mcp.kubik.my.id",
       docs: "https://kubik.my.id/docs/mcp",
@@ -91,7 +94,10 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
     const legacyAliasRes = await handleMcpWorkerRequest(
       new Request("https://mcp.kubik.my.id/mcp", {
         method: "POST",
-        headers: { Host: "mcp.kubik.my.id", Authorization: "Bearer kbk_test_1" },
+        headers: {
+          Host: "mcp.kubik.my.id",
+          Authorization: "Bearer kbk_test_1",
+        },
         body: "{}",
       }),
       { apiOrigin: API_ORIGIN },
@@ -262,7 +268,8 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
         }
 
         if (
-          url === "https://bold-caiman-375.convex.site/v1/sessions/sess_worker_1"
+          url ===
+          "https://bold-caiman-375.convex.site/v1/sessions/sess_worker_1"
         ) {
           return new Response(
             JSON.stringify({
@@ -300,13 +307,19 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
         }
 
         return new Response(
-          JSON.stringify({ error: { code: "not_found", message: "missing", retryable: false } }),
+          JSON.stringify({
+            error: { code: "not_found", message: "missing", retryable: false },
+          }),
           { status: 404, headers: { "Content-Type": "application/json" } },
         );
       },
     ) as unknown as typeof fetch;
 
-    const callWorker = async (path: "/" | "/mcp", body: unknown, headers: Record<string, string>) => {
+    const callWorker = async (
+      path: "/" | "/mcp",
+      body: unknown,
+      headers: Record<string, string>,
+    ) => {
       const res = await handleMcpWorkerRequest(
         new Request(`https://mcp.kubik.my.id${path}`, {
           method: "POST",
@@ -337,7 +350,9 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
         .filter((line) => line.length > 0 && line !== "[DONE]");
       const last = dataLines[dataLines.length - 1];
       if (!last) {
-        throw new Error(`No JSON-RPC payload found in response (${ct}): ${raw}`);
+        throw new Error(
+          `No JSON-RPC payload found in response (${ct}): ${raw}`,
+        );
       }
       return JSON.parse(last);
     };

@@ -1,14 +1,17 @@
-import { Component, useEffect, useRef, type ErrorInfo, type ReactNode } from "react";
+import {
+  Component,
+  useEffect,
+  useRef,
+  type ErrorInfo,
+  type ReactNode,
+} from "react";
 import { RefreshCwIcon, WifiOffIcon } from "lucide-react";
 import { SentryErrorFallback } from "@/components/SentryErrorFallback";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { RouteView } from "@/lib/navigation";
 import { getConvexHttpBaseUrl } from "@/lib/runDisplay";
 import { captureFrontendException } from "@/lib/sentry";
-import {
-  useConvexNetworkStatus,
-  useDelayedFlag,
-} from "@/lib/useStableQuery";
+import { useConvexNetworkStatus, useDelayedFlag } from "@/lib/useStableQuery";
 
 export interface SectionErrorBoundaryProps {
   children: ReactNode;
@@ -74,7 +77,10 @@ export class SectionErrorBoundary extends Component<
       >
         <div className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="core-panel-title" style={{ color: "var(--status-err)" }}>
+            <h2
+              className="core-panel-title"
+              style={{ color: "var(--status-err)" }}
+            >
               {title}
             </h2>
             <span className="font-mono text-[12px] text-[var(--core-mute)]">
@@ -320,7 +326,11 @@ export function RoutingPolicySkeleton() {
 /** Layout-matched Route Preview skeleton reserving header badges and 4 candidate rows. */
 export function RoutePreviewSkeleton() {
   return (
-    <div role="status" aria-label="Route preview loading" className="core-panel">
+    <div
+      role="status"
+      aria-label="Route preview loading"
+      className="core-panel"
+    >
       <div className="core-panel-head">
         <div className="flex flex-wrap items-center gap-2.5">
           <h2 className="core-panel-title">Route preview</h2>
@@ -445,10 +455,7 @@ export function RecentRacesSkeleton() {
 /** 4-lane Race Playground skeleton matching the parallel lanes grid and dark terminals. */
 export function RaceLanesSkeleton() {
   return (
-    <section
-      aria-label="Race lanes loading"
-      className="flex flex-col gap-5"
-    >
+    <section aria-label="Race lanes loading" className="flex flex-col gap-5">
       <div className="core-panel flex flex-col justify-between gap-3 px-4 py-3 sm:flex-row sm:items-center">
         <div className="flex items-center gap-2.5">
           <Skeleton className="h-4 w-20" />

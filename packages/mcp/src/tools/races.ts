@@ -53,10 +53,7 @@ async function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 /** Register `kubik_create_race` and `kubik_get_race` on an McpServer instance. */
-export function registerRaceTools(
-  server: McpServer,
-  deps: RaceToolDeps,
-): void {
+export function registerRaceTools(server: McpServer, deps: RaceToolDeps): void {
   const pollIntervalMs = Math.max(
     1,
     deps.racePollIntervalMs ?? DEFAULT_RACE_POLL_INTERVAL_MS,
@@ -99,7 +96,9 @@ Examples:
         wait: z
           .boolean()
           .default(true)
-          .describe("Wait until all Race lanes settle and return fastest/cheapest winners (default true); set false to return immediately with raceId"),
+          .describe(
+            "Wait until all Race lanes settle and return fastest/cheapest winners (default true); set false to return immediately with raceId",
+          ),
         wait_timeout_ms: z
           .number()
           .int()
@@ -213,7 +212,11 @@ Examples:
           );
         }
 
-        return formatRaceDetailResult(detail, args.response_format, deps.knownSecrets);
+        return formatRaceDetailResult(
+          detail,
+          args.response_format,
+          deps.knownSecrets,
+        );
       }),
   );
 
@@ -224,7 +227,10 @@ Examples:
       description:
         "Inspect a Race's overall status, fastest and cheapest winning Providers, and individual lane Runs/Attempts/logs.",
       inputSchema: z.strictObject({
-        race_id: z.string().min(1).describe("Race ID returned by kubik_create_race"),
+        race_id: z
+          .string()
+          .min(1)
+          .describe("Race ID returned by kubik_create_race"),
         response_format: ResponseFormatSchema,
       }),
       annotations: {
@@ -239,7 +245,11 @@ Examples:
         const detail = await deps.client.getRace(race_id, {
           signal: ctx.mcpReq.signal,
         });
-        return formatRaceDetailResult(detail, response_format, deps.knownSecrets);
+        return formatRaceDetailResult(
+          detail,
+          response_format,
+          deps.knownSecrets,
+        );
       }),
   );
 }

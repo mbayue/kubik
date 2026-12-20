@@ -20,8 +20,15 @@ export function getProvidersDocPage(): DocPage {
           },
           {
             kind: "table",
-            caption: "Verified provider defaults from packages/sdk/src/providers/catalog.ts",
-            columns: ["Provider ID", "SDK package", "Default size", "Rate & billing model", "Capabilities"],
+            caption:
+              "Verified provider defaults from packages/sdk/src/providers/catalog.ts",
+            columns: [
+              "Provider ID",
+              "SDK package",
+              "Default size",
+              "Rate & billing model",
+              "Capabilities",
+            ],
             rows: [
               [
                 "daytona",
@@ -83,7 +90,7 @@ export function getProvidersDocPage(): DocPage {
               },
               {
                 label: "Visibility default",
-                text: "BYOK runs and sessions default to visibility: \"private\" under workspace owner isolation so other visitors cannot read logs or touch your sandboxes.",
+                text: 'BYOK runs and sessions default to visibility: "private" under workspace owner isolation so other visitors cannot read logs or touch your sandboxes.',
               },
             ],
           },

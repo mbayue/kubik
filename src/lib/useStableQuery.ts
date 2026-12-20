@@ -4,10 +4,7 @@ import {
   useQuery,
   type OptionalRestArgsOrSkip,
 } from "convex/react";
-import type {
-  FunctionReference,
-  FunctionReturnType,
-} from "convex/server";
+import type { FunctionReference, FunctionReturnType } from "convex/server";
 
 export interface StableQueryState<T> {
   data: T | undefined;
@@ -53,7 +50,8 @@ export function deriveStableQueryState<T>(
       isRefreshing: false,
     };
   }
-  const resolved = raw !== undefined ? raw : retained.hasValue ? retained.value : undefined;
+  const resolved =
+    raw !== undefined ? raw : retained.hasValue ? retained.value : undefined;
   const isInitialLoading = raw === undefined && !retained.hasValue;
   const isRefreshing = raw === undefined && retained.hasValue;
   return {
@@ -168,8 +166,10 @@ export function useConvexNetworkStatus(): ConvexNetworkStatus {
     isConnected: connection.isWebSocketConnected,
     hasEverConnected: connection.hasEverConnected,
     isReconnecting:
-      !isOnline || (!connection.isWebSocketConnected && connection.hasEverConnected),
-    isSlowConnection: isOnline && !connection.isWebSocketConnected && slowPending,
+      !isOnline ||
+      (!connection.isWebSocketConnected && connection.hasEverConnected),
+    isSlowConnection:
+      isOnline && !connection.isWebSocketConnected && slowPending,
     connectionRetries: connection.connectionRetries,
   };
 }

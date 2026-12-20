@@ -54,9 +54,7 @@ const notFoundChunk = files.find((f) => /^NotFoundPage-.*\.js$/.test(f));
 const landingOptionsChunk = files.find((f) =>
   /^LandingRunOptionsPanel-.*\.js$/.test(f),
 );
-const sentryRuntimeChunk = files.find((f) =>
-  /^sentryRuntime-.*\.js$/.test(f),
-);
+const sentryRuntimeChunk = files.find((f) => /^sentryRuntime-.*\.js$/.test(f));
 const monoFonts = files.filter((f) => /^jetbrains-mono.*\.woff2$/.test(f));
 
 if (!indexChunk) {
@@ -69,9 +67,7 @@ if (!notFoundChunk) {
   throw new Error("Missing lazy dist/assets/NotFoundPage-*.js chunk");
 }
 if (!landingOptionsChunk) {
-  throw new Error(
-    "Missing lazy dist/assets/LandingRunOptionsPanel-*.js chunk",
-  );
+  throw new Error("Missing lazy dist/assets/LandingRunOptionsPanel-*.js chunk");
 }
 const sentryDsnConfigured = Boolean(process.env.VITE_SENTRY_DSN?.trim());
 if (sentryDsnConfigured && !sentryRuntimeChunk) {

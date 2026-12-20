@@ -195,13 +195,11 @@ async function computeWorkspaceRoutePreview(
   ]);
 
   const policy: RoutingPolicyConfig = {
-    strategy:
-      args.policyOverride ?? storedPolicy?.strategy ?? "failover_chain",
+    strategy: args.policyOverride ?? storedPolicy?.strategy ?? "failover_chain",
     chain: storedPolicy
       ? normalizePolicyChain(storedPolicy.chain)
       : [...DEFAULT_ROUTING_CHAIN],
-    quickFallbackMs:
-      storedPolicy?.quickFallbackMs ?? DEFAULT_QUICK_FALLBACK_MS,
+    quickFallbackMs: storedPolicy?.quickFallbackMs ?? DEFAULT_QUICK_FALLBACK_MS,
   };
 
   const expectedSeconds =

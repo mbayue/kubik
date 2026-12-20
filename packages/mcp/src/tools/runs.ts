@@ -25,10 +25,7 @@ export interface RunToolDeps {
 }
 
 /** Register `kubik_create_run`, `kubik_get_run`, and `kubik_kill_run` on an McpServer instance. */
-export function registerRunTools(
-  server: McpServer,
-  deps: RunToolDeps,
-): void {
+export function registerRunTools(server: McpServer, deps: RunToolDeps): void {
   server.registerTool(
     "kubik_create_run",
     {
@@ -44,7 +41,9 @@ Examples:
         command: z
           .string()
           .min(1)
-          .describe("Shell or runtime command to execute inside the ephemeral sandbox"),
+          .describe(
+            "Shell or runtime command to execute inside the ephemeral sandbox",
+          ),
         runtime: RuntimeSchema.optional().describe(
           "Execution runtime hint ('bash', 'python', or 'node'; defaults to 'bash')",
         ),
@@ -67,14 +66,18 @@ Examples:
         wait: z
           .boolean()
           .default(true)
-          .describe("Wait for Run completion and return Attempts, cost, and logs (default true); set false to return immediately with runId"),
+          .describe(
+            "Wait for Run completion and return Attempts, cost, and logs (default true); set false to return immediately with runId",
+          ),
         wait_timeout_ms: z
           .number()
           .int()
           .min(1_000)
           .max(3_600_000)
           .optional()
-          .describe("Client polling wait ceiling in milliseconds when wait=true"),
+          .describe(
+            "Client polling wait ceiling in milliseconds when wait=true",
+          ),
         idempotency_key: IdempotencyKeySchema,
         response_format: ResponseFormatSchema,
       }),
@@ -131,7 +134,11 @@ Examples:
             progress.report(`[stream] stderr: ${chunk.slice(0, 120)}`),
         });
         progress.report(`Run ${detail.run.status}`);
-        return formatRunDetailResult(detail, args.response_format, deps.knownSecrets);
+        return formatRunDetailResult(
+          detail,
+          args.response_format,
+          deps.knownSecrets,
+        );
       }),
   );
 
@@ -142,13 +149,18 @@ Examples:
       description:
         "Inspect a Run's lifecycle status, Attempts, Sandbox Leases, cost, and incremental logs (pass after_seq from a prior call to read only new log entries).",
       inputSchema: z.strictObject({
-        run_id: z.string().min(1).describe("Run ID returned by kubik_create_run or kubik_create_race"),
+        run_id: z
+          .string()
+          .min(1)
+          .describe("Run ID returned by kubik_create_run or kubik_create_race"),
         after_seq: z
           .number()
           .int()
           .min(0)
           .optional()
-          .describe("Optional sequence cursor; return only log entries with seq > after_seq"),
+          .describe(
+            "Optional sequence cursor; return only log entries with seq > after_seq",
+          ),
         response_format: ResponseFormatSchema,
       }),
       annotations: {
@@ -164,7 +176,11 @@ Examples:
           ...(after_seq !== undefined ? { afterSeq: after_seq } : {}),
           signal: ctx.mcpReq.signal,
         });
-        return formatRunDetailResult(detail, response_format, deps.knownSecrets);
+        return formatRunDetailResult(
+          detail,
+          response_format,
+          deps.knownSecrets,
+        );
       }),
   );
 

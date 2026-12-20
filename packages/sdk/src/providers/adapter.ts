@@ -1,12 +1,7 @@
 export type ProviderId = "daytona" | "blaxel" | "instabox" | "boxd" | "luxor";
 export type ProviderKind = "real";
 export type Capability =
-  | "ports"
-  | "pause"
-  | "background"
-  | "custom-image"
-  | "gpu"
-  | "fault-injection";
+  "ports" | "pause" | "background" | "custom-image" | "gpu" | "fault-injection";
 export type FailureClass = "command" | "setup" | "infra";
 
 export interface ProviderDescriptor {
@@ -136,7 +131,10 @@ export interface SessionSandboxHandle extends SandboxHandle {
 export interface SandboxProviderAdapter {
   readonly descriptor: ProviderDescriptor;
   configured(creds?: ProviderCredentials): boolean;
-  create(spec: SandboxCreateSpec, creds?: ProviderCredentials): Promise<SandboxHandle>;
+  create(
+    spec: SandboxCreateSpec,
+    creds?: ProviderCredentials,
+  ): Promise<SandboxHandle>;
   killByRef(sandboxRef: string, creds?: ProviderCredentials): Promise<void>;
   createSessionSandbox?(
     spec: SessionCreateSpec,

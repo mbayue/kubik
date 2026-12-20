@@ -158,7 +158,11 @@ describe("kubik-api-proxy handler", () => {
         body: "binary-payload-content",
       },
     );
-    const putRes = await handleApiProxyRequest(putReq, UPSTREAM_ORIGIN, putFetcher);
+    const putRes = await handleApiProxyRequest(
+      putReq,
+      UPSTREAM_ORIGIN,
+      putFetcher,
+    );
     expect(putRes.status).toBe(200);
 
     const optionsFetcher = vi.fn(
@@ -184,7 +188,11 @@ describe("kubik-api-proxy handler", () => {
         "Access-Control-Request-Headers": "authorization, content-type",
       },
     });
-    const optRes = await handleApiProxyRequest(optReq, UPSTREAM_ORIGIN, optionsFetcher);
+    const optRes = await handleApiProxyRequest(
+      optReq,
+      UPSTREAM_ORIGIN,
+      optionsFetcher,
+    );
     expect(optRes.status).toBe(204);
     expect(optRes.headers.get("access-control-allow-origin")).toBe("*");
   });

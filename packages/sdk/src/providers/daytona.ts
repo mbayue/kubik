@@ -49,19 +49,22 @@ export interface DaytonaProcessLike {
     sessionId: string,
     req: { command: string; runAsync?: boolean },
     timeout?: number,
-  ): Promise<{ cmdId?: string; stdout?: string; stderr?: string; exitCode?: number }>;
+  ): Promise<{
+    cmdId?: string;
+    stdout?: string;
+    stderr?: string;
+    exitCode?: number;
+  }>;
   getSessionCommandLogs?(
     sessionId: string,
     commandId: string,
     onStdout?: (chunk: string) => void,
     onStderr?: (chunk: string) => void,
-  ): Promise<
-    void | {
-      output?: string;
-      stdout?: string;
-      stderr?: string;
-    }
-  >;
+  ): Promise<void | {
+    output?: string;
+    stdout?: string;
+    stderr?: string;
+  }>;
   getSessionCommand?(
     sessionId: string,
     commandId: string,
@@ -145,8 +148,8 @@ export function classifyDaytonaError(err: unknown): ProviderAdapterError {
   const errorName =
     typeof record.name === "string"
       ? record.name
-      : typeof (err as { constructor?: { name?: string } })?.constructor?.name ===
-          "string"
+      : typeof (err as { constructor?: { name?: string } })?.constructor
+            ?.name === "string"
         ? (err as { constructor: { name: string } }).constructor.name
         : "";
   const message =
@@ -221,7 +224,9 @@ async function defaultDaytonaClientFactory(
 
 const daytonaTextEncoder = new TextEncoder();
 
-function decodeDownloadedBytes(data: Uint8Array | ArrayBuffer | string): string {
+function decodeDownloadedBytes(
+  data: Uint8Array | ArrayBuffer | string,
+): string {
   if (typeof data === "string") return data;
   const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
   return new TextDecoder().decode(bytes);
@@ -366,8 +371,14 @@ function buildDaytonaSessionHandle(
           opts.stderrOffset + opts.maxBytes,
         );
 
-        const stdoutSlice = fullStdout.subarray(opts.stdoutOffset, stdoutSliceEnd);
-        const stderrSlice = fullStderr.subarray(opts.stderrOffset, stderrSliceEnd);
+        const stdoutSlice = fullStdout.subarray(
+          opts.stdoutOffset,
+          stdoutSliceEnd,
+        );
+        const stderrSlice = fullStderr.subarray(
+          opts.stderrOffset,
+          stderrSliceEnd,
+        );
 
         const hasMoreStdout = stdoutSliceEnd < fullStdout.length;
         const hasMoreStderr = stderrSliceEnd < fullStderr.length;
@@ -425,7 +436,8 @@ function buildDaytonaSessionHandle(
 
     async killDetached(remoteCommandRef: string): Promise<void> {
       const sep = remoteCommandRef.indexOf("::");
-      const daytonaSessId = sep > 0 ? remoteCommandRef.slice(0, sep) : remoteCommandRef;
+      const daytonaSessId =
+        sep > 0 ? remoteCommandRef.slice(0, sep) : remoteCommandRef;
       if (!daytonaSessId) return;
       try {
         await sandbox.process.deleteSession?.(daytonaSessId);

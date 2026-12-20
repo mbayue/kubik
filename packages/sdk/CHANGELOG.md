@@ -5,19 +5,23 @@ All notable changes to `@kubik-dev/sdk` are documented in this file.
 ## Unreleased
 
 ### Added
+
 - **Luxor Provider:** Added `luxor` as a fifth real Provider with `ProviderId`, catalog entry, `LUXOR_API_KEY`, `luxorApiKey` credentials and `X-Kubik-Luxor-Key` BYOK header, a `./providers/luxor` export with `@luxorai/sandbox` as an optional peer dependency, and one-shot Runs/Races plus 1h+ Sessions support.
 
 ## 0.3.0 - 2026-12-18
 
 ### Changed
+
 - **Package rename:** Renamed package from `kubik-sdk` to `@kubik-dev/sdk` (imports and subpaths now `@kubik-dev/sdk`, `@kubik-dev/sdk/remote`, `@kubik-dev/sdk/standalone`, `@kubik-dev/sdk/routing`, and `@kubik-dev/sdk/providers/*`).
 
 ### Added
+
 - **Direct detached command operations on `SessionHandle`:** Added `getCommand(commandId, opts)`, `waitCommand(commandId, opts)`, and `killCommand(commandId, opts)` to `SessionHandle` in both Remote (`@kubik-dev/sdk/remote`) and Standalone (`@kubik-dev/sdk/standalone`) clients so callers can inspect, stream/wait on, or kill detached `Session Command`s by ID after `kubik.sessions.attach(...)` without holding process-local `SessionCommandHandle` state.
 
 ## 0.2.0 - 2026-12-17
 
 ### Added
+
 - **Resilient HTTP transport retries:** Remote `GET` requests, `PUT` binary transfers, explicitly idempotent control endpoints (`POST /v1/route-preview`, `/kill`, `/close`, `/renew`), and `POST` calls with `idempotencyKey` now automatically retry transient `408`, `429`, `500`, `502`, `503`, and `504` responses (plus network drops) with exponential jitter or `Retry-After` delays. Non-idempotent `POST` requests without `idempotencyKey` and `session.exec()` are never retried automatically.
 - **Retry telemetry and configuration:** Added `maxRetries` (default `2`), `retryBaseDelayMs` (default `250`), `retryMaxDelayMs` (default `5000`), and `onRetry` (`KubikRetryEvent`) to `RemoteKubikClientOptions`.
 - **`Retry-After` header parsing:** `parseErrorResponse` now parses numeric-second and HTTP-date `Retry-After` headers into `KubikError.retryAfterMs` when omitted from JSON error details.
@@ -27,10 +31,12 @@ All notable changes to `@kubik-dev/sdk` are documented in this file.
 - **Clean-room consumer verification:** Added `scripts/verify-sdk-package.ts` (`bun run sdk:verify`) covering `.tgz` installation with zero optional peer dependencies and TypeScript `--skipLibCheck false` compilation under both `NodeNext` and `Bundler`.
 
 ### Fixed
+
 - **Declaration relative import specifiers:** Switched internal relative module specifiers from `.ts` to `.js` (and removed `rewriteRelativeImportExtensions`) so generated `.d.ts` files resolve cleanly for external TypeScript `NodeNext` consumers.
 
 ## 0.1.0 - 2026-12-17
 
 ### Added
+
 - Initial release of `kubik-sdk` with unified `createKubikClient(...)`, Remote Convex mode (`kubik-sdk/remote`), in-process Standalone mode (`kubik-sdk/standalone`), and shared routing engine (`kubik-sdk/routing`) across Daytona, Blaxel, InstaBox, and Boxd.
 - Ephemeral Runs, side-by-side Races, and 1h+ stateful Sessions (`exec`, detached `startCommand` + incremental `cmd.wait()`, file/archive transfers, TTL renewal, and `await using` disposal).

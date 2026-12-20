@@ -148,8 +148,12 @@ describe("kubik-mcp server (redaction, bounds, hardening)", () => {
         },
       );
       expect(notifications.some((m) => m.includes("[REDACTED]"))).toBe(true);
-      expect(notifications.some((m) => m.includes("stream_tok_secret"))).toBe(false);
-      expect(notifications.some((m) => m.includes("dtn_stream_abc"))).toBe(false);
+      expect(notifications.some((m) => m.includes("stream_tok_secret"))).toBe(
+        false,
+      );
+      expect(notifications.some((m) => m.includes("dtn_stream_abc"))).toBe(
+        false,
+      );
 
       // 3. JSON CHARACTER_LIMIT strictly enforced even when 100% newline-escaped
       const execJson = await client.callTool({
@@ -162,7 +166,10 @@ describe("kubik-mcp server (redaction, bounds, hardening)", () => {
       });
       const execJsonText = (execJson.content[0] as { text: string }).text;
       expect(execJsonText.length).toBeLessThanOrEqual(CHARACTER_LIMIT);
-      expect((execJson.structuredContent as { outputTruncated?: boolean }).outputTruncated).toBe(true);
+      expect(
+        (execJson.structuredContent as { outputTruncated?: boolean })
+          .outputTruncated,
+      ).toBe(true);
 
       const fileJson = await client.callTool({
         name: "kubik_read_session_file",
@@ -174,7 +181,9 @@ describe("kubik-mcp server (redaction, bounds, hardening)", () => {
       });
       const fileJsonText = (fileJson.content[0] as { text: string }).text;
       expect(fileJsonText.length).toBeLessThanOrEqual(CHARACTER_LIMIT);
-      expect((fileJson.structuredContent as { truncated?: boolean }).truncated).toBe(true);
+      expect(
+        (fileJson.structuredContent as { truncated?: boolean }).truncated,
+      ).toBe(true);
 
       // 4. kubik_create_session falls back to session.info on refresh failure (no Sandbox Lease leak)
       const createdSess = await client.callTool({
@@ -183,7 +192,8 @@ describe("kubik-mcp server (redaction, bounds, hardening)", () => {
       });
       expect(createdSess.isError).toBeUndefined();
       expect(
-        (createdSess.structuredContent as { session: { _id: string } }).session._id,
+        (createdSess.structuredContent as { session: { _id: string } }).session
+          ._id,
       ).toBe("sess_refresh_fallback");
       expect(closedFallbackSession).toBe(false);
 
@@ -322,7 +332,9 @@ describe("kubik-mcp server (redaction, bounds, hardening)", () => {
             0xff,
           ]);
         }
-        return new TextEncoder().encode("TOKEN=kbk_base64_leak_999\nCUSTOM=b64_extra\n");
+        return new TextEncoder().encode(
+          "TOKEN=kbk_base64_leak_999\nCUSTOM=b64_extra\n",
+        );
       },
       getRace: async () => {
         racePollCount += 1;
@@ -389,7 +401,9 @@ describe("kubik-mcp server (redaction, bounds, hardening)", () => {
         name: "kubik_list_providers",
         arguments: { response_format: "markdown" },
       });
-      expect((provMd.content[0] as { text: string }).text).toContain("ports, pause, gpu");
+      expect((provMd.content[0] as { text: string }).text).toContain(
+        "ports, pause, gpu",
+      );
 
       // 2. Base64 file read scrubs secrets while keeping secret-free binary reads bit-exact
       const b64Secret = await client.callTool({
@@ -483,28 +497,39 @@ describe("kubik-mcp server (redaction, bounds, hardening)", () => {
           },
         },
       );
-      expect(raceProgressEvents.every((e) => e.total === 2 && e.progress <= 2)).toBe(true);
+      expect(
+        raceProgressEvents.every((e) => e.total === 2 && e.progress <= 2),
+      ).toBe(true);
       expect(raceProgressEvents.map((e) => e.progress)).toEqual([0, 1, 2]);
-      expect((raceRes.content[0] as { text: string }).text.length).toBeLessThanOrEqual(
-        CHARACTER_LIMIT,
-      );
+      expect(
+        (raceRes.content[0] as { text: string }).text.length,
+      ).toBeLessThanOrEqual(CHARACTER_LIMIT);
 
       // 6. Resource JSON strictly enforces CHARACTER_LIMIT even with oversized non-log fields
-      const bigRunRes = await client.readResource({ uri: "kubik://runs/run_big" });
-      expect((bigRunRes.contents[0] as { text: string }).text.length).toBeLessThanOrEqual(
-        CHARACTER_LIMIT,
-      );
+      const bigRunRes = await client.readResource({
+        uri: "kubik://runs/run_big",
+      });
+      expect(
+        (bigRunRes.contents[0] as { text: string }).text.length,
+      ).toBeLessThanOrEqual(CHARACTER_LIMIT);
     } finally {
       await close();
     }
 
     // 7. Distinct 502/503 error classifications
     expect(
-      formatToolError(new SdkKubikError(502, "http_error", "Bad gateway", true)),
+      formatToolError(
+        new SdkKubikError(502, "http_error", "Bad gateway", true),
+      ),
     ).toContain("Upstream service temporarily unavailable (502)");
     expect(
       formatToolError(
-        new SdkKubikError(502, "provider_setup_error", "Invalid provider token", false),
+        new SdkKubikError(
+          502,
+          "provider_setup_error",
+          "Invalid provider token",
+          false,
+        ),
       ),
     ).toContain("Provider setup error");
     expect(

@@ -59,7 +59,8 @@ export const RACE_PRESETS: RacePreset[] = [
   {
     id: "json-pipeline",
     label: "JSON pipeline",
-    description: "Short Node.js transform highlighting pure cold-boot overhead.",
+    description:
+      "Short Node.js transform highlighting pure cold-boot overhead.",
     command:
       "node -e 'const d=[12,48,7,91]; console.log(JSON.stringify({count:d.length,sum:d.reduce((a,b)=>a+b,0)}))'",
     runtime: "node",
@@ -67,10 +68,10 @@ export const RACE_PRESETS: RacePreset[] = [
   {
     id: "failover-stress",
     label: "Stream and exit check",
-    description: "Verifies stdout/stderr stream separation and clean exit codes.",
+    description:
+      "Verifies stdout/stderr stream separation and clean exit codes.",
     command:
       "echo 'running stress check' && echo 'checking exit handling' >&2 && exit 1",
     runtime: "bash",
   },
 ];
-

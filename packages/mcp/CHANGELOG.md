@@ -5,11 +5,13 @@ All notable changes to `@kubik-dev/mcp` (`kubik-mcp-server`) are documented in t
 ## Unreleased
 
 ### Added
+
 - **Luxor Provider:** `kubik_*` tools, prompts, and `KUBIK_ROUTING_CHAIN` accept `luxor`; Remote and Worker BYOK forwarding supports `X-Kubik-Luxor-Key` and `KUBIK_BYOK_LUXOR_API_KEY`, with `LUXOR_API_KEY` for Standalone mode.
 
 ## 0.1.0 - 2026-12-18
 
 ### Added
+
 - Initial release of `@kubik-dev/mcp` built on `@modelcontextprotocol/server` v2, `zod` v4, and `@kubik-dev/sdk@0.3.0`.
 - Unified support for **Hosted Kubik** (`https://api.kubik.my.id`), **Self-Hosted Kubik** (`KUBIK_BASE_URL` / `KUBIK_HTTP_URL`), and **Standalone** in-process Provider execution across Daytona, Blaxel, InstaBox, and Boxd.
 - Dual transports from one binary (`kubik-mcp-server`): `stdio` by default and opt-in stateless Streamable HTTP (`TRANSPORT=http`) with Host/Origin protection, multi-tenant per-request `Bearer` pass-through, and optional `MCP_AUTH_TOKEN` gating.

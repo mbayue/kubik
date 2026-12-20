@@ -310,7 +310,10 @@ export interface SessionsNamespace {
       signal?: AbortSignal;
     },
   ): Promise<SessionDetail>;
-  attach(sessionId: string, opts?: SessionAttachOptions): Promise<SessionHandle>;
+  attach(
+    sessionId: string,
+    opts?: SessionAttachOptions,
+  ): Promise<SessionHandle>;
   list(opts?: { limit?: number; signal?: AbortSignal }): Promise<SessionInfo[]>;
   close(
     sessionId: string,

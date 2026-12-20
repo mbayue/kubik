@@ -81,7 +81,11 @@ function capNestedStrings(value: unknown, maxStrLen: number): unknown {
 function shrinkLargestArray(value: unknown): boolean {
   if (Array.isArray(value)) {
     for (const item of value) {
-      if (item !== null && typeof item === "object" && shrinkLargestArray(item)) {
+      if (
+        item !== null &&
+        typeof item === "object" &&
+        shrinkLargestArray(item)
+      ) {
         return true;
       }
     }
@@ -92,7 +96,8 @@ function shrinkLargestArray(value: unknown): boolean {
     for (const key of ["logs", "commands", "attempts", "items", "lanes"]) {
       const arr = obj[key];
       if (Array.isArray(arr) && arr.length > 0) {
-        obj[key] = arr.length === 1 ? [] : arr.slice(0, Math.floor(arr.length / 2));
+        obj[key] =
+          arr.length === 1 ? [] : arr.slice(0, Math.floor(arr.length / 2));
         return true;
       }
     }
@@ -308,11 +313,12 @@ type LogEntryLike = { seq: number; stream: string; text: string };
 function trimLogsToBudget<
   TLog extends LogEntryLike,
   TContainer extends { logs: TLog[]; nextAfterSeq: number },
->(
-  detail: TContainer,
-  format: ResponseFormat,
-): Record<string, unknown> {
-  const serialize = (logs: TLog[], nextAfterSeq: number, truncated: boolean) => {
+>(detail: TContainer, format: ResponseFormat): Record<string, unknown> {
+  const serialize = (
+    logs: TLog[],
+    nextAfterSeq: number,
+    truncated: boolean,
+  ) => {
     const payload: Record<string, unknown> = {
       ...detail,
       logs,
@@ -380,9 +386,7 @@ function formatLogsBlock(
   if (truncationNote) {
     lines.push(truncationNote);
   } else if (logsTruncated || capped.truncated) {
-    lines.push(
-      `More logs may exist; poll with after_seq=${nextAfterSeq}.`,
-    );
+    lines.push(`More logs may exist; poll with after_seq=${nextAfterSeq}.`);
   }
   return lines;
 }
@@ -522,7 +526,9 @@ export function formatRaceDetailResult(
 ): FormattedToolResult {
   const safeDetail = redactDeep(detail, knownSecrets);
   let trimLogs = false;
-  const buildBoundedPayload = (compactLogs: boolean): Record<string, unknown> => ({
+  const buildBoundedPayload = (
+    compactLogs: boolean,
+  ): Record<string, unknown> => ({
     ...safeDetail,
     lanes: safeDetail.lanes.map((lane) => ({
       ...lane,
@@ -532,7 +538,10 @@ export function formatRaceDetailResult(
   });
 
   let payload = buildBoundedPayload(false);
-  if (format === "json" && JSON.stringify(payload, null, 2).length > CHARACTER_LIMIT) {
+  if (
+    format === "json" &&
+    JSON.stringify(payload, null, 2).length > CHARACTER_LIMIT
+  ) {
     trimLogs = true;
     payload = buildBoundedPayload(true);
     if (JSON.stringify(payload, null, 2).length > CHARACTER_LIMIT) {
@@ -563,17 +572,30 @@ export function formatRaceDetailResult(
       }),
     ];
     for (const lane of typed.lanes) {
-      const provider = lane.run.selectedProvider ?? lane.run.pinnedProvider ?? "unknown";
+      const provider =
+        lane.run.selectedProvider ?? lane.run.pinnedProvider ?? "unknown";
       const output = lane.logs
         .map((l) => `[${l.stream}] ${l.text.trimEnd()}`)
         .join("\n");
       if (output) {
-        const capped = truncateString(output, Math.floor(8_000 / Math.max(1, typed.lanes.length)));
-        lines.push("", `## Lane \`${provider}\` (\`${lane.run._id}\`)`, "```text", capped.text, "```");
+        const capped = truncateString(
+          output,
+          Math.floor(8_000 / Math.max(1, typed.lanes.length)),
+        );
+        lines.push(
+          "",
+          `## Lane \`${provider}\` (\`${lane.run._id}\`)`,
+          "```text",
+          capped.text,
+          "```",
+        );
       }
     }
     if (trimLogs || typed.logsTruncated) {
-      lines.push("", "Lane logs were truncated; inspect an individual lane with `kubik_get_run`.");
+      lines.push(
+        "",
+        "Lane logs were truncated; inspect an individual lane with `kubik_get_run`.",
+      );
     }
     return lines.join("\n");
   });
@@ -602,7 +624,10 @@ export function formatSessionListMarkdown(
     ),
   ];
   if (hasMore && nextOffset !== undefined) {
-    lines.push("", `More results available: call again with \`offset=${nextOffset}\`.`);
+    lines.push(
+      "",
+      `More results available: call again with \`offset=${nextOffset}\`.`,
+    );
   }
   return lines.join("\n");
 }
@@ -747,8 +772,12 @@ export function formatSessionExecResult(
       `- Status: \`${safeResult.status}\``,
       `- Exit code: ${safeResult.exitCode ?? "n/a"}`,
       `- Duration: ${safeResult.durationMs}ms`,
-      ...(safeResult.failureClass ? [`- Failure class: \`${safeResult.failureClass}\``] : []),
-      ...(safeResult.errorMessage ? [`- Error: ${safeResult.errorMessage}`] : []),
+      ...(safeResult.failureClass
+        ? [`- Failure class: \`${safeResult.failureClass}\``]
+        : []),
+      ...(safeResult.errorMessage
+        ? [`- Error: ${safeResult.errorMessage}`]
+        : []),
     ];
     if (stdoutText) {
       lines.push("", "## stdout", "```text", stdoutText.trimEnd(), "```");

@@ -48,7 +48,10 @@ describe("Boxd adapter (Phase 2 Ticket 01)", () => {
   it("creates isolated machines with deleteAfter, awaits waitUntilReady, and deletes immediately on readiness failure", async () => {
     const deleteMock = vi.fn(async () => {});
     const closeClientMock = vi.fn(async () => {});
-    const createMock = vi.fn(async () => ({ id: "vm_boxd_1", name: "kubik-1" }));
+    const createMock = vi.fn(async () => ({
+      id: "vm_boxd_1",
+      name: "kubik-1",
+    }));
     const waitMock = vi.fn(async () => {
       throw Object.assign(new Error("readiness timed out"), {
         grpcCode: 4,
@@ -289,7 +292,7 @@ describe("Boxd adapter (Phase 2 Ticket 01)", () => {
       "/workspace",
     );
     expect(startScript).toContain("setsid -f bash");
-    expect(startScript).toContain('/tmp/.kubik-jobs/cmd_1');
+    expect(startScript).toContain("/tmp/.kubik-jobs/cmd_1");
 
     const pollScript = buildBoxdDetachedPollScript(
       "/tmp/.kubik-jobs/cmd_1",
@@ -372,7 +375,10 @@ describe("Boxd adapter (Phase 2 Ticket 01)", () => {
       },
       { boxdApiKey: "bxd_test" },
     );
-    await handle.writeFile("/workspace/test.txt", new TextEncoder().encode("123"));
+    await handle.writeFile(
+      "/workspace/test.txt",
+      new TextEncoder().encode("123"),
+    );
     expect(fsWriteMock).toHaveBeenCalledTimes(1);
 
     const renewed = await handle.renewTtl(7200);

@@ -25,7 +25,11 @@ export function getRoutingDocPage(): DocPage {
           {
             kind: "table",
             caption: "Routing Policies evaluated in convex/routing/engine.ts",
-            columns: ["Routing Policy", "Ranking criterion", "Tie-breaker & behavior"],
+            columns: [
+              "Routing Policy",
+              "Ranking criterion",
+              "Tie-breaker & behavior",
+            ],
             rows: [
               [
                 "fastest",
@@ -57,7 +61,12 @@ export function getRoutingDocPage(): DocPage {
           {
             kind: "table",
             caption: "Failure classes across adapters and execution loops",
-            columns: ["Failure class", "Typical cause", "Fails over?", "Counts toward cooldown?"],
+            columns: [
+              "Failure class",
+              "Typical cause",
+              "Fails over?",
+              "Counts toward cooldown?",
+            ],
             rows: [
               [
                 "command",

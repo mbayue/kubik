@@ -9,7 +9,10 @@ type FaultMode = Doc<"providers">["faultMode"];
 export interface ProviderFleetStripProps {
   providers: Doc<"providers">[] | undefined;
   byokProviders?: ProviderId[];
-  onToggleFault: (providerId: ProviderId, faultMode: FaultMode) => Promise<void>;
+  onToggleFault: (
+    providerId: ProviderId,
+    faultMode: FaultMode,
+  ) => Promise<void>;
   onOpenByok?: () => void;
 }
 
@@ -197,7 +200,9 @@ export function ProviderFleetStrip({
                           key={option.mode}
                           type="button"
                           className="core-chip-btn"
-                          data-tone={option.mode === "none" ? undefined : "danger"}
+                          data-tone={
+                            option.mode === "none" ? undefined : "danger"
+                          }
                           aria-pressed={active}
                           aria-label={`Set ${provider.name} fault mode to ${option.label}`}
                           disabled={isFaultPending}
