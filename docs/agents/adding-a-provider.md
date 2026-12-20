@@ -1,8 +1,15 @@
 # Adding a Provider
 
-Template: Boxd. Pure adapter in `packages/sdk/src/providers/<id>.ts` with an injectable client factory, plus a thin Convex wrapper `convex/providers/<id>.ts` that statically imports the SDK so Convex esbuild bundles it.
+Template: copy the adapter whose SDK is closest. Prefer one with per-client credentials and no global SDK state (not Blaxel), an exact cost API for `getUsageByRef` (Boxd, InstaBox, Luxor), and a VM-by-id lifecycle with an extendable deadline (Boxd, Luxor). Every adapter has the same shape: a pure adapter in `packages/sdk/src/providers/<id>.ts` with an injectable client factory, plus a thin Convex wrapper `convex/providers/<id>.ts` that statically imports the SDK so Convex esbuild bundles it. For detached Session Commands, reuse the start/poll/parse helpers exported from `packages/sdk/src/providers/boxd.ts`.
 
-Find every hardcoded provider list with `git grep -i -w <existing provider>` and update each hit. The lists below are the known touchpoints.
+Find every hardcoded provider list with `git grep -i -w <existing provider>` and update each hit. The lists below are the known touchpoints. `src/lib/repoGuardrails.test.ts` fails if a catalog Provider lacks its BYOK header in any header map, a Race example lists an unknown id or more than 4, or the redaction regex copies drift.
+
+## New files for the Provider
+
+- `packages/sdk/src/providers/<id>.ts` (adapter) and `convex/providers/<id>.ts` (Convex wrapper).
+- `convex/providers/<id>.test.ts`: fake-client tests through the adapter contract, in the style of `boxd.test.ts`.
+- `scripts/smoke-<id>.ts` plus a `smoke:<id>` script in the root `package.json`: one real create, exec with stderr, close.
+- `docs/research/<id>-sandbox.md`: live-verified SDK facts (detached jobs, file paths, timeouts, create errors, lifetime, cost) before writing the adapter.
 
 ## SDK (`packages/sdk/`)
 
@@ -17,7 +24,7 @@ Find every hardcoded provider list with `git grep -i -w <existing provider>` and
 - `src/sessions.ts`, `src/sessionTypes.ts`: Session BYOK header map.
 - `package.json`: optional `peerDependencies` + `peerDependenciesMeta`, `keywords`, `description`, `./providers/<id>` export.
 - `README.md`, `CHANGELOG.md`.
-- Tests asserting provider counts or chains: `src/standalone.test.ts`.
+- Tests asserting provider counts or chains: `src/standalone.test.ts`. BYOK header map field count: `src/sessions.test.ts`.
 
 ## Scripts and root
 
@@ -38,6 +45,7 @@ Find every hardcoded provider list with `git grep -i -w <existing provider>` and
 - `providers/sentry.ts`: redaction.
 - Test registries (`Record<ProviderId, ...>`), `test.setup.ts` ids, `routing/engine.test.ts` defaults `Record`.
 - Count and chain assertions: `runs.test.ts` (seed count, backfilled chain), `http.test.ts` (`/v1/providers` length).
+- Behaviour tests to extend: `http.test.ts` (BYOK header to credentials, CORS, redaction), `guardrailsAndByok.test.ts` (BYOK-only refuses the shared key), `killAndRouting.test.ts` (routing, `$0` fault injection, Cooldown), `providers/sentry.test.ts` (key scrubbing).
 
 ## Frontend (`src/`)
 
@@ -45,12 +53,12 @@ Find every hardcoded provider list with `git grep -i -w <existing provider>` and
 - `lib/runDisplay.ts`: `REAL_BYOK_PROVIDERS`.
 - `lib/byok.ts`, `components/ByokDrawer.tsx`.
 - `components/RoutingSdkView.tsx`, `LandingPage.tsx`, `MissionControl.tsx`: copy. Do not hardcode a provider count.
-- `lib/sentry.ts`: key and header regexes.
+- `lib/sentry.ts` and `lib/sentry.test.ts`: key and header regexes.
 - `lib/docs/{providers,quickstart,routing,sdk,mcp,security,api}.ts`.
 
 ## MCP and Workers
 
-- `packages/mcp/src/`: `constants.ts` (`PROVIDER_IDS`), `schemas.ts`, `prompts.ts`, `tools/providers.ts`, `server.ts`, `config.ts` (BYOK env map), `redact.ts`, `http.ts` (header map).
+- `packages/mcp/src/`: `constants.ts` (`PROVIDER_IDS`), `schemas.ts`, `prompts.ts`, `tools/providers.ts`, `server.ts`, `config.ts` (BYOK env map), `redact.ts`, `http.ts` (header map); tests in `config.test.ts` and `http.test.ts`.
 - `packages/mcp/package.json`: optional peer dependency, description, keywords.
 - `packages/mcp/README.md` (provider list, BYOK headers, Standalone SDKs and env vars) and `packages/mcp/CHANGELOG.md` (Unreleased entry).
 - `workers/mcp/src/handler.ts` (header map) and `handler.test.ts`.
@@ -60,7 +68,17 @@ Find every hardcoded provider list with `git grep -i -w <existing provider>` and
 
 - `README.md` env and providers tables, `.env.example`, `.env.convex.example`.
 - `GLOSSARY.md`: Provider id list.
-- ADRs: `docs/adr/0003` (provider ids), `0004` (SDK list, "N Providers", env vars), `0007` (scrubbed key prefixes).
+- ADRs: `docs/adr/0003` (provider ids), `0004` (SDK list, "N Providers", env vars, bundling notes), `0007` (scrubbed key prefixes). `0005` only if the Provider changes the Session lifecycle.
+
+## Ship
+
+Each prod step needs fresh explicit consent (see `AGENTS.md` production deploy parity).
+
+1. Dev first: set `<ID>_API_KEY` on the dev deployment through stdin (never on the command line), `npx convex dev --once`, `convex run providers:seedProviders`, then the smoke script and one live Run and Race.
+2. Merge, then Vercel deploys `main` automatically. The console copy goes live before Convex knows the Provider; the fleet grid only lists Providers Convex reports.
+3. Convex prod `bold-caiman-375`: `convex env set <ID>_API_KEY --deployment bold-caiman-375` via stdin, `node node_modules/convex/bin/main.js deploy -y`, then `convex run providers:seedProviders '{}' --prod`. Check `providers:listProviders --prod` shows the Provider `healthy`.
+4. `npx cf deploy` in `workers/mcp` so the MCP Worker forwards the new BYOK header; check its `OPTIONS /` preflight lists `X-Kubik-<Id>-Key`.
+5. npm: `@kubik-dev/sdk` and `@kubik-dev/mcp` users only get the Provider after a new publish.
 
 ## Mistakes caught in review
 
