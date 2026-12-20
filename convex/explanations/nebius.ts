@@ -1,0 +1,235 @@
+import { env } from "../_generated/server";
+
+export const NEBIUS_CHAT_COMPLETIONS_URL =
+  "https://api.tokenfactory.nebius.com/v1/chat/completions";
+export const NEBIUS_TIMEOUT_MS = 20_000;
+export const STREAM_FLUSH_INTERVAL_MS = 200;
+export const MAX_EXPLANATION_CHARS = 4_000;
+
+type TokenPrice = { inputPerMillionUsd: number; outputPerMillionUsd: number };
+
+const MODEL_PRICES: Record<string, TokenPrice> = {
+  "nvidia/Nemotron-3_5-Lightning": {
+    inputPerMillionUsd: 0.06,
+    outputPerMillionUsd: 0.24,
+  },
+};
+
+/** Deliberately high so an unpriced model trips the USD cap early, not late. */
+const FALLBACK_PRICE: TokenPrice = {
+  inputPerMillionUsd: 1.0,
+  outputPerMillionUsd: 3.0,
+};
+
+export function explanationCostUsd(
+  model: string,
+  promptTokens: number,
+  completionTokens: number,
+): number {
+  const price = MODEL_PRICES[model] ?? FALLBACK_PRICE;
+  const cost =
+    (promptTokens * price.inputPerMillionUsd +
+      completionTokens * price.outputPerMillionUsd) /
+    1_000_000;
+  return Number(cost.toFixed(8));
+}
+
+/** Shared Nebius credentials, or null when Run Explanations are not configured. */
+export function getNebiusConfig(): { apiKey: string; model: string } | null {
+  const apiKey = env.NEBIUS_API_KEY?.trim();
+  const model = env.NEBIUS_MODEL_ID?.trim();
+  if (!apiKey || !model) return null;
+  return { apiKey, model };
+}
+
+/** A Nebius failure with a message that is safe to store and show. */
+export class NebiusCallError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "NebiusCallError";
+  }
+}
+
+export type NebiusStreamResult = {
+  text: string;
+  model: string;
+  ttftMs: number;
+  tokensPerSecond: number;
+  promptTokens: number;
+  completionTokens: number;
+};
+
+type StreamChunk = {
+  model?: unknown;
+  error?: unknown;
+  choices?: Array<{ delta?: { content?: unknown } }>;
+  usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } | null;
+};
+
+/**
+ * Streams one chat completion from Nebius Token Factory. Calls `onText` with
+ * the accumulated text at most every STREAM_FLUSH_INTERVAL_MS, and measures
+ * time to first token and tokens per second from the real stream and `usage`.
+ */
+export async function streamNebiusChat(args: {
+  apiKey: string;
+  model: string;
+  system: string;
+  user: string;
+  onText: (text: string) => Promise<unknown>;
+}): Promise<NebiusStreamResult> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), NEBIUS_TIMEOUT_MS);
+  const startedAt = Date.now();
+
+  // One mutable record so assignments inside `handleData` are not narrowed away.
+  const state: {
+    text: string;
+    flushedText: string;
+    lastFlushAt: number;
+    firstTokenAt: number | null;
+    endedAt: number | null;
+    model: string;
+    promptTokens: number | null;
+    completionTokens: number | null;
+  } = {
+    text: "",
+    flushedText: "",
+    lastFlushAt: startedAt,
+    firstTokenAt: null,
+    endedAt: null,
+    model: args.model,
+    promptTokens: null,
+    completionTokens: null,
+  };
+
+  const handleData = async (data: string): Promise<boolean> => {
+    if (data === "[DONE]") return true;
+    let chunk: StreamChunk;
+    try {
+      chunk = JSON.parse(data) as StreamChunk;
+    } catch {
+      return false;
+    }
+    if (chunk.error) {
+      throw new NebiusCallError("Nebius reported an error mid-stream");
+    }
+    if (typeof chunk.model === "string" && chunk.model) {
+      state.model = chunk.model;
+    }
+    const content = chunk.choices?.[0]?.delta?.content;
+    if (typeof content === "string" && content.length > 0) {
+      const now = Date.now();
+      state.firstTokenAt ??= now;
+      state.text = (state.text + content).slice(0, MAX_EXPLANATION_CHARS);
+      if (
+        now - state.lastFlushAt >= STREAM_FLUSH_INTERVAL_MS &&
+        state.text !== state.flushedText
+      ) {
+        state.lastFlushAt = now;
+        state.flushedText = state.text;
+        await args.onText(state.text);
+      }
+    }
+    if (chunk.usage) {
+      const prompt = Number(chunk.usage.prompt_tokens);
+      const completion = Number(chunk.usage.completion_tokens);
+      if (Number.isFinite(prompt) && Number.isFinite(completion)) {
+        state.promptTokens = prompt;
+        state.completionTokens = completion;
+      }
+    }
+    return false;
+  };
+
+  try {
+    let response: Response;
+    try {
+      response = await fetch(NEBIUS_CHAT_COMPLETIONS_URL, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${args.apiKey}`,
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        },
+        body: JSON.stringify({
+          model: args.model,
+          messages: [
+            { role: "system", content: args.system },
+            { role: "user", content: args.user },
+          ],
+          reasoning_effort: "none",
+          temperature: 0.2,
+          max_tokens: 400,
+          stream: true,
+          stream_options: { include_usage: true },
+        }),
+        signal: controller.signal,
+      });
+    } catch (error) {
+      throw toNebiusError(error, controller.signal);
+    }
+
+    if (!response.ok || !response.body) {
+      await response.body?.cancel().catch(() => {});
+      throw new NebiusCallError(`Nebius returned HTTP ${response.status}`);
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let done = false;
+    try {
+      while (!done) {
+        const { value, done: streamDone } = await reader.read();
+        if (streamDone) break;
+        buffer += decoder.decode(value, { stream: true });
+        let newline = buffer.indexOf("\n");
+        while (newline !== -1 && !done) {
+          const line = buffer.slice(0, newline).replace(/\r$/, "");
+          buffer = buffer.slice(newline + 1);
+          if (line.startsWith("data:")) {
+            done = await handleData(line.slice(5).trim());
+          }
+          newline = buffer.indexOf("\n");
+        }
+      }
+      state.endedAt = Date.now();
+    } catch (error) {
+      throw toNebiusError(error, controller.signal);
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const { firstTokenAt, promptTokens, completionTokens } = state;
+  if (firstTokenAt === null || state.text.trim().length === 0) {
+    throw new NebiusCallError("Nebius returned an empty answer");
+  }
+  if (promptTokens === null || completionTokens === null) {
+    throw new NebiusCallError("Nebius response had no token usage");
+  }
+
+  const endedAt = state.endedAt ?? Date.now();
+  const generationSeconds = Math.max(1, endedAt - firstTokenAt) / 1000;
+  return {
+    text: state.text,
+    model: state.model,
+    ttftMs: firstTokenAt - startedAt,
+    tokensPerSecond: Number((completionTokens / generationSeconds).toFixed(1)),
+    promptTokens,
+    completionTokens,
+  };
+}
+
+function toNebiusError(error: unknown, signal: AbortSignal): Error {
+  if (error instanceof NebiusCallError) return error;
+  if (signal.aborted) {
+    return new NebiusCallError(
+      `Nebius did not finish within ${NEBIUS_TIMEOUT_MS / 1000} s`,
+    );
+  }
+  return new NebiusCallError("Could not reach Nebius");
+}

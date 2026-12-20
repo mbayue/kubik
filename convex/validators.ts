@@ -30,6 +30,12 @@ export const faultModeValidator = v.union(
 
 export const runSourceValidator = v.union(v.literal("ui"), v.literal("sdk"));
 
+export const runExplanationStatusValidator = v.union(
+  v.literal("streaming"),
+  v.literal("done"),
+  v.literal("failed"),
+);
+
 export const runStatusValidator = v.union(
   v.literal("queued"),
   v.literal("booting"),
@@ -270,6 +276,23 @@ export const runLogDocValidator = v.object({
   stream: logStreamValidator,
   text: v.string(),
   ts: v.number(),
+});
+
+/** What any viewer of a Run sees of its Run Explanation (no requester identity). */
+export const publicRunExplanationValidator = v.object({
+  _id: v.id("runExplanations"),
+  runId: v.id("runs"),
+  status: runExplanationStatusValidator,
+  text: v.string(),
+  model: v.string(),
+  ttftMs: v.union(v.number(), v.null()),
+  tokensPerSecond: v.union(v.number(), v.null()),
+  promptTokens: v.union(v.number(), v.null()),
+  completionTokens: v.union(v.number(), v.null()),
+  costUsd: v.union(v.number(), v.null()),
+  errorMessage: v.union(v.string(), v.null()),
+  createdAt: v.number(),
+  completedAt: v.union(v.number(), v.null()),
 });
 
 export const sandboxLeaseDocValidator = v.object({

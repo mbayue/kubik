@@ -60,7 +60,7 @@ import {
   sandboxLeaseDocValidator,
 } from "./validators";
 
-function isTerminalRunStatus(status: Doc<"runs">["status"]): boolean {
+export function isTerminalRunStatus(status: Doc<"runs">["status"]): boolean {
   return (
     status === "succeeded" ||
     status === "failed" ||

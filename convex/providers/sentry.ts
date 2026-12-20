@@ -54,18 +54,28 @@ export function parseSentryDsn(dsn: string): ParsedSentryDsn | null {
 }
 
 function collectSecrets(credentials?: ProviderCredentials): string[] {
-  if (!credentials) return [];
   return [
-    credentials.daytonaApiKey,
-    credentials.blaxelApiKey,
-    credentials.blaxelWorkspace,
-    credentials.instaboxApiKey,
-    credentials.boxdApiKey,
-    credentials.luxorApiKey,
+    credentials?.daytonaApiKey,
+    credentials?.blaxelApiKey,
+    credentials?.blaxelWorkspace,
+    credentials?.instaboxApiKey,
+    credentials?.boxdApiKey,
+    credentials?.luxorApiKey,
+    ...collectServerSecrets(),
   ]
     .map((entry) => entry?.trim() ?? "")
     .filter((entry) => entry.length >= 4)
     .sort((a, b) => b.length - a.length);
+}
+
+/**
+ * Server-side keys with no recognisable prefix, redacted by exact value
+ * wherever Kubik redacts keys (Sentry, logs, HTTP errors).
+ */
+export function collectServerSecrets(): string[] {
+  return [env.NEBIUS_API_KEY]
+    .map((entry) => entry?.trim() ?? "")
+    .filter((entry) => entry.length >= 4);
 }
 
 /** Redact BYOK credentials, Kubik API keys, and Bearer tokens from text. */

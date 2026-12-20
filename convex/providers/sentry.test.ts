@@ -217,4 +217,37 @@ describe("Backend redacted Sentry reporter", () => {
       safeCount: 2,
     });
   });
+
+  it("redacts the shared Nebius key by exact value from text and Sentry envelopes", async () => {
+    const nebiusKey = "nebius-sentry-fake-key-445566ddeeff";
+    const originalNebiusKey = mutableEnv.NEBIUS_API_KEY;
+    mutableEnv.NEBIUS_API_KEY = nebiusKey;
+    try {
+      expect(redactBackendText(`Nebius call with ${nebiusKey} failed`)).toBe(
+        "Nebius call with [REDACTED] failed",
+      );
+
+      mutableEnv.SENTRY_DSN = "https://pubkey123@o555.ingest.sentry.io/777";
+      let body = "";
+      const sent = await reportBackendError({
+        error: new Error(`fetch failed for key ${nebiusKey}`),
+        message: `Run Explanation failed with ${nebiusKey}`,
+        tags: { component: "runExplanation" },
+        extra: { detail: `echo ${nebiusKey}` },
+        fetchImpl: async (_input, init) => {
+          body = typeof init?.body === "string" ? init.body : "";
+          return new Response("", { status: 200 });
+        },
+      });
+      expect(sent).toBe(true);
+      expect(body).toContain("[REDACTED]");
+      expect(body).not.toContain(nebiusKey);
+    } finally {
+      if (originalNebiusKey === undefined) {
+        delete mutableEnv.NEBIUS_API_KEY;
+      } else {
+        mutableEnv.NEBIUS_API_KEY = originalNebiusKey;
+      }
+    }
+  });
 });
