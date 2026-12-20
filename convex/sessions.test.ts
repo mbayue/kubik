@@ -6,6 +6,8 @@ import { packSessionOutputChunks } from "./sessions";
 import {
   ProviderAdapterError,
   type ProviderRegistry,
+  type ProviderUsageSummary,
+  type SandboxProviderAdapter,
   type SessionSandboxHandle,
 } from "./providers/adapter";
 import { createTarGz, extractTarGz } from "./providers/archive";
@@ -16,6 +18,7 @@ import {
 } from "./providers/registry";
 import {
   createKubikConvexTest,
+  createMockProviderAdapter,
   createMockProviderRegistry,
 } from "./test.setup";
 
@@ -1203,5 +1206,189 @@ describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settle
     expect(state.leaseStatuses).toEqual(["released"]);
 
     await t.finishAllScheduledFunctions(vi.runAllTimers);
+  });
+});
+
+describe("Delayed Session cost re-settle after Provider metering catches up", () => {
+  afterEach(() => {
+    resetProviderRegistryForTests();
+    vi.useRealTimers();
+  });
+
+  async function bootAndClose(options: {
+    usage: (callNumber: number) => ProviderUsageSummary | null;
+    isByok?: boolean;
+  }) {
+    const usageCalls: Array<{ creds: unknown }> = [];
+    const mock = createMockProviderAdapter("instabox", { configured: true });
+    const adapter: SandboxProviderAdapter = {
+      ...mock.adapter,
+      async getUsageByRef(_ref, creds) {
+        usageCalls.push({ creds });
+        return options.usage(usageCalls.length);
+      },
+    };
+    setProviderRegistryForTests(createTestRegistry({ instabox: adapter }));
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const isByok = options.isByok ?? false;
+    const credentials = isByok
+      ? { instaboxApiKey: "ib_byok_test_key", byokOnly: true }
+      : undefined;
+    const plan = await t.mutation(internal.sessions.internalPlanAndCreateSession, {
+      source: "sdk",
+      providerId: "instabox",
+      ttlSeconds: 600,
+      isByok,
+      ...(isByok ? { byokProviders: ["instabox" as const] } : {}),
+      demoOnly: false,
+    });
+    await t.action(internal.sessionRunner.bootSession, {
+      sessionId: plan.sessionId,
+      candidateProviders: ["instabox"],
+      quickFallbackMs: null,
+      ttlSeconds: 600,
+      maxTtlSeconds: 14400,
+      skipReaper: true,
+      ...(credentials ? { credentials } : {}),
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    const closed = await t.action(internal.sessionRunner.closeOrKillSessionAction, {
+      sessionId: plan.sessionId,
+      mode: "close",
+      ...(credentials ? { credentials } : {}),
+    });
+    return { t, sessionId: plan.sessionId, closed, usageCalls };
+  }
+
+  async function pendingResettles(t: ReturnType<typeof createKubikConvexTest>) {
+    return await t.run(async (ctx) => {
+      const rows = await ctx.db.system.query("_scheduled_functions").collect();
+      return rows.filter(
+        (row) =>
+          row.name.includes("resettleSessionCost") &&
+          row.state.kind === "pending",
+      );
+    });
+  }
+
+  it("settles the exact cost once the Provider stops returning unknown usage after close", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-20T10:00:00.000Z"));
+    const { t, sessionId, closed } = await bootAndClose({
+      usage: (call) =>
+        call === 1
+          ? null
+          : {
+              costUsd: 0.000241,
+              exact: true,
+              vcpuSeconds: 13,
+              memGiBSeconds: 13,
+              runningSeconds: 13,
+              currency: "usd",
+            },
+    });
+    expect(closed.costSettled).toBe(false);
+    expect(closed.settledCostUsd).toBeNull();
+    expect(await pendingResettles(t)).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(90_000);
+    await t.finishInProgressScheduledFunctions();
+
+    const session = await t.query(internal.sessions.internalGetSession, { sessionId });
+    expect(session?.status).toBe("closed");
+    expect(session?.costUsd).toBe(0.000241);
+    expect(session?.settledCostUsd).toBe(0.000241);
+    expect(session?.costSettled).toBe(true);
+    expect(await pendingResettles(t)).toHaveLength(0);
+  });
+
+  it("stops after three re-settle attempts when usage never becomes exact and keeps the close-time estimate", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-20T11:00:00.000Z"));
+    const { t, sessionId, closed, usageCalls } = await bootAndClose({
+      usage: () => null,
+    });
+    expect(closed.costSettled).toBe(false);
+    expect(closed.costUsd).toBeGreaterThan(0);
+    expect(usageCalls).toHaveLength(1);
+
+    for (const delayMs of [90_000, 180_000, 360_000]) {
+      expect(await pendingResettles(t)).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(delayMs);
+      await t.finishInProgressScheduledFunctions();
+    }
+    expect(usageCalls).toHaveLength(4);
+    expect(await pendingResettles(t)).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    await t.finishInProgressScheduledFunctions();
+    expect(usageCalls).toHaveLength(4);
+    expect(usageCalls.every((call) => call.creds === undefined)).toBe(true);
+
+    const session = await t.query(internal.sessions.internalGetSession, { sessionId });
+    expect(session?.costUsd).toBe(closed.costUsd);
+    expect(session?.settledCostUsd).toBeNull();
+    expect(session?.costSettled).toBe(false);
+  });
+
+  it("never schedules a re-settle for a BYOK Session", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-20T12:00:00.000Z"));
+    const { t, closed, usageCalls } = await bootAndClose({
+      usage: () => null,
+      isByok: true,
+    });
+    expect(closed.status).toBe("closed");
+    expect(closed.costSettled).toBe(false);
+    expect(usageCalls).toHaveLength(1);
+    expect(await pendingResettles(t)).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    await t.finishInProgressScheduledFunctions();
+    expect(usageCalls).toHaveLength(1);
+  });
+
+  it("does not schedule a re-settle when the cost is already exact at close, and the delayed settlement is a no-op on settled or open Sessions", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-20T13:00:00.000Z"));
+    const { t, closed, usageCalls } = await bootAndClose({
+      usage: () => ({
+        costUsd: 0.000685,
+        exact: true,
+        runningSeconds: 37,
+        currency: "usd",
+      }),
+    });
+    expect(closed.costSettled).toBe(true);
+    expect(closed.settledCostUsd).toBe(0.000685);
+    expect(usageCalls).toHaveLength(1);
+    expect(await pendingResettles(t)).toHaveLength(0);
+
+    const { sessionId } = await t.run(async (ctx) => {
+      const row = await ctx.db.query("sessions").first();
+      return { sessionId: row!._id };
+    });
+    const applied = await t.mutation(
+      internal.sessions.internalApplyDelayedCostSettlement,
+      { sessionId, costUsd: 9.99 },
+    );
+    expect(applied).toBe(false);
+    const openPlan = await t.mutation(internal.sessions.internalPlanAndCreateSession, {
+      source: "sdk",
+      providerId: "instabox",
+      isByok: false,
+      demoOnly: false,
+    });
+    expect(
+      await t.mutation(internal.sessions.internalApplyDelayedCostSettlement, {
+        sessionId: openPlan.sessionId,
+        costUsd: 9.99,
+      }),
+    ).toBe(false);
+    const after = await t.query(internal.sessions.internalGetSession, { sessionId });
+    expect(after?.costUsd).toBe(0.000685);
+    expect(after?.settledCostUsd).toBe(0.000685);
   });
 });

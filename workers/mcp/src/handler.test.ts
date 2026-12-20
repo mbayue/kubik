@@ -424,4 +424,115 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
     expect(seenAuthHeaders[1]).toBe("Bearer kbk_worker_caller_b");
     expect(seenDaytonaByok[1]).toBe("dtn_caller_b_secret");
   });
+
+  it("forwards X-Kubik-Luxor-Key as a secret BYOK header and advertises it in CORS preflight", async () => {
+    const preflight = await handleMcpWorkerRequest(
+      new Request("https://mcp.kubik.my.id/", {
+        method: "OPTIONS",
+        headers: {
+          Host: "mcp.kubik.my.id",
+          Origin: "https://kubik.my.id",
+        },
+      }),
+      {
+        apiOrigin: API_ORIGIN,
+        allowedHosts: "mcp.kubik.my.id",
+        allowedOrigins: "mcp.kubik.my.id,kubik.my.id",
+      },
+    );
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-headers")).toContain(
+      "X-Kubik-Luxor-Key",
+    );
+
+    const seenLuxorHeaders: Array<string | null> = [];
+    const fetcherMock = vi.fn(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url;
+        const headers = new Headers(init?.headers);
+        seenLuxorHeaders.push(headers.get("x-kubik-luxor-key"));
+
+        if (url === "https://bold-caiman-375.convex.site/v1/sessions") {
+          return new Response(
+            JSON.stringify({
+              session: {
+                _id: "sess_worker_luxor",
+                _creationTime: 1,
+                source: "sdk",
+                visibility: "private",
+                status: "ready",
+                policyUsed: "fastest",
+                pinnedProvider: "luxor",
+                selectedProvider: "luxor",
+                isByok: true,
+                sandboxRef: "lx_worker_1",
+                bootMs: 300,
+                costUsd: 0,
+                settledCostUsd: null,
+                costSettled: false,
+                failureClass: null,
+                errorMessage: null,
+                cancelRequestedAt: null,
+                ttlSeconds: 3600,
+                ttlDeadlineAt: 1_700_003_600_000,
+                createdAt: 1,
+                readyAt: 301,
+                closedAt: null,
+              },
+              commands: [],
+              logs: [],
+              leases: [],
+              nextAfterSeq: 0,
+            }),
+            { status: 201, headers: { "Content-Type": "application/json" } },
+          );
+        }
+
+        return new Response(
+          JSON.stringify({
+            error: { code: "not_found", message: "missing", retryable: false },
+          }),
+          { status: 404, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    ) as unknown as typeof fetch;
+
+    const res = await handleMcpWorkerRequest(
+      new Request("https://mcp.kubik.my.id/", {
+        method: "POST",
+        headers: {
+          Host: "mcp.kubik.my.id",
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-11-25",
+          Authorization: "Bearer kbk_worker_luxor",
+          "X-Kubik-Luxor-Key": "lx_worker_secret",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "kubik_create_session",
+            arguments: { provider: "luxor", response_format: "json" },
+          },
+        }),
+      }),
+      { apiOrigin: API_ORIGIN, fetcher: fetcherMock },
+    );
+
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(body).toContain("sess_worker_luxor");
+    expect(body).not.toContain("lx_worker_secret");
+    expect(seenLuxorHeaders.length).toBeGreaterThan(0);
+    expect(
+      seenLuxorHeaders.every((header) => header === "lx_worker_secret"),
+    ).toBe(true);
+  });
 });

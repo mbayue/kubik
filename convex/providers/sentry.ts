@@ -4,7 +4,7 @@ import type { ProviderCredentials } from "./adapter";
 const REPORT_TIMEOUT_MS = 2_000;
 
 const SENSITIVE_KEY_PATTERN =
-  /api[-_]?key|token|secret|password|authorization|cookie|credential|byok|blaxel|daytona|instabox|boxd/i;
+  /api[-_]?key|token|secret|password|authorization|cookie|credential|byok|blaxel|daytona|instabox|boxd|luxor/i;
 
 const TAG_SECRET_KEY_PATTERN =
   /api[-_]?key|token|secret|password|authorization|cookie|credential/i;
@@ -61,6 +61,7 @@ function collectSecrets(credentials?: ProviderCredentials): string[] {
     credentials.blaxelWorkspace,
     credentials.instaboxApiKey,
     credentials.boxdApiKey,
+    credentials.luxorApiKey,
   ]
     .map((entry) => entry?.trim() ?? "")
     .filter((entry) => entry.length >= 4)
@@ -85,11 +86,11 @@ export function redactBackendText(
     "Bearer [REDACTED]",
   );
   scrubbed = scrubbed.replace(
-    /(?<![A-Za-z0-9])(?:kbk|dtn|bl|ibk|bxd)_[A-Za-z0-9._-]{3,}/g,
+    /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,})/g,
     "[REDACTED]",
   );
   scrubbed = scrubbed.replace(
-    /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|ownerSecret|apiKey|authorization|token|secret)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
+    /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|ownerSecret|apiKey|authorization|token|secret)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
     "$1[REDACTED]$3",
   );
   scrubbed = scrubbed.replace(
@@ -143,12 +144,16 @@ export function redactBackendRecord(
 }
 
 function createEventId(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
     return crypto.randomUUID().replace(/-/g, "");
   }
-  const part = () => Math.floor(Math.random() * 0xffffffff)
-    .toString(16)
-    .padStart(8, "0");
+  const part = () =>
+    Math.floor(Math.random() * 0xffffffff)
+      .toString(16)
+      .padStart(8, "0");
   return `${part()}${part()}${part()}${part()}`;
 }
 

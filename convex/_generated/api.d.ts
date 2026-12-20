@@ -23,6 +23,7 @@ import type * as providers_boxd from "../providers/boxd.js";
 import type * as providers_daytona from "../providers/daytona.js";
 import type * as providers_executor from "../providers/executor.js";
 import type * as providers_instabox from "../providers/instabox.js";
+import type * as providers_luxor from "../providers/luxor.js";
 import type * as providers_nodeRegistry from "../providers/nodeRegistry.js";
 import type * as providers_registry from "../providers/registry.js";
 import type * as providers_sentry from "../providers/sentry.js";
@@ -59,6 +60,7 @@ declare const fullApi: ApiFromModules<{
   "providers/daytona": typeof providers_daytona;
   "providers/executor": typeof providers_executor;
   "providers/instabox": typeof providers_instabox;
+  "providers/luxor": typeof providers_luxor;
   "providers/nodeRegistry": typeof providers_nodeRegistry;
   "providers/registry": typeof providers_registry;
   "providers/sentry": typeof providers_sentry;

@@ -5,6 +5,7 @@ import { createBlaxelAdapter } from "./blaxel";
 import { createBoxdAdapter } from "./boxd";
 import { createDaytonaAdapter } from "./daytona";
 import { createInstaboxAdapter } from "./instabox";
+import { createLuxorAdapter } from "./luxor";
 import { getTestOverrideRegistry } from "./registry";
 
 let cachedNodeRegistry: ProviderRegistry | null = null;
@@ -19,6 +20,7 @@ function getDefaultNodeRegistry(): ProviderRegistry {
     blaxel: createBlaxelAdapter(),
     instabox: createInstaboxAdapter(),
     boxd: createBoxdAdapter(),
+    luxor: createLuxorAdapter(),
   };
 
   return cachedNodeRegistry;

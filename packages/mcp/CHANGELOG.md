@@ -2,6 +2,11 @@
 
 All notable changes to `@kubik-dev/mcp` (`kubik-mcp-server`) are documented in this file.
 
+## Unreleased
+
+### Added
+- **Luxor Provider:** `kubik_*` tools, prompts, and `KUBIK_ROUTING_CHAIN` accept `luxor`; Remote and Worker BYOK forwarding supports `X-Kubik-Luxor-Key` and `KUBIK_BYOK_LUXOR_API_KEY`, with `LUXOR_API_KEY` for Standalone mode.
+
 ## 0.1.0 - 2026-12-18
 
 ### Added

@@ -23,7 +23,13 @@ export const DEFAULT_RACE_WAIT_TIMEOUT_MS = 120_000;
 export const DEFAULT_RACE_POLL_INTERVAL_MS = 500;
 
 /** Supported cloud sandbox Providers. */
-export const PROVIDER_IDS = ["daytona", "blaxel", "instabox", "boxd"] as const;
+export const PROVIDER_IDS = [
+  "daytona",
+  "blaxel",
+  "instabox",
+  "boxd",
+  "luxor",
+] as const;
 
 /** Supported workspace Routing Policies. */
 export const ROUTING_POLICIES = [

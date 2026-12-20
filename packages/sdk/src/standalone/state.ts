@@ -150,7 +150,13 @@ export function createStandaloneState(opts: {
   faults?: Partial<Record<ProviderId, StandaloneProviderFault>>;
 }): StandaloneState {
   const env = opts.env ?? getDefaultProcessEnv();
-  const providerOrder: ProviderId[] = ["daytona", "blaxel", "instabox", "boxd"];
+  const providerOrder: ProviderId[] = [
+    "daytona",
+    "blaxel",
+    "instabox",
+    "boxd",
+    "luxor",
+  ];
   const metrics = new Map<ProviderId, ProviderRuntimeMetrics>();
   let idCounter = 0;
 
@@ -199,6 +205,7 @@ export function createStandaloneState(opts: {
     }
     if (override.instaboxApiKey?.trim()) unlocked.push("instabox");
     if (override.boxdApiKey?.trim()) unlocked.push("boxd");
+    if (override.luxorApiKey?.trim()) unlocked.push("luxor");
     return unlocked;
   }
 

@@ -38,6 +38,7 @@ type Env = {
   readonly DAILY_BUDGET_CAP_USD: string | undefined;
   readonly DAYTONA_API_KEY: string | undefined;
   readonly INSTABOX_API_KEY: string | undefined;
+  readonly LUXOR_API_KEY: string | undefined;
   readonly MAX_ACTIVE_REAL_SESSIONS: string | undefined;
   readonly SENTRY_DSN: string | undefined;
   readonly SENTRY_ENVIRONMENT: string | undefined;

@@ -5,6 +5,7 @@ export const providerIdValidator = v.union(
   v.literal("blaxel"),
   v.literal("instabox"),
   v.literal("boxd"),
+  v.literal("luxor"),
 );
 
 export const providerKindValidator = v.literal("real");
@@ -134,6 +135,7 @@ export const providerCredentialsArgValidator = v.object({
   instaboxApiKey: v.optional(v.string()),
   boxdApiKey: v.optional(v.string()),
   boxdRegion: v.optional(v.string()),
+  luxorApiKey: v.optional(v.string()),
   byokOnly: v.optional(v.boolean()),
 });
 

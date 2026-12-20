@@ -28,7 +28,7 @@ export function registerProviderTools(
     "kubik_list_providers",
     {
       title: "List Kubik Providers",
-      description: `List all supported Kubik cloud sandbox Providers (daytona, blaxel, instabox, boxd) with current health status, billing model, hourly pricing, median boot/exec latency, active Sandbox Leases, Cooldown state, and capabilities.
+      description: `List all supported Kubik cloud sandbox Providers (daytona, blaxel, instabox, boxd, luxor) with current health status, billing model, hourly pricing, median boot/exec latency, active Sandbox Leases, Cooldown state, and capabilities.
 
 Use this before pinning a Provider or when diagnosing why a Run or Session failed with no eligible Provider.`,
       inputSchema: z.strictObject({

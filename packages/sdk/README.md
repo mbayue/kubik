@@ -1,6 +1,6 @@
 # @kubik-dev/sdk
 
-Unified cloud sandbox router, parallel provider race runner, and 1h+ stateful session SDK across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), and [Boxd](https://boxd.sh/).
+Unified cloud sandbox router, parallel provider race runner, and 1h+ stateful session SDK across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), [Boxd](https://boxd.sh/), and [Luxor](https://luxor.ai/).
 
 Use `createKubikClient(...)` in either mode with the exact same interface:
 
@@ -18,8 +18,10 @@ bun add @kubik-dev/sdk
 In **Remote mode**, no extra packages are needed, and browser or edge workers can import from `@kubik-dev/sdk/remote` to exclude standalone adapter code from their bundle. In **Standalone mode** (import from `@kubik-dev/sdk` or `@kubik-dev/sdk/standalone`), install the official SDK(s) for the cloud providers you enable:
 
 ```bash
-npm install @daytonaio/sdk @blaxel/core @insforge/instabox-sdk @boxd-sh/sdk
+npm install @daytonaio/sdk @blaxel/core @insforge/instabox-sdk @boxd-sh/sdk @luxorai/sandbox
 ```
+
+`@luxorai/sandbox` requires Node 22+ or Bun.
 
 ### Package Entrypoints
 
@@ -28,7 +30,7 @@ npm install @daytonaio/sdk @blaxel/core @insforge/instabox-sdk @boxd-sh/sdk
 
 ## Quick Start: Standalone Mode (No Convex)
 
-Set provider keys in the environment (`DAYTONA_API_KEY`, `BL_API_KEY` + `BL_WORKSPACE`, `INSTABOX_API_KEY`, `BOXD_API_KEY`) or pass them via `credentials`:
+Set provider keys in the environment (`DAYTONA_API_KEY`, `BL_API_KEY` + `BL_WORKSPACE`, `INSTABOX_API_KEY`, `BOXD_API_KEY`, `LUXOR_API_KEY`) or pass them via `credentials`:
 
 ```ts
 import { createKubikClient } from "@kubik-dev/sdk";
@@ -38,6 +40,7 @@ await using kubik = createKubikClient({
   credentials: {
     daytonaApiKey: process.env.DAYTONA_API_KEY,
     instaboxApiKey: process.env.INSTABOX_API_KEY,
+    luxorApiKey: process.env.LUXOR_API_KEY,
   },
 });
 
@@ -74,6 +77,10 @@ Outside loopback hosts (`localhost`, `127.0.0.1`, `::1`), remote mode requires `
 ## Stateful Sessions, Files & Parallel Races
 
 > Write session files and working directories under `/tmp/...` (for example `/tmp/app`), because providers such as InstaBox run sandboxes as non-root `uid=1000(user)`.
+
+> A Luxor workspace that has never purchased credits can only reach common developer services, so commands that download from other hosts fail there.
+
+Remote sessions accept per-request BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key` + `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Luxor-Key`) or the `byok` option.
 
 ```ts
 // Auto-closes remote sandboxes on block exit via Symbol.asyncDispose

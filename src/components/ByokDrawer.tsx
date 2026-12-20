@@ -14,6 +14,7 @@ const BYOK_PROVIDER_LABELS: Record<ByokProviderId, string> = {
   blaxel: "Blaxel (BYOK)",
   instabox: "InstaBox (BYOK)",
   boxd: "Boxd (BYOK)",
+  luxor: "Luxor (BYOK)",
 };
 
 export interface ByokDrawerProps {
@@ -36,6 +37,7 @@ function ByokDrawerPanel({
   const instaboxKeyId = useId();
   const boxdKeyId = useId();
   const boxdRegionId = useId();
+  const luxorKeyId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const firstInputRef = useRef<HTMLInputElement | null>(null);
   const onCloseRef = useRef(onClose);
@@ -54,6 +56,7 @@ function ByokDrawerPanel({
   );
   const [boxdApiKey, setBoxdApiKey] = useState(credentials.boxdApiKey ?? "");
   const [boxdRegion, setBoxdRegion] = useState(credentials.boxdRegion ?? "");
+  const [luxorApiKey, setLuxorApiKey] = useState(credentials.luxorApiKey ?? "");
   const clearConfirm = useConfirmWindow<true>({
     resetMs: 5000,
     getFallbackFocus: () => firstInputRef.current,
@@ -140,6 +143,7 @@ function ByokDrawerPanel({
     instaboxApiKey: instaboxApiKey.trim() || undefined,
     boxdApiKey: boxdApiKey.trim() || undefined,
     boxdRegion: boxdRegion.trim() || undefined,
+    luxorApiKey: luxorApiKey.trim() || undefined,
   };
   const draftActive = getActiveByokProviders(draftCreds);
   const hasAnyDraftOrSaved = Boolean(
@@ -149,6 +153,7 @@ function ByokDrawerPanel({
       instaboxApiKey.trim() ||
       boxdApiKey.trim() ||
       boxdRegion.trim() ||
+      luxorApiKey.trim() ||
       Object.values(credentials).some((val) => Boolean(val?.trim())),
   );
   const partialBlaxel =
@@ -173,6 +178,7 @@ function ByokDrawerPanel({
     setInstaboxApiKey("");
     setBoxdApiKey("");
     setBoxdRegion("");
+    setLuxorApiKey("");
     clearConfirm.cancel();
     onClear();
   }
@@ -410,6 +416,30 @@ function ByokDrawerPanel({
                     className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
                   />
                 </div>
+              </div>
+
+              <div className="flex flex-col gap-1.5 border-t border-[var(--core-line)] pt-4">
+                <label
+                  htmlFor={luxorKeyId}
+                  className="flex items-center justify-between text-xs font-medium text-[var(--core-fg)]"
+                >
+                  <span>Luxor API key</span>
+                  <span className="font-mono text-[var(--core-mute)]">
+                    LUXOR_API_KEY
+                  </span>
+                </label>
+                <Input
+                  id={luxorKeyId}
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={luxorApiKey}
+                  onChange={(event) => {
+                    updateField(setLuxorApiKey, event.target.value);
+                  }}
+                  placeholder="lx_…"
+                  className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
+                />
               </div>
             </div>
           </div>

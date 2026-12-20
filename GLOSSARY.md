@@ -5,7 +5,7 @@ Real-time sandbox routing, side-by-side provider racing, and live execution Miss
 ## Language
 
 **Provider**:
-A cloud sandbox backend capable of creating an isolated execution environment, running commands, streaming output, and tearing the environment down (`daytona`, `blaxel`, `instabox`, or `boxd`), with optional per-workspace `$0` pre-call fault injection (`providerFaults`) for failover testing.
+A cloud sandbox backend capable of creating an isolated execution environment, running commands, streaming output, and tearing the environment down (`daytona`, `blaxel`, `instabox`, `boxd`, or `luxor`), with optional per-workspace `$0` pre-call fault injection (`providerFaults`) for failover testing.
 _Avoid_: Backend, vendor, runner, lane (except when referring to a Race's visual column)
 
 **Run**:

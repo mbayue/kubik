@@ -43,6 +43,11 @@ const POLL_BACKOFF_MID_MS = 5_000;
 const POLL_BACKOFF_MAX_MS = 10_000;
 const MAX_DETACHED_POLL_SLICE_BYTES = 256 * 1024;
 const MAX_CONSECUTIVE_POLL_FAILURES = 6;
+/**
+ * Delays before each post-close cost re-read. Some Providers (Luxor) report
+ * usage as still accruing with nothing billed for about a minute after close.
+ */
+const COST_RESETTLE_DELAYS_MS = [90_000, 180_000, 360_000] as const;
 const textEncoder = new TextEncoder();
 
 export function nextAdaptivePollIntervalMs(
@@ -66,6 +71,7 @@ function toProviderCredentials(
     instaboxApiKey?: string;
     boxdApiKey?: string;
     boxdRegion?: string;
+    luxorApiKey?: string;
     byokOnly?: boolean;
   },
 ): ProviderCredentials | undefined {
@@ -77,6 +83,7 @@ function toProviderCredentials(
     instaboxApiKey: input.instaboxApiKey?.trim() || undefined,
     boxdApiKey: input.boxdApiKey?.trim() || undefined,
     boxdRegion: input.boxdRegion?.trim() || undefined,
+    luxorApiKey: input.luxorApiKey?.trim() || undefined,
     byokOnly: input.byokOnly ?? true,
   };
 }
@@ -1136,6 +1143,7 @@ async function performRemoteTeardownAndSettle(
     createdAt: number;
     finalStatus: "closed" | "killed";
     creds?: ProviderCredentials;
+    isByok?: boolean;
   },
 ): Promise<{
   costUsd: number;
@@ -1206,6 +1214,21 @@ async function performRemoteTeardownAndSettle(
       ? { errorMessage: "Remote teardown scheduled for retry via action retrier" }
       : {}),
   });
+
+  // BYOK keys are request-scoped: never re-read usage for BYOK Sessions from the
+  // scheduler, which only has the shared env credentials.
+  if (
+    !costSettled &&
+    !args.isByok &&
+    !args.creds &&
+    typeof adapter.getUsageByRef === "function"
+  ) {
+    await ctx.scheduler.runAfter(
+      COST_RESETTLE_DELAYS_MS[0],
+      internal.sessionRunner.resettleSessionCost,
+      { sessionId: args.sessionId, attempt: 1 },
+    );
+  }
 
   return {
     costUsd: finalCostUsd,
@@ -1285,6 +1308,7 @@ export const closeOrKillSessionAction = internalAction({
       createdAt: began.createdAt,
       finalStatus,
       creds,
+      isByok: began.isByok,
     });
 
     return {
@@ -1307,6 +1331,72 @@ export const teardownAndSettleSession = internalAction({
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
     await performRemoteTeardownAndSettle(ctx, args);
+    return null;
+  },
+});
+
+/**
+ * Re-reads a closed Session's Provider usage with the shared env credentials
+ * and settles the exact cost once the Provider reports it. Reschedules itself
+ * with backoff up to COST_RESETTLE_DELAYS_MS.length attempts, then stops.
+ * Never throws: usage endpoints can lag or fail transiently.
+ */
+export const resettleSessionCost = internalAction({
+  args: {
+    sessionId: v.id("sessions"),
+    attempt: v.number(),
+  },
+  returns: v.null(),
+  handler: async (ctx, args): Promise<null> => {
+    try {
+      const session = await ctx.runQuery(internal.sessions.internalGetSession, {
+        sessionId: args.sessionId,
+      });
+      if (
+        !session ||
+        session.isByok ||
+        session.costSettled ||
+        (session.status !== "closed" && session.status !== "killed") ||
+        !session.selectedProvider ||
+        !session.sandboxRef
+      ) {
+        return null;
+      }
+      const adapter = getNodeProviderAdapter(session.selectedProvider);
+      if (typeof adapter.getUsageByRef !== "function") return null;
+
+      let exactCostUsd: number | null = null;
+      try {
+        const usage = await adapter.getUsageByRef(session.sandboxRef);
+        if (
+          usage?.exact &&
+          typeof usage.costUsd === "number" &&
+          Number.isFinite(usage.costUsd)
+        ) {
+          exactCostUsd = usage.costUsd;
+        }
+      } catch {
+        // Usage still lagging or temporarily unavailable; retry below.
+      }
+
+      if (exactCostUsd !== null) {
+        await ctx.runMutation(
+          internal.sessions.internalApplyDelayedCostSettlement,
+          { sessionId: args.sessionId, costUsd: exactCostUsd },
+        );
+        return null;
+      }
+
+      if (args.attempt < COST_RESETTLE_DELAYS_MS.length) {
+        await ctx.scheduler.runAfter(
+          COST_RESETTLE_DELAYS_MS[args.attempt],
+          internal.sessionRunner.resettleSessionCost,
+          { sessionId: args.sessionId, attempt: args.attempt + 1 },
+        );
+      }
+    } catch {
+      // Best effort: the Session keeps its close-time estimate.
+    }
     return null;
   },
 });

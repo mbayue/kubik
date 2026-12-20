@@ -94,6 +94,7 @@ function makeMockRegistry(
     blaxel: makeAdapter("blaxel"),
     instabox: makeAdapter("instabox"),
     boxd: makeAdapter("boxd"),
+    luxor: makeAdapter("luxor"),
   };
 
   return { adapters, createCalls, killCalls };
@@ -107,7 +108,8 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
   it("enters standalone mode when baseUrl/apiKey are omitted and still validates partial remote options", async () => {
     const standalone = createKubikClient({ env: {} });
     const providers = await standalone.providers();
-    expect(providers).toHaveLength(4);
+    expect(providers).toHaveLength(5);
+    expect(providers.map((p) => p.providerId)).toContain("luxor");
     expect(providers.every((p) => p.status === "unconfigured")).toBe(true);
 
     const preview = await standalone.routePreview();
@@ -115,7 +117,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     expect(preview.reason).toBe("No configured providers available");
 
     const zeroArgs = createKubikClient();
-    expect(await zeroArgs.providers()).toHaveLength(4);
+    expect(await zeroArgs.providers()).toHaveLength(5);
 
     // Passing only baseUrl or only apiKey still routes through remote validation.
     expect(() =>
@@ -831,7 +833,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
 
     const standalone = createStandaloneClient({ env: {} });
     const list = await standalone.providers();
-    expect(list).toHaveLength(4);
+    expect(list).toHaveLength(5);
     expect(list.every((p) => p.status === "unconfigured")).toBe(true);
     expect(DEFAULT_REQUEST_TIMEOUT_MS).toBe(30_000);
     expect(DEFAULT_POLL_INTERVAL_MS).toBe(200);

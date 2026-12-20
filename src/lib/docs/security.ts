@@ -68,7 +68,7 @@ export function getSecurityDocPage(): DocPage {
             items: [
               {
                 label: "Sentry BYOK & ownerSecret scrubbing",
-                text: "Frontend beforeSend/beforeBreadcrumb (src/lib/sentry.ts) and Convex server Envelopes (convex/providers/sentry.ts) strip kbk_*, dtn_*, bl_*, ibk_*, bxd_*, Authorization: Bearer headers, BYOK keys, and ownerSecret values while preserving safe metadata tags.",
+                text: "Frontend beforeSend/beforeBreadcrumb (src/lib/sentry.ts) and Convex server Envelopes (convex/providers/sentry.ts) strip kbk_*, dtn_*, bl_*, ibk_*, bxd_*, lx_*, tk_*, Authorization: Bearer headers, BYOK keys, and ownerSecret values while preserving safe metadata tags.",
               },
               {
                 label: "HTTP & CSP headers",
@@ -95,6 +95,7 @@ export function getSecurityDocPage(): DocPage {
               ["BL_API_KEY / BL_WORKSPACE / BL_REGION", "Convex env", "Optional", "Shared Blaxel credentials (region optional)"],
               ["INSTABOX_API_KEY", "Convex env", "Optional", "Shared server credential for InstaBox"],
               ["BOXD_API_KEY / BOXD_REGION", "Convex env", "Optional", "Shared Boxd credentials (region optional)"],
+              ["LUXOR_API_KEY", "Convex env", "Optional", "Shared server credential for Luxor (@luxorai/sandbox); per-request BYOK uses X-Kubik-Luxor-Key"],
               ["DAILY_BUDGET_CAP_USD", "Convex env", "Optional", "Overrides shared Runs USD cap (default 2.00)"],
               ["SESSION_DAILY_BUDGET_CAP_USD", "Convex env", "Optional", "Overrides shared Sessions USD cap (default 5.00)"],
               ["SESSION_MAX_TTL_SECONDS", "Convex env", "Optional", "Max session TTL clamp (default 14400, max 86400)"],

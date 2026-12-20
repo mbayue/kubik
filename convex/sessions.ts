@@ -1551,6 +1551,41 @@ export const internalFinalizeSession = internalMutation({
   },
 });
 
+/**
+ * Applies an exact Provider cost that arrived after close (Provider metering
+ * can lag teardown). Idempotent: no-op unless the Session is closed or killed
+ * and still unsettled. Daily spend stays as recorded at finalize time.
+ */
+export const internalApplyDelayedCostSettlement = internalMutation({
+  args: {
+    sessionId: v.id("sessions"),
+    costUsd: v.number(),
+  },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const session = await ctx.db.get("sessions", args.sessionId);
+    if (!session) return false;
+    if (session.status !== "closed" && session.status !== "killed") {
+      return false;
+    }
+    if (session.costSettled) return false;
+
+    await ctx.db.patch("sessions", args.sessionId, {
+      costUsd: args.costUsd,
+      settledCostUsd: args.costUsd,
+      costSettled: true,
+    });
+    await appendSingleSessionLog(ctx, {
+      sessionId: args.sessionId,
+      commandId: null,
+      stream: "system",
+      text: `Session cost settled at $${args.costUsd.toFixed(6)} (exact usage, reported after close)`,
+      ts: Date.now(),
+    });
+    return true;
+  },
+});
+
 export const internalEnqueueKillRetry = internalMutation({
   args: {
     providerId: providerIdValidator,
