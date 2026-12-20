@@ -70,7 +70,11 @@ async function runBoundedShutdown(
       client
         .closeAll()
         .then((res) => {
-          if (res.closedSessions > 0 || res.killedRuns > 0 || res.errors.length > 0) {
+          if (
+            res.closedSessions > 0 ||
+            res.killedRuns > 0 ||
+            res.errors.length > 0
+          ) {
             logStderr(
               `Shutdown teardown closedSessions=${res.closedSessions} killedRuns=${res.killedRuns} errors=${res.errors.length}`,
               knownSecrets,
@@ -176,7 +180,9 @@ async function runCli(): Promise<void> {
   }
 
   if (!sharedClient) {
-    throw new Error("Kubik client could not be initialized for stdio transport");
+    throw new Error(
+      "Kubik client could not be initialized for stdio transport",
+    );
   }
 
   const stdioHandle = serveStdio(
@@ -189,10 +195,7 @@ async function runCli(): Promise<void> {
       }),
     {
       onerror: (error) => {
-        logStderr(
-          `MCP stdio error: ${error.message}`,
-          config.knownSecrets,
-        );
+        logStderr(`MCP stdio error: ${error.message}`, config.knownSecrets);
       },
     },
   );
@@ -203,8 +206,7 @@ async function runCli(): Promise<void> {
   process.stdin.once("end", () => void triggerShutdown(closeStdio, 0));
   process.stdin.once("close", () => void triggerShutdown(closeStdio, 0));
 
-  const targetNote =
-    config.mode === "remote" ? ` -> ${config.baseUrl}` : "";
+  const targetNote = config.mode === "remote" ? ` -> ${config.baseUrl}` : "";
   logStderr(
     `${SERVER_NAME} v${SERVER_VERSION} (${config.mode}${targetNote}) running on stdio`,
     config.knownSecrets,

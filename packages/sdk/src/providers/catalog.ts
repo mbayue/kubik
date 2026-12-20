@@ -92,7 +92,7 @@ export function isProviderConfiguredWithEnv(
   if (id === "daytona") {
     return Boolean(
       creds?.daytonaApiKey?.trim() ||
-        (!creds?.byokOnly && env.DAYTONA_API_KEY?.trim()),
+      (!creds?.byokOnly && env.DAYTONA_API_KEY?.trim()),
     );
   }
   if (id === "blaxel") {
@@ -107,13 +107,13 @@ export function isProviderConfiguredWithEnv(
   if (id === "instabox") {
     return Boolean(
       creds?.instaboxApiKey?.trim() ||
-        (!creds?.byokOnly && env.INSTABOX_API_KEY?.trim()),
+      (!creds?.byokOnly && env.INSTABOX_API_KEY?.trim()),
     );
   }
   if (id === "luxor") {
     return Boolean(
       creds?.luxorApiKey?.trim() ||
-        (!creds?.byokOnly && env.LUXOR_API_KEY?.trim()),
+      (!creds?.byokOnly && env.LUXOR_API_KEY?.trim()),
     );
   }
   return Boolean(

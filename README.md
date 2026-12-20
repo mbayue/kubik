@@ -1,18 +1,18 @@
 <div align="center">
   <img src="public/kubik.svg" width="64" height="64" alt="Kubik logo" />
 
-  # Kubik
+# Kubik
 
-  *One command. Any sandbox. Real-time sandbox router, race playground, 1h+ stateful sessions, and Mission Control on Convex.*
+_One command. Any sandbox. Real-time sandbox router, race playground, 1h+ stateful sessions, and Mission Control on Convex._
 
-  [![CI](https://img.shields.io/github/actions/workflow/status/mbayue/kubik/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/mbayue/kubik/actions/workflows/ci.yml)
-  [![npm](https://img.shields.io/npm/v/%40kubik-dev%2Fsdk?style=flat-square&label=%40kubik-dev%2Fsdk&color=193FDE)](https://www.npmjs.com/package/@kubik-dev/sdk)
-  [![Convex](https://img.shields.io/badge/Convex-1.51-ff5f00?style=flat-square)](https://www.convex.dev/)
-  [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-  [![Bun](https://img.shields.io/badge/Bun-workspaces-14151a?style=flat-square&logo=bun&logoColor=white)](https://bun.sh/)
-  [![License](https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square)](LICENSE.txt)
+[![CI](https://img.shields.io/github/actions/workflow/status/mbayue/kubik/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/mbayue/kubik/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/%40kubik-dev%2Fsdk?style=flat-square&label=%40kubik-dev%2Fsdk&color=193FDE)](https://www.npmjs.com/package/@kubik-dev/sdk)
+[![Convex](https://img.shields.io/badge/Convex-1.51-ff5f00?style=flat-square)](https://www.convex.dev/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![Bun](https://img.shields.io/badge/Bun-workspaces-14151a?style=flat-square&logo=bun&logoColor=white)](https://bun.sh/)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square)](LICENSE.txt)
 
-  [Live App](https://kubik.my.id) · [Overview](#overview) · [Architecture](#architecture) · [Providers](#providers) · [Quick Start](#quick-start) · [HTTP API & SDK](#http-api--kubik-devsdk) · [Configuration](#configuration) · [Deployment](#deployment)
+[Live App](https://kubik.my.id) · [Overview](#overview) · [Architecture](#architecture) · [Providers](#providers) · [Quick Start](#quick-start) · [HTTP API & SDK](#http-api--kubik-devsdk) · [Configuration](#configuration) · [Deployment](#deployment)
 </div>
 
 <br />
@@ -26,13 +26,13 @@ Kubik is a multi-provider cloud sandbox router and operational console built on 
 
 ### Five-route web console
 
-| Route | View | Purpose |
-| --- | --- | --- |
-| `/` | Landing Workbench | Hero command prompt, live reactive Route Preview, collapsible stream output, and halftone sculpture |
-| `/console` | Mission Control | 5-provider fleet grid, `$0` pre-call fault toggles, Routing Policy bar, and live Runs/Sessions inspector |
-| `/race` | Race Playground | Parallel 2-to-4 provider command races with boot-vs-command timing bars and 1-click policy promotion |
-| `/routing` | Routing & SDK | Live candidate ranking readout, `kbk_` API key manager, operator CLI snippet, and `@kubik-dev/sdk` quickstarts |
-| `/docs/*` | Developer Docs | Searchable 8-guide reference covering Quickstart, Routing, Providers & BYOK, Sessions, `/v1/*` API, SDK, MCP, and Security |
+| Route      | View              | Purpose                                                                                                                    |
+| ---------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `/`        | Landing Workbench | Hero command prompt, live reactive Route Preview, collapsible stream output, and halftone sculpture                        |
+| `/console` | Mission Control   | 5-provider fleet grid, `$0` pre-call fault toggles, Routing Policy bar, and live Runs/Sessions inspector                   |
+| `/race`    | Race Playground   | Parallel 2-to-4 provider command races with boot-vs-command timing bars and 1-click policy promotion                       |
+| `/routing` | Routing & SDK     | Live candidate ranking readout, `kbk_` API key manager, operator CLI snippet, and `@kubik-dev/sdk` quickstarts             |
+| `/docs/*`  | Developer Docs    | Searchable 8-guide reference covering Quickstart, Routing, Providers & BYOK, Sessions, `/v1/*` API, SDK, MCP, and Security |
 
 ### Core platform guarantees
 
@@ -72,13 +72,13 @@ flowchart LR
 
 Kubik ships zero runtime simulators; every Run, Race, and Session executes on live cloud infrastructure behind `SandboxProviderAdapter`:
 
-| Provider ID | Official SDK | Default VM | Rate & Billing Model | Capabilities | Adapter |
-| --- | --- | --- | --- | --- | --- |
-| `daytona` | `@daytonaio/sdk` | 1 vCPU / 1 GB | `$0.0666/hr` (allocated) | `ports`, `pause`, `custom-image`, `background` | [`daytona.ts`](convex/providers/daytona.ts) |
-| `blaxel` | `@blaxel/core` | 1 vCPU / 2 GB | `$0.0830/hr` (allocated) | `ports`, `custom-image`, `background` | [`blaxel.ts`](convex/providers/blaxel.ts) |
-| `instabox` | `@insforge/instabox-sdk` | 4 vCPU / 8 GB | `$0.0340/hr` (allocated) | `ports`, `pause`, `background`, `custom-image`, `gpu` | [`instabox.ts`](convex/providers/instabox.ts) |
-| `boxd` | `@boxd-sh/sdk` | 2 vCPU / 8 GB | `$0.2060/hr` (active-cpu) | `ports`, `pause`, `background`, `custom-image` | [`boxd.ts`](convex/providers/boxd.ts) |
-| `luxor` | `@luxorai/sandbox` | 1 vCPU / 1 GB | `$0.0666/hr` (allocated) | `pause`, `background`, `custom-image` | [`luxor.ts`](convex/providers/luxor.ts) |
+| Provider ID | Official SDK             | Default VM    | Rate & Billing Model      | Capabilities                                          | Adapter                                       |
+| ----------- | ------------------------ | ------------- | ------------------------- | ----------------------------------------------------- | --------------------------------------------- |
+| `daytona`   | `@daytonaio/sdk`         | 1 vCPU / 1 GB | `$0.0666/hr` (allocated)  | `ports`, `pause`, `custom-image`, `background`        | [`daytona.ts`](convex/providers/daytona.ts)   |
+| `blaxel`    | `@blaxel/core`           | 1 vCPU / 2 GB | `$0.0830/hr` (allocated)  | `ports`, `custom-image`, `background`                 | [`blaxel.ts`](convex/providers/blaxel.ts)     |
+| `instabox`  | `@insforge/instabox-sdk` | 4 vCPU / 8 GB | `$0.0340/hr` (allocated)  | `ports`, `pause`, `background`, `custom-image`, `gpu` | [`instabox.ts`](convex/providers/instabox.ts) |
+| `boxd`      | `@boxd-sh/sdk`           | 2 vCPU / 8 GB | `$0.2060/hr` (active-cpu) | `ports`, `pause`, `background`, `custom-image`        | [`boxd.ts`](convex/providers/boxd.ts)         |
+| `luxor`     | `@luxorai/sandbox`       | 1 vCPU / 1 GB | `$0.0666/hr` (allocated)  | `pause`, `background`, `custom-image`                 | [`luxor.ts`](convex/providers/luxor.ts)       |
 
 A Luxor workspace that has never purchased credits can only reach common developer services, so commands that download from other hosts fail there.
 
@@ -216,22 +216,22 @@ See [`packages/mcp/README.md`](packages/mcp/README.md) for client configs, multi
 
 See [`.env.example`](.env.example) (frontend) and [`.env.convex.example`](.env.convex.example) (Convex server environment).
 
-| Variable | Scope | Required | Default / Purpose |
-| --- | --- | --- | --- |
-| `VITE_CONVEX_URL` | Frontend | Yes | Convex WebSocket and query/mutation origin |
-| `VITE_CONVEX_SITE_URL` | Frontend | Optional | Convex HTTP Actions origin (`/v1/*` snippets and `/docs` examples) |
-| `VITE_SENTRY_DSN` | Frontend | Optional | Enables redacted `@sentry/react` error boundary capture |
-| `VITE_SENTRY_ENVIRONMENT` | Frontend | Optional | Frontend Sentry environment label |
-| `DAYTONA_API_KEY` | Convex env | Optional | Shared server credential for Daytona |
-| `BL_API_KEY`, `BL_WORKSPACE`, `BL_REGION` | Convex env | Optional | Shared server credentials for Blaxel (`region` optional) |
-| `INSTABOX_API_KEY` | Convex env | Optional | Shared server credential for InstaBox |
-| `BOXD_API_KEY`, `BOXD_REGION` | Convex env | Optional | Shared server credentials for Boxd (`region` optional) |
-| `LUXOR_API_KEY` | Convex env | Optional | Shared server credential for Luxor (per-request BYOK header `X-Kubik-Luxor-Key`) |
-| `DAILY_BUDGET_CAP_USD` | Convex env | Optional | `2.00`: shared daily USD cap for ephemeral Runs |
-| `SESSION_DAILY_BUDGET_CAP_USD` | Convex env | Optional | `5.00`: shared daily USD cap for stateful Sessions |
-| `SESSION_MAX_TTL_SECONDS` | Convex env | Optional | `14400` (4h): Session TTL clamp ceiling (hard cap `86400`s) |
-| `MAX_ACTIVE_REAL_SESSIONS` | Convex env | Optional | `3` (max `50`): concurrent shared real-provider Sessions limit |
-| `SENTRY_DSN`, `SENTRY_ENVIRONMENT` | Convex env | Optional | Enables scrubbed Node action Envelope telemetry |
+| Variable                                  | Scope      | Required | Default / Purpose                                                                |
+| ----------------------------------------- | ---------- | -------- | -------------------------------------------------------------------------------- |
+| `VITE_CONVEX_URL`                         | Frontend   | Yes      | Convex WebSocket and query/mutation origin                                       |
+| `VITE_CONVEX_SITE_URL`                    | Frontend   | Optional | Convex HTTP Actions origin (`/v1/*` snippets and `/docs` examples)               |
+| `VITE_SENTRY_DSN`                         | Frontend   | Optional | Enables redacted `@sentry/react` error boundary capture                          |
+| `VITE_SENTRY_ENVIRONMENT`                 | Frontend   | Optional | Frontend Sentry environment label                                                |
+| `DAYTONA_API_KEY`                         | Convex env | Optional | Shared server credential for Daytona                                             |
+| `BL_API_KEY`, `BL_WORKSPACE`, `BL_REGION` | Convex env | Optional | Shared server credentials for Blaxel (`region` optional)                         |
+| `INSTABOX_API_KEY`                        | Convex env | Optional | Shared server credential for InstaBox                                            |
+| `BOXD_API_KEY`, `BOXD_REGION`             | Convex env | Optional | Shared server credentials for Boxd (`region` optional)                           |
+| `LUXOR_API_KEY`                           | Convex env | Optional | Shared server credential for Luxor (per-request BYOK header `X-Kubik-Luxor-Key`) |
+| `DAILY_BUDGET_CAP_USD`                    | Convex env | Optional | `2.00`: shared daily USD cap for ephemeral Runs                                  |
+| `SESSION_DAILY_BUDGET_CAP_USD`            | Convex env | Optional | `5.00`: shared daily USD cap for stateful Sessions                               |
+| `SESSION_MAX_TTL_SECONDS`                 | Convex env | Optional | `14400` (4h): Session TTL clamp ceiling (hard cap `86400`s)                      |
+| `MAX_ACTIVE_REAL_SESSIONS`                | Convex env | Optional | `3` (max `50`): concurrent shared real-provider Sessions limit                   |
+| `SENTRY_DSN`, `SENTRY_ENVIRONMENT`        | Convex env | Optional | Enables scrubbed Node action Envelope telemetry                                  |
 
 > [!IMPORTANT]
 > Both frontend ([`src/lib/sentry.ts`](src/lib/sentry.ts)) and server ([`convex/providers/sentry.ts`](convex/providers/sentry.ts)) Sentry hooks scrub BYOK credentials, `ownerSecret`, `kbk_*`, `dtn_*`, `bl_*`, `ibk_*`, `bxd_*`, `lx_*`, `tk_*`, and `Authorization: Bearer ...` headers before events leave the process.

@@ -21,11 +21,7 @@ export function createProgressReporter(
   let lastChunkAt = 0;
 
   return {
-    report(
-      message: string,
-      total?: number,
-      explicitProgress?: number,
-    ): void {
+    report(message: string, total?: number, explicitProgress?: number): void {
       if (token === undefined) {
         return;
       }

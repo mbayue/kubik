@@ -26,7 +26,10 @@ describe("@kubik-dev/sdk createKubikClient", () => {
       createKubikClient({ baseUrl: "https://kubik.example", apiKey: "  " }),
     ).toThrow();
     expect(() =>
-      createKubikClient({ baseUrl: "http://kubik.example", apiKey: "kbk_test" }),
+      createKubikClient({
+        baseUrl: "http://kubik.example",
+        apiKey: "kbk_test",
+      }),
     ).toThrow();
     expect(() =>
       createKubikClient({
@@ -255,7 +258,10 @@ describe("@kubik-dev/sdk createKubikClient", () => {
       if (req.url.endsWith("/v1/providers")) {
         getCalls += 1;
         if (getCalls === 1) {
-          return new Response("Bad Gateway", { status: 502, statusText: "Bad Gateway" });
+          return new Response("Bad Gateway", {
+            status: 502,
+            statusText: "Bad Gateway",
+          });
         }
         if (getCalls === 2) {
           return new Response(
@@ -279,25 +285,49 @@ describe("@kubik-dev/sdk createKubikClient", () => {
       }
       if (req.url.endsWith("/v1/runs/missing")) {
         return jsonRes(
-          { error: { code: "not_found", message: "Run not found", retryable: false } },
+          {
+            error: {
+              code: "not_found",
+              message: "Run not found",
+              retryable: false,
+            },
+          },
           404,
         );
       }
       if (req.url.endsWith("/v1/runs/unauth")) {
         return jsonRes(
-          { error: { code: "unauthorized", message: "Bad key", retryable: false } },
+          {
+            error: {
+              code: "unauthorized",
+              message: "Bad key",
+              retryable: false,
+            },
+          },
           401,
         );
       }
       if (req.url.endsWith("/v1/runs/forbid")) {
         return jsonRes(
-          { error: { code: "forbidden", message: "Forbidden", retryable: false } },
+          {
+            error: {
+              code: "forbidden",
+              message: "Forbidden",
+              retryable: false,
+            },
+          },
           403,
         );
       }
       if (req.url.endsWith("/v1/runs/conflict")) {
         return jsonRes(
-          { error: { code: "conflict", message: "Already closed", retryable: false } },
+          {
+            error: {
+              code: "conflict",
+              message: "Already closed",
+              retryable: false,
+            },
+          },
           409,
         );
       }
@@ -476,7 +506,11 @@ describe("@kubik-dev/sdk createKubikClient", () => {
             503,
           );
         }
-        return jsonRes({ runId: "r1", status: "killed", alreadyTerminal: false });
+        return jsonRes({
+          runId: "r1",
+          status: "killed",
+          alreadyTerminal: false,
+        });
       }
       if (req.method === "POST" && req.url.endsWith("/v1/sessions")) {
         return jsonRes(
@@ -529,7 +563,10 @@ describe("@kubik-dev/sdk createKubikClient", () => {
           503,
         );
       }
-      return jsonRes({ error: { code: "not_found", message: "missing", retryable: false } }, 404);
+      return jsonRes(
+        { error: { code: "not_found", message: "missing", retryable: false } },
+        404,
+      );
     });
 
     const client = createKubikClient({
@@ -542,7 +579,9 @@ describe("@kubik-dev/sdk createKubikClient", () => {
     });
 
     // POST /v1/runs without idempotencyKey fails after 1 attempt
-    await captureKubikError(() => client.run({ command: "echo no-key", wait: false }));
+    await captureKubikError(() =>
+      client.run({ command: "echo no-key", wait: false }),
+    );
     expect(counts.postRunNoKey).toBe(1);
 
     // POST /v1/runs WITH idempotencyKey retries safely
@@ -556,7 +595,10 @@ describe("@kubik-dev/sdk createKubikClient", () => {
 
     // routePreview + kill + PUT file retry safely; signal is stripped from JSON body
     const liveAc = new AbortController();
-    const prev = await client.routePreview({ policy: "fastest", signal: liveAc.signal });
+    const prev = await client.routePreview({
+      policy: "fastest",
+      signal: liveAc.signal,
+    });
     expect(prev.providerId).toBe("blaxel");
     expect(counts.routePreview).toBe(2);
     expect(capturedPreviewBody).toEqual({ policy: "fastest" });
@@ -666,7 +708,10 @@ describe("@kubik-dev/sdk createKubikClient", () => {
         }
         return jsonRes({ providers: [makeProvider("instabox")] });
       }
-      return jsonRes({ error: { code: "not_found", message: "missing", retryable: false } }, 404);
+      return jsonRes(
+        { error: { code: "not_found", message: "missing", retryable: false } },
+        404,
+      );
     });
     const client408 = createKubikClient({
       baseUrl: "https://kubik.example",
@@ -802,7 +847,9 @@ describe("@kubik-dev/sdk createKubikClient", () => {
     });
     const streamSess = await stalledBinaryClient.sessions.create();
     const bodyAbortErr = await captureKubikError(() =>
-      streamSess.files.read("/tmp/hung.bin", { signal: stalledDownloadAc.signal }),
+      streamSess.files.read("/tmp/hung.bin", {
+        signal: stalledDownloadAc.signal,
+      }),
     );
     expect(isAbortError(bodyAbortErr)).toBe(true);
     expect(bodyAbortErr.status).toBe(499);

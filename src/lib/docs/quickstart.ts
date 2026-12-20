@@ -70,7 +70,7 @@ export function getQuickstartDocPage(base: string): DocPage {
         blocks: [
           {
             kind: "paragraph",
-            text: "Create a hashed kbk_ Bearer token from Routing & SDK (self-serve workspace keys carry [\"runs\", \"sessions:demo\"] scopes and require stateless X-Kubik-* BYOK headers to launch real Sessions) or mint an operator key with full deployment-credential session access via Convex CLI.",
+            text: 'Create a hashed kbk_ Bearer token from Routing & SDK (self-serve workspace keys carry ["runs", "sessions:demo"] scopes and require stateless X-Kubik-* BYOK headers to launch real Sessions) or mint an operator key with full deployment-credential session access via Convex CLI.',
           },
           {
             kind: "code",
@@ -153,7 +153,8 @@ console.log(result.run.status, result.run.selectedProvider, result.run.costUsd);
           },
           {
             kind: "code",
-            title: "Run a stateful session with file relay and detached command",
+            title:
+              "Run a stateful session with file relay and detached command",
             tabs: [
               {
                 label: "TypeScript SDK",

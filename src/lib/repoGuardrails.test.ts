@@ -199,7 +199,9 @@ describe("repoGuardrails", () => {
     expect(readRepoFile("public/robots.txt")).toContain("User-agent:");
 
     const externalRefs = Array.from(
-      html.matchAll(/<(link|script)\b[^>]*(href|src)=["'](https?:\/\/[^"']+)["'][^>]*>/gi),
+      html.matchAll(
+        /<(link|script)\b[^>]*(href|src)=["'](https?:\/\/[^"']+)["'][^>]*>/gi,
+      ),
     );
     for (const match of externalRefs) {
       const tag = match[1].toLowerCase();
@@ -431,12 +433,15 @@ describe("repoGuardrails", () => {
     expect(mcpGuide).toContain("ALLOWED_HOSTS");
     expect(mcpGuide).toContain("ALLOWED_ORIGINS");
     expect(mcpGuide).toContain(String(MCP_CHARACTER_LIMIT));
-    expect(mcpGuide).toContain(`${Math.round(MAX_INLINE_FILE_WRITE_BYTES / (1024 * 1024))} MiB`);
+    expect(mcpGuide).toContain(
+      `${Math.round(MAX_INLINE_FILE_WRITE_BYTES / (1024 * 1024))} MiB`,
+    );
     for (const envVar of REMOTE_BYOK_ENV_VARS) {
       expect(mcpGuide, `/docs/mcp must document ${envVar}`).toContain(envVar);
-      expect(mcpReadme, `packages/mcp/README.md must document ${envVar}`).toContain(
-        envVar,
-      );
+      expect(
+        mcpReadme,
+        `packages/mcp/README.md must document ${envVar}`,
+      ).toContain(envVar);
     }
   });
 
@@ -527,7 +532,9 @@ describe("repoGuardrails", () => {
     expect(matchesVercelIgnoreRule("docs", "src/lib/docs/api.ts")).toBe(true);
     expect(matchesVercelIgnoreRule("docs/", "src/lib/docs/api.ts")).toBe(true);
     expect(matchesVercelIgnoreRule("docs/*", "src/lib/docs/api.ts")).toBe(true);
-    expect(matchesVercelIgnoreRule("**/docs", "src/lib/docs/api.ts")).toBe(true);
+    expect(matchesVercelIgnoreRule("**/docs", "src/lib/docs/api.ts")).toBe(
+      true,
+    );
     expect(matchesVercelIgnoreRule("/docs", "src/lib/docs/api.ts")).toBe(false);
     expect(matchesVercelIgnoreRule("/docs", "docs/adr/0001.md")).toBe(true);
 

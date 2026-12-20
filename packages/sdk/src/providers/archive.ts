@@ -10,7 +10,9 @@ export function assertSafeSandboxPath(rawPath: string): string {
   if (!trimmed || trimmed.includes("\0")) {
     throw new Error("Invalid sandbox path");
   }
-  const parts = trimmed.split("/").filter((part) => part.length > 0 && part !== ".");
+  const parts = trimmed
+    .split("/")
+    .filter((part) => part.length > 0 && part !== ".");
   for (const part of parts) {
     if (part === "..") {
       throw new Error(`Path traversal is not permitted: ${rawPath}`);
@@ -41,7 +43,12 @@ export function normalizeArchiveEntryPath(rawPath: string): string {
   return parts.join("/");
 }
 
-function writeAscii(target: Uint8Array, offset: number, length: number, text: string): void {
+function writeAscii(
+  target: Uint8Array,
+  offset: number,
+  length: number,
+  text: string,
+): void {
   const bytes = encoder.encode(text);
   const count = Math.min(bytes.length, length);
   for (let i = 0; i < count; i++) {
@@ -49,7 +56,12 @@ function writeAscii(target: Uint8Array, offset: number, length: number, text: st
   }
 }
 
-function writeOctal(target: Uint8Array, offset: number, length: number, value: number): void {
+function writeOctal(
+  target: Uint8Array,
+  offset: number,
+  length: number,
+  value: number,
+): void {
   const digits = Math.max(0, Math.floor(value)).toString(8);
   const padded = digits.padStart(length - 1, "0");
   writeAscii(target, offset, length - 1, padded.slice(-(length - 1)));
@@ -127,7 +139,9 @@ export async function createTarGz(
     if (nameBytes.length > 100) {
       const splitAt = relPath.lastIndexOf("/");
       if (splitAt <= 0) {
-        throw new Error(`Archive path exceeds ustar filename limit: ${relPath}`);
+        throw new Error(
+          `Archive path exceeds ustar filename limit: ${relPath}`,
+        );
       }
       prefix = relPath.slice(0, splitAt);
       name = relPath.slice(splitAt + 1);
@@ -220,7 +234,8 @@ export async function extractTarGz(
     }
 
     const typeFlagByte = header[156];
-    const typeFlag = typeFlagByte === 0 ? "0" : String.fromCharCode(typeFlagByte);
+    const typeFlag =
+      typeFlagByte === 0 ? "0" : String.fromCharCode(typeFlagByte);
 
     const paddedSize = Math.ceil(size / 512) * 512;
     const payload = tar.slice(offset, offset + size);

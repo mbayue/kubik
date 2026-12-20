@@ -16,25 +16,73 @@ export function getSdkDocPage(base: string): DocPage {
         blocks: [
           {
             kind: "paragraph",
-            text: "@kubik-dev/sdk exports createKubikClient across Bun, Node 20+, and edge runtimes. Public entrypoints are @kubik-dev/sdk, @kubik-dev/sdk/remote, @kubik-dev/sdk/standalone, and @kubik-dev/sdk/routing (provider-specific subpaths @kubik-dev/sdk/providers/* are internal adapter bindings). Pass baseUrl and apiKey for Remote mode against Kubik's Convex HTTP Actions, or omit both to run Standalone in-process directly against installed Provider SDKs. Standalone adapters load optional peer packages @daytonaio/sdk, @blaxel/core, @insforge/instabox-sdk, @boxd-sh/sdk, and @luxorai/sandbox (Luxor requires Node 22+ or Bun); shared credentials come from env vars such as LUXOR_API_KEY and per-request sessions accept X-Kubik-Luxor-Key. Outside loopback hosts (localhost, 127.0.0.1, ::1), Remote mode requires https: base URLs and sets redirect: \"error\" on every fetch call so Authorization Bearer and X-Kubik-* BYOK headers cannot leak across plaintext HTTP or redirects.",
+            text: '@kubik-dev/sdk exports createKubikClient across Bun, Node 20+, and edge runtimes. Public entrypoints are @kubik-dev/sdk, @kubik-dev/sdk/remote, @kubik-dev/sdk/standalone, and @kubik-dev/sdk/routing (provider-specific subpaths @kubik-dev/sdk/providers/* are internal adapter bindings). Pass baseUrl and apiKey for Remote mode against Kubik\'s Convex HTTP Actions, or omit both to run Standalone in-process directly against installed Provider SDKs. Standalone adapters load optional peer packages @daytonaio/sdk, @blaxel/core, @insforge/instabox-sdk, @boxd-sh/sdk, and @luxorai/sandbox (Luxor requires Node 22+ or Bun); shared credentials come from env vars such as LUXOR_API_KEY and per-request sessions accept X-Kubik-Luxor-Key. Outside loopback hosts (localhost, 127.0.0.1, ::1), Remote mode requires https: base URLs and sets redirect: "error" on every fetch call so Authorization Bearer and X-Kubik-* BYOK headers cannot leak across plaintext HTTP or redirects.',
           },
           {
             kind: "table",
             caption: "KubikClientOptions fields",
             columns: ["Option", "Default", "Purpose"],
             rows: [
-              ["baseUrl", "Optional (remote mode)", "Kubik HTTP API origin (for example https://api.kubik.my.id or your self-hosted Convex site URL); omit with apiKey for Standalone mode"],
-              ["apiKey", "Optional (remote mode)", "Bearer kbk_ token; omit with baseUrl for Standalone mode"],
-              ["credentials", "process.env", "Standalone mode provider credentials (daytonaApiKey, blaxelApiKey, blaxelWorkspace, instaboxApiKey, boxdApiKey, boxdRegion, luxorApiKey)"],
-              ["policy", "fastest", "Standalone mode Routing Policy ({ strategy, chain, quickFallbackMs })"],
-              ["fetch", "globalThis.fetch", "Custom fetch implementation for Remote mode tests or proxies"],
-              ["defaultTimeoutMs", "90000", "Client-side wait ceiling for awaited runs (90s); detached cmd.wait() defaults to 4h (14400000ms)"],
-              ["pollIntervalMs", "200", "Polling interval while waiting for run or command completion"],
-              ["requestTimeoutMs", "30000", "Per-HTTP request AbortController timeout"],
-              ["maxRetries", "2", "Maximum transient HTTP retries for GET, PUT, idempotent control routes, or requests with idempotencyKey"],
-              ["retryBaseDelayMs", "250", "Initial exponential retry delay ceiling before equal jitter"],
-              ["retryMaxDelayMs", "5000", "Maximum delay cap in ms for retry sleeps and parsed Retry-After headers"],
-              ["onRetry", "Optional", "Telemetry callback receiving sanitized KubikRetryEvent details before each retry sleep"],
+              [
+                "baseUrl",
+                "Optional (remote mode)",
+                "Kubik HTTP API origin (for example https://api.kubik.my.id or your self-hosted Convex site URL); omit with apiKey for Standalone mode",
+              ],
+              [
+                "apiKey",
+                "Optional (remote mode)",
+                "Bearer kbk_ token; omit with baseUrl for Standalone mode",
+              ],
+              [
+                "credentials",
+                "process.env",
+                "Standalone mode provider credentials (daytonaApiKey, blaxelApiKey, blaxelWorkspace, instaboxApiKey, boxdApiKey, boxdRegion, luxorApiKey)",
+              ],
+              [
+                "policy",
+                "fastest",
+                "Standalone mode Routing Policy ({ strategy, chain, quickFallbackMs })",
+              ],
+              [
+                "fetch",
+                "globalThis.fetch",
+                "Custom fetch implementation for Remote mode tests or proxies",
+              ],
+              [
+                "defaultTimeoutMs",
+                "90000",
+                "Client-side wait ceiling for awaited runs (90s); detached cmd.wait() defaults to 4h (14400000ms)",
+              ],
+              [
+                "pollIntervalMs",
+                "200",
+                "Polling interval while waiting for run or command completion",
+              ],
+              [
+                "requestTimeoutMs",
+                "30000",
+                "Per-HTTP request AbortController timeout",
+              ],
+              [
+                "maxRetries",
+                "2",
+                "Maximum transient HTTP retries for GET, PUT, idempotent control routes, or requests with idempotencyKey",
+              ],
+              [
+                "retryBaseDelayMs",
+                "250",
+                "Initial exponential retry delay ceiling before equal jitter",
+              ],
+              [
+                "retryMaxDelayMs",
+                "5000",
+                "Maximum delay cap in ms for retry sleeps and parsed Retry-After headers",
+              ],
+              [
+                "onRetry",
+                "Optional",
+                "Telemetry callback receiving sanitized KubikRetryEvent details before each retry sleep",
+              ],
             ],
           },
           {
@@ -148,7 +196,7 @@ console.log("Completed status:", finished.command.status);`,
         blocks: [
           {
             kind: "paragraph",
-            text: "Remote transport automatically retries GET, PUT, and idempotent POST requests on 408/429/5xx or network drops while respecting Retry-After headers, and poll loops tolerate up to 10 consecutive transient poll errors. Caller AbortSignal cancellation rejects with KubikError(499, \"aborted\", ..., false), matching isAbortError(error).",
+            text: 'Remote transport automatically retries GET, PUT, and idempotent POST requests on 408/429/5xx or network drops while respecting Retry-After headers, and poll loops tolerate up to 10 consecutive transient poll errors. Caller AbortSignal cancellation rejects with KubikError(499, "aborted", ..., false), matching isAbortError(error).',
           },
           {
             kind: "code",

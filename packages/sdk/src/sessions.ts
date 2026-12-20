@@ -191,8 +191,7 @@ function createSessionCommandOps(
       timeoutMs: opts.timeoutMs ?? DEFAULT_SESSION_WAIT_TIMEOUT_MS,
       pollIntervalMs: waitPollMs,
       defaultRequestTimeoutMs: pollConfig.defaultRequestTimeoutMs,
-      timeoutMessage:
-        "Timed out waiting for Kubik session command completion",
+      timeoutMessage: "Timed out waiting for Kubik session command completion",
       signal: opts.signal,
       onStdout: opts.onStdout,
       onStderr: opts.onStderr,

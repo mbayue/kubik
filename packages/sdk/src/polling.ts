@@ -59,7 +59,10 @@ export interface PollUntilTerminalOptions<
 }
 
 /** Sleeps for `ms`, cancelling immediately without listener leaks if `signal` aborts. */
-export function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+export function sleepWithSignal(
+  ms: number,
+  signal?: AbortSignal,
+): Promise<void> {
   if (signal?.aborted) {
     return Promise.reject(createAbortError());
   }
@@ -126,7 +129,10 @@ export async function pollUntilTerminal<
     // Allow a viable HTTP timeout when the sleep crossed the deadline so the final status check can complete.
     const requestBudgetMs = finalDeadlineCheckDone
       ? Math.min(opts.defaultRequestTimeoutMs, FINAL_CHECK_TIMEOUT_CAP_MS)
-      : Math.max(1, Math.min(opts.defaultRequestTimeoutMs, deadline - Date.now()));
+      : Math.max(
+          1,
+          Math.min(opts.defaultRequestTimeoutMs, deadline - Date.now()),
+        );
     let prevCursor = cursor;
     let detail: TDetail;
     try {

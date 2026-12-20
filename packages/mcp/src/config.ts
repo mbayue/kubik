@@ -89,9 +89,7 @@ function parseBooleanFlag(
   if (lower === "false" || lower === "0") {
     return false;
   }
-  throw new Error(
-    `Invalid ${varName}="${raw}". Expected "true" or "false".`,
-  );
+  throw new Error(`Invalid ${varName}="${raw}". Expected "true" or "false".`);
 }
 
 function parseTransport(env: McpEnvMap): McpTransportMode {
@@ -103,9 +101,7 @@ function parseTransport(env: McpEnvMap): McpTransportMode {
   if (lower === "stdio" || lower === "http") {
     return lower;
   }
-  throw new Error(
-    `Invalid TRANSPORT="${raw}". Expected "stdio" or "http".`,
-  );
+  throw new Error(`Invalid TRANSPORT="${raw}". Expected "stdio" or "http".`);
 }
 
 function parsePort(env: McpEnvMap): number {
@@ -171,24 +167,21 @@ function validateRemoteBaseUrl(rawUrl: string): string {
 function hasStandaloneProviderEnv(env: McpEnvMap): boolean {
   return Boolean(
     readTrimmed(env, "DAYTONA_API_KEY") ||
-      (readTrimmed(env, "BL_API_KEY") && readTrimmed(env, "BL_WORKSPACE")) ||
-      readTrimmed(env, "INSTABOX_API_KEY") ||
-      readTrimmed(env, "BOXD_API_KEY") ||
-      readTrimmed(env, "LUXOR_API_KEY"),
+    (readTrimmed(env, "BL_API_KEY") && readTrimmed(env, "BL_WORKSPACE")) ||
+    readTrimmed(env, "INSTABOX_API_KEY") ||
+    readTrimmed(env, "BOXD_API_KEY") ||
+    readTrimmed(env, "LUXOR_API_KEY"),
   );
 }
 
-function resolveRemoteByok(
-  env: McpEnvMap,
-): SessionByokCredentials | undefined {
+function resolveRemoteByok(env: McpEnvMap): SessionByokCredentials | undefined {
   const allowAmbientFallback =
-    parseBooleanFlag(readTrimmed(env, "KUBIK_REMOTE_BYOK"), "KUBIK_REMOTE_BYOK") ===
-    true;
+    parseBooleanFlag(
+      readTrimmed(env, "KUBIK_REMOTE_BYOK"),
+      "KUBIK_REMOTE_BYOK",
+    ) === true;
 
-  const pick = (
-    explicitKey: string,
-    ambientKey: string,
-  ): string | undefined =>
+  const pick = (explicitKey: string, ambientKey: string): string | undefined =>
     readTrimmed(env, explicitKey) ??
     (allowAmbientFallback ? readTrimmed(env, ambientKey) : undefined);
 
@@ -382,8 +375,7 @@ export function resolveMcpConfig(
     }
   }
 
-  const remoteByok =
-    mode === "remote" ? resolveRemoteByok(env) : undefined;
+  const remoteByok = mode === "remote" ? resolveRemoteByok(env) : undefined;
   const standalonePolicy = resolveStandalonePolicy(env);
 
   const explicitClose = parseBooleanFlag(

@@ -69,7 +69,9 @@ describe("Mode B+ Ownership, Visibility & Sandbox Isolation", () => {
       },
       SECRET_A,
     );
-    expect(otherIssuerUser).toBe("user:https://other-issuer.example|user_12345");
+    expect(otherIssuerUser).toBe(
+      "user:https://other-issuer.example|user_12345",
+    );
     expect(otherIssuerUser).not.toBe(user);
   });
 
@@ -130,9 +132,8 @@ describe("Mode B+ Ownership, Visibility & Sandbox Isolation", () => {
     });
     expect(listAAfter[0].revokedAt).not.toBeNull();
     expect(
-      (
-        await t.query(api.apiKeys.listApiKeys, { ownerSecret: SECRET_B })
-      )[0].revokedAt,
+      (await t.query(api.apiKeys.listApiKeys, { ownerSecret: SECRET_B }))[0]
+        .revokedAt,
     ).toBeNull();
     expect(keyB.name).toBe("bravo-key");
   });
@@ -348,7 +349,8 @@ describe("Mode B+ Ownership, Visibility & Sandbox Isolation", () => {
     expect(runsForA.some((r) => r._id === byokRunId && r.isOwner)).toBe(true);
     expect(
       runsForA.some(
-        (r) => String(r._id) === sdkRunId && r.visibility === "private" && r.isOwner,
+        (r) =>
+          String(r._id) === sdkRunId && r.visibility === "private" && r.isOwner,
       ),
     ).toBe(true);
     expect(sessionsForA.map((s) => String(s._id))).toEqual([sdkSessionId]);
@@ -359,7 +361,10 @@ describe("Mode B+ Ownership, Visibility & Sandbox Isolation", () => {
       t.fetch(`/v1/runs/${sdkRunId}`, { method: "GET", headers: authB }),
       t.fetch(`/v1/runs/${sdkRunId}/kill`, { method: "POST", headers: authB }),
       t.fetch(`/v1/races/${sdkRaceId}`, { method: "GET", headers: authB }),
-      t.fetch(`/v1/sessions/${sdkSessionId}`, { method: "GET", headers: authB }),
+      t.fetch(`/v1/sessions/${sdkSessionId}`, {
+        method: "GET",
+        headers: authB,
+      }),
       t.fetch(`/v1/sessions/${sdkSessionId}/commands/${commandId}`, {
         method: "GET",
         headers: authB,
@@ -606,7 +611,9 @@ describe("Mode B+ Ownership, Visibility & Sandbox Isolation", () => {
     expect(listA.find((p) => p.providerId === "blaxel")?.faultMode).toBe(
       "forceBootError",
     );
-    expect(listB.find((p) => p.providerId === "blaxel")?.faultMode).toBe("none");
+    expect(listB.find((p) => p.providerId === "blaxel")?.faultMode).toBe(
+      "none",
+    );
 
     const runBId = await t.mutation(api.runs.submitRun, {
       command: "echo ok",

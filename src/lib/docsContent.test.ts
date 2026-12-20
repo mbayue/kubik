@@ -112,9 +112,7 @@ describe("docsContent", () => {
     );
 
     const mcpNpxMatches = filterDocsIndex(pages, "@kubik-dev/mcp");
-    expect(mcpNpxMatches.some((entry) => entry.page.slug === "mcp")).toBe(
-      true,
-    );
+    expect(mcpNpxMatches.some((entry) => entry.page.slug === "mcp")).toBe(true);
 
     const ttlMatches = filterDocsIndex(pages, "renewTtl");
     expect(ttlMatches.length).toBeGreaterThanOrEqual(1);

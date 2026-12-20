@@ -79,7 +79,8 @@ curl -sS -X POST https://mcp.kubik.my.id \\
           },
           {
             kind: "code",
-            title: "Local stdio MCP configs across Hosted Kubik, Self-Hosted, and Standalone",
+            title:
+              "Local stdio MCP configs across Hosted Kubik, Self-Hosted, and Standalone",
             tabs: [
               {
                 label: "Hosted Kubik",
@@ -205,20 +206,76 @@ npx cf deploy
             caption: "@kubik-dev/mcp runtime configuration and defaults",
             columns: ["Variable", "Default", "Purpose"],
             rows: [
-              ["KUBIK_MODE", "Auto", "Force remote or standalone mode (auto-selects remote when KUBIK_API_KEY is set or on unconfigured HTTP)"],
-              ["KUBIK_API_KEY", "Unset", "Kubik kbk_ API key (required in remote stdio; optional on HTTP when callers pass Bearer tokens)"],
-              ["KUBIK_BASE_URL / KUBIK_HTTP_URL", "https://api.kubik.my.id", "Remote Kubik HTTP origin (non-loopback targets require https://; KUBIK_BASE_URL takes precedence)"],
-              ["TRANSPORT", "stdio", "stdio or http (mounts Streamable HTTP on / plus GET /health)"],
-              ["HOST / PORT", "127.0.0.1 / 3000", "HTTP listen host and TCP port when TRANSPORT=http"],
-              ["ALLOWED_HOSTS", "Loopback only", "Required comma-separated Host allowlist when binding HTTP beyond loopback"],
-              ["ALLOWED_ORIGINS", "ALLOWED_HOSTS", "Optional comma-separated bare Origin hostnames (e.g. mcp.company.internal,app.company.internal) for browser/extension CSRF checks on non-loopback HTTP binds"],
-              ["MCP_AUTH_TOKEN", "Unset", "Static Bearer token required when exposing Standalone mode on non-loopback HTTP, and also gates shared-key Remote HTTP when paired with KUBIK_API_KEY"],
-              ["KUBIK_CLOSE_ON_EXIT", "true (Standalone) / false (Remote)", "Call closeAll() on exit signals/stdin close so Standalone Sandbox Leases close cleanly while Remote Sessions persist"],
-              ["KUBIK_ROUTING_POLICY", "fastest", "Standalone Routing Policy (fastest, cheapest, or failover_chain)"],
-              ["KUBIK_ROUTING_CHAIN", "daytona,blaxel,instabox,boxd,luxor", "Comma-separated Standalone Provider failover order"],
-              ["KUBIK_QUICK_FALLBACK_MS", "2000", "Standalone failover_chain stall deadline in milliseconds"],
-              ["KUBIK_BYOK_*", "Unset", "Explicit Remote BYOK secrets (KUBIK_BYOK_DAYTONA_API_KEY, KUBIK_BYOK_BL_API_KEY, KUBIK_BYOK_BL_WORKSPACE, KUBIK_BYOK_INSTABOX_API_KEY, KUBIK_BYOK_BOXD_API_KEY, KUBIK_BYOK_BOXD_REGION, KUBIK_BYOK_LUXOR_API_KEY)"],
-              ["KUBIK_REMOTE_BYOK", "false", "Set true to opt into forwarding ambient shell Provider keys as Remote BYOK headers"],
+              [
+                "KUBIK_MODE",
+                "Auto",
+                "Force remote or standalone mode (auto-selects remote when KUBIK_API_KEY is set or on unconfigured HTTP)",
+              ],
+              [
+                "KUBIK_API_KEY",
+                "Unset",
+                "Kubik kbk_ API key (required in remote stdio; optional on HTTP when callers pass Bearer tokens)",
+              ],
+              [
+                "KUBIK_BASE_URL / KUBIK_HTTP_URL",
+                "https://api.kubik.my.id",
+                "Remote Kubik HTTP origin (non-loopback targets require https://; KUBIK_BASE_URL takes precedence)",
+              ],
+              [
+                "TRANSPORT",
+                "stdio",
+                "stdio or http (mounts Streamable HTTP on / plus GET /health)",
+              ],
+              [
+                "HOST / PORT",
+                "127.0.0.1 / 3000",
+                "HTTP listen host and TCP port when TRANSPORT=http",
+              ],
+              [
+                "ALLOWED_HOSTS",
+                "Loopback only",
+                "Required comma-separated Host allowlist when binding HTTP beyond loopback",
+              ],
+              [
+                "ALLOWED_ORIGINS",
+                "ALLOWED_HOSTS",
+                "Optional comma-separated bare Origin hostnames (e.g. mcp.company.internal,app.company.internal) for browser/extension CSRF checks on non-loopback HTTP binds",
+              ],
+              [
+                "MCP_AUTH_TOKEN",
+                "Unset",
+                "Static Bearer token required when exposing Standalone mode on non-loopback HTTP, and also gates shared-key Remote HTTP when paired with KUBIK_API_KEY",
+              ],
+              [
+                "KUBIK_CLOSE_ON_EXIT",
+                "true (Standalone) / false (Remote)",
+                "Call closeAll() on exit signals/stdin close so Standalone Sandbox Leases close cleanly while Remote Sessions persist",
+              ],
+              [
+                "KUBIK_ROUTING_POLICY",
+                "fastest",
+                "Standalone Routing Policy (fastest, cheapest, or failover_chain)",
+              ],
+              [
+                "KUBIK_ROUTING_CHAIN",
+                "daytona,blaxel,instabox,boxd,luxor",
+                "Comma-separated Standalone Provider failover order",
+              ],
+              [
+                "KUBIK_QUICK_FALLBACK_MS",
+                "2000",
+                "Standalone failover_chain stall deadline in milliseconds",
+              ],
+              [
+                "KUBIK_BYOK_*",
+                "Unset",
+                "Explicit Remote BYOK secrets (KUBIK_BYOK_DAYTONA_API_KEY, KUBIK_BYOK_BL_API_KEY, KUBIK_BYOK_BL_WORKSPACE, KUBIK_BYOK_INSTABOX_API_KEY, KUBIK_BYOK_BOXD_API_KEY, KUBIK_BYOK_BOXD_REGION, KUBIK_BYOK_LUXOR_API_KEY)",
+              ],
+              [
+                "KUBIK_REMOTE_BYOK",
+                "false",
+                "Set true to opt into forwarding ambient shell Provider keys as Remote BYOK headers",
+              ],
             ],
           },
         ],
@@ -232,11 +289,31 @@ npx cf deploy
             caption: "18 MCP tools exposed by kubik-mcp-server",
             columns: ["Category", "Tools", "Highlights"],
             rows: [
-              ["Providers & Routing (2)", "kubik_list_providers, kubik_route_preview", "Inspect health, hourly pricing, Cooldown state, and compute a read-only Route Preview"],
-              ["Ephemeral Runs (3)", "kubik_create_run, kubik_get_run, kubik_kill_run", "Routed single-command Runs with progress streaming, after_seq log pagination, and kill"],
-              ["Parallel Races (2)", "kubik_create_race, kubik_get_race", "Simultaneous 2-to-4 Provider Races comparing boot, command time, and USD cost"],
-              ["Sessions & Commands (9)", "kubik_create_session, kubik_list_sessions, kubik_get_session, kubik_renew_session_ttl, kubik_close_session, kubik_exec_session, kubik_start_session_command, kubik_get_session_command, kubik_kill_session_command", "Stateful 1h+ Sessions with <= 300s foreground exec, detached Session Commands, TTL renewal, and settlement"],
-              ["Inline Files (2)", "kubik_write_session_file, kubik_read_session_file", "Inline UTF-8 or base64 single-file read/write under /tmp/... (<= 1 MiB decoded write limit)"],
+              [
+                "Providers & Routing (2)",
+                "kubik_list_providers, kubik_route_preview",
+                "Inspect health, hourly pricing, Cooldown state, and compute a read-only Route Preview",
+              ],
+              [
+                "Ephemeral Runs (3)",
+                "kubik_create_run, kubik_get_run, kubik_kill_run",
+                "Routed single-command Runs with progress streaming, after_seq log pagination, and kill",
+              ],
+              [
+                "Parallel Races (2)",
+                "kubik_create_race, kubik_get_race",
+                "Simultaneous 2-to-4 Provider Races comparing boot, command time, and USD cost",
+              ],
+              [
+                "Sessions & Commands (9)",
+                "kubik_create_session, kubik_list_sessions, kubik_get_session, kubik_renew_session_ttl, kubik_close_session, kubik_exec_session, kubik_start_session_command, kubik_get_session_command, kubik_kill_session_command",
+                "Stateful 1h+ Sessions with <= 300s foreground exec, detached Session Commands, TTL renewal, and settlement",
+              ],
+              [
+                "Inline Files (2)",
+                "kubik_write_session_file, kubik_read_session_file",
+                "Inline UTF-8 or base64 single-file read/write under /tmp/... (<= 1 MiB decoded write limit)",
+              ],
             ],
           },
           {

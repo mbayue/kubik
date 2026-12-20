@@ -329,10 +329,13 @@ describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settle
 
     // Renew TTL to 180s at t+20s
     await vi.advanceTimersByTimeAsync(20_000);
-    const renewed = await t.action(internal.sessionRunner.renewSessionTtlAction, {
-      sessionId: plan.sessionId,
-      ttlSeconds: 180,
-    });
+    const renewed = await t.action(
+      internal.sessionRunner.renewSessionTtlAction,
+      {
+        sessionId: plan.sessionId,
+        ttlSeconds: 180,
+      },
+    );
     expect(renewed.ttlSeconds).toBe(180);
     expect(renewCalls).toContain(180);
 
@@ -398,7 +401,12 @@ describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settle
             return {
               nativeId: "bx-pinned-session-1",
               async exec() {
-                return { exitCode: 0, stdout: "ok\n", stderr: "", durationMs: 1 };
+                return {
+                  exitCode: 0,
+                  stdout: "ok\n",
+                  stderr: "",
+                  durationMs: 1,
+                };
               },
               async startDetached() {
                 return { remoteCommandRef: "bx:1" };
@@ -609,7 +617,9 @@ describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settle
         return { exitCode: 0, stdout: "", stderr: "", durationMs: 1 };
       },
       async startDetached(command, opts) {
-        return { remoteCommandRef: `job-${opts?.cmdId}:${command.slice(0, 8)}` };
+        return {
+          remoteCommandRef: `job-${opts?.cmdId}:${command.slice(0, 8)}`,
+        };
       },
       async pollDetached(remoteRef, opts) {
         const tick = (pollTicksByCmd.get(remoteRef) ?? 0) + 1;
@@ -738,10 +748,13 @@ describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settle
     });
 
     // Kill one command individually -> Session stays ready & frees concurrency slot
-    const killedOne = await t.action(internal.sessionRunner.killSessionCommand, {
-      sessionId: plan.sessionId,
-      commandId: extraCmds[0].commandId,
-    });
+    const killedOne = await t.action(
+      internal.sessionRunner.killSessionCommand,
+      {
+        sessionId: plan.sessionId,
+        commandId: extraCmds[0].commandId,
+      },
+    );
     expect(killedOne.status).toBe("killed");
     expect(killDetachedMock).toHaveBeenCalledTimes(1);
 
@@ -790,14 +803,23 @@ describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settle
     );
     expect(cmd1Detail?.command.status).toBe("succeeded");
     expect(cmd1Detail?.command.exitCode).toBe(0);
-    expect(cmd1Detail?.logs.some((l) => l.stream === "stdout" && l.text === "final line")).toBe(true);
-    expect(cmd1Detail?.logs.some((l) => l.stream === "stderr" && l.text === "diag")).toBe(true);
+    expect(
+      cmd1Detail?.logs.some(
+        (l) => l.stream === "stdout" && l.text === "final line",
+      ),
+    ).toBe(true);
+    expect(
+      cmd1Detail?.logs.some((l) => l.stream === "stderr" && l.text === "diag"),
+    ).toBe(true);
 
     // Close session and verify exact USD usage settlement
-    const closed = await t.action(internal.sessionRunner.closeOrKillSessionAction, {
-      sessionId: plan.sessionId,
-      mode: "close",
-    });
+    const closed = await t.action(
+      internal.sessionRunner.closeOrKillSessionAction,
+      {
+        sessionId: plan.sessionId,
+        mode: "close",
+      },
+    );
     expect(closed.status).toBe("closed");
     expect(closed.settledCostUsd).toBe(0.123456);
     expect(closed.costSettled).toBe(true);
@@ -808,7 +830,10 @@ describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settle
 
   it("creates and extracts tar.gz archives cleanly while rejecting traversal paths", async () => {
     const tgz = await createTarGz([
-      { path: "src/index.ts", bytes: new TextEncoder().encode("export const x = 1;\n") },
+      {
+        path: "src/index.ts",
+        bytes: new TextEncoder().encode("export const x = 1;\n"),
+      },
       { path: "README.md", bytes: new TextEncoder().encode("# Demo\n") },
     ]);
     const extracted = await extractTarGz(tgz, 1024 * 1024);
@@ -887,10 +912,16 @@ describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settle
       extractTarGz(await buildSyntheticTarGz("2", "evil-symlink"), 1024 * 1024),
     ).rejects.toThrow(/Unsupported or unsafe tar entry type/i);
     await expect(
-      extractTarGz(await buildSyntheticTarGz("1", "evil-hardlink"), 1024 * 1024),
+      extractTarGz(
+        await buildSyntheticTarGz("1", "evil-hardlink"),
+        1024 * 1024,
+      ),
     ).rejects.toThrow(/Unsupported or unsafe tar entry type/i);
     await expect(
-      extractTarGz(await buildSyntheticTarGz("x", "PaxHeader/foo"), 1024 * 1024),
+      extractTarGz(
+        await buildSyntheticTarGz("x", "PaxHeader/foo"),
+        1024 * 1024,
+      ),
     ).rejects.toThrow(/Unsupported or unsafe tar entry type/i);
     await expect(
       extractTarGz(await buildSyntheticTarGz("0", "/etc/passwd"), 1024 * 1024),
@@ -956,15 +987,18 @@ describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settle
     const opsKey = await t.mutation(internal.apiKeys.internalCreateApiKey, {
       name: "ops-reserved-pool-test",
     });
-    const opsPlan = await t.mutation(internal.sessions.internalPlanAndCreateSession, {
-      source: "sdk",
-      ownerId: "operator",
-      apiKeyId: opsKey.apiKeyId,
-      visibility: "private",
-      providerId: "instabox",
-      isByok: false,
-      demoOnly: false,
-    });
+    const opsPlan = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      {
+        source: "sdk",
+        ownerId: "operator",
+        apiKeyId: opsKey.apiKeyId,
+        visibility: "private",
+        providerId: "instabox",
+        isByok: false,
+        demoOnly: false,
+      },
+    );
     expect(opsPlan.sessionId).toBeDefined();
 
     await t.finishAllScheduledFunctions(vi.runAllTimers);
@@ -991,15 +1025,18 @@ describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settle
     const opsKey = await t.mutation(internal.apiKeys.internalCreateApiKey, {
       name: "ops-conc-slot-test",
     });
-    const opsPlan = await t.mutation(internal.sessions.internalPlanAndCreateSession, {
-      source: "sdk",
-      ownerId: "operator",
-      apiKeyId: opsKey.apiKeyId,
-      visibility: "private",
-      providerId: "instabox",
-      isByok: false,
-      demoOnly: false,
-    });
+    const opsPlan = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      {
+        source: "sdk",
+        ownerId: "operator",
+        apiKeyId: opsKey.apiKeyId,
+        visibility: "private",
+        providerId: "instabox",
+        isByok: false,
+        demoOnly: false,
+      },
+    );
     expect(opsPlan.sessionId).toBeDefined();
 
     await t.finishAllScheduledFunctions(vi.runAllTimers);
@@ -1094,16 +1131,19 @@ describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settle
     const opsKey = await t.mutation(internal.apiKeys.internalCreateApiKey, {
       name: "ops-hard-cap",
     });
-    const plan = await t.mutation(internal.sessions.internalPlanAndCreateSession, {
-      source: "sdk",
-      ownerId: "operator",
-      apiKeyId: opsKey.apiKeyId,
-      visibility: "private",
-      providerId: "instabox",
-      ttlSeconds: 14_400,
-      isByok: false,
-      demoOnly: false,
-    });
+    const plan = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      {
+        source: "sdk",
+        ownerId: "operator",
+        apiKeyId: opsKey.apiKeyId,
+        visibility: "private",
+        providerId: "instabox",
+        ttlSeconds: 14_400,
+        isByok: false,
+        demoOnly: false,
+      },
+    );
     await t.action(internal.sessionRunner.bootSession, {
       sessionId: plan.sessionId,
       candidateProviders: ["instabox"],
@@ -1120,10 +1160,13 @@ describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settle
 
     // 10s remaining before 24h cap -> must cap at 10s (NOT clamp up to 60s!)
     vi.setSystemTime(hardCapAt - 10_000);
-    const renewed = await t.action(internal.sessionRunner.renewSessionTtlAction, {
-      sessionId: plan.sessionId,
-      ttlSeconds: 3_600,
-    });
+    const renewed = await t.action(
+      internal.sessionRunner.renewSessionTtlAction,
+      {
+        sessionId: plan.sessionId,
+        ttlSeconds: 3_600,
+      },
+    );
     expect(renewed.ttlSeconds).toBe(10);
     expect(renewed.ttlDeadlineAt).toBeLessThanOrEqual(hardCapAt);
     expect(renewTtlCalls[renewTtlCalls.length - 1]?.ttl).toBe(10);
@@ -1145,14 +1188,17 @@ describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settle
     const ownerSecret = "close-during-boot-owner-secret-1";
     const ownerId = `anon:${await sha256Hex(ownerSecret)}`;
 
-    const plan = await t.mutation(internal.sessions.internalPlanAndCreateSession, {
-      source: "sdk",
-      ownerId,
-      visibility: "private",
-      providerId: "instabox",
-      isByok: false,
-      demoOnly: false,
-    });
+    const plan = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      {
+        source: "sdk",
+        ownerId,
+        visibility: "private",
+        providerId: "instabox",
+        isByok: false,
+        demoOnly: false,
+      },
+    );
 
     const closeBegin = await t.mutation(
       internal.sessions.internalBeginCloseSession,
@@ -1236,14 +1282,17 @@ describe("Delayed Session cost re-settle after Provider metering catches up", ()
     const credentials = isByok
       ? { instaboxApiKey: "ib_byok_test_key", byokOnly: true }
       : undefined;
-    const plan = await t.mutation(internal.sessions.internalPlanAndCreateSession, {
-      source: "sdk",
-      providerId: "instabox",
-      ttlSeconds: 600,
-      isByok,
-      ...(isByok ? { byokProviders: ["instabox" as const] } : {}),
-      demoOnly: false,
-    });
+    const plan = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      {
+        source: "sdk",
+        providerId: "instabox",
+        ttlSeconds: 600,
+        isByok,
+        ...(isByok ? { byokProviders: ["instabox" as const] } : {}),
+        demoOnly: false,
+      },
+    );
     await t.action(internal.sessionRunner.bootSession, {
       sessionId: plan.sessionId,
       candidateProviders: ["instabox"],
@@ -1254,11 +1303,14 @@ describe("Delayed Session cost re-settle after Provider metering catches up", ()
       ...(credentials ? { credentials } : {}),
     });
     await vi.advanceTimersByTimeAsync(30_000);
-    const closed = await t.action(internal.sessionRunner.closeOrKillSessionAction, {
-      sessionId: plan.sessionId,
-      mode: "close",
-      ...(credentials ? { credentials } : {}),
-    });
+    const closed = await t.action(
+      internal.sessionRunner.closeOrKillSessionAction,
+      {
+        sessionId: plan.sessionId,
+        mode: "close",
+        ...(credentials ? { credentials } : {}),
+      },
+    );
     return { t, sessionId: plan.sessionId, closed, usageCalls };
   }
 
@@ -1296,7 +1348,9 @@ describe("Delayed Session cost re-settle after Provider metering catches up", ()
     await vi.advanceTimersByTimeAsync(90_000);
     await t.finishInProgressScheduledFunctions();
 
-    const session = await t.query(internal.sessions.internalGetSession, { sessionId });
+    const session = await t.query(internal.sessions.internalGetSession, {
+      sessionId,
+    });
     expect(session?.status).toBe("closed");
     expect(session?.costUsd).toBe(0.000241);
     expect(session?.settledCostUsd).toBe(0.000241);
@@ -1327,7 +1381,9 @@ describe("Delayed Session cost re-settle after Provider metering catches up", ()
     expect(usageCalls).toHaveLength(4);
     expect(usageCalls.every((call) => call.creds === undefined)).toBe(true);
 
-    const session = await t.query(internal.sessions.internalGetSession, { sessionId });
+    const session = await t.query(internal.sessions.internalGetSession, {
+      sessionId,
+    });
     expect(session?.costUsd).toBe(closed.costUsd);
     expect(session?.settledCostUsd).toBeNull();
     expect(session?.costSettled).toBe(false);
@@ -1375,19 +1431,24 @@ describe("Delayed Session cost re-settle after Provider metering catches up", ()
       { sessionId, costUsd: 9.99 },
     );
     expect(applied).toBe(false);
-    const openPlan = await t.mutation(internal.sessions.internalPlanAndCreateSession, {
-      source: "sdk",
-      providerId: "instabox",
-      isByok: false,
-      demoOnly: false,
-    });
+    const openPlan = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      {
+        source: "sdk",
+        providerId: "instabox",
+        isByok: false,
+        demoOnly: false,
+      },
+    );
     expect(
       await t.mutation(internal.sessions.internalApplyDelayedCostSettlement, {
         sessionId: openPlan.sessionId,
         costUsd: 9.99,
       }),
     ).toBe(false);
-    const after = await t.query(internal.sessions.internalGetSession, { sessionId });
+    const after = await t.query(internal.sessions.internalGetSession, {
+      sessionId,
+    });
     expect(after?.costUsd).toBe(0.000685);
     expect(after?.settledCostUsd).toBe(0.000685);
   });

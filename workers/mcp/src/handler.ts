@@ -229,7 +229,10 @@ export async function handleMcpWorkerRequest(
   request: Request,
   config: McpWorkerConfig,
 ): Promise<Response> {
-  const allowedHosts = parseCommaList(config.allowedHosts, DEFAULT_ALLOWED_HOSTS);
+  const allowedHosts = parseCommaList(
+    config.allowedHosts,
+    DEFAULT_ALLOWED_HOSTS,
+  );
   const allowedOrigins = parseCommaList(config.allowedOrigins, allowedHosts);
 
   const originHeader = request.headers.get("origin");
@@ -280,10 +283,7 @@ export async function handleMcpWorkerRequest(
   }
 
   if (request.method === "OPTIONS") {
-    return corsPreflightResponse(
-      "GET, POST, DELETE, OPTIONS",
-      validatedOrigin,
-    );
+    return corsPreflightResponse("GET, POST, DELETE, OPTIONS", validatedOrigin);
   }
 
   const acceptHeader = (request.headers.get("accept") ?? "").toLowerCase();

@@ -25,12 +25,7 @@ export type RunStatus =
 
 /** Terminal or active status of an individual provider attempt. */
 export type AttemptStatus =
-  | "booting"
-  | "running"
-  | "succeeded"
-  | "failed"
-  | "killed"
-  | "timed_out";
+  "booting" | "running" | "succeeded" | "failed" | "killed" | "timed_out";
 
 /** Origin of a run or race submission. */
 export type RunSource = "ui" | "sdk";
@@ -54,7 +49,8 @@ export type RaceStatus = "running" | "completed" | "failed";
 export type ProviderKind = "real";
 
 /** Operational health status of a provider. */
-export type ProviderStatus = "healthy" | "degraded" | "cooldown" | "unconfigured";
+export type ProviderStatus =
+  "healthy" | "degraded" | "cooldown" | "unconfigured";
 
 /** Provider billing calculation model. */
 export type BillingModel = "allocated" | "active-cpu";
@@ -309,8 +305,7 @@ export interface StandaloneKubikClientOptions {
 
 /** Configuration options accepted by `createKubikClient` (remote Convex or standalone direct mode). */
 export type KubikClientOptions =
-  | RemoteKubikClientOptions
-  | StandaloneKubikClientOptions;
+  RemoteKubikClientOptions | StandaloneKubikClientOptions;
 
 /** Options for submitting or awaiting a sandbox run. */
 export interface RunOptions {

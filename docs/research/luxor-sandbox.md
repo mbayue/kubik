@@ -9,16 +9,16 @@
 
 ## Summary
 
-| # | Question | Answer | Confidence |
-| --- | --- | --- | --- |
-| 1 | Background job survives its start exec | Yes, with stdout/stderr redirected. Plain `nohup … &`, `setsid nohup … &` and Kubik's Boxd start script all survived and were read by later execs from a fresh client. Killed by a guest-agent restart. | Confirmed live + by docs |
-| 2 | Convex Node runtime can bundle the SDK | Yes. No native addons; only `ws` is CJS, same pattern Kubik's existing Providers already ship. ~745 KB bundled. No `externalPackages` needed. | Confirmed by local bundle; runtime `require` inferred |
-| 3 | File ops under `/tmp` | `{ user: "tenki" }` write/read round trip works; without `user` it throws `PermissionDeniedError`. Needs SDK ≥ 1.12.0. Default user `tenki`. | Confirmed live + by source |
-| 4 | Exec timeout shape | Resolves `status: "TIMED_OUT"`, `exitCode: -1`, `reason: "timeout"`. Does not throw. Wall time can exceed the budget. | Confirmed live |
-| 5 | Create failures | `WaitReadyFailedError` / `TemplateRuntimeFailedError` carry `.session`; `name` equals the class name. | Confirmed by source |
-| 6 | Lifetime and cost | Default 30 min, ≤24 h per create/extend; at timeout a used session is **paused**, not terminated. Cost stays `ACCRUING` with `totalUsd: "0"` for ≥15 s after close; `FINAL` within ~1 min. | Confirmed live + docs |
-| 7 | Client lifecycle | Explicit `authToken` + `baseUrl` beat env. `client.close()` only drops the HTTP/2 connection; it does not terminate sessions. `client.get(id)` from a fresh client works. | Confirmed by source + live |
-| 8 | Limits | Starter: 250 concurrent vCPU / 500 GiB, max machine 16 cores / 64 GiB. 1 vCPU / 1024 MB is valid. No documented create rate limit. | Confirmed by docs + live `getUsage()` |
+| #   | Question                               | Answer                                                                                                                                                                                                  | Confidence                                            |
+| --- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| 1   | Background job survives its start exec | Yes, with stdout/stderr redirected. Plain `nohup … &`, `setsid nohup … &` and Kubik's Boxd start script all survived and were read by later execs from a fresh client. Killed by a guest-agent restart. | Confirmed live + by docs                              |
+| 2   | Convex Node runtime can bundle the SDK | Yes. No native addons; only `ws` is CJS, same pattern Kubik's existing Providers already ship. ~745 KB bundled. No `externalPackages` needed.                                                           | Confirmed by local bundle; runtime `require` inferred |
+| 3   | File ops under `/tmp`                  | `{ user: "tenki" }` write/read round trip works; without `user` it throws `PermissionDeniedError`. Needs SDK ≥ 1.12.0. Default user `tenki`.                                                            | Confirmed live + by source                            |
+| 4   | Exec timeout shape                     | Resolves `status: "TIMED_OUT"`, `exitCode: -1`, `reason: "timeout"`. Does not throw. Wall time can exceed the budget.                                                                                   | Confirmed live                                        |
+| 5   | Create failures                        | `WaitReadyFailedError` / `TemplateRuntimeFailedError` carry `.session`; `name` equals the class name.                                                                                                   | Confirmed by source                                   |
+| 6   | Lifetime and cost                      | Default 30 min, ≤24 h per create/extend; at timeout a used session is **paused**, not terminated. Cost stays `ACCRUING` with `totalUsd: "0"` for ≥15 s after close; `FINAL` within ~1 min.              | Confirmed live + docs                                 |
+| 7   | Client lifecycle                       | Explicit `authToken` + `baseUrl` beat env. `client.close()` only drops the HTTP/2 connection; it does not terminate sessions. `client.get(id)` from a fresh client works.                               | Confirmed by source + live                            |
+| 8   | Limits                                 | Starter: 250 concurrent vCPU / 500 GiB, max machine 16 cores / 64 GiB. 1 vCPU / 1024 MB is valid. No documented create rate limit.                                                                      | Confirmed by docs + live `getUsage()`                 |
 
 ---
 
@@ -30,10 +30,10 @@
 - **Changelog 2026-11-13:** the sandbox agent now has a 512 MiB memory limit and restarts itself; "Processes it started will stop when it restarts". An unresponsive agent now triggers a VM reboot ([changelog](https://luxor.ai/docs/changelog.md)).
 - **Live, all three started with one exec each, then polled with separate execs through a second `LuxorSandbox` + `client.get(id)`:**
 
-  | Variant | Start exec wall | Poll at ~5 s | Poll at ~26 s |
-  | --- | --- | --- | --- |
-  | `nohup sh -c '(sleep 20; echo done); echo $? > /tmp/kp-a.exit' > /tmp/kp-a.log 2>&1 & echo $!` | 236 ms, `SUCCEEDED` | running, pgid/sid 1756 (not its own) | log `done`, exit `0` |
-  | `setsid nohup sh -c '…' > /tmp/kp-b.log 2>&1 & echo $!` | 234 ms, `SUCCEEDED` | running, pgid = sid = pid 2060 | log `done`, exit `0` |
+  | Variant                                                                                                  | Start exec wall     | Poll at ~5 s                              | Poll at ~26 s                                             |
+  | -------------------------------------------------------------------------------------------------------- | ------------------- | ----------------------------------------- | --------------------------------------------------------- |
+  | `nohup sh -c '(sleep 20; echo done); echo $? > /tmp/kp-a.exit' > /tmp/kp-a.log 2>&1 & echo $!`           | 236 ms, `SUCCEEDED` | running, pgid/sid 1756 (not its own)      | log `done`, exit `0`                                      |
+  | `setsid nohup sh -c '…' > /tmp/kp-b.log 2>&1 & echo $!`                                                  | 234 ms, `SUCCEEDED` | running, pgid = sid = pid 2060            | log `done`, exit `0`                                      |
   | `buildBoxdDetachedStartScript("/tmp/.kubik-jobs/<token>", "sleep 20; echo done; echo oops >&2; exit 3")` | 348 ms, `SUCCEEDED` | `parseBoxdDetachedPollOutput` → `running` | `exited`, `exitCode: 3`, stdout `done\n`, stderr `oops\n` |
 
 - **Guest facts from the probe:** Ubuntu 24.04.5, `systemd` is PID 1, exec'd processes are in cgroup `0::/system.slice/guest-agent.service/workload`, and `setsid`, `nohup`, GNU `dd` 9.4 (`iflag=skip_bytes`), `base64` and `stat` are present. Kubik's Boxd start and poll scripts work unchanged.
@@ -96,11 +96,11 @@
 - **Cost API:** `getSessionCost(id)` / `session.cost()` return `{ status: "UNSPECIFIED"|"ACCRUING"|"FINAL"|"UNAVAILABLE", totalUsd?: decimal string, lines[], asOf?, billedRunningSeconds, billedPausedSeconds }`. `FINAL` means the amounts will not change; `UNAVAILABLE` marks pre-tracking sessions (`cost.d.ts`).
 - **Cost timeline (live):**
 
-  | When | `status` | `totalUsd` | `billedRunningSeconds` |
-  | --- | --- | --- | --- |
-  | Before close (~38 s old) | `ACCRUING` | `"0"` | 0 |
-  | 0 s, 5 s and 15 s after close | `ACCRUING` | `"0"` | 0 |
-  | ~54 s after close (`asOf` +23 s) | `FINAL` | `"0.000685"` | 37 |
+  | When                             | `status`   | `totalUsd`   | `billedRunningSeconds` |
+  | -------------------------------- | ---------- | ------------ | ---------------------- |
+  | Before close (~38 s old)         | `ACCRUING` | `"0"`        | 0                      |
+  | 0 s, 5 s and 15 s after close    | `ACCRUING` | `"0"`        | 0                      |
+  | ~54 s after close (`asOf` +23 s) | `FINAL`    | `"0.000685"` | 37                     |
 
   The `FINAL` amounts are CPU 37 vCPU-s = `$0.000518` and memory 37 GiB-s = `$0.000167`. Both match the list prices (`$0.000014/vCPU-s`, `$0.0000045/GiB-s`, [pricing](https://luxor.ai/docs/pricing.md)) with per-second billing. After close, `client.get(id).state` was `TERMINATED`.
 
@@ -113,6 +113,7 @@
   - `LUXOR_SDK_RUN_TRACE_TIMING=1`, which prints timing to stderr (`process.js:22-23`).
 
   Neither affects the API endpoint or the key.
+
 - **`client.close()`** is synchronous and only aborts the HTTP/2 session manager (`client.js:1416-1418`). It never terminates sessions. `session.close()` terminates the session; it is idempotent and safe to retry (`session.js:941`). `session.release()` drops a handle's data-plane connections without terminating the session (`session.js:930`). The probe exited cleanly after `client.close()`, without releasing the extra handles.
 - **`client.get(id)`** is one `GetSession` RPC (`client.js:360`). It worked from a brand-new client in the same process: **4.0 s** on the first call (new HTTP/2/TLS connection) and **0.9 s** on the second. The first exec on a fetched handle also mints a data-plane credential (`session.js:302-320`). Nothing in it ties a handle to its process, so the same holds for a fresh Convex action. **Inferred.**
 - **Warnings:** by default `create()` warnings go to `console.warn` (`warning.js:6`, `client.js:52`). Live, every create in this workspace logged `RESTRICTED_NETWORK` (see Q8). Pass `warningHandler` to route them, or `null` to drop them.
@@ -127,7 +128,7 @@
 - **Tags and metadata:**
   - **Tags:** ≤ 20; each is trimmed and lowercased, then must be ≤ 32 chars of `a-z0-9_:.-`, starting with a letter or digit. One bad tag fails the whole create with `InvalidArgumentError` ([sessions](https://luxor.ai/docs/sandbox/sessions.md), `options.d.ts:91`; the SDK lowercases at `client.js:155`).
   - **Metadata:** `Record<string, string>` with no documented limits.
-- **Restricted network:** live create warned `RESTRICTED_NETWORK`. Until a workspace has *purchased* credits (top-up, auto-reload or paid plan; free credits do not count), new sandboxes reach only a list of common developer services on TCP 80/443/22. Other hosts fail to resolve or time out, and sandboxes created before the purchase stay restricted ([sessions, Restricted network](https://luxor.ai/docs/sandbox/sessions.md#restricted-network)).
+- **Restricted network:** live create warned `RESTRICTED_NETWORK`. Until a workspace has _purchased_ credits (top-up, auto-reload or paid plan; free credits do not count), new sandboxes reach only a list of common developer services on TCP 80/443/22. Other hosts fail to resolve or time out, and sandboxes created before the purchase stay restricted ([sessions, Restricted network](https://luxor.ai/docs/sandbox/sessions.md#restricted-network)).
 - **Workspace state:** live `getUsage()` showed 3.6 GB of storage already used in this key's workspace. It may not be a brand-new workspace.
 
 ---
@@ -146,4 +147,4 @@
 10. **Task 3 `renewTtl`:** `extend` updates `timeoutAt` on the handle, so the pre-`refresh()` is only needed to read the current deadline. A single `extend` adds at most 24 h, silently capped.
 11. **Task 2 classify list:** add `FileTooLargeError` (32 MiB single-call file limit) and `CapabilityUnavailableError` (host lacks `user` support) → `infra`. Name matching on `err.name` is safe.
 12. **Task 4 `externalPackages` fallback:** should not be needed (745 KB bundle, same CJS `ws` pattern as the existing Providers).
-13. **Task 7 live demo / Human step 1:** a workspace that has never *purchased* credits gets restricted-network sandboxes, and the hackathon credit probably does not count. Race commands that fetch from arbitrary hosts will fail there. Confirm the key comes from the new hackathon workspace; this one already holds 3.6 GB of storage.
+13. **Task 7 live demo / Human step 1:** a workspace that has never _purchased_ credits gets restricted-network sandboxes, and the hackathon credit probably does not count. Race commands that fetch from arbitrary hosts will fail there. Confirm the key comes from the new hackathon workspace; this one already holds 3.6 GB of storage.

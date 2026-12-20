@@ -194,8 +194,8 @@ function extractBoxdErrorFields(err: unknown): {
       ? err.name
       : typeof record.name === "string"
         ? record.name
-        : typeof (err as { constructor?: { name?: string } }).constructor?.name ===
-            "string"
+        : typeof (err as { constructor?: { name?: string } }).constructor
+              ?.name === "string"
           ? (err as { constructor: { name: string } }).constructor.name
           : "";
   const grpcCode =
@@ -262,7 +262,12 @@ export function classifyBoxdError(err: unknown): ProviderAdapterError {
     !SETUP_ERROR_NAMES.has(name) &&
     (grpcCode === 4 || httpStatus === 408 || /timed?\s*out/i.test(message))
   ) {
-    return new ProviderAdapterError("boxd", "infra", message, derivedStatus ?? 408);
+    return new ProviderAdapterError(
+      "boxd",
+      "infra",
+      message,
+      derivedStatus ?? 408,
+    );
   }
 
   if (
@@ -404,9 +409,12 @@ export function parseBoxdDetachedPollOutput(
   stderrOffset: number,
 ): DetachedPollResult {
   const lines = rawStdout.split(/\r?\n/);
-  const statusLine = lines.find((line) => line.startsWith("STATUS ")) ?? "STATUS lost";
-  const outLine = lines.find((line) => line.startsWith("OUT ")) ?? `OUT ${stdoutOffset} `;
-  const errLine = lines.find((line) => line.startsWith("ERR ")) ?? `ERR ${stderrOffset} `;
+  const statusLine =
+    lines.find((line) => line.startsWith("STATUS ")) ?? "STATUS lost";
+  const outLine =
+    lines.find((line) => line.startsWith("OUT ")) ?? `OUT ${stdoutOffset} `;
+  const errLine =
+    lines.find((line) => line.startsWith("ERR ")) ?? `ERR ${stderrOffset} `;
 
   const statusBody = statusLine.slice("STATUS ".length).trim();
   if (statusBody === "missing" || statusBody === "lost") {
@@ -422,8 +430,12 @@ export function parseBoxdDetachedPollOutput(
   const outMatch = /^OUT\s+(\d+)\s*(.*)$/.exec(outLine);
   const errMatch = /^ERR\s+(\d+)\s*(.*)$/.exec(errLine);
 
-  const totalOutBytes = outMatch ? Number.parseInt(outMatch[1], 10) : stdoutOffset;
-  const totalErrBytes = errMatch ? Number.parseInt(errMatch[1], 10) : stderrOffset;
+  const totalOutBytes = outMatch
+    ? Number.parseInt(outMatch[1], 10)
+    : stdoutOffset;
+  const totalErrBytes = errMatch
+    ? Number.parseInt(errMatch[1], 10)
+    : stderrOffset;
   const outBytes =
     outMatch && outMatch[2].trim()
       ? base64ToUint8Array(outMatch[2].trim())
@@ -435,7 +447,9 @@ export function parseBoxdDetachedPollOutput(
 
   const exitedMatch = /^exited\s+(-?\d+)/.exec(statusBody);
   const cmdExited = exitedMatch !== null;
-  const exitCode = exitedMatch ? Number.parseInt(exitedMatch[1], 10) : undefined;
+  const exitCode = exitedMatch
+    ? Number.parseInt(exitedMatch[1], 10)
+    : undefined;
 
   const hasMoreOut = stdoutOffset + outBytes.length < totalOutBytes;
   const hasMoreErr = stderrOffset + errBytes.length < totalErrBytes;
@@ -468,7 +482,9 @@ async function execViaStream(
   opts: SessionExecOptions,
 ): Promise<ExecResult> {
   const startedAt = Date.now();
-  const safeCwd = opts.cwd?.trim() ? assertSafeSandboxPath(opts.cwd) : undefined;
+  const safeCwd = opts.cwd?.trim()
+    ? assertSafeSandboxPath(opts.cwd)
+    : undefined;
   const stream = client.machines.streamExec!(machineId, {
     command,
     ...(safeCwd ? { cwd: safeCwd } : {}),
@@ -517,7 +533,12 @@ async function execViaStream(
   } catch (error) {
     const classified = classifyBoxdError(error);
     if (classified.status === 408) {
-      throw new ProviderAdapterError("boxd", "command", classified.message, 408);
+      throw new ProviderAdapterError(
+        "boxd",
+        "command",
+        classified.message,
+        408,
+      );
     }
     throw classified;
   } finally {
@@ -534,7 +555,9 @@ async function execViaUnaryFallback(
   opts: SessionExecOptions,
 ): Promise<ExecResult> {
   const startedAt = Date.now();
-  const safeCwd = opts.cwd?.trim() ? assertSafeSandboxPath(opts.cwd) : undefined;
+  const safeCwd = opts.cwd?.trim()
+    ? assertSafeSandboxPath(opts.cwd)
+    : undefined;
   try {
     const res = await client.machines.exec(machineId, {
       command,
@@ -558,7 +581,12 @@ async function execViaUnaryFallback(
   } catch (error) {
     const classified = classifyBoxdError(error);
     if (classified.status === 408) {
-      throw new ProviderAdapterError("boxd", "command", classified.message, 408);
+      throw new ProviderAdapterError(
+        "boxd",
+        "command",
+        classified.message,
+        408,
+      );
     }
     throw classified;
   }
@@ -935,7 +963,10 @@ export function createBoxdAdapter(
 
       try {
         await client.machines.waitUntilReady(machine.id, {
-          timeout: Math.min(90_000, Math.max(15_000, spec.timeoutSeconds * 1000)),
+          timeout: Math.min(
+            90_000,
+            Math.max(15_000, spec.timeoutSeconds * 1000),
+          ),
         });
       } catch (error) {
         await client.machines.delete(machine.id).catch(() => {});
@@ -1083,7 +1114,9 @@ export function createBoxdAdapter(
           return null;
         }
         return {
-          costUsd: Number((Math.max(0, report.costMicro) / 1_000_000).toFixed(6)),
+          costUsd: Number(
+            (Math.max(0, report.costMicro) / 1_000_000).toFixed(6),
+          ),
           exact: report.complete,
           runningSeconds: report.seconds?.running,
           currency: report.currency,

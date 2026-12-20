@@ -119,7 +119,9 @@ describe("@kubik-dev/sdk sessions", () => {
         });
       }
       return jsonRes(
-        { error: { code: "not_found", message: "Unexpected", retryable: false } },
+        {
+          error: { code: "not_found", message: "Unexpected", retryable: false },
+        },
         404,
       );
     });
@@ -243,7 +245,12 @@ describe("@kubik-dev/sdk sessions", () => {
           status: "running",
           stdoutOffset: 6,
         }),
-        logs: [makeSessionLog(1, "stdout", "part 1", { sessionId: "sess_det_1", commandId: "cmd_det_1" })],
+        logs: [
+          makeSessionLog(1, "stdout", "part 1", {
+            sessionId: "sess_det_1",
+            commandId: "cmd_det_1",
+          }),
+        ],
         nextAfterSeq: 1,
       },
       {
@@ -258,9 +265,18 @@ describe("@kubik-dev/sdk sessions", () => {
           completedAt: 1_700_000_003_000,
         }),
         logs: [
-          makeSessionLog(1, "stdout", "part 1", { sessionId: "sess_det_1", commandId: "cmd_det_1" }),
-          makeSessionLog(2, "stdout", "part 2", { sessionId: "sess_det_1", commandId: "cmd_det_1" }),
-          makeSessionLog(3, "stderr", "warn!", { sessionId: "sess_det_1", commandId: "cmd_det_1" }),
+          makeSessionLog(1, "stdout", "part 1", {
+            sessionId: "sess_det_1",
+            commandId: "cmd_det_1",
+          }),
+          makeSessionLog(2, "stdout", "part 2", {
+            sessionId: "sess_det_1",
+            commandId: "cmd_det_1",
+          }),
+          makeSessionLog(3, "stderr", "warn!", {
+            sessionId: "sess_det_1",
+            commandId: "cmd_det_1",
+          }),
         ],
         nextAfterSeq: 3,
       },
@@ -301,7 +317,8 @@ describe("@kubik-dev/sdk sessions", () => {
               {
                 error: {
                   code: "bad_request",
-                  message: "Missing Idempotency-Key header on deduplicated command",
+                  message:
+                    "Missing Idempotency-Key header on deduplicated command",
                   retryable: false,
                 },
               },
@@ -343,9 +360,14 @@ describe("@kubik-dev/sdk sessions", () => {
             nextAfterSeq: 0,
           });
         }
-        return jsonRes(pollReplies[Math.min(pollIdx++, pollReplies.length - 1)]);
+        return jsonRes(
+          pollReplies[Math.min(pollIdx++, pollReplies.length - 1)],
+        );
       }
-      if (req.method === "POST" && req.url.endsWith("/commands/cmd_det_1/kill")) {
+      if (
+        req.method === "POST" &&
+        req.url.endsWith("/commands/cmd_det_1/kill")
+      ) {
         return jsonRes({
           commandId: "cmd_det_1",
           status: "killed",
@@ -353,7 +375,9 @@ describe("@kubik-dev/sdk sessions", () => {
         });
       }
       return jsonRes(
-        { error: { code: "not_found", message: "Unexpected", retryable: false } },
+        {
+          error: { code: "not_found", message: "Unexpected", retryable: false },
+        },
         404,
       );
     });
@@ -469,10 +493,18 @@ describe("@kubik-dev/sdk sessions", () => {
           new URL(req.url).searchParams.get("afterSeq") ?? "0",
         );
         if (afterSeq === 0) {
-          return jsonRes({ command: baseCmd, logs: cmdBatch1, nextAfterSeq: 500 });
+          return jsonRes({
+            command: baseCmd,
+            logs: cmdBatch1,
+            nextAfterSeq: 500,
+          });
         }
         if (afterSeq === 500) {
-          return jsonRes({ command: baseCmd, logs: cmdBatch2, nextAfterSeq: 503 });
+          return jsonRes({
+            command: baseCmd,
+            logs: cmdBatch2,
+            nextAfterSeq: 503,
+          });
         }
         return jsonRes({ command: baseCmd, logs: [], nextAfterSeq: 503 });
       },
@@ -484,7 +516,9 @@ describe("@kubik-dev/sdk sessions", () => {
       fetch: cmdDrainFetch,
       pollIntervalMs: 1,
     });
-    const drainSession = await cmdClient.sessions.create({ provider: "blaxel" });
+    const drainSession = await cmdClient.sessions.create({
+      provider: "blaxel",
+    });
     const cmdHandle = await drainSession.startCommand("seq 503");
     const cmdLines: string[] = [];
     const cmdFinal = await cmdHandle.wait({
@@ -496,10 +530,14 @@ describe("@kubik-dev/sdk sessions", () => {
     expect(cmdLines[502]).toBe("cmd-line-503");
     expect(cmdFinal.nextAfterSeq).toBe(503);
     expect(
-      drainRequests.some((r) => r.url.endsWith("/commands/cmd_drain?afterSeq=0")),
+      drainRequests.some((r) =>
+        r.url.endsWith("/commands/cmd_drain?afterSeq=0"),
+      ),
     ).toBe(true);
     expect(
-      drainRequests.some((r) => r.url.endsWith("/commands/cmd_drain?afterSeq=500")),
+      drainRequests.some((r) =>
+        r.url.endsWith("/commands/cmd_drain?afterSeq=500"),
+      ),
     ).toBe(true);
   });
 
@@ -583,7 +621,9 @@ describe("@kubik-dev/sdk sessions", () => {
         });
       }
       return jsonRes(
-        { error: { code: "not_found", message: "Unexpected", retryable: false } },
+        {
+          error: { code: "not_found", message: "Unexpected", retryable: false },
+        },
         404,
       );
     });
@@ -597,9 +637,14 @@ describe("@kubik-dev/sdk sessions", () => {
     const session = await kubik.sessions.create({ provider: "blaxel" });
 
     // String payload
-    const wrStr = await session.files.write("/tmp/hello.txt", "kubik-sdk-bytes");
+    const wrStr = await session.files.write(
+      "/tmp/hello.txt",
+      "kubik-sdk-bytes",
+    );
     expect(wrStr.byteLength).toBe(15);
-    expect(await session.files.readText("/tmp/hello.txt")).toBe("kubik-sdk-bytes");
+    expect(await session.files.readText("/tmp/hello.txt")).toBe(
+      "kubik-sdk-bytes",
+    );
 
     // Uint8Array subarray with non-zero byteOffset must copy only the slice range
     const backed = new Uint8Array([99, 10, 20, 30, 88]);
@@ -613,11 +658,17 @@ describe("@kubik-dev/sdk sessions", () => {
     // ArrayBuffer and Blob payloads
     const ab = new Uint8Array([4, 5, 6]).buffer;
     expect((await session.files.write("/tmp/ab.bin", ab)).byteLength).toBe(3);
-    expect(Array.from(await session.files.read("/tmp/ab.bin"))).toEqual([4, 5, 6]);
+    expect(Array.from(await session.files.read("/tmp/ab.bin"))).toEqual([
+      4, 5, 6,
+    ]);
 
     const blob = new Blob([new Uint8Array([7, 8])]);
-    expect((await session.files.write("/tmp/blob.bin", blob)).byteLength).toBe(2);
-    expect(Array.from(await session.files.read("/tmp/blob.bin"))).toEqual([7, 8]);
+    expect((await session.files.write("/tmp/blob.bin", blob)).byteLength).toBe(
+      2,
+    );
+    expect(Array.from(await session.files.read("/tmp/blob.bin"))).toEqual([
+      7, 8,
+    ]);
 
     // Archive upload/download
     const arcUp = await session.files.uploadArchive(
@@ -636,7 +687,9 @@ describe("@kubik-dev/sdk sessions", () => {
       code: "payload_too_large",
       retryable: false,
     });
-    await expect(session.files.read("/tmp/forbidden.txt")).rejects.toMatchObject({
+    await expect(
+      session.files.read("/tmp/forbidden.txt"),
+    ).rejects.toMatchObject({
       status: 403,
       code: "forbidden",
       retryable: false,
@@ -680,7 +733,9 @@ describe("@kubik-dev/sdk sessions", () => {
         apiKey: "kbk_bin_timeout",
         fetch: slowFetch,
       });
-      const slowSession = await slowClient.sessions.create({ provider: "blaxel" });
+      const slowSession = await slowClient.sessions.create({
+        provider: "blaxel",
+      });
 
       const uploadAssertion = expect(
         slowSession.files.write("/tmp/hang.bin", "data"),
@@ -806,7 +861,12 @@ describe("@kubik-dev/sdk sessions", () => {
         );
       }
       if (pollStep === 3) {
-        throw new KubikError(504, "timeout", "transient cmd poll timeout", true);
+        throw new KubikError(
+          504,
+          "timeout",
+          "transient cmd poll timeout",
+          true,
+        );
       }
       return jsonRes({
         command: makeSessionCommandInfo({
@@ -850,21 +910,27 @@ describe("@kubik-dev/sdk sessions", () => {
     let missPolls = 0;
     const { fetchMock: missFetch } = makeFetchMock((req) => {
       if (req.method === "POST" && req.url.endsWith("/v1/sessions")) {
-        return jsonRes({
-          session: makeSessionInfo({ _id: "sess_miss" }),
-          commands: [],
-          logs: [],
-          leases: [],
-          nextAfterSeq: 0,
-        }, 201);
+        return jsonRes(
+          {
+            session: makeSessionInfo({ _id: "sess_miss" }),
+            commands: [],
+            logs: [],
+            leases: [],
+            nextAfterSeq: 0,
+          },
+          201,
+        );
       }
       if (req.method === "POST" && req.url.endsWith("/commands")) {
-        return jsonRes({
-          commandId: "cmd_miss",
-          commandNumber: 1,
-          status: "running",
-          deduplicated: false,
-        }, 202);
+        return jsonRes(
+          {
+            commandId: "cmd_miss",
+            commandNumber: 1,
+            status: "running",
+            deduplicated: false,
+          },
+          202,
+        );
       }
       missPolls += 1;
       return jsonRes(
@@ -881,7 +947,9 @@ describe("@kubik-dev/sdk sessions", () => {
     });
     const missSess = await missClient.sessions.create();
     const missCmd = await missSess.startCommand("echo miss");
-    const e404 = await captureKubikError(() => missCmd.wait({ timeoutMs: 2_000 }));
+    const e404 = await captureKubikError(() =>
+      missCmd.wait({ timeoutMs: 2_000 }),
+    );
     expect(e404.status).toBe(404);
     expect(missPolls).toBe(1);
 
@@ -891,25 +959,35 @@ describe("@kubik-dev/sdk sessions", () => {
     cmdKillCalls.length = 0;
     const { fetchMock: signalFetch } = makeFetchMock((req) => {
       if (req.method === "POST" && req.url.endsWith("/v1/sessions")) {
-        return jsonRes({
-          session: makeSessionInfo({ _id: "sess_sig" }),
-          commands: [],
-          logs: [],
-          leases: [],
-          nextAfterSeq: 0,
-        }, 201);
+        return jsonRes(
+          {
+            session: makeSessionInfo({ _id: "sess_sig" }),
+            commands: [],
+            logs: [],
+            leases: [],
+            nextAfterSeq: 0,
+          },
+          201,
+        );
       }
       if (req.method === "POST" && req.url.endsWith("/commands")) {
-        return jsonRes({
-          commandId: "cmd_sig",
-          commandNumber: 1,
-          status: "running",
-          deduplicated: false,
-        }, 202);
+        return jsonRes(
+          {
+            commandId: "cmd_sig",
+            commandNumber: 1,
+            status: "running",
+            deduplicated: false,
+          },
+          202,
+        );
       }
       if (req.method === "POST" && req.url.endsWith("/kill")) {
         cmdKillCalls.push(req.url);
-        return jsonRes({ commandId: "cmd_sig", status: "killed", alreadyTerminal: false });
+        return jsonRes({
+          commandId: "cmd_sig",
+          status: "killed",
+          alreadyTerminal: false,
+        });
       }
       keepRunningPolls += 1;
       setTimeout(() => ac.abort(), 5);
@@ -932,7 +1010,9 @@ describe("@kubik-dev/sdk sessions", () => {
     });
     const sigSess = await signalClient.sessions.create();
     const sigCmd = await sigSess.startCommand("sleep 60");
-    const abortErr = await captureKubikError(() => sigCmd.wait({ signal: ac.signal }));
+    const abortErr = await captureKubikError(() =>
+      sigCmd.wait({ signal: ac.signal }),
+    );
     expect(isAbortError(abortErr)).toBe(true);
     expect(keepRunningPolls).toBe(1);
     expect(cmdKillCalls).toHaveLength(0);
@@ -957,7 +1037,10 @@ describe("@kubik-dev/sdk sessions", () => {
           201,
         );
       }
-      if (req.method === "GET" && req.url.endsWith("/v1/sessions/sess_attached")) {
+      if (
+        req.method === "GET" &&
+        req.url.endsWith("/v1/sessions/sess_attached")
+      ) {
         return jsonRes({
           session: makeSessionInfo({ _id: "sess_attached" }),
           commands: [],
@@ -974,13 +1057,25 @@ describe("@kubik-dev/sdk sessions", () => {
         });
         if (pathname.includes("sess_owned_2")) {
           return jsonRes(
-            { error: { code: "conflict", message: "Already closed", retryable: false } },
+            {
+              error: {
+                code: "conflict",
+                message: "Already closed",
+                retryable: false,
+              },
+            },
             409,
           );
         }
         if (failOwned3 && pathname.includes("sess_owned_3")) {
           return jsonRes(
-            { error: { code: "internal_error", message: "Cleanup failed", retryable: true } },
+            {
+              error: {
+                code: "internal_error",
+                message: "Cleanup failed",
+                retryable: true,
+              },
+            },
             500,
           );
         }
@@ -1029,11 +1124,21 @@ describe("@kubik-dev/sdk sessions", () => {
           nextAfterSeq: 0,
         });
       }
-      if (req.method === "POST" && req.url.endsWith("/v1/runs/run_inflight/kill")) {
+      if (
+        req.method === "POST" &&
+        req.url.endsWith("/v1/runs/run_inflight/kill")
+      ) {
         killedRunPaths.push(new URL(req.url).pathname);
-        return jsonRes({ runId: "run_inflight", status: "killed", alreadyTerminal: false });
+        return jsonRes({
+          runId: "run_inflight",
+          status: "killed",
+          alreadyTerminal: false,
+        });
       }
-      return jsonRes({ error: { code: "not_found", message: "missing", retryable: false } }, 404);
+      return jsonRes(
+        { error: { code: "not_found", message: "missing", retryable: false } },
+        404,
+      );
     });
 
     const cleanupClient = createKubikClient({
@@ -1044,7 +1149,9 @@ describe("@kubik-dev/sdk sessions", () => {
       pollIntervalMs: 15,
     });
 
-    await cleanupClient.sessions.create({ byok: { instaboxApiKey: "ibk_owned_1" } });
+    await cleanupClient.sessions.create({
+      byok: { instaboxApiKey: "ibk_owned_1" },
+    });
     await cleanupClient.sessions.create(); // sess_owned_2 -> 409 swallowed
     await cleanupClient.sessions.create(); // sess_owned_3 -> 500 aggregated
     await cleanupClient.sessions.attach("sess_attached"); // NOT owned -> NOT closed
@@ -1061,8 +1168,15 @@ describe("@kubik-dev/sdk sessions", () => {
     expect(summary.errors).toEqual([
       { kind: "session", id: "sess_owned_3", message: "Cleanup failed" },
     ]);
-    expect(closedPaths.some((c) => c.path.includes("sess_owned_1") && c.byokHeader === "ibk_owned_1")).toBe(true);
-    expect(closedPaths.some((c) => c.path.includes("sess_attached"))).toBe(false);
+    expect(
+      closedPaths.some(
+        (c) =>
+          c.path.includes("sess_owned_1") && c.byokHeader === "ibk_owned_1",
+      ),
+    ).toBe(true);
+    expect(closedPaths.some((c) => c.path.includes("sess_attached"))).toBe(
+      false,
+    );
     expect(killedRunPaths).toEqual(["/v1/runs/run_inflight/kill"]);
 
     // Drain in-flight promise cleanly (times out quickly on waitTimeoutMs or kill; attach catch so no unhandled rejection)
@@ -1108,7 +1222,12 @@ describe("@kubik-dev/sdk sessions", () => {
             costSettled: true,
           });
         }
-        return jsonRes({ error: { code: "not_found", message: "missing", retryable: false } }, 404);
+        return jsonRes(
+          {
+            error: { code: "not_found", message: "missing", retryable: false },
+          },
+          404,
+        );
       });
       await using scopedClient = createKubikClient({
         baseUrl: "https://kubik.example",
@@ -1126,8 +1245,13 @@ describe("@kubik-dev/sdk sessions", () => {
     const requestedUrls: string[] = [];
 
     const { fetchMock } = makeFetchMock((req) => {
-      requestedUrls.push(`${req.method} ${new URL(req.url).pathname}${new URL(req.url).search}`);
-      if (req.method === "GET" && req.url.endsWith("/v1/sessions/sess_attach_cmd")) {
+      requestedUrls.push(
+        `${req.method} ${new URL(req.url).pathname}${new URL(req.url).search}`,
+      );
+      if (
+        req.method === "GET" &&
+        req.url.endsWith("/v1/sessions/sess_attach_cmd")
+      ) {
         return jsonRes({
           session: makeSessionInfo({ _id: "sess_attach_cmd" }),
           commands: [],
@@ -1141,7 +1265,13 @@ describe("@kubik-dev/sdk sessions", () => {
         req.url.includes("/v1/sessions/sess_attach_cmd/commands/cmd_missing")
       ) {
         return jsonRes(
-          { error: { code: "not_found", message: "Command not found", retryable: false } },
+          {
+            error: {
+              code: "not_found",
+              message: "Command not found",
+              retryable: false,
+            },
+          },
           404,
         );
       }
@@ -1184,7 +1314,9 @@ describe("@kubik-dev/sdk sessions", () => {
       }
       if (
         req.method === "POST" &&
-        req.url.endsWith("/v1/sessions/sess_attach_cmd/commands/cmd_attach_2/kill")
+        req.url.endsWith(
+          "/v1/sessions/sess_attach_cmd/commands/cmd_attach_2/kill",
+        )
       ) {
         return jsonRes({
           commandId: "cmd_attach_2",

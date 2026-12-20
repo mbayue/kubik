@@ -5,7 +5,11 @@ import {
   ResourceNotFoundError,
   ResourceTemplate,
 } from "@modelcontextprotocol/server";
-import { KubikError, type KubikClient, type SessionByokCredentials } from "@kubik-dev/sdk/remote";
+import {
+  KubikError,
+  type KubikClient,
+  type SessionByokCredentials,
+} from "@kubik-dev/sdk/remote";
 import { serializeBoundedResourceJson } from "./formatting.js";
 import { redactSensitiveText } from "./redact.js";
 
@@ -77,7 +81,10 @@ export function registerKubikResources(
             {
               uri: uri.href,
               mimeType: "application/json",
-              text: serializeBoundedResourceJson({ providers }, deps.knownSecrets),
+              text: serializeBoundedResourceJson(
+                { providers },
+                deps.knownSecrets,
+              ),
             },
           ],
         };

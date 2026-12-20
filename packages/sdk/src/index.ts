@@ -1,9 +1,6 @@
 import { createRemoteKubikClient, type KubikClient } from "./remote.js";
 import { createStandaloneClient } from "./standalone/index.js";
-import type {
-  KubikClientOptions,
-  RemoteKubikClientOptions,
-} from "./types.js";
+import type { KubikClientOptions, RemoteKubikClientOptions } from "./types.js";
 
 export type {
   AttemptInfo,

@@ -63,11 +63,15 @@ const STRATEGY_OPTIONS: ReadonlyArray<{
 function renderStrategyIcon(strategy: RoutingStrategy) {
   switch (strategy) {
     case "failover_chain":
-      return <ListOrderedIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
+      return (
+        <ListOrderedIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      );
     case "fastest":
       return <ZapIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
     case "cheapest":
-      return <DollarSignIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
+      return (
+        <DollarSignIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      );
   }
 }
 

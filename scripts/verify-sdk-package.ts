@@ -53,7 +53,9 @@ function runCommand(
 }
 
 if (!fs.existsSync(SDK_DIST)) {
-  throw new Error(`Missing built SDK dist directory: ${SDK_DIST}. Run bun run sdk:build first.`);
+  throw new Error(
+    `Missing built SDK dist directory: ${SDK_DIST}. Run bun run sdk:build first.`,
+  );
 }
 
 assertCleanSdkDist(SDK_DIST);
@@ -62,11 +64,20 @@ const npmCmd = "npm";
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kubik-sdk-verify-"));
 
 try {
-  runCommand(npmCmd, ["pack", "--pack-destination", tmpRoot], SDK_DIR, "npm pack");
+  runCommand(
+    npmCmd,
+    ["pack", "--pack-destination", tmpRoot],
+    SDK_DIR,
+    "npm pack",
+  );
   const tarballs = fs
     .readdirSync(tmpRoot)
     .filter((f) => /^kubik-dev-sdk-.*\.tgz$/.test(f));
-  assert.equal(tarballs.length, 1, `Expected 1 tarball in ${tmpRoot}, found ${tarballs.join(", ")}`);
+  assert.equal(
+    tarballs.length,
+    1,
+    `Expected 1 tarball in ${tmpRoot}, found ${tarballs.join(", ")}`,
+  );
   const tarballPath = path.join(tmpRoot, tarballs[0]);
 
   const consumerDir = path.join(tmpRoot, "consumer");
@@ -258,7 +269,12 @@ console.log("Clean-room Node ESM smoke OK");
 `;
 
   fs.writeFileSync(path.join(consumerDir, "smoke.mjs"), smokeScript);
-  const smokeOut = runCommand("node", ["smoke.mjs"], consumerDir, "Node ESM clean-room smoke");
+  const smokeOut = runCommand(
+    "node",
+    ["smoke.mjs"],
+    consumerDir,
+    "Node ESM clean-room smoke",
+  );
 
   const tsConsumer = `
 import {
@@ -388,8 +404,18 @@ export async function verifyConsumerTypes(): Promise<CloseAllResult> {
     JSON.stringify(bundlerConfig, null, 2),
   );
 
-  runCommand("node", [TSC_BIN, "-p", "tsconfig.nodenext.json"], consumerDir, "tsc NodeNext consumer check");
-  runCommand("node", [TSC_BIN, "-p", "tsconfig.bundler.json"], consumerDir, "tsc Bundler consumer check");
+  runCommand(
+    "node",
+    [TSC_BIN, "-p", "tsconfig.nodenext.json"],
+    consumerDir,
+    "tsc NodeNext consumer check",
+  );
+  runCommand(
+    "node",
+    [TSC_BIN, "-p", "tsconfig.bundler.json"],
+    consumerDir,
+    "tsc Bundler consumer check",
+  );
 
   console.log(
     `verify-sdk-package OK: ${tarballs[0]}, ${smokeOut}, tsc --skipLibCheck false (NodeNext + Bundler) passed.`,

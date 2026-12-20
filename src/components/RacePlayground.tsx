@@ -346,7 +346,8 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
               </div>
             ) : providers.length === 0 ? (
               <div className="text-xs text-[var(--core-mute)]">
-                No providers configured yet. Seed provider credentials or add BYOK keys.
+                No providers configured yet. Seed provider credentials or add
+                BYOK keys.
               </div>
             ) : (
               <div
@@ -543,356 +544,363 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
       ) : null}
 
       <SectionErrorBoundary title="Race results unavailable">
-      {recentRaces === undefined || detailLoading ? (
-        <RaceLanesSkeleton />
-      ) : activeRaceId === null ? (
-        <section aria-label="Empty race state" className="core-panel">
-          <EmptyState
-            title="No races recorded yet"
-            description="Choose a preset or command above, select 2 to 4 providers, and click Launch race to stream parallel runs side by side."
-          />
-        </section>
-      ) : detail === undefined ? (
-        <RaceLanesSkeleton />
-      ) : detail === null ? (
-        <section aria-label="Missing race state" className="core-panel">
-          <EmptyState
-            title="Race unavailable"
-            description="Selected race record is no longer available."
-          />
-        </section>
-      ) : (
-        <section
-          aria-label="Parallel race results"
-          className="flex flex-col gap-5"
-        >
-          <div className="core-panel flex flex-col justify-between gap-3 px-4 py-3 sm:flex-row sm:items-center">
-            <div className="flex flex-wrap items-center gap-2.5 text-xs">
-              <span
-                className="font-mono text-sm font-semibold capitalize"
-                style={{ color: raceStatusColor(detail.status) }}
-              >
-                {detail.status}
-              </span>
-              <span className="text-[var(--core-mute)]">·</span>
-              <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
-                {detail.completedCount}/{detail.totalCount} lanes completed
-              </span>
-              <span className="text-[var(--core-mute)]">·</span>
-              <span className="font-mono text-[12px] text-[var(--core-mute)]">
-                Runtime: {detail.race.runtime}
-              </span>
-              <InlineRefreshingHint active={detailRefreshing} />
+        {recentRaces === undefined || detailLoading ? (
+          <RaceLanesSkeleton />
+        ) : activeRaceId === null ? (
+          <section aria-label="Empty race state" className="core-panel">
+            <EmptyState
+              title="No races recorded yet"
+              description="Choose a preset or command above, select 2 to 4 providers, and click Launch race to stream parallel runs side by side."
+            />
+          </section>
+        ) : detail === undefined ? (
+          <RaceLanesSkeleton />
+        ) : detail === null ? (
+          <section aria-label="Missing race state" className="core-panel">
+            <EmptyState
+              title="Race unavailable"
+              description="Selected race record is no longer available."
+            />
+          </section>
+        ) : (
+          <section
+            aria-label="Parallel race results"
+            className="flex flex-col gap-5"
+          >
+            <div className="core-panel flex flex-col justify-between gap-3 px-4 py-3 sm:flex-row sm:items-center">
+              <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                <span
+                  className="font-mono text-sm font-semibold capitalize"
+                  style={{ color: raceStatusColor(detail.status) }}
+                >
+                  {detail.status}
+                </span>
+                <span className="text-[var(--core-mute)]">·</span>
+                <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
+                  {detail.completedCount}/{detail.totalCount} lanes completed
+                </span>
+                <span className="text-[var(--core-mute)]">·</span>
+                <span className="font-mono text-[12px] text-[var(--core-mute)]">
+                  Runtime: {detail.race.runtime}
+                </span>
+                <InlineRefreshingHint active={detailRefreshing} />
+              </div>
+
+              <div className="truncate rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3 py-1.5 font-mono text-[12px] text-[var(--core-fg)]">
+                <span className="font-bold text-[var(--core-accent)]">$</span>{" "}
+                {detail.race.command}
+              </div>
             </div>
 
-            <div className="truncate rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3 py-1.5 font-mono text-[12px] text-[var(--core-fg)]">
-              <span className="font-bold text-[var(--core-accent)]">$</span>{" "}
-              {detail.race.command}
-            </div>
-          </div>
+            {detail.status === "failed" && (
+              <Alert variant="destructive">
+                <AlertDescription>
+                  No lane succeeded in this race. Inspect stderr logs below or
+                  test another preset before promoting a policy.
+                </AlertDescription>
+              </Alert>
+            )}
 
-          {detail.status === "failed" && (
-            <Alert variant="destructive">
-              <AlertDescription>
-                No lane succeeded in this race. Inspect stderr logs below or
-                test another preset before promoting a policy.
-              </AlertDescription>
-            </Alert>
-          )}
+            {detail.lanes.length === 0 ? (
+              <div className="core-panel p-6 text-sm text-[var(--core-mute)]">
+                Waiting for race lanes to start…
+              </div>
+            ) : (
+              <div className={`grid grid-cols-1 gap-5 ${laneGridCols}`}>
+                {detail.lanes.map((lane) => {
+                  const providerId =
+                    lane.run.selectedProvider ?? lane.run.pinnedProvider;
+                  const providerDoc = providerId
+                    ? providersById.get(providerId)
+                    : undefined;
+                  const providerName =
+                    providerDoc?.name ?? providerId ?? "unknown";
 
-          {detail.lanes.length === 0 ? (
-            <div className="core-panel p-6 text-sm text-[var(--core-mute)]">
-              Waiting for race lanes to start…
-            </div>
-          ) : (
-            <div className={`grid grid-cols-1 gap-5 ${laneGridCols}`}>
-              {detail.lanes.map((lane) => {
-                const providerId =
-                  lane.run.selectedProvider ?? lane.run.pinnedProvider;
-                const providerDoc = providerId
-                  ? providersById.get(providerId)
-                  : undefined;
-                const providerName =
-                  providerDoc?.name ?? providerId ?? "unknown";
+                  const isFastest =
+                    detail.status === "completed" &&
+                    detail.fastestRunId === lane.run._id;
+                  const isCheapest =
+                    detail.status === "completed" &&
+                    detail.cheapestRunId === lane.run._id;
 
-                const isFastest =
-                  detail.status === "completed" &&
-                  detail.fastestRunId === lane.run._id;
-                const isCheapest =
-                  detail.status === "completed" &&
-                  detail.cheapestRunId === lane.run._id;
+                  const totalMs = lane.run.bootMs + lane.run.execMs;
+                  const bootWidthPct = Math.min(
+                    100,
+                    (lane.run.bootMs / maxTotalMs) * 100,
+                  );
+                  const execWidthPct = Math.min(
+                    Math.max(0, 100 - bootWidthPct),
+                    (lane.run.execMs / maxTotalMs) * 100,
+                  );
+                  const lease = lane.leases[0] ?? null;
 
-                const totalMs = lane.run.bootMs + lane.run.execMs;
-                const bootWidthPct = Math.min(
-                  100,
-                  (lane.run.bootMs / maxTotalMs) * 100,
-                );
-                const execWidthPct = Math.min(
-                  Math.max(0, 100 - bootWidthPct),
-                  (lane.run.execMs / maxTotalMs) * 100,
-                );
-                const lease = lane.leases[0] ?? null;
+                  return (
+                    <article
+                      key={lane.run._id}
+                      aria-label={`${providerName} race lane`}
+                      className="core-panel flex flex-col"
+                    >
+                      <div className="core-panel-head">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-[15px] font-semibold text-[var(--core-fg)]">
+                            {providerName}
+                          </h3>
+                          {isFastest && (
+                            <Badge variant="secondary">
+                              <TrophyIcon data-icon="inline-start" />
+                              Fastest
+                            </Badge>
+                          )}
+                          {isCheapest && (
+                            <Badge variant="outline">
+                              <CoinsIcon data-icon="inline-start" />
+                              Cheapest
+                            </Badge>
+                          )}
+                        </div>
 
-                return (
-                  <article
-                    key={lane.run._id}
-                    aria-label={`${providerName} race lane`}
-                    className="core-panel flex flex-col"
-                  >
-                    <div className="core-panel-head">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-[15px] font-semibold text-[var(--core-fg)]">
-                          {providerName}
-                        </h3>
-                        {isFastest && (
-                          <Badge variant="secondary">
-                            <TrophyIcon data-icon="inline-start" />
-                            Fastest
-                          </Badge>
-                        )}
-                        {isCheapest && (
-                          <Badge variant="outline">
-                            <CoinsIcon data-icon="inline-start" />
-                            Cheapest
-                          </Badge>
-                        )}
-                      </div>
-
-                      <span
-                        className="font-mono text-[12px] font-semibold capitalize"
-                        style={{ color: runStatusColor(lane.run.status) }}
-                      >
-                        {lane.run.status.replace("_", " ")}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-1 flex-col gap-3 p-4">
-                      <div className="flex flex-col gap-1.5">
-                        <div
-                          role="img"
-                          aria-label={`${providerName} timing: Boot ${lane.run.bootMs}ms, Exec ${lane.run.execMs}ms, Total ${totalMs}ms`}
-                          className="relative h-2.5 w-full overflow-hidden rounded-[4px] border border-[var(--core-line)] bg-[var(--core-paper)]"
+                        <span
+                          className="font-mono text-[12px] font-semibold capitalize"
+                          style={{ color: runStatusColor(lane.run.status) }}
                         >
-                          <div
-                            className="absolute inset-y-0 left-0 w-full origin-left transition-transform duration-300"
-                            style={{
-                              transform: `scaleX(${Math.max(0, Math.min(1, bootWidthPct / 100))})`,
-                              backgroundColor: "var(--status-warn)",
-                            }}
-                          />
-                          <div
-                            className="absolute inset-y-0 left-0 w-full origin-left transition-transform duration-300"
-                            style={{
-                              transform: `translateX(${bootWidthPct}%) scaleX(${Math.max(0, Math.min(1, execWidthPct / 100))})`,
-                              backgroundColor: "var(--status-ok)",
-                            }}
-                          />
-                        </div>
-
-                        <div className="tabular-nums flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-[12px] text-[var(--core-mute)]">
-                          <span className="inline-flex items-center gap-1.5">
-                            <span
-                              aria-hidden="true"
-                              className="inline-block size-2 rounded-[1px]"
-                              style={{ backgroundColor: "var(--status-warn)" }}
-                            />
-                            Boot {lane.run.bootMs}ms
-                          </span>
-                          <span className="inline-flex items-center gap-1.5">
-                            <span
-                              aria-hidden="true"
-                              className="inline-block size-2 rounded-[1px]"
-                              style={{ backgroundColor: "var(--status-ok)" }}
-                            />
-                            Exec {lane.run.execMs}ms
-                          </span>
-                          <span className="font-semibold text-[var(--core-fg)]">
-                            Total {totalMs}ms
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="tabular-nums flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3 py-2 font-mono text-[12px] text-[var(--core-mute)]">
-                        <span>Exit: {lane.run.exitCode ?? "pending"}</span>
-                        <span>Cost: {formatUsd(lane.run.costUsd)}</span>
-                        <span>
-                          Lease:{" "}
-                          <span
-                            className="font-semibold capitalize"
-                            style={{
-                              color: lease
-                                ? leaseStatusColor(lease.status)
-                                : "var(--core-mute)",
-                            }}
-                          >
-                            {lease ? lease.status : "pending"}
-                          </span>
+                          {lane.run.status.replace("_", " ")}
                         </span>
                       </div>
 
-                      {lane.run.errorMessage && (
-                        <p
-                          className="text-xs"
-                          style={{ color: "var(--status-err)" }}
-                        >
-                          {lane.run.errorMessage}
-                        </p>
-                      )}
+                      <div className="flex flex-1 flex-col gap-3 p-4">
+                        <div className="flex flex-col gap-1.5">
+                          <div
+                            role="img"
+                            aria-label={`${providerName} timing: Boot ${lane.run.bootMs}ms, Exec ${lane.run.execMs}ms, Total ${totalMs}ms`}
+                            className="relative h-2.5 w-full overflow-hidden rounded-[4px] border border-[var(--core-line)] bg-[var(--core-paper)]"
+                          >
+                            <div
+                              className="absolute inset-y-0 left-0 w-full origin-left transition-transform duration-300"
+                              style={{
+                                transform: `scaleX(${Math.max(0, Math.min(1, bootWidthPct / 100))})`,
+                                backgroundColor: "var(--status-warn)",
+                              }}
+                            />
+                            <div
+                              className="absolute inset-y-0 left-0 w-full origin-left transition-transform duration-300"
+                              style={{
+                                transform: `translateX(${bootWidthPct}%) scaleX(${Math.max(0, Math.min(1, execWidthPct / 100))})`,
+                                backgroundColor: "var(--status-ok)",
+                              }}
+                            />
+                          </div>
 
-                      <div className="core-terminal flex flex-1 flex-col">
-                        <div className="core-term-head">
-                          <span
-                            className="font-mono text-[11px] font-medium"
-                            style={{ color: "var(--terminal-muted)" }}
-                          >
-                            Output stream
-                          </span>
-                          <span
-                            className="tabular-nums font-mono text-[11px]"
-                            style={{ color: "var(--terminal-muted)" }}
-                          >
-                            {lane.logs.length} chunks
+                          <div className="tabular-nums flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-[12px] text-[var(--core-mute)]">
+                            <span className="inline-flex items-center gap-1.5">
+                              <span
+                                aria-hidden="true"
+                                className="inline-block size-2 rounded-[1px]"
+                                style={{
+                                  backgroundColor: "var(--status-warn)",
+                                }}
+                              />
+                              Boot {lane.run.bootMs}ms
+                            </span>
+                            <span className="inline-flex items-center gap-1.5">
+                              <span
+                                aria-hidden="true"
+                                className="inline-block size-2 rounded-[1px]"
+                                style={{ backgroundColor: "var(--status-ok)" }}
+                              />
+                              Exec {lane.run.execMs}ms
+                            </span>
+                            <span className="font-semibold text-[var(--core-fg)]">
+                              Total {totalMs}ms
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="tabular-nums flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3 py-2 font-mono text-[12px] text-[var(--core-mute)]">
+                          <span>Exit: {lane.run.exitCode ?? "pending"}</span>
+                          <span>Cost: {formatUsd(lane.run.costUsd)}</span>
+                          <span>
+                            Lease:{" "}
+                            <span
+                              className="font-semibold capitalize"
+                              style={{
+                                color: lease
+                                  ? leaseStatusColor(lease.status)
+                                  : "var(--core-mute)",
+                              }}
+                            >
+                              {lease ? lease.status : "pending"}
+                            </span>
                           </span>
                         </div>
 
-                        <div
-                          role="log"
-                          aria-live="off"
-                          aria-label={`${providerName} streaming logs`}
-                          className="log-stream-container min-h-48 max-h-80 flex-1 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-[12px] leading-relaxed"
-                        >
-                          {lane.logs.length === 0 ? (
-                            <div style={{ color: "var(--terminal-muted)" }}>
-                              Waiting for output…
-                            </div>
-                          ) : (
-                            lane.logs.map((entry) => (
-                              <div
-                                key={entry._id}
-                                className="flex gap-2.5 py-0.5 break-words"
-                                style={{ color: logStreamColor(entry.stream) }}
-                              >
-                                <span
-                                  className="shrink-0"
-                                  style={{ color: "var(--terminal-muted)" }}
-                                >
-                                  [{entry.stream}]
-                                </span>
-                                <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
-                                  {entry.text}
-                                </span>
+                        {lane.run.errorMessage && (
+                          <p
+                            className="text-xs"
+                            style={{ color: "var(--status-err)" }}
+                          >
+                            {lane.run.errorMessage}
+                          </p>
+                        )}
+
+                        <div className="core-terminal flex flex-1 flex-col">
+                          <div className="core-term-head">
+                            <span
+                              className="font-mono text-[11px] font-medium"
+                              style={{ color: "var(--terminal-muted)" }}
+                            >
+                              Output stream
+                            </span>
+                            <span
+                              className="tabular-nums font-mono text-[11px]"
+                              style={{ color: "var(--terminal-muted)" }}
+                            >
+                              {lane.logs.length} chunks
+                            </span>
+                          </div>
+
+                          <div
+                            role="log"
+                            aria-live="off"
+                            aria-label={`${providerName} streaming logs`}
+                            className="log-stream-container min-h-48 max-h-80 flex-1 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-[12px] leading-relaxed"
+                          >
+                            {lane.logs.length === 0 ? (
+                              <div style={{ color: "var(--terminal-muted)" }}>
+                                Waiting for output…
                               </div>
-                            ))
-                          )}
+                            ) : (
+                              lane.logs.map((entry) => (
+                                <div
+                                  key={entry._id}
+                                  className="flex gap-2.5 py-0.5 break-words"
+                                  style={{
+                                    color: logStreamColor(entry.stream),
+                                  }}
+                                >
+                                  <span
+                                    className="shrink-0"
+                                    style={{ color: "var(--terminal-muted)" }}
+                                  >
+                                    [{entry.stream}]
+                                  </span>
+                                  <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
+                                    {entry.text}
+                                  </span>
+                                </div>
+                              ))
+                            )}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          )}
-
-          {detail.status === "completed" && (
-            <section
-              aria-label="Promote race winner to active policy"
-              className="core-panel"
-            >
-              <div className="core-panel-head">
-                <h2 className="core-panel-title">Promote to active policy</h2>
-                <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
-                  Current:{" "}
-                  <strong className="font-semibold text-[var(--core-fg)]">
-                    {routingPolicy?.strategy ?? "loading…"}
-                  </strong>
-                  {" · "}Route preview:{" "}
-                  <strong className="font-semibold text-[var(--core-accent)]">
-                    {routePreview === undefined
-                      ? "loading…"
-                      : (routePreview.providerName ?? "none")}
-                  </strong>
-                </span>
+                    </article>
+                  );
+                })}
               </div>
+            )}
 
-              <div className="flex flex-col gap-3 p-4">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <button
-                    type="button"
-                    className="core-btn-secondary"
-                    disabled={promotingStrategy !== null}
-                    onClick={() => {
-                      void handlePromotePolicy(detail.race._id, "fastest");
-                    }}
-                  >
-                    <TrophyIcon
-                      className="h-4 w-4 text-[var(--core-accent)]"
-                      aria-hidden="true"
-                    />
-                    <span>
-                      {promotingStrategy === "fastest"
-                        ? "Promoting..."
-                        : "Promote fastest"}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    className="core-btn-secondary"
-                    disabled={promotingStrategy !== null}
-                    onClick={() => {
-                      void handlePromotePolicy(detail.race._id, "cheapest");
-                    }}
-                  >
-                    <CoinsIcon
-                      className="h-4 w-4 text-[var(--core-accent)]"
-                      aria-hidden="true"
-                    />
-                    <span>
-                      {promotingStrategy === "cheapest"
-                        ? "Promoting..."
-                        : "Promote cheapest"}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    className="core-cta"
-                    disabled={promotingStrategy !== null}
-                    onClick={() => {
-                      void handlePromotePolicy(
-                        detail.race._id,
-                        "failover_chain",
-                      );
-                    }}
-                  >
-                    <ArrowUpRightIcon className="h-4 w-4" aria-hidden="true" />
-                    <span>
-                      {promotingStrategy === "failover_chain"
-                        ? "Promoting..."
-                        : "Promote winning chain"}
-                    </span>
-                  </button>
+            {detail.status === "completed" && (
+              <section
+                aria-label="Promote race winner to active policy"
+                className="core-panel"
+              >
+                <div className="core-panel-head">
+                  <h2 className="core-panel-title">Promote to active policy</h2>
+                  <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
+                    Current:{" "}
+                    <strong className="font-semibold text-[var(--core-fg)]">
+                      {routingPolicy?.strategy ?? "loading…"}
+                    </strong>
+                    {" · "}Route preview:{" "}
+                    <strong className="font-semibold text-[var(--core-accent)]">
+                      {routePreview === undefined
+                        ? "loading…"
+                        : (routePreview.providerName ?? "none")}
+                    </strong>
+                  </span>
                 </div>
 
-                {promoteError && (
-                  <Alert variant="destructive">
-                    <AlertDescription>{promoteError}</AlertDescription>
-                  </Alert>
-                )}
+                <div className="flex flex-col gap-3 p-4">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      className="core-btn-secondary"
+                      disabled={promotingStrategy !== null}
+                      onClick={() => {
+                        void handlePromotePolicy(detail.race._id, "fastest");
+                      }}
+                    >
+                      <TrophyIcon
+                        className="h-4 w-4 text-[var(--core-accent)]"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {promotingStrategy === "fastest"
+                          ? "Promoting..."
+                          : "Promote fastest"}
+                      </span>
+                    </button>
 
-                {promotionNotice &&
-                  promotionNotice.raceId === detail.race._id && (
-                    <Alert>
-                      <AlertDescription className="text-[var(--core-fg)]">
-                        {promotionNotice.message}
-                      </AlertDescription>
+                    <button
+                      type="button"
+                      className="core-btn-secondary"
+                      disabled={promotingStrategy !== null}
+                      onClick={() => {
+                        void handlePromotePolicy(detail.race._id, "cheapest");
+                      }}
+                    >
+                      <CoinsIcon
+                        className="h-4 w-4 text-[var(--core-accent)]"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {promotingStrategy === "cheapest"
+                          ? "Promoting..."
+                          : "Promote cheapest"}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="core-cta"
+                      disabled={promotingStrategy !== null}
+                      onClick={() => {
+                        void handlePromotePolicy(
+                          detail.race._id,
+                          "failover_chain",
+                        );
+                      }}
+                    >
+                      <ArrowUpRightIcon
+                        className="h-4 w-4"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {promotingStrategy === "failover_chain"
+                          ? "Promoting..."
+                          : "Promote winning chain"}
+                      </span>
+                    </button>
+                  </div>
+
+                  {promoteError && (
+                    <Alert variant="destructive">
+                      <AlertDescription>{promoteError}</AlertDescription>
                     </Alert>
                   )}
-              </div>
-            </section>
-          )}
-        </section>
-      )}
+
+                  {promotionNotice &&
+                    promotionNotice.raceId === detail.race._id && (
+                      <Alert>
+                        <AlertDescription className="text-[var(--core-fg)]">
+                          {promotionNotice.message}
+                        </AlertDescription>
+                      </Alert>
+                    )}
+                </div>
+              </section>
+            )}
+          </section>
+        )}
       </SectionErrorBoundary>
     </main>
   );

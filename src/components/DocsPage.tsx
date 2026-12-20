@@ -22,11 +22,7 @@ import {
   type DocPage,
 } from "@/lib/docsContent";
 import type { DocSlug } from "@/lib/docsRoutes";
-import {
-  isPlainLeftClick,
-  viewToPath,
-  type AppView,
-} from "@/lib/navigation";
+import { isPlainLeftClick, viewToPath, type AppView } from "@/lib/navigation";
 import { getConvexHttpBaseUrl } from "@/lib/runDisplay";
 import { useCopyFeedback } from "@/lib/useCopyFeedback";
 
@@ -124,7 +120,10 @@ function DocsNavPanel({
           </button>
         </div>
       ) : (
-        <nav aria-label="Documentation chapters" className="flex flex-col gap-5">
+        <nav
+          aria-label="Documentation chapters"
+          className="flex flex-col gap-5"
+        >
           {DOC_GROUPS.map((group) => {
             const groupMatches = matches.filter(
               (entry) => entry.page.group === group,
@@ -253,7 +252,9 @@ function DocsCodeBlock({
         <button
           type="button"
           className="core-term-btn"
-          aria-label={isCopied ? `Copied ${block.title}` : `Copy ${block.title}`}
+          aria-label={
+            isCopied ? `Copied ${block.title}` : `Copy ${block.title}`
+          }
           onClick={() => {
             void onCopy(blockKey, displayCode);
           }}
@@ -290,7 +291,8 @@ export function DocsPage({
   );
   const activePage = pages[activeIndex] ?? pages[0];
   const prevPage = activeIndex > 0 ? pages[activeIndex - 1] : null;
-  const nextPage = activeIndex < pages.length - 1 ? pages[activeIndex + 1] : null;
+  const nextPage =
+    activeIndex < pages.length - 1 ? pages[activeIndex + 1] : null;
 
   const [searchQuery, setSearchQuery] = useState("");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -342,9 +344,7 @@ export function DocsPage({
       (entries) => {
         const visible = entries
           .filter((entry) => entry.isIntersecting)
-          .sort(
-            (a, b) => a.boundingClientRect.top - b.boundingClientRect.top,
-          );
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
         if (visible[0]?.target.id) {
           setObservedSection({
             slug: activePage.slug,
@@ -417,9 +417,7 @@ export function DocsPage({
             key={blockKey}
             role={isWarn ? "alert" : "note"}
             className="rounded-[8px] border border-[var(--core-line)] bg-[var(--core-surface)] p-4"
-            style={
-              isWarn ? { borderColor: "var(--status-warn)" } : undefined
-            }
+            style={isWarn ? { borderColor: "var(--status-warn)" } : undefined}
           >
             <div className="mb-1 flex flex-wrap items-baseline gap-2">
               <span
@@ -692,7 +690,10 @@ export function DocsPage({
               </h2>
 
               {section.blocks.map((block, blockIdx) =>
-                renderDocBlock(block, `${activePage.slug}-${section.id}-${blockIdx}`),
+                renderDocBlock(
+                  block,
+                  `${activePage.slug}-${section.id}-${blockIdx}`,
+                ),
               )}
             </section>
           ))}

@@ -56,7 +56,10 @@ export interface KubikTransport {
     data: BinaryPayload,
     opts?: BinaryRequestOptions,
   ): Promise<T>;
-  downloadBinary(path: string, opts?: BinaryRequestOptions): Promise<Uint8Array>;
+  downloadBinary(
+    path: string,
+    opts?: BinaryRequestOptions,
+  ): Promise<Uint8Array>;
 }
 
 /** Appends an `afterSeq` query parameter when a cursor is provided. */
@@ -300,7 +303,10 @@ export function createTransport(
             controller.signal,
           );
         }
-        return await awaitWithAbort(req.consumeBody(response), controller.signal);
+        return await awaitWithAbort(
+          req.consumeBody(response),
+          controller.signal,
+        );
       } catch (error) {
         if (req.signal?.aborted) {
           throw createAbortError();
@@ -391,7 +397,8 @@ export function createTransport(
         signal: opts?.signal,
         retrySafe: opts?.retrySafe,
         hasIdempotencyKey: Boolean(idempotencyKey),
-        consumeBody: async (response) => (await readResponseBody(response)) as T,
+        consumeBody: async (response) =>
+          (await readResponseBody(response)) as T,
       });
     },
 
@@ -409,7 +416,8 @@ export function createTransport(
         timeoutMs: resolvePositiveTimeout(opts?.timeoutMs, binaryTimeoutMs),
         timeoutMessage: "Kubik file upload timed out",
         signal: opts?.signal,
-        consumeBody: async (response) => (await readResponseBody(response)) as T,
+        consumeBody: async (response) =>
+          (await readResponseBody(response)) as T,
       });
     },
 

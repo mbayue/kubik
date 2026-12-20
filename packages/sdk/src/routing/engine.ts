@@ -95,7 +95,10 @@ function toCandidateDecision(
   return {
     providerId: provider.providerId,
     providerName: provider.name,
-    estimatedCostUsd: estimateCostForSeconds(provider.hourlyUsd, expectedSeconds),
+    estimatedCostUsd: estimateCostForSeconds(
+      provider.hourlyUsd,
+      expectedSeconds,
+    ),
     expectedBootMs: provider.medianBootMs,
     expectedTotalMs: provider.medianBootMs + provider.medianExecMs,
   };
@@ -248,9 +251,7 @@ function buildEmptyReason(input: RoutingInput): string {
   return "No eligible providers match the active failover chain";
 }
 
-function buildSelectionReason(
-  strategy: RoutingStrategy | "pinned",
-): string {
+function buildSelectionReason(strategy: RoutingStrategy | "pinned"): string {
   switch (strategy) {
     case "pinned":
       return "Pinned by operator";

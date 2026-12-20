@@ -29,7 +29,8 @@ async function convexBlaxelSdkFactory(): Promise<BlaxelSdkLike> {
     clearCredentials: () => {
       (core.settings as { credentials?: unknown }).credentials = null;
     },
-    SandboxInstance: core.SandboxInstance as unknown as BlaxelSdkLike["SandboxInstance"],
+    SandboxInstance:
+      core.SandboxInstance as unknown as BlaxelSdkLike["SandboxInstance"],
   };
 }
 

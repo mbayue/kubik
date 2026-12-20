@@ -69,9 +69,7 @@ function isTerminalRunStatus(status: Doc<"runs">["status"]): boolean {
   );
 }
 
-function isTerminalAttemptStatus(
-  status: Doc<"attempts">["status"],
-): boolean {
+function isTerminalAttemptStatus(status: Doc<"attempts">["status"]): boolean {
   return (
     status === "succeeded" ||
     status === "failed" ||
@@ -141,7 +139,12 @@ async function planAndCreateRun(
     readBudgetTrippedInMutation(ctx, now),
   ]);
 
-  if (args.isByok && args.pinnedProvider && isRealProvider(args.pinnedProvider) && !byokSet.has(args.pinnedProvider)) {
+  if (
+    args.isByok &&
+    args.pinnedProvider &&
+    isRealProvider(args.pinnedProvider) &&
+    !byokSet.has(args.pinnedProvider)
+  ) {
     throw new ConvexError({
       code: "bad_request",
       message:
@@ -179,13 +182,11 @@ async function planAndCreateRun(
   }
 
   const effectivePolicy: RoutingPolicyConfig = {
-    strategy:
-      args.policyOverride ?? storedPolicy?.strategy ?? "failover_chain",
+    strategy: args.policyOverride ?? storedPolicy?.strategy ?? "failover_chain",
     chain: storedPolicy
       ? normalizePolicyChain(storedPolicy.chain)
       : [...DEFAULT_ROUTING_CHAIN],
-    quickFallbackMs:
-      storedPolicy?.quickFallbackMs ?? DEFAULT_QUICK_FALLBACK_MS,
+    quickFallbackMs: storedPolicy?.quickFallbackMs ?? DEFAULT_QUICK_FALLBACK_MS,
   };
 
   const eligiblePool = args.isByok
@@ -212,7 +213,8 @@ async function planAndCreateRun(
 
   const candidateProviders = candidates.map((c) => c.providerId);
   const usesSharedRealProvider =
-    isRealProvider(candidateProviders[0]) && !byokSet.has(candidateProviders[0]);
+    isRealProvider(candidateProviders[0]) &&
+    !byokSet.has(candidateProviders[0]);
 
   if (usesSharedRealProvider) {
     await enforceSharedRealGuardrails(ctx, {
@@ -670,7 +672,9 @@ export const listRuns = query({
     const [publicRuns, ownedRuns] = await Promise.all([
       ctx.db
         .query("runs")
-        .withIndex("by_visibility_createdAt", (q) => q.eq("visibility", "public"))
+        .withIndex("by_visibility_createdAt", (q) =>
+          q.eq("visibility", "public"),
+        )
         .order("desc")
         .take(bounded),
       viewerOwnerId
@@ -1253,7 +1257,10 @@ export const internalReapExpiredLease = internalMutation({
             )
             .take(20),
         ]);
-        for (const cmd of [...activeCommandBatches[0], ...activeCommandBatches[1]]) {
+        for (const cmd of [
+          ...activeCommandBatches[0],
+          ...activeCommandBatches[1],
+        ]) {
           await ctx.db.patch("sessionCommands", cmd._id, {
             status: "timed_out",
             failureClass: null,
@@ -1264,9 +1271,7 @@ export const internalReapExpiredLease = internalMutation({
 
         const lastSessionLog = await ctx.db
           .query("sessionLogs")
-          .withIndex("by_sessionId_seq", (q) =>
-            q.eq("sessionId", session._id),
-          )
+          .withIndex("by_sessionId_seq", (q) => q.eq("sessionId", session._id))
           .order("desc")
           .first();
         await ctx.db.insert("sessionLogs", {
@@ -1339,11 +1344,7 @@ export const internalReapExpiredLease = internalMutation({
       });
     }
 
-    if (
-      !run?.isByok &&
-      isRealProvider(lease.providerId) &&
-      reapCostUsd > 0
-    ) {
+    if (!run?.isByok && isRealProvider(lease.providerId) && reapCostUsd > 0) {
       await recordRealProviderSpend(ctx, {
         costUsd: reapCostUsd,
         now,

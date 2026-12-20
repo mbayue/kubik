@@ -396,7 +396,9 @@ export const listRaces = query({
     const [publicRaces, ownedRaces] = await Promise.all([
       ctx.db
         .query("races")
-        .withIndex("by_visibility_createdAt", (q) => q.eq("visibility", "public"))
+        .withIndex("by_visibility_createdAt", (q) =>
+          q.eq("visibility", "public"),
+        )
         .order("desc")
         .take(bounded),
       viewerOwnerId

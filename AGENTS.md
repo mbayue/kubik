@@ -16,7 +16,6 @@ work.
 <!-- To turn this off, run npx convex ai-files disable. -->
 <!-- END:convex-agent-rules -->
 
-
 ## Agent skills
 
 - Issue tracker: local `.scratch/` files (`docs/agents/issue-tracker.md`)

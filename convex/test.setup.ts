@@ -120,11 +120,11 @@ function evaluateMockCommand(
     const code = Number.parseInt(exitMatch[1], 10);
     return {
       exitCode: code,
-      stdout: trimmed.includes("echo")
-        ? `[${providerId}] ${trimmed}\n`
-        : "",
+      stdout: trimmed.includes("echo") ? `[${providerId}] ${trimmed}\n` : "",
       stderr:
-        code === 0 ? "" : `[${providerId}] command exited with status ${code}\n`,
+        code === 0
+          ? ""
+          : `[${providerId}] command exited with status ${code}\n`,
     };
   }
 
@@ -206,8 +206,7 @@ export function createMockProviderAdapter(
           exitCode: out.exitCode,
           stdout: out.stdout,
           stderr: out.stderr,
-          durationMs:
-            opts.fixedExecMs ?? Math.max(1, Date.now() - started),
+          durationMs: opts.fixedExecMs ?? Math.max(1, Date.now() - started),
         };
       },
       async startDetached(command: string) {
@@ -223,7 +222,10 @@ export function createMockProviderAdapter(
         });
         return { remoteCommandRef, pid: 1000 + detachedSeq };
       },
-      async pollDetached(remoteCommandRef, pollOpts): Promise<DetachedPollResult> {
+      async pollDetached(
+        remoteCommandRef,
+        pollOpts,
+      ): Promise<DetachedPollResult> {
         const job = detachedJobs.get(remoteCommandRef);
         if (!job || job.killed) {
           return {
@@ -377,7 +379,10 @@ export function createMockProviderAdapter(
       const ref = `${providerId}-sess-${spec.attemptNumber}-${sandboxSeq}`;
       return makeSessionHandle(ref);
     },
-    async connectSessionSandbox(sandboxRef, creds): Promise<SessionSandboxHandle> {
+    async connectSessionSandbox(
+      sandboxRef,
+      creds,
+    ): Promise<SessionSandboxHandle> {
       if (!isConfigured(creds)) {
         throw new ProviderAdapterError(
           providerId,
@@ -410,11 +415,13 @@ export function createMockProviderAdapter(
   };
 }
 
-export function createMockProviderRegistry(options: {
-  configured?: ProviderId[];
-  mockOptions?: Partial<Record<ProviderId, MockProviderOptions>>;
-  adapters?: Partial<ProviderRegistry>;
-} = {}): ProviderRegistry {
+export function createMockProviderRegistry(
+  options: {
+    configured?: ProviderId[];
+    mockOptions?: Partial<Record<ProviderId, MockProviderOptions>>;
+    adapters?: Partial<ProviderRegistry>;
+  } = {},
+): ProviderRegistry {
   const configuredSet = new Set<ProviderId>(options.configured ?? []);
   const ids: ProviderId[] = ["daytona", "blaxel", "instabox", "boxd", "luxor"];
 

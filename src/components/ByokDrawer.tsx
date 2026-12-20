@@ -148,13 +148,13 @@ function ByokDrawerPanel({
   const draftActive = getActiveByokProviders(draftCreds);
   const hasAnyDraftOrSaved = Boolean(
     daytonaApiKey.trim() ||
-      blaxelApiKey.trim() ||
-      blaxelWorkspace.trim() ||
-      instaboxApiKey.trim() ||
-      boxdApiKey.trim() ||
-      boxdRegion.trim() ||
-      luxorApiKey.trim() ||
-      Object.values(credentials).some((val) => Boolean(val?.trim())),
+    blaxelApiKey.trim() ||
+    blaxelWorkspace.trim() ||
+    instaboxApiKey.trim() ||
+    boxdApiKey.trim() ||
+    boxdRegion.trim() ||
+    luxorApiKey.trim() ||
+    Object.values(credentials).some((val) => Boolean(val?.trim())),
   );
   const partialBlaxel =
     Boolean(blaxelApiKey.trim()) !== Boolean(blaxelWorkspace.trim());

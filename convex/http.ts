@@ -154,7 +154,9 @@ function mapConvexErrorToResponse(err: unknown): Response {
         : "Unexpected server error";
   const message = redactHttpErrorMessage(rawMessage);
   const retryAfterMs =
-    typeof payload?.retryAfterMs === "number" ? payload.retryAfterMs : undefined;
+    typeof payload?.retryAfterMs === "number"
+      ? payload.retryAfterMs
+      : undefined;
 
   switch (code) {
     case "bad_request":
@@ -269,7 +271,10 @@ async function authenticateBearerKey(
 
 async function parseJsonObject(
   request: Request,
-): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; response: Response }> {
+): Promise<
+  | { ok: true; data: Record<string, unknown> }
+  | { ok: false; response: Response }
+> {
   try {
     const parsed: unknown = await request.json();
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -294,7 +299,10 @@ async function parseJsonObject(
 
 async function parseJsonObjectOptional(
   request: Request,
-): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; response: Response }> {
+): Promise<
+  | { ok: true; data: Record<string, unknown> }
+  | { ok: false; response: Response }
+> {
   try {
     const raw = await request.text();
     if (!raw.trim()) {
@@ -328,23 +336,29 @@ interface ExtractedByok {
 }
 
 function extractByokHeaders(request: Request): ExtractedByok {
-  const daytonaApiKey = request.headers.get("x-kubik-daytona-key")?.trim() || undefined;
-  const blaxelApiKey = request.headers.get("x-kubik-blaxel-key")?.trim() || undefined;
+  const daytonaApiKey =
+    request.headers.get("x-kubik-daytona-key")?.trim() || undefined;
+  const blaxelApiKey =
+    request.headers.get("x-kubik-blaxel-key")?.trim() || undefined;
   const blaxelWorkspace =
     request.headers.get("x-kubik-blaxel-workspace")?.trim() || undefined;
-  const instaboxApiKey = request.headers.get("x-kubik-instabox-key")?.trim() || undefined;
-  const boxdApiKey = request.headers.get("x-kubik-boxd-key")?.trim() || undefined;
-  const boxdRegion = request.headers.get("x-kubik-boxd-region")?.trim() || undefined;
-  const luxorApiKey = request.headers.get("x-kubik-luxor-key")?.trim() || undefined;
+  const instaboxApiKey =
+    request.headers.get("x-kubik-instabox-key")?.trim() || undefined;
+  const boxdApiKey =
+    request.headers.get("x-kubik-boxd-key")?.trim() || undefined;
+  const boxdRegion =
+    request.headers.get("x-kubik-boxd-region")?.trim() || undefined;
+  const luxorApiKey =
+    request.headers.get("x-kubik-luxor-key")?.trim() || undefined;
 
   const hasAnyHeader = Boolean(
     daytonaApiKey ||
-      blaxelApiKey ||
-      blaxelWorkspace ||
-      instaboxApiKey ||
-      boxdApiKey ||
-      boxdRegion ||
-      luxorApiKey,
+    blaxelApiKey ||
+    blaxelWorkspace ||
+    instaboxApiKey ||
+    boxdApiKey ||
+    boxdRegion ||
+    luxorApiKey,
   );
 
   const byokProviders: ProviderId[] = [];
@@ -544,9 +558,21 @@ for (const staticPath of [
 ]) {
   http.route({ path: staticPath, method: "OPTIONS", handler: corsPreflight });
 }
-http.route({ pathPrefix: "/v1/runs/", method: "OPTIONS", handler: corsPreflight });
-http.route({ pathPrefix: "/v1/races/", method: "OPTIONS", handler: corsPreflight });
-http.route({ pathPrefix: "/v1/sessions/", method: "OPTIONS", handler: corsPreflight });
+http.route({
+  pathPrefix: "/v1/runs/",
+  method: "OPTIONS",
+  handler: corsPreflight,
+});
+http.route({
+  pathPrefix: "/v1/races/",
+  method: "OPTIONS",
+  handler: corsPreflight,
+});
+http.route({
+  pathPrefix: "/v1/sessions/",
+  method: "OPTIONS",
+  handler: corsPreflight,
+});
 
 http.route({
   path: "/v1/providers",
@@ -596,7 +622,10 @@ http.route({
 
       let policyOverride: "fastest" | "cheapest" | "failover_chain" | undefined;
       if (body.policy !== undefined && body.policy !== null) {
-        if (typeof body.policy !== "string" || !VALID_STRATEGIES.has(body.policy)) {
+        if (
+          typeof body.policy !== "string" ||
+          !VALID_STRATEGIES.has(body.policy)
+        ) {
           return errorResponse(
             400,
             "bad_request",
@@ -604,7 +633,8 @@ http.route({
             false,
           );
         }
-        policyOverride = body.policy as "fastest" | "cheapest" | "failover_chain";
+        policyOverride = body.policy as
+          "fastest" | "cheapest" | "failover_chain";
       }
 
       const expectedSeconds =
@@ -639,7 +669,12 @@ http.route({
       const auth = await authenticateBearerKey(ctx, request);
       if (!auth.ok) return auth.response;
       if (!hasScope(auth, "runs")) {
-        return errorResponse(403, "forbidden", 'API key lacks "runs" scope', false);
+        return errorResponse(
+          403,
+          "forbidden",
+          'API key lacks "runs" scope',
+          false,
+        );
       }
 
       const bodyRes = await parseJsonObject(request);
@@ -683,7 +718,10 @@ http.route({
 
       let policyOverride: "fastest" | "cheapest" | "failover_chain" | undefined;
       if (body.policy !== undefined && body.policy !== null) {
-        if (typeof body.policy !== "string" || !VALID_STRATEGIES.has(body.policy)) {
+        if (
+          typeof body.policy !== "string" ||
+          !VALID_STRATEGIES.has(body.policy)
+        ) {
           return errorResponse(
             400,
             "bad_request",
@@ -691,7 +729,8 @@ http.route({
             false,
           );
         }
-        policyOverride = body.policy as "fastest" | "cheapest" | "failover_chain";
+        policyOverride = body.policy as
+          "fastest" | "cheapest" | "failover_chain";
       }
 
       const visRes = parseOptionalVisibility(body.visibility);
@@ -706,17 +745,20 @@ http.route({
         request.headers.get("idempotency-key")?.trim() || undefined;
       const wait = body.wait !== false;
 
-      const created = await ctx.runMutation(internal.runs.internalSubmitSdkRun, {
-        apiKeyId: auth.apiKeyId,
-        ownerId: auth.ownerId,
-        visibility: visRes.value ?? "private",
-        idempotencyKey,
-        command: body.command,
-        runtime: runtimeRaw as "bash" | "python" | "node",
-        providerId: pinnedProvider,
-        policyOverride,
-        timeoutSeconds,
-      });
+      const created = await ctx.runMutation(
+        internal.runs.internalSubmitSdkRun,
+        {
+          apiKeyId: auth.apiKeyId,
+          ownerId: auth.ownerId,
+          visibility: visRes.value ?? "private",
+          idempotencyKey,
+          command: body.command,
+          runtime: runtimeRaw as "bash" | "python" | "node",
+          providerId: pinnedProvider,
+          policyOverride,
+          timeoutSeconds,
+        },
+      );
 
       if (!wait) {
         return jsonResponse(created, 202);
@@ -775,7 +817,12 @@ http.route({
 
       const decodedRunId = safeDecodePathSegment(suffix);
       if (decodedRunId === null) {
-        return errorResponse(400, "bad_request", "Malformed run identifier", false);
+        return errorResponse(
+          400,
+          "bad_request",
+          "Malformed run identifier",
+          false,
+        );
       }
 
       const afterSeqParam = url.searchParams.get("afterSeq");
@@ -835,7 +882,12 @@ http.route({
 
       const runId = safeDecodePathSegment(killMatch[1]);
       if (runId === null) {
-        return errorResponse(400, "bad_request", "Malformed run identifier", false);
+        return errorResponse(
+          400,
+          "bad_request",
+          "Malformed run identifier",
+          false,
+        );
       }
 
       const result = await ctx.runMutation(
@@ -864,7 +916,12 @@ http.route({
       const auth = await authenticateBearerKey(ctx, request);
       if (!auth.ok) return auth.response;
       if (!hasScope(auth, "runs")) {
-        return errorResponse(403, "forbidden", 'API key lacks "runs" scope', false);
+        return errorResponse(
+          403,
+          "forbidden",
+          'API key lacks "runs" scope',
+          false,
+        );
       }
 
       const bodyRes = await parseJsonObject(request);
@@ -965,7 +1022,12 @@ http.route({
 
       const raceId = safeDecodePathSegment(suffix);
       if (raceId === null) {
-        return errorResponse(400, "bad_request", "Malformed race identifier", false);
+        return errorResponse(
+          400,
+          "bad_request",
+          "Malformed race identifier",
+          false,
+        );
       }
 
       const detail = await ctx.runQuery(
@@ -1035,7 +1097,10 @@ http.route({
 
       let policyOverride: "fastest" | "cheapest" | "failover_chain" | undefined;
       if (body.policy !== undefined && body.policy !== null) {
-        if (typeof body.policy !== "string" || !VALID_STRATEGIES.has(body.policy)) {
+        if (
+          typeof body.policy !== "string" ||
+          !VALID_STRATEGIES.has(body.policy)
+        ) {
           return errorResponse(
             400,
             "bad_request",
@@ -1043,7 +1108,8 @@ http.route({
             false,
           );
         }
-        policyOverride = body.policy as "fastest" | "cheapest" | "failover_chain";
+        policyOverride = body.policy as
+          "fastest" | "cheapest" | "failover_chain";
       }
 
       let ttlSeconds: number | undefined;
@@ -1232,7 +1298,8 @@ http.route({
       const pathname = url.pathname;
       const byok = extractByokHeaders(request);
 
-      const parseAfterSeq = (): { ok: true; value?: number } | { ok: false; response: Response } => {
+      const parseAfterSeq = ():
+        { ok: true; value?: number } | { ok: false; response: Response } => {
         const afterSeqParam = url.searchParams.get("afterSeq");
         if (afterSeqParam === null) return { ok: true };
         const parsed = Number(afterSeqParam);
@@ -1257,7 +1324,12 @@ http.route({
         const sessionId = safeDecodePathSegment(cmdMatch[1]);
         const commandId = safeDecodePathSegment(cmdMatch[2]);
         if (!sessionId || !commandId) {
-          return errorResponse(400, "bad_request", "Malformed identifier", false);
+          return errorResponse(
+            400,
+            "bad_request",
+            "Malformed identifier",
+            false,
+          );
         }
         const afterSeqRes = parseAfterSeq();
         if (!afterSeqRes.ok) return afterSeqRes.response;
@@ -1281,7 +1353,12 @@ http.route({
           },
         );
         if (!beforeDetail) {
-          return errorResponse(404, "not_found", "Session command not found", false);
+          return errorResponse(
+            404,
+            "not_found",
+            "Session command not found",
+            false,
+          );
         }
 
         // For stateless BYOK sessions, run an inline poll tick on GET when credentials are provided
@@ -1321,7 +1398,12 @@ http.route({
         const sessionId = safeDecodePathSegment(filesMatch[1]);
         const kind = filesMatch[2] === "archive" ? "archive" : "file";
         if (!sessionId) {
-          return errorResponse(400, "bad_request", "Malformed session identifier", false);
+          return errorResponse(
+            400,
+            "bad_request",
+            "Malformed session identifier",
+            false,
+          );
         }
         const targetParamName = kind === "archive" ? "dir" : "path";
         const targetPath = url.searchParams.get(targetParamName)?.trim();
@@ -1397,7 +1479,12 @@ http.route({
       if (detailMatch) {
         const sessionId = safeDecodePathSegment(detailMatch[1]);
         if (!sessionId) {
-          return errorResponse(400, "bad_request", "Malformed session identifier", false);
+          return errorResponse(
+            400,
+            "bad_request",
+            "Malformed session identifier",
+            false,
+          );
         }
         const afterSeqRes = parseAfterSeq();
         if (!afterSeqRes.ok) return afterSeqRes.response;
@@ -1417,7 +1504,12 @@ http.route({
         return jsonResponse(sanitizeHttpSessionDetail(detail), 200);
       }
 
-      return errorResponse(404, "not_found", "Unknown sessions endpoint", false);
+      return errorResponse(
+        404,
+        "not_found",
+        "Unknown sessions endpoint",
+        false,
+      );
     } catch (err) {
       return mapConvexErrorToResponse(err);
     }
@@ -1437,13 +1529,23 @@ http.route({
         url.pathname,
       );
       if (!match) {
-        return errorResponse(404, "not_found", "Unknown sessions PUT endpoint", false);
+        return errorResponse(
+          404,
+          "not_found",
+          "Unknown sessions PUT endpoint",
+          false,
+        );
       }
 
       const sessionId = safeDecodePathSegment(match[1]);
       const kind = match[2] === "archive" ? "archive" : "file";
       if (!sessionId) {
-        return errorResponse(400, "bad_request", "Malformed session identifier", false);
+        return errorResponse(
+          400,
+          "bad_request",
+          "Malformed session identifier",
+          false,
+        );
       }
 
       const targetParamName = kind === "archive" ? "dir" : "path";
@@ -1512,9 +1614,12 @@ http.route({
 
       const storageId = await storeRelayBlob(ctx, payloadBlob, contentType);
       try {
-        await ctx.runMutation(internal.sessions.internalRegisterStagedRelayBlob, {
-          storageId,
-        });
+        await ctx.runMutation(
+          internal.sessions.internalRegisterStagedRelayBlob,
+          {
+            storageId,
+          },
+        );
         const result = await ctx.runAction(
           internal.sessionRunner.uploadSessionBlob,
           {
@@ -1559,14 +1664,18 @@ http.route({
       const pathname = url.pathname;
       const byok = extractByokHeaders(request);
 
-      const cmdKillMatch = /^\/v1\/sessions\/([^/]+)\/commands\/([^/]+)\/kill$/.exec(
-        pathname,
-      );
+      const cmdKillMatch =
+        /^\/v1\/sessions\/([^/]+)\/commands\/([^/]+)\/kill$/.exec(pathname);
       if (cmdKillMatch) {
         const sessionId = safeDecodePathSegment(cmdKillMatch[1]);
         const commandId = safeDecodePathSegment(cmdKillMatch[2]);
         if (!sessionId || !commandId) {
-          return errorResponse(400, "bad_request", "Malformed identifier", false);
+          return errorResponse(
+            400,
+            "bad_request",
+            "Malformed identifier",
+            false,
+          );
         }
         const session = await ctx.runQuery(
           internal.sessions.internalGetSessionByStringId,
@@ -1583,7 +1692,12 @@ http.route({
           { sessionId, commandId },
         );
         if (!cmdDetail) {
-          return errorResponse(404, "not_found", "Session command not found", false);
+          return errorResponse(
+            404,
+            "not_found",
+            "Session command not found",
+            false,
+          );
         }
 
         const result = await ctx.runAction(
@@ -1600,17 +1714,28 @@ http.route({
         );
       }
 
-      const actionMatch = /^\/v1\/sessions\/([^/]+)\/(renew|close|kill|exec|commands)$/.exec(
-        pathname,
-      );
+      const actionMatch =
+        /^\/v1\/sessions\/([^/]+)\/(renew|close|kill|exec|commands)$/.exec(
+          pathname,
+        );
       if (!actionMatch) {
-        return errorResponse(404, "not_found", "Unknown sessions POST endpoint", false);
+        return errorResponse(
+          404,
+          "not_found",
+          "Unknown sessions POST endpoint",
+          false,
+        );
       }
 
       const sessionId = safeDecodePathSegment(actionMatch[1]);
       const actionName = actionMatch[2];
       if (!sessionId) {
-        return errorResponse(400, "bad_request", "Malformed session identifier", false);
+        return errorResponse(
+          400,
+          "bad_request",
+          "Malformed session identifier",
+          false,
+        );
       }
 
       const session = await ctx.runQuery(
@@ -1683,7 +1808,8 @@ http.route({
         );
       }
 
-      const cwd = typeof body.cwd === "string" ? body.cwd.trim() || undefined : undefined;
+      const cwd =
+        typeof body.cwd === "string" ? body.cwd.trim() || undefined : undefined;
 
       if (actionName === "exec") {
         const timeoutSeconds =

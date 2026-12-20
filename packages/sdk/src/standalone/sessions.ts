@@ -470,14 +470,11 @@ export function createStandaloneSessionsNamespace(
       ) {
         try {
           const poll = await raceWithAbort(
-            stored.sandbox.pollDetached(
-              cmdInfo.remoteCommandRef,
-              {
-                stdoutOffset: cmdInfo.stdoutOffset,
-                stderrOffset: cmdInfo.stderrOffset,
-                maxBytes: MAX_DETACHED_POLL_SLICE_BYTES,
-              },
-            ),
+            stored.sandbox.pollDetached(cmdInfo.remoteCommandRef, {
+              stdoutOffset: cmdInfo.stdoutOffset,
+              stderrOffset: cmdInfo.stderrOffset,
+              maxBytes: MAX_DETACHED_POLL_SLICE_BYTES,
+            }),
             opts?.signal,
           );
           if (isTerminalCommandStatus(cmdInfo.status)) {
@@ -588,7 +585,8 @@ export function createStandaloneSessionsNamespace(
         return await pollUntilTerminal<SessionLogEntry, SessionCommandDetail>({
           fetchPage: (afterSeq) =>
             pollAndReadDetail({ afterSeq, signal: opts.signal }),
-          isTerminal: (detail) => isTerminalCommandStatus(detail.command.status),
+          isTerminal: (detail) =>
+            isTerminalCommandStatus(detail.command.status),
           timeoutMs: opts.timeoutMs ?? DEFAULT_SESSION_WAIT_TIMEOUT_MS,
           pollIntervalMs: waitPollMs,
           defaultRequestTimeoutMs: pollConfig.defaultRequestTimeoutMs,
@@ -659,7 +657,11 @@ export function createStandaloneSessionsNamespace(
         return new TextDecoder().decode(bytes);
       },
 
-      async uploadArchive(path, tarGzBytes, opts): Promise<SessionUploadResult> {
+      async uploadArchive(
+        path,
+        tarGzBytes,
+        opts,
+      ): Promise<SessionUploadResult> {
         throwIfAborted(opts?.signal);
         const { sandbox } = requireReadySession(stored);
         const safeDir = safePathOrThrow(path);
@@ -793,7 +795,9 @@ export function createStandaloneSessionsNamespace(
           };
         } catch (error) {
           const failureClass: FailureClass =
-            error instanceof ProviderAdapterError ? error.failureClass : "infra";
+            error instanceof ProviderAdapterError
+              ? error.failureClass
+              : "infra";
           const message =
             error instanceof Error ? error.message : "Session exec failed";
           cmdInfo.status = "failed";
@@ -899,10 +903,7 @@ export function createStandaloneSessionsNamespace(
         stored.commands.push(cmdInfo);
         stored.commandIndex.set(cmdId, cmdInfo);
         if (trimmedKey) {
-          state.idempotency.set(
-            `cmd:${stored.info._id}:${trimmedKey}`,
-            cmdId,
-          );
+          state.idempotency.set(`cmd:${stored.info._id}:${trimmedKey}`, cmdId);
         }
         return createCommandHandle(stored, cmdInfo, false);
       },
@@ -945,10 +946,7 @@ export function createStandaloneSessionsNamespace(
         const clamped = clampSessionTtl(ttlSeconds);
         const hardCapAt =
           stored.info.createdAt + HARD_SESSION_MAX_TTL_SECONDS * 1000;
-        const targetDeadline = Math.min(
-          hardCapAt,
-          Date.now() + clamped * 1000,
-        );
+        const targetDeadline = Math.min(hardCapAt, Date.now() + clamped * 1000);
         const effectiveSeconds = Math.max(
           SESSION_MIN_TTL_SECONDS,
           Math.round((targetDeadline - Date.now()) / 1000),
@@ -1030,7 +1028,9 @@ export function createStandaloneSessionsNamespace(
       const trimmedKey = opts.idempotencyKey?.trim();
       if (trimmedKey) {
         const existingId = state.idempotency.get(`session:${trimmedKey}`);
-        const existing = existingId ? state.sessions.get(existingId) : undefined;
+        const existing = existingId
+          ? state.sessions.get(existingId)
+          : undefined;
         if (existing) {
           return buildSessionHandle(existing);
         }
@@ -1166,7 +1166,8 @@ export function createStandaloneSessionsNamespace(
               quickFallbackMs: hasMore ? preview.quickFallbackMs : null,
               timeoutLabel: "Session boot",
               cancelSignal: bootController.signal,
-              create: (specWithSignal) => createFn(specWithSignal, sessionCreds),
+              create: (specWithSignal) =>
+                createFn(specWithSignal, sessionCreds),
               onTimeoutKill: (killPromise) => {
                 pendingTimeoutKills.push(killPromise);
               },
@@ -1227,7 +1228,9 @@ export function createStandaloneSessionsNamespace(
               throw createAbortError();
             }
             const failureClass: FailureClass =
-              error instanceof ProviderAdapterError ? error.failureClass : "infra";
+              error instanceof ProviderAdapterError
+                ? error.failureClass
+                : "infra";
             const kubikErr = toKubikError(error);
             lastFailure = kubikErr;
 

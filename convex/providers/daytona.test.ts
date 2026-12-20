@@ -35,24 +35,26 @@ describe("Daytona adapter (Ticket 05)", () => {
   it("sets kubik-create tag + autoStop/autoDelete safety nets and cleans up orphans when create throws mid-boot", async () => {
     let createdTag = "";
     const orphanDeleted = vi.fn(async () => {});
-    const createMock = vi.fn(async (params?: {
-      labels?: Record<string, string>;
-      autoStopInterval?: number;
-      autoDeleteInterval?: number;
-      ttlMinutes?: number;
-      ephemeral?: boolean;
-    }) => {
-      expect(params?.autoStopInterval).toBe(1);
-      expect(params?.autoDeleteInterval).toBe(1);
-      expect(params?.ttlMinutes).toBe(1);
-      expect(params?.ephemeral).toBe(true);
-      createdTag = params?.labels?.["kubik-create"] ?? "";
-      expect(createdTag.length).toBeGreaterThan(10);
-      const err = Object.assign(new Error("Boot failed mid-provision"), {
-        statusCode: 503,
-      });
-      throw err;
-    });
+    const createMock = vi.fn(
+      async (params?: {
+        labels?: Record<string, string>;
+        autoStopInterval?: number;
+        autoDeleteInterval?: number;
+        ttlMinutes?: number;
+        ephemeral?: boolean;
+      }) => {
+        expect(params?.autoStopInterval).toBe(1);
+        expect(params?.autoDeleteInterval).toBe(1);
+        expect(params?.ttlMinutes).toBe(1);
+        expect(params?.ephemeral).toBe(true);
+        createdTag = params?.labels?.["kubik-create"] ?? "";
+        expect(createdTag.length).toBeGreaterThan(10);
+        const err = Object.assign(new Error("Boot failed mid-provision"), {
+          statusCode: 503,
+        });
+        throw err;
+      },
+    );
 
     const listMock = vi.fn(function (query?: {
       labels?: Record<string, string>;
@@ -205,15 +207,17 @@ describe("Daytona adapter (Ticket 05)", () => {
 
     for (const status of [402, 429, 500, 503]) {
       expect(
-        classifyDaytonaError(Object.assign(new Error("boom"), { statusCode: status }))
-          .failureClass,
+        classifyDaytonaError(
+          Object.assign(new Error("boom"), { statusCode: status }),
+        ).failureClass,
       ).toBe("infra");
     }
 
     for (const status of [400, 401, 403, 404, 422]) {
       expect(
-        classifyDaytonaError(Object.assign(new Error("bad"), { statusCode: status }))
-          .failureClass,
+        classifyDaytonaError(
+          Object.assign(new Error("bad"), { statusCode: status }),
+        ).failureClass,
       ).toBe("setup");
     }
   });
@@ -227,7 +231,9 @@ describe("Daytona adapter (Ticket 05)", () => {
         if (mode === "404") {
           throw Object.assign(new Error("Not found"), { statusCode: 404 });
         }
-        throw Object.assign(new Error("Upstream unavailable"), { statusCode: 503 });
+        throw Object.assign(new Error("Upstream unavailable"), {
+          statusCode: 503,
+        });
       },
     }));
 
@@ -312,18 +318,22 @@ describe("Daytona adapter (Ticket 05)", () => {
       }),
     );
 
-    const connected = await adapter.connectSessionSandbox!(
-      "dt-sess-1",
-      { daytonaApiKey: "dt_test" },
-    );
+    const connected = await adapter.connectSessionSandbox!("dt-sess-1", {
+      daytonaApiKey: "dt_test",
+    });
     expect(getMock).toHaveBeenCalledWith("dt-sess-1");
 
-    await connected.writeFile("/workspace/app.txt", new TextEncoder().encode("abc"));
+    await connected.writeFile(
+      "/workspace/app.txt",
+      new TextEncoder().encode("abc"),
+    );
     expect(uploadFileMock).toHaveBeenCalledTimes(1);
     const readBytes = await connected.readFile("/workspace/app.txt", 1024);
     expect(new TextDecoder().decode(readBytes)).toBe("hello file");
 
-    const started = await connected.startDetached("echo step1", { cmdId: "c1" });
+    const started = await connected.startDetached("echo step1", {
+      cmdId: "c1",
+    });
     expect(executeSessionCommandMock).toHaveBeenLastCalledWith(
       expect.any(String),
       {

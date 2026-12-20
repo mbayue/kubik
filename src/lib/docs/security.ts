@@ -23,11 +23,11 @@ export function getSecurityDocPage(): DocPage {
             items: [
               {
                 label: "Public demos vs private workloads",
-                text: "UI Quick Runs, Races, and 2m demo sessions default to visibility: \"public\" (readable by visitors with isOwner: false). BYOK, SDK, and operator CLI sessions default to visibility: \"private\".",
+                text: 'UI Quick Runs, Races, and 2m demo sessions default to visibility: "public" (readable by visitors with isOwner: false). BYOK, SDK, and operator CLI sessions default to visibility: "private".',
               },
               {
                 label: "Owner-locked writes",
-                text: "killRun, killSession, revokeApiKey, updateRoutingPolicy, promoteRacePolicy, toggleProviderFault, and launchDemoSession enforce requireOwnerId and cross-owner 403 checks. Operator keys (ownerId: \"operator\") stay invisible to browser queries.",
+                text: 'killRun, killSession, revokeApiKey, updateRoutingPolicy, promoteRacePolicy, toggleProviderFault, and launchDemoSession enforce requireOwnerId and cross-owner 403 checks. Operator keys (ownerId: "operator") stay invisible to browser queries.',
               },
               {
                 label: "HTTP key scoping",
@@ -43,18 +43,55 @@ export function getSecurityDocPage(): DocPage {
         blocks: [
           {
             kind: "table",
-            caption: "Enforced limits in convex/guardrails.ts and convex/apiKeys.ts",
+            caption:
+              "Enforced limits in convex/guardrails.ts and convex/apiKeys.ts",
             columns: ["Guardrail", "Default limit", "Scope & behavior"],
             rows: [
-              ["Daily Runs USD cap", "$2.00 / UTC day", "Trips shared real runs until UTC midnight or BYOK"],
-              ["Daily Sessions USD cap", "$5.00 / UTC day", "Tracks real session spend independently of Runs"],
-              ["UI Demo Session sub-cap", "min($0.50, 20% of cap)/day", "Max 1 active UI demo reserving operator slots"],
-              ["Shared Runs rate limits", "10/min & 200/day per scope; 20/min & 250/day global", "Via @convex-dev/rate-limiter; bypassed only with BYOK"],
-              ["UI Demo Session rate limits", "2/min & 15/day", "Isolated under key \"shared:ui:demo\""],
-              ["Shared Sessions rate limits", "3/min per scope; 6/min & 60/day global", "Protects deployment provider concurrency"],
-              ["Active shared real sessions", "3 concurrent default (cap 50)", "Checked before session provisioning"],
-              ["API key creation quota", "Max 25 active keys per owner, then 10/hr per owner & 200/hr global", "Key cap checked prior to rate-limit consumption"],
-              ["Run timeout clamp", "5s to 60s (default 30s)", "Normalized server-side across UI and HTTP callers"],
+              [
+                "Daily Runs USD cap",
+                "$2.00 / UTC day",
+                "Trips shared real runs until UTC midnight or BYOK",
+              ],
+              [
+                "Daily Sessions USD cap",
+                "$5.00 / UTC day",
+                "Tracks real session spend independently of Runs",
+              ],
+              [
+                "UI Demo Session sub-cap",
+                "min($0.50, 20% of cap)/day",
+                "Max 1 active UI demo reserving operator slots",
+              ],
+              [
+                "Shared Runs rate limits",
+                "10/min & 200/day per scope; 20/min & 250/day global",
+                "Via @convex-dev/rate-limiter; bypassed only with BYOK",
+              ],
+              [
+                "UI Demo Session rate limits",
+                "2/min & 15/day",
+                'Isolated under key "shared:ui:demo"',
+              ],
+              [
+                "Shared Sessions rate limits",
+                "3/min per scope; 6/min & 60/day global",
+                "Protects deployment provider concurrency",
+              ],
+              [
+                "Active shared real sessions",
+                "3 concurrent default (cap 50)",
+                "Checked before session provisioning",
+              ],
+              [
+                "API key creation quota",
+                "Max 25 active keys per owner, then 10/hr per owner & 200/hr global",
+                "Key cap checked prior to rate-limit consumption",
+              ],
+              [
+                "Run timeout clamp",
+                "5s to 60s (default 30s)",
+                "Normalized server-side across UI and HTTP callers",
+              ],
             ],
           },
         ],
@@ -84,23 +121,94 @@ export function getSecurityDocPage(): DocPage {
         blocks: [
           {
             kind: "table",
-            caption: "Frontend (.env.local / Vercel) and Convex (.env.convex / Convex env) configuration",
+            caption:
+              "Frontend (.env.local / Vercel) and Convex (.env.convex / Convex env) configuration",
             columns: ["Variable", "Scope", "Required", "Purpose"],
             rows: [
-              ["VITE_CONVEX_URL", "Frontend", "Yes", "Convex deployment API / WebSocket URL"],
-              ["VITE_CONVEX_SITE_URL", "Frontend", "Optional", "Convex HTTP Actions origin for /v1/* docs and SDK snippets"],
-              ["VITE_SENTRY_DSN", "Frontend", "Optional", "Enables redacted @sentry/react error boundary capture"],
-              ["VITE_SENTRY_ENVIRONMENT", "Frontend", "Optional", "Frontend Sentry environment label"],
-              ["DAYTONA_API_KEY", "Convex env", "Optional", "Shared server credential for Daytona"],
-              ["BL_API_KEY / BL_WORKSPACE / BL_REGION", "Convex env", "Optional", "Shared Blaxel credentials (region optional)"],
-              ["INSTABOX_API_KEY", "Convex env", "Optional", "Shared server credential for InstaBox"],
-              ["BOXD_API_KEY / BOXD_REGION", "Convex env", "Optional", "Shared Boxd credentials (region optional)"],
-              ["LUXOR_API_KEY", "Convex env", "Optional", "Shared server credential for Luxor (@luxorai/sandbox); per-request BYOK uses X-Kubik-Luxor-Key"],
-              ["DAILY_BUDGET_CAP_USD", "Convex env", "Optional", "Overrides shared Runs USD cap (default 2.00)"],
-              ["SESSION_DAILY_BUDGET_CAP_USD", "Convex env", "Optional", "Overrides shared Sessions USD cap (default 5.00)"],
-              ["SESSION_MAX_TTL_SECONDS", "Convex env", "Optional", "Max session TTL clamp (default 14400, max 86400)"],
-              ["MAX_ACTIVE_REAL_SESSIONS", "Convex env", "Optional", "Concurrent shared real sessions limit (default 3)"],
-              ["SENTRY_DSN / SENTRY_ENVIRONMENT", "Convex env", "Optional", "Enables scrubbed Node action Envelope error reports"],
+              [
+                "VITE_CONVEX_URL",
+                "Frontend",
+                "Yes",
+                "Convex deployment API / WebSocket URL",
+              ],
+              [
+                "VITE_CONVEX_SITE_URL",
+                "Frontend",
+                "Optional",
+                "Convex HTTP Actions origin for /v1/* docs and SDK snippets",
+              ],
+              [
+                "VITE_SENTRY_DSN",
+                "Frontend",
+                "Optional",
+                "Enables redacted @sentry/react error boundary capture",
+              ],
+              [
+                "VITE_SENTRY_ENVIRONMENT",
+                "Frontend",
+                "Optional",
+                "Frontend Sentry environment label",
+              ],
+              [
+                "DAYTONA_API_KEY",
+                "Convex env",
+                "Optional",
+                "Shared server credential for Daytona",
+              ],
+              [
+                "BL_API_KEY / BL_WORKSPACE / BL_REGION",
+                "Convex env",
+                "Optional",
+                "Shared Blaxel credentials (region optional)",
+              ],
+              [
+                "INSTABOX_API_KEY",
+                "Convex env",
+                "Optional",
+                "Shared server credential for InstaBox",
+              ],
+              [
+                "BOXD_API_KEY / BOXD_REGION",
+                "Convex env",
+                "Optional",
+                "Shared Boxd credentials (region optional)",
+              ],
+              [
+                "LUXOR_API_KEY",
+                "Convex env",
+                "Optional",
+                "Shared server credential for Luxor (@luxorai/sandbox); per-request BYOK uses X-Kubik-Luxor-Key",
+              ],
+              [
+                "DAILY_BUDGET_CAP_USD",
+                "Convex env",
+                "Optional",
+                "Overrides shared Runs USD cap (default 2.00)",
+              ],
+              [
+                "SESSION_DAILY_BUDGET_CAP_USD",
+                "Convex env",
+                "Optional",
+                "Overrides shared Sessions USD cap (default 5.00)",
+              ],
+              [
+                "SESSION_MAX_TTL_SECONDS",
+                "Convex env",
+                "Optional",
+                "Max session TTL clamp (default 14400, max 86400)",
+              ],
+              [
+                "MAX_ACTIVE_REAL_SESSIONS",
+                "Convex env",
+                "Optional",
+                "Concurrent shared real sessions limit (default 3)",
+              ],
+              [
+                "SENTRY_DSN / SENTRY_ENVIRONMENT",
+                "Convex env",
+                "Optional",
+                "Enables scrubbed Node action Envelope error reports",
+              ],
             ],
           },
         ],

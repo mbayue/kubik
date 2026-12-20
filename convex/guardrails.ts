@@ -192,7 +192,11 @@ export async function readBudgetTrippedInQuery(
         .query("budgetLedger")
         .withIndex("by_dayKey", (q) => q.eq("dayKey", dayKey))
         .first()
-    : await ctx.db.query("budgetLedger").withIndex("by_dayKey").order("desc").first();
+    : await ctx.db
+        .query("budgetLedger")
+        .withIndex("by_dayKey")
+        .order("desc")
+        .first();
 
   if (!doc) return false;
   return doc.tripped || doc.spentUsd >= doc.capUsd;
@@ -271,7 +275,9 @@ export async function enforceSharedRealGuardrails(
         "Shared real-provider daily rate limit reached. Enter BYOK keys to continue.",
       retryAfterMs:
         Math.max(
-          dayLimit.ok ? 0 : (dayLimit.retryAfter ?? msUntilNextUtcDay(args.now)),
+          dayLimit.ok
+            ? 0
+            : (dayLimit.retryAfter ?? msUntilNextUtcDay(args.now)),
           globalDayLimit.ok
             ? 0
             : (globalDayLimit.retryAfter ?? msUntilNextUtcDay(args.now)),
@@ -376,10 +382,7 @@ export const getBudgetStatus = query({
       dayKey: doc.dayKey,
       spentUsd,
       capUsd: effectiveCap,
-      remainingUsd: Math.max(
-        0,
-        Number((effectiveCap - spentUsd).toFixed(6)),
-      ),
+      remainingUsd: Math.max(0, Number((effectiveCap - spentUsd).toFixed(6))),
       realRunsCount: doc.realRunsCount,
       tripped: doc.tripped || spentUsd >= effectiveCap,
     };
@@ -514,7 +517,10 @@ export async function enforceSessionRealGuardrails(
   }
 
   const maxActive = getMaxActiveRealSessions();
-  const active = await countActiveRealSessionBreakdown(ctx, args.excludeSessionId);
+  const active = await countActiveRealSessionBreakdown(
+    ctx,
+    args.excludeSessionId,
+  );
   const reservedOperatorSlots = Math.max(1, maxActive - 1);
   if (
     args.isDemoUi &&
@@ -702,10 +708,7 @@ export const getSessionBudgetStatus = query({
       dayKey: doc.dayKey,
       spentUsd,
       capUsd: effectiveCap,
-      remainingUsd: Math.max(
-        0,
-        Number((effectiveCap - spentUsd).toFixed(6)),
-      ),
+      remainingUsd: Math.max(0, Number((effectiveCap - spentUsd).toFixed(6))),
       realSessionsCount: doc.realSessionsCount,
       tripped: doc.tripped || spentUsd >= effectiveCap,
     };

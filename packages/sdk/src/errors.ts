@@ -49,7 +49,9 @@ export function extractValidRetryAfterMs(
 }
 
 /** Creates a non-retryable cancellation error (`499 aborted`) for AbortSignal exits. */
-export function createAbortError(message = "Kubik operation aborted"): KubikError {
+export function createAbortError(
+  message = "Kubik operation aborted",
+): KubikError {
   return new KubikError(499, "aborted", message, false);
 }
 
@@ -66,7 +68,9 @@ export function isAbortError(error: unknown): boolean {
 }
 
 /** Parses an HTTP `Retry-After` header (delta seconds or HTTP-date) into non-negative milliseconds. */
-export function parseRetryAfterHeader(value: string | null): number | undefined {
+export function parseRetryAfterHeader(
+  value: string | null,
+): number | undefined {
   if (!value) {
     return undefined;
   }
@@ -108,7 +112,9 @@ export async function readResponseBody(response: Response): Promise<unknown> {
 }
 
 /** Decodes a non-2xx HTTP response into a structured KubikError. */
-export async function parseErrorResponse(response: Response): Promise<KubikError> {
+export async function parseErrorResponse(
+  response: Response,
+): Promise<KubikError> {
   let parsed: unknown = null;
   try {
     parsed = await readResponseBody(response);
@@ -120,7 +126,9 @@ export async function parseErrorResponse(response: Response): Promise<KubikError
     response.headers?.get?.("retry-after") ?? null,
   );
   const defaultRetryable =
-    response.status >= 500 || response.status === 429 || response.status === 408;
+    response.status >= 500 ||
+    response.status === 429 ||
+    response.status === 408;
   if (isRecord(parsed) && isRecord(parsed.error)) {
     const err = parsed.error;
     const code = typeof err.code === "string" ? err.code : "http_error";
@@ -131,7 +139,8 @@ export async function parseErrorResponse(response: Response): Promise<KubikError
     const retryable =
       typeof err.retryable === "boolean" ? err.retryable : defaultRetryable;
     const rawDetails = isRecord(err.details) ? err.details : undefined;
-    const hasValidRetryAfter = extractValidRetryAfterMs(rawDetails) !== undefined;
+    const hasValidRetryAfter =
+      extractValidRetryAfterMs(rawDetails) !== undefined;
     const details =
       !hasValidRetryAfter && headerRetryAfterMs !== undefined
         ? { ...(rawDetails ?? {}), retryAfterMs: headerRetryAfterMs }

@@ -153,7 +153,11 @@ Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portabl
             nextAfterSeq: 0,
           };
         }
-        return formatSessionDetailResult(detail, args.response_format, deps.knownSecrets);
+        return formatSessionDetailResult(
+          detail,
+          args.response_format,
+          deps.knownSecrets,
+        );
       }),
   );
 
@@ -171,7 +175,9 @@ Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portabl
             .min(1)
             .max(100)
             .default(20)
-            .describe("Maximum number of Sessions to return (1..100, default 20)"),
+            .describe(
+              "Maximum number of Sessions to return (1..100, default 20)",
+            ),
           offset: z
             .number()
             .int()
@@ -199,7 +205,8 @@ Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portabl
           signal: ctx.mcpReq.signal,
         });
         const pageItems = raw.slice(offset, offset + limit);
-        const hasMoreSource = offset + limit < 100 && raw.length > offset + limit;
+        const hasMoreSource =
+          offset + limit < 100 && raw.length > offset + limit;
         return paginateAndBoundList(
           pageItems,
           hasMoreSource,
@@ -225,7 +232,9 @@ Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portabl
           .int()
           .min(0)
           .optional()
-          .describe("Optional sequence cursor; return only logs with seq > after_seq"),
+          .describe(
+            "Optional sequence cursor; return only logs with seq > after_seq",
+          ),
         response_format: ResponseFormatSchema,
       }),
       annotations: {
@@ -242,7 +251,11 @@ Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portabl
           ...(deps.remoteByok ? { byok: deps.remoteByok } : {}),
           signal: ctx.mcpReq.signal,
         });
-        return formatSessionDetailResult(detail, response_format, deps.knownSecrets);
+        return formatSessionDetailResult(
+          detail,
+          response_format,
+          deps.knownSecrets,
+        );
       }),
   );
 
@@ -271,7 +284,11 @@ Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portabl
     },
     async ({ session_id, ttl_seconds, response_format }, ctx) =>
       executeTool(deps.knownSecrets, async () => {
-        const session = await attachSession(deps, session_id, ctx.mcpReq.signal);
+        const session = await attachSession(
+          deps,
+          session_id,
+          ctx.mcpReq.signal,
+        );
         const renewed = await session.renewTtl(ttl_seconds, {
           signal: ctx.mcpReq.signal,
         });
@@ -295,7 +312,9 @@ Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portabl
         force: z
           .boolean()
           .default(false)
-          .describe("If true, calls kill() immediately instead of graceful close() with usage settlement"),
+          .describe(
+            "If true, calls kill() immediately instead of graceful close() with usage settlement",
+          ),
         response_format: ResponseFormatSchema,
       }),
       annotations: {
@@ -338,7 +357,9 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
           .string()
           .min(1)
           .optional()
-          .describe("Optional working directory inside the sandbox (prefer /tmp/...)"),
+          .describe(
+            "Optional working directory inside the sandbox (prefer /tmp/...)",
+          ),
         timeout_seconds: z
           .number()
           .int()
@@ -355,9 +376,16 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
         openWorldHint: true,
       },
     },
-    async ({ session_id, command, runtime, cwd, timeout_seconds, response_format }, ctx) =>
+    async (
+      { session_id, command, runtime, cwd, timeout_seconds, response_format },
+      ctx,
+    ) =>
       executeTool(deps.knownSecrets, async () => {
-        const session = await attachSession(deps, session_id, ctx.mcpReq.signal);
+        const session = await attachSession(
+          deps,
+          session_id,
+          ctx.mcpReq.signal,
+        );
         const result = await session.exec(command, {
           ...(runtime !== undefined ? { runtime } : {}),
           ...(cwd !== undefined ? { cwd } : {}),
@@ -383,13 +411,18 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
         "Launch a detached background Session Command (supports 1h+ builds, test suites, and servers; max 4 concurrent active commands per Session). Returns immediately with commandId; poll or await completion via kubik_get_session_command.",
       inputSchema: z.strictObject({
         session_id: z.string().min(1).describe("Active ready Session ID"),
-        command: z.string().min(1).describe("Command to start in the background"),
+        command: z
+          .string()
+          .min(1)
+          .describe("Command to start in the background"),
         runtime: RuntimeSchema.optional(),
         cwd: z
           .string()
           .min(1)
           .optional()
-          .describe("Optional working directory inside the sandbox (prefer /tmp/...)"),
+          .describe(
+            "Optional working directory inside the sandbox (prefer /tmp/...)",
+          ),
         idempotency_key: IdempotencyKeySchema,
         response_format: ResponseFormatSchema,
       }),
@@ -400,9 +433,16 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
         openWorldHint: true,
       },
     },
-    async ({ session_id, command, runtime, cwd, idempotency_key, response_format }, ctx) =>
+    async (
+      { session_id, command, runtime, cwd, idempotency_key, response_format },
+      ctx,
+    ) =>
       executeTool(deps.knownSecrets, async () => {
-        const session = await attachSession(deps, session_id, ctx.mcpReq.signal);
+        const session = await attachSession(
+          deps,
+          session_id,
+          ctx.mcpReq.signal,
+        );
         const handle = await session.startCommand(command, {
           ...(runtime !== undefined ? { runtime } : {}),
           ...(cwd !== undefined ? { cwd } : {}),
@@ -434,7 +474,10 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
         "Inspect a detached Session Command's status and incremental logs (pass after_seq), or set wait=true to stream progress until the command finishes.",
       inputSchema: z.strictObject({
         session_id: z.string().min(1).describe("Session ID"),
-        command_id: z.string().min(1).describe("Session Command ID from kubik_start_session_command"),
+        command_id: z
+          .string()
+          .min(1)
+          .describe("Session Command ID from kubik_start_session_command"),
         after_seq: z
           .number()
           .int()
@@ -444,7 +487,9 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
         wait: z
           .boolean()
           .default(false)
-          .describe("Wait until the detached Session Command completes (default false)"),
+          .describe(
+            "Wait until the detached Session Command completes (default false)",
+          ),
         wait_timeout_ms: z
           .number()
           .int()
@@ -461,9 +506,23 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
         openWorldHint: true,
       },
     },
-    async ({ session_id, command_id, after_seq, wait, wait_timeout_ms, response_format }, ctx) =>
+    async (
+      {
+        session_id,
+        command_id,
+        after_seq,
+        wait,
+        wait_timeout_ms,
+        response_format,
+      },
+      ctx,
+    ) =>
       executeTool(deps.knownSecrets, async () => {
-        const session = await attachSession(deps, session_id, ctx.mcpReq.signal);
+        const session = await attachSession(
+          deps,
+          session_id,
+          ctx.mcpReq.signal,
+        );
         if (wait) {
           const progress = createProgressReporter(ctx, deps.knownSecrets);
           progress.report(`Waiting for Session Command ${command_id}...`);
@@ -505,7 +564,10 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
         "Terminate a running detached Session Command inside a Session without closing the parent Session.",
       inputSchema: z.strictObject({
         session_id: z.string().min(1).describe("Session ID"),
-        command_id: z.string().min(1).describe("Detached Session Command ID to kill"),
+        command_id: z
+          .string()
+          .min(1)
+          .describe("Detached Session Command ID to kill"),
         response_format: ResponseFormatSchema,
       }),
       annotations: {
@@ -517,7 +579,11 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
     },
     async ({ session_id, command_id, response_format }, ctx) =>
       executeTool(deps.knownSecrets, async () => {
-        const session = await attachSession(deps, session_id, ctx.mcpReq.signal);
+        const session = await attachSession(
+          deps,
+          session_id,
+          ctx.mcpReq.signal,
+        );
         const res = await session.killCommand(command_id, {
           signal: ctx.mcpReq.signal,
         });
@@ -538,11 +604,15 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
       inputSchema: z.strictObject({
         session_id: z.string().min(1).describe("Active ready Session ID"),
         path: SandboxPathSchema,
-        content: z.string().describe("Inline file content encoded as utf8 text or base64"),
+        content: z
+          .string()
+          .describe("Inline file content encoded as utf8 text or base64"),
         encoding: z
           .enum(["utf8", "base64"])
           .default("utf8")
-          .describe("Encoding of the inline content ('utf8' default or 'base64')"),
+          .describe(
+            "Encoding of the inline content ('utf8' default or 'base64')",
+          ),
         timeout_ms: z
           .number()
           .int()
@@ -559,7 +629,10 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
         openWorldHint: true,
       },
     },
-    async ({ session_id, path, content, encoding, timeout_ms, response_format }, ctx) =>
+    async (
+      { session_id, path, content, encoding, timeout_ms, response_format },
+      ctx,
+    ) =>
       executeTool(deps.knownSecrets, async () => {
         const bytes = decodeInlinePayload(content, encoding);
         if (bytes.byteLength > MAX_INLINE_FILE_WRITE_BYTES) {
@@ -567,7 +640,11 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
             `Inline file write exceeds ${MAX_INLINE_FILE_WRITE_BYTES} bytes (got ${bytes.byteLength} bytes). Split into smaller files.`,
           );
         }
-        const session = await attachSession(deps, session_id, ctx.mcpReq.signal);
+        const session = await attachSession(
+          deps,
+          session_id,
+          ctx.mcpReq.signal,
+        );
         const res = await session.files.write(path, bytes, {
           ...(timeout_ms !== undefined ? { timeoutMs: timeout_ms } : {}),
           signal: ctx.mcpReq.signal,
@@ -612,7 +689,11 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
     },
     async ({ session_id, path, encoding, timeout_ms, response_format }, ctx) =>
       executeTool(deps.knownSecrets, async () => {
-        const session = await attachSession(deps, session_id, ctx.mcpReq.signal);
+        const session = await attachSession(
+          deps,
+          session_id,
+          ctx.mcpReq.signal,
+        );
         const bytes = await session.files.read(path, {
           ...(timeout_ms !== undefined ? { timeoutMs: timeout_ms } : {}),
           signal: ctx.mcpReq.signal,
@@ -620,7 +701,10 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
         let encodedContent: string;
         if (encoding === "base64") {
           const rawLatin1 = Buffer.from(bytes).toString("latin1");
-          const scrubbedLatin1 = redactSensitiveText(rawLatin1, deps.knownSecrets);
+          const scrubbedLatin1 = redactSensitiveText(
+            rawLatin1,
+            deps.knownSecrets,
+          );
           encodedContent =
             scrubbedLatin1 !== rawLatin1
               ? Buffer.from(scrubbedLatin1, "latin1").toString("base64")

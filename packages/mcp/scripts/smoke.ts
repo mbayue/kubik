@@ -45,10 +45,7 @@ try {
   await client.connect(transport);
 
   const { tools } = await client.listTools();
-  assert.deepEqual(
-    tools.map((t) => t.name).sort(),
-    EXPECTED_TOOLS,
-  );
+  assert.deepEqual(tools.map((t) => t.name).sort(), EXPECTED_TOOLS);
 
   const providersJson = await client.callTool({
     name: "kubik_list_providers",
@@ -85,16 +82,19 @@ try {
   assert.equal(invalid.isError, true, "duplicate race providers must fail");
 
   const { resources } = await client.listResources();
-  assert.equal(resources.some((r) => r.uri === "kubik://providers"), true);
+  assert.equal(
+    resources.some((r) => r.uri === "kubik://providers"),
+    true,
+  );
 
   const resource = await client.readResource({ uri: "kubik://providers" });
   assert.equal(resource.contents.length, 1);
 
   const { prompts } = await client.listPrompts();
-  assert.deepEqual(
-    prompts.map((p) => p.name).sort(),
-    ["kubik_debug_in_session", "kubik_race_and_recommend"],
-  );
+  assert.deepEqual(prompts.map((p) => p.name).sort(), [
+    "kubik_debug_in_session",
+    "kubik_race_and_recommend",
+  ]);
 
   console.error("Smoke test passed");
 } finally {

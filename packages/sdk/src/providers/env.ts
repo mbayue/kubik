@@ -14,9 +14,7 @@ export interface ProviderEnv {
 
 /** Reads `process.env` dynamically without referencing Node-only global types. */
 export function getDefaultProcessEnv(): ProviderEnv {
-  return (
-    (globalThis as { process?: { env?: ProviderEnv } }).process?.env ?? {}
-  );
+  return (globalThis as { process?: { env?: ProviderEnv } }).process?.env ?? {};
 }
 
 /** Dynamically loads an optional provider SDK at call time so bundlers skip uninstalled peers. */

@@ -24,14 +24,22 @@ describe("useStableQuery state helpers", () => {
       value: undefined,
     };
 
-    const initialState = deriveStableQueryState(undefined, emptySnapshot, false);
+    const initialState = deriveStableQueryState(
+      undefined,
+      emptySnapshot,
+      false,
+    );
     expect(initialState).toEqual({
       data: undefined,
       isInitialLoading: true,
       isRefreshing: false,
     });
 
-    const loadedA = stepRetainedQuerySnapshot(emptySnapshot, { id: "run-a" }, false);
+    const loadedA = stepRetainedQuerySnapshot(
+      emptySnapshot,
+      { id: "run-a" },
+      false,
+    );
     expect(deriveStableQueryState({ id: "run-a" }, loadedA, false)).toEqual({
       data: { id: "run-a" },
       isInitialLoading: false,
@@ -39,7 +47,11 @@ describe("useStableQuery state helpers", () => {
     });
 
     // Argument change temporarily emits undefined: keep prior result with isRefreshing: true
-    const duringArgChange = stepRetainedQuerySnapshot(loadedA, undefined, false);
+    const duringArgChange = stepRetainedQuerySnapshot(
+      loadedA,
+      undefined,
+      false,
+    );
     expect(duringArgChange).toBe(loadedA);
     expect(deriveStableQueryState(undefined, duringArgChange, false)).toEqual({
       data: { id: "run-a" },
@@ -76,7 +88,9 @@ describe("SectionErrorBoundary and AsyncStates", () => {
     boundary.setState = ((
       updater:
         | Partial<SectionErrorBoundary["state"]>
-        | ((prev: SectionErrorBoundary["state"]) => Partial<SectionErrorBoundary["state"]>),
+        | ((
+            prev: SectionErrorBoundary["state"],
+          ) => Partial<SectionErrorBoundary["state"]>),
     ) => {
       const next =
         typeof updater === "function" ? updater(boundary.state) : updater;
@@ -87,7 +101,9 @@ describe("SectionErrorBoundary and AsyncStates", () => {
       new Error("Transient query failure"),
     );
 
-    const errorHtml = renderToStaticMarkup(boundary.render() as React.ReactElement);
+    const errorHtml = renderToStaticMarkup(
+      boundary.render() as React.ReactElement,
+    );
     expect(errorHtml).toContain("Inspector error");
     expect(errorHtml).toContain("Transient query failure");
     expect(errorHtml).toContain("Retry");
@@ -95,7 +111,9 @@ describe("SectionErrorBoundary and AsyncStates", () => {
 
     boundary.handleRetry();
     expect(boundary.state.hasError).toBe(false);
-    const recoveredHtml = renderToStaticMarkup(boundary.render() as React.ReactElement);
+    const recoveredHtml = renderToStaticMarkup(
+      boundary.render() as React.ReactElement,
+    );
     expect(recoveredHtml).toContain("Healthy content");
 
     // Verify resetKey transition also clears an active error boundary
@@ -120,9 +138,15 @@ describe("SectionErrorBoundary and AsyncStates", () => {
       renderToStaticMarkup(createElement(RoutingPolicySkeleton)),
       renderToStaticMarkup(createElement(RoutePreviewSkeleton)),
       renderToStaticMarkup(createElement(RaceLanesSkeleton)),
-      renderToStaticMarkup(createElement(WorkspacePageSkeleton, { view: "console" })),
-      renderToStaticMarkup(createElement(WorkspacePageSkeleton, { view: "docs" })),
-      renderToStaticMarkup(createElement(WorkspacePageSkeleton, { view: "not-found" })),
+      renderToStaticMarkup(
+        createElement(WorkspacePageSkeleton, { view: "console" }),
+      ),
+      renderToStaticMarkup(
+        createElement(WorkspacePageSkeleton, { view: "docs" }),
+      ),
+      renderToStaticMarkup(
+        createElement(WorkspacePageSkeleton, { view: "not-found" }),
+      ),
       renderToStaticMarkup(
         createElement(EmptyState, {
           title: "No runs yet",
@@ -131,7 +155,7 @@ describe("SectionErrorBoundary and AsyncStates", () => {
       ),
     ].join("\n");
 
-    expect(markup).toContain("aria-hidden=\"true\"");
+    expect(markup).toContain('aria-hidden="true"');
     expect(markup).toContain("core-page-shell");
     expect(markup).toContain("No runs yet");
     expect(markup).not.toContain("\u2014");

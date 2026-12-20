@@ -18,7 +18,10 @@ export function registerKubikPrompts(server: McpServer): void {
       argsSchema: z.object({
         command: z.string().min(1).describe("Command to race across Providers"),
         runtime: completable(
-          z.string().optional().describe("Runtime ('bash', 'python', or 'node')"),
+          z
+            .string()
+            .optional()
+            .describe("Runtime ('bash', 'python', or 'node')"),
           (value) => {
             const prefix = value ?? "";
             return RUNTIMES.filter((rt) => rt.startsWith(prefix));
@@ -51,7 +54,12 @@ export function registerKubikPrompts(server: McpServer): void {
       description:
         "Provision a stateful Session under /tmp/..., iterate with files and commands, and close cleanly.",
       argsSchema: z.object({
-        task: z.string().min(1).describe("Debugging or verification task to perform inside the Session"),
+        task: z
+          .string()
+          .min(1)
+          .describe(
+            "Debugging or verification task to perform inside the Session",
+          ),
         provider: completable(
           z
             .string()
@@ -67,7 +75,9 @@ export function registerKubikPrompts(server: McpServer): void {
         ttl_seconds: z
           .string()
           .optional()
-          .describe("Optional Session TTL in seconds (60..86400, default 3600)"),
+          .describe(
+            "Optional Session TTL in seconds (60..86400, default 3600)",
+          ),
       }),
     },
     async ({ task, provider, ttl_seconds }) => {
@@ -77,7 +87,11 @@ export function registerKubikPrompts(server: McpServer): void {
         const candidate = /^\d+$/.test(trimmed)
           ? Number.parseInt(trimmed, 10)
           : Number.NaN;
-        if (!Number.isInteger(candidate) || candidate < 60 || candidate > 86_400) {
+        if (
+          !Number.isInteger(candidate) ||
+          candidate < 60 ||
+          candidate > 86_400
+        ) {
           throw new ProtocolError(
             ProtocolErrorCode.InvalidParams,
             "ttl_seconds must be an integer between 60 and 86400",
