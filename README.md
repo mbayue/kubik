@@ -233,7 +233,7 @@ See [`.env.example`](.env.example) (frontend) and [`.env.convex.example`](.env.c
 | `MAX_ACTIVE_REAL_SESSIONS`                | Convex env | Optional | `3` (max `50`): concurrent shared real-provider Sessions limit                   |
 | `SENTRY_DSN`, `SENTRY_ENVIRONMENT`        | Convex env | Optional | Enables scrubbed Node action Envelope telemetry                                  |
 | `NEBIUS_API_KEY`, `NEBIUS_MODEL_ID`       | Convex env | Optional | Run Explanations on Nebius Token Factory; Explain is hidden unless both are set  |
-| `NEBIUS_FALLBACK_MODEL_ID`                | Convex env | Optional | Model for the one retry after a 4 s first-token stall (default: same model)      |
+| `NEBIUS_FALLBACK_MODEL_ID`                | Convex env | Optional | Model for the one retry after a first-token stall (default: same model)          |
 | `EXPLANATION_DAILY_BUDGET_CAP_USD`        | Convex env | Optional | `2.00`: shared daily USD cap for Run Explanations                                |
 
 > [!IMPORTANT]

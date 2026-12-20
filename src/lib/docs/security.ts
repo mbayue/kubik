@@ -219,7 +219,7 @@ export function getSecurityDocPage(): DocPage {
                 "NEBIUS_FALLBACK_MODEL_ID",
                 "Convex env",
                 "Optional",
-                "Model for the one retry after a 4 s first-token stall (default: the same model)",
+                "Model for the one retry after a first-token stall (default: the same model)",
               ],
               [
                 "EXPLANATION_DAILY_BUDGET_CAP_USD",

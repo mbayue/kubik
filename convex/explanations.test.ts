@@ -1159,6 +1159,34 @@ describe("Run Explanations", () => {
     expect(elapsedMs).toBeLessThan(6_000);
   });
 
+  it("prices an unpriced fallback model at the deliberately high fallback price", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-21T08:00:00.000Z"));
+    mutableEnv.NEBIUS_FALLBACK_MODEL_ID = "vendor/unpriced-model";
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const runId = await insertFinishedRun(t);
+    const plans: FakeNebiusResponse[] = [
+      { kind: "hang" },
+      {
+        kind: "stream",
+        events: standardStream({ model: "vendor/unpriced-model" }),
+      },
+    ];
+    installFakeNebius(() => plans.shift()!);
+
+    await t.mutation(api.explanations.requestRunExplanation, { runId });
+    await t.finishAllScheduledFunctions(stepTimers, 1_000);
+
+    const done = await t.query(api.explanations.getRunExplanation, { runId });
+    // 500 x $1.00/1M + 75 x $3.00/1M = $0.000725, not the primary's price.
+    expect(done).toMatchObject({
+      status: "done",
+      model: "vendor/unpriced-model",
+      costUsd: 0.000725,
+    });
+  });
+
   it("fails when the fallback also gets no first token within 4 s", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-21T08:00:00.000Z"));
@@ -1180,7 +1208,7 @@ describe("Run Explanations", () => {
     expect(failed).toMatchObject({
       status: "failed",
       text: "",
-      errorMessage: "Nebius did not start answering within 4 s",
+      errorMessage: "Nebius did not start answering on two tries (4 s each)",
       costUsd: null,
     });
     const elapsedMs = failed!.completedAt! - startedAt;

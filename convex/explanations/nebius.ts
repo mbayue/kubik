@@ -91,7 +91,10 @@ export type NebiusStreamResult = {
   text: string;
   /** The model Nebius reports for the answering request, for the badge. */
   model: string;
-  /** The model id sent in the answering request, for the price table. */
+  /**
+   * The model id sent in the answering request, for the price table. Nebius
+   * bills the requested model, and its echoed name may not match a price key.
+   */
   requestedModel: string;
   ttftMs: number;
   tokensPerSecond: number;
@@ -134,7 +137,16 @@ export async function streamNebiusChat(args: {
         throw error;
       }
       const retryModel = args.fallbackModel || args.model;
-      return await streamNebiusRequest(args, retryModel, budget.signal);
+      try {
+        return await streamNebiusRequest(args, retryModel, budget.signal);
+      } catch (retryError) {
+        if (retryError instanceof NebiusStallError) {
+          throw new NebiusCallError(
+            `Nebius did not start answering on two tries (${NEBIUS_FIRST_TOKEN_TIMEOUT_MS / 1000} s each)`,
+          );
+        }
+        throw retryError;
+      }
     }
   } finally {
     clearTimeout(budgetTimer);
