@@ -3,8 +3,11 @@ import { env } from "../_generated/server";
 export const NEBIUS_CHAT_COMPLETIONS_URL =
   "https://api.tokenfactory.nebius.com/v1/chat/completions";
 export const NEBIUS_TIMEOUT_MS = 20_000;
-/** A request with no content after this long is aborted and retried once. */
-export const NEBIUS_FIRST_TOKEN_TIMEOUT_MS = 8_000;
+/**
+ * A request with no content after this long is aborted and retried once, on
+ * NEBIUS_FALLBACK_MODEL_ID when set.
+ */
+export const NEBIUS_FIRST_TOKEN_TIMEOUT_MS = 4_000;
 export const STREAM_FLUSH_INTERVAL_MS = 200;
 export const MAX_EXPLANATION_CHARS = 4_000;
 
@@ -15,6 +18,19 @@ const MODEL_PRICES: Record<string, TokenPrice> = {
     inputPerMillionUsd: 0.06,
     outputPerMillionUsd: 0.24,
   },
+  "openai/gpt-oss-120b": {
+    inputPerMillionUsd: 0.15,
+    outputPerMillionUsd: 0.6,
+  },
+};
+
+/**
+ * Reasoning models spend `max_tokens` on hidden reasoning unless told not to,
+ * and each takes a different lowest setting. Other models get no field.
+ */
+const MODEL_REASONING_EFFORT: Record<string, string> = {
+  "nvidia/Nemotron-3_5-Lightning": "none",
+  "openai/gpt-oss-120b": "low",
 };
 
 /** Deliberately high so an unpriced model trips the USD cap early, not late. */
@@ -47,12 +63,20 @@ export function getNebiusModelId(): string | null {
   return model;
 }
 
+export type NebiusConfig = {
+  apiKey: string;
+  model: string;
+  /** Model for the one retry after a first-token stall; null retries `model`. */
+  fallbackModel: string | null;
+};
+
 /** Shared Nebius credentials for the call itself, or null when not configured. */
-export function getNebiusConfig(): { apiKey: string; model: string } | null {
+export function getNebiusConfig(): NebiusConfig | null {
   const model = getNebiusModelId();
   const apiKey = env.NEBIUS_API_KEY?.trim();
   if (!model || !apiKey) return null;
-  return { apiKey, model };
+  const fallbackModel = env.NEBIUS_FALLBACK_MODEL_ID?.trim() || null;
+  return { apiKey, model, fallbackModel };
 }
 
 /** A Nebius failure with a message that is safe to store and show. */
@@ -65,7 +89,10 @@ export class NebiusCallError extends Error {
 
 export type NebiusStreamResult = {
   text: string;
+  /** The model Nebius reports for the answering request, for the badge. */
   model: string;
+  /** The model id sent in the answering request, for the price table. */
+  requestedModel: string;
   ttftMs: number;
   tokensPerSecond: number;
   promptTokens: number;
@@ -85,12 +112,14 @@ type StreamChunk = {
  * time to first token and tokens per second from the real stream and `usage`.
  *
  * If no content arrives within NEBIUS_FIRST_TOKEN_TIMEOUT_MS the request is
- * aborted and retried once. Both requests share the NEBIUS_TIMEOUT_MS budget,
- * and a request that has streamed any content is never retried.
+ * aborted and retried once, on `fallbackModel` when given, else on `model`.
+ * Both requests share the NEBIUS_TIMEOUT_MS budget, and a request that has
+ * streamed any content is never retried.
  */
 export async function streamNebiusChat(args: {
   apiKey: string;
   model: string;
+  fallbackModel?: string | null;
   system: string;
   user: string;
   onText: (text: string) => Promise<unknown>;
@@ -99,12 +128,13 @@ export async function streamNebiusChat(args: {
   const budgetTimer = setTimeout(() => budget.abort(), NEBIUS_TIMEOUT_MS);
   try {
     try {
-      return await streamNebiusRequest(args, budget.signal);
+      return await streamNebiusRequest(args, args.model, budget.signal);
     } catch (error) {
       if (!(error instanceof NebiusStallError) || budget.signal.aborted) {
         throw error;
       }
-      return await streamNebiusRequest(args, budget.signal);
+      const retryModel = args.fallbackModel || args.model;
+      return await streamNebiusRequest(args, retryModel, budget.signal);
     }
   } finally {
     clearTimeout(budgetTimer);
@@ -123,6 +153,7 @@ class NebiusStallError extends NebiusCallError {
 
 async function streamNebiusRequest(
   args: Parameters<typeof streamNebiusChat>[0],
+  model: string,
   budget: AbortSignal,
 ): Promise<NebiusStreamResult> {
   const controller = new AbortController();
@@ -152,7 +183,7 @@ async function streamNebiusRequest(
     lastFlushAt: startedAt,
     firstTokenAt: null,
     endedAt: null,
-    model: args.model,
+    model,
     promptTokens: null,
     completionTokens: null,
   };
@@ -201,6 +232,7 @@ async function streamNebiusRequest(
 
   try {
     let response: Response;
+    const reasoningEffort = MODEL_REASONING_EFFORT[model];
     try {
       response = await fetch(NEBIUS_CHAT_COMPLETIONS_URL, {
         method: "POST",
@@ -210,12 +242,12 @@ async function streamNebiusRequest(
           Accept: "text/event-stream",
         },
         body: JSON.stringify({
-          model: args.model,
+          model,
           messages: [
             { role: "system", content: args.system },
             { role: "user", content: args.user },
           ],
-          reasoning_effort: "none",
+          ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
           temperature: 0.2,
           max_tokens: 400,
           stream: true,
@@ -280,6 +312,7 @@ async function streamNebiusRequest(
   return {
     text: state.text,
     model: state.model,
+    requestedModel: model,
     ttftMs: firstTokenAt - startedAt,
     tokensPerSecond: Number((completionTokens / generationSeconds).toFixed(1)),
     promptTokens,

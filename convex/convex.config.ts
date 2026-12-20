@@ -21,6 +21,7 @@ const app = defineApp({
     SENTRY_ENVIRONMENT: v.optional(v.string()),
     NEBIUS_API_KEY: v.optional(v.string()),
     NEBIUS_MODEL_ID: v.optional(v.string()),
+    NEBIUS_FALLBACK_MODEL_ID: v.optional(v.string()),
     EXPLANATION_DAILY_BUDGET_CAP_USD: v.optional(v.string()),
   },
 });

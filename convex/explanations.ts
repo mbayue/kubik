@@ -357,6 +357,7 @@ export const internalGenerate = internalAction({
       const result = await streamNebiusChat({
         apiKey: config.apiKey,
         model: config.model,
+        fallbackModel: config.fallbackModel,
         system: prompt.system,
         user: prompt.user,
         onText: (text) =>
@@ -376,7 +377,7 @@ export const internalGenerate = internalAction({
         promptTokens: result.promptTokens,
         completionTokens: result.completionTokens,
         costUsd: explanationCostUsd(
-          config.model,
+          result.requestedModel,
           result.promptTokens,
           result.completionTokens,
         ),

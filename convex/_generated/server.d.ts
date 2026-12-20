@@ -42,6 +42,7 @@ type Env = {
   readonly LUXOR_API_KEY: string | undefined;
   readonly MAX_ACTIVE_REAL_SESSIONS: string | undefined;
   readonly NEBIUS_API_KEY: string | undefined;
+  readonly NEBIUS_FALLBACK_MODEL_ID: string | undefined;
   readonly NEBIUS_MODEL_ID: string | undefined;
   readonly SENTRY_DSN: string | undefined;
   readonly SENTRY_ENVIRONMENT: string | undefined;

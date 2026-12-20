@@ -216,6 +216,12 @@ export function getSecurityDocPage(): DocPage {
                 "Run Explanations on Nebius Token Factory; Explain is hidden unless both are set. The key is redacted by exact value",
               ],
               [
+                "NEBIUS_FALLBACK_MODEL_ID",
+                "Convex env",
+                "Optional",
+                "Model for the one retry after a 4 s first-token stall (default: the same model)",
+              ],
+              [
                 "EXPLANATION_DAILY_BUDGET_CAP_USD",
                 "Convex env",
                 "Optional",
