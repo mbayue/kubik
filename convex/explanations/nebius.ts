@@ -3,6 +3,8 @@ import { env } from "../_generated/server";
 export const NEBIUS_CHAT_COMPLETIONS_URL =
   "https://api.tokenfactory.nebius.com/v1/chat/completions";
 export const NEBIUS_TIMEOUT_MS = 20_000;
+/** A request with no content after this long is aborted and retried once. */
+export const NEBIUS_FIRST_TOKEN_TIMEOUT_MS = 8_000;
 export const STREAM_FLUSH_INTERVAL_MS = 200;
 export const MAX_EXPLANATION_CHARS = 4_000;
 
@@ -34,11 +36,22 @@ export function explanationCostUsd(
   return Number(cost.toFixed(8));
 }
 
-/** Shared Nebius credentials, or null when Run Explanations are not configured. */
-export function getNebiusConfig(): { apiKey: string; model: string } | null {
-  const apiKey = env.NEBIUS_API_KEY?.trim();
+/**
+ * The Nebius model id when Run Explanations are configured (key and model both
+ * set), else null. Lets public functions check configuration and record the
+ * model without loading the API key.
+ */
+export function getNebiusModelId(): string | null {
   const model = env.NEBIUS_MODEL_ID?.trim();
-  if (!apiKey || !model) return null;
+  if (!model || !env.NEBIUS_API_KEY?.trim()) return null;
+  return model;
+}
+
+/** Shared Nebius credentials for the call itself, or null when not configured. */
+export function getNebiusConfig(): { apiKey: string; model: string } | null {
+  const model = getNebiusModelId();
+  const apiKey = env.NEBIUS_API_KEY?.trim();
+  if (!model || !apiKey) return null;
   return { apiKey, model };
 }
 
@@ -70,6 +83,10 @@ type StreamChunk = {
  * Streams one chat completion from Nebius Token Factory. Calls `onText` with
  * the accumulated text at most every STREAM_FLUSH_INTERVAL_MS, and measures
  * time to first token and tokens per second from the real stream and `usage`.
+ *
+ * If no content arrives within NEBIUS_FIRST_TOKEN_TIMEOUT_MS the request is
+ * aborted and retried once. Both requests share the NEBIUS_TIMEOUT_MS budget,
+ * and a request that has streamed any content is never retried.
  */
 export async function streamNebiusChat(args: {
   apiKey: string;
@@ -78,8 +95,45 @@ export async function streamNebiusChat(args: {
   user: string;
   onText: (text: string) => Promise<unknown>;
 }): Promise<NebiusStreamResult> {
+  const budget = new AbortController();
+  const budgetTimer = setTimeout(() => budget.abort(), NEBIUS_TIMEOUT_MS);
+  try {
+    try {
+      return await streamNebiusRequest(args, budget.signal);
+    } catch (error) {
+      if (!(error instanceof NebiusStallError) || budget.signal.aborted) {
+        throw error;
+      }
+      return await streamNebiusRequest(args, budget.signal);
+    }
+  } finally {
+    clearTimeout(budgetTimer);
+  }
+}
+
+/** No content arrived within NEBIUS_FIRST_TOKEN_TIMEOUT_MS; safe to retry. */
+class NebiusStallError extends NebiusCallError {
+  constructor() {
+    super(
+      `Nebius did not start answering within ${NEBIUS_FIRST_TOKEN_TIMEOUT_MS / 1000} s`,
+    );
+    this.name = "NebiusStallError";
+  }
+}
+
+async function streamNebiusRequest(
+  args: Parameters<typeof streamNebiusChat>[0],
+  budget: AbortSignal,
+): Promise<NebiusStreamResult> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), NEBIUS_TIMEOUT_MS);
+  const abort = () => controller.abort();
+  budget.addEventListener("abort", abort);
+  if (budget.aborted) abort();
+  let stalled = false;
+  const stallTimer = setTimeout(() => {
+    stalled = true;
+    controller.abort();
+  }, NEBIUS_FIRST_TOKEN_TIMEOUT_MS);
   const startedAt = Date.now();
 
   // One mutable record so assignments inside `handleData` are not narrowed away.
@@ -120,7 +174,10 @@ export async function streamNebiusChat(args: {
     const content = chunk.choices?.[0]?.delta?.content;
     if (typeof content === "string" && content.length > 0) {
       const now = Date.now();
-      state.firstTokenAt ??= now;
+      if (state.firstTokenAt === null) {
+        state.firstTokenAt = now;
+        clearTimeout(stallTimer);
+      }
       state.text = (state.text + content).slice(0, MAX_EXPLANATION_CHARS);
       if (
         now - state.lastFlushAt >= STREAM_FLUSH_INTERVAL_MS &&
@@ -166,8 +223,8 @@ export async function streamNebiusChat(args: {
         }),
         signal: controller.signal,
       });
-    } catch (error) {
-      throw toNebiusError(error, controller.signal);
+    } catch {
+      throw toNebiusError(stalled, controller.signal.aborted);
     }
 
     if (!response.ok || !response.body) {
@@ -181,9 +238,16 @@ export async function streamNebiusChat(args: {
     let done = false;
     try {
       while (!done) {
-        const { value, done: streamDone } = await reader.read();
-        if (streamDone) break;
-        buffer += decoder.decode(value, { stream: true });
+        // Only network and abort failures are Nebius's; errors from
+        // `handleData` (such as a failing `onText` write) pass through as-is.
+        let read: ReadableStreamReadResult<Uint8Array>;
+        try {
+          read = await reader.read();
+        } catch {
+          throw toNebiusError(stalled, controller.signal.aborted);
+        }
+        if (read.done) break;
+        buffer += decoder.decode(read.value, { stream: true });
         let newline = buffer.indexOf("\n");
         while (newline !== -1 && !done) {
           const line = buffer.slice(0, newline).replace(/\r$/, "");
@@ -195,13 +259,12 @@ export async function streamNebiusChat(args: {
         }
       }
       state.endedAt = Date.now();
-    } catch (error) {
-      throw toNebiusError(error, controller.signal);
     } finally {
       await reader.cancel().catch(() => {});
     }
   } finally {
-    clearTimeout(timer);
+    clearTimeout(stallTimer);
+    budget.removeEventListener("abort", abort);
   }
 
   const { firstTokenAt, promptTokens, completionTokens } = state;
@@ -224,9 +287,10 @@ export async function streamNebiusChat(args: {
   };
 }
 
-function toNebiusError(error: unknown, signal: AbortSignal): Error {
-  if (error instanceof NebiusCallError) return error;
-  if (signal.aborted) {
+/** Maps a fetch or stream-read failure to a message that is safe to store. */
+function toNebiusError(stalled: boolean, aborted: boolean): NebiusCallError {
+  if (stalled) return new NebiusStallError();
+  if (aborted) {
     return new NebiusCallError(
       `Nebius did not finish within ${NEBIUS_TIMEOUT_MS / 1000} s`,
     );

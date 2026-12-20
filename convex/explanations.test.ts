@@ -3,7 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { env } from "./_generated/server";
-import { rateLimiter } from "./guardrails";
+import { streamNebiusChat } from "./explanations/nebius";
+import {
+  EXPLANATIONS_PER_OWNER_PER_HOUR,
+  GLOBAL_EXPLANATIONS_PER_DAY,
+  rateLimiter,
+} from "./guardrails";
 import {
   resetProviderRegistryForTests,
   setProviderRegistryForTests,
@@ -109,7 +114,12 @@ function standardStream(
 }
 
 type FakeNebiusResponse =
-  | { kind: "stream"; events: SseEvent[] }
+  | {
+      kind: "stream";
+      events: SseEvent[];
+      /** Keep the stream open after the last event until the request is aborted. */
+      hangAfterEvents?: boolean;
+    }
   | { kind: "http_error"; status: number; body: string }
   | { kind: "hang" };
 
@@ -156,6 +166,15 @@ function installFakeNebius(responses: () => FakeNebiusResponse) {
         const event = plan.events[index];
         index += 1;
         if (!event) {
+          if (plan.hangAfterEvents) {
+            await new Promise<void>((resolve) => {
+              signal?.addEventListener("abort", () => resolve());
+            });
+            controller.error(
+              new DOMException("The operation was aborted.", "AbortError"),
+            );
+            return;
+          }
           controller.close();
           return;
         }
@@ -202,6 +221,15 @@ const byteLength = (text: string) => encoder.encode(text).length;
 
 async function finishAll(t: ReturnType<typeof createKubikConvexTest>) {
   await t.finishAllScheduledFunctions(() => {});
+}
+
+/**
+ * Advances fake timers in small steps, so a retry started after one timeout
+ * runs before the next timer is due (`vi.runAllTimers` would fire every
+ * pending timeout at once).
+ */
+function stepTimers(): void {
+  vi.advanceTimersByTime(100);
 }
 
 async function submitFinishedPublicRun(
@@ -312,6 +340,7 @@ describe("Run Explanations", () => {
       }),
     }));
 
+    const requestedAt = Date.now();
     const first = await t.mutation(api.explanations.requestRunExplanation, {
       runId,
       ownerSecret: "viewer-secret-aaaaaaaaaaaa",
@@ -352,6 +381,9 @@ describe("Run Explanations", () => {
       costUsd: 0.000048,
       errorMessage: null,
     });
+    // The real request time, which the UI's elapsed counter counts from.
+    expect(done!.startedAt).toBeGreaterThanOrEqual(requestedAt);
+    expect(done!.startedAt).toBeLessThan(requestedAt + 400);
     expect(done?.completedAt).not.toBeNull();
 
     const second = await t.mutation(api.explanations.requestRunExplanation, {
@@ -683,6 +715,242 @@ describe("Run Explanations", () => {
     expect(payload.stdoutTail).not.toContain("\uFFFD");
   });
 
+  it("keeps the stderr error line even when a noisy stdout buried it far back", async () => {
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const runId = await submitFinishedPublicRun(t);
+    await t.run(async (ctx) => {
+      let seq = 1_000;
+      await ctx.db.insert("runLogs", {
+        runId,
+        attemptId: null,
+        seq: seq++,
+        stream: "stderr",
+        text: "fatal: STDERR-ROOT-CAUSE",
+        ts: Date.now(),
+      });
+      for (let i = 0; i < 1_500; i += 1) {
+        await ctx.db.insert("runLogs", {
+          runId,
+          attemptId: null,
+          seq: seq++,
+          stream: "stdout",
+          text: `progress ${i}`,
+          ts: Date.now(),
+        });
+      }
+    });
+    const fake = installFakeNebius(() => ({
+      kind: "stream",
+      events: standardStream(),
+    }));
+
+    await t.mutation(api.explanations.requestRunExplanation, { runId });
+    await finishAll(t);
+
+    const payload = promptPayloadOf(fake.requests[0]);
+    expect(payload.stderrTail).toContain("fatal: STDERR-ROOT-CAUSE");
+    expect(payload.stdoutTail).toContain("progress 1499");
+  });
+
+  it("lets a streaming explanation older than 60 s be retried, but not a fresh one", async () => {
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const fake = installFakeNebius(() => ({
+      kind: "stream",
+      events: standardStream(),
+    }));
+    const insertStreaming = async (ageMs: number) => {
+      const runId = await insertFinishedRun(t);
+      const explanationId = await t.run(async (ctx) => {
+        const now = Date.now();
+        return await ctx.db.insert("runExplanations", {
+          runId,
+          status: "streaming",
+          text: "Why this Provider: half",
+          model: MODEL,
+          ttftMs: null,
+          tokensPerSecond: null,
+          promptTokens: null,
+          completionTokens: null,
+          costUsd: null,
+          errorMessage: null,
+          attempt: 1,
+          startedAt: now - ageMs,
+          createdAt: now - ageMs,
+          completedAt: null,
+        });
+      });
+      return { runId, explanationId };
+    };
+
+    const fresh = await insertStreaming(30_000);
+    expect(
+      await t.mutation(api.explanations.requestRunExplanation, {
+        runId: fresh.runId,
+      }),
+    ).toEqual({ explanationId: fresh.explanationId, cached: true });
+    await finishAll(t);
+    expect(fake.requests).toHaveLength(0);
+
+    const stale = await insertStreaming(61_000);
+    expect(
+      await t.mutation(api.explanations.requestRunExplanation, {
+        runId: stale.runId,
+      }),
+    ).toEqual({ explanationId: stale.explanationId, cached: false });
+    await finishAll(t);
+    expect(fake.requests).toHaveLength(1);
+    expect(
+      await t.query(api.explanations.getRunExplanation, {
+        runId: stale.runId,
+      }),
+    ).toMatchObject({ status: "done", text: ANSWER_PARTS.join("") });
+  });
+
+  it("ignores late writes from an older attempt", async () => {
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const runId = await insertFinishedRun(t);
+    // Attempt 2 is the live one; attempt 1 was abandoned but may still write.
+    const explanationId = await t.run(async (ctx) => {
+      const now = Date.now();
+      return await ctx.db.insert("runExplanations", {
+        runId,
+        status: "streaming",
+        text: "Why this Provider: current",
+        model: MODEL,
+        ttftMs: null,
+        tokensPerSecond: null,
+        promptTokens: null,
+        completionTokens: null,
+        costUsd: null,
+        errorMessage: null,
+        attempt: 2,
+        startedAt: now,
+        createdAt: now,
+        completedAt: null,
+      });
+    });
+    const before = await t.query(api.explanations.getRunExplanation, {
+      runId,
+    });
+    expect(before?.status).toBe("streaming");
+
+    await t.mutation(internal.explanations.internalUpdateStreamingText, {
+      explanationId,
+      attempt: 1,
+      text: "Why this Provider: stale text",
+    });
+    await t.mutation(internal.explanations.internalCompleteExplanation, {
+      explanationId,
+      attempt: 1,
+      text: "Why this Provider: stale answer",
+      model: MODEL,
+      ttftMs: 100,
+      tokensPerSecond: 100,
+      promptTokens: 10,
+      completionTokens: 10,
+      costUsd: 0.000003,
+    });
+    await t.mutation(internal.explanations.internalFailExplanation, {
+      explanationId,
+      attempt: 1,
+      errorMessage: "stale failure",
+    });
+
+    expect(
+      await t.query(api.explanations.getRunExplanation, { runId }),
+    ).toEqual(before);
+  });
+
+  it("uses no limit capacity for requests refused before calling Nebius", async () => {
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const fake = installFakeNebius(() => ({
+      kind: "stream",
+      events: standardStream(),
+    }));
+    const ownerSecret = "refused-owner-secret-0001";
+    const request = (runId: Id<"runs">) =>
+      t.mutation(api.explanations.requestRunExplanation, {
+        runId,
+        ownerSecret,
+      });
+    const refuseTimes = async (times: number, code: string) => {
+      const runId = await insertFinishedRun(t);
+      for (let i = 0; i < times; i += 1) {
+        expect((await captureConvexError(request(runId))).code).toBe(code);
+      }
+    };
+
+    delete mutableEnv.NEBIUS_API_KEY;
+    await refuseTimes(4, "not_configured");
+    mutableEnv.NEBIUS_API_KEY = FAKE_NEBIUS_KEY;
+
+    const runningRunId = await insertFinishedRun(t);
+    await t.run(async (ctx) => {
+      await ctx.db.patch("runs", runningRunId, { status: "running" });
+    });
+    for (let i = 0; i < 4; i += 1) {
+      expect((await captureConvexError(request(runningRunId))).code).toBe(
+        "conflict",
+      );
+    }
+
+    const privateRunId = await insertFinishedRun(t);
+    await t.run(async (ctx) => {
+      await ctx.db.patch("runs", privateRunId, {
+        visibility: "private",
+        ownerId: "someone-else",
+      });
+    });
+    for (let i = 0; i < 4; i += 1) {
+      expect((await captureConvexError(request(privateRunId))).code).toBe(
+        "forbidden",
+      );
+    }
+
+    // A tripped global limit refuses after the per-owner limits were checked.
+    await t.run(async (ctx) => {
+      await rateLimiter.limit(ctx, "globalExplanationsPerDay", {
+        key: "global",
+        count: GLOBAL_EXPLANATIONS_PER_DAY,
+      });
+    });
+    await refuseTimes(4, "rate_limited");
+    await t.run(async (ctx) => {
+      await rateLimiter.reset(ctx, "globalExplanationsPerDay", {
+        key: "global",
+      });
+    });
+
+    const ledgerId = await t.run(
+      async (ctx) =>
+        await ctx.db.insert("explanationBudgetLedger", {
+          dayKey: new Date().toISOString().slice(0, 10),
+          spentUsd: 2,
+          capUsd: 2,
+          explanationsCount: 1,
+          tripped: true,
+          updatedAt: Date.now(),
+        }),
+    );
+    await refuseTimes(4, "budget_exceeded");
+    await t.run(async (ctx) => {
+      await ctx.db.delete("explanationBudgetLedger", ledgerId);
+    });
+
+    expect(fake.requests).toHaveLength(0);
+    for (let i = 0; i < EXPLANATIONS_PER_OWNER_PER_HOUR; i += 1) {
+      expect((await request(await insertFinishedRun(t))).cached).toBe(false);
+      await finishAll(t);
+    }
+    expect(fake.requests).toHaveLength(EXPLANATIONS_PER_OWNER_PER_HOUR);
+    const error = await captureConvexError(request(await insertFinishedRun(t)));
+    expect(error).toMatchObject({ code: "rate_limited", window: "hour" });
+  });
+
   it("limits each owner to 10 Nebius calls per hour and 30 per day, and cached answers use none", async () => {
     const t = createKubikConvexTest();
     await t.mutation(internal.providers.seedProviders, {});
@@ -802,19 +1070,77 @@ describe("Run Explanations", () => {
     expect(fake.requests).toHaveLength(1);
   });
 
-  it("gives up after 20 s, keeps nothing as final, and allows a retry", async () => {
+  it("retries once when no first token arrives within 8 s, and answers from the retry", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-21T08:00:00.000Z"));
     const t = createKubikConvexTest();
     await t.mutation(internal.providers.seedProviders, {});
     const runId = await insertFinishedRun(t);
-    let plan: FakeNebiusResponse = { kind: "hang" };
+    const plans: FakeNebiusResponse[] = [
+      { kind: "hang" },
+      { kind: "stream", events: standardStream() },
+    ];
+    const fake = installFakeNebius(() => plans.shift()!);
+
+    const startedAt = Date.now();
+    await t.mutation(api.explanations.requestRunExplanation, { runId });
+    await t.finishAllScheduledFunctions(stepTimers, 1_000);
+
+    expect(fake.requests).toHaveLength(2);
+    const done = await t.query(api.explanations.getRunExplanation, { runId });
+    expect(done).toMatchObject({
+      status: "done",
+      text: ANSWER_PARTS.join(""),
+      errorMessage: null,
+    });
+    const elapsedMs = done!.completedAt! - startedAt;
+    expect(elapsedMs).toBeGreaterThanOrEqual(8_000);
+    expect(elapsedMs).toBeLessThan(10_000);
+  });
+
+  it("fails when the retry also gets no first token within 8 s", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-21T08:00:00.000Z"));
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const runId = await insertFinishedRun(t);
+    const fake = installFakeNebius(() => ({ kind: "hang" }));
+
+    const startedAt = Date.now();
+    await t.mutation(api.explanations.requestRunExplanation, { runId });
+    await t.finishAllScheduledFunctions(stepTimers, 1_000);
+
+    expect(fake.requests).toHaveLength(2);
+    const failed = await t.query(api.explanations.getRunExplanation, { runId });
+    expect(failed).toMatchObject({
+      status: "failed",
+      text: "",
+      errorMessage: "Nebius did not start answering within 8 s",
+      costUsd: null,
+    });
+    const elapsedMs = failed!.completedAt! - startedAt;
+    expect(elapsedMs).toBeGreaterThanOrEqual(16_000);
+    expect(elapsedMs).toBeLessThan(17_000);
+  });
+
+  it("never retries once content has streamed, gives up after 20 s in total, and allows a new request", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-21T08:00:00.000Z"));
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const runId = await insertFinishedRun(t);
+    let plan: FakeNebiusResponse = {
+      kind: "stream",
+      events: [{ atMs: 300, data: contentChunk("Why this Provider: Bla") }],
+      hangAfterEvents: true,
+    };
     const fake = installFakeNebius(() => plan);
 
     const startedAt = Date.now();
     await t.mutation(api.explanations.requestRunExplanation, { runId });
-    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    await t.finishAllScheduledFunctions(stepTimers, 1_000);
 
+    expect(fake.requests).toHaveLength(1);
     const failed = await t.query(api.explanations.getRunExplanation, { runId });
     expect(failed).toMatchObject({
       status: "failed",
@@ -831,7 +1157,7 @@ describe("Run Explanations", () => {
       runId,
     });
     expect(retry.cached).toBe(false);
-    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    await t.finishAllScheduledFunctions(stepTimers, 1_000);
     expect(fake.requests).toHaveLength(2);
     const done = await t.query(api.explanations.getRunExplanation, { runId });
     expect(done).toMatchObject({
@@ -840,6 +1166,24 @@ describe("Run Explanations", () => {
       text: ANSWER_PARTS.join(""),
       errorMessage: null,
     });
+  });
+
+  it("passes a failing stream write through unchanged instead of blaming Nebius", async () => {
+    installFakeNebius(() => ({ kind: "stream", events: standardStream() }));
+    const writeError = new Error("streaming text mutation failed");
+
+    const outcome = await streamNebiusChat({
+      apiKey: FAKE_NEBIUS_KEY,
+      model: MODEL,
+      system: "system",
+      user: "user",
+      onText: () => Promise.reject(writeError),
+    }).then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+
+    expect(outcome).toBe(writeError);
   });
 
   it("marks HTTP errors and mid-stream errors as failed, and each retry counts against the hourly limit", async () => {

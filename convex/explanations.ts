@@ -11,6 +11,7 @@ import {
 import {
   explanationCostUsd,
   getNebiusConfig,
+  getNebiusModelId,
   MAX_EXPLANATION_CHARS,
   NebiusCallError,
   NEBIUS_TIMEOUT_MS,
@@ -50,6 +51,7 @@ function toPublicExplanation(doc: Doc<"runExplanations">) {
     costUsd: doc.costUsd,
     errorMessage: doc.errorMessage,
     createdAt: doc.createdAt,
+    startedAt: doc.startedAt,
     completedAt: doc.completedAt,
   };
 }
@@ -58,7 +60,7 @@ function toPublicExplanation(doc: Doc<"runExplanations">) {
 export const isRunExplanationEnabled = query({
   args: {},
   returns: v.boolean(),
-  handler: async () => getNebiusConfig() !== null,
+  handler: async () => getNebiusModelId() !== null,
 });
 
 /** The saved Run Explanation for a Run the caller may view, or null. */
@@ -97,8 +99,8 @@ export const requestRunExplanation = mutation({
     cached: v.boolean(),
   }),
   handler: async (ctx, args) => {
-    const config = getNebiusConfig();
-    if (!config) {
+    const model = getNebiusModelId();
+    if (!model) {
       throw new ConvexError({
         code: "not_configured",
         message: "Run Explanations are not configured on this deployment.",
@@ -147,7 +149,7 @@ export const requestRunExplanation = mutation({
     const fresh = {
       status: "streaming" as const,
       text: "",
-      model: config.model,
+      model,
       ttftMs: null,
       tokensPerSecond: null,
       promptTokens: null,
@@ -194,7 +196,22 @@ export const internalBuildPrompt = internalQuery({
     const run = await ctx.db.get("runs", explanation.runId);
     if (!run) return null;
 
-    const [attempts, providers, firstLog, logsNewestFirst] = await Promise.all([
+    const tailOf = (stream: "stdout" | "stderr") =>
+      ctx.db
+        .query("runLogs")
+        .withIndex("by_runId_stream_seq", (q) =>
+          q.eq("runId", run._id).eq("stream", stream),
+        )
+        .order("desc")
+        .take(MAX_TAIL_LOG_LINES);
+    // Separate reads so a noisy stdout can never crowd out the stderr tail.
+    const [
+      attempts,
+      providers,
+      firstLog,
+      stderrNewestFirst,
+      stdoutNewestFirst,
+    ] = await Promise.all([
       ctx.db
         .query("attempts")
         .withIndex("by_runId", (q) => q.eq("runId", run._id))
@@ -204,11 +221,8 @@ export const internalBuildPrompt = internalQuery({
         .query("runLogs")
         .withIndex("by_runId_seq", (q) => q.eq("runId", run._id))
         .first(),
-      ctx.db
-        .query("runLogs")
-        .withIndex("by_runId_seq", (q) => q.eq("runId", run._id))
-        .order("desc")
-        .take(MAX_TAIL_LOG_LINES),
+      tailOf("stderr"),
+      tailOf("stdout"),
     ]);
 
     const knownProviders = new Set<string>(providers.map((p) => p.providerId));
@@ -227,7 +241,7 @@ export const internalBuildPrompt = internalQuery({
       routeChain,
       attempts,
       candidates,
-      logsNewestFirst,
+      logsNewestFirst: [...stderrNewestFirst, ...stdoutNewestFirst],
     });
   },
 });

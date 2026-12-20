@@ -116,7 +116,9 @@ export default defineSchema({
     stream: logStreamValidator,
     text: v.string(),
     ts: v.number(),
-  }).index("by_runId_seq", ["runId", "seq"]),
+  })
+    .index("by_runId_seq", ["runId", "seq"])
+    .index("by_runId_stream_seq", ["runId", "stream", "seq"]),
 
   sandboxLeases: defineTable({
     ownerKind: v.optional(leaseOwnerKindValidator),

@@ -49,7 +49,7 @@ export type ExplanationPromptInput = {
   candidates: Array<
     Pick<Doc<"providers">, "providerId" | "hourlyUsd" | "medianBootMs">
   >;
-  /** Newest first, as read from `runLogs` by descending `seq`. */
+  /** Newest first within each stream, as read from `runLogs` by descending `seq`. */
   logsNewestFirst: ExplanationLogLine[];
 };
 
@@ -75,7 +75,7 @@ export function headUtf8(text: string, maxBytes: number): string {
   return decoder.decode(bytes.subarray(0, end));
 }
 
-/** Logs read per Run to build both tails (newest first). */
+/** Log lines read per stream to build its tail (newest first). */
 export const MAX_TAIL_LOG_LINES = 600;
 
 function streamTail(

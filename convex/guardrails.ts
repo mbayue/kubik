@@ -27,6 +27,9 @@ export const HARD_SESSION_MAX_TTL_SECONDS = 86_400;
 export const DEFAULT_MAX_ACTIVE_REAL_SESSIONS = 3;
 export const DEFAULT_SESSION_DAILY_BUDGET_CAP_USD = 5.0;
 export const DEFAULT_EXPLANATION_DAILY_BUDGET_CAP_USD = 2.0;
+export const EXPLANATIONS_PER_OWNER_PER_HOUR = 10;
+export const EXPLANATIONS_PER_OWNER_PER_DAY = 30;
+export const GLOBAL_EXPLANATIONS_PER_DAY = 2_000;
 export const MAX_CONCURRENT_SESSION_COMMANDS = 4;
 export const MAX_FOREGROUND_EXEC_SECONDS = 300;
 export const MAX_SESSION_TRANSFER_BYTES = 25 * 1024 * 1024;
@@ -194,19 +197,19 @@ export const rateLimiter = new RateLimiter(components.rateLimiter, {
   },
   explanationsPerOwnerPerHour: {
     kind: "token bucket",
-    rate: 10,
+    rate: EXPLANATIONS_PER_OWNER_PER_HOUR,
     period: HOUR,
-    capacity: 10,
+    capacity: EXPLANATIONS_PER_OWNER_PER_HOUR,
   },
   explanationsPerOwnerPerDay: {
     kind: "fixed window",
-    rate: 30,
+    rate: EXPLANATIONS_PER_OWNER_PER_DAY,
     period: DAY,
     start: 0,
   },
   globalExplanationsPerDay: {
     kind: "fixed window",
-    rate: 2_000,
+    rate: GLOBAL_EXPLANATIONS_PER_DAY,
     period: DAY,
     start: 0,
   },
@@ -794,7 +797,7 @@ export async function enforceExplanationGuardrails(
   if (!ownerHour.ok) {
     throw new ConvexError({
       code: "rate_limited",
-      message: "Explanation limit reached (10 per hour). Try again later.",
+      message: `Explanation limit reached (${EXPLANATIONS_PER_OWNER_PER_HOUR} per hour). Try again later.`,
       retryAfterMs: ownerHour.retryAfter ?? 60 * 60 * 1000,
       window: "hour",
     });

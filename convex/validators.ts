@@ -292,6 +292,7 @@ export const publicRunExplanationValidator = v.object({
   costUsd: v.union(v.number(), v.null()),
   errorMessage: v.union(v.string(), v.null()),
   createdAt: v.number(),
+  startedAt: v.number(),
   completedAt: v.union(v.number(), v.null()),
 });
 
