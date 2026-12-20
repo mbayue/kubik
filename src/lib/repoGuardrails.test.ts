@@ -590,6 +590,12 @@ describe("repoGuardrails", () => {
         new Set(ids).size,
         `${relPath} Race example must list distinct providers`,
       ).toBe(ids.length);
+      for (const id of ids) {
+        expect(
+          PROVIDER_CATALOG.some((provider) => provider.id === id),
+          `${relPath} Race example uses unknown Provider "${id}"`,
+        ).toBe(true);
+      }
       expect(
         ids.length,
         `${relPath} Race example must list 2 to 4 providers (convex/races.ts)`,
@@ -603,31 +609,38 @@ describe("repoGuardrails", () => {
 
   it("keeps an X-Kubik-<Id>-Key BYOK header for every catalog Provider in Convex HTTP, the MCP package and the MCP Worker", () => {
     expect(PROVIDER_CATALOG.length).toBeGreaterThan(0);
-    const sources: Array<[string, string]> = [
-      ["convex/http.ts", readRepoFile("convex/http.ts")],
-      ["packages/mcp/src/http.ts", readRepoFile("packages/mcp/src/http.ts")],
-      [
-        "workers/mcp/src/handler.ts",
-        readRepoFile("workers/mcp/src/handler.ts"),
-      ],
-    ];
+    const httpSource = readRepoFile("convex/http.ts");
+    const headerMapSources = [
+      "packages/mcp/src/http.ts",
+      "workers/mcp/src/handler.ts",
+    ].map((relPath) => {
+      const map = /const BYOK_HEADER_MAP\b[\s\S]*?=\s*\[([\s\S]*?)\];/.exec(
+        readRepoFile(relPath),
+      )?.[1];
+      expect(map, `${relPath} must define BYOK_HEADER_MAP`).toBeDefined();
+      return { relPath, map: map ?? "" };
+    });
     for (const { id } of PROVIDER_CATALOG) {
       const header = `x-kubik-${id}-key`;
-      for (const [relPath, source] of sources) {
-        expect(
-          source.toLowerCase(),
-          `${relPath} must map ${header} for Provider ${id}`,
-        ).toContain(header);
-      }
       expect(
-        sources[0][1],
+        httpSource,
         `convex/http.ts must read the "${header}" request header for Provider ${id}`,
       ).toContain(`"${header}"`);
+      for (const { relPath, map } of headerMapSources) {
+        const entry = new RegExp(
+          `\\[\\s*"${id}ApiKey"\\s*,\\s*"${header}"\\s*,\\s*true\\s*\\]`,
+          "i",
+        );
+        expect(
+          entry.test(map),
+          `${relPath} BYOK_HEADER_MAP must map ${id}ApiKey to ${header} as a secret header`,
+        ).toBe(true);
+      }
     }
   });
 
   it("keeps the key-prefix redaction regex identical across Convex, Sentry and MCP redaction", () => {
-    const keyPrefixLiteral = /\/\(\?<!\[A-Za-z0-9\]\)\(\?:.*?\/g/;
+    const keyPrefixLiteral = /\/\(\?<!\[A-Za-z0-9\]\)\(\?:.*?\/[dgimsuvy]*/;
     const extracted = [
       "convex/http.ts",
       "convex/providers/sentry.ts",

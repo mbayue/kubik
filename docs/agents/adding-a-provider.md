@@ -51,7 +51,8 @@ Find every hardcoded provider list with `git grep -i -w <existing provider>` and
 ## MCP and Workers
 
 - `packages/mcp/src/`: `constants.ts` (`PROVIDER_IDS`), `schemas.ts`, `prompts.ts`, `tools/providers.ts`, `server.ts`, `config.ts` (BYOK env map), `redact.ts`, `http.ts` (header map).
-- `packages/mcp/package.json`: optional peer dependency.
+- `packages/mcp/package.json`: optional peer dependency, description, keywords.
+- `packages/mcp/README.md` (provider list, BYOK headers, Standalone SDKs and env vars) and `packages/mcp/CHANGELOG.md` (Unreleased entry).
 - `workers/mcp/src/handler.ts` (header map) and `handler.test.ts`.
 - `workers/api-proxy/` forwards all headers (no allowlist): no edit.
 
@@ -68,7 +69,7 @@ Find every hardcoded provider list with `git grep -i -w <existing provider>` and
 - A short or generic prefix (e.g. `tk_`) redacts ordinary identifiers like `tk_size`. Match credential-length values for such prefixes.
 - Test the field-name redaction rule with a value that has no known prefix, or the prefix rule hides a broken field rule.
 - README BYOK header lists show Blaxel as `X-Kubik-Blaxel-Key` + `X-Kubik-Blaxel-Workspace` (both required).
-- Never write "existing routing unchanged": `seedProviders` / `normalizePolicyChain` append the new provider to every stored chain, and fastest/cheapest can pick it.
+- Never write "existing routing unchanged": `seedProviders` appends a missing provider to the stored default-workspace chain, and `normalizePolicyChain` appends it at read time to every other workspace's chain without persisting it. Either way unpinned Runs and Sessions can route to it, and fastest/cheapest can pick it.
 - Document provider-specific runtime floors (e.g. a provider SDK needing Node 22+ while `@kubik-dev/sdk` advertises Node 20+).
 
 ## Gotchas
@@ -76,5 +77,5 @@ Find every hardcoded provider list with `git grep -i -w <existing provider>` and
 - `bun run check` typechecks `convex/` via `bun run typecheck:convex`. Vitest does not typecheck.
 - Vitest resolves `@kubik-dev/sdk` from `packages/sdk/dist`. Run `bun run sdk:build` before tests after SDK edits.
 - After Convex env changes, run `npx convex dev --once` so `convex/_generated/server.d.ts` picks up the new env var. Then run `convex run providers:seedProviders` to insert the provider row and append it to the default routing chain.
-- Live dev check without an API key: `convex run runs:submitRun '{"command":..,"providerId":..,"runtime":"bash"}'`, `races:submitRace` with `providerIds`, then `runs:getRunDetail` / `races:getRaceDetail`. Dev deployment: `befitting-lobster-361`.
+- Live dev check without an API key (provider env set on dev): `convex run runs:submitRun '{"command":"printf hello","providerId":"luxor","runtime":"bash"}'` and `convex run races:submitRace '{"command":"printf hello","runtime":"bash","providerIds":["luxor","daytona"]}'`, then `runs:getRunDetail '{"runId":"<id>"}'` / `races:getRaceDetail '{"raceId":"<id>"}'`. Dev deployment: `befitting-lobster-361`.
 - Session close settles cost once via `getUsageByRef`. A lagging meter is handled by the generic delayed `resettleSessionCost` (non-BYOK only; delays 90/180/360 s between attempts, so reads land ~90/270/630 s after close). The adapter's `getUsageByRef` must return null until usage is final.
