@@ -11,6 +11,9 @@
 import type * as apiKeys from "../apiKeys.js";
 import type * as byok from "../byok.js";
 import type * as crons from "../crons.js";
+import type * as explanations from "../explanations.js";
+import type * as explanations_nebius from "../explanations/nebius.js";
+import type * as explanations_prompt from "../explanations/prompt.js";
 import type * as guardrails from "../guardrails.js";
 import type * as http from "../http.js";
 import type * as leases from "../leases.js";
@@ -48,6 +51,9 @@ declare const fullApi: ApiFromModules<{
   apiKeys: typeof apiKeys;
   byok: typeof byok;
   crons: typeof crons;
+  explanations: typeof explanations;
+  "explanations/nebius": typeof explanations_nebius;
+  "explanations/prompt": typeof explanations_prompt;
   guardrails: typeof guardrails;
   http: typeof http;
   leases: typeof leases;

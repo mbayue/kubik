@@ -19,6 +19,9 @@ const app = defineApp({
     MAX_ACTIVE_REAL_SESSIONS: v.optional(v.string()),
     SENTRY_DSN: v.optional(v.string()),
     SENTRY_ENVIRONMENT: v.optional(v.string()),
+    NEBIUS_API_KEY: v.optional(v.string()),
+    NEBIUS_MODEL_ID: v.optional(v.string()),
+    EXPLANATION_DAILY_BUDGET_CAP_USD: v.optional(v.string()),
   },
 });
 app.use(actionRetrier);

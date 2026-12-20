@@ -34,6 +34,7 @@ import { useStableQuery } from "@/lib/useStableQuery";
 import { ProviderFleetStrip } from "./ProviderFleetStrip";
 import { QuickRunBar, type ProviderSelection } from "./QuickRunBar";
 import { RoutingPolicyBar } from "./RoutingPolicyBar";
+import { RunExplanationButton, RunExplanationCard } from "./RunExplanation";
 
 export interface MissionControlProps {
   byokCredentials: SessionByokCredentials;
@@ -239,6 +240,7 @@ export function MissionControl({
     budgetStatus && budgetStatus.capUsd > 0
       ? Math.min(100, (budgetStatus.spentUsd / budgetStatus.capUsd) * 100)
       : 0;
+  const runAttemptCount = runDetail?.attempts.length ?? 0;
 
   return (
     <main
@@ -681,9 +683,17 @@ export function MissionControl({
                   </div>
 
                   <div className="flex flex-col gap-2">
-                    <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">
-                      Attempts and sandbox leases ({runDetail.attempts.length})
-                    </span>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">
+                        Attempts and sandbox leases ({runAttemptCount})
+                      </span>
+                      <RunExplanationButton
+                        runId={runDetail.run._id}
+                        runStatus={runDetail.run.status}
+                        attemptCount={runAttemptCount}
+                        ownerSecret={ownerSecret}
+                      />
+                    </div>
                     {runDetail.attempts.length === 0 ? (
                       <div className="text-xs text-[var(--core-mute)]">
                         Waiting for Provider assignment...
@@ -752,6 +762,11 @@ export function MissionControl({
                       </div>
                     )}
                   </div>
+
+                  <RunExplanationCard
+                    runId={runDetail.run._id}
+                    ownerSecret={ownerSecret}
+                  />
 
                   <div className="core-terminal">
                     <div className="core-term-head">

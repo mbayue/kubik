@@ -232,9 +232,11 @@ See [`.env.example`](.env.example) (frontend) and [`.env.convex.example`](.env.c
 | `SESSION_MAX_TTL_SECONDS`                 | Convex env | Optional | `14400` (4h): Session TTL clamp ceiling (hard cap `86400`s)                      |
 | `MAX_ACTIVE_REAL_SESSIONS`                | Convex env | Optional | `3` (max `50`): concurrent shared real-provider Sessions limit                   |
 | `SENTRY_DSN`, `SENTRY_ENVIRONMENT`        | Convex env | Optional | Enables scrubbed Node action Envelope telemetry                                  |
+| `NEBIUS_API_KEY`, `NEBIUS_MODEL_ID`       | Convex env | Optional | Run Explanations on Nebius Token Factory; Explain is hidden unless both are set  |
+| `EXPLANATION_DAILY_BUDGET_CAP_USD`        | Convex env | Optional | `2.00`: shared daily USD cap for Run Explanations                                |
 
 > [!IMPORTANT]
-> Both frontend ([`src/lib/sentry.ts`](src/lib/sentry.ts)) and server ([`convex/providers/sentry.ts`](convex/providers/sentry.ts)) Sentry hooks scrub BYOK credentials, `ownerSecret`, `kbk_*`, `dtn_*`, `bl_*`, `ibk_*`, `bxd_*`, `lx_*`, `tk_*`, and `Authorization: Bearer ...` headers before events leave the process.
+> Both frontend ([`src/lib/sentry.ts`](src/lib/sentry.ts)) and server ([`convex/providers/sentry.ts`](convex/providers/sentry.ts)) Sentry hooks scrub BYOK credentials, `ownerSecret`, `kbk_*`, `dtn_*`, `bl_*`, `ibk_*`, `bxd_*`, `lx_*`, `tk_*`, and `Authorization: Bearer ...` headers before events leave the process. The server hook, Run logs and HTTP errors also redact the exact `NEBIUS_API_KEY` value.
 
 ## Deployment
 

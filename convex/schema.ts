@@ -14,6 +14,7 @@ import {
   providerStatusValidator,
   resourceVisibilityValidator,
   routingStrategyValidator,
+  runExplanationStatusValidator,
   runSourceValidator,
   runStatusValidator,
   runtimeValidator,
@@ -115,7 +116,9 @@ export default defineSchema({
     stream: logStreamValidator,
     text: v.string(),
     ts: v.number(),
-  }).index("by_runId_seq", ["runId", "seq"]),
+  })
+    .index("by_runId_seq", ["runId", "seq"])
+    .index("by_runId_stream_seq", ["runId", "stream", "seq"]),
 
   sandboxLeases: defineTable({
     ownerKind: v.optional(leaseOwnerKindValidator),
@@ -253,6 +256,33 @@ export default defineSchema({
     demoSpentUsd: v.optional(v.number()),
     capUsd: v.number(),
     realSessionsCount: v.number(),
+    tripped: v.boolean(),
+    updatedAt: v.number(),
+  }).index("by_dayKey", ["dayKey"]),
+
+  runExplanations: defineTable({
+    runId: v.id("runs"),
+    requestedByOwnerId: v.optional(v.string()),
+    status: runExplanationStatusValidator,
+    attempt: v.number(),
+    text: v.string(),
+    model: v.string(),
+    ttftMs: v.union(v.number(), v.null()),
+    tokensPerSecond: v.union(v.number(), v.null()),
+    promptTokens: v.union(v.number(), v.null()),
+    completionTokens: v.union(v.number(), v.null()),
+    costUsd: v.union(v.number(), v.null()),
+    errorMessage: v.union(v.string(), v.null()),
+    createdAt: v.number(),
+    startedAt: v.number(),
+    completedAt: v.union(v.number(), v.null()),
+  }).index("by_runId", ["runId"]),
+
+  explanationBudgetLedger: defineTable({
+    dayKey: v.string(),
+    spentUsd: v.number(),
+    capUsd: v.number(),
+    explanationsCount: v.number(),
     tripped: v.boolean(),
     updatedAt: v.number(),
   }).index("by_dayKey", ["dayKey"]),

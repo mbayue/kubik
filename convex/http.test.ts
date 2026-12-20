@@ -380,4 +380,45 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     expect(body.error.message).toContain("lx_session_1");
     expect(factoryCalls).toEqual([{ apiKey: "bogus-key", isByok: true }]);
   });
+
+  it("redacts the shared Nebius key by exact value from HTTP error payloads", async () => {
+    const nebiusKey = "nebius-http-fake-key-778899aabbcc";
+    const originalNebiusKey = mutableEnv.NEBIUS_API_KEY;
+    mutableEnv.NEBIUS_API_KEY = nebiusKey;
+    try {
+      const luxorAdapter = createLuxorAdapter(() => {
+        const err = new Error(`Upstream echoed ${nebiusKey} back`);
+        err.name = "InvalidAuthTokenError";
+        throw err;
+      });
+      setProviderRegistryForTests(
+        createMockProviderRegistry({ adapters: { luxor: luxorAdapter } }),
+      );
+      const t = createKubikConvexTest();
+      await t.mutation(internal.providers.seedProviders, {});
+      const { rawKey } = await t.mutation(api.apiKeys.createApiKey, {
+        name: "nebius-redaction-client",
+        ownerSecret: TEST_OWNER_SECRET,
+      });
+
+      const res = await t.fetch("/v1/sessions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${rawKey}`,
+          "Content-Type": "application/json",
+          "X-Kubik-Luxor-Key": "bogus-key",
+        },
+        body: JSON.stringify({ provider: "luxor", ttlSeconds: 300 }),
+      });
+      const body = await res.json();
+      expect(body.error.message).toContain("Upstream echoed [REDACTED] back");
+      expect(JSON.stringify(body)).not.toContain(nebiusKey);
+    } finally {
+      if (originalNebiusKey === undefined) {
+        delete mutableEnv.NEBIUS_API_KEY;
+      } else {
+        mutableEnv.NEBIUS_API_KEY = originalNebiusKey;
+      }
+    }
+  });
 });

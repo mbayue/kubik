@@ -10,6 +10,7 @@ import {
   MAX_SESSION_TRANSFER_BYTES,
 } from "./guardrails";
 import type { ProviderCredentials, ProviderId } from "./providers/adapter";
+import { collectServerSecrets } from "./providers/sentry";
 import { storeRelayBlob } from "./relayStorage";
 
 const CORS_HEADERS: Record<string, string> = {
@@ -72,7 +73,11 @@ function errorResponse(
 }
 
 function redactHttpErrorMessage(text: string): string {
-  let scrubbed = text.replace(
+  let scrubbed = text;
+  for (const secret of collectServerSecrets()) {
+    scrubbed = scrubbed.split(secret).join("[REDACTED]");
+  }
+  scrubbed = scrubbed.replace(
     /Bearer\s+[A-Za-z0-9._~+/=-]{4,}/gi,
     "Bearer [REDACTED]",
   );

@@ -26,6 +26,10 @@ export const DEFAULT_SESSION_MAX_TTL_SECONDS = 14_400;
 export const HARD_SESSION_MAX_TTL_SECONDS = 86_400;
 export const DEFAULT_MAX_ACTIVE_REAL_SESSIONS = 3;
 export const DEFAULT_SESSION_DAILY_BUDGET_CAP_USD = 5.0;
+export const DEFAULT_EXPLANATION_DAILY_BUDGET_CAP_USD = 2.0;
+export const EXPLANATIONS_PER_OWNER_PER_HOUR = 10;
+export const EXPLANATIONS_PER_OWNER_PER_DAY = 30;
+export const GLOBAL_EXPLANATIONS_PER_DAY = 2_000;
 export const MAX_CONCURRENT_SESSION_COMMANDS = 4;
 export const MAX_FOREGROUND_EXEC_SECONDS = 300;
 export const MAX_SESSION_TRANSFER_BYTES = 25 * 1024 * 1024;
@@ -87,6 +91,16 @@ export function getDailyBudgetCapUsd(): number {
   const parsed = Number(raw);
   if (!Number.isFinite(parsed) || parsed <= 0) {
     return DEFAULT_DAILY_BUDGET_CAP_USD;
+  }
+  return Number(parsed.toFixed(2));
+}
+
+export function getExplanationDailyBudgetCapUsd(): number {
+  const raw = env.EXPLANATION_DAILY_BUDGET_CAP_USD?.trim();
+  if (!raw) return DEFAULT_EXPLANATION_DAILY_BUDGET_CAP_USD;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return DEFAULT_EXPLANATION_DAILY_BUDGET_CAP_USD;
   }
   return Number(parsed.toFixed(2));
 }
@@ -178,6 +192,24 @@ export const rateLimiter = new RateLimiter(components.rateLimiter, {
   globalRealSessionsPerDay: {
     kind: "fixed window",
     rate: 60,
+    period: DAY,
+    start: 0,
+  },
+  explanationsPerOwnerPerHour: {
+    kind: "token bucket",
+    rate: EXPLANATIONS_PER_OWNER_PER_HOUR,
+    period: HOUR,
+    capacity: EXPLANATIONS_PER_OWNER_PER_HOUR,
+  },
+  explanationsPerOwnerPerDay: {
+    kind: "fixed window",
+    rate: EXPLANATIONS_PER_OWNER_PER_DAY,
+    period: DAY,
+    start: 0,
+  },
+  globalExplanationsPerDay: {
+    kind: "fixed window",
+    rate: GLOBAL_EXPLANATIONS_PER_DAY,
     period: DAY,
     start: 0,
   },
@@ -714,3 +746,99 @@ export const getSessionBudgetStatus = query({
     };
   },
 });
+
+/**
+ * Admission for one Nebius call behind a Run Explanation: the explanation USD
+ * ledger, then per-owner hourly/daily and global daily limits. Throws a
+ * structured `budget_exceeded` / `rate_limited` ConvexError with `retryAfterMs`
+ * and `window` ("hour" | "day"). Rolled back with the calling mutation.
+ */
+export async function enforceExplanationGuardrails(
+  ctx: MutationCtx,
+  args: { ownerKey: string; now: number },
+): Promise<void> {
+  const capUsd = getExplanationDailyBudgetCapUsd();
+  const ledger = await ctx.db
+    .query("explanationBudgetLedger")
+    .withIndex("by_dayKey", (q) => q.eq("dayKey", getUtcDayKey(args.now)))
+    .first();
+  if (ledger && (ledger.tripped || ledger.spentUsd >= ledger.capUsd)) {
+    throw new ConvexError({
+      code: "budget_exceeded",
+      message: `Explanations paused until tomorrow: the daily explanation budget ($${capUsd.toFixed(2)}/day) is used up.`,
+      retryAfterMs: msUntilNextUtcDay(args.now),
+      window: "day",
+    });
+  }
+
+  const [ownerHour, ownerDay, globalDay] = await Promise.all([
+    rateLimiter.limit(ctx, "explanationsPerOwnerPerHour", {
+      key: args.ownerKey,
+    }),
+    rateLimiter.limit(ctx, "explanationsPerOwnerPerDay", {
+      key: args.ownerKey,
+    }),
+    rateLimiter.limit(ctx, "globalExplanationsPerDay", { key: "global" }),
+  ]);
+
+  if (!ownerDay.ok || !globalDay.ok) {
+    throw new ConvexError({
+      code: "rate_limited",
+      message:
+        "Explanations paused until tomorrow: the daily limit is reached.",
+      retryAfterMs:
+        Math.max(
+          ownerDay.ok ? 0 : (ownerDay.retryAfter ?? 0),
+          globalDay.ok ? 0 : (globalDay.retryAfter ?? 0),
+        ) || msUntilNextUtcDay(args.now),
+      window: "day",
+    });
+  }
+  if (!ownerHour.ok) {
+    throw new ConvexError({
+      code: "rate_limited",
+      message: `Explanation limit reached (${EXPLANATIONS_PER_OWNER_PER_HOUR} per hour). Try again later.`,
+      retryAfterMs: ownerHour.retryAfter ?? 60 * 60 * 1000,
+      window: "hour",
+    });
+  }
+}
+
+export async function recordExplanationSpend(
+  ctx: MutationCtx,
+  args: { costUsd: number; now: number },
+): Promise<{ spentUsd: number; capUsd: number; tripped: boolean }> {
+  const dayKey = getUtcDayKey(args.now);
+  const capUsd = getExplanationDailyBudgetCapUsd();
+  const increment = Math.max(0, args.costUsd);
+
+  const existing = await ctx.db
+    .query("explanationBudgetLedger")
+    .withIndex("by_dayKey", (q) => q.eq("dayKey", dayKey))
+    .first();
+
+  if (existing) {
+    const spentUsd = Number((existing.spentUsd + increment).toFixed(8));
+    const tripped = spentUsd >= capUsd;
+    await ctx.db.patch("explanationBudgetLedger", existing._id, {
+      spentUsd,
+      capUsd,
+      explanationsCount: existing.explanationsCount + 1,
+      tripped,
+      updatedAt: args.now,
+    });
+    return { spentUsd, capUsd, tripped };
+  }
+
+  const spentUsd = Number(increment.toFixed(8));
+  const tripped = spentUsd >= capUsd;
+  await ctx.db.insert("explanationBudgetLedger", {
+    dayKey,
+    spentUsd,
+    capUsd,
+    explanationsCount: 1,
+    tripped,
+    updatedAt: args.now,
+  });
+  return { spentUsd, capUsd, tripped };
+}
