@@ -83,6 +83,16 @@ export function getSecurityDocPage(): DocPage {
                 "Checked before session provisioning",
               ],
               [
+                "Daily Run Explanations USD cap",
+                "$2.00 / UTC day",
+                "Set by EXPLANATION_DAILY_BUDGET_CAP_USD; pauses Explain until UTC midnight",
+              ],
+              [
+                "Run Explanation rate limits",
+                "10/hr & 30/day per owner; 2,000/day global",
+                "Cached explanations are free and never count",
+              ],
+              [
                 "API key creation quota",
                 "Max 25 active keys per owner, then 10/hr per owner & 200/hr global",
                 "Key cap checked prior to rate-limit consumption",

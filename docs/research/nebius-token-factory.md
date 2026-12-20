@@ -172,7 +172,7 @@ Same streamed setup, a realistic failed-Run prompt asking for three labelled lin
 
 ## First-token stalls and the fallback model (2026-12-20)
 
-Six streamed calls per model with the Run Explanation prompt, first-token times in ms. Confirmed live.
+Six streamed calls per model with a short prompt (`max_tokens: 60`), first-token times in ms. Confirmed live. Re-run with `bun --env-file=.env.convex run scripts/probe-nebius.ts`.
 
 | Model                              | Settings                   | First token (6 calls)          |
 | ---------------------------------- | -------------------------- | ------------------------------ |
