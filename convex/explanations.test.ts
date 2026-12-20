@@ -20,12 +20,14 @@ import {
 
 const FAKE_NEBIUS_KEY = "nebius-fake-key-0123456789abcdef";
 const MODEL = "nvidia/Nemotron-3_5-Lightning";
+const FALLBACK_MODEL = "openai/gpt-oss-120b";
 const NEBIUS_URL = "https://api.tokenfactory.nebius.com/v1/chat/completions";
 
 const mutableEnv = env as Record<string, string | undefined>;
 const ENV_KEYS = [
   "NEBIUS_API_KEY",
   "NEBIUS_MODEL_ID",
+  "NEBIUS_FALLBACK_MODEL_ID",
   "EXPLANATION_DAILY_BUDGET_CAP_USD",
 ] as const;
 const ORIGINAL_ENV = Object.fromEntries(
@@ -57,11 +59,14 @@ type CapturedRequest = {
   rawBody: string;
 };
 
-function contentChunk(content: string): Record<string, unknown> {
+function contentChunk(
+  content: string,
+  model: string = MODEL,
+): Record<string, unknown> {
   return {
     id: "chatcmpl-test",
     object: "chat.completion.chunk",
-    model: MODEL,
+    model,
     choices: [{ index: 0, delta: { content }, finish_reason: null }],
     usage: null,
   };
@@ -70,11 +75,12 @@ function contentChunk(content: string): Record<string, unknown> {
 function usageChunk(
   promptTokens: number,
   completionTokens: number,
+  model: string = MODEL,
 ): Record<string, unknown> {
   return {
     id: "chatcmpl-test",
     object: "chat.completion.chunk",
-    model: MODEL,
+    model,
     choices: [],
     usage: {
       prompt_tokens: promptTokens,
@@ -95,19 +101,26 @@ function standardStream(
     promptTokens?: number;
     completionTokens?: number;
     beforeThird?: () => Promise<void>;
+    /** The model id Nebius reports in each chunk (defaults to MODEL). */
+    model?: string;
   } = {},
 ): SseEvent[] {
+  const model = opts.model ?? MODEL;
   return [
-    { atMs: 400, data: contentChunk(ANSWER_PARTS[0]) },
-    { atMs: 500, data: contentChunk(ANSWER_PARTS[1]) },
+    { atMs: 400, data: contentChunk(ANSWER_PARTS[0], model) },
+    { atMs: 500, data: contentChunk(ANSWER_PARTS[1], model) },
     {
       atMs: 650,
-      data: contentChunk(ANSWER_PARTS[2]),
+      data: contentChunk(ANSWER_PARTS[2], model),
       before: opts.beforeThird,
     },
     {
       atMs: 700,
-      data: usageChunk(opts.promptTokens ?? 500, opts.completionTokens ?? 75),
+      data: usageChunk(
+        opts.promptTokens ?? 500,
+        opts.completionTokens ?? 75,
+        model,
+      ),
     },
     { atMs: 700, data: "[DONE]" },
   ];
@@ -309,6 +322,7 @@ describe("Run Explanations", () => {
     vi.setSystemTime(new Date("2026-12-21T08:00:00.000Z"));
     mutableEnv.NEBIUS_API_KEY = FAKE_NEBIUS_KEY;
     mutableEnv.NEBIUS_MODEL_ID = MODEL;
+    delete mutableEnv.NEBIUS_FALLBACK_MODEL_ID;
     delete mutableEnv.EXPLANATION_DAILY_BUDGET_CAP_USD;
     setProviderRegistryForTests(
       createMockProviderRegistry({ configured: ["blaxel", "instabox"] }),
@@ -1070,7 +1084,48 @@ describe("Run Explanations", () => {
     expect(fake.requests).toHaveLength(1);
   });
 
-  it("retries once when no first token arrives within 8 s, and answers from the retry", async () => {
+  it("retries a first-token stall once on NEBIUS_FALLBACK_MODEL_ID, and saves and prices the model that answered", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-21T08:00:00.000Z"));
+    mutableEnv.NEBIUS_FALLBACK_MODEL_ID = FALLBACK_MODEL;
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const runId = await insertFinishedRun(t);
+    const plans: FakeNebiusResponse[] = [
+      { kind: "hang" },
+      { kind: "stream", events: standardStream({ model: FALLBACK_MODEL }) },
+    ];
+    const fake = installFakeNebius(() => plans.shift()!);
+
+    const startedAt = Date.now();
+    await t.mutation(api.explanations.requestRunExplanation, { runId });
+    await t.finishAllScheduledFunctions(stepTimers, 1_000);
+
+    expect(fake.requests).toHaveLength(2);
+    expect(fake.requests[0].body).toMatchObject({
+      model: MODEL,
+      reasoning_effort: "none",
+    });
+    expect(fake.requests[1].body).toMatchObject({
+      model: FALLBACK_MODEL,
+      reasoning_effort: "low",
+    });
+    const done = await t.query(api.explanations.getRunExplanation, { runId });
+    // 500 x $0.15/1M + 75 x $0.60/1M = $0.00012 (gpt-oss-120b prices).
+    expect(done).toMatchObject({
+      status: "done",
+      text: ANSWER_PARTS.join(""),
+      model: FALLBACK_MODEL,
+      ttftMs: 400,
+      costUsd: 0.00012,
+      errorMessage: null,
+    });
+    const elapsedMs = done!.completedAt! - startedAt;
+    expect(elapsedMs).toBeGreaterThanOrEqual(4_000);
+    expect(elapsedMs).toBeLessThan(6_000);
+  });
+
+  it("retries a first-token stall on the primary model when no fallback model is set", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-21T08:00:00.000Z"));
     const t = createKubikConvexTest();
@@ -1087,20 +1142,55 @@ describe("Run Explanations", () => {
     await t.finishAllScheduledFunctions(stepTimers, 1_000);
 
     expect(fake.requests).toHaveLength(2);
+    expect(fake.requests[1].body).toMatchObject({
+      model: MODEL,
+      reasoning_effort: "none",
+    });
     const done = await t.query(api.explanations.getRunExplanation, { runId });
     expect(done).toMatchObject({
       status: "done",
       text: ANSWER_PARTS.join(""),
+      model: MODEL,
+      costUsd: 0.000048,
       errorMessage: null,
     });
     const elapsedMs = done!.completedAt! - startedAt;
-    expect(elapsedMs).toBeGreaterThanOrEqual(8_000);
-    expect(elapsedMs).toBeLessThan(10_000);
+    expect(elapsedMs).toBeGreaterThanOrEqual(4_000);
+    expect(elapsedMs).toBeLessThan(6_000);
   });
 
-  it("fails when the retry also gets no first token within 8 s", async () => {
+  it("prices an unpriced fallback model at the deliberately high fallback price", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-21T08:00:00.000Z"));
+    mutableEnv.NEBIUS_FALLBACK_MODEL_ID = "vendor/unpriced-model";
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const runId = await insertFinishedRun(t);
+    const plans: FakeNebiusResponse[] = [
+      { kind: "hang" },
+      {
+        kind: "stream",
+        events: standardStream({ model: "vendor/unpriced-model" }),
+      },
+    ];
+    installFakeNebius(() => plans.shift()!);
+
+    await t.mutation(api.explanations.requestRunExplanation, { runId });
+    await t.finishAllScheduledFunctions(stepTimers, 1_000);
+
+    const done = await t.query(api.explanations.getRunExplanation, { runId });
+    // 500 x $1.00/1M + 75 x $3.00/1M = $0.000725, not the primary's price.
+    expect(done).toMatchObject({
+      status: "done",
+      model: "vendor/unpriced-model",
+      costUsd: 0.000725,
+    });
+  });
+
+  it("fails when the fallback also gets no first token within 4 s", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-21T08:00:00.000Z"));
+    mutableEnv.NEBIUS_FALLBACK_MODEL_ID = FALLBACK_MODEL;
     const t = createKubikConvexTest();
     await t.mutation(internal.providers.seedProviders, {});
     const runId = await insertFinishedRun(t);
@@ -1110,22 +1200,45 @@ describe("Run Explanations", () => {
     await t.mutation(api.explanations.requestRunExplanation, { runId });
     await t.finishAllScheduledFunctions(stepTimers, 1_000);
 
-    expect(fake.requests).toHaveLength(2);
+    expect(fake.requests.map((request) => request.body.model)).toEqual([
+      MODEL,
+      FALLBACK_MODEL,
+    ]);
     const failed = await t.query(api.explanations.getRunExplanation, { runId });
     expect(failed).toMatchObject({
       status: "failed",
       text: "",
-      errorMessage: "Nebius did not start answering within 8 s",
+      errorMessage: "Nebius did not start answering on two tries (4 s each)",
       costUsd: null,
     });
     const elapsedMs = failed!.completedAt! - startedAt;
-    expect(elapsedMs).toBeGreaterThanOrEqual(16_000);
-    expect(elapsedMs).toBeLessThan(17_000);
+    expect(elapsedMs).toBeGreaterThanOrEqual(8_000);
+    expect(elapsedMs).toBeLessThan(9_000);
+  });
+
+  it("sends reasoning_effort only for models with a known setting", async () => {
+    const fake = installFakeNebius(() => ({
+      kind: "stream",
+      events: standardStream({ model: "Qwen/Qwen3-30B-A3B-Instruct-2507" }),
+    }));
+
+    const result = await streamNebiusChat({
+      apiKey: FAKE_NEBIUS_KEY,
+      model: "Qwen/Qwen3-30B-A3B-Instruct-2507",
+      fallbackModel: null,
+      system: "system",
+      user: "user",
+      onText: async () => {},
+    });
+
+    expect(result.model).toBe("Qwen/Qwen3-30B-A3B-Instruct-2507");
+    expect(fake.requests[0].body).not.toHaveProperty("reasoning_effort");
   });
 
   it("never retries once content has streamed, gives up after 20 s in total, and allows a new request", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-21T08:00:00.000Z"));
+    mutableEnv.NEBIUS_FALLBACK_MODEL_ID = FALLBACK_MODEL;
     const t = createKubikConvexTest();
     await t.mutation(internal.providers.seedProviders, {});
     const runId = await insertFinishedRun(t);

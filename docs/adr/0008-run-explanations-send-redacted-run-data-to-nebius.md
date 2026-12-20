@@ -13,3 +13,4 @@ Run Explanations are written by an open model on Nebius Token Factory (`api.toke
 - Shared Nebius spend is bounded like Runs and Sessions: a daily USD cap, a per-owner hourly limit and a global daily limit, with a structured "paused until tomorrow" error when a cap trips.
 - The explanation uses today's fleet prices and boot baselines, not a snapshot taken at routing time, and says so; snapshotting would change the Run schema.
 - Without `NEBIUS_API_KEY` or `NEBIUS_MODEL_ID`, the Explain control is hidden.
+- A first-token stall on the primary model is retried once on `NEBIUS_FALLBACK_MODEL_ID` (open-weight `openai/gpt-oss-120b`), and the badge names the model that answered.

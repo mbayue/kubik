@@ -169,3 +169,17 @@ Same streamed setup, a realistic failed-Run prompt asking for three labelled lin
 `nvidia/Nemotron-3_5-Lightning` with `reasoning_effort: "none"`. It is an open-weight model (released 2026-08-11 under the OpenMDW 1.1 license, per the builder; the Hugging Face weights page requires sign-in, so this was not checked from this machine). Live on dev 2026-12-20: 414 to 422 ms first token, 185 to 286 tok/s, about 100 to 120 completion tokens, about $0.00006 per explanation. One request stalled with no first token and hit the 20 s timeout; the retry finished in 422 ms.
 
 - **Zero Data Retention:** enabled in the Nebius org settings by the builder on 2026-12-20, so Nebius keeps no Run Explanation prompts or outputs (ADR-0008).
+
+## First-token stalls and the fallback model (2026-12-20)
+
+Six streamed calls per model with the Run Explanation prompt, first-token times in ms. Confirmed live.
+
+| Model                              | Settings                   | First token (6 calls)          |
+| ---------------------------------- | -------------------------- | ------------------------------ |
+| `nvidia/Nemotron-3_5-Lightning`    | `reasoning_effort: "none"` | 811, 822, 844, 878, 885, 7180  |
+| `openai/gpt-oss-120b`              | `reasoning_effort: "low"`  | 399, 799, 801, 854, 1049, 1248 |
+| `Qwen/Qwen3-30B-A3B-Instruct-2507` | none                       | 737, 819, 842, 851, 914, 1025  |
+
+- On prod, an explanation failed with "Nebius did not start answering within 8 s" after two consecutive stalls on Lightning (the first request and its retry on the same model).
+- Lightning usually starts in under 1 s but has a long tail; gpt-oss-120b (open-weight, Apache-2.0) and Qwen3-30B had no stall in this sample.
+- Kubik now aborts a request with no first token after 4 s and retries once on `NEBIUS_FALLBACK_MODEL_ID` (`openai/gpt-oss-120b`, $0.15 in / $0.60 out per 1M), inside the same 20 s budget. The badge names the model that answered.
