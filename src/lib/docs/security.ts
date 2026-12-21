@@ -119,7 +119,7 @@ export function getSecurityDocPage(): DocPage {
               },
               {
                 label: "HTTP & CSP headers",
-                text: "vercel.json sets frozen-lockfile installs, Strict-Transport-Security, X-Content-Type-Options: nosniff, Referrer-Policy, and Content-Security-Policy, whose frame-ancestors allows embedding only from https://app.merryshipmas.com. The same origin is allowed in script-src and connect-src for the Merry Shipmas user counter (u.js), which stores a random visitor id in localStorage (ms_uid_v1) and sends only that id and the project slug, never Runs, commands, owner secrets or BYOK keys.",
+                text: "vercel.json sets frozen-lockfile installs, Strict-Transport-Security, X-Content-Type-Options: nosniff, Referrer-Policy, and Content-Security-Policy, whose frame-ancestors allows embedding only from https://app.merryshipmas.com. The same origin is allowed in script-src and connect-src for the Merry Shipmas user counter (u.js), which reads only its own ms_uid_v1 storage key (localStorage, falling back to sessionStorage, then memory) and sends the random visitor id stored there, the project slug kubik, channel web, tester_tag when the page URL has ?tester_tag=, and role when the tag sets data-role. It sends with navigator.sendBeacon, falling back to a POST fetch with credentials: include; the browser adds its usual User-Agent and Origin headers, and Merry Shipmas's server sees the request's source IP. Because u.js runs on the kubik.my.id origin it could read kubik_owner_secret and session BYOK keys; that risk is accepted in ADR 0006.",
               },
             ],
           },
