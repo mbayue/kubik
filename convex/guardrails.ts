@@ -368,6 +368,8 @@ export async function enforceSharedRealGuardrails(
       rateLimiter.limit(ctx, name, { key, count: args.realRunCount }),
     ),
   );
+  // Backstop for drift between `check` and `limit`; cannot trip today because
+  // nothing else writes these buckets inside this mutation.
   throwIfRealRunsRateLimited(consumed, args.now);
 }
 

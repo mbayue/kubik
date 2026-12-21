@@ -1083,16 +1083,16 @@ describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settle
     }
 
     vi.setSystemTime(start + GLOBAL_DEMO_SESSIONS_PER_DAY * 11_000);
-    await expect(
-      t.mutation(api.sessions.launchDemoSession, {
+    const overDayCap = await t
+      .mutation(api.sessions.launchDemoSession, {
         ownerSecret: demoVisitorSecret("global-day-over"),
-      }),
-    ).rejects.toMatchObject({
-      data: expect.objectContaining({
-        code: "rate_limited",
-        message: expect.stringContaining("UI demo"),
-      }),
-    });
+      })
+      .catch((e: unknown) => e);
+    expect(overDayCap).toMatchObject(RATE_LIMITED);
+    // The daily window tripped, not a per-minute bucket.
+    expect(
+      (overDayCap as ConvexError<{ retryAfterMs: number }>).data.retryAfterMs,
+    ).toBeGreaterThan(60_000);
 
     // 100 demos exceed the 60/day Sessions bucket, yet operator sessions start.
     await expect(
