@@ -104,6 +104,10 @@ export function getSecurityDocPage(): DocPage {
               ],
             ],
           },
+          {
+            kind: "paragraph",
+            text: "In Remote mode, stateless BYOK covers Sessions only; Runs and Races always use Kubik's shared deployment keys and limits (10/min and 200/day per API key within the global 60/min and 2,000/day and $2.00/day Runs cap).",
+          },
         ],
       },
       {

@@ -31,7 +31,7 @@ export function getApiDocPage(base: string): DocPage {
               [
                 "sessions:demo",
                 "UI (/routing) default",
-                "Create/manage Sessions only when valid X-Kubik-* BYOK headers are provided (stateless caller billing)",
+                "Create/manage Sessions only when valid X-Kubik-* BYOK headers are provided (stateless caller billing). In Remote mode, stateless BYOK covers Sessions only; Runs and Races always use Kubik's shared deployment keys and limits (10/min and 200/day per API key within the global 60/min and 2,000/day and $2.00/day Runs cap).",
               ],
               [
                 "sessions",

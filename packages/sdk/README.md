@@ -88,7 +88,7 @@ Outside loopback hosts (`localhost`, `127.0.0.1`, `::1`), remote mode requires `
 
 > A Luxor workspace that has never purchased credits can only reach common developer services, so commands that download from other hosts fail there.
 
-Remote sessions accept per-request BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key` + `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Luxor-Key`) or the `byok` option.
+Remote sessions accept per-request BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key` + `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Luxor-Key`) or the `byok` option. In Remote mode, stateless BYOK covers Sessions only; Runs and Races always use Kubik's shared deployment keys and limits (10/min and 200/day per API key within the global 60/min and 2,000/day and $2.00/day Runs cap).
 
 ```ts
 // Auto-closes remote sandboxes on block exit via Symbol.asyncDispose
