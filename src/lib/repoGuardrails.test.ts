@@ -173,10 +173,9 @@ describe("repoGuardrails", () => {
     expect(connectSrc).toContain("https://*.convex.site");
     expect(connectSrc).toContain("https://*.ingest.us.sentry.io");
     // Merry Shipmas user counter: the script and its beacon endpoint only.
-    expect(html).toMatch(
-      /<script\b[^>]*\bsrc="https:\/\/app\.merryshipmas\.com\/u\.js"[^>]*\bdata-project="kubik"/,
-    );
-    expect(scriptSrc).toContain("https://app.merryshipmas.com");
+    expect(scriptSrc).toEqual(["'self'", "https://app.merryshipmas.com"]);
+    expect(scriptSrc).not.toContain("https:");
+    expect(scriptSrc).not.toContain("*");
     expect(connectSrc).toContain("https://app.merryshipmas.com");
     expect(connectSrc).not.toContain("https:");
     expect(connectSrc).not.toContain("wss:");
@@ -190,6 +189,22 @@ describe("repoGuardrails", () => {
       expect(/\bsrc=["'][^"']+["']/i.test(attrs)).toBe(true);
       expect(body.trim()).toBe("");
     }
+    const externalScripts = scriptTags
+      .map(([, attrs]) => {
+        const attributes = new Map<string, string>();
+        for (const match of attrs.matchAll(
+          /([^\s=]+)\s*=\s*["']([^"']*)["']/g,
+        )) {
+          attributes.set(match[1].toLowerCase(), match[2]);
+        }
+        return attributes;
+      })
+      .filter((attributes) => /^https:\/\//i.test(attributes.get("src") ?? ""));
+    expect(externalScripts).toHaveLength(1);
+    expect(externalScripts[0].get("src")).toBe(
+      "https://app.merryshipmas.com/u.js",
+    );
+    expect(externalScripts[0].get("data-project")).toBe("kubik");
     expect(fs.existsSync(path.join(REPO_ROOT, "public/theme-init.js"))).toBe(
       true,
     );

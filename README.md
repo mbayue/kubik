@@ -241,7 +241,7 @@ See [`.env.example`](.env.example) (frontend) and [`.env.convex.example`](.env.c
 
 ## Deployment
 
-Production builds and strict security headers (`Content-Security-Policy` with self-hosted `Geist Variable` and `JetBrains Mono Variable`, `Strict-Transport-Security`, `frame-ancestors https://app.merryshipmas.com` (embedding allowed only for the Merry Shipmas preview), `app.merryshipmas.com` in `script-src`/`connect-src` for the Merry Shipmas user counter (`u.js`, an anonymous visitor id only), `X-Content-Type-Options: nosniff`, immutable `/assets/*` cache, and SPA rewrites) are configured in [`vercel.json`](vercel.json) and [`.vercelignore`](.vercelignore).
+Production builds and strict security headers (`Content-Security-Policy` with self-hosted `Geist Variable` and `JetBrains Mono Variable`, `Strict-Transport-Security`, `frame-ancestors https://app.merryshipmas.com` (embedding allowed only for the Merry Shipmas preview), `app.merryshipmas.com` in `script-src`/`connect-src` for the Merry Shipmas user counter (`u.js` sends a random visitor id `ms_uid_v1` from localStorage/sessionStorage/memory, project slug `kubik`, channel `web`, and `tester_tag`/`role` when set, plus browser IP/User-Agent/origin; reads only its own key, accepted risk in ADR 0006), `X-Content-Type-Options: nosniff`, immutable `/assets/*` cache, and SPA rewrites) are configured in [`vercel.json`](vercel.json) and [`.vercelignore`](.vercelignore).
 
 ```bash
 # 1. Deploy Convex functions, seed Providers, and sync production env vars
