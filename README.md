@@ -141,11 +141,12 @@ All 21 `/v1/*` routes on `https://api.kubik.my.id` (backed by the stateless `kub
 - **Runs, Races & Routing (7 routes):** `GET /v1/providers`, `POST /v1/route-preview`, `POST /v1/runs` (`runs` scope; polls up to 45s on `wait: true` and returns HTTP `202` with `{ runId, status }` if still running), `GET /v1/runs/:id`, `POST /v1/runs/:id/kill`, `POST /v1/races` (`runs` scope), `GET /v1/races/:id`.
 - **Stateful 1h+ Sessions (14 routes):** `POST /v1/sessions`, `GET /v1/sessions` (`?limit=N`, default `25`, max `100`), `GET /v1/sessions/:id`, `POST /v1/sessions/:id/renew`, `POST /v1/sessions/:id/close`, `POST /v1/sessions/:id/kill`, `POST /v1/sessions/:id/exec`, `POST /v1/sessions/:id/commands` (max 4 concurrent active commands per Session), `GET /v1/sessions/:id/commands/:commandId`, `POST /v1/sessions/:id/commands/:commandId/kill`, `PUT|GET /v1/sessions/:id/files?path=...`, `PUT|GET /v1/sessions/:id/archive?dir=...`.
 - **API key scopes:** Self-serve keys created in `/routing` carry `["runs", "sessions:demo"]` and require stateless `X-Kubik-*` BYOK headers to create real Sessions. HTTP retries read only the `Idempotency-Key` request header (`@kubik-dev/sdk` sets it from `idempotencyKey`). Mint an operator CLI key with shared Session access via:
-- **Remote BYOK scope:** In Remote mode, BYOK covers Sessions only; Runs and Races always use Kubik's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
 
 ```bash
 npx convex run apiKeys:internalCreateApiKey '{"name":"ops-cli","scopes":["runs","sessions"]}'
 ```
+
+- **Remote BYOK scope:** In Remote mode, BYOK covers Sessions only; Runs and Races always use Kubik's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
 
 > [!TIP]
 > Write multi-provider session files and scripts under `/tmp/...` (for example `/tmp/hello.txt`), because Providers such as InstaBox run sandboxes as non-root `uid=1000(user)` without a writable `/workspace` directory.
