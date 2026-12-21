@@ -28,7 +28,7 @@ Connect any Streamable HTTP MCP client directly to **`https://mcp.kubik.my.id`**
 }
 ```
 
-Pass optional per-request `X-Kubik-*` BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key`, `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Boxd-Region`, `X-Kubik-Luxor-Key`) alongside `Authorization` when creating non-demo remote Sessions with a self-serve key.
+Pass optional per-request `X-Kubik-*` BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key`, `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Boxd-Region`, `X-Kubik-Luxor-Key`) alongside `Authorization` when creating non-demo remote Sessions with a self-serve key. In Remote mode, BYOK covers Sessions only; Runs and Races always use Kubik's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
 
 ---
 

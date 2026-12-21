@@ -41,6 +41,19 @@ export function getApiDocPage(base: string): DocPage {
             ],
           },
           {
+            kind: "paragraph",
+            text: "In Remote mode, BYOK covers Sessions only; Runs and Races always use Kubik's shared keys and limits (see Security & self-hosting).",
+          },
+          {
+            kind: "actions",
+            items: [
+              {
+                label: "Open Security & self-hosting",
+                target: { type: "doc", slug: "security" },
+              },
+            ],
+          },
+          {
             kind: "bullets",
             items: [
               {

@@ -146,6 +146,8 @@ All 21 `/v1/*` routes on `https://api.kubik.my.id` (backed by the stateless `kub
 npx convex run apiKeys:internalCreateApiKey '{"name":"ops-cli","scopes":["runs","sessions"]}'
 ```
 
+- **Remote BYOK scope:** In Remote mode, BYOK covers Sessions only; Runs and Races always use Kubik's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
+
 > [!TIP]
 > Write multi-provider session files and scripts under `/tmp/...` (for example `/tmp/hello.txt`), because Providers such as InstaBox run sandboxes as non-root `uid=1000(user)` without a writable `/workspace` directory.
 

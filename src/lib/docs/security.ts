@@ -50,7 +50,7 @@ export function getSecurityDocPage(): DocPage {
               [
                 "Daily Runs USD cap",
                 "$2.00 / UTC day",
-                "Trips shared real runs until UTC midnight or BYOK",
+                "Trips shared real Runs until UTC midnight; only website (browser) BYOK Runs and Standalone mode bypass it, never Remote HTTP/SDK/MCP Runs or Races",
               ],
               [
                 "Daily Sessions USD cap",
@@ -65,7 +65,7 @@ export function getSecurityDocPage(): DocPage {
               [
                 "Shared Runs rate limits",
                 "Website: 5/min & 30/day per visitor; API keys: 10/min & 200/day per key; 60/min & 2,000/day global",
-                'Visitor is the workspace owner, falling back to "shared:ui" with no owner; via @convex-dev/rate-limiter; bypassed only with BYOK',
+                'Visitor is the workspace owner, falling back to "shared:ui" with no owner; via @convex-dev/rate-limiter; bypassed only by website (browser) BYOK Runs and Standalone mode, never by Remote HTTP/SDK/MCP Runs or Races',
               ],
               [
                 "UI Demo Session rate limits",
@@ -103,6 +103,10 @@ export function getSecurityDocPage(): DocPage {
                 "Normalized server-side across UI and HTTP callers",
               ],
             ],
+          },
+          {
+            kind: "paragraph",
+            text: "In Remote mode (HTTP API, SDK remote, MCP), stateless BYOK covers Sessions only. Runs and Races always use Kubik's shared deployment keys: each real-provider Run Attempt, and each real-provider Race lane, counts against 10/min and 200/day per API key, the global 60/min and 2,000/day rate limits, and the $2.00/day Runs budget cap.",
           },
         ],
       },
