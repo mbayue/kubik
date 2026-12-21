@@ -1,7 +1,10 @@
+import type { ConvexError } from "convex/values";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import {
   GLOBAL_REAL_RUNS_PER_MINUTE,
+  rateLimiter,
+  uiRunRateKey,
   VISITOR_REAL_RUNS_PER_DAY,
   VISITOR_REAL_RUNS_PER_MINUTE,
 } from "./guardrails";
@@ -114,6 +117,51 @@ describe("Per-visitor Run and Race rate limits", () => {
     ).rejects.toMatchObject(RATE_LIMITED);
   });
 
+  it("leaves the visitor's Run tokens unspent when only the global cap blocks a failover", async () => {
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    const visitorA = visitorSecret("failover-a");
+    const runId = await submitRealRun(t, visitorA);
+    const run = await t.query(internal.runs.internalGetRun, { runId });
+    const visitorKey = uiRunRateKey(run!.ownerId);
+
+    // Other visitors spend the rest of the global per-minute cap.
+    const runsLeft = GLOBAL_REAL_RUNS_PER_MINUTE - 1;
+    for (let v = 0; v * VISITOR_REAL_RUNS_PER_MINUTE < runsLeft; v++) {
+      await submitRealRuns(
+        t,
+        Math.min(
+          VISITOR_REAL_RUNS_PER_MINUTE,
+          runsLeft - v * VISITOR_REAL_RUNS_PER_MINUTE,
+        ),
+        visitorSecret(`failover-fill-${v}`),
+      );
+    }
+
+    const visitorTokens = () =>
+      t.run(
+        async (ctx) =>
+          (
+            await rateLimiter.getValue(ctx, "visitorRealRunsPerMinute", {
+              key: visitorKey,
+            })
+          ).value,
+      );
+    const tokensBefore = await visitorTokens();
+
+    const attemptId = await t.mutation(internal.runs.internalBeginAttempt, {
+      runId,
+      providerId: "blaxel",
+      attemptNumber: 2,
+    });
+
+    expect(attemptId).toBeNull();
+    const failed = await t.query(internal.runs.internalGetRun, { runId });
+    expect(failed?.status).toBe("failed");
+    expect(await visitorTokens()).toBeCloseTo(tokensBefore, 1);
+  });
+
   it("limits each visitor to 30 Runs per UTC day", async () => {
     const t = createKubikConvexTest();
     await t.mutation(internal.providers.seedProviders, {});
@@ -129,12 +177,12 @@ describe("Per-visitor Run and Race rate limits", () => {
 
     // A fresh minute refills the per-minute bucket, so only the daily cap is left.
     vi.setSystemTime(start + minutesToFillDay * 61_000);
-    await expect(submitRealRun(t, visitorA)).rejects.toMatchObject({
-      data: expect.objectContaining({
-        code: "rate_limited",
-        message: expect.stringContaining("daily"),
-      }),
-    });
+    const error = await submitRealRun(t, visitorA).catch((e: unknown) => e);
+    expect(error).toMatchObject(RATE_LIMITED);
+    // A per-minute refusal retries within a minute; the daily one does not.
+    expect(
+      (error as ConvexError<{ retryAfterMs: number }>).data.retryAfterMs,
+    ).toBeGreaterThan(60_000);
     await expect(
       submitRealRun(t, visitorSecret("daily-b")),
     ).resolves.toBeDefined();

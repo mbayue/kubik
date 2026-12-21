@@ -70,7 +70,7 @@ export function getSecurityDocPage(): DocPage {
               [
                 "UI Demo Session rate limits",
                 "2/min & 3/day per visitor; 100/day global",
-                'Keyed per workspace owner, falling back to "shared:ui:demo"; not counted in the 60/day Sessions limit',
+                'Keyed per workspace owner, falling back to "shared:ui:demo"; demos also use the 3/min per-scope and 6/min global Sessions buckets, but not the 60/day one',
               ],
               [
                 "Shared Sessions rate limits",

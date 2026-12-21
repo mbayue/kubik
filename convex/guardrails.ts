@@ -31,6 +31,7 @@ export const RESERVED_OPERATOR_SESSION_SLOTS = 1;
 export const MAX_ACTIVE_DEMO_SESSIONS = 3;
 export const DEFAULT_DEMO_SESSION_DAILY_BUDGET_CAP_USD = 2.0;
 export const DEFAULT_SESSION_DAILY_BUDGET_CAP_USD = 5.0;
+export const API_KEY_REAL_RUNS_PER_MINUTE = 10;
 export const VISITOR_REAL_RUNS_PER_MINUTE = 5;
 export const VISITOR_REAL_RUNS_PER_DAY = 30;
 export const GLOBAL_REAL_RUNS_PER_MINUTE = 60;
@@ -92,6 +93,21 @@ export function uiRunRateKey(ownerId: string | null | undefined): string {
 /** Per-visitor rate-limit key for UI demo Sessions. */
 export function demoSessionRateKey(ownerId: string | null | undefined): string {
   return ownerId ?? SHARED_UI_DEMO_RATE_KEY;
+}
+
+/**
+ * Rate-limit key for a real Session: its API key, else the visitor's demo
+ * bucket for UI demo Sessions, else the visitor's website bucket.
+ */
+export function sessionRateScopeKey(args: {
+  apiKeyId: string | null | undefined;
+  isDemoUi: boolean;
+  ownerId: string | null | undefined;
+}): string {
+  if (args.apiKeyId) return `sdk:${args.apiKeyId}`;
+  return args.isDemoUi
+    ? demoSessionRateKey(args.ownerId)
+    : uiRunRateKey(args.ownerId);
 }
 
 export function getDemoSessionDailyBudgetCapUsd(): number {
@@ -168,9 +184,9 @@ export const rateLimiter = new RateLimiter(components.rateLimiter, {
   // SDK Runs and Races, keyed `sdk:<apiKeyId>`.
   realRunsPerMinute: {
     kind: "token bucket",
-    rate: 10,
+    rate: API_KEY_REAL_RUNS_PER_MINUTE,
     period: MINUTE,
-    capacity: 10,
+    capacity: API_KEY_REAL_RUNS_PER_MINUTE,
   },
   realRunsPerDay: {
     kind: "fixed window",
@@ -330,26 +346,38 @@ export async function enforceSharedRealGuardrails(
     args.source === "ui"
       ? (["visitorRealRunsPerMinute", "visitorRealRunsPerDay"] as const)
       : (["realRunsPerMinute", "realRunsPerDay"] as const);
-  const [minuteLimit, dayLimit, globalMinuteLimit, globalDayLimit] =
-    await Promise.all([
-      rateLimiter.limit(ctx, minuteName, {
-        key: args.scopeKey,
-        count: args.realRunCount,
-      }),
-      rateLimiter.limit(ctx, dayName, {
-        key: args.scopeKey,
-        count: args.realRunCount,
-      }),
-      rateLimiter.limit(ctx, "globalRealRunsPerMinute", {
-        key: "global",
-        count: args.realRunCount,
-      }),
-      rateLimiter.limit(ctx, "globalRealRunsPerDay", {
-        key: "global",
-        count: args.realRunCount,
-      }),
-    ]);
+  const limits = [
+    { name: minuteName, key: args.scopeKey },
+    { name: dayName, key: args.scopeKey },
+    { name: "globalRealRunsPerMinute", key: "global" },
+    { name: "globalRealRunsPerDay", key: "global" },
+  ] as const;
 
+  // All-or-nothing: check every limit before consuming any, so a caller that
+  // catches the error (failover in runs.ts) never keeps tokens taken by the
+  // limits that passed.
+  const checks = await Promise.all(
+    limits.map(({ name, key }) =>
+      rateLimiter.check(ctx, name, { key, count: args.realRunCount }),
+    ),
+  );
+  throwIfRealRunsRateLimited(checks, args.now);
+
+  const consumed = await Promise.all(
+    limits.map(({ name, key }) =>
+      rateLimiter.limit(ctx, name, { key, count: args.realRunCount }),
+    ),
+  );
+  throwIfRealRunsRateLimited(consumed, args.now);
+}
+
+function throwIfRealRunsRateLimited(
+  [minuteLimit, dayLimit, globalMinuteLimit, globalDayLimit]: Array<{
+    ok: boolean;
+    retryAfter?: number;
+  }>,
+  now: number,
+): void {
   if (!minuteLimit.ok || !globalMinuteLimit.ok) {
     throw new ConvexError({
       code: "rate_limited",
@@ -370,13 +398,11 @@ export async function enforceSharedRealGuardrails(
         "Shared real-provider daily rate limit reached. Enter BYOK keys to continue.",
       retryAfterMs:
         Math.max(
-          dayLimit.ok
-            ? 0
-            : (dayLimit.retryAfter ?? msUntilNextUtcDay(args.now)),
+          dayLimit.ok ? 0 : (dayLimit.retryAfter ?? msUntilNextUtcDay(now)),
           globalDayLimit.ok
             ? 0
-            : (globalDayLimit.retryAfter ?? msUntilNextUtcDay(args.now)),
-        ) || msUntilNextUtcDay(args.now),
+            : (globalDayLimit.retryAfter ?? msUntilNextUtcDay(now)),
+        ) || msUntilNextUtcDay(now),
     });
   }
 }
@@ -679,7 +705,7 @@ export async function enforceSessionRealGuardrails(
 
     // UI demo Sessions have their own global daily cap above, so they do not
     // spend the operator and API-key daily Session budget.
-    const [sessMinute, sessGlobalMinute, sessGlobalDay] = await Promise.all([
+    const [sessMinute, sessGlobalMinute] = await Promise.all([
       rateLimiter.limit(ctx, "realSessionsPerMinute", {
         key: args.scopeKey,
         count: 1,
@@ -688,12 +714,6 @@ export async function enforceSessionRealGuardrails(
         key: "global",
         count: 1,
       }),
-      args.isDemoUi
-        ? Promise.resolve({ ok: true as const, retryAfter: undefined })
-        : rateLimiter.limit(ctx, "globalRealSessionsPerDay", {
-            key: "global",
-            count: 1,
-          }),
     ]);
 
     if (!sessMinute.ok || !sessGlobalMinute.ok) {
@@ -709,13 +729,20 @@ export async function enforceSessionRealGuardrails(
       });
     }
 
-    if (!sessGlobalDay.ok) {
-      throw new ConvexError({
-        code: "rate_limited",
-        message:
-          "Daily shared real-session rate limit reached. Connect BYOK keys to continue.",
-        retryAfterMs: sessGlobalDay.retryAfter ?? msUntilNextUtcDay(args.now),
-      });
+    if (!args.isDemoUi) {
+      const sessGlobalDay = await rateLimiter.limit(
+        ctx,
+        "globalRealSessionsPerDay",
+        { key: "global", count: 1 },
+      );
+      if (!sessGlobalDay.ok) {
+        throw new ConvexError({
+          code: "rate_limited",
+          message:
+            "Daily shared real-session rate limit reached. Connect BYOK keys to continue.",
+          retryAfterMs: sessGlobalDay.retryAfter ?? msUntilNextUtcDay(args.now),
+        });
+      }
     }
   }
 }

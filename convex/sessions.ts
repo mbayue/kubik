@@ -11,7 +11,6 @@ import {
 } from "./_generated/server";
 import {
   clampSessionTtlSeconds,
-  demoSessionRateKey,
   enforceSessionRealGuardrails,
   getSessionDailyBudgetCapUsd,
   getSessionMaxTtlSeconds,
@@ -23,6 +22,7 @@ import {
   recordRealSessionSpend,
   SESSION_DEFAULT_TTL_SECONDS,
   SESSION_MIN_TTL_SECONDS,
+  sessionRateScopeKey,
 } from "./guardrails";
 import {
   adjustLeaseCounters,
@@ -398,11 +398,11 @@ async function planAndCreateSessionInternal(
 
   if (usesSharedRealProvider) {
     const isDemoUi = args.source === "ui" && !args.apiKeyId;
-    const scopeKey = args.apiKeyId
-      ? `sdk:${args.apiKeyId}`
-      : isDemoUi
-        ? demoSessionRateKey(args.ownerId)
-        : (args.ownerId ?? "shared:ui");
+    const scopeKey = sessionRateScopeKey({
+      apiKeyId: args.apiKeyId,
+      isDemoUi,
+      ownerId: args.ownerId,
+    });
     await enforceSessionRealGuardrails(ctx, { now, scopeKey, isDemoUi });
   }
 
@@ -540,11 +540,11 @@ export const internalMarkSessionBooting = internalMutation({
     ) {
       try {
         const isDemoUi = session.source === "ui" && !session.apiKeyId;
-        const scopeKey = session.apiKeyId
-          ? `sdk:${session.apiKeyId}`
-          : isDemoUi
-            ? demoSessionRateKey(session.ownerId)
-            : (session.ownerId ?? "shared:ui");
+        const scopeKey = sessionRateScopeKey({
+          apiKeyId: session.apiKeyId,
+          isDemoUi,
+          ownerId: session.ownerId,
+        });
         await enforceSessionRealGuardrails(ctx, {
           now,
           scopeKey,

@@ -1,10 +1,14 @@
+import type { ConvexError } from "convex/values";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import {
   clampSessionTtlSeconds,
+  DEFAULT_MAX_ACTIVE_REAL_SESSIONS,
   DEMO_SESSIONS_PER_VISITOR_PER_DAY,
+  GLOBAL_DEMO_SESSIONS_PER_DAY,
   MAX_ACTIVE_DEMO_SESSIONS,
+  rateLimiter,
   recordRealSessionSpend,
 } from "./guardrails";
 import { sha256Hex } from "./ownership";
@@ -193,10 +197,10 @@ describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settle
     const t = createKubikConvexTest();
     await t.mutation(internal.providers.seedProviders, {});
 
-    // Boot 6 active real sessions (DEFAULT_MAX_ACTIVE_REAL_SESSIONS = 6).
-    // Distinct owners keep each under its 3/min per-scope Session rate limit.
+    // Boot the default max of active real sessions. Distinct owners keep each
+    // under its 3/min per-scope Session rate limit.
     const createdIds = [];
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < DEFAULT_MAX_ACTIVE_REAL_SESSIONS; i++) {
       const plan = await t.mutation(
         internal.sessions.internalPlanAndCreateSession,
         {
@@ -1047,19 +1051,81 @@ describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settle
     }
 
     vi.setSystemTime(start + DEMO_SESSIONS_PER_VISITOR_PER_DAY * 61_000);
-    await expect(
-      t.mutation(api.sessions.launchDemoSession, { ownerSecret: visitorA }),
-    ).rejects.toMatchObject({
-      data: expect.objectContaining({
-        code: "rate_limited",
-        message: expect.stringContaining("Daily"),
-      }),
-    });
+    const error = await t
+      .mutation(api.sessions.launchDemoSession, { ownerSecret: visitorA })
+      .catch((e: unknown) => e);
+    expect(error).toMatchObject(RATE_LIMITED);
+    // A per-minute refusal retries within a minute; the daily one does not.
+    expect(
+      (error as ConvexError<{ retryAfterMs: number }>).data.retryAfterMs,
+    ).toBeGreaterThan(60_000);
     await expect(
       t.mutation(api.sessions.launchDemoSession, {
         ownerSecret: demoVisitorSecret("daily-b"),
       }),
     ).resolves.toBeDefined();
+
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+  });
+
+  it("caps UI demo Sessions at 100/day across all visitors", async () => {
+    vi.useFakeTimers();
+    const start = Date.parse("2026-12-16T13:30:00.000Z");
+    vi.setSystemTime(start);
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    // Each demo is killed before the next, and 11s between launches keeps
+    // the global 6/min Session bucket refilled.
+    for (let i = 0; i < GLOBAL_DEMO_SESSIONS_PER_DAY; i++) {
+      vi.setSystemTime(start + i * 11_000);
+      await launchAndKillDemo(t, demoVisitorSecret(`global-day-${i}`));
+    }
+
+    vi.setSystemTime(start + GLOBAL_DEMO_SESSIONS_PER_DAY * 11_000);
+    await expect(
+      t.mutation(api.sessions.launchDemoSession, {
+        ownerSecret: demoVisitorSecret("global-day-over"),
+      }),
+    ).rejects.toMatchObject({
+      data: expect.objectContaining({
+        code: "rate_limited",
+        message: expect.stringContaining("UI demo"),
+      }),
+    });
+
+    // 100 demos exceed the 60/day Sessions bucket, yet operator sessions start.
+    await expect(
+      createOperatorSession(t, "ops-after-demo-day"),
+    ).resolves.toEqual(
+      expect.objectContaining({ sessionId: expect.anything() }),
+    );
+
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+  });
+
+  it("does not spend the 60/day Sessions bucket on UI demo Sessions", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-16T13:40:00.000Z"));
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    const sessionsLeftToday = () =>
+      t.run(
+        async (ctx) =>
+          (
+            await rateLimiter.getValue(ctx, "globalRealSessionsPerDay", {
+              key: "global",
+            })
+          ).value,
+      );
+    const before = await sessionsLeftToday();
+
+    await launchAndKillDemo(t, demoVisitorSecret("day-bucket"));
+    expect(await sessionsLeftToday()).toBe(before);
+
+    await createOperatorSession(t, "ops-day-bucket");
+    expect(await sessionsLeftToday()).toBe(before - 1);
 
     await t.finishAllScheduledFunctions(vi.runAllTimers);
   });
