@@ -12,6 +12,7 @@ import { getDefaultProcessEnv, type ProviderEnv } from "../providers/env.js";
 import type {
   RoutingPolicyConfig,
   RoutingProviderSnapshot,
+  SizeUnsupported,
 } from "../routing/engine.js";
 import type {
   SessionCloseResult,
@@ -54,6 +55,17 @@ export function assertValidSandboxSize(size?: SandboxSize): void {
       false,
     );
   }
+}
+
+/** Wraps a size check failure in the 422 `size_unsupported` error. */
+export function sizeUnsupportedError(found: SizeUnsupported): KubikError {
+  return new KubikError(
+    422,
+    "size_unsupported",
+    found.message,
+    false,
+    found.details,
+  );
 }
 
 /** Returns true once a standalone run reaches any terminal lifecycle status. */

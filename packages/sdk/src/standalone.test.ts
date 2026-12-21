@@ -2027,11 +2027,13 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     );
     expect(refusedRace.status).toBe(422);
     expect(refusedRace.code).toBe("size_unsupported");
+    // Details list every configured Provider, not only the Race lanes
     expect(refusedRace.details).toEqual({
       size: "large",
       providers: [
-        { id: "boxd", sizes: ["small", "medium", "large", "xlarge"] },
+        { id: "daytona", sizes: ["small", "medium", "large"] },
         { id: "blaxel", sizes: ["small", "medium"] },
+        { id: "boxd", sizes: ["small", "medium", "large", "xlarge"] },
       ],
     });
     expect(createCalls.length).toBe(callsBeforeRefusedRace);

@@ -10,16 +10,9 @@ import {
   RecentRacesSkeleton,
   SectionErrorBoundary,
 } from "@/components/AsyncStates";
+import { SandboxSizeSelect } from "@/components/SandboxSizeSelect";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   getActiveByokProviders,
@@ -43,7 +36,6 @@ import {
   formatSubmitError,
   raceLaneSizeBlockReason,
   sizeArgs,
-  toSizeArg,
   type SizeChoice,
 } from "@/lib/sandboxSizes";
 import { useStableQuery } from "@/lib/useStableQuery";
@@ -101,7 +93,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
   const [manualRaceId, setManualRaceId] = useState<Id<"races"> | null>(null);
   const [raceSize, setRaceSize] = useState<SizeChoice>("default");
   const raceSizeItems = buildSharedSizeItems();
-  const raceSizeArg = toSizeArg(raceSize);
+  const raceSizeArg = sizeArgs(raceSize).size;
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -351,37 +343,16 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
             </span>
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
               <div className="w-full sm:w-56">
-                <Select
+                <SandboxSizeSelect
                   items={raceSizeItems}
                   value={raceSize}
                   onValueChange={(value) => {
-                    if (value) {
-                      setRaceSize(value);
-                      setErrorMessage(null);
-                    }
+                    setRaceSize(value);
+                    setErrorMessage(null);
                   }}
+                  ariaLabel="Select Sandbox Size for every lane"
                   disabled={submitting}
-                >
-                  <SelectTrigger
-                    aria-label="Select Sandbox Size for every lane"
-                    className="min-h-11 w-full bg-[var(--core-paper)] text-[13px] sm:min-h-9"
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent alignItemWithTrigger={false}>
-                    <SelectGroup>
-                      {raceSizeItems.map((item) => (
-                        <SelectItem
-                          key={item.value}
-                          value={item.value}
-                          disabled={item.disabled}
-                        >
-                          {item.label}
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
+                />
               </div>
               <p className="text-[13px] text-[var(--core-mute)]">
                 Every lane runs at this size. Providers without it are disabled.

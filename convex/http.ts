@@ -15,7 +15,7 @@ import {
   type ProviderId,
   type SandboxSize,
 } from "./providers/adapter";
-import { withCatalogPricing } from "./providers/registry";
+import { withCatalogDescriptor } from "./providers/registry";
 import { collectServerSecrets } from "./providers/sentry";
 import { storeRelayBlob } from "./relayStorage";
 
@@ -626,7 +626,7 @@ http.route({
       const auth = await authenticateBearerKey(ctx, request);
       if (!auth.ok) return auth.response;
 
-      const providers = withCatalogPricing(
+      const providers = withCatalogDescriptor(
         await ctx.runQuery(api.providers.listProviders, {}),
       );
       return jsonResponse({ providers });

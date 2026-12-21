@@ -15,12 +15,16 @@ import {
   resolveWorkspaceKey,
 } from "./ownership";
 import type { ProviderId, SandboxSize } from "./providers/adapter";
-import { withCatalogPricing } from "./providers/registry";
+import { withCatalogDescriptor } from "./providers/registry";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
   computeRoutePreview,
+  isProviderSizeSupported,
+  requiresByokOnWebsite,
   type RoutingPolicyConfig,
+  type RoutingProviderSnapshot,
+  type SizeUnsupported,
 } from "./routing/engine";
 import {
   providerIdValidator,
@@ -29,6 +33,64 @@ import {
   routingStrategyValidator,
   sandboxSizeValidator,
 } from "./validators";
+
+type WebsiteSizeCheck<T> = {
+  source: "ui" | "sdk";
+  size?: SandboxSize;
+  pool: T[];
+  byokProviders?: ProviderId[];
+  pinnedProvider?: ProviderId | null;
+};
+
+function sizeRequiresByokMessage(size?: SandboxSize): string {
+  return `Sandbox size "${size}" requires BYOK credentials on the website`;
+}
+
+/**
+ * Website requests above SHARED_KEY_MAX_SIZE route only to the visitor's BYOK
+ * Providers that offer the size. Returns the pool to route over (unchanged
+ * for other sources and sizes), or null when no BYOK Provider is left.
+ */
+export function websiteSizePool<
+  T extends Pick<RoutingProviderSnapshot, "providerId" | "sizeTable">,
+>(check: WebsiteSizeCheck<T>): T[] | null {
+  if (check.source !== "ui" || !requiresByokOnWebsite(check.size)) {
+    return check.pool;
+  }
+  const byokSet = new Set<ProviderId>(check.byokProviders ?? []);
+  const fitting = check.pool.filter(
+    (provider) =>
+      byokSet.has(provider.providerId) &&
+      isProviderSizeSupported(provider, check.size),
+  );
+  const pinnedLeft =
+    !check.pinnedProvider ||
+    fitting.some((provider) => provider.providerId === check.pinnedProvider);
+  return fitting.length > 0 && pinnedLeft ? fitting : null;
+}
+
+/** Like `websiteSizePool`, but throws 403 `size_requires_byok` when no BYOK Provider is left. */
+export function assertWebsiteSizeAllowed<
+  T extends Pick<RoutingProviderSnapshot, "providerId" | "sizeTable">,
+>(check: WebsiteSizeCheck<T>): T[] {
+  const pool = websiteSizePool(check);
+  if (!pool) {
+    throw new ConvexError({
+      code: "size_requires_byok",
+      message: sizeRequiresByokMessage(check.size),
+    });
+  }
+  return pool;
+}
+
+/** Wraps a size check failure in the 422 `size_unsupported` error. */
+export function sizeUnsupportedError(found: SizeUnsupported) {
+  return new ConvexError({
+    code: "size_unsupported",
+    message: found.message,
+    details: found.details,
+  });
+}
 
 const MIN_QUICK_FALLBACK_MS = 1_500;
 const MAX_QUICK_FALLBACK_MS = 30_000;
@@ -189,7 +251,7 @@ async function computeWorkspaceRoutePreview(
     expectedSeconds?: number;
     byokProviders?: ProviderId[];
     dayKey?: string;
-    websiteByokForXlarge?: boolean;
+    source: "ui" | "sdk";
   },
 ) {
   const [providers, storedPolicy, budgetExhaustedForReal] = await Promise.all([
@@ -197,7 +259,7 @@ async function computeWorkspaceRoutePreview(
       .query("providers")
       .withIndex("by_providerId")
       .take(20)
-      .then(withCatalogPricing),
+      .then(withCatalogDescriptor),
     loadWorkspacePolicy(ctx, args.workspaceKey),
     readBudgetTrippedInQuery(ctx, args.dayKey),
   ]);
@@ -215,29 +277,27 @@ async function computeWorkspaceRoutePreview(
       ? args.expectedSeconds
       : 5;
 
-  let routingProviders = providers;
-  if (args.websiteByokForXlarge && args.size === "xlarge") {
-    const byokSet = new Set<ProviderId>(args.byokProviders ?? []);
-    if (
-      byokSet.size === 0 ||
-      (args.pinnedProvider && !byokSet.has(args.pinnedProvider))
-    ) {
-      return {
-        providerId: null,
-        providerName: null,
-        strategy: args.pinnedProvider ? ("pinned" as const) : policy.strategy,
-        size: args.size,
-        resources: null,
-        estimatedCostUsd: 0,
-        expectedBootMs: 0,
-        expectedTotalMs: 0,
-        quickFallbackMs: null,
-        candidates: [],
-        reason:
-          'Sandbox size "xlarge" requires BYOK credentials on the website',
-      };
-    }
-    routingProviders = providers.filter((p) => byokSet.has(p.providerId));
+  const routingProviders = websiteSizePool({
+    source: args.source,
+    size: args.size,
+    pool: providers,
+    byokProviders: args.byokProviders,
+    pinnedProvider: args.pinnedProvider,
+  });
+  if (!routingProviders) {
+    return {
+      providerId: null,
+      providerName: null,
+      strategy: args.pinnedProvider ? ("pinned" as const) : policy.strategy,
+      size: args.size,
+      resources: null,
+      estimatedCostUsd: 0,
+      expectedBootMs: 0,
+      expectedTotalMs: 0,
+      quickFallbackMs: null,
+      candidates: [],
+      reason: sizeRequiresByokMessage(args.size),
+    };
   }
 
   return computeRoutePreview({
@@ -272,7 +332,7 @@ export const getRoutePreview = query({
       expectedSeconds: args.expectedSeconds,
       byokProviders: args.byokProviders,
       dayKey: args.dayKey,
-      websiteByokForXlarge: true,
+      source: "ui",
     });
   },
 });
@@ -297,7 +357,7 @@ export const internalGetRoutePreview = internalQuery({
       expectedSeconds: args.expectedSeconds,
       byokProviders: args.byokProviders,
       dayKey: args.dayKey,
-      websiteByokForXlarge: false,
+      source: "sdk",
     });
   },
 });

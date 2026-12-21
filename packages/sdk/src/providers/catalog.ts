@@ -249,6 +249,12 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
   }),
 ];
 
+/** The catalog keyed by Provider id. */
+export const PROVIDER_CATALOG_BY_ID: ReadonlyMap<
+  ProviderId,
+  ProviderDescriptor
+> = new Map(PROVIDER_CATALOG.map((descriptor) => [descriptor.id, descriptor]));
+
 const IMAGE_KINDS: readonly ImageKind[] = ["oci", "provider-template", "none"];
 
 function isIsoDate(value: unknown): boolean {

@@ -223,6 +223,65 @@ describe("Blaxel adapter (Ticket 06)", () => {
     ).rejects.toMatchObject({ failureClass: "infra", status: 400 });
   });
 
+  const sizedCreateError = async (message: string, status: number) => {
+    const mockSdk: BlaxelSdkLike = {
+      initialize: vi.fn(),
+      SandboxInstance: {
+        create: vi.fn(async () => {
+          throw Object.assign(new Error(message), { status });
+        }),
+        delete: vi.fn(async () => ({})),
+      },
+    };
+    const adapter = createBlaxelAdapter(async () => mockSdk);
+    const size = {
+      vcpu: 2,
+      memoryGb: 4,
+      hourlyUsd: 0.1656,
+      probedAt: "2026-12-21",
+    };
+    return adapter
+      .create(
+        { runId: "run_sized_err", attemptNumber: 1, timeoutSeconds: 30, size },
+        { blaxelApiKey: "bl_test", blaxelWorkspace: "ws-test" },
+      )
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+  };
+
+  it("keeps sized permission, not-found and spec setup errors classified as setup", async () => {
+    for (const [message, status] of [
+      ["Insufficient permissions", 403],
+      ["Insufficient permissions for this workspace", 400],
+      ["Resource not found", 404],
+      ["Resource quota policy not found", 404],
+      ["invalid sandbox spec: unknown field ports", 400],
+    ] as const) {
+      await expect(sizedCreateError(message, status)).resolves.toMatchObject({
+        failureClass: "setup",
+        status,
+      });
+    }
+  });
+
+  it("classifies Blaxel quota rejections of a size as infra", async () => {
+    const quotaMessage =
+      "Quota exceeded: requested memory 8192 MB exceeds the workspace limit; limit is 4096 MB (HTTP 429 QUOTA_EXCEEDED)";
+    await expect(sizedCreateError(quotaMessage, 429)).resolves.toMatchObject({
+      failureClass: "infra",
+      status: 429,
+    });
+    await expect(sizedCreateError(quotaMessage, 400)).resolves.toMatchObject({
+      failureClass: "infra",
+      status: 400,
+    });
+    await expect(
+      sizedCreateError("QUOTA_EXCEEDED", 400),
+    ).resolves.toMatchObject({ failureClass: "infra", status: 400 });
+  });
+
   it("streams onStdout/onStderr chunks and preserves non-zero exit codes as normal results", async () => {
     const mockSdk: BlaxelSdkLike = {
       initialize: vi.fn(),

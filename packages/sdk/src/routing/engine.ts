@@ -7,11 +7,7 @@ import {
   type SandboxSize,
   type SizeTableEntry,
 } from "../providers/adapter.js";
-import { PROVIDER_CATALOG } from "../providers/catalog.js";
-
-const CATALOG_BY_ID = new Map(
-  PROVIDER_CATALOG.map((descriptor) => [descriptor.id, descriptor]),
-);
+import { PROVIDER_CATALOG_BY_ID } from "../providers/catalog.js";
 
 export const PRICE_TIE_RATIO = 0.1;
 export const DEFAULT_ROUTING_CHAIN: ProviderId[] = [
@@ -116,16 +112,49 @@ function isProviderInCooldown(provider: RoutingProviderSnapshot): boolean {
   return provider.inCooldown || provider.status === "cooldown";
 }
 
+/** Largest Sandbox Size website visitors can request on shared keys. */
+export const SHARED_KEY_MAX_SIZE: SandboxSize = "large";
+
+/** Whether a website request at this size may route only to the visitor's BYOK Providers. */
+export function requiresByokOnWebsite(size?: SandboxSize): boolean {
+  return (
+    size !== undefined &&
+    SANDBOX_SIZES.indexOf(size) > SANDBOX_SIZES.indexOf(SHARED_KEY_MAX_SIZE)
+  );
+}
+
+/** Whether two requests ask for the same size; a missing size equals no size. */
+export function sameSize(
+  a?: SandboxSize | null,
+  b?: SandboxSize | null,
+): boolean {
+  return (a ?? undefined) === (b ?? undefined);
+}
+
+export function toResources(
+  entry: Pick<SizeTableEntry, "vcpu" | "memoryGb">,
+): SandboxResources {
+  return { vcpu: entry.vcpu, memoryGb: entry.memoryGb };
+}
+
 export function getSupportedSizes(table: ProviderSizeTable): SandboxSize[] {
   return SANDBOX_SIZES.filter((size) => Boolean(table.sizes[size]));
+}
+
+function providerSizeTable(
+  provider: Pick<RoutingProviderSnapshot, "providerId" | "sizeTable">,
+): ProviderSizeTable | undefined {
+  return (
+    provider.sizeTable ??
+    PROVIDER_CATALOG_BY_ID.get(provider.providerId)?.sizeTable
+  );
 }
 
 export function resolveProviderSizeEntry(
   provider: Pick<RoutingProviderSnapshot, "providerId" | "sizeTable">,
   size?: SandboxSize,
 ): SizeTableEntry | null {
-  const table =
-    provider.sizeTable ?? CATALOG_BY_ID.get(provider.providerId)?.sizeTable;
+  const table = providerSizeTable(provider);
   if (!table) {
     return null;
   }
@@ -154,14 +183,85 @@ export function buildSizeUnsupportedDetails(
   return {
     size,
     providers: configured.map((provider) => {
-      const table =
-        provider.sizeTable ?? CATALOG_BY_ID.get(provider.providerId)?.sizeTable;
+      const table = providerSizeTable(provider);
       return {
         id: provider.providerId,
         sizes: table ? getSupportedSizes(table) : [],
       };
     }),
   };
+}
+
+export interface SizeUnsupportedCheck {
+  /** Providers the request may route to. */
+  pool: RoutingProviderSnapshot[];
+  size?: SandboxSize;
+  byokProviders?: ProviderId[];
+  /** The pinned Provider, or every lane of a Race. */
+  pinned?: ProviderId | readonly ProviderId[] | null;
+  budgetExhaustedForReal?: boolean;
+  /** Providers listed in the details; defaults to `pool`. */
+  detailsPool?: RoutingProviderSnapshot[];
+}
+
+export interface SizeUnsupported {
+  message: string;
+  details: SizeUnsupportedDetails;
+}
+
+/**
+ * Finds why a sized request can't be served: a pinned Provider or Race lane
+ * without an entry for the size, or no configured Provider in the pool with
+ * one. Returns null when the size isn't the problem. Callers wrap the result
+ * in their own `size_unsupported` error.
+ */
+export function findSizeUnsupported(
+  check: SizeUnsupportedCheck,
+): SizeUnsupported | null {
+  const { pool, size } = check;
+  if (size === undefined) {
+    return null;
+  }
+  const byokSet = new Set<ProviderId>(check.byokProviders ?? []);
+  const withDetails = (message: string): SizeUnsupported => ({
+    message,
+    details: buildSizeUnsupportedDetails(
+      check.detailsPool ?? pool,
+      size,
+      check.byokProviders,
+    ),
+  });
+
+  const pinnedIds =
+    typeof check.pinned === "string" ? [check.pinned] : (check.pinned ?? []);
+  const subject =
+    typeof check.pinned === "string" ? "Pinned provider" : "Provider";
+  for (const providerId of pinnedIds) {
+    const target = pool.find((provider) => provider.providerId === providerId);
+    if (
+      target &&
+      isProviderConfigured(target, byokSet) &&
+      !isProviderSizeSupported(target, size)
+    ) {
+      return withDetails(
+        `${subject} "${target.name}" does not support size "${size}"`,
+      );
+    }
+  }
+
+  const budgetExhaustedForReal = Boolean(check.budgetExhaustedForReal);
+  const usable = pool.filter(
+    (provider) =>
+      isProviderConfigured(provider, byokSet) &&
+      isProviderBudgetAllowed(provider, byokSet, budgetExhaustedForReal),
+  );
+  if (
+    usable.length > 0 &&
+    !usable.some((provider) => isProviderSizeSupported(provider, size))
+  ) {
+    return withDetails(`No configured providers support size "${size}"`);
+  }
+  return null;
 }
 
 function toCandidateDecision(
@@ -173,7 +273,7 @@ function toCandidateDecision(
   const hourlyUsd =
     size !== undefined && entry ? entry.hourlyUsd : provider.hourlyUsd;
   const resources: SandboxResources = entry
-    ? { vcpu: entry.vcpu, memoryGb: entry.memoryGb }
+    ? toResources(entry)
     : { vcpu: 1, memoryGb: 1 };
   return {
     providerId: provider.providerId,
@@ -184,7 +284,6 @@ function toCandidateDecision(
     resources,
   };
 }
-
 export function estimateCostForSeconds(
   hourlyUsd: number,
   expectedSeconds: number,

@@ -38,15 +38,21 @@ import {
 } from "./ownership";
 import { recordProviderAttemptOutcome } from "./providers";
 import type { ProviderId, SandboxSize } from "./providers/adapter";
-import { withCatalogPricing } from "./providers/registry";
-import { loadWorkspacePolicy, normalizePolicyChain } from "./routing";
+import { withCatalogDescriptor } from "./providers/registry";
+import {
+  assertWebsiteSizeAllowed,
+  loadWorkspacePolicy,
+  normalizePolicyChain,
+  sizeUnsupportedError,
+} from "./routing";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
-  buildSizeUnsupportedDetails,
-  isProviderSizeSupported,
+  findSizeUnsupported,
   resolveProviderSizeEntry,
+  sameSize,
   selectCandidates,
+  toResources,
   type RoutingPolicyConfig,
 } from "./routing/engine";
 import {
@@ -253,6 +259,11 @@ async function readSessionDetailHelper(
   };
 }
 
+/** Worst-case shared spend for keeping a Session at `hourlyUsd` for `seconds`. */
+function worstCaseSessionCostUsd(hourlyUsd: number, seconds: number): number {
+  return (hourlyUsd * seconds) / 3600;
+}
+
 async function planAndCreateSessionInternal(
   ctx: MutationCtx,
   args: {
@@ -293,7 +304,7 @@ async function planAndCreateSessionInternal(
         ? await ctx.db.get("sessions", existingSessionId)
         : null;
       if (existingSessionId && existingSession) {
-        if (existingSession.size !== args.size) {
+        if (!sameSize(existingSession.size, args.size)) {
           throw new ConvexError({
             code: "idempotency_conflict",
             message: `Idempotency key "${trimmedKey}" was already used with a different size`,
@@ -316,13 +327,6 @@ async function planAndCreateSessionInternal(
 
   const ttlSeconds = clampSessionTtlSeconds(args.ttlSeconds);
   const byokSet = new Set(args.byokProviders ?? []);
-
-  if (args.source === "ui" && !args.isByok && args.size === "xlarge") {
-    throw new ConvexError({
-      code: "size_requires_byok",
-      message: 'Sandbox size "xlarge" requires BYOK credentials on the website',
-    });
-  }
 
   if (
     args.isByok &&
@@ -350,14 +354,20 @@ async function planAndCreateSessionInternal(
       .query("providers")
       .withIndex("by_providerId")
       .take(20)
-      .then(withCatalogPricing),
+      .then(withCatalogDescriptor),
     loadWorkspacePolicy(ctx, workspaceKey),
   ]);
 
-  const eligiblePool =
-    args.isByok && byokSet.size > 0
-      ? providers.filter((p) => byokSet.has(p.providerId))
-      : providers;
+  const eligiblePool = assertWebsiteSizeAllowed({
+    source: args.source,
+    size: args.size,
+    pool:
+      args.isByok && byokSet.size > 0
+        ? providers.filter((p) => byokSet.has(p.providerId))
+        : providers,
+    byokProviders: args.isByok ? args.byokProviders : undefined,
+    pinnedProvider: args.providerId,
+  });
 
   if (args.providerId) {
     const target = providers.find((p) => p.providerId === args.providerId);
@@ -374,17 +384,16 @@ async function planAndCreateSessionInternal(
         message: `Provider "${target.name}" is not configured`,
       });
     }
-    if (args.size && !isProviderSizeSupported(target, args.size)) {
-      throw new ConvexError({
-        code: "size_unsupported",
-        message: `Pinned provider "${target.name}" does not support size "${args.size}"`,
-        details: buildSizeUnsupportedDetails(
-          eligiblePool,
-          args.size,
-          args.byokProviders,
-        ),
-      });
-    }
+  }
+
+  const sizeUnsupported = findSizeUnsupported({
+    pool: eligiblePool,
+    size: args.size,
+    byokProviders: args.byokProviders,
+    pinned: args.providerId,
+  });
+  if (sizeUnsupported) {
+    throw sizeUnsupportedError(sizeUnsupported);
   }
 
   const effectivePolicy: RoutingPolicyConfig = {
@@ -405,24 +414,6 @@ async function planAndCreateSessionInternal(
   });
 
   if (candidates.length === 0) {
-    const configured = eligiblePool.filter(
-      (p) => p.status !== "unconfigured" || byokSet.has(p.providerId),
-    );
-    if (
-      args.size &&
-      configured.length > 0 &&
-      !configured.some((p) => isProviderSizeSupported(p, args.size))
-    ) {
-      throw new ConvexError({
-        code: "size_unsupported",
-        message: `No configured providers support size "${args.size}"`,
-        details: buildSizeUnsupportedDetails(
-          eligiblePool,
-          args.size,
-          args.byokProviders,
-        ),
-      });
-    }
     throw new ConvexError({
       code: "no_provider",
       message: "No healthy configured provider available for session routing",
@@ -452,7 +443,7 @@ async function planAndCreateSessionInternal(
       now,
       scopeKey,
       isDemoUi,
-      estimatedCostUsd: (maxHourlyUsd * ttlSeconds) / 3600,
+      estimatedCostUsd: worstCaseSessionCostUsd(maxHourlyUsd, ttlSeconds),
     });
   }
 
@@ -613,8 +604,10 @@ export const internalMarkSessionBooting = internalMutation({
           isDemoUi,
           excludeSessionId: args.sessionId,
           skipRateLimit: args.attemptNumber > 1,
-          estimatedCostUsd:
-            ((sizeEntry?.hourlyUsd ?? 0) * session.ttlSeconds) / 3600,
+          estimatedCostUsd: worstCaseSessionCostUsd(
+            sizeEntry?.hourlyUsd ?? 0,
+            session.ttlSeconds,
+          ),
         });
       } catch (error) {
         const message =
@@ -641,9 +634,7 @@ export const internalMarkSessionBooting = internalMutation({
     await ctx.db.patch("sessions", args.sessionId, {
       status: "booting",
       selectedProvider: args.providerId,
-      resources: sizeEntry
-        ? { vcpu: sizeEntry.vcpu, memoryGb: sizeEntry.memoryGb }
-        : undefined,
+      resources: sizeEntry ? toResources(sizeEntry) : undefined,
     });
 
     await appendSingleSessionLog(ctx, {
@@ -1345,7 +1336,10 @@ async function planSessionTtlRenewal(
     await enforceSessionBudget(ctx, {
       now,
       isDemoUi: session.source === "ui" && !session.apiKeyId,
-      estimatedCostUsd: ((entry?.hourlyUsd ?? 0) * addedMs) / 3_600_000,
+      estimatedCostUsd: worstCaseSessionCostUsd(
+        entry?.hourlyUsd ?? 0,
+        addedMs / 1000,
+      ),
     });
   }
 

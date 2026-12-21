@@ -6,6 +6,7 @@ import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import type { ActionCtx } from "../_generated/server";
 import { resolveWorkspaceKey } from "../ownership";
+import { resolveProviderSizeEntry } from "../routing/engine";
 import {
   ProviderAdapterError,
   type ProviderCredentials,
@@ -283,16 +284,20 @@ export async function executeRunCandidates(
       let shouldFailover = false;
       let cancelledMidExec = false;
       const sizeEntry = run.size
-        ? adapter.descriptor.sizeTable.sizes[run.size]
+        ? (resolveProviderSizeEntry(
+            { providerId, sizeTable: adapter.descriptor.sizeTable },
+            run.size,
+          ) ?? undefined)
         : undefined;
 
       try {
         if (run.size && !sizeEntry) {
+          // Like Session boot: an adapter without an entry for the size is an
+          // infra failure, so failover moves on to the next candidate.
           throw new ProviderAdapterError(
             providerId,
-            "setup",
+            "infra",
             `Provider "${adapter.descriptor.name}" does not support size "${run.size}"`,
-            422,
           );
         }
 

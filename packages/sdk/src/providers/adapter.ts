@@ -196,8 +196,12 @@ export class ProviderAdapterError extends Error {
   }
 }
 
+/** Quota, capacity and size-not-offered wording a Provider uses when it rejects a requested size. */
 const SIZE_REJECTION_MESSAGE =
-  /\b(?:quota|capacity|size|spec|limit|exceed(?:ed|s)?|not\s+allowed|insufficient|resource)\b/i;
+  /\b(?:quota|quota_exceeded|capacity|v?cpus?|memory|resources?\s+exhausted|spec_not_allowed|(?:size|spec)s?\s+(?:is\s+|are\s+)?not\s+(?:offered|allowed|available|supported))\b/i;
+
+/** Auth and missing-resource statuses stay `setup` even when the message mentions a size. */
+const NEVER_RECLASSIFIED_STATUSES = new Set([401, 403, 404]);
 
 export function reclassifySizeRejection(
   providerId: ProviderId,
@@ -208,7 +212,8 @@ export function reclassifySizeRejection(
     !size ||
     error.providerId !== providerId ||
     error.failureClass === "infra" ||
-    error.status === 401 ||
+    (error.status !== undefined &&
+      NEVER_RECLASSIFIED_STATUSES.has(error.status)) ||
     !SIZE_REJECTION_MESSAGE.test(error.message)
   ) {
     return error;

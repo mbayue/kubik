@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { Doc } from "../../convex/_generated/dataModel";
+import { SandboxSizeSelect } from "@/components/SandboxSizeSelect";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   Select,
@@ -219,33 +220,12 @@ export function QuickRunBar({
 
           <div className="flex w-full flex-col gap-2 sm:flex-row md:w-auto md:shrink-0">
             <div className="w-full sm:w-56">
-              <Select
+              <SandboxSizeSelect
                 items={sizeItems}
                 value={selectedSize}
-                onValueChange={(value) => {
-                  if (value) onSelectSize(value);
-                }}
-              >
-                <SelectTrigger
-                  aria-label="Select Sandbox Size"
-                  className="min-h-11 w-full bg-[var(--core-paper)] text-[13px] sm:min-h-9"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent alignItemWithTrigger={false}>
-                  <SelectGroup>
-                    {sizeItems.map((item) => (
-                      <SelectItem
-                        key={item.value}
-                        value={item.value}
-                        disabled={item.disabled}
-                      >
-                        {item.label}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
+                onValueChange={onSelectSize}
+                ariaLabel="Select Sandbox Size"
+              />
             </div>
 
             <div className="w-full sm:w-64">

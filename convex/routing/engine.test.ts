@@ -6,6 +6,8 @@ import {
   buildSizeUnsupportedDetails,
   computeRoutePreview,
   estimateCostForSeconds,
+  findSizeUnsupported,
+  requiresByokOnWebsite,
   selectCandidates,
   type RoutingPolicyConfig,
   type RoutingProviderSnapshot,
@@ -794,5 +796,42 @@ describe("Sandbox Size filtering, pricing, resources, and empty reasons", () => 
         { id: "boxd", sizes: ["small", "medium", "large", "xlarge"] },
       ],
     });
+
+    // findSizeUnsupported: pinned Provider, Race lanes, then the whole pool
+    expect(findSizeUnsupported({ pool: providers })).toBeNull();
+    expect(findSizeUnsupported({ pool: providers, size: "large" })).toBeNull();
+    const pinned = findSizeUnsupported({
+      pool: providers,
+      size: "large",
+      pinned: "blaxel",
+    });
+    expect(pinned?.message).toMatch(
+      /^Pinned provider ".+" does not support size "large"$/,
+    );
+    expect(pinned?.details).toEqual(
+      buildSizeUnsupportedDetails(providers, "large"),
+    );
+    expect(
+      findSizeUnsupported({
+        pool: providers,
+        size: "large",
+        pinned: ["instabox", "blaxel"],
+      })?.message,
+    ).toMatch(/^Provider ".+" does not support size "large"$/);
+    expect(findSizeUnsupported({ pool: providers, size: "xlarge" })).toEqual({
+      message: 'No configured providers support size "xlarge"',
+      details: buildSizeUnsupportedDetails(providers, "xlarge"),
+    });
+    expect(
+      findSizeUnsupported({
+        pool: providers,
+        size: "xlarge",
+        byokProviders: ["boxd"],
+      }),
+    ).toBeNull();
+
+    expect(requiresByokOnWebsite(undefined)).toBe(false);
+    expect(requiresByokOnWebsite("large")).toBe(false);
+    expect(requiresByokOnWebsite("xlarge")).toBe(true);
   });
 });

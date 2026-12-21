@@ -1,6 +1,7 @@
 import { KeyRoundIcon } from "lucide-react";
 import type { Doc } from "../../convex/_generated/dataModel";
 import type { ProviderSelection } from "@/components/QuickRunBar";
+import { SandboxSizeSelect } from "@/components/SandboxSizeSelect";
 import {
   Select,
   SelectContent,
@@ -118,35 +119,13 @@ export function LandingRunOptionsPanel({
           <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">
             Sandbox Size
           </span>
-          <Select
+          <SandboxSizeSelect
             items={sizeItems}
             value={selectedSize}
-            onValueChange={(value) => {
-              if (value) {
-                onSelectSize(value);
-              }
-            }}
-          >
-            <SelectTrigger
-              aria-label="Select Sandbox Size"
-              className="min-h-11 w-full rounded-[6px] border-[var(--core-line)] bg-background text-[13px] sm:min-h-9"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent alignItemWithTrigger={false}>
-              <SelectGroup>
-                {sizeItems.map((item) => (
-                  <SelectItem
-                    key={item.value}
-                    value={item.value}
-                    disabled={item.disabled}
-                  >
-                    {item.label}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
+            onValueChange={onSelectSize}
+            ariaLabel="Select Sandbox Size"
+            triggerClassName="rounded-[6px] border-[var(--core-line)]"
+          />
         </div>
 
         <div className="flex flex-col gap-1.5">

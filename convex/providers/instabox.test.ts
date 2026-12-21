@@ -213,7 +213,7 @@ describe("InstaBox adapter (Phase 2 Ticket 01)", () => {
     expect(createMachineMock.mock.calls.at(-1)?.[0]).not.toHaveProperty("size");
   });
 
-  it("classifies a create-time size rejection as infra for Run and Session", async () => {
+  it("keeps create errors unchanged with a size, since InstaBox sends no size", async () => {
     const createMachineMock = vi.fn(async () => {
       throw Object.assign(
         new Error("size is not allowed by the current plan"),
@@ -244,7 +244,7 @@ describe("InstaBox adapter (Phase 2 Ticket 01)", () => {
         { runId: "run_rejected", attemptNumber: 1, timeoutSeconds: 30, size },
         creds,
       ),
-    ).rejects.toMatchObject({ failureClass: "infra", status: 400 });
+    ).rejects.toMatchObject({ failureClass: "setup", status: 400 });
     await expect(
       adapter.createSessionSandbox!(
         {
@@ -256,7 +256,7 @@ describe("InstaBox adapter (Phase 2 Ticket 01)", () => {
         },
         creds,
       ),
-    ).rejects.toMatchObject({ failureClass: "infra", status: 400 });
+    ).rejects.toMatchObject({ failureClass: "setup", status: 400 });
   });
 
   it("falls back to Sandbox.create on 400 unknown_field and cleans up partial VM if connect fails", async () => {

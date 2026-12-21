@@ -42,15 +42,21 @@ import {
   type ProviderId,
   type SandboxSize,
 } from "./providers/adapter";
-import { PROVIDER_CATALOG, withCatalogPricing } from "./providers/registry";
-import { loadWorkspacePolicy, normalizePolicyChain } from "./routing";
+import { PROVIDER_CATALOG, withCatalogDescriptor } from "./providers/registry";
+import {
+  assertWebsiteSizeAllowed,
+  loadWorkspacePolicy,
+  normalizePolicyChain,
+  sizeUnsupportedError,
+} from "./routing";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
-  buildSizeUnsupportedDetails,
-  isProviderSizeSupported,
+  findSizeUnsupported,
   resolveProviderSizeEntry,
+  sameSize,
   selectCandidates,
+  toResources,
   type RoutingPolicyConfig,
 } from "./routing/engine";
 import {
@@ -143,35 +149,27 @@ async function planAndCreateRun(
   const byokSet = new Set(args.byokProviders ?? []);
   const workspaceKey = resolveWorkspaceKey(args.ownerId ?? null);
 
-  if (args.source === "ui" && args.size === "xlarge") {
-    if (
-      !args.isByok ||
-      byokSet.size === 0 ||
-      (args.pinnedProvider !== null && !byokSet.has(args.pinnedProvider))
-    ) {
-      throw new ConvexError({
-        code: "size_requires_byok",
-        message:
-          'Sandbox size "xlarge" requires BYOK credentials on the website',
-      });
-    }
-  }
-
   const [providers, storedPolicy, budgetExhaustedForReal] = await Promise.all([
     ctx.db
       .query("providers")
       .withIndex("by_providerId")
       .take(20)
-      .then(withCatalogPricing),
+      .then(withCatalogDescriptor),
     loadWorkspacePolicy(ctx, workspaceKey),
     readBudgetTrippedInMutation(ctx, now),
   ]);
 
-  const eligiblePool = args.isByok
-    ? providers.filter(
-        (p) => !isRealProvider(p.providerId) || byokSet.has(p.providerId),
-      )
-    : providers;
+  const eligiblePool = assertWebsiteSizeAllowed({
+    source: args.source,
+    size: args.size,
+    pool: args.isByok
+      ? providers.filter(
+          (p) => !isRealProvider(p.providerId) || byokSet.has(p.providerId),
+        )
+      : providers,
+    byokProviders: args.isByok ? args.byokProviders : undefined,
+    pinnedProvider: args.pinnedProvider,
+  });
 
   if (
     args.isByok &&
@@ -213,17 +211,17 @@ async function planAndCreateRun(
         retryAfterMs: msUntilNextUtcDay(now),
       });
     }
-    if (args.size && !isProviderSizeSupported(target, args.size)) {
-      throw new ConvexError({
-        code: "size_unsupported",
-        message: `Pinned provider "${target.name}" does not support size "${args.size}"`,
-        details: buildSizeUnsupportedDetails(
-          eligiblePool,
-          args.size,
-          args.byokProviders,
-        ),
-      });
-    }
+  }
+
+  const sizeUnsupported = findSizeUnsupported({
+    pool: eligiblePool,
+    size: args.size,
+    byokProviders: args.byokProviders,
+    pinned: args.pinnedProvider,
+    budgetExhaustedForReal,
+  });
+  if (sizeUnsupported) {
+    throw sizeUnsupportedError(sizeUnsupported);
   }
 
   const effectivePolicy: RoutingPolicyConfig = {
@@ -245,33 +243,6 @@ async function planAndCreateRun(
   });
 
   if (candidates.length === 0) {
-    if (args.size) {
-      const configured = eligiblePool.filter(
-        (p) => p.status !== "unconfigured" || byokSet.has(p.providerId),
-      );
-      const budgetAllowed = configured.filter(
-        (p) =>
-          !(
-            budgetExhaustedForReal &&
-            p.kind === "real" &&
-            !byokSet.has(p.providerId)
-          ),
-      );
-      const sizeMatched = budgetAllowed.filter((p) =>
-        isProviderSizeSupported(p, args.size),
-      );
-      if (budgetAllowed.length > 0 && sizeMatched.length === 0) {
-        throw new ConvexError({
-          code: "size_unsupported",
-          message: `No configured providers support size "${args.size}"`,
-          details: buildSizeUnsupportedDetails(
-            eligiblePool,
-            args.size,
-            args.byokProviders,
-          ),
-        });
-      }
-    }
     throw new ConvexError({
       code: "no_provider",
       message: "No healthy configured provider available for routing",
@@ -377,7 +348,10 @@ async function killRunInternal(
         (item) => item.id === attempt.providerId,
       );
       const sizeEntry = run.size
-        ? descriptor?.sizeTable.sizes[run.size]
+        ? (resolveProviderSizeEntry(
+            { providerId: attempt.providerId },
+            run.size,
+          ) ?? undefined)
         : undefined;
       const estimatedCost =
         attempt.costUsd > 0
@@ -628,7 +602,7 @@ export const internalSubmitSdkRun = internalMutation({
           ? await ctx.db.get("runs", existingRunId)
           : null;
         if (existingRunId && existingRun) {
-          if ((existingRun.size ?? undefined) !== (args.size ?? undefined)) {
+          if (!sameSize(existingRun.size, args.size)) {
             throw new ConvexError({
               code: "idempotency_conflict",
               message: `Idempotency key "${trimmedKey}" was already used with a different size`,
@@ -926,9 +900,7 @@ export const internalBeginAttempt = internalMutation({
       { providerId: args.providerId },
       run.size,
     );
-    const resources = sizeEntry
-      ? { vcpu: sizeEntry.vcpu, memoryGb: sizeEntry.memoryGb }
-      : undefined;
+    const resources = sizeEntry ? toResources(sizeEntry) : undefined;
 
     await ctx.db.patch("runs", args.runId, {
       status: "booting",
@@ -1420,7 +1392,10 @@ export const internalReapExpiredLease = internalMutation({
         (item) => item.id === attempt.providerId,
       );
       const sizeEntry = run?.size
-        ? descriptor?.sizeTable.sizes[run.size]
+        ? (resolveProviderSizeEntry(
+            { providerId: attempt.providerId },
+            run.size,
+          ) ?? undefined)
         : undefined;
       reapCostUsd =
         attempt.costUsd > 0

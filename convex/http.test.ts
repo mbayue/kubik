@@ -233,6 +233,7 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
         providers: [
           { id: "boxd", sizes: ["small", "medium", "large", "xlarge"] },
           { id: "instabox", sizes: ["small", "medium", "large"] },
+          { id: "luxor", sizes: ["small", "medium", "large", "xlarge"] },
         ],
       },
     });

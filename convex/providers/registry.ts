@@ -1,6 +1,7 @@
 import {
   isProviderConfiguredWithEnv,
   PROVIDER_CATALOG,
+  PROVIDER_CATALOG_BY_ID,
 } from "@kubik-dev/sdk/providers/catalog";
 import { env } from "../_generated/server";
 import type {
@@ -13,18 +14,14 @@ import type {
 
 export { PROVIDER_CATALOG };
 
-const CATALOG_BY_ID = new Map(
-  PROVIDER_CATALOG.map((descriptor) => [descriptor.id, descriptor]),
-);
-
 /** Replaces stored Provider row prices with the code catalog's prices, size tables, and image kinds. */
-export function withCatalogPricing<
+export function withCatalogDescriptor<
   T extends { providerId: ProviderId; hourlyUsd: number },
 >(
   rows: T[],
 ): Array<T & { imageKind?: ImageKind; sizeTable?: ProviderSizeTable }> {
   return rows.map((row) => {
-    const descriptor = CATALOG_BY_ID.get(row.providerId);
+    const descriptor = PROVIDER_CATALOG_BY_ID.get(row.providerId);
     return descriptor
       ? {
           ...row,

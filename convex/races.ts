@@ -26,13 +26,17 @@ import {
   type ResourceVisibility,
 } from "./ownership";
 import type { ProviderId, SandboxSize } from "./providers/adapter";
-import { upsertWorkspacePolicy } from "./routing";
+import {
+  assertWebsiteSizeAllowed,
+  sizeUnsupportedError,
+  upsertWorkspacePolicy,
+} from "./routing";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
-  buildSizeUnsupportedDetails,
-  isProviderSizeSupported,
+  findSizeUnsupported,
   resolveProviderSizeEntry,
+  toResources,
 } from "./routing/engine";
 import {
   providerIdValidator,
@@ -142,13 +146,6 @@ async function submitRaceCore(
     });
   }
 
-  if (args.source === "ui" && args.size === "xlarge") {
-    throw new ConvexError({
-      code: "size_requires_byok",
-      message: 'Sandbox size "xlarge" requires BYOK credentials on the website',
-    });
-  }
-
   const seededProviders = await ctx.db
     .query("providers")
     .withIndex("by_providerId")
@@ -172,15 +169,20 @@ async function submitRaceCore(
     return provider;
   });
 
-  const unsupportedLane = laneProviders.find(
-    (provider) => !isProviderSizeSupported(provider, args.size),
-  );
-  if (args.size && unsupportedLane) {
-    throw new ConvexError({
-      code: "size_unsupported",
-      message: `Provider "${unsupportedLane.name}" does not support size "${args.size}"`,
-      details: buildSizeUnsupportedDetails(laneProviders, args.size),
-    });
+  // Website Races always use shared keys, so no BYOK Provider is left for
+  // sizes above SHARED_KEY_MAX_SIZE.
+  assertWebsiteSizeAllowed({
+    source: args.source,
+    size: args.size,
+    pool: laneProviders,
+  });
+  const unsupportedLane = findSizeUnsupported({
+    pool: seededProviders,
+    size: args.size,
+    pinned: uniqueProviders,
+  });
+  if (unsupportedLane) {
+    throw sizeUnsupportedError(unsupportedLane);
   }
 
   const now = Date.now();
@@ -223,9 +225,7 @@ async function submitRaceCore(
       command,
       runtime: args.runtime,
       ...(args.size ? { size: args.size } : {}),
-      ...(sizeEntry
-        ? { resources: { vcpu: sizeEntry.vcpu, memoryGb: sizeEntry.memoryGb } }
-        : {}),
+      ...(sizeEntry ? { resources: toResources(sizeEntry) } : {}),
       policyUsed: "race",
       pinnedProvider: providerId,
       selectedProvider: providerId,

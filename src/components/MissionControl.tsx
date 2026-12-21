@@ -12,14 +12,6 @@ import {
 } from "@/components/AsyncStates";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   getActiveByokProviders,
@@ -51,6 +43,7 @@ import { ProviderFleetStrip } from "./ProviderFleetStrip";
 import { QuickRunBar, type ProviderSelection } from "./QuickRunBar";
 import { RoutingPolicyBar } from "./RoutingPolicyBar";
 import { RunExplanationButton, RunExplanationCard } from "./RunExplanation";
+import { SandboxSizeSelect } from "./SandboxSizeSelect";
 
 export interface MissionControlProps {
   byokCredentials: SessionByokCredentials;
@@ -485,34 +478,14 @@ export function MissionControl({
               </span>
             )}
             <div className="w-full sm:w-52">
-              <Select
+              <SandboxSizeSelect
                 items={demoSessionSizeItems}
                 value={demoSessionSize}
-                onValueChange={(value) => {
-                  if (value) setDemoSessionSize(value);
-                }}
+                onValueChange={setDemoSessionSize}
+                ariaLabel="Select demo Session size"
                 disabled={launchingDemoSession}
-              >
-                <SelectTrigger
-                  aria-label="Select demo Session size"
-                  className="min-h-11 w-full bg-[var(--core-paper)] font-sans text-[13px] sm:min-h-9"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent alignItemWithTrigger={false}>
-                  <SelectGroup>
-                    {demoSessionSizeItems.map((item) => (
-                      <SelectItem
-                        key={item.value}
-                        value={item.value}
-                        disabled={item.disabled}
-                      >
-                        {item.label}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
+                triggerClassName="font-sans"
+              />
             </div>
             <button
               type="button"

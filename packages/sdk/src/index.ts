@@ -126,6 +126,8 @@ export type { ProviderEnv } from "./providers/env.js";
 export {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
+  requiresByokOnWebsite,
+  SHARED_KEY_MAX_SIZE,
   type ProviderSupportedSizes,
   type SizeUnsupportedDetails,
 } from "./routing/engine.js";

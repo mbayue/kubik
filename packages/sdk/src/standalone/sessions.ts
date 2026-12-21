@@ -21,10 +21,11 @@ import {
 import { assertSafeSandboxPath } from "../providers/archive.js";
 import { raceCreateWithDeadline } from "../providers/deadline.js";
 import {
-  buildSizeUnsupportedDetails,
   computeRoutePreview,
-  isProviderSizeSupported,
+  findSizeUnsupported,
   resolveProviderSizeEntry,
+  sameSize,
+  toResources,
 } from "../routing/engine.js";
 import type {
   SessionAttachOptions,
@@ -55,6 +56,7 @@ import {
   assertValidSandboxSize,
   isTerminalSessionStatus,
   MAX_STORED_LOGS,
+  sizeUnsupportedError,
   type StandaloneState,
   type StoredSession,
 } from "./state.js";
@@ -367,7 +369,10 @@ export function createStandaloneSessionsNamespace(
             Date.now() - (stored.info.readyAt ?? stored.info.createdAt),
           );
           const requestedSizeEntry = stored.info.size
-            ? adapter.descriptor.sizeTable.sizes[stored.info.size]
+            ? (resolveProviderSizeEntry(
+                { providerId, sizeTable: adapter.descriptor.sizeTable },
+                stored.info.size,
+              ) ?? undefined)
             : undefined;
           const estimated = estimateRunCostUsd(
             adapter.descriptor,
@@ -1043,7 +1048,7 @@ export function createStandaloneSessionsNamespace(
           ? state.sessions.get(existingId)
           : undefined;
         if (existing) {
-          if ((existing.info.size ?? undefined) !== (opts.size ?? undefined)) {
+          if (!sameSize(existing.info.size, opts.size)) {
             throw new KubikError(
               409,
               "idempotency_conflict",
@@ -1079,28 +1084,14 @@ export function createStandaloneSessionsNamespace(
             .filter((p) => unlockedSet.has(p.providerId))
         : state.routingSnapshots();
 
-      if (opts.provider && opts.size) {
-        const target = routingSnapshots.find(
-          (p) => p.providerId === opts.provider,
-        );
-        if (
-          target &&
-          (target.status !== "unconfigured" ||
-            unlockedSet.has(opts.provider)) &&
-          !isProviderSizeSupported(target, opts.size)
-        ) {
-          throw new KubikError(
-            422,
-            "size_unsupported",
-            `Pinned provider "${target.name}" does not support size "${opts.size}"`,
-            false,
-            buildSizeUnsupportedDetails(
-              routingSnapshots,
-              opts.size,
-              hasSessionByok ? unlocked : undefined,
-            ),
-          );
-        }
+      const sizeUnsupported = findSizeUnsupported({
+        pool: routingSnapshots,
+        size: opts.size,
+        byokProviders: unlocked,
+        pinned: opts.provider ?? null,
+      });
+      if (sizeUnsupported) {
+        throw sizeUnsupportedError(sizeUnsupported);
       }
 
       const preview = computeRoutePreview({
@@ -1116,27 +1107,6 @@ export function createStandaloneSessionsNamespace(
       });
 
       if (preview.candidates.length === 0) {
-        if (opts.size) {
-          const configured = routingSnapshots.filter(
-            (p) => p.status !== "unconfigured" || unlockedSet.has(p.providerId),
-          );
-          if (
-            configured.length > 0 &&
-            !configured.some((p) => isProviderSizeSupported(p, opts.size))
-          ) {
-            throw new KubikError(
-              422,
-              "size_unsupported",
-              `No configured providers support size "${opts.size}"`,
-              false,
-              buildSizeUnsupportedDetails(
-                routingSnapshots,
-                opts.size,
-                hasSessionByok ? unlocked : undefined,
-              ),
-            );
-          }
-        }
         throw new KubikError(503, "no_eligible_provider", preview.reason, true);
       }
 
@@ -1216,18 +1186,14 @@ export function createStandaloneSessionsNamespace(
 
           const bootStartedAt = Date.now();
           const createFn = adapter.createSessionSandbox.bind(adapter);
-          const requestedSizeEntry = opts.size
-            ? adapter.descriptor.sizeTable.sizes[opts.size]
-            : undefined;
           const resolvedEntry = resolveProviderSizeEntry(
             { providerId, sizeTable: adapter.descriptor.sizeTable },
             opts.size,
           );
+          const requestedSizeEntry =
+            opts.size && resolvedEntry ? resolvedEntry : undefined;
           if (resolvedEntry) {
-            stored.info.resources = {
-              vcpu: resolvedEntry.vcpu,
-              memoryGb: resolvedEntry.memoryGb,
-            };
+            stored.info.resources = toResources(resolvedEntry);
           }
 
           try {

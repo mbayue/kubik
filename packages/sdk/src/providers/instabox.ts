@@ -1,6 +1,5 @@
 import {
   ProviderAdapterError,
-  reclassifySizeRejection,
   type DetachedPollOptions,
   type DetachedPollResult,
   type DetachedStartResult,
@@ -1050,11 +1049,7 @@ export function createInstaboxAdapter(
         if (createdMachineId) {
           await client.killById(createdMachineId).catch(() => {});
         }
-        throw reclassifySizeRejection(
-          "instabox",
-          classifyInstaboxError(error),
-          createdMachineId ? undefined : spec.size,
-        );
+        throw classifyInstaboxError(error);
       }
 
       return {
@@ -1223,11 +1218,7 @@ export function createInstaboxAdapter(
         if (createdMachineId) {
           await client.killById(createdMachineId).catch(() => {});
         }
-        throw reclassifySizeRejection(
-          "instabox",
-          classifyInstaboxError(error),
-          createdMachineId ? undefined : spec.size,
-        );
+        throw classifyInstaboxError(error);
       }
 
       return buildInstaboxSessionHandle(client, sandbox);

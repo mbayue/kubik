@@ -398,4 +398,63 @@ describe("Mission Control tracer bullet", () => {
       resources: { vcpu: 4, memoryGb: 16 },
     });
   });
+
+  it("fails over like Sessions when a candidate's adapter has no entry for the size", async () => {
+    const daytonaDesc = PROVIDER_CATALOG.find((p) => p.id === "daytona")!;
+    const { small, medium } = daytonaDesc.sizeTable.sizes;
+    let daytonaCreates = 0;
+    const boxdMock = createMockProviderAdapter("boxd", { configured: true });
+
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        adapters: {
+          daytona: {
+            descriptor: {
+              ...daytonaDesc,
+              sizeTable: { ...daytonaDesc.sizeTable, sizes: { small, medium } },
+            },
+            configured: () => true,
+            async create() {
+              daytonaCreates += 1;
+              throw new Error("daytona create must not run without a size");
+            },
+            async killByRef() {},
+          },
+          boxd: boxdMock.adapter,
+        },
+      }),
+    );
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const ownerSecret = "size-missing-entry-owner-1";
+    await t.mutation(api.routing.updateRoutingPolicy, {
+      strategy: "failover_chain",
+      chain: ["daytona", "boxd"],
+      quickFallbackMs: 2000,
+      ownerSecret,
+    });
+
+    const runId = await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      runtime: "bash",
+      size: "large",
+      ownerSecret,
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    const detail = await t.query(api.runs.getRunDetail, {
+      runId,
+      ownerSecret,
+    });
+    expect(daytonaCreates).toBe(0);
+    expect(boxdMock.createCalls).toBe(1);
+    expect(detail?.run.status).toBe("succeeded");
+    expect(detail?.run.selectedProvider).toBe("boxd");
+    expect(detail?.attempts[0]).toMatchObject({
+      providerId: "daytona",
+      status: "failed",
+      failureClass: "infra",
+    });
+  });
 });

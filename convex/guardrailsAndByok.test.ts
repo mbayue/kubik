@@ -1,4 +1,4 @@
-import { ConvexError, type Value } from "convex/values";
+import { ConvexError } from "convex/values";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -686,7 +686,15 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
       memoryGb: 32,
     });
 
-    // Website BYOK with only daytona (no xlarge) fails with size_unsupported listing only BYOK provider
+    // Website BYOK with only daytona (no xlarge) leaves no BYOK Provider for xlarge: 403 size_requires_byok
+    const previewDaytonaByok = await t.query(api.routing.getRoutePreview, {
+      size: "xlarge",
+      byokProviders: ["daytona"],
+      ownerSecret,
+    });
+    expect(previewDaytonaByok.providerId).toBeNull();
+    expect(previewDaytonaByok.reason).toBe(previewNoByok.reason);
+
     let daytonaOnlyErr: unknown;
     try {
       await t.action(api.byok.executeRunWithByok, {
@@ -700,14 +708,8 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
       daytonaOnlyErr = err;
     }
     expect(daytonaOnlyErr).toBeInstanceOf(ConvexError);
-    expect((daytonaOnlyErr as ConvexError<Value>).data).toEqual(
-      expect.objectContaining({
-        code: "size_unsupported",
-        details: {
-          size: "xlarge",
-          providers: [{ id: "daytona", sizes: ["small", "medium", "large"] }],
-        },
-      }),
+    expect((daytonaOnlyErr as ConvexError<{ code: string }>).data.code).toBe(
+      "size_requires_byok",
     );
 
     // Website BYOK pinning a non-BYOK provider for xlarge fails with size_requires_byok

@@ -4,9 +4,18 @@ import {
   type ProviderId,
   type SandboxResources,
   type SandboxSize,
-  type SizeTableEntry,
 } from "../../packages/sdk/src/providers/adapter";
-import { PROVIDER_CATALOG } from "../../packages/sdk/src/providers/catalog";
+import {
+  PROVIDER_CATALOG,
+  PROVIDER_CATALOG_BY_ID,
+} from "../../packages/sdk/src/providers/catalog";
+import {
+  getSupportedSizes,
+  isProviderSizeSupported,
+  requiresByokOnWebsite,
+  resolveProviderSizeEntry,
+  SHARED_KEY_MAX_SIZE,
+} from "../../packages/sdk/src/routing/engine";
 
 export type { SandboxSize };
 
@@ -17,18 +26,6 @@ export interface SizeSelectItem {
   label: string;
   value: SizeChoice;
   disabled: boolean;
-}
-
-/** Largest Sandbox Size website visitors can request on shared keys. */
-export const SHARED_KEY_MAX_SIZE: SandboxSize = "large";
-
-const CATALOG_BY_ID = new Map(
-  PROVIDER_CATALOG.map((descriptor) => [descriptor.id, descriptor]),
-);
-
-/** Turns a Size select value into the optional `size` argument (undefined for "default"). */
-export function toSizeArg(choice: SizeChoice): SandboxSize | undefined {
-  return choice === "default" ? undefined : choice;
 }
 
 /** Spreads `{ size }` into mutation or query args only when a size was chosen. */
@@ -44,10 +41,6 @@ function sizeOptionLabel(size: SandboxSize): string {
   return `${size} (${formatResources(SANDBOX_SIZE_MINIMUMS[size])})`;
 }
 
-function sizesUpTo(max: SandboxSize): SandboxSize[] {
-  return SANDBOX_SIZES.slice(0, SANDBOX_SIZES.indexOf(max) + 1);
-}
-
 /**
  * Size options for Runs (Mission Control and landing page). Shared keys reach
  * `large`; `xlarge` stays disabled with a "needs BYOK" hint until the visitor
@@ -57,9 +50,7 @@ export function buildRunSizeItems(hasByok: boolean): SizeSelectItem[] {
   return [
     { label: "Default size", value: "default", disabled: false },
     ...SANDBOX_SIZES.map((size) => {
-      const needsByok =
-        SANDBOX_SIZES.indexOf(size) >
-        SANDBOX_SIZES.indexOf(SHARED_KEY_MAX_SIZE);
+      const needsByok = requiresByokOnWebsite(size);
       return {
         label:
           needsByok && !hasByok
@@ -76,11 +67,13 @@ export function buildRunSizeItems(hasByok: boolean): SizeSelectItem[] {
 export function buildSharedSizeItems(): SizeSelectItem[] {
   return [
     { label: "Default size", value: "default", disabled: false },
-    ...sizesUpTo(SHARED_KEY_MAX_SIZE).map((size) => ({
-      label: sizeOptionLabel(size),
-      value: size,
-      disabled: false,
-    })),
+    ...SANDBOX_SIZES.filter((size) => !requiresByokOnWebsite(size)).map(
+      (size) => ({
+        label: sizeOptionLabel(size),
+        value: size,
+        disabled: false,
+      }),
+    ),
   ];
 }
 
@@ -92,40 +85,15 @@ export function resolveSizeChoice(
   const item = items.find((candidate) => candidate.value === choice);
   return item && !item.disabled ? choice : "default";
 }
-
-/** The catalog entry a Provider uses for a size, or its default entry when no size is given. */
-export function getProviderSizeEntry(
-  providerId: ProviderId,
-  size?: SandboxSize,
-): SizeTableEntry | undefined {
-  const table = CATALOG_BY_ID.get(providerId)?.sizeTable;
-  if (!table) return undefined;
-  return size === undefined ? table.default : table.sizes[size];
-}
-
-export function providerSupportsSize(
-  providerId: ProviderId,
-  size?: SandboxSize,
-): boolean {
-  return getProviderSizeEntry(providerId, size) !== undefined;
-}
-
-export function getProviderSupportedSizes(
-  providerId: ProviderId,
-): SandboxSize[] {
-  const sizes = CATALOG_BY_ID.get(providerId)?.sizeTable.sizes ?? {};
-  return SANDBOX_SIZES.filter((size) => sizes[size] !== undefined);
-}
-
 /**
  * The vCPU/GB range a Provider's size table covers, smallest to largest entry
  * (for example "1/2 – 8/16"). A Provider without sized entries shows its default.
  */
 export function formatProviderSizeRange(providerId: ProviderId): string | null {
-  const descriptor = CATALOG_BY_ID.get(providerId);
+  const descriptor = PROVIDER_CATALOG_BY_ID.get(providerId);
   if (!descriptor) return null;
-  const entries = getProviderSupportedSizes(providerId).flatMap((size) => {
-    const entry = descriptor.sizeTable.sizes[size];
+  const entries = getSupportedSizes(descriptor.sizeTable).flatMap((size) => {
+    const entry = resolveProviderSizeEntry({ providerId }, size);
     return entry ? [entry] : [];
   });
   const first = entries[0] ?? descriptor.sizeTable.default;
@@ -145,7 +113,10 @@ export function describePreviewSize(preview: {
   resources: SandboxResources | null;
 }): string | null {
   if (!preview.providerId || !preview.resources) return null;
-  const entry = getProviderSizeEntry(preview.providerId, preview.size);
+  const entry = resolveProviderSizeEntry(
+    { providerId: preview.providerId },
+    preview.size,
+  );
   const parts = [
     ...(preview.size ? [preview.size] : []),
     formatResources(preview.resources),
@@ -159,14 +130,16 @@ export function raceLaneSizeBlockReason(
   providerId: ProviderId,
   size?: SandboxSize,
 ): string | null {
-  if (size === undefined || providerSupportsSize(providerId, size)) {
+  if (isProviderSizeSupported({ providerId }, size)) {
     return null;
   }
   return `no ${size} size`;
 }
 
 function providerName(providerId: string): string {
-  return CATALOG_BY_ID.get(providerId as ProviderId)?.name ?? providerId;
+  return (
+    PROVIDER_CATALOG_BY_ID.get(providerId as ProviderId)?.name ?? providerId
+  );
 }
 
 function joinNames(names: string[]): string {
@@ -219,12 +192,11 @@ export function formatSubmitError(error: unknown, fallback: string): string {
       : `No configured Provider offers the ${size} size. Pick another size.`;
   }
   if (data?.code === "size_requires_byok") {
-    const byokSizes = SANDBOX_SIZES.slice(
-      SANDBOX_SIZES.indexOf(SHARED_KEY_MAX_SIZE) + 1,
-    );
-    const size = byokSizes[0] ?? "xlarge";
-    const names = PROVIDER_CATALOG.filter(
-      (descriptor) => descriptor.sizeTable.sizes[size] !== undefined,
+    const size =
+      SANDBOX_SIZES.find(requiresByokOnWebsite) ??
+      SANDBOX_SIZES[SANDBOX_SIZES.length - 1];
+    const names = PROVIDER_CATALOG.filter((descriptor) =>
+      isProviderSizeSupported({ providerId: descriptor.id }, size),
     ).map((descriptor) => descriptor.name);
     const keysFor = names.length > 0 ? ` for ${joinNames(names)}` : "";
     return `The ${size} size needs your own Provider keys on the website. Add BYOK keys${keysFor}, or pick ${SHARED_KEY_MAX_SIZE} or smaller.`;
