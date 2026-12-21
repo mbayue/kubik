@@ -120,7 +120,8 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
     const t = createKubikConvexTest();
     await t.mutation(internal.providers.seedProviders, {});
 
-    for (let i = 0; i < 10; i++) {
+    // Runs without a workspace owner share the "shared:ui" bucket (5/min).
+    for (let i = 0; i < 5; i++) {
       await t.mutation(api.runs.submitRun, {
         command: `echo burst-${i}`,
         providerId: "daytona",
@@ -131,7 +132,7 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
     let rateError: unknown;
     try {
       await t.mutation(api.runs.submitRun, {
-        command: "echo burst-11",
+        command: "echo burst-6",
         providerId: "daytona",
         runtime: "bash",
       });
@@ -413,7 +414,7 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
     });
     expect(isolatedKey.rawKey.startsWith("kbk_")).toBe(true);
 
-    // Drive 20 real-provider SDK runs split across 3 distinct API keys (10 + 10 = 20 global capacity)
+    // Drive 60 real-provider SDK runs split across 6 distinct API keys (6 x 10 = 60 global capacity)
     setProviderRegistryForTests({
       ...base,
       daytona: {
@@ -423,30 +424,23 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
     });
     await t.mutation(internal.providers.seedProviders, {});
 
-    for (let i = 0; i < 10; i++) {
-      await t.mutation(internal.runs.internalSubmitSdkRun, {
-        apiKeyId: keys[0],
-        ownerId: "anon:byok-test",
-        command: `echo a-${i}`,
-        runtime: "bash",
-        providerId: "daytona",
-      });
-    }
-    for (let i = 0; i < 10; i++) {
-      await t.mutation(internal.runs.internalSubmitSdkRun, {
-        apiKeyId: keys[1],
-        ownerId: "anon:byok-test",
-        command: `echo b-${i}`,
-        runtime: "bash",
-        providerId: "daytona",
-      });
+    for (let k = 0; k < 6; k++) {
+      for (let i = 0; i < 10; i++) {
+        await t.mutation(internal.runs.internalSubmitSdkRun, {
+          apiKeyId: keys[k],
+          ownerId: "anon:byok-test",
+          command: `echo k${k}-${i}`,
+          runtime: "bash",
+          providerId: "daytona",
+        });
+      }
     }
 
-    // Key 3 has never run a single request, yet global 20/min ceiling blocks it
+    // Key 7 has never run a single request, yet global 60/min ceiling blocks it
     let globalLimitErr: unknown;
     try {
       await t.mutation(internal.runs.internalSubmitSdkRun, {
-        apiKeyId: keys[2],
+        apiKeyId: keys[6],
         ownerId: "anon:byok-test",
         command: "echo c-0",
         runtime: "bash",

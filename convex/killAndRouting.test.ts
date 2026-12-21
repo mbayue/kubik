@@ -546,11 +546,14 @@ describe("Ticket 03: Routing Policy, Failover, Cooldown, and Route Preview", () 
     });
     expect(previewAfterReset.providerId).toBe("blaxel");
 
-    // Trigger 2 failures again, then verify scheduled internalClearCooldown recovers at +60s
+    // Trigger 2 failures again, then verify scheduled internalClearCooldown recovers at +60s.
+    // Each failing Run spends 2 Attempts of its visitor's 5/min bucket, so a
+    // second visitor submits these.
+    const secondOwnerSecret = "routing-test-owner-secret-4-second";
     await t.mutation(api.runs.submitRun, {
       command: "uname -a",
       runtime: "bash",
-      ownerSecret,
+      ownerSecret: secondOwnerSecret,
     });
     vi.advanceTimersByTime(100);
     await t.finishInProgressScheduledFunctions();
@@ -558,7 +561,7 @@ describe("Ticket 03: Routing Policy, Failover, Cooldown, and Route Preview", () 
     await t.mutation(api.runs.submitRun, {
       command: "uname -a",
       runtime: "bash",
-      ownerSecret,
+      ownerSecret: secondOwnerSecret,
     });
     vi.advanceTimersByTime(100);
     await t.finishInProgressScheduledFunctions();

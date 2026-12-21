@@ -11,6 +11,7 @@ import {
 } from "./_generated/server";
 import {
   clampSessionTtlSeconds,
+  demoSessionRateKey,
   enforceSessionRealGuardrails,
   getSessionDailyBudgetCapUsd,
   getSessionMaxTtlSeconds,
@@ -400,7 +401,7 @@ async function planAndCreateSessionInternal(
     const scopeKey = args.apiKeyId
       ? `sdk:${args.apiKeyId}`
       : isDemoUi
-        ? "shared:ui:demo"
+        ? demoSessionRateKey(args.ownerId)
         : (args.ownerId ?? "shared:ui");
     await enforceSessionRealGuardrails(ctx, { now, scopeKey, isDemoUi });
   }
@@ -542,7 +543,7 @@ export const internalMarkSessionBooting = internalMutation({
         const scopeKey = session.apiKeyId
           ? `sdk:${session.apiKeyId}`
           : isDemoUi
-            ? "shared:ui:demo"
+            ? demoSessionRateKey(session.ownerId)
             : (session.ownerId ?? "shared:ui");
         await enforceSessionRealGuardrails(ctx, {
           now,

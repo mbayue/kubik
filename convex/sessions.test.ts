@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "./_generated/api";
-import { clampSessionTtlSeconds } from "./guardrails";
+import type { Id } from "./_generated/dataModel";
+import {
+  clampSessionTtlSeconds,
+  DEMO_SESSIONS_PER_VISITOR_PER_DAY,
+  MAX_ACTIVE_DEMO_SESSIONS,
+  recordRealSessionSpend,
+} from "./guardrails";
 import { sha256Hex } from "./ownership";
 import { packSessionOutputChunks } from "./sessions";
 import {
@@ -29,6 +35,50 @@ function createTestRegistry(
     configured: ["blaxel", "instabox"],
     adapters: overrides,
   });
+}
+
+type KubikTest = ReturnType<typeof createKubikConvexTest>;
+
+const RATE_LIMITED = {
+  data: expect.objectContaining({ code: "rate_limited" }),
+};
+const CONCURRENCY_LIMITED = {
+  data: expect.objectContaining({ code: "concurrency_limit" }),
+};
+
+function demoVisitorSecret(name: string): string {
+  return `demo-${name}-owner-secret-0001`;
+}
+
+async function launchAndKillDemo(
+  t: KubikTest,
+  ownerSecret: string,
+): Promise<void> {
+  const sessionId = await t.mutation(api.sessions.launchDemoSession, {
+    ownerSecret,
+  });
+  await t.mutation(api.sessions.killSession, { sessionId, ownerSecret });
+  vi.advanceTimersByTime(100);
+  await t.finishInProgressScheduledFunctions();
+}
+
+function createOperatorSessionWithKey(t: KubikTest, apiKeyId: Id<"apiKeys">) {
+  return t.mutation(internal.sessions.internalPlanAndCreateSession, {
+    source: "sdk",
+    ownerId: "operator",
+    apiKeyId,
+    visibility: "private",
+    providerId: "instabox",
+    isByok: false,
+    demoOnly: false,
+  });
+}
+
+async function createOperatorSession(t: KubikTest, keyName: string) {
+  const opsKey = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+    name: keyName,
+  });
+  return await createOperatorSessionWithKey(t, opsKey.apiKeyId);
 }
 
 describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settlement (Tickets 03-04)", () => {
@@ -143,13 +193,15 @@ describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settle
     const t = createKubikConvexTest();
     await t.mutation(internal.providers.seedProviders, {});
 
-    // Boot 3 active real sessions (DEFAULT_MAX_ACTIVE_REAL_SESSIONS = 3)
+    // Boot 6 active real sessions (DEFAULT_MAX_ACTIVE_REAL_SESSIONS = 6).
+    // Distinct owners keep each under its 3/min per-scope Session rate limit.
     const createdIds = [];
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 6; i++) {
       const plan = await t.mutation(
         internal.sessions.internalPlanAndCreateSession,
         {
           source: "sdk",
+          ownerId: `operator-max-active-${i}`,
           providerId: "instabox",
           isByok: false,
           demoOnly: false,
@@ -158,7 +210,7 @@ describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settle
       createdIds.push(plan.sessionId);
     }
 
-    // 4th real session is rejected with concurrency_limit
+    // 7th real session is rejected with concurrency_limit
     await expect(
       t.mutation(internal.sessions.internalPlanAndCreateSession, {
         source: "sdk",
@@ -949,95 +1001,174 @@ describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settle
     }
   });
 
-  it("enforces shared:ui:demo rate limit across rotating secrets without starving operator sessions", async () => {
+  it("rate-limits UI demo Sessions per visitor without starving other visitors or operator sessions", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-16T13:00:00.000Z"));
     const t = createKubikConvexTest();
     await t.mutation(internal.providers.seedProviders, {});
 
-    const s1 = await t.mutation(api.sessions.launchDemoSession, {
-      ownerSecret: "demo-rate-limit-owner-secret-1",
-    });
-    await t.mutation(api.sessions.killSession, {
-      sessionId: s1,
-      ownerSecret: "demo-rate-limit-owner-secret-1",
-    });
-    vi.advanceTimersByTime(100);
-    await t.finishInProgressScheduledFunctions();
+    const visitorA = demoVisitorSecret("rate-a");
+    for (let i = 0; i < 2; i++) {
+      await launchAndKillDemo(t, visitorA);
+    }
 
-    const s2 = await t.mutation(api.sessions.launchDemoSession, {
-      ownerSecret: "demo-rate-limit-owner-secret-2",
-    });
-    await t.mutation(api.sessions.killSession, {
-      sessionId: s2,
-      ownerSecret: "demo-rate-limit-owner-secret-2",
-    });
-    vi.advanceTimersByTime(100);
-    await t.finishInProgressScheduledFunctions();
+    // 3rd demo for the same visitor inside the minute hits the 2/min bucket.
+    await expect(
+      t.mutation(api.sessions.launchDemoSession, { ownerSecret: visitorA }),
+    ).rejects.toMatchObject(RATE_LIMITED);
 
+    // Another visitor has their own bucket.
     await expect(
       t.mutation(api.sessions.launchDemoSession, {
-        ownerSecret: "demo-rate-limit-owner-secret-3",
+        ownerSecret: demoVisitorSecret("rate-b"),
       }),
-    ).rejects.toMatchObject({
-      data: expect.objectContaining({ code: "rate_limited" }),
-    });
+    ).resolves.toBeDefined();
 
     // Operator sessions still have reserved pool & separate sdk: rate bucket
-    const opsKey = await t.mutation(internal.apiKeys.internalCreateApiKey, {
-      name: "ops-reserved-pool-test",
-    });
-    const opsPlan = await t.mutation(
-      internal.sessions.internalPlanAndCreateSession,
-      {
-        source: "sdk",
-        ownerId: "operator",
-        apiKeyId: opsKey.apiKeyId,
-        visibility: "private",
-        providerId: "instabox",
-        isByok: false,
-        demoOnly: false,
-      },
+    await expect(createOperatorSession(t, "ops-rate-test")).resolves.toEqual(
+      expect.objectContaining({ sessionId: expect.anything() }),
     );
-    expect(opsPlan.sessionId).toBeDefined();
 
     await t.finishAllScheduledFunctions(vi.runAllTimers);
   });
 
-  it("caps UI demo concurrency below operator slots", async () => {
+  it("limits each visitor to 3 UI demo Sessions per UTC day", async () => {
+    vi.useFakeTimers();
+    const start = Date.parse("2026-12-16T13:05:00.000Z");
+    vi.setSystemTime(start);
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    const visitorA = demoVisitorSecret("daily-a");
+    for (let i = 0; i < DEMO_SESSIONS_PER_VISITOR_PER_DAY; i++) {
+      // Step past the per-minute bucket so only the daily cap can trip.
+      vi.setSystemTime(start + i * 61_000);
+      await launchAndKillDemo(t, visitorA);
+    }
+
+    vi.setSystemTime(start + DEMO_SESSIONS_PER_VISITOR_PER_DAY * 61_000);
+    await expect(
+      t.mutation(api.sessions.launchDemoSession, { ownerSecret: visitorA }),
+    ).rejects.toMatchObject({
+      data: expect.objectContaining({
+        code: "rate_limited",
+        message: expect.stringContaining("Daily"),
+      }),
+    });
+    await expect(
+      t.mutation(api.sessions.launchDemoSession, {
+        ownerSecret: demoVisitorSecret("daily-b"),
+      }),
+    ).resolves.toBeDefined();
+
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+  });
+
+  it("allows 3 active UI demo Sessions and refuses the 4th while operator sessions still start", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-16T13:10:00.000Z"));
     const t = createKubikConvexTest();
     await t.mutation(internal.providers.seedProviders, {});
 
-    await t.mutation(api.sessions.launchDemoSession, {
-      ownerSecret: "demo-conc-secret-1-aaaa",
-    });
+    for (let i = 0; i < MAX_ACTIVE_DEMO_SESSIONS; i++) {
+      await t.mutation(api.sessions.launchDemoSession, {
+        ownerSecret: demoVisitorSecret(`conc-${i}`),
+      });
+    }
 
     await expect(
       t.mutation(api.sessions.launchDemoSession, {
-        ownerSecret: "demo-conc-secret-2-bbbb",
+        ownerSecret: demoVisitorSecret("conc-4th"),
+      }),
+    ).rejects.toMatchObject(CONCURRENCY_LIMITED);
+
+    await expect(
+      createOperatorSession(t, "ops-conc-slot-test"),
+    ).resolves.toEqual(
+      expect.objectContaining({ sessionId: expect.anything() }),
+    );
+
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+  });
+
+  it("never lets UI demo Sessions take the reserved last MAX_ACTIVE_REAL_SESSIONS slot", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-16T13:15:00.000Z"));
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    // 3 operator + 2 demo Sessions leave exactly the reserved slot of 6 free.
+    const opsKey = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "ops-reserved-fill",
+    });
+    for (let i = 0; i < 3; i++) {
+      await createOperatorSessionWithKey(t, opsKey.apiKeyId);
+    }
+    for (let i = 0; i < 2; i++) {
+      await t.mutation(api.sessions.launchDemoSession, {
+        ownerSecret: demoVisitorSecret(`reserved-${i}`),
+      });
+    }
+
+    // Under the 3-demo cap, but the only free slot is the reserved one.
+    await expect(
+      t.mutation(api.sessions.launchDemoSession, {
+        ownerSecret: demoVisitorSecret("reserved-3rd"),
+      }),
+    ).rejects.toMatchObject(CONCURRENCY_LIMITED);
+
+    // An operator Session takes the reserved slot, then the pool is full.
+    await expect(
+      createOperatorSession(t, "ops-reserved-last"),
+    ).resolves.toEqual(
+      expect.objectContaining({ sessionId: expect.anything() }),
+    );
+    await expect(
+      createOperatorSession(t, "ops-reserved-over"),
+    ).rejects.toMatchObject(CONCURRENCY_LIMITED);
+
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+  });
+
+  it("caps UI demo Session spend at $2.00/day while operator sessions continue", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-16T13:20:00.000Z"));
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    const recordDemoSpend = (costUsd: number) =>
+      t.run(async (ctx) => {
+        await recordRealSessionSpend(ctx, {
+          costUsd,
+          now: Date.now(),
+          isDemoUi: true,
+        });
+      });
+
+    // $1.99 of demo spend is under the cap, so a demo still launches.
+    await recordDemoSpend(1.99);
+    await expect(
+      t.mutation(api.sessions.launchDemoSession, {
+        ownerSecret: demoVisitorSecret("cap-a"),
+      }),
+    ).resolves.toBeDefined();
+
+    await recordDemoSpend(0.01);
+    await expect(
+      t.mutation(api.sessions.launchDemoSession, {
+        ownerSecret: demoVisitorSecret("cap-b"),
       }),
     ).rejects.toMatchObject({
-      data: expect.objectContaining({ code: "concurrency_limit" }),
+      data: expect.objectContaining({
+        code: "budget_exceeded",
+        message: expect.stringContaining("$2.00/day"),
+      }),
     });
 
-    const opsKey = await t.mutation(internal.apiKeys.internalCreateApiKey, {
-      name: "ops-conc-slot-test",
-    });
-    const opsPlan = await t.mutation(
-      internal.sessions.internalPlanAndCreateSession,
-      {
-        source: "sdk",
-        ownerId: "operator",
-        apiKeyId: opsKey.apiKeyId,
-        visibility: "private",
-        providerId: "instabox",
-        isByok: false,
-        demoOnly: false,
-      },
+    // The $5.00 Sessions cap is not reached, so operator sessions still start.
+    await expect(createOperatorSession(t, "ops-demo-cap")).resolves.toEqual(
+      expect.objectContaining({ sessionId: expect.anything() }),
     );
-    expect(opsPlan.sessionId).toBeDefined();
 
     await t.finishAllScheduledFunctions(vi.runAllTimers);
   });
