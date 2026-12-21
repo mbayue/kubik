@@ -76,7 +76,7 @@ export function makeProviderInfo(
     inCooldown: false,
     cooldownUntil: null,
     faultMode: "none",
-    capabilities: ["ports", "pause", "custom-image", "background"],
+    capabilities: ["ports", "pause", "background"],
     ...overrides,
   };
 }

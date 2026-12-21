@@ -38,7 +38,7 @@ import {
 } from "./ownership";
 import { recordProviderAttemptOutcome } from "./providers";
 import { estimateRunCostUsd, type ProviderId } from "./providers/adapter";
-import { PROVIDER_CATALOG } from "./providers/registry";
+import { PROVIDER_CATALOG, withCatalogPricing } from "./providers/registry";
 import { loadWorkspacePolicy, normalizePolicyChain } from "./routing";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
@@ -135,7 +135,11 @@ async function planAndCreateRun(
   const workspaceKey = resolveWorkspaceKey(args.ownerId ?? null);
 
   const [providers, storedPolicy, budgetExhaustedForReal] = await Promise.all([
-    ctx.db.query("providers").withIndex("by_providerId").take(20),
+    ctx.db
+      .query("providers")
+      .withIndex("by_providerId")
+      .take(20)
+      .then(withCatalogPricing),
     loadWorkspacePolicy(ctx, workspaceKey),
     readBudgetTrippedInMutation(ctx, now),
   ]);

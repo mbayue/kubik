@@ -15,6 +15,7 @@ import {
   resolveWorkspaceKey,
 } from "./ownership";
 import type { ProviderId } from "./providers/adapter";
+import { withCatalogPricing } from "./providers/registry";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
@@ -189,7 +190,11 @@ async function computeWorkspaceRoutePreview(
   },
 ) {
   const [providers, storedPolicy, budgetExhaustedForReal] = await Promise.all([
-    ctx.db.query("providers").withIndex("by_providerId").take(20),
+    ctx.db
+      .query("providers")
+      .withIndex("by_providerId")
+      .take(20)
+      .then(withCatalogPricing),
     loadWorkspacePolicy(ctx, args.workspaceKey),
     readBudgetTrippedInQuery(ctx, args.dayKey),
   ]);

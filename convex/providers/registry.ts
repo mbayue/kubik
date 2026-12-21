@@ -11,6 +11,22 @@ import type {
 
 export { PROVIDER_CATALOG };
 
+const CATALOG_BY_ID = new Map(
+  PROVIDER_CATALOG.map((descriptor) => [descriptor.id, descriptor]),
+);
+
+/** Replaces stored Provider row prices with the code catalog's default-entry price. */
+export function withCatalogPricing<
+  T extends { providerId: ProviderId; hourlyUsd: number },
+>(rows: T[]): T[] {
+  return rows.map((row) => {
+    const descriptor = CATALOG_BY_ID.get(row.providerId);
+    return descriptor
+      ? { ...row, hourlyUsd: descriptor.sizeTable.default.hourlyUsd }
+      : row;
+  });
+}
+
 let testOverrideRegistry: ProviderRegistry | null = null;
 
 export function setProviderRegistryForTests(registry: ProviderRegistry): void {

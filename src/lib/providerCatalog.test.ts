@@ -1,0 +1,118 @@
+// @vitest-environment node
+import { describe, expect, it } from "vitest";
+import {
+  findProviderCatalogProblems,
+  PROVIDER_CATALOG,
+  SANDBOX_SIZE_MINIMUMS,
+  SANDBOX_SIZES,
+  type ProviderDescriptor,
+} from "../../packages/sdk/src/index";
+
+const daytona = PROVIDER_CATALOG.find((provider) => provider.id === "daytona")!;
+
+describe("Provider catalog check", () => {
+  it("lists Sandbox Sizes smallest first with their minimums", () => {
+    expect(SANDBOX_SIZES).toEqual(["small", "medium", "large", "xlarge"]);
+    expect(SANDBOX_SIZE_MINIMUMS).toEqual({
+      small: { vcpu: 1, memoryGb: 2 },
+      medium: { vcpu: 2, memoryGb: 4 },
+      large: { vcpu: 4, memoryGb: 8 },
+      xlarge: { vcpu: 8, memoryGb: 16 },
+    });
+  });
+
+  it.each(PROVIDER_CATALOG.map((provider) => [provider.id, provider] as const))(
+    "%s declares a valid size table and image kind",
+    (_id, provider) => {
+      expect(findProviderCatalogProblems(provider)).toEqual([]);
+    },
+  );
+
+  it("keeps today's default sizes and prices as each Provider's default entry", () => {
+    const defaults = Object.fromEntries(
+      PROVIDER_CATALOG.map((provider) => [
+        provider.id,
+        {
+          vcpu: provider.sizeTable.default.vcpu,
+          memoryGb: provider.sizeTable.default.memoryGb,
+          hourlyUsd: provider.sizeTable.default.hourlyUsd,
+        },
+      ]),
+    );
+    expect(defaults).toEqual({
+      daytona: { vcpu: 1, memoryGb: 1, hourlyUsd: 0.0666 },
+      blaxel: { vcpu: 1, memoryGb: 2, hourlyUsd: 0.083 },
+      instabox: { vcpu: 4, memoryGb: 8, hourlyUsd: 0.034 },
+      boxd: { vcpu: 2, memoryGb: 8, hourlyUsd: 0.206 },
+      luxor: { vcpu: 1, memoryGb: 1, hourlyUsd: 0.0666 },
+    });
+    for (const provider of PROVIDER_CATALOG) {
+      expect(provider.defaultSize).toEqual({
+        vcpu: provider.sizeTable.default.vcpu,
+        memoryGb: provider.sizeTable.default.memoryGb,
+      });
+      expect(provider.pricing.hourlyUsd).toBe(
+        provider.sizeTable.default.hourlyUsd,
+      );
+    }
+  });
+
+  it("declares image kinds and no longer claims custom-image", () => {
+    const imageKinds = Object.fromEntries(
+      PROVIDER_CATALOG.map((provider) => [provider.id, provider.imageKind]),
+    );
+    expect(imageKinds).toEqual({
+      daytona: "none",
+      blaxel: "none",
+      instabox: "provider-template",
+      boxd: "none",
+      luxor: "provider-template",
+    });
+    for (const provider of PROVIDER_CATALOG) {
+      expect(provider.capabilities as string[]).not.toContain("custom-image");
+    }
+  });
+
+  it("supports no Sandbox Size until a live probe measures it", () => {
+    for (const provider of PROVIDER_CATALOG) {
+      expect(provider.sizeTable.sizes).toEqual({});
+    }
+  });
+
+  it("reports every problem in a deliberately bad entry", () => {
+    const bad = {
+      ...daytona,
+      imageKind: undefined,
+      sizeTable: {
+        default: { vcpu: 1, memoryGb: 1, hourlyUsd: 0, probedAt: "yesterday" },
+        sizes: {
+          large: {
+            vcpu: 2,
+            memoryGb: 8,
+            hourlyUsd: 0.1,
+            probedAt: "2026-02-30",
+          },
+        },
+      },
+    } as unknown as ProviderDescriptor;
+
+    expect(findProviderCatalogProblems(bad)).toEqual([
+      "daytona: image kind is not declared",
+      "daytona: default entry price must be positive",
+      'daytona: default entry probe date "yesterday" is not a valid ISO date',
+      "daytona: large entry gives 2 vCPU / 8 GB, below the 4 vCPU / 8 GB minimum",
+      'daytona: large entry probe date "2026-02-30" is not a valid ISO date',
+    ]);
+  });
+
+  it("reports a missing default entry", () => {
+    const bad = {
+      ...daytona,
+      sizeTable: { sizes: {} },
+    } as unknown as ProviderDescriptor;
+
+    expect(findProviderCatalogProblems(bad)).toEqual([
+      "daytona: default entry is missing",
+    ]);
+  });
+});

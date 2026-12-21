@@ -72,13 +72,13 @@ flowchart LR
 
 Kubik ships zero runtime simulators; every Run, Race, and Session executes on live cloud infrastructure behind `SandboxProviderAdapter`:
 
-| Provider ID | Official SDK             | Default VM    | Rate & Billing Model      | Capabilities                                          | Adapter                                       |
-| ----------- | ------------------------ | ------------- | ------------------------- | ----------------------------------------------------- | --------------------------------------------- |
-| `daytona`   | `@daytonaio/sdk`         | 1 vCPU / 1 GB | `$0.0666/hr` (allocated)  | `ports`, `pause`, `custom-image`, `background`        | [`daytona.ts`](convex/providers/daytona.ts)   |
-| `blaxel`    | `@blaxel/core`           | 1 vCPU / 2 GB | `$0.0830/hr` (allocated)  | `ports`, `custom-image`, `background`                 | [`blaxel.ts`](convex/providers/blaxel.ts)     |
-| `instabox`  | `@insforge/instabox-sdk` | 4 vCPU / 8 GB | `$0.0340/hr` (allocated)  | `ports`, `pause`, `background`, `custom-image`, `gpu` | [`instabox.ts`](convex/providers/instabox.ts) |
-| `boxd`      | `@boxd-sh/sdk`           | 2 vCPU / 8 GB | `$0.2060/hr` (active-cpu) | `ports`, `pause`, `background`, `custom-image`        | [`boxd.ts`](convex/providers/boxd.ts)         |
-| `luxor`     | `@luxorai/sandbox`       | 1 vCPU / 1 GB | `$0.0666/hr` (allocated)  | `pause`, `background`, `custom-image`                 | [`luxor.ts`](convex/providers/luxor.ts)       |
+| Provider ID | Official SDK             | Default VM    | Rate & Billing Model      | Capabilities                          | Adapter                                       |
+| ----------- | ------------------------ | ------------- | ------------------------- | ------------------------------------- | --------------------------------------------- |
+| `daytona`   | `@daytonaio/sdk`         | 1 vCPU / 1 GB | `$0.0666/hr` (allocated)  | `ports`, `pause`, `background`        | [`daytona.ts`](convex/providers/daytona.ts)   |
+| `blaxel`    | `@blaxel/core`           | 1 vCPU / 2 GB | `$0.0830/hr` (allocated)  | `ports`, `background`                 | [`blaxel.ts`](convex/providers/blaxel.ts)     |
+| `instabox`  | `@insforge/instabox-sdk` | 4 vCPU / 8 GB | `$0.0340/hr` (allocated)  | `ports`, `pause`, `background`, `gpu` | [`instabox.ts`](convex/providers/instabox.ts) |
+| `boxd`      | `@boxd-sh/sdk`           | 2 vCPU / 8 GB | `$0.2060/hr` (active-cpu) | `ports`, `pause`, `background`        | [`boxd.ts`](convex/providers/boxd.ts)         |
+| `luxor`     | `@luxorai/sandbox`       | 1 vCPU / 1 GB | `$0.0666/hr` (allocated)  | `pause`, `background`                 | [`luxor.ts`](convex/providers/luxor.ts)       |
 
 A Luxor workspace that has never purchased credits can only reach common developer services, so commands that download from other hosts fail there.
 

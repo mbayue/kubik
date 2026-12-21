@@ -94,24 +94,33 @@ export {
 
 export {
   ProviderAdapterError,
+  SANDBOX_SIZE_MINIMUMS,
+  SANDBOX_SIZES,
   type Capability,
   type DetachedPollOptions,
   type DetachedPollResult,
   type DetachedStartResult,
   type ExecOptions,
   type ExecResult,
+  type ImageKind,
   type ProviderCredentials,
   type ProviderDescriptor,
   type ProviderRegistry,
+  type ProviderSizeTable,
   type ProviderUsageSummary,
   type SandboxCreateSpec,
   type SandboxHandle,
   type SandboxProviderAdapter,
+  type SandboxSize,
   type SessionCreateSpec,
   type SessionExecOptions as ProviderSessionExecOptions,
   type SessionSandboxHandle,
+  type SizeTableEntry,
 } from "./providers/adapter.js";
-export { PROVIDER_CATALOG } from "./providers/catalog.js";
+export {
+  findProviderCatalogProblems,
+  PROVIDER_CATALOG,
+} from "./providers/catalog.js";
 export type { ProviderEnv } from "./providers/env.js";
 export {
   DEFAULT_QUICK_FALLBACK_MS,

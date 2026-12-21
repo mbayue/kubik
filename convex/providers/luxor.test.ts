@@ -40,7 +40,17 @@ describe("Luxor registration", () => {
       id: "luxor",
       name: "Luxor",
       kind: "real",
-      capabilities: ["pause", "background", "custom-image"],
+      capabilities: ["pause", "background"],
+      imageKind: "provider-template",
+      sizeTable: {
+        default: {
+          vcpu: 1,
+          memoryGb: 1,
+          hourlyUsd: 0.0666,
+          probedAt: "2026-12-20",
+        },
+        sizes: {},
+      },
       pricing: {
         vcpuHourUsd: 0.0504,
         gbHourUsd: 0.0162,

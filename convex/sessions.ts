@@ -42,6 +42,7 @@ import {
 } from "./ownership";
 import { recordProviderAttemptOutcome } from "./providers";
 import type { ProviderId } from "./providers/adapter";
+import { withCatalogPricing } from "./providers/registry";
 import { loadWorkspacePolicy, normalizePolicyChain } from "./routing";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
@@ -328,7 +329,11 @@ async function planAndCreateSessionInternal(
 
   const workspaceKey = resolveWorkspaceKey(args.ownerId ?? null);
   const [providers, storedPolicy, budgetExhaustedForReal] = await Promise.all([
-    ctx.db.query("providers").withIndex("by_providerId").take(20),
+    ctx.db
+      .query("providers")
+      .withIndex("by_providerId")
+      .take(20)
+      .then(withCatalogPricing),
     loadWorkspacePolicy(ctx, workspaceKey),
     readSessionBudgetTrippedInMutation(ctx, now),
   ]);
