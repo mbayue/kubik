@@ -172,6 +172,12 @@ describe("repoGuardrails", () => {
     expect(connectSrc).toContain("https://api.kubik.my.id");
     expect(connectSrc).toContain("https://*.convex.site");
     expect(connectSrc).toContain("https://*.ingest.us.sentry.io");
+    // Merry Shipmas user counter: the script and its beacon endpoint only.
+    expect(html).toMatch(
+      /<script\b[^>]*\bsrc="https:\/\/app\.merryshipmas\.com\/u\.js"[^>]*\bdata-project="kubik"/,
+    );
+    expect(scriptSrc).toContain("https://app.merryshipmas.com");
+    expect(connectSrc).toContain("https://app.merryshipmas.com");
     expect(connectSrc).not.toContain("https:");
     expect(connectSrc).not.toContain("wss:");
     expect(connectSrc).not.toContain("*");
