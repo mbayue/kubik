@@ -173,30 +173,32 @@ npx -y -p @kubik-dev/mcp -p @daytonaio/sdk kubik-mcp-server
 
 All tools accept `response_format`: `"markdown"` (default) or `"json"` (returns `structuredContent` + matching JSON text) and stay within `CHARACTER_LIMIT = 25,000`.
 
+`kubik_create_run`, `kubik_create_race`, `kubik_create_session` and `kubik_route_preview` accept an optional `size`: a minimum **Sandbox Size** of `small` (1 vCPU / 2 GB), `medium` (2 / 4), `large` (4 / 8) or `xlarge` (8 / 16). Kubik routes only to **Providers** that can meet it and returns the `size` and `resources` actually given.
+
 ### Providers & Routing (2)
 
-- `kubik_list_providers`: List **Providers**, health status, hourly pricing, median boot/exec latency, active **Sandbox Leases**, and **Cooldown** state.
-- `kubik_route_preview`: Compute a read-only **Route Preview** showing selected **Provider**, candidate order, and estimated cost/latency.
+- `kubik_list_providers`: List **Providers**, health status, default and per-size vCPU/memory/hourly pricing, median boot/exec latency, active **Sandbox Leases**, and **Cooldown** state.
+- `kubik_route_preview`: Compute a read-only **Route Preview** for an optional `size`, showing selected **Provider**, candidate order, size given, and estimated cost/latency.
 
 ### Ephemeral Runs (3)
 
-- `kubik_create_run`: Execute a command in a fresh ephemeral sandbox (`wait=true` by default with progress updates; `wait=false` returns `runId` immediately).
+- `kubik_create_run`: Execute a command in a fresh ephemeral sandbox (`wait=true` by default with progress updates; `wait=false` returns `runId` immediately). Accepts an optional `size`.
 - `kubik_get_run`: Inspect **Run** lifecycle, **Attempts**, **Sandbox Leases**, cost, and incremental logs (`after_seq`).
 - `kubik_kill_run`: Cancel a queued/running **Run** and tear down its **Sandbox Lease**.
 
 ### Parallel Races (2)
 
-- `kubik_create_race`: Run the same command simultaneously across 2-4 distinct **Providers** (`wait=true` by default until lanes settle).
-- `kubik_get_race`: Inspect **Race** fastest/cheapest winners, lane statuses, and outputs.
+- `kubik_create_race`: Run the same command simultaneously across 2-4 distinct **Providers** (`wait=true` by default until lanes settle). Accepts an optional `size` for every lane.
+- `kubik_get_race`: Inspect **Race** fastest/cheapest winners, lane statuses, sizes given, and outputs.
 
 ### Stateful Sessions, Session Commands & Files (11)
 
 > **Path portability:** Write files and working directories under `/tmp/...` (e.g. `/tmp/app`), because Providers such as InstaBox run sandboxes as non-root `uid=1000(user)`.
 
-- `kubik_create_session`: Provision a long-lived stateful **Session** (60s-86,400s TTL).
+- `kubik_create_session`: Provision a long-lived stateful **Session** (60s-86,400s TTL; default 3,600s, default maximum 14,400s, hard ceiling 86,400s). Accepts an optional `size`, fixed for the Session's whole life.
 - `kubik_list_sessions`: Paginated (`limit`, `offset`) list of **Sessions**.
-- `kubik_get_session`: Inspect **Session** state, TTL, **Session Commands**, **Sandbox Leases**, and incremental logs (`after_seq`).
-- `kubik_renew_session_ttl`: Extend an active **Session** TTL up to the 24h hard ceiling.
+- `kubik_get_session`: Inspect **Session** state, TTL, size, resources, **Session Commands**, **Sandbox Leases**, and incremental logs (`after_seq`).
+- `kubik_renew_session_ttl`: Extend an active **Session** TTL up to the default 14,400s maximum (`SESSION_MAX_TTL_SECONDS`) and the 24h hard ceiling.
 - `kubik_close_session`: Tear down a **Session** and settle cost (`force=true` skips settlement via `kill`).
 - `kubik_exec_session`: Execute a bounded foreground command (`<= 300s`) inside a ready **Session**.
 - `kubik_start_session_command`: Launch a detached 1h+ background **Session Command** (max 4 concurrent per **Session**).

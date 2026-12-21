@@ -30,6 +30,10 @@ export function getQuickstartDocPage(base: string): DocPage {
                 text: "Use kubik.sessions when multiple commands, builds, dev servers, or browser test suites share a filesystem across minutes or hours.",
               },
               {
+                label: "Sandbox Sizes",
+                text: "Runs, Races and Sessions take an optional Sandbox Size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). A size is a minimum; Kubik routes only to Providers that meet it and returns the size and resources actually given. On kubik.my.id, shared keys can use up to large; xlarge needs BYOK keys.",
+              },
+              {
                 label: "Tracked Sandbox Leases",
                 text: "Every Attempt and Session owns an explicit Sandbox Lease with expectedExpiresAt-guarded TTL reaping and @convex-dev/action-retrier cleanup.",
               },
@@ -112,12 +116,13 @@ const kubik = createKubikClient({
 const result = await kubik.run({
   command: "python3 -c 'print(sum(range(1000)))'",
   runtime: "python",
+  size: "large",
   idempotencyKey: "quickstart-run-001",
   onStdout: (chunk) => process.stdout.write(chunk),
   onStderr: (chunk) => process.stderr.write(chunk),
 });
 
-console.log(result.run.status, result.run.selectedProvider, result.run.costUsd);`,
+console.log(result.run.status, result.run.selectedProvider, result.run.size, result.run.resources, result.run.costUsd);`,
               },
               {
                 label: "curl",
@@ -125,7 +130,7 @@ console.log(result.run.status, result.run.selectedProvider, result.run.costUsd);
   -H "Authorization: Bearer $KUBIK_API_KEY" \\
   -H "Content-Type: application/json" \\
   -H "Idempotency-Key: quickstart-run-001" \\
-  -d '{"command":"python3 -c '\\''print(sum(range(1000)))'\\''","runtime":"python","wait":true}'`,
+  -d '{"command":"python3 -c '\\''print(sum(range(1000)))'\\''","runtime":"python","size":"large","wait":true}'`,
               },
             ],
           },
@@ -168,6 +173,7 @@ const kubik = createKubikClient({
 // Omit byok when using an operator sessions-scoped key
 await using session = await kubik.sessions.create({
   provider: "instabox",
+  size: "large",
   ttlSeconds: 3600,
   byok: { instaboxApiKey: process.env.INSTABOX_API_KEY! },
 });
@@ -191,7 +197,7 @@ SESSION_ID=$(curl -sS -X POST "${base}/v1/sessions" \\
   -H "Authorization: Bearer $KUBIK_API_KEY" \\
   -H "X-Kubik-Instabox-Key: $INSTABOX_API_KEY" \\
   -H "Content-Type: application/json" \\
-  -d '{"provider":"instabox","ttlSeconds":3600}' | jq -r '.session._id')
+  -d '{"provider":"instabox","size":"large","ttlSeconds":3600}' | jq -r '.session._id')
 
 curl -sS -X PUT "${base}/v1/sessions/$SESSION_ID/files?path=%2Ftmp%2Fhello.txt" \\
   -H "Authorization: Bearer $KUBIK_API_KEY" \\

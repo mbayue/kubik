@@ -44,12 +44,13 @@ await using kubik = createKubikClient({
   },
 });
 
-const preview = await kubik.routePreview();
+const preview = await kubik.routePreview({ size: "large" });
 console.log("Selected:", preview.providerId, preview.reason);
 
 const run = await kubik.run({
   command: "python3 -c 'print(sum(range(1000)))'",
   runtime: "python",
+  size: "large",
   onStdout: (chunk) => process.stdout.write(chunk),
 });
 console.log(run.run.status, run.run.costUsd);
@@ -81,6 +82,12 @@ await using kubik = createKubikClient({
 ```
 
 Outside loopback hosts (`localhost`, `127.0.0.1`, `::1`), remote mode requires `https://` and sends `redirect: "error"` on every request so Bearer and `X-Kubik-*` BYOK headers never leak across redirects.
+
+## Sandbox Sizes
+
+Every Run, Race and Session can ask for a minimum Sandbox Size: `small` (1 vCPU / 2 GB), `medium` (2 / 4), `large` (4 / 8) or `xlarge` (8 / 16). Pass `size` to `kubik.run()`, `kubik.race()`, `kubik.sessions.create()` or `kubik.routePreview()`, typed as `SandboxSize`. Omit it for each Provider's default size.
+
+A size is a minimum. Kubik routes only to Providers that can meet it, prices candidates at the size they give, and returns the requested `size` plus the `resources` actually given on Run, Attempt, Session and Route Preview responses. If no Provider fits, the call rejects with `KubikError` code `size_unsupported` (status `422`, `details: { size, providers: [{ id, sizes }] }`). Reusing an idempotency key with a different size rejects with `idempotency_conflict` (status `409`). `ProviderInfo` exposes each Provider's `sizeTable` and `imageKind`.
 
 ## Stateful Sessions, Files & Parallel Races
 
@@ -136,10 +143,10 @@ console.log(
 
 ## Routing Policies & Failover
 
-- **`fastest`:** Ranks configured, non-cooldown providers by lowest rolling `bootMs + execMs`.
-- **`cheapest`:** Picks the lowest hourly rate, breaking ties within a 10% price band by speed.
-- **`failover_chain`:** Boots candidates in your `chain` order with a `quickFallbackMs` stall deadline (default `2000ms`), tearing down late boots cleanly.
-- **Error boundaries:** Only `infra` errors during boot trigger failover and count toward the 60s Cooldown (after 2 consecutive infra failures). `setup` errors and non-zero `command` exits fail immediately without re-running on another provider.
+- **`fastest`:** Ranks configured, non-cooldown providers that fit the requested Sandbox Size by lowest rolling `bootMs + execMs`.
+- **`cheapest`:** Picks the lowest hourly rate at the requested Sandbox Size, breaking ties within a 10% price band by speed.
+- **`failover_chain`:** Boots candidates in your `chain` order with a `quickFallbackMs` stall deadline (default `2000ms`), tearing down late boots cleanly. Candidates that cannot meet the requested size are skipped.
+- **Error boundaries:** Only `infra` errors during boot trigger failover and count toward the 60s Cooldown (after 2 consecutive infra failures). A Provider that rejects the requested size at create time counts as `infra`, so failover moves to the next fitting Provider. `setup` errors and non-zero `command` exits fail immediately without re-running on another provider.
 
 ## Typed Error Handling
 

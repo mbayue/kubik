@@ -128,6 +128,29 @@ const kubik = createKubikClient({
         ],
       },
       {
+        id: "sandbox-sizes",
+        title: "Sandbox Sizes",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "Pass an optional size to kubik.run(), kubik.race(), kubik.sessions.create() or kubik.routePreview(), typed as SandboxSize: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). A size is a minimum; omit it for each Provider's default size. Run, Attempt, Session and Route Preview responses include the requested size and the resources actually given. If no Provider fits, the SDK throws KubikError with code size_unsupported (422) and details listing the requested size and each Provider's supported sizes. Reusing an idempotency key with a different size throws idempotency_conflict (409). ProviderInfo exposes each Provider's sizeTable and imageKind.",
+          },
+          {
+            kind: "code",
+            title: "Request a Sandbox Size",
+            code: `const preview = await kubik.routePreview({ size: "large" });
+console.log(preview.size, preview.resources, preview.estimatedCostUsd);
+
+const run = await kubik.run({
+  command: "bun test",
+  runtime: "bash",
+  size: "large",
+});
+console.log(run.run.size, run.run.resources);`,
+          },
+        ],
+      },
+      {
         id: "ephemeral-runs-and-races",
         title: "Ephemeral Runs & Races",
         blocks: [

@@ -21,51 +21,55 @@ export function getProvidersDocPage(): DocPage {
           {
             kind: "table",
             caption:
-              "Verified provider defaults from packages/sdk/src/providers/catalog.ts",
+              "Verified provider size tables from packages/sdk/src/providers/catalog.ts",
             columns: [
               "Provider ID",
               "SDK package",
-              "Default size",
-              "Rate & billing model",
+              "Sandbox Sizes",
+              "Default rate & billing model",
               "Capabilities",
             ],
             rows: [
               [
                 "daytona",
                 "@daytonaio/sdk",
-                "1 vCPU / 1 GB",
+                "small to large",
                 "$0.0666/hr (allocated)",
                 "ports, pause, background",
               ],
               [
                 "blaxel",
                 "@blaxel/core",
-                "1 vCPU / 2 GB",
+                "small to medium",
                 "$0.0830/hr (allocated)",
                 "ports, background",
               ],
               [
                 "instabox",
                 "@insforge/instabox-sdk",
-                "4 vCPU / 8 GB",
+                "small to large",
                 "$0.0340/hr (allocated)",
                 "ports, pause, background, gpu",
               ],
               [
                 "boxd",
                 "@boxd-sh/sdk",
-                "2 vCPU / 8 GB",
+                "small to xlarge",
                 "$0.2060/hr (active-cpu)",
                 "ports, pause, background",
               ],
               [
                 "luxor",
                 "@luxorai/sandbox",
-                "1 vCPU / 1 GB",
+                "small to xlarge",
                 "$0.0666/hr (allocated)",
                 "pause, background",
               ],
             ],
+          },
+          {
+            kind: "paragraph",
+            text: "Every Run, Race and Session can request a minimum Sandbox Size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). Each Provider's size table lists the vCPU, memory and hourly price it gives at each size, and routing uses only Providers that meet the request. Without a size, a Provider uses its default entry. GET /v1/providers returns each Provider's sizeTable and imageKind (oci, provider-template or none).",
           },
           {
             kind: "paragraph",
@@ -166,7 +170,7 @@ export function getProvidersDocPage(): DocPage {
               },
               {
                 label: "Luxor",
-                text: "Uses @luxorai/sandbox with an explicit key and baseUrl, 1 vCPU / 1024 MB sandboxes with inbound disabled, user tenki for /tmp file access, and session.close() on every end path. Shared key LUXOR_API_KEY; per-request key X-Kubik-Luxor-Key.",
+                text: "Uses @luxorai/sandbox with an explicit key and baseUrl, sizes from small to xlarge with inbound disabled, user tenki for /tmp file access, and session.close() on every end path. Shared key LUXOR_API_KEY; per-request key X-Kubik-Luxor-Key.",
               },
             ],
           },

@@ -11,11 +11,45 @@ Find every hardcoded provider list with `git grep -i -w <existing provider>` and
 - `scripts/smoke-<id>.ts` plus a `smoke:<id>` script in the root `package.json`: one real create, exec with stderr, close.
 - `docs/research/<id>-sandbox.md`: live-verified SDK facts (detached jobs, file paths, timeouts, create errors, lifetime, cost) before writing the adapter.
 
+## Sizes and images
+
+Every Provider declares a size table and an image kind in `packages/sdk/src/providers/catalog.ts`. Routing reads only these declarations, so a new Provider needs no routing changes.
+
+Providers size sandboxes in four ways:
+
+- **Any numbers:** the Provider accepts vCPU and memory numbers, for example Luxor.
+- **Fixed classes:** the Provider sells fixed vCPU / memory classes, for example Boxd 1 / 4, 2 / 8, 4 / 16 and 8 / 32.
+- **CPU set by memory:** memory picks the CPU count, for example Blaxel.
+- **One fixed size:** every sandbox has the same size, for example InstaBox 4 / 8.
+
+Each adapter maps a size table entry to its own create arguments. A Provider that rejects the requested size at create time (quota, capacity, size not offered) must be classified as `infra`, so failover moves to the next fitting Provider.
+
+### Filling the size table
+
+In `catalog.ts`, `sizeTable.default` holds the "no size" entry and `sizeTable.sizes` holds one entry per supported Sandbox Size (`small` 1 vCPU / 2 GB, `medium` 2 / 4, `large` 4 / 8, `xlarge` 8 / 16). Leave a size out when the Provider cannot meet its minimum; routing never gives less than the minimum.
+
+For each supported size, record the smallest Provider step at or above that size's minimum. An entry has `vcpu`, `memoryGb`, `hourlyUsd` and `probedAt` (the ISO date of the live probe). Compute `hourlyUsd` from the Provider's real billing model for that step: for example Blaxel bills memory only, and Boxd bills active CPU time so the price is the full-use worst case. Only add a size that the probe measured; an unmeasured size stays unsupported.
+
+Declare `imageKind` on the same descriptor: `oci` for public image references, `provider-template` for the Provider's own template ids, or `none`. This replaces the old `custom-image` capability string.
+
+### Running the probe
+
+Add the Provider to `scripts/probe-sizes.ts` (`PROVIDERS`, `CANDIDATES`, `ADAPTERS`) and put its keys in `.env.convex`, then run:
+
+```bash
+bun --env-file=.env.convex scripts/probe-sizes.ts <provider> [size...]
+```
+
+The probe creates a sandbox at each size, reads the CPU count and total memory from inside it, tears the sandbox down in `finally`, and prints the measured table with the date. It never prints keys and never uses `list()` to clean up. Copy the printed entries into the catalog and use the printed date for `probedAt`.
+
+The catalog check test (`src/lib/providerCatalog.test.ts`) fails when a Provider's table is missing, below a size's minimum, unpriced or unprobed, or its image kind is not declared.
+
 ## SDK (`packages/sdk/`)
 
 - `src/providers/adapter.ts`: `ProviderId`, `ProviderCredentials`.
 - `src/types.ts`: `ProviderId`.
-- `src/providers/catalog.ts`: catalog entry and the `isProviderConfiguredWithEnv` branch.
+- `src/providers/catalog.ts`: catalog entry, `sizeTable`, `imageKind`, and the `isProviderConfiguredWithEnv` branch.
+- `src/providers/<id>.ts`: map each size table entry to create arguments; classify size rejections as `infra`.
 - `src/providers/env.ts`: `ProviderEnv`.
 - `src/routing/engine.ts`: default chain.
 - `src/standalone/index.ts`: registry.
@@ -24,12 +58,13 @@ Find every hardcoded provider list with `git grep -i -w <existing provider>` and
 - `src/sessions.ts`, `src/sessionTypes.ts`: Session BYOK header map.
 - `package.json`: optional `peerDependencies` + `peerDependenciesMeta`, `keywords`, `description`, `./providers/<id>` export.
 - `README.md`, `CHANGELOG.md`.
-- Tests asserting provider counts or chains: `src/standalone.test.ts`. BYOK header map field count: `src/sessions.test.ts`.
+- Tests asserting provider counts or chains: `src/standalone.test.ts`. BYOK header map field count: `src/sessions.test.ts`. Supported sizes and image kinds: `src/lib/providerCatalog.test.ts`. Size create arguments and size rejections: `convex/providers/<id>.test.ts`.
 
 ## Scripts and root
 
 - `scripts/verify-sdk-package.ts`: `OPTIONAL_PEERS`, consumer imports, hardcoded counts (catalog, chain, standalone providers length).
 - `scripts/verify-mcp-package.ts`: provider SDK must stay out of clean-room installs.
+- `scripts/probe-sizes.ts`: `PROVIDERS`, `CANDIDATES`, `ADAPTERS`.
 - `scripts/smoke-sessions.ts`: add the credential field to the `byok` object.
 - `packages/mcp/scripts/smoke.ts`: provider counts.
 - Root `package.json`: dependency on the provider SDK.
@@ -67,6 +102,7 @@ Find every hardcoded provider list with `git grep -i -w <existing provider>` and
 ## Docs
 
 - `README.md` env and providers tables, `.env.example`, `.env.convex.example`.
+- `src/lib/docs/providers.ts`: provider table size range and rate.
 - `GLOSSARY.md`: Provider id list.
 - ADRs: `docs/adr/0003` (provider ids), `0004` (SDK list, "N Providers", env vars, bundling notes), `0007` (scrubbed key prefixes). `0005` only if the Provider changes the Session lifecycle.
 
@@ -89,6 +125,7 @@ Each prod step needs fresh explicit consent (see `AGENTS.md` production deploy p
 - README BYOK header lists show Blaxel as `X-Kubik-Blaxel-Key` + `X-Kubik-Blaxel-Workspace` (both required).
 - Never write "existing routing unchanged": `seedProviders` appends a missing provider to the stored default-workspace chain, and `normalizePolicyChain` appends it at read time to every other workspace's chain without persisting it. Either way unpinned Runs and Sessions can route to it, and fastest/cheapest can pick it.
 - Document provider-specific runtime floors (e.g. a provider SDK needing Node 22+ while `@kubik-dev/sdk` advertises Node 20+).
+- Never guess a size table entry or its price. Run the probe, use the printed values, and use the probe date for `probedAt`.
 
 ## Gotchas
 

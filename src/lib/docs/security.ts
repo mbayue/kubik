@@ -58,9 +58,19 @@ export function getSecurityDocPage(): DocPage {
                 "Tracks real session spend independently of Runs",
               ],
               [
+                "Session worst-case budget check",
+                "Today's spend + worst case <= cap",
+                "Shared-key Sessions, including demo Sessions, check before boot that today's Session spend plus price at the requested Sandbox Size times TTL (the most expensive fitting Provider) fits the daily Sessions cap or demo sub-cap; TTL renewal checks the added seconds the same way. BYOK skips the check",
+              ],
+              [
                 "UI Demo Session sub-cap",
                 "$2.00 / UTC day",
                 "Part of the Sessions cap and never above it; up to 3 active UI demos, never in the last real session slot",
+              ],
+              [
+                "Website Sandbox Size limit",
+                "Up to large on shared keys",
+                "Browser Runs and Sessions can request small to large on shared keys; xlarge needs BYOK keys and returns 403 size_requires_byok otherwise. Website Races always use shared keys, so they stop at large. API keys with runs, sessions or sessions:demo scope can use every size",
               ],
               [
                 "Shared Runs rate limits",
