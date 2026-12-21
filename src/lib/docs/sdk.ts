@@ -16,7 +16,20 @@ export function getSdkDocPage(base: string): DocPage {
         blocks: [
           {
             kind: "paragraph",
-            text: "@kubik-dev/sdk exports createKubikClient across Bun, Node 20+, and edge runtimes. Public entrypoints are @kubik-dev/sdk, @kubik-dev/sdk/remote, @kubik-dev/sdk/standalone, and @kubik-dev/sdk/routing (provider-specific subpaths @kubik-dev/sdk/providers/* are internal adapter bindings). Pass baseUrl and apiKey for Remote mode against Kubik's Convex HTTP Actions, or omit both to run Standalone in-process directly against installed Provider SDKs. Standalone adapters load optional peer packages @daytonaio/sdk, @blaxel/core, @insforge/instabox-sdk, @boxd-sh/sdk, and @luxorai/sandbox (Luxor requires Node 22+ or Bun); shared credentials come from env vars such as LUXOR_API_KEY and per-request sessions accept X-Kubik-Luxor-Key. Outside loopback hosts (localhost, 127.0.0.1, ::1), Remote mode requires https: base URLs and sets redirect: \"error\" on every fetch call so Authorization Bearer and X-Kubik-* BYOK headers cannot leak across plaintext HTTP or redirects. In Remote mode, stateless BYOK covers Sessions only; Runs and Races always use Kubik's shared deployment keys and limits (10/min and 200/day per API key within the global 60/min and 2,000/day and $2.00/day Runs cap).",
+            text: '@kubik-dev/sdk exports createKubikClient across Bun, Node 20+, and edge runtimes. Public entrypoints are @kubik-dev/sdk, @kubik-dev/sdk/remote, @kubik-dev/sdk/standalone, and @kubik-dev/sdk/routing (provider-specific subpaths @kubik-dev/sdk/providers/* are internal adapter bindings). Pass baseUrl and apiKey for Remote mode against Kubik\'s Convex HTTP Actions, or omit both to run Standalone in-process directly against installed Provider SDKs. Standalone adapters load optional peer packages @daytonaio/sdk, @blaxel/core, @insforge/instabox-sdk, @boxd-sh/sdk, and @luxorai/sandbox (Luxor requires Node 22+ or Bun); shared credentials come from env vars such as LUXOR_API_KEY and per-request sessions accept X-Kubik-Luxor-Key. Outside loopback hosts (localhost, 127.0.0.1, ::1), Remote mode requires https: base URLs and sets redirect: "error" on every fetch call so Authorization Bearer and X-Kubik-* BYOK headers cannot leak across plaintext HTTP or redirects.',
+          },
+          {
+            kind: "paragraph",
+            text: "In Remote mode, BYOK covers Sessions only; Runs and Races always use Kubik's shared keys and limits (see Security & self-hosting).",
+          },
+          {
+            kind: "actions",
+            items: [
+              {
+                label: "Open Security & self-hosting",
+                target: { type: "doc", slug: "security" },
+              },
+            ],
           },
           {
             kind: "table",
