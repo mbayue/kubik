@@ -119,7 +119,7 @@ export function getSecurityDocPage(): DocPage {
               },
               {
                 label: "HTTP & CSP headers",
-                text: "vercel.json sets frozen-lockfile installs, Strict-Transport-Security, X-Content-Type-Options: nosniff, Referrer-Policy, and Content-Security-Policy, whose frame-ancestors allows embedding only from https://app.merryshipmas.com.",
+                text: "vercel.json sets frozen-lockfile installs, Strict-Transport-Security, X-Content-Type-Options: nosniff, Referrer-Policy, and Content-Security-Policy, whose frame-ancestors allows embedding only from https://app.merryshipmas.com. The same origin is allowed in script-src and connect-src for the Merry Shipmas user counter (u.js), which stores a random visitor id in localStorage (ms_uid_v1) and sends only that id and the project slug, never Runs, commands, owner secrets or BYOK keys.",
               },
             ],
           },
