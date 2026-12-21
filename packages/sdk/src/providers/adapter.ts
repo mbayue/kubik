@@ -81,6 +81,7 @@ export interface SandboxCreateSpec {
   runId: string;
   attemptNumber: number;
   timeoutSeconds: number;
+  size?: SizeTableEntry;
   faultMode?: "none" | "forceBootError" | "forceSlowBoot";
   faultSlowBootMs?: number;
   signal?: AbortSignal;
@@ -91,6 +92,7 @@ export interface SessionCreateSpec {
   ttlSeconds: number;
   maxTtlSeconds: number;
   attemptNumber: number;
+  size?: SizeTableEntry;
   faultMode?: "none" | "forceBootError" | "forceSlowBoot";
   faultSlowBootMs?: number;
   signal?: AbortSignal;
@@ -211,6 +213,31 @@ export class ProviderAdapterError extends Error {
     this.status = status;
     Object.setPrototypeOf(this, new.target.prototype);
   }
+}
+
+const SIZE_REJECTION_MESSAGE =
+  /\b(?:quota|capacity|size|spec|limit|exceed(?:ed|s)?|not\s+allowed|insufficient|resource)\b/i;
+
+export function reclassifySizeRejection(
+  providerId: ProviderId,
+  error: ProviderAdapterError,
+  size?: SizeTableEntry,
+): ProviderAdapterError {
+  if (
+    !size ||
+    error.providerId !== providerId ||
+    error.failureClass === "infra" ||
+    error.status === 401 ||
+    !SIZE_REJECTION_MESSAGE.test(error.message)
+  ) {
+    return error;
+  }
+  return new ProviderAdapterError(
+    providerId,
+    "infra",
+    error.message,
+    error.status,
+  );
 }
 
 export type ProviderRegistry = Record<ProviderId, SandboxProviderAdapter>;

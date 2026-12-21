@@ -73,9 +73,18 @@ describe("Provider catalog check", () => {
     }
   });
 
-  it("supports no Sandbox Size until a live probe measures it", () => {
+  it("lists only Sandbox Sizes supported by the live probes", () => {
+    const expectedSizes = {
+      daytona: ["small", "medium", "large"],
+      blaxel: ["small", "medium"],
+      instabox: ["small", "medium", "large"],
+      boxd: ["small", "medium", "large", "xlarge"],
+      luxor: ["small", "medium", "large", "xlarge"],
+    };
     for (const provider of PROVIDER_CATALOG) {
-      expect(provider.sizeTable.sizes).toEqual({});
+      expect(Object.keys(provider.sizeTable.sizes)).toEqual(
+        expectedSizes[provider.id],
+      );
     }
   });
 

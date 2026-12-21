@@ -1,0 +1,739 @@
+// Run with: bun --env-file=.env.convex scripts/probe-sizes.ts <provider> [size...]
+import { Daytona, type DaytonaConfig } from "@daytonaio/sdk";
+import { createBlaxelAdapter } from "../convex/providers/blaxel";
+import { createBoxdAdapter } from "../convex/providers/boxd";
+import {
+  SANDBOX_SIZE_MINIMUMS,
+  SANDBOX_SIZES,
+  type ProviderId,
+  type SandboxProviderAdapter,
+  type SandboxSize,
+  type SizeTableEntry,
+} from "../convex/providers/adapter";
+import { createDaytonaAdapter } from "../convex/providers/daytona";
+import { createInstaboxAdapter } from "../convex/providers/instabox";
+import { createLuxorAdapter } from "../convex/providers/luxor";
+import { PROVIDER_CATALOG } from "../packages/sdk/src/providers/catalog.js";
+
+const PROVIDERS: ProviderId[] = [
+  "daytona",
+  "blaxel",
+  "instabox",
+  "boxd",
+  "luxor",
+];
+
+const CANDIDATES: Record<ProviderId, ProbeCandidate[]> = {
+  daytona: [
+    { size: "small", vcpu: 1, memoryGb: 2 },
+    { size: "medium", vcpu: 2, memoryGb: 4 },
+    { size: "large", vcpu: 4, memoryGb: 8 },
+  ],
+  blaxel: [
+    { size: "small", vcpu: 1, memoryGb: 2 },
+    { size: "medium", vcpu: 2, memoryGb: 4 },
+    { size: "large", vcpu: 4, memoryGb: 8 },
+    { size: "xlarge", vcpu: 8, memoryGb: 16 },
+  ],
+  instabox: [
+    { size: "small", vcpu: 1, memoryGb: 2 },
+    { size: "medium", vcpu: 2, memoryGb: 4 },
+    { size: "large", vcpu: 4, memoryGb: 8 },
+  ],
+  boxd: [
+    { size: "small", vcpu: 1, memoryGb: 4 },
+    { size: "medium", vcpu: 2, memoryGb: 8 },
+    { size: "large", vcpu: 4, memoryGb: 16 },
+    { size: "xlarge", vcpu: 8, memoryGb: 32 },
+  ],
+  luxor: [
+    { size: "small", vcpu: 1, memoryGb: 2 },
+    { size: "medium", vcpu: 2, memoryGb: 4 },
+    { size: "large", vcpu: 4, memoryGb: 8 },
+    { size: "xlarge", vcpu: 8, memoryGb: 16 },
+  ],
+};
+
+const SNAPSHOTS: Partial<Record<SandboxSize, string>> = {
+  small: "daytona-small",
+  medium: "daytona-medium",
+  large: "daytona-large",
+};
+
+const MEASURE_COMMAND = "nproc; awk '/^MemTotal:/ { print $2 }' /proc/meminfo";
+const MEMORY_RESERVE_TOLERANCE = 0.1;
+
+interface ProbeCandidate {
+  size: SandboxSize;
+  vcpu: number;
+  memoryGb: number;
+}
+
+interface ProbeSample extends ProbeCandidate {
+  measuredVcpu: number;
+  measuredMemoryGb: number;
+  rawMemoryGb: number;
+  guestVcpu: number;
+  guestMemoryGb: number;
+  allocationSource: "guest" | "daytona-sdk";
+  hourlyUsd: number;
+  elapsedSeconds: number;
+  mechanism: "adapter" | "resources" | "snapshot";
+}
+
+interface ProbeAttempt {
+  candidate: ProbeCandidate;
+  sample?: ProbeSample;
+  failure?: string;
+}
+
+interface DaytonaCreateParams {
+  name: string;
+  snapshot?: string;
+  resources?: { cpu: number; memory: number };
+  ttlMinutes: number;
+  ephemeral: true;
+}
+
+interface DaytonaProbeSandbox {
+  id: string;
+  cpu: number;
+  memory: number;
+  process: {
+    executeCommand(
+      command: string,
+      cwd?: string,
+      env?: Record<string, string>,
+      timeout?: number,
+    ): Promise<{ exitCode: number; result?: string }>;
+  };
+  delete(timeout?: number, wait?: boolean): Promise<void>;
+}
+
+interface DaytonaCreateError extends Error {
+  sandboxId?: string;
+  statusCode?: number;
+  code?: string;
+}
+
+const ADAPTERS: Record<ProviderId, SandboxProviderAdapter> = {
+  daytona: createDaytonaAdapter(),
+  blaxel: createBlaxelAdapter(),
+  instabox: createInstaboxAdapter(),
+  boxd: createBoxdAdapter(),
+  luxor: createLuxorAdapter(),
+};
+
+function today(): string {
+  const date = new Date();
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function round(value: number, decimals: number): number {
+  const factor = 10 ** decimals;
+  return Math.round(value * factor) / factor;
+}
+
+function pricePerHour(
+  providerId: ProviderId,
+  vcpu: number,
+  memoryGb: number,
+): number {
+  if (providerId === "blaxel") {
+    return round(memoryGb * 0.0414, 6);
+  }
+
+  const pricing = PROVIDER_CATALOG.find(
+    (provider) => provider.id === providerId,
+  )!.pricing;
+  return round(vcpu * pricing.vcpuHourUsd + memoryGb * pricing.gbHourUsd, 6);
+}
+
+function catalogMemoryGb(
+  rawMemoryGb: number,
+  requestedMemoryGb: number,
+): number {
+  const nearestNominalGb = Math.round(rawMemoryGb);
+  if (
+    rawMemoryGb < nearestNominalGb &&
+    rawMemoryGb >= nearestNominalGb * (1 - MEMORY_RESERVE_TOLERANCE)
+  ) {
+    return nearestNominalGb;
+  }
+  if (
+    rawMemoryGb < requestedMemoryGb &&
+    rawMemoryGb >= requestedMemoryGb * (1 - MEMORY_RESERVE_TOLERANCE)
+  ) {
+    return requestedMemoryGb;
+  }
+  return round(rawMemoryGb, 2);
+}
+
+function parseMeasurement(
+  output: string,
+  candidate: ProbeCandidate,
+): Omit<ProbeSample, "elapsedSeconds" | "hourlyUsd" | "mechanism"> {
+  const [vcpuText, memoryText] = output.trim().split(/\r?\n/);
+  const measuredVcpu = Number(vcpuText);
+  const memoryKb = Number(memoryText);
+  if (
+    !Number.isSafeInteger(measuredVcpu) ||
+    measuredVcpu < 1 ||
+    !Number.isFinite(memoryKb) ||
+    memoryKb <= 0
+  ) {
+    throw new Error("nproc or MemTotal output was missing or invalid");
+  }
+
+  const rawMemoryGb = memoryKb / 1024 / 1024;
+  return {
+    ...candidate,
+    measuredVcpu,
+    rawMemoryGb: round(rawMemoryGb, 2),
+    measuredMemoryGb: catalogMemoryGb(rawMemoryGb, candidate.memoryGb),
+    guestVcpu: measuredVcpu,
+    guestMemoryGb: round(rawMemoryGb, 2),
+    allocationSource: "guest",
+  };
+}
+
+function qualifiesForRequest(sample: ProbeSample): boolean {
+  const minimum = SANDBOX_SIZE_MINIMUMS[sample.size];
+  return (
+    sample.measuredVcpu >= minimum.vcpu &&
+    sample.measuredMemoryGb >= minimum.memoryGb
+  );
+}
+
+function errorLabel(error: unknown): string {
+  if (!error || typeof error !== "object") return "provider_error";
+  const value = error as Record<string, unknown>;
+  const code = [value.code, value.name].find(
+    (part): part is string =>
+      typeof part === "string" && /^[A-Za-z0-9_.-]{1,80}$/.test(part),
+  );
+  const status = [value.status, value.statusCode, value.httpStatus].find(
+    (part): part is number => typeof part === "number" && Number.isFinite(part),
+  );
+  return `${code ?? "provider_error"}${status ? ` HTTP ${status}` : ""}`;
+}
+
+function isSizeSpecificRejection(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const value = error as Record<string, unknown>;
+  const details = [value.code, value.name, value.message]
+    .filter((part): part is string => typeof part === "string")
+    .join(" ");
+  return /spec_not_allowed|size.{0,32}(?:not allowed|not offered|unsupported)|(?:not allowed|not offered|unsupported).{0,32}size/i.test(
+    details,
+  );
+}
+
+function requiredCredentials(providerId: ProviderId): string[] {
+  switch (providerId) {
+    case "daytona":
+      return [
+        "DAYTONA_API_KEY (or DAYTONA_JWT_TOKEN + DAYTONA_ORGANIZATION_ID)",
+      ];
+    case "blaxel":
+      return ["BL_API_KEY", "BL_WORKSPACE"];
+    case "instabox":
+      return ["INSTABOX_API_KEY"];
+    case "boxd":
+      return ["BOXD_API_KEY"];
+    case "luxor":
+      return ["LUXOR_API_KEY"];
+  }
+}
+
+function createEntryForSize(
+  providerId: ProviderId,
+  size: SandboxSize,
+  samples: ProbeSample[],
+  probedAt: string,
+): SizeTableEntry | undefined {
+  const minimum = SANDBOX_SIZE_MINIMUMS[size];
+  const matching = samples
+    .filter(
+      (sample) =>
+        sample.measuredVcpu >= minimum.vcpu &&
+        sample.measuredMemoryGb >= minimum.memoryGb,
+    )
+    .sort(
+      (left, right) =>
+        left.measuredVcpu - right.measuredVcpu ||
+        left.measuredMemoryGb - right.measuredMemoryGb,
+    )[0];
+  if (!matching) return undefined;
+
+  return {
+    vcpu: matching.measuredVcpu,
+    memoryGb: matching.measuredMemoryGb,
+    hourlyUsd: pricePerHour(
+      providerId,
+      matching.measuredVcpu,
+      matching.measuredMemoryGb,
+    ),
+    probedAt,
+  };
+}
+
+function formatSize(vcpu: number, memoryGb: number): string {
+  return `${vcpu} vCPU / ${memoryGb.toFixed(2)} GiB`;
+}
+
+function printReport(
+  providerId: ProviderId,
+  probedAt: string,
+  candidates: ProbeCandidate[],
+  attempts: ProbeAttempt[],
+  samples: ProbeSample[],
+  stopReason: string | undefined,
+  missingCredentials: string[] = [],
+): void {
+  console.log(`\n${providerId} live size probe (${probedAt})`);
+  if (missingCredentials.length > 0) {
+    console.log(`Credentials missing: ${missingCredentials.join(", ")}`);
+  }
+  if (stopReason) console.log(`Probe stopped: ${stopReason}`);
+  if (attempts.length > 0) {
+    console.log("\nMeasured samples:");
+    console.log(
+      "| Requested | Measured | Method | Estimated USD/h | Seconds | Result |",
+    );
+    console.log("| --- | --- | --- | ---: | ---: | --- |");
+    for (const attempt of attempts) {
+      if (!attempt.sample) {
+        console.log(
+          `| ${attempt.candidate.size} (${attempt.candidate.vcpu}/${attempt.candidate.memoryGb}) | - | - | - | - | unsupported: ${attempt.failure ?? "not measured"} |`,
+        );
+        continue;
+      }
+      const sample = attempt.sample;
+      const reserveAccepted =
+        sample.allocationSource === "guest" &&
+        sample.rawMemoryGb < sample.measuredMemoryGb &&
+        sample.rawMemoryGb >=
+          sample.measuredMemoryGb * (1 - MEMORY_RESERVE_TOLERANCE);
+      const sourceNote =
+        sample.allocationSource === "daytona-sdk"
+          ? `daytona API allocation; guest reports ${sample.guestVcpu} / ${sample.guestMemoryGb.toFixed(2)} GiB`
+          : reserveAccepted
+            ? `guest MemTotal ${sample.rawMemoryGb.toFixed(2)} GiB, reserve accepted`
+            : "guest nproc / MemTotal";
+      console.log(
+        `| ${sample.size} (${sample.vcpu}/${sample.memoryGb}) | ${formatSize(sample.measuredVcpu, sample.measuredMemoryGb)} | ${sample.mechanism}; ${sourceNote} | ${sample.hourlyUsd.toFixed(6)} | ${sample.elapsedSeconds.toFixed(1)} | ${qualifiesForRequest(sample) ? "meets minimum" : "below requested minimum"} |`,
+      );
+    }
+  }
+
+  console.log("\nCatalog entries:");
+  console.log("| Sandbox Size | vCPU / GiB | USD/h | probedAt | Result |");
+  console.log("| --- | ---: | ---: | --- | --- |");
+  let totalEstimatedUsd = 0;
+  for (const attempt of attempts) {
+    if (attempt.sample) {
+      totalEstimatedUsd +=
+        (attempt.sample.hourlyUsd * attempt.sample.elapsedSeconds) / 3600;
+    }
+  }
+  for (const size of SANDBOX_SIZES) {
+    const entry = createEntryForSize(providerId, size, samples, probedAt);
+    const candidate = candidates.find((item) => item.size === size);
+    let reason = "not probed for this Provider";
+    if (entry) {
+      console.log(
+        `| ${size} | ${entry.vcpu} / ${entry.memoryGb} | ${entry.hourlyUsd.toFixed(6)} | ${entry.probedAt} | measured |`,
+      );
+      continue;
+    }
+    if (missingCredentials.length > 0) {
+      reason = "missing credentials";
+    } else if (
+      candidate &&
+      attempts.some((attempt) => attempt.candidate.size === size)
+    ) {
+      reason =
+        attempts.findLast((attempt) => attempt.candidate.size === size)
+          ?.failure ?? "measurement did not meet the minimum";
+    } else if (stopReason && candidate) {
+      reason = "not measured after the Provider probe stopped";
+    } else if (candidate) {
+      reason = "not requested in this invocation";
+    }
+    console.log(`| ${size} | - | - | - | unsupported: ${reason} |`);
+  }
+  console.log(
+    `Estimated probe spend: $${totalEstimatedUsd.toFixed(4)} (usage-based estimate)`,
+  );
+}
+
+async function measureWithAdapter(
+  providerId: ProviderId,
+  adapter: SandboxProviderAdapter,
+  candidate: ProbeCandidate,
+  probedAt: string,
+): Promise<ProbeSample> {
+  const startedAt = Date.now();
+  let handle: Awaited<ReturnType<SandboxProviderAdapter["create"]>> | undefined;
+  let values: ReturnType<typeof parseMeasurement> | undefined;
+  try {
+    handle = await adapter.create({
+      runId: `probe-${providerId}-${candidate.size}-${Date.now()}`,
+      attemptNumber: 1,
+      timeoutSeconds: 60,
+      size: {
+        vcpu: candidate.vcpu,
+        memoryGb: candidate.memoryGb,
+        hourlyUsd: 0,
+        probedAt,
+      },
+    });
+    const result = await handle.exec(MEASURE_COMMAND, { timeoutSeconds: 30 });
+    if (result.exitCode !== 0) {
+      throw new Error(`measurement command exited ${result.exitCode}`);
+    }
+    values = parseMeasurement(result.stdout, candidate);
+  } finally {
+    if (handle) {
+      if (adapter.killByRef) await adapter.killByRef(handle.nativeId);
+      else await handle.kill();
+    }
+  }
+
+  if (!values) throw new Error("measurement returned no values");
+  const elapsedSeconds = (Date.now() - startedAt) / 1000;
+  return {
+    ...values,
+    hourlyUsd: pricePerHour(
+      providerId,
+      values.measuredVcpu,
+      values.measuredMemoryGb,
+    ),
+    elapsedSeconds,
+    mechanism: "adapter",
+  };
+}
+
+function daytonaConfig(): DaytonaConfig | null {
+  const apiKey = process.env.DAYTONA_API_KEY?.trim();
+  const jwtToken = process.env.DAYTONA_JWT_TOKEN?.trim();
+  const organizationId = process.env.DAYTONA_ORGANIZATION_ID?.trim();
+  if (!apiKey && !(jwtToken && organizationId)) return null;
+
+  return {
+    ...(apiKey ? { apiKey } : { jwtToken, organizationId }),
+    ...(process.env.DAYTONA_API_URL?.trim()
+      ? { apiUrl: process.env.DAYTONA_API_URL.trim() }
+      : {}),
+    ...(process.env.DAYTONA_TARGET?.trim()
+      ? { target: process.env.DAYTONA_TARGET.trim() }
+      : {}),
+  };
+}
+
+function errorSandboxRef(error: unknown): string | undefined {
+  if (!error || typeof error !== "object") return undefined;
+  const sandboxId = (error as DaytonaCreateError).sandboxId;
+  return typeof sandboxId === "string" && sandboxId.trim()
+    ? sandboxId.trim()
+    : undefined;
+}
+
+function isDaytonaResourceRejection(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const value = error as Record<string, unknown>;
+  return value.name === "DaytonaValidationError" && value.statusCode === 400;
+}
+
+async function measureDaytona(
+  candidate: ProbeCandidate,
+  config: DaytonaConfig,
+  mechanism: "resources" | "snapshot",
+): Promise<ProbeSample> {
+  const startedAt = Date.now();
+  const daytona = new Daytona(config);
+  let sandbox: DaytonaProbeSandbox | undefined;
+  let sandboxRef: string | undefined;
+  let values: ReturnType<typeof parseMeasurement> | undefined;
+
+  // The installed SDK forwards resources on create() at runtime, though its overload types only it on image creates.
+  const create = daytona.create.bind(daytona) as unknown as (
+    params: DaytonaCreateParams,
+    options?: { timeout?: number },
+  ) => Promise<DaytonaProbeSandbox>;
+
+  try {
+    sandbox = await create(
+      {
+        name: `kubik-probe-${candidate.size}-${Date.now()}`,
+        ...(mechanism === "resources"
+          ? {
+              resources: {
+                cpu: candidate.vcpu,
+                memory: candidate.memoryGb,
+              },
+            }
+          : { snapshot: SNAPSHOTS[candidate.size] }),
+        ttlMinutes: 2,
+        ephemeral: true,
+      },
+      { timeout: 60 },
+    );
+    sandboxRef = sandbox.id;
+    const result = await sandbox.process.executeCommand(
+      MEASURE_COMMAND,
+      undefined,
+      undefined,
+      30,
+    );
+    if (result.exitCode !== 0) {
+      throw new Error(`measurement command exited ${result.exitCode}`);
+    }
+    const guestValues = parseMeasurement(result.result ?? "", candidate);
+    if (
+      !Number.isFinite(sandbox.cpu) ||
+      sandbox.cpu < 1 ||
+      !Number.isFinite(sandbox.memory) ||
+      sandbox.memory <= 0
+    ) {
+      throw new Error("Daytona allocation metadata was missing or invalid");
+    }
+    values = {
+      ...guestValues,
+      measuredVcpu: sandbox.cpu,
+      measuredMemoryGb: catalogMemoryGb(sandbox.memory, candidate.memoryGb),
+      allocationSource: "daytona-sdk",
+    };
+  } catch (error) {
+    sandboxRef ??= errorSandboxRef(error);
+    throw error;
+  } finally {
+    try {
+      if (sandbox) {
+        await sandbox.delete();
+      } else if (sandboxRef) {
+        const exactSandbox = (await daytona.get(
+          sandboxRef,
+        )) as unknown as DaytonaProbeSandbox;
+        await exactSandbox.delete();
+      }
+    } finally {
+      const dispose = (
+        daytona as unknown as {
+          [Symbol.asyncDispose]?: () => Promise<void>;
+        }
+      )[Symbol.asyncDispose];
+      if (dispose) await dispose.call(daytona);
+    }
+  }
+
+  if (!values) throw new Error("measurement returned no values");
+  const elapsedSeconds = (Date.now() - startedAt) / 1000;
+  return {
+    ...values,
+    hourlyUsd: pricePerHour(
+      "daytona",
+      values.measuredVcpu,
+      values.measuredMemoryGb,
+    ),
+    elapsedSeconds,
+    mechanism,
+  };
+}
+
+async function probeDaytona(candidates: ProbeCandidate[]): Promise<{
+  attempts: ProbeAttempt[];
+  samples: ProbeSample[];
+  stopReason?: string;
+}> {
+  const config = daytonaConfig();
+  if (!config) {
+    return {
+      attempts: [],
+      samples: [],
+      stopReason:
+        "missing DAYTONA_API_KEY or DAYTONA_JWT_TOKEN + DAYTONA_ORGANIZATION_ID",
+    };
+  }
+
+  const attempts: ProbeAttempt[] = [];
+  const samples: ProbeSample[] = [];
+  let mechanism: "resources" | "snapshot" = "resources";
+  for (const candidate of candidates) {
+    try {
+      let sample: ProbeSample;
+      try {
+        sample = await measureDaytona(candidate, config, mechanism);
+      } catch (error) {
+        if (
+          mechanism !== "resources" ||
+          samples.length > 0 ||
+          !isDaytonaResourceRejection(error)
+        ) {
+          throw error;
+        }
+        attempts.push({
+          candidate,
+          failure:
+            "create-time resources rejected (HTTP 400); trying named snapshot",
+        });
+        mechanism = "snapshot";
+        sample = await measureDaytona(candidate, config, mechanism);
+      }
+      if (
+        !qualifiesForRequest(sample) &&
+        mechanism === "resources" &&
+        samples.length === 0
+      ) {
+        attempts.push({ candidate, sample });
+        const snapshotName = SNAPSHOTS[candidate.size];
+        if (!snapshotName) {
+          return {
+            attempts,
+            samples,
+            stopReason:
+              "resource allocation missed the minimum and no named snapshot exists",
+          };
+        }
+        mechanism = "snapshot";
+        sample = await measureDaytona(candidate, config, mechanism);
+      }
+      attempts.push({
+        candidate,
+        sample,
+        ...(!qualifiesForRequest(sample)
+          ? { failure: "measured resources are below the requested minimum" }
+          : {}),
+      });
+      samples.push(sample);
+      if (!qualifiesForRequest(sample)) {
+        if (mechanism === "snapshot") continue;
+        return {
+          attempts,
+          samples,
+          stopReason:
+            "the selected create mechanism did not meet the requested minimum",
+        };
+      }
+    } catch (error) {
+      const failure = errorLabel(error);
+      attempts.push({ candidate, failure });
+      return {
+        attempts,
+        samples,
+        stopReason: `${candidate.size} failed (${failure}); later Daytona sizes were not retried`,
+      };
+    }
+  }
+  return { attempts, samples };
+}
+
+async function probeAdapter(
+  providerId: ProviderId,
+  adapter: SandboxProviderAdapter,
+  candidates: ProbeCandidate[],
+  probedAt: string,
+): Promise<{
+  attempts: ProbeAttempt[];
+  samples: ProbeSample[];
+  stopReason?: string;
+}> {
+  const attempts: ProbeAttempt[] = [];
+  const samples: ProbeSample[] = [];
+  for (const candidate of candidates) {
+    try {
+      const sample = await measureWithAdapter(
+        providerId,
+        adapter,
+        candidate,
+        probedAt,
+      );
+      attempts.push({ candidate, sample });
+      samples.push(sample);
+    } catch (error) {
+      const failure = errorLabel(error);
+      attempts.push({ candidate, failure });
+      if (isSizeSpecificRejection(error)) continue;
+      return {
+        attempts,
+        samples,
+        stopReason: `${candidate.size} failed (${failure}); later sizes were not retried`,
+      };
+    }
+  }
+  return { attempts, samples };
+}
+
+async function main(): Promise<void> {
+  const [providerArg, ...sizeArgs] = process.argv.slice(2);
+  if (!providerArg || !PROVIDERS.includes(providerArg as ProviderId)) {
+    console.error(
+      `Usage: bun --env-file=.env.convex scripts/probe-sizes.ts <${PROVIDERS.join("|")}> [${SANDBOX_SIZES.join("|")}]`,
+    );
+    process.exitCode = 1;
+    return;
+  }
+
+  const providerId = providerArg as ProviderId;
+  const candidates = CANDIDATES[providerId];
+  const requestedSizes = sizeArgs.length
+    ? new Set(
+        sizeArgs.filter((size): size is SandboxSize =>
+          SANDBOX_SIZES.includes(size as SandboxSize),
+        ),
+      )
+    : new Set(candidates.map((candidate) => candidate.size));
+  const invalidSizes = sizeArgs.filter(
+    (size) => !SANDBOX_SIZES.includes(size as SandboxSize),
+  );
+  if (invalidSizes.length > 0) {
+    console.error(`Unknown size value(s): ${invalidSizes.join(", ")}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const selectedCandidates = candidates.filter((candidate) =>
+    requestedSizes.has(candidate.size),
+  );
+  const probedAt = today();
+  const credentialsConfigured =
+    providerId === "daytona"
+      ? daytonaConfig() !== null
+      : ADAPTERS[providerId].configured();
+  if (!credentialsConfigured) {
+    printReport(
+      providerId,
+      probedAt,
+      selectedCandidates,
+      [],
+      [],
+      undefined,
+      requiredCredentials(providerId),
+    );
+    return;
+  }
+
+  const report =
+    providerId === "daytona"
+      ? await probeDaytona(selectedCandidates)
+      : await probeAdapter(
+          providerId,
+          ADAPTERS[providerId],
+          selectedCandidates,
+          probedAt,
+        );
+  printReport(
+    providerId,
+    probedAt,
+    selectedCandidates,
+    report.attempts,
+    report.samples,
+    report.stopReason,
+  );
+}
+
+main().catch((error: unknown) => {
+  console.error(`[probe-sizes] Failed (${errorLabel(error)}).`);
+  process.exitCode = 1;
+});

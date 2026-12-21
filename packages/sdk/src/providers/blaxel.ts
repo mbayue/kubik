@@ -1,6 +1,7 @@
 import {
   assertRemoteByteCountWithinLimit,
   ProviderAdapterError,
+  reclassifySizeRejection,
   type DetachedPollOptions,
   type DetachedPollResult,
   type DetachedStartResult,
@@ -799,10 +800,12 @@ export function createBlaxelAdapter(
 
       const sdk = await sdkFactory();
       const requestedName = buildSandboxName(spec.runId, spec.attemptNumber);
-      const memoryGb = computeBlaxelMemoryGb(
-        BLAXEL_DESCRIPTOR.defaultSize.vcpu,
-        BLAXEL_DESCRIPTOR.defaultSize.memoryGb,
-      );
+      const memoryGb =
+        spec.size?.memoryGb ??
+        computeBlaxelMemoryGb(
+          BLAXEL_DESCRIPTOR.defaultSize.vcpu,
+          BLAXEL_DESCRIPTOR.defaultSize.memoryGb,
+        );
 
       let sandbox: BlaxelSandboxLike;
       try {
@@ -821,7 +824,11 @@ export function createBlaxelAdapter(
           }),
         );
       } catch (error) {
-        throw classifyBlaxelError(error);
+        throw reclassifySizeRejection(
+          "blaxel",
+          classifyBlaxelError(error),
+          spec.size,
+        );
       }
 
       const nativeId = sandbox.metadata?.name?.trim() || requestedName;
@@ -951,10 +958,12 @@ export function createBlaxelAdapter(
         spec.sessionId,
         spec.attemptNumber,
       );
-      const memoryGb = computeBlaxelMemoryGb(
-        BLAXEL_DESCRIPTOR.defaultSize.vcpu,
-        BLAXEL_DESCRIPTOR.defaultSize.memoryGb,
-      );
+      const memoryGb =
+        spec.size?.memoryGb ??
+        computeBlaxelMemoryGb(
+          BLAXEL_DESCRIPTOR.defaultSize.vcpu,
+          BLAXEL_DESCRIPTOR.defaultSize.memoryGb,
+        );
       const initialTtl = `${Math.max(300, Math.round(spec.ttlSeconds))}s`;
 
       let sandbox: BlaxelSandboxLike;
@@ -974,7 +983,11 @@ export function createBlaxelAdapter(
           }),
         );
       } catch (error) {
-        throw classifyBlaxelError(error);
+        throw reclassifySizeRejection(
+          "blaxel",
+          classifyBlaxelError(error),
+          spec.size,
+        );
       }
 
       const nativeId = sandbox.metadata?.name?.trim() || requestedName;

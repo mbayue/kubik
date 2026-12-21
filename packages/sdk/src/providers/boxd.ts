@@ -1,6 +1,7 @@
 import {
   assertRemoteByteCountWithinLimit,
   ProviderAdapterError,
+  reclassifySizeRejection,
   type DetachedPollOptions,
   type DetachedPollResult,
   type DetachedStartResult,
@@ -939,14 +940,15 @@ export function createBoxdAdapter(
 
       const client = await clientFactory(resolved);
       const deleteAfter = Math.max(60, Math.ceil(spec.timeoutSeconds) + 60);
+      const size = spec.size ?? BOXD_DESCRIPTOR.defaultSize;
       let machine: { id: string; name?: string };
 
       try {
         machine = await client.machines.create({
           name: buildMachineName(spec.runId, spec.attemptNumber),
           config: {
-            vcpu: BOXD_DESCRIPTOR.defaultSize.vcpu,
-            memory: `${BOXD_DESCRIPTOR.defaultSize.memoryGb}G`,
+            vcpu: size.vcpu,
+            memory: `${size.memoryGb}G`,
             ssh: false,
           },
           isolated: true,
@@ -958,7 +960,11 @@ export function createBoxdAdapter(
         });
       } catch (error) {
         await client.close?.().catch(() => {});
-        throw classifyBoxdError(error);
+        throw reclassifySizeRejection(
+          "boxd",
+          classifyBoxdError(error),
+          spec.size,
+        );
       }
 
       try {
@@ -1043,14 +1049,15 @@ export function createBoxdAdapter(
 
       const client = await clientFactory(resolved);
       const deleteAfter = Math.max(60, Math.ceil(spec.ttlSeconds) + 120);
+      const size = spec.size ?? BOXD_DESCRIPTOR.defaultSize;
       let machine: { id: string; name?: string };
 
       try {
         machine = await client.machines.create({
           name: buildMachineName(spec.sessionId, spec.attemptNumber),
           config: {
-            vcpu: BOXD_DESCRIPTOR.defaultSize.vcpu,
-            memory: `${BOXD_DESCRIPTOR.defaultSize.memoryGb}G`,
+            vcpu: size.vcpu,
+            memory: `${size.memoryGb}G`,
             ssh: false,
           },
           isolated: true,
@@ -1062,7 +1069,11 @@ export function createBoxdAdapter(
         });
       } catch (error) {
         await client.close?.().catch(() => {});
-        throw classifyBoxdError(error);
+        throw reclassifySizeRejection(
+          "boxd",
+          classifyBoxdError(error),
+          spec.size,
+        );
       }
 
       try {

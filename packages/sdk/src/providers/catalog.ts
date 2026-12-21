@@ -44,7 +44,26 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
         hourlyUsd: 0.0666,
         probedAt: DEFAULT_ENTRY_PROBED_AT,
       },
-      sizes: {},
+      sizes: {
+        small: {
+          vcpu: 2,
+          memoryGb: 4,
+          hourlyUsd: 0.1656,
+          probedAt: "2026-12-21",
+        },
+        medium: {
+          vcpu: 2,
+          memoryGb: 4,
+          hourlyUsd: 0.1656,
+          probedAt: "2026-12-21",
+        },
+        large: {
+          vcpu: 4,
+          memoryGb: 8,
+          hourlyUsd: 0.3312,
+          probedAt: "2026-12-21",
+        },
+      },
     },
     pricing: {
       vcpuHourUsd: 0.0504,
@@ -67,7 +86,20 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
         hourlyUsd: 0.083,
         probedAt: DEFAULT_ENTRY_PROBED_AT,
       },
-      sizes: {},
+      sizes: {
+        small: {
+          vcpu: 1,
+          memoryGb: 2,
+          hourlyUsd: 0.0828,
+          probedAt: "2026-12-21",
+        },
+        medium: {
+          vcpu: 2,
+          memoryGb: 4,
+          hourlyUsd: 0.1656,
+          probedAt: "2026-12-21",
+        },
+      },
     },
     pricing: {
       vcpuHourUsd: 0.066,
@@ -90,7 +122,26 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
         hourlyUsd: 0.034,
         probedAt: DEFAULT_ENTRY_PROBED_AT,
       },
-      sizes: {},
+      sizes: {
+        small: {
+          vcpu: 4,
+          memoryGb: 8,
+          hourlyUsd: 0.034,
+          probedAt: "2026-12-21",
+        },
+        medium: {
+          vcpu: 4,
+          memoryGb: 8,
+          hourlyUsd: 0.034,
+          probedAt: "2026-12-21",
+        },
+        large: {
+          vcpu: 4,
+          memoryGb: 8,
+          hourlyUsd: 0.034,
+          probedAt: "2026-12-21",
+        },
+      },
     },
     pricing: {
       vcpuHourUsd: 0.004,
@@ -113,7 +164,32 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
         hourlyUsd: 0.206,
         probedAt: DEFAULT_ENTRY_PROBED_AT,
       },
-      sizes: {},
+      sizes: {
+        small: {
+          vcpu: 1,
+          memoryGb: 4,
+          hourlyUsd: 0.103,
+          probedAt: "2026-12-21",
+        },
+        medium: {
+          vcpu: 2,
+          memoryGb: 8,
+          hourlyUsd: 0.206,
+          probedAt: "2026-12-21",
+        },
+        large: {
+          vcpu: 4,
+          memoryGb: 16,
+          hourlyUsd: 0.412,
+          probedAt: "2026-12-21",
+        },
+        xlarge: {
+          vcpu: 8,
+          memoryGb: 32,
+          hourlyUsd: 0.824,
+          probedAt: "2026-12-21",
+        },
+      },
     },
     pricing: {
       vcpuHourUsd: 0.047,
@@ -136,7 +212,32 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
         hourlyUsd: 0.0666,
         probedAt: DEFAULT_ENTRY_PROBED_AT,
       },
-      sizes: {},
+      sizes: {
+        small: {
+          vcpu: 1,
+          memoryGb: 2,
+          hourlyUsd: 0.0828,
+          probedAt: "2026-12-21",
+        },
+        medium: {
+          vcpu: 2,
+          memoryGb: 4,
+          hourlyUsd: 0.1656,
+          probedAt: "2026-12-21",
+        },
+        large: {
+          vcpu: 4,
+          memoryGb: 8,
+          hourlyUsd: 0.3312,
+          probedAt: "2026-12-21",
+        },
+        xlarge: {
+          vcpu: 8,
+          memoryGb: 16,
+          hourlyUsd: 0.6624,
+          probedAt: "2026-12-21",
+        },
+      },
     },
     pricing: {
       vcpuHourUsd: 0.0504,

@@ -49,7 +49,32 @@ describe("Luxor registration", () => {
           hourlyUsd: 0.0666,
           probedAt: "2026-12-20",
         },
-        sizes: {},
+        sizes: {
+          small: {
+            vcpu: 1,
+            memoryGb: 2,
+            hourlyUsd: 0.0828,
+            probedAt: "2026-12-21",
+          },
+          medium: {
+            vcpu: 2,
+            memoryGb: 4,
+            hourlyUsd: 0.1656,
+            probedAt: "2026-12-21",
+          },
+          large: {
+            vcpu: 4,
+            memoryGb: 8,
+            hourlyUsd: 0.3312,
+            probedAt: "2026-12-21",
+          },
+          xlarge: {
+            vcpu: 8,
+            memoryGb: 16,
+            hourlyUsd: 0.6624,
+            probedAt: "2026-12-21",
+          },
+        },
       },
       pricing: {
         vcpuHourUsd: 0.0504,
@@ -711,6 +736,86 @@ describe("Luxor Sessions", () => {
       metadata: { "kubik-session": "sess_luxor_1", "kubik-attempt": "1" },
     });
     expect(fake.createCalls[1].maxDurationMs).toBe(86_400_000);
+  });
+
+  it("maps each size entry to Luxor cpuCores and memoryMb for Run and Session creates", async () => {
+    const sizes = [
+      {
+        vcpu: 1,
+        memoryGb: 2,
+        hourlyUsd: 0.0834,
+        probedAt: "2026-12-21",
+      },
+      {
+        vcpu: 2,
+        memoryGb: 4,
+        hourlyUsd: 0.1668,
+        probedAt: "2026-12-21",
+      },
+      {
+        vcpu: 4,
+        memoryGb: 8,
+        hourlyUsd: 0.3336,
+        probedAt: "2026-12-21",
+      },
+      {
+        vcpu: 8,
+        memoryGb: 16,
+        hourlyUsd: 0.6672,
+        probedAt: "2026-12-21",
+      },
+    ];
+    const fake = makeFakeLuxor();
+    const adapter = createLuxorAdapter(fake.factory);
+    const creds = { luxorApiKey: "lx_user" };
+
+    for (const size of sizes) {
+      await adapter.create(
+        { runId: "run_sized", attemptNumber: 1, timeoutSeconds: 30, size },
+        creds,
+      );
+      expect(fake.createCalls.at(-1)).toMatchObject({
+        cpuCores: size.vcpu,
+        memoryMb: size.memoryGb * 1024,
+      });
+
+      await adapter.createSessionSandbox!(
+        { ...sessionSpec(3600), size },
+        creds,
+      );
+      expect(fake.createCalls.at(-1)).toMatchObject({
+        cpuCores: size.vcpu,
+        memoryMb: size.memoryGb * 1024,
+      });
+    }
+  });
+
+  it("classifies a create-time size rejection as infra for Run and Session", async () => {
+    const fake = makeFakeLuxor({
+      create: async () => {
+        throw Object.assign(new Error("requested size is not allowed"), {
+          name: "InvalidResourceConfigError",
+        });
+      },
+    });
+    const adapter = createLuxorAdapter(fake.factory);
+    const size = {
+      vcpu: 2,
+      memoryGb: 4,
+      hourlyUsd: 0.1668,
+      probedAt: "2026-12-21",
+    };
+    const creds = { luxorApiKey: "lx_user" };
+
+    await expect(
+      adapter.create(
+        { runId: "run_rejected", attemptNumber: 1, timeoutSeconds: 30, size },
+        creds,
+      ),
+    ).rejects.toMatchObject({ failureClass: "infra", status: 400 });
+    await expect(
+      adapter.createSessionSandbox!({ ...sessionSpec(3600), size }, creds),
+    ).rejects.toMatchObject({ failureClass: "infra", status: 400 });
   });
 
   it("runs foreground Session Commands through bash -lc and passes cwd through", async () => {

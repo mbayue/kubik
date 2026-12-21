@@ -1,6 +1,7 @@
 import {
   assertRemoteByteCountWithinLimit,
   ProviderAdapterError,
+  reclassifySizeRejection,
   type DetachedPollOptions,
   type DetachedPollResult,
   type DetachedStartResult,
@@ -94,6 +95,7 @@ export interface DaytonaSandboxLike {
 export interface DaytonaClientLike {
   create(params?: {
     labels?: Record<string, string>;
+    snapshot?: string;
     autoStopInterval?: number;
     autoDeleteInterval?: number;
     ttlMinutes?: number;
@@ -109,6 +111,31 @@ export type DaytonaClientFactory = (
   apiKey: string,
   opts?: { isByok?: boolean },
 ) => Promise<DaytonaClientLike>;
+
+const DAYTONA_SIZE_SNAPSHOTS = [
+  { name: "daytona-small", vcpu: 1, memoryGb: 1 },
+  { name: "daytona-medium", vcpu: 2, memoryGb: 4 },
+  { name: "daytona-large", vcpu: 4, memoryGb: 8 },
+] as const;
+
+function resolveDaytonaSizeSnapshot(
+  size: SandboxCreateSpec["size"],
+): string | undefined {
+  if (!size) return undefined;
+  const snapshot = DAYTONA_SIZE_SNAPSHOTS.find(
+    (candidate) =>
+      candidate.vcpu >= size.vcpu && candidate.memoryGb >= size.memoryGb,
+  );
+  if (!snapshot) {
+    throw new ProviderAdapterError(
+      "daytona",
+      "setup",
+      `No Daytona snapshot provides ${size.vcpu} vCPU / ${size.memoryGb} GiB`,
+      400,
+    );
+  }
+  return snapshot.name;
+}
 
 interface DaytonaModuleLike {
   Daytona: new (opts: {
@@ -788,6 +815,7 @@ export function createDaytonaAdapter(
         isByok: resolved.isByok,
       });
       const createTag = globalThis.crypto.randomUUID();
+      const snapshot = resolveDaytonaSizeSnapshot(spec.size);
       let sandbox: DaytonaSandboxLike;
 
       try {
@@ -797,6 +825,7 @@ export function createDaytonaAdapter(
             "kubik-run": spec.runId,
             "kubik-attempt": String(spec.attemptNumber),
           },
+          ...(snapshot ? { snapshot } : {}),
           autoStopInterval: 1,
           autoDeleteInterval: 1,
           ttlMinutes: Math.max(1, Math.ceil(spec.timeoutSeconds / 60)),
@@ -804,7 +833,11 @@ export function createDaytonaAdapter(
         });
       } catch (error) {
         await discardTaggedSandboxes(client, createTag);
-        throw classifyDaytonaError(error);
+        throw reclassifySizeRejection(
+          "daytona",
+          classifyDaytonaError(error),
+          spec.size,
+        );
       }
 
       return {
@@ -880,6 +913,7 @@ export function createDaytonaAdapter(
         isByok: resolved.isByok,
       });
       const createTag = globalThis.crypto.randomUUID();
+      const snapshot = resolveDaytonaSizeSnapshot(spec.size);
       let sandbox: DaytonaSandboxLike;
 
       try {
@@ -889,6 +923,7 @@ export function createDaytonaAdapter(
             "kubik-session": spec.sessionId,
             "kubik-attempt": String(spec.attemptNumber),
           },
+          ...(snapshot ? { snapshot } : {}),
           autoStopInterval: 0,
           autoDeleteInterval: 1,
           ttlMinutes: Math.max(1, Math.ceil(spec.ttlSeconds / 60)),
@@ -896,7 +931,11 @@ export function createDaytonaAdapter(
         });
       } catch (error) {
         await discardTaggedSandboxes(client, createTag);
-        throw classifyDaytonaError(error);
+        throw reclassifySizeRejection(
+          "daytona",
+          classifyDaytonaError(error),
+          spec.size,
+        );
       }
 
       return buildDaytonaSessionHandle(sandbox);
