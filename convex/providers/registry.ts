@@ -7,6 +7,7 @@ import type {
   ProviderCredentials,
   ProviderId,
   ProviderRegistry,
+  ProviderSizeTable,
 } from "./adapter";
 
 export { PROVIDER_CATALOG };
@@ -15,14 +16,18 @@ const CATALOG_BY_ID = new Map(
   PROVIDER_CATALOG.map((descriptor) => [descriptor.id, descriptor]),
 );
 
-/** Replaces stored Provider row prices with the code catalog's default-entry price. */
+/** Replaces stored Provider row prices with the code catalog's prices and size tables. */
 export function withCatalogPricing<
   T extends { providerId: ProviderId; hourlyUsd: number },
->(rows: T[]): T[] {
+>(rows: T[]): Array<T & { sizeTable?: ProviderSizeTable }> {
   return rows.map((row) => {
     const descriptor = CATALOG_BY_ID.get(row.providerId);
     return descriptor
-      ? { ...row, hourlyUsd: descriptor.sizeTable.default.hourlyUsd }
+      ? {
+          ...row,
+          hourlyUsd: descriptor.sizeTable.default.hourlyUsd,
+          sizeTable: descriptor.sizeTable,
+        }
       : row;
   });
 }

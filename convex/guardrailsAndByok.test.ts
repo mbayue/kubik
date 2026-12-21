@@ -1,4 +1,4 @@
-import { ConvexError } from "convex/values";
+import { ConvexError, type Value } from "convex/values";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -578,5 +578,155 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
       errorMessage: "LUXOR_API_KEY is not configured",
     });
     expect(factoryCalls).toHaveLength(0);
+  });
+
+  it("caps website shared-key runs at large and requires BYOK for xlarge while routing xlarge only to visitor BYOK providers", async () => {
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["daytona", "boxd", "luxor"],
+        mockOptions: {
+          daytona: {
+            configured: (creds) =>
+              Boolean(creds?.daytonaApiKey || !creds?.byokOnly),
+          },
+          boxd: {
+            configured: (creds) =>
+              Boolean(creds?.boxdApiKey || !creds?.byokOnly),
+          },
+          luxor: {
+            configured: (creds) =>
+              Boolean(creds?.luxorApiKey || !creds?.byokOnly),
+          },
+        },
+      }),
+    );
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const ownerSecret = "size-byok-guardrail-owner-16";
+
+    // Shared-key website runs allow up to large
+    const largeRunId = await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      runtime: "bash",
+      size: "large",
+      ownerSecret,
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const largeDetail = await t.query(api.runs.getRunDetail, {
+      runId: largeRunId,
+      ownerSecret,
+    });
+    expect(largeDetail?.run.status).toBe("succeeded");
+    expect(largeDetail?.run.size).toBe("large");
+
+    // Shared-key website xlarge fails with size_requires_byok even when boxd/luxor are configured
+    let xlargeSharedErr: unknown;
+    try {
+      await t.mutation(api.runs.submitRun, {
+        command: "uname -a",
+        runtime: "bash",
+        size: "xlarge",
+        ownerSecret,
+      });
+    } catch (err) {
+      xlargeSharedErr = err;
+    }
+    expect(xlargeSharedErr).toBeInstanceOf(ConvexError);
+    expect((xlargeSharedErr as ConvexError<{ code: string }>).data.code).toBe(
+      "size_requires_byok",
+    );
+
+    // Website Route Preview for xlarge without BYOK returns empty with BYOK reason
+    const previewNoByok = await t.query(api.routing.getRoutePreview, {
+      size: "xlarge",
+      ownerSecret,
+    });
+    expect(previewNoByok.providerId).toBeNull();
+    expect(previewNoByok.size).toBe("xlarge");
+    expect(previewNoByok.resources).toBeNull();
+    expect(previewNoByok.reason.toLowerCase()).toContain("byok");
+
+    // Website Route Preview for xlarge with boxd BYOK routes only to visitor's BYOK provider
+    const previewWithBoxdByok = await t.query(api.routing.getRoutePreview, {
+      size: "xlarge",
+      policyOverride: "cheapest",
+      byokProviders: ["boxd"],
+      expectedSeconds: 3600,
+      ownerSecret,
+    });
+    expect(previewWithBoxdByok.providerId).toBe("boxd");
+    expect(previewWithBoxdByok.size).toBe("xlarge");
+    expect(previewWithBoxdByok.resources).toEqual({ vcpu: 8, memoryGb: 32 });
+    expect(previewWithBoxdByok.estimatedCostUsd).toBe(0.824);
+    expect(previewWithBoxdByok.candidates.map((c) => c.providerId)).toEqual([
+      "boxd",
+    ]);
+
+    // Website BYOK xlarge succeeds on visitor's BYOK boxd (never falls back to shared luxor)
+    const byokXlargeId = await t.action(api.byok.executeRunWithByok, {
+      command: "uname -a",
+      runtime: "bash",
+      policyOverride: "cheapest",
+      size: "xlarge",
+      ownerSecret,
+      credentials: { boxdApiKey: "bxd_byok_xlarge_key" },
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const byokXlargeDetail = await t.query(api.runs.getRunDetail, {
+      runId: byokXlargeId,
+      ownerSecret,
+    });
+    expect(byokXlargeDetail?.run.status).toBe("succeeded");
+    expect(byokXlargeDetail?.run.isByok).toBe(true);
+    expect(byokXlargeDetail?.run.size).toBe("xlarge");
+    expect(byokXlargeDetail?.run.selectedProvider).toBe("boxd");
+    expect(byokXlargeDetail?.run.resources).toEqual({
+      vcpu: 8,
+      memoryGb: 32,
+    });
+
+    // Website BYOK with only daytona (no xlarge) fails with size_unsupported listing only BYOK provider
+    let daytonaOnlyErr: unknown;
+    try {
+      await t.action(api.byok.executeRunWithByok, {
+        command: "uname -a",
+        runtime: "bash",
+        size: "xlarge",
+        ownerSecret,
+        credentials: { daytonaApiKey: "dtn_byok_only_key" },
+      });
+    } catch (err) {
+      daytonaOnlyErr = err;
+    }
+    expect(daytonaOnlyErr).toBeInstanceOf(ConvexError);
+    expect((daytonaOnlyErr as ConvexError<Value>).data).toEqual(
+      expect.objectContaining({
+        code: "size_unsupported",
+        details: {
+          size: "xlarge",
+          providers: [{ id: "daytona", sizes: ["small", "medium", "large"] }],
+        },
+      }),
+    );
+
+    // Website BYOK pinning a non-BYOK provider for xlarge fails with size_requires_byok
+    let nonByokPinErr: unknown;
+    try {
+      await t.action(api.byok.executeRunWithByok, {
+        command: "uname -a",
+        runtime: "bash",
+        providerId: "boxd",
+        size: "xlarge",
+        ownerSecret,
+        credentials: { daytonaApiKey: "dtn_byok_only_key" },
+      });
+    } catch (err) {
+      nonByokPinErr = err;
+    }
+    expect(nonByokPinErr).toBeInstanceOf(ConvexError);
+    expect((nonByokPinErr as ConvexError<{ code: string }>).data.code).toBe(
+      "size_requires_byok",
+    );
   });
 });

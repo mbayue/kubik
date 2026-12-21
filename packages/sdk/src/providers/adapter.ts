@@ -36,6 +36,12 @@ export interface SizeTableEntry {
   probedAt: string;
 }
 
+/** vCPU and memory GB actually given for a sandbox. */
+export interface SandboxResources {
+  vcpu: number;
+  memoryGb: number;
+}
+
 /** A Provider's default (no size requested) entry plus one entry per supported Sandbox Size. */
 export interface ProviderSizeTable {
   default: SizeTableEntry;
@@ -245,9 +251,13 @@ export type ProviderRegistry = Record<ProviderId, SandboxProviderAdapter>;
 export function estimateRunCostUsd(
   descriptor: ProviderDescriptor,
   durationMs: number,
+  sizeEntry?: SizeTableEntry,
 ): number {
   const seconds = Math.max(1, durationMs / 1000);
-  return Number(((descriptor.pricing.hourlyUsd / 3600) * seconds).toFixed(6));
+  const hourlyUsd = sizeEntry
+    ? sizeEntry.hourlyUsd
+    : descriptor.pricing.hourlyUsd;
+  return Number(((hourlyUsd / 3600) * seconds).toFixed(6));
 }
 
 export function assertRemoteByteCountWithinLimit(

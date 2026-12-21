@@ -14,7 +14,7 @@ import {
   resolveOwnerId,
   resolveWorkspaceKey,
 } from "./ownership";
-import type { ProviderId } from "./providers/adapter";
+import type { ProviderId, SandboxSize } from "./providers/adapter";
 import { withCatalogPricing } from "./providers/registry";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
@@ -27,6 +27,7 @@ import {
   routePreviewValidator,
   routingPolicyViewValidator,
   routingStrategyValidator,
+  sandboxSizeValidator,
 } from "./validators";
 
 const MIN_QUICK_FALLBACK_MS = 1_500;
@@ -184,9 +185,11 @@ async function computeWorkspaceRoutePreview(
     workspaceKey: string;
     pinnedProvider?: ProviderId | null;
     policyOverride?: "fastest" | "cheapest" | "failover_chain";
+    size?: SandboxSize;
     expectedSeconds?: number;
     byokProviders?: ProviderId[];
     dayKey?: string;
+    websiteByokForXlarge?: boolean;
   },
 ) {
   const [providers, storedPolicy, budgetExhaustedForReal] = await Promise.all([
@@ -212,10 +215,36 @@ async function computeWorkspaceRoutePreview(
       ? args.expectedSeconds
       : 5;
 
+  let routingProviders = providers;
+  if (args.websiteByokForXlarge && args.size === "xlarge") {
+    const byokSet = new Set<ProviderId>(args.byokProviders ?? []);
+    if (
+      byokSet.size === 0 ||
+      (args.pinnedProvider && !byokSet.has(args.pinnedProvider))
+    ) {
+      return {
+        providerId: null,
+        providerName: null,
+        strategy: args.pinnedProvider ? ("pinned" as const) : policy.strategy,
+        size: args.size,
+        resources: null,
+        estimatedCostUsd: 0,
+        expectedBootMs: 0,
+        expectedTotalMs: 0,
+        quickFallbackMs: null,
+        candidates: [],
+        reason:
+          'Sandbox size "xlarge" requires BYOK credentials on the website',
+      };
+    }
+    routingProviders = providers.filter((p) => byokSet.has(p.providerId));
+  }
+
   return computeRoutePreview({
-    providers,
+    providers: routingProviders,
     policy,
     pinnedProvider: args.pinnedProvider ?? null,
+    size: args.size,
     expectedSeconds,
     byokProviders: args.byokProviders,
     budgetExhaustedForReal,
@@ -226,6 +255,7 @@ export const getRoutePreview = query({
   args: {
     pinnedProvider: v.optional(v.union(providerIdValidator, v.null())),
     policyOverride: v.optional(routingStrategyValidator),
+    size: v.optional(sandboxSizeValidator),
     expectedSeconds: v.optional(v.number()),
     byokProviders: v.optional(v.array(providerIdValidator)),
     dayKey: v.optional(v.string()),
@@ -238,9 +268,11 @@ export const getRoutePreview = query({
       workspaceKey: resolveWorkspaceKey(ownerId),
       pinnedProvider: args.pinnedProvider,
       policyOverride: args.policyOverride,
+      size: args.size,
       expectedSeconds: args.expectedSeconds,
       byokProviders: args.byokProviders,
       dayKey: args.dayKey,
+      websiteByokForXlarge: true,
     });
   },
 });
@@ -250,6 +282,7 @@ export const internalGetRoutePreview = internalQuery({
     workspaceKey: v.optional(v.string()),
     pinnedProvider: v.optional(v.union(providerIdValidator, v.null())),
     policyOverride: v.optional(routingStrategyValidator),
+    size: v.optional(sandboxSizeValidator),
     expectedSeconds: v.optional(v.number()),
     byokProviders: v.optional(v.array(providerIdValidator)),
     dayKey: v.optional(v.string()),
@@ -260,9 +293,11 @@ export const internalGetRoutePreview = internalQuery({
       workspaceKey: args.workspaceKey ?? DEFAULT_WORKSPACE_KEY,
       pinnedProvider: args.pinnedProvider,
       policyOverride: args.policyOverride,
+      size: args.size,
       expectedSeconds: args.expectedSeconds,
       byokProviders: args.byokProviders,
       dayKey: args.dayKey,
+      websiteByokForXlarge: false,
     });
   },
 });

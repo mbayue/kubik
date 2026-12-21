@@ -1,11 +1,19 @@
+import { ConvexError, type Value } from "convex/values";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import {
+  ProviderAdapterError,
+  reclassifySizeRejection,
+  type SandboxCreateSpec,
+} from "./providers/adapter";
+import {
+  PROVIDER_CATALOG,
   resetProviderRegistryForTests,
   setProviderRegistryForTests,
 } from "./providers/registry";
 import {
   createKubikConvexTest,
+  createMockProviderAdapter,
   createMockProviderRegistry,
 } from "./test.setup";
 
@@ -175,5 +183,219 @@ describe("Mission Control tracer bullet", () => {
       "boxd",
       "luxor",
     ]);
+  });
+
+  it("stores requested size, passes SizeTableEntry to the adapter, records given resources, and keeps no-size runs unchanged", async () => {
+    const capturedSpecs: SandboxCreateSpec[] = [];
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["daytona", "blaxel", "instabox"],
+        mockOptions: {
+          daytona: {
+            fixedExecMs: 10_000,
+            onCreateSpec: (spec) => capturedSpecs.push(spec),
+          },
+          blaxel: {
+            onCreateSpec: (spec) => capturedSpecs.push(spec),
+          },
+        },
+      }),
+    );
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    // Sized run passes the catalog's SizeTableEntry and charges at the size's hourly rate
+    const sizedRunId = await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      providerId: "daytona",
+      runtime: "bash",
+      size: "large",
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    const daytonaCatalog = PROVIDER_CATALOG.find((p) => p.id === "daytona")!;
+    expect(capturedSpecs[0].size).toEqual(daytonaCatalog.sizeTable.sizes.large);
+
+    const sizedDetail = await t.query(api.runs.getRunDetail, {
+      runId: sizedRunId,
+    });
+    expect(sizedDetail?.run.size).toBe("large");
+    expect(sizedDetail?.run.resources).toEqual({ vcpu: 4, memoryGb: 8 });
+    expect(sizedDetail?.attempts[0].resources).toEqual({
+      vcpu: 4,
+      memoryGb: 8,
+    });
+    // 10s at Daytona large ($0.3312/hr) > 10s at Daytona default ($0.0666/hr = 0.000185)
+    expect(sizedDetail!.run.costUsd).toBeGreaterThan(0.0009);
+
+    const listed = await t.query(api.runs.listRuns, { limit: 5 });
+    const listedSized = listed.find((r) => r._id === sizedRunId);
+    expect(listedSized?.size).toBe("large");
+    expect(listedSized?.resources).toEqual({ vcpu: 4, memoryGb: 8 });
+
+    // Unsized run omits spec.size and run.size, while recording default resources
+    const defaultRunId = await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      providerId: "blaxel",
+      runtime: "bash",
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    expect(capturedSpecs[1].size).toBeUndefined();
+    const defaultDetail = await t.query(api.runs.getRunDetail, {
+      runId: defaultRunId,
+    });
+    expect(defaultDetail?.run.size).toBeUndefined();
+    expect(defaultDetail?.run.resources).toEqual({ vcpu: 1, memoryGb: 2 });
+    expect(defaultDetail?.attempts[0].resources).toEqual({
+      vcpu: 1,
+      memoryGb: 2,
+    });
+  });
+
+  it("fails with size_unsupported and configured-provider details for unpinned and pinned runs", async () => {
+    setProviderRegistryForTests(
+      createMockProviderRegistry({ configured: ["blaxel"] }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    let unpinnedErr: unknown;
+    try {
+      await t.mutation(api.runs.submitRun, {
+        command: "uname -a",
+        runtime: "bash",
+        size: "large",
+      });
+    } catch (err) {
+      unpinnedErr = err;
+    }
+    expect(unpinnedErr).toBeInstanceOf(ConvexError);
+    expect((unpinnedErr as ConvexError<Value>).data).toEqual(
+      expect.objectContaining({
+        code: "size_unsupported",
+        details: {
+          size: "large",
+          providers: [{ id: "blaxel", sizes: ["small", "medium"] }],
+        },
+      }),
+    );
+
+    // Pinned provider that doesn't fit fails with size_unsupported listing every configured provider
+    setProviderRegistryForTests(
+      createMockProviderRegistry({ configured: ["blaxel", "instabox"] }),
+    );
+    await t.mutation(internal.providers.seedProviders, {});
+
+    let pinnedErr: unknown;
+    try {
+      await t.mutation(api.runs.submitRun, {
+        command: "uname -a",
+        providerId: "blaxel",
+        runtime: "bash",
+        size: "large",
+      });
+    } catch (err) {
+      pinnedErr = err;
+    }
+    expect(pinnedErr).toBeInstanceOf(ConvexError);
+    expect((pinnedErr as ConvexError<Value>).data).toEqual(
+      expect.objectContaining({
+        code: "size_unsupported",
+        details: {
+          size: "large",
+          providers: [
+            { id: "blaxel", sizes: ["small", "medium"] },
+            { id: "instabox", sizes: ["small", "medium", "large"] },
+          ],
+        },
+      }),
+    );
+  });
+
+  it("fails over after an infra size rejection only to the next candidate that fits the requested size", async () => {
+    const daytonaDesc = PROVIDER_CATALOG.find((p) => p.id === "daytona")!;
+    const blaxelMock = createMockProviderAdapter("blaxel", {
+      configured: true,
+    });
+    const boxdSpecs: SandboxCreateSpec[] = [];
+    const boxdMock = createMockProviderAdapter("boxd", {
+      configured: true,
+      onCreateSpec: (spec) => boxdSpecs.push(spec),
+    });
+
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        adapters: {
+          daytona: {
+            descriptor: daytonaDesc,
+            configured: () => true,
+            async create(spec) {
+              throw reclassifySizeRejection(
+                "daytona",
+                new ProviderAdapterError(
+                  "daytona",
+                  "setup",
+                  "quota exceeded for requested size",
+                  429,
+                ),
+                spec.size,
+              );
+            },
+            async killByRef() {},
+          },
+          blaxel: blaxelMock.adapter,
+          boxd: boxdMock.adapter,
+        },
+      }),
+    );
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const ownerSecret = "size-failover-owner-secret-1";
+
+    await t.mutation(api.routing.updateRoutingPolicy, {
+      strategy: "failover_chain",
+      chain: ["daytona", "blaxel", "boxd"],
+      quickFallbackMs: 2000,
+      ownerSecret,
+    });
+
+    const runId = await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      runtime: "bash",
+      size: "large",
+      ownerSecret,
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    // Blaxel cannot fit large so it was never attempted; failover moved straight to Boxd.
+    expect(blaxelMock.createCalls).toBe(0);
+    expect(boxdSpecs).toHaveLength(1);
+    expect(boxdSpecs[0].size).toEqual(
+      PROVIDER_CATALOG.find((p) => p.id === "boxd")!.sizeTable.sizes.large,
+    );
+
+    const detail = await t.query(api.runs.getRunDetail, {
+      runId,
+      ownerSecret,
+    });
+    expect(detail?.run.status).toBe("succeeded");
+    expect(detail?.run.size).toBe("large");
+    expect(detail?.run.selectedProvider).toBe("boxd");
+    expect(detail?.run.resources).toEqual({ vcpu: 4, memoryGb: 16 });
+    expect(detail?.attempts).toHaveLength(2);
+    expect(detail?.attempts[0]).toMatchObject({
+      providerId: "daytona",
+      status: "failed",
+      failureClass: "infra",
+      resources: { vcpu: 4, memoryGb: 8 },
+    });
+    expect(detail?.attempts[1]).toMatchObject({
+      providerId: "boxd",
+      status: "succeeded",
+      resources: { vcpu: 4, memoryGb: 16 },
+    });
   });
 });

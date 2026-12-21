@@ -1,4 +1,17 @@
-import type { ProviderId, ProviderKind } from "../providers/adapter.js";
+import {
+  SANDBOX_SIZES,
+  type ProviderId,
+  type ProviderKind,
+  type ProviderSizeTable,
+  type SandboxResources,
+  type SandboxSize,
+  type SizeTableEntry,
+} from "../providers/adapter.js";
+import { PROVIDER_CATALOG } from "../providers/catalog.js";
+
+const CATALOG_BY_ID = new Map(
+  PROVIDER_CATALOG.map((descriptor) => [descriptor.id, descriptor]),
+);
 
 export const PRICE_TIE_RATIO = 0.1;
 export const DEFAULT_ROUTING_CHAIN: ProviderId[] = [
@@ -22,6 +35,7 @@ export interface RoutingProviderSnapshot {
   medianExecMs: number;
   inCooldown: boolean;
   cooldownUntil: number | null;
+  sizeTable?: ProviderSizeTable;
 }
 
 export interface RoutingPolicyConfig {
@@ -34,6 +48,7 @@ export interface RoutingInput {
   providers: RoutingProviderSnapshot[];
   policy: RoutingPolicyConfig;
   pinnedProvider?: ProviderId | null;
+  size?: SandboxSize;
   expectedSeconds?: number;
   byokProviders?: ProviderId[];
   budgetExhaustedForReal?: boolean;
@@ -45,12 +60,15 @@ export interface CandidateDecision {
   estimatedCostUsd: number;
   expectedBootMs: number;
   expectedTotalMs: number;
+  resources: SandboxResources;
 }
 
 export interface RoutePreviewResult {
   providerId: ProviderId | null;
   providerName: string | null;
   strategy: RoutingStrategy | "pinned";
+  size?: SandboxSize;
+  resources: SandboxResources | null;
   estimatedCostUsd: number;
   expectedBootMs: number;
   expectedTotalMs: number;
@@ -58,6 +76,16 @@ export interface RoutePreviewResult {
   candidates: CandidateDecision[];
   reason: string;
 }
+
+export type ProviderSupportedSizes = {
+  id: ProviderId;
+  sizes: SandboxSize[];
+};
+
+export type SizeUnsupportedDetails = {
+  size: SandboxSize;
+  providers: ProviderSupportedSizes[];
+};
 
 function compareLex(a: string, b: string): number {
   if (a < b) return -1;
@@ -88,19 +116,72 @@ function isProviderInCooldown(provider: RoutingProviderSnapshot): boolean {
   return provider.inCooldown || provider.status === "cooldown";
 }
 
+export function getSupportedSizes(table: ProviderSizeTable): SandboxSize[] {
+  return SANDBOX_SIZES.filter((size) => Boolean(table.sizes[size]));
+}
+
+export function resolveProviderSizeEntry(
+  provider: Pick<RoutingProviderSnapshot, "providerId" | "sizeTable">,
+  size?: SandboxSize,
+): SizeTableEntry | null {
+  const table =
+    provider.sizeTable ?? CATALOG_BY_ID.get(provider.providerId)?.sizeTable;
+  if (!table) {
+    return null;
+  }
+  return size !== undefined ? (table.sizes[size] ?? null) : table.default;
+}
+
+export function isProviderSizeSupported(
+  provider: Pick<RoutingProviderSnapshot, "providerId" | "sizeTable">,
+  size?: SandboxSize,
+): boolean {
+  if (size === undefined) {
+    return true;
+  }
+  return resolveProviderSizeEntry(provider, size) !== null;
+}
+
+export function buildSizeUnsupportedDetails(
+  providers: RoutingProviderSnapshot[],
+  size: SandboxSize,
+  byokProviders?: ProviderId[],
+): SizeUnsupportedDetails {
+  const byokSet = new Set<ProviderId>(byokProviders ?? []);
+  const configured = providers.filter((provider) =>
+    isProviderConfigured(provider, byokSet),
+  );
+  return {
+    size,
+    providers: configured.map((provider) => {
+      const table =
+        provider.sizeTable ?? CATALOG_BY_ID.get(provider.providerId)?.sizeTable;
+      return {
+        id: provider.providerId,
+        sizes: table ? getSupportedSizes(table) : [],
+      };
+    }),
+  };
+}
+
 function toCandidateDecision(
   provider: RoutingProviderSnapshot,
   expectedSeconds: number,
+  size?: SandboxSize,
 ): CandidateDecision {
+  const entry = resolveProviderSizeEntry(provider, size);
+  const hourlyUsd =
+    size !== undefined && entry ? entry.hourlyUsd : provider.hourlyUsd;
+  const resources: SandboxResources = entry
+    ? { vcpu: entry.vcpu, memoryGb: entry.memoryGb }
+    : { vcpu: 1, memoryGb: 1 };
   return {
     providerId: provider.providerId,
     providerName: provider.name,
-    estimatedCostUsd: estimateCostForSeconds(
-      provider.hourlyUsd,
-      expectedSeconds,
-    ),
+    estimatedCostUsd: estimateCostForSeconds(hourlyUsd, expectedSeconds),
     expectedBootMs: provider.medianBootMs,
     expectedTotalMs: provider.medianBootMs + provider.medianExecMs,
+    resources,
   };
 }
 
@@ -124,17 +205,19 @@ export function selectCandidates(input: RoutingInput): CandidateDecision[] {
     if (
       !pinned ||
       !isProviderConfigured(pinned, byokSet) ||
-      !isProviderBudgetAllowed(pinned, byokSet, budgetExhaustedForReal)
+      !isProviderBudgetAllowed(pinned, byokSet, budgetExhaustedForReal) ||
+      !isProviderSizeSupported(pinned, input.size)
     ) {
       return [];
     }
-    return [toCandidateDecision(pinned, expectedSeconds)];
+    return [toCandidateDecision(pinned, expectedSeconds, input.size)];
   }
 
   const eligibleProviders = input.providers.filter(
     (provider) =>
       isProviderConfigured(provider, byokSet) &&
       isProviderBudgetAllowed(provider, byokSet, budgetExhaustedForReal) &&
+      isProviderSizeSupported(provider, input.size) &&
       !isProviderInCooldown(provider),
   );
 
@@ -143,7 +226,7 @@ export function selectCandidates(input: RoutingInput): CandidateDecision[] {
   }
 
   const candidates = eligibleProviders.map((provider) =>
-    toCandidateDecision(provider, expectedSeconds),
+    toCandidateDecision(provider, expectedSeconds, input.size),
   );
 
   switch (input.policy.strategy) {
@@ -220,6 +303,9 @@ function buildEmptyReason(input: RoutingInput): string {
     if (!isProviderBudgetAllowed(pinned, byokSet, budgetExhaustedForReal)) {
       return `Pinned provider "${pinned.name}" blocked by daily budget cap`;
     }
+    if (input.size && !isProviderSizeSupported(pinned, input.size)) {
+      return `Pinned provider "${pinned.name}" does not support size "${input.size}"`;
+    }
     return `Pinned provider "${pinned.name}" is unavailable`;
   }
 
@@ -241,11 +327,22 @@ function buildEmptyReason(input: RoutingInput): string {
     return "Daily real-provider budget reached; provide BYOK keys to continue.";
   }
 
-  const active = budgetAllowed.filter(
+  const sizeMatched = input.size
+    ? budgetAllowed.filter((provider) =>
+        isProviderSizeSupported(provider, input.size),
+      )
+    : budgetAllowed;
+  if (input.size && sizeMatched.length === 0) {
+    return `No configured providers support size "${input.size}"`;
+  }
+
+  const active = sizeMatched.filter(
     (provider) => !isProviderInCooldown(provider),
   );
   if (active.length === 0) {
-    return "All configured providers are currently in cooldown";
+    return input.size
+      ? `All configured providers supporting size "${input.size}" are currently in cooldown`
+      : "All configured providers are currently in cooldown";
   }
 
   return "No eligible providers match the active failover chain";
@@ -269,12 +366,15 @@ export function computeRoutePreview(input: RoutingInput): RoutePreviewResult {
     ? "pinned"
     : input.policy.strategy;
   const candidates = selectCandidates(input);
+  const sizeField = input.size ? { size: input.size } : {};
 
   if (candidates.length === 0) {
     return {
       providerId: null,
       providerName: null,
       strategy,
+      ...sizeField,
+      resources: null,
       estimatedCostUsd: 0,
       expectedBootMs: 0,
       expectedTotalMs: 0,
@@ -294,6 +394,8 @@ export function computeRoutePreview(input: RoutingInput): RoutePreviewResult {
     providerId: primary.providerId,
     providerName: primary.providerName,
     strategy,
+    ...sizeField,
+    resources: primary.resources,
     estimatedCostUsd: primary.estimatedCostUsd,
     expectedBootMs: primary.expectedBootMs,
     expectedTotalMs: primary.expectedTotalMs,

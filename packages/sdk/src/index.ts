@@ -111,6 +111,7 @@ export {
   type SandboxCreateSpec,
   type SandboxHandle,
   type SandboxProviderAdapter,
+  type SandboxResources,
   type SandboxSize,
   type SessionCreateSpec,
   type SessionExecOptions as ProviderSessionExecOptions,

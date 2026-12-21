@@ -80,6 +80,18 @@ export const runtimeValidator = v.union(
   v.literal("node"),
 );
 
+export const sandboxSizeValidator = v.union(
+  v.literal("small"),
+  v.literal("medium"),
+  v.literal("large"),
+  v.literal("xlarge"),
+);
+
+export const sandboxResourcesValidator = v.object({
+  vcpu: v.number(),
+  memoryGb: v.number(),
+});
+
 export const routingStrategyValidator = v.union(
   v.literal("fastest"),
   v.literal("cheapest"),
@@ -182,12 +194,15 @@ export const candidateDecisionValidator = v.object({
   estimatedCostUsd: v.number(),
   expectedBootMs: v.number(),
   expectedTotalMs: v.number(),
+  resources: sandboxResourcesValidator,
 });
 
 export const routePreviewValidator = v.object({
   providerId: v.union(providerIdValidator, v.null()),
   providerName: v.union(v.string(), v.null()),
   strategy: v.union(routingStrategyValidator, v.literal("pinned")),
+  size: v.optional(sandboxSizeValidator),
+  resources: v.union(sandboxResourcesValidator, v.null()),
   estimatedCostUsd: v.number(),
   expectedBootMs: v.number(),
   expectedTotalMs: v.number(),
@@ -205,6 +220,8 @@ export const runDocValidator = v.object({
   visibility: v.optional(resourceVisibilityValidator),
   command: v.string(),
   runtime: runtimeValidator,
+  size: v.optional(sandboxSizeValidator),
+  resources: v.optional(sandboxResourcesValidator),
   policyUsed: v.string(),
   pinnedProvider: v.union(providerIdValidator, v.null()),
   selectedProvider: v.union(providerIdValidator, v.null()),
@@ -231,6 +248,8 @@ export const publicRunDocValidator = v.object({
   isOwner: v.boolean(),
   command: v.string(),
   runtime: runtimeValidator,
+  size: v.optional(sandboxSizeValidator),
+  resources: v.optional(sandboxResourcesValidator),
   policyUsed: v.string(),
   pinnedProvider: v.union(providerIdValidator, v.null()),
   selectedProvider: v.union(providerIdValidator, v.null()),
@@ -255,6 +274,7 @@ export const attemptDocValidator = v.object({
   runId: v.id("runs"),
   attemptNumber: v.number(),
   providerId: providerIdValidator,
+  resources: v.optional(sandboxResourcesValidator),
   status: attemptStatusValidator,
   bootMs: v.number(),
   execMs: v.number(),

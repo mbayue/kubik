@@ -1043,4 +1043,37 @@ describe("Ticket 03: Routing Policy, Failover, Cooldown, and Route Preview", () 
     const preview = await t.query(api.routing.getRoutePreview, { ownerSecret });
     expect(preview.providerId).toBe("instabox");
   });
+
+  it("filters and prices Route Preview by requested size and reports given resources", async () => {
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["blaxel", "daytona", "instabox", "boxd"],
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const ownerSecret = "size-preview-owner-secret-19";
+
+    const largePreview = await t.query(api.routing.getRoutePreview, {
+      size: "large",
+      policyOverride: "failover_chain",
+      expectedSeconds: 3600,
+      ownerSecret,
+    });
+    expect(largePreview.size).toBe("large");
+    expect(largePreview.providerId).toBe("daytona");
+    expect(largePreview.resources).toEqual({ vcpu: 4, memoryGb: 8 });
+    expect(largePreview.estimatedCostUsd).toBe(0.3312);
+    // Blaxel does not support large and is filtered out
+    expect(largePreview.candidates.map((c) => c.providerId)).toEqual([
+      "daytona",
+      "instabox",
+      "boxd",
+    ]);
+    expect(largePreview.candidates[2].resources).toEqual({
+      vcpu: 4,
+      memoryGb: 16,
+    });
+    expect(largePreview.candidates[2].estimatedCostUsd).toBe(0.412);
+  });
 });

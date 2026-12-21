@@ -342,6 +342,7 @@ export function createStandaloneState(opts: {
           medianExecMs: p.medianExecMs,
           inCooldown: p.inCooldown,
           cooldownUntil: p.cooldownUntil,
+          sizeTable: opts.adapters[id].descriptor.sizeTable,
         };
       });
     },

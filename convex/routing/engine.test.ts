@@ -3,6 +3,7 @@ import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
   PRICE_TIE_RATIO,
+  buildSizeUnsupportedDetails,
   computeRoutePreview,
   estimateCostForSeconds,
   selectCandidates,
@@ -148,6 +149,7 @@ describe("selectCandidates - fastest strategy", () => {
       estimatedCostUsd: 0.0003,
       expectedBootMs: 200,
       expectedTotalMs: 300,
+      resources: { vcpu: 2, memoryGb: 8 },
     });
   });
 });
@@ -576,5 +578,221 @@ describe("computeRoutePreview", () => {
       budgetExhaustedForReal: true,
     });
     expect(boxdByok.providerId).toBe("boxd");
+  });
+});
+
+describe("Sandbox Size filtering, pricing, resources, and empty reasons", () => {
+  it("filters out providers without an entry for the requested size across every policy and for pins", () => {
+    const providers = [
+      makeProvider({
+        providerId: "blaxel",
+        medianBootMs: 100,
+        medianExecMs: 50, // fastest overall, but does not support large or xlarge
+      }),
+      makeProvider({
+        providerId: "daytona",
+        medianBootMs: 400,
+        medianExecMs: 100, // supports up to large (4/8)
+      }),
+      makeProvider({
+        providerId: "instabox",
+        medianBootMs: 500,
+        medianExecMs: 100, // supports up to large (4/8)
+      }),
+      makeProvider({
+        providerId: "boxd",
+        medianBootMs: 300,
+        medianExecMs: 100, // supports up to xlarge (8/32)
+      }),
+      makeProvider({
+        providerId: "luxor",
+        medianBootMs: 900,
+        medianExecMs: 100, // supports up to xlarge (8/16)
+      }),
+    ];
+
+    // fastest: blaxel dropped for large; boxd wins (400ms total)
+    const fastestLarge = selectCandidates({
+      providers,
+      policy: makePolicy({ strategy: "fastest" }),
+      size: "large",
+      expectedSeconds: 3600,
+    });
+    expect(fastestLarge.map((c) => c.providerId)).toEqual([
+      "boxd",
+      "daytona",
+      "instabox",
+      "luxor",
+    ]);
+    expect(fastestLarge[0].resources).toEqual({ vcpu: 4, memoryGb: 16 });
+    expect(fastestLarge[0].estimatedCostUsd).toBe(0.412);
+
+    // cheapest: at xlarge, only boxd ($0.824) and luxor ($0.6624) fit -> luxor wins
+    const cheapestXlarge = selectCandidates({
+      providers,
+      policy: makePolicy({ strategy: "cheapest" }),
+      size: "xlarge",
+      expectedSeconds: 3600,
+    });
+    expect(cheapestXlarge.map((c) => c.providerId)).toEqual(["luxor", "boxd"]);
+    expect(cheapestXlarge[0].estimatedCostUsd).toBe(0.6624);
+    expect(cheapestXlarge[0].resources).toEqual({ vcpu: 8, memoryGb: 16 });
+    expect(cheapestXlarge[1].estimatedCostUsd).toBe(0.824);
+    expect(cheapestXlarge[1].resources).toEqual({ vcpu: 8, memoryGb: 32 });
+
+    // failover_chain: skips blaxel (unsupported for large) while preserving chain order
+    const chainLarge = selectCandidates({
+      providers,
+      policy: makePolicy({
+        strategy: "failover_chain",
+        chain: ["blaxel", "daytona", "boxd", "instabox", "luxor"],
+      }),
+      size: "large",
+    });
+    expect(chainLarge.map((c) => c.providerId)).toEqual([
+      "daytona",
+      "boxd",
+      "instabox",
+      "luxor",
+    ]);
+
+    // pinned provider without entry is filtered out
+    expect(
+      selectCandidates({
+        providers,
+        policy: makePolicy(),
+        pinnedProvider: "blaxel",
+        size: "large",
+      }),
+    ).toEqual([]);
+    expect(
+      selectCandidates({
+        providers,
+        policy: makePolicy(),
+        pinnedProvider: "daytona",
+        size: "xlarge",
+      }),
+    ).toEqual([]);
+
+    // pinned provider with entry returns its sized cost and resources
+    const pinnedSmall = selectCandidates({
+      providers,
+      policy: makePolicy(),
+      pinnedProvider: "daytona",
+      size: "small",
+      expectedSeconds: 3600,
+    });
+    expect(pinnedSmall).toEqual([
+      {
+        providerId: "daytona",
+        providerName: "Daytona",
+        estimatedCostUsd: 0.1656,
+        expectedBootMs: 400,
+        expectedTotalMs: 500,
+        resources: { vcpu: 2, memoryGb: 4 },
+      },
+    ]);
+  });
+
+  it("prices cheapest at the requested size entry rather than the default entry", () => {
+    const providers = [
+      makeProvider({
+        providerId: "daytona",
+        medianBootMs: 300,
+        medianExecMs: 100, // default $0.0666, small $0.1656 (2/4)
+      }),
+      makeProvider({
+        providerId: "blaxel",
+        medianBootMs: 500,
+        medianExecMs: 100, // default $0.083, small $0.0828 (1/2)
+      }),
+    ];
+
+    // Without size: daytona ($0.0666) is cheaper than blaxel ($0.083)
+    const defaultPreview = computeRoutePreview({
+      providers,
+      policy: makePolicy({ strategy: "cheapest" }),
+      expectedSeconds: 3600,
+    });
+    expect(defaultPreview.providerId).toBe("daytona");
+    expect(defaultPreview.size).toBeUndefined();
+    expect(defaultPreview.resources).toEqual({ vcpu: 1, memoryGb: 1 });
+    expect(defaultPreview.estimatedCostUsd).toBe(0.0666);
+
+    // At small: blaxel ($0.0828) is cheaper than daytona ($0.1656)
+    const smallPreview = computeRoutePreview({
+      providers,
+      policy: makePolicy({ strategy: "cheapest" }),
+      size: "small",
+      expectedSeconds: 3600,
+    });
+    expect(smallPreview.providerId).toBe("blaxel");
+    expect(smallPreview.size).toBe("small");
+    expect(smallPreview.resources).toEqual({ vcpu: 1, memoryGb: 2 });
+    expect(smallPreview.estimatedCostUsd).toBe(0.0828);
+  });
+
+  it("produces clear empty reasons for unsupported sizes and builds configured-provider details", () => {
+    const providers = [
+      makeProvider({ providerId: "blaxel", status: "healthy" }),
+      makeProvider({ providerId: "instabox", status: "healthy" }),
+      makeProvider({ providerId: "boxd", status: "unconfigured" }),
+    ];
+
+    const unpinnedXlarge = computeRoutePreview({
+      providers,
+      policy: makePolicy({ strategy: "fastest" }),
+      size: "xlarge",
+    });
+    expect(unpinnedXlarge.providerId).toBeNull();
+    expect(unpinnedXlarge.size).toBe("xlarge");
+    expect(unpinnedXlarge.resources).toBeNull();
+    expect(unpinnedXlarge.reason).toContain('size "xlarge"');
+
+    const pinnedBlaxelLarge = computeRoutePreview({
+      providers,
+      policy: makePolicy({ strategy: "fastest" }),
+      pinnedProvider: "blaxel",
+      size: "large",
+    });
+    expect(pinnedBlaxelLarge.providerId).toBeNull();
+    expect(pinnedBlaxelLarge.size).toBe("large");
+    expect(pinnedBlaxelLarge.resources).toBeNull();
+    expect(pinnedBlaxelLarge.reason).toContain("Blaxel");
+    expect(pinnedBlaxelLarge.reason).toContain('size "large"');
+
+    // When a size-supporting provider is configured but in cooldown, report cooldown
+    const cooldownXlarge = computeRoutePreview({
+      providers: [
+        makeProvider({ providerId: "blaxel", status: "healthy" }),
+        makeProvider({
+          providerId: "boxd",
+          status: "cooldown",
+          inCooldown: true,
+        }),
+      ],
+      policy: makePolicy({ strategy: "fastest" }),
+      size: "xlarge",
+    });
+    expect(cooldownXlarge.providerId).toBeNull();
+    expect(cooldownXlarge.reason.toLowerCase()).toContain("cooldown");
+    expect(cooldownXlarge.reason).toContain('size "xlarge"');
+
+    // buildSizeUnsupportedDetails lists every configured provider and excludes unconfigured
+    expect(buildSizeUnsupportedDetails(providers, "xlarge")).toEqual({
+      size: "xlarge",
+      providers: [
+        { id: "blaxel", sizes: ["small", "medium"] },
+        { id: "instabox", sizes: ["small", "medium", "large"] },
+      ],
+    });
+    expect(buildSizeUnsupportedDetails(providers, "xlarge", ["boxd"])).toEqual({
+      size: "xlarge",
+      providers: [
+        { id: "blaxel", sizes: ["small", "medium"] },
+        { id: "instabox", sizes: ["small", "medium", "large"] },
+        { id: "boxd", sizes: ["small", "medium", "large", "xlarge"] },
+      ],
+    });
   });
 });

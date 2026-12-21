@@ -1,6 +1,8 @@
 import type {
   ProviderCredentials,
   ProviderRegistry,
+  SandboxResources,
+  SandboxSize,
 } from "./providers/adapter.js";
 import type { ProviderEnv } from "./providers/env.js";
 
@@ -90,6 +92,7 @@ export interface RouteCandidate {
   estimatedCostUsd: number;
   expectedBootMs: number;
   expectedTotalMs: number;
+  resources?: SandboxResources;
 }
 
 /** Response payload from `POST /v1/route-preview`. */
@@ -97,6 +100,8 @@ export interface RoutePreview {
   providerId: ProviderId | null;
   providerName: string | null;
   strategy: RoutingStrategy | "pinned";
+  size?: SandboxSize;
+  resources?: SandboxResources | null;
   estimatedCostUsd: number;
   expectedBootMs: number;
   expectedTotalMs: number;

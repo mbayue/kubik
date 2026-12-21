@@ -282,8 +282,20 @@ export async function executeRunCandidates(
 
       let shouldFailover = false;
       let cancelledMidExec = false;
+      const sizeEntry = run.size
+        ? adapter.descriptor.sizeTable.sizes[run.size]
+        : undefined;
 
       try {
+        if (run.size && !sizeEntry) {
+          throw new ProviderAdapterError(
+            providerId,
+            "setup",
+            `Provider "${adapter.descriptor.name}" does not support size "${run.size}"`,
+            422,
+          );
+        }
+
         const timeoutSeconds = Math.max(
           5,
           Math.round((run.ttlDeadlineAt - run.createdAt) / 1000),
@@ -296,6 +308,7 @@ export async function executeRunCandidates(
             runId: args.runId,
             attemptNumber,
             timeoutSeconds,
+            ...(sizeEntry ? { size: sizeEntry } : {}),
             faultMode: faultDoc.faultMode,
             faultSlowBootMs: faultDoc.faultSlowBootMs,
           },
@@ -349,7 +362,11 @@ export async function executeRunCandidates(
         await flushLogs();
 
         const totalMs = bootMs + execResult.durationMs;
-        const costUsd = estimateRunCostUsd(adapter.descriptor, totalMs);
+        const costUsd = estimateRunCostUsd(
+          adapter.descriptor,
+          totalMs,
+          sizeEntry,
+        );
         const isSuccess = execResult.exitCode === 0;
 
         await ctx.runMutation(internal.runs.internalCompleteAttempt, {
@@ -389,6 +406,7 @@ export async function executeRunCandidates(
             ? estimateRunCostUsd(
                 adapter.descriptor,
                 finalBootMs + measuredExecMs,
+                sizeEntry,
               )
             : 0;
 
