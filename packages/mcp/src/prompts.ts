@@ -76,7 +76,7 @@ export function registerKubikPrompts(server: McpServer): void {
           .string()
           .optional()
           .describe(
-            "Optional Session TTL in seconds (60..86400, default 3600)",
+            "Optional Session TTL in seconds (default 3600; default maximum 14400, hard ceiling 86400)",
           ),
       }),
     },

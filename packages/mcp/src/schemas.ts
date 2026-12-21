@@ -3,6 +3,7 @@ import {
   PROVIDER_IDS,
   ROUTING_POLICIES,
   RUNTIMES,
+  SANDBOX_SIZES,
   VISIBILITIES,
 } from "./constants.js";
 
@@ -31,6 +32,13 @@ export const IdempotencyKeySchema = z
 export const RuntimeSchema = z
   .enum(RUNTIMES)
   .describe("Execution runtime inside the sandbox: bash, python, or node");
+
+/** Supported Sandbox Size schema (named vCPU / memory minimums). */
+export const SandboxSizeSchema = z
+  .enum(SANDBOX_SIZES)
+  .describe(
+    "Minimum Sandbox Size: 'small' (1 vCPU / 2 GB), 'medium' (2 / 4), 'large' (4 / 8), or 'xlarge' (8 / 16)",
+  );
 
 /** Visibility scope schema. */
 export const VisibilitySchema = z

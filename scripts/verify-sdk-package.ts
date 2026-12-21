@@ -282,16 +282,27 @@ import {
   DEFAULT_MAX_CONSECUTIVE_POLL_FAILURES,
   DEFAULT_MAX_RETRIES,
   isAbortError,
+  SANDBOX_SIZES,
   type CloseAllResult,
   type KubikClient,
   type KubikRetryEvent,
+  type SandboxResources,
+  type SandboxSize,
   type SessionCommandDetail,
   type SessionCommandKillResult,
   type SessionFileTransferOptions,
   type SessionHandle,
 } from "@kubik-dev/sdk";
-import { createRemoteKubikClient } from "@kubik-dev/sdk/remote";
-import { createStandaloneClient } from "@kubik-dev/sdk/standalone";
+import {
+  createRemoteKubikClient,
+  SANDBOX_SIZES as REMOTE_SANDBOX_SIZES,
+  type SandboxSize as RemoteSandboxSize,
+} from "@kubik-dev/sdk/remote";
+import {
+  createStandaloneClient,
+  SANDBOX_SIZES as STANDALONE_SANDBOX_SIZES,
+  type SandboxSize as StandaloneSandboxSize,
+} from "@kubik-dev/sdk/standalone";
 import { computeRoutePreview, DEFAULT_ROUTING_CHAIN } from "@kubik-dev/sdk/routing";
 import {
   ProviderAdapterError,
@@ -324,7 +335,12 @@ export async function verifyConsumerTypes(): Promise<CloseAllResult> {
   await using standalone: KubikClient = createStandaloneClient({ env: {} });
   const unified: KubikClient = createKubikClient({ env: {} });
 
-  void unified.routePreview({ signal: ac.signal });
+  const requestedSize: SandboxSize = SANDBOX_SIZES[2];
+  const remoteSize: RemoteSandboxSize = REMOTE_SANDBOX_SIZES[0];
+  const standaloneSize: StandaloneSandboxSize = STANDALONE_SANDBOX_SIZES[1];
+  const sampleResources: SandboxResources = { vcpu: 4, memoryGb: 8 };
+  void [requestedSize, remoteSize, standaloneSize, sampleResources];
+  void unified.routePreview({ size: requestedSize, signal: ac.signal });
   void remote.providers({ signal: ac.signal }).catch((err) => isAbortError(err));
   void DEFAULT_MAX_CONSECUTIVE_POLL_FAILURES;
   void computeRoutePreview({

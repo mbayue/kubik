@@ -1,9 +1,12 @@
-import type {
-  ProviderCredentials,
-  ProviderId,
-  ProviderRegistry,
-  SandboxHandle,
-  SessionSandboxHandle,
+import { KubikError } from "../errors.js";
+import {
+  SANDBOX_SIZES,
+  type ProviderCredentials,
+  type ProviderId,
+  type ProviderRegistry,
+  type SandboxHandle,
+  type SandboxSize,
+  type SessionSandboxHandle,
 } from "../providers/adapter.js";
 import { getDefaultProcessEnv, type ProviderEnv } from "../providers/env.js";
 import type {
@@ -37,6 +40,21 @@ export const MAX_STORED_RUNS = 200;
 export const MAX_STORED_RACES = 100;
 export const MAX_STORED_SESSIONS = 100;
 export const MAX_STORED_LOGS = 2_000;
+
+/** Validates a requested Sandbox Size against the supported catalog sizes. */
+export function assertValidSandboxSize(size?: SandboxSize): void {
+  if (
+    size !== undefined &&
+    !(SANDBOX_SIZES as readonly string[]).includes(size)
+  ) {
+    throw new KubikError(
+      400,
+      "bad_request",
+      `Invalid size "${String(size)}". Expected one of: ${SANDBOX_SIZES.join(", ")}`,
+      false,
+    );
+  }
+}
 
 /** Returns true once a standalone run reaches any terminal lifecycle status. */
 export function isTerminalRunStatus(status: RunInfo["status"]): boolean {
@@ -259,6 +277,8 @@ export function createStandaloneState(opts: {
         ? { faultSlowBootMs: m.faultSlowBootMs }
         : {}),
       capabilities: [...desc.capabilities],
+      imageKind: desc.imageKind,
+      sizeTable: desc.sizeTable,
     };
   }
 

@@ -446,6 +446,7 @@ export function createSessionsNamespace(
           body: {
             provider: opts.provider,
             policy: opts.policy,
+            ...(opts.size !== undefined ? { size: opts.size } : {}),
             ttlSeconds: opts.ttlSeconds,
             visibility: opts.visibility,
           },

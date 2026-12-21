@@ -82,6 +82,20 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     expect(okResp.status).toBe(200);
     const okBody = await okResp.json();
     expect(okBody.providers).toHaveLength(5);
+    const daytonaProvider = okBody.providers.find(
+      (item: { providerId: string }) => item.providerId === "daytona",
+    );
+    expect(daytonaProvider).toMatchObject({
+      imageKind: "none",
+      sizeTable: {
+        default: { vcpu: 1, memoryGb: 1, hourlyUsd: 0.0666 },
+        sizes: {
+          small: { vcpu: 2, memoryGb: 4, hourlyUsd: 0.1656 },
+          medium: { vcpu: 2, memoryGb: 4, hourlyUsd: 0.1656 },
+          large: { vcpu: 4, memoryGb: 8, hourlyUsd: 0.3312 },
+        },
+      },
+    });
 
     // Revoking immediately rejects subsequent requests.
     await t.mutation(api.apiKeys.revokeApiKey, {

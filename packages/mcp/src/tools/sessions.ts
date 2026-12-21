@@ -32,6 +32,7 @@ import {
   RoutingPolicySchema,
   RuntimeSchema,
   SandboxPathSchema,
+  SandboxSizeSchema,
   VisibilitySchema,
 } from "../schemas.js";
 
@@ -96,13 +97,18 @@ Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portabl
         policy: RoutingPolicySchema.optional().describe(
           "Optional Routing Policy override when provider is omitted",
         ),
+        size: SandboxSizeSchema.optional().describe(
+          "Optional minimum Sandbox Size ('small' 1 vCPU / 2 GB, 'medium' 2 / 4, 'large' 4 / 8, 'xlarge' 8 / 16; omit for Provider default)",
+        ),
         ttl_seconds: z
           .number()
           .int()
           .min(60)
           .max(86_400)
           .optional()
-          .describe("Session TTL in seconds (60 to 86400; default 3600)"),
+          .describe(
+            "Session TTL in seconds (default 3600; default maximum 14400 via SESSION_MAX_TTL_SECONDS, hard ceiling 86400)",
+          ),
         visibility: VisibilitySchema.optional().describe(
           "Optional Session visibility ('private' default or 'public')",
         ),
@@ -121,6 +127,7 @@ Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portabl
         const session = await deps.client.sessions.create({
           ...(args.provider !== undefined ? { provider: args.provider } : {}),
           ...(args.policy !== undefined ? { policy: args.policy } : {}),
+          ...(args.size !== undefined ? { size: args.size } : {}),
           ...(args.ttl_seconds !== undefined
             ? { ttlSeconds: args.ttl_seconds }
             : {}),
@@ -272,7 +279,9 @@ Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portabl
           .int()
           .min(60)
           .max(86_400)
-          .describe("Requested new TTL from now in seconds (60..86400)"),
+          .describe(
+            "Requested new TTL from now in seconds (60 to 14400 by default via SESSION_MAX_TTL_SECONDS, hard ceiling 86400)",
+          ),
         response_format: ResponseFormatSchema,
       }),
       annotations: {

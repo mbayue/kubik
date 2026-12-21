@@ -15,6 +15,7 @@ import {
   type ProviderId,
   type SandboxSize,
 } from "./providers/adapter";
+import { withCatalogPricing } from "./providers/registry";
 import { collectServerSecrets } from "./providers/sentry";
 import { storeRelayBlob } from "./relayStorage";
 
@@ -625,7 +626,9 @@ http.route({
       const auth = await authenticateBearerKey(ctx, request);
       if (!auth.ok) return auth.response;
 
-      const providers = await ctx.runQuery(api.providers.listProviders, {});
+      const providers = withCatalogPricing(
+        await ctx.runQuery(api.providers.listProviders, {}),
+      );
       return jsonResponse({ providers });
     } catch (err) {
       return mapConvexErrorToResponse(err);

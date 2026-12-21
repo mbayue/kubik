@@ -15,22 +15,29 @@ import {
 } from "../polling.js";
 import {
   ProviderAdapterError,
+  SANDBOX_SIZE_MINIMUMS,
+  SANDBOX_SIZES,
   type Capability,
   type DetachedPollOptions,
   type DetachedPollResult,
   type DetachedStartResult,
   type ExecOptions,
   type ExecResult,
+  type ImageKind,
   type ProviderCredentials,
   type ProviderDescriptor,
   type ProviderRegistry,
+  type ProviderSizeTable,
   type ProviderUsageSummary,
   type SandboxCreateSpec,
   type SandboxHandle,
   type SandboxProviderAdapter,
+  type SandboxResources,
+  type SandboxSize,
   type SessionCreateSpec,
   type SessionExecOptions as ProviderSessionExecOptions,
   type SessionSandboxHandle,
+  type SizeTableEntry,
 } from "../providers/adapter.js";
 import { createBlaxelAdapter } from "../providers/blaxel.js";
 import { createBoxdAdapter } from "../providers/boxd.js";
@@ -42,7 +49,9 @@ import { createLuxorAdapter } from "../providers/luxor.js";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
+  type ProviderSupportedSizes,
   type RoutingPolicyConfig,
+  type SizeUnsupportedDetails,
 } from "../routing/engine.js";
 import type { KubikClient } from "../runs.js";
 import type {
@@ -197,22 +206,31 @@ export {
 };
 export {
   ProviderAdapterError,
+  SANDBOX_SIZE_MINIMUMS,
+  SANDBOX_SIZES,
   type Capability,
   type DetachedPollOptions,
   type DetachedPollResult,
   type DetachedStartResult,
   type ExecOptions,
   type ExecResult,
+  type ImageKind,
   type ProviderCredentials,
   type ProviderDescriptor,
   type ProviderRegistry,
+  type ProviderSizeTable,
+  type ProviderSupportedSizes,
   type ProviderUsageSummary,
   type SandboxCreateSpec,
   type SandboxHandle,
   type SandboxProviderAdapter,
+  type SandboxResources,
+  type SandboxSize,
   type SessionCreateSpec,
   type ProviderSessionExecOptions,
   type SessionSandboxHandle,
+  type SizeTableEntry,
+  type SizeUnsupportedDetails,
 };
 export { PROVIDER_CATALOG };
 export type { ProviderEnv };

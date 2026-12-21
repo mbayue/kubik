@@ -1,10 +1,66 @@
 import type {
   ProviderCredentials,
   ProviderRegistry,
-  SandboxResources,
-  SandboxSize,
 } from "./providers/adapter.js";
 import type { ProviderEnv } from "./providers/env.js";
+
+/** Named minimum sandbox sizes, smallest first (see GLOSSARY.md, "Sandbox Size"). */
+export type SandboxSize = "small" | "medium" | "large" | "xlarge";
+
+/** Ordered list of supported Sandbox Sizes, smallest first. */
+export const SANDBOX_SIZES = [
+  "small",
+  "medium",
+  "large",
+  "xlarge",
+] as const satisfies readonly SandboxSize[];
+
+/** The least vCPU and memory a Provider must give to serve each Sandbox Size. */
+export const SANDBOX_SIZE_MINIMUMS: Readonly<
+  Record<SandboxSize, { vcpu: number; memoryGb: number }>
+> = {
+  small: { vcpu: 1, memoryGb: 2 },
+  medium: { vcpu: 2, memoryGb: 4 },
+  large: { vcpu: 4, memoryGb: 8 },
+  xlarge: { vcpu: 8, memoryGb: 16 },
+};
+
+/** How a Provider accepts images: public OCI references, its own template ids, or none. */
+export type ImageKind = "oci" | "provider-template" | "none";
+
+/** What a Provider gives at one size, what it costs, and when a live probe measured it. */
+export interface SizeTableEntry {
+  vcpu: number;
+  memoryGb: number;
+  hourlyUsd: number;
+  /** ISO date (YYYY-MM-DD) of the live probe behind this entry. */
+  probedAt: string;
+}
+
+/** vCPU and memory GB actually given for a sandbox. */
+export interface SandboxResources {
+  vcpu: number;
+  memoryGb: number;
+}
+
+/** A Provider's default (no size requested) entry plus one entry per supported Sandbox Size. */
+export interface ProviderSizeTable {
+  default: SizeTableEntry;
+  /** A missing key means that Sandbox Size is unsupported. */
+  sizes: Partial<Record<SandboxSize, SizeTableEntry>>;
+}
+
+/** Supported Sandbox Sizes for one configured Provider in `size_unsupported` details. */
+export type ProviderSupportedSizes = {
+  id: ProviderId;
+  sizes: SandboxSize[];
+};
+
+/** Error details payload returned on `422 size_unsupported`. */
+export type SizeUnsupportedDetails = {
+  size: SandboxSize;
+  providers: ProviderSupportedSizes[];
+};
 
 /** Supported cloud sandbox provider identifiers. */
 export type ProviderId = "daytona" | "blaxel" | "instabox" | "boxd" | "luxor";
@@ -83,6 +139,8 @@ export interface ProviderInfo {
   faultMode: FaultMode;
   faultSlowBootMs?: number;
   capabilities: string[];
+  imageKind: ImageKind;
+  sizeTable: ProviderSizeTable;
 }
 
 /** Candidate provider entry in a route preview response. */
@@ -118,6 +176,8 @@ export interface RunInfo {
   visibility?: ResourceVisibility;
   command: string;
   runtime: Runtime;
+  size?: SandboxSize;
+  resources?: SandboxResources;
   policyUsed: string;
   pinnedProvider: ProviderId | null;
   selectedProvider: ProviderId | null;
@@ -143,6 +203,8 @@ export interface AttemptInfo {
   runId: string;
   attemptNumber: number;
   providerId: ProviderId;
+  size?: SandboxSize;
+  resources?: SandboxResources;
   status: AttemptStatus;
   bootMs: number;
   execMs: number;
@@ -214,6 +276,7 @@ export interface RaceInfo {
   visibility?: ResourceVisibility;
   command: string;
   runtime: Runtime;
+  size?: SandboxSize;
   presetId: string | null;
   providerIds: ProviderId[];
   runIds: string[];
@@ -318,6 +381,7 @@ export interface RunOptions {
   runtime?: Runtime;
   provider?: ProviderId;
   policy?: RoutingStrategy;
+  size?: SandboxSize;
   timeoutSeconds?: number;
   visibility?: ResourceVisibility;
   wait?: boolean;
@@ -333,6 +397,7 @@ export interface RaceOptions {
   command: string;
   runtime?: Runtime;
   providers: ProviderId[];
+  size?: SandboxSize;
   presetId?: string;
   timeoutSeconds?: number;
   visibility?: ResourceVisibility;
@@ -344,6 +409,7 @@ export interface RaceOptions {
 export interface RoutePreviewOptions {
   provider?: ProviderId | null;
   policy?: RoutingStrategy;
+  size?: SandboxSize;
   expectedSeconds?: number;
   signal?: AbortSignal;
 }

@@ -1,5 +1,9 @@
 // @vitest-environment node
-import { createAbortError, KubikError as SdkKubikError } from "@kubik-dev/sdk";
+import {
+  createAbortError,
+  KubikError as SdkKubikError,
+  type SessionCreateOptions,
+} from "@kubik-dev/sdk";
 import { describe, expect, it } from "vitest";
 import { CHARACTER_LIMIT, MAX_INLINE_FILE_WRITE_BYTES } from "./constants.js";
 import {
@@ -13,6 +17,7 @@ import {
 describe("kubik-mcp server (sessions, commands, files)", () => {
   it("handles full Session lifecycle, pagination, detached Session Commands, inline files, scrubbing, and cancellation", async () => {
     let seenCreateByok: unknown;
+    const seenSessionCreates: SessionCreateOptions[] = [];
     let seenCloseMode: "close" | "kill" | null = null;
     let killedCmdCall: { sessionId: string; commandId: string } | null = null;
     let seenAbortSignalAborted = false;
@@ -47,7 +52,14 @@ describe("kubik-mcp server (sessions, commands, files)", () => {
       },
       sessionCreate: async (opts) => {
         seenCreateByok = opts?.byok;
-        return makeSessionDetail();
+        seenSessionCreates.push(opts ?? {});
+        return makeSessionDetail({
+          session: makeSessionInfo({
+            ...(opts?.size
+              ? { size: opts.size, resources: { vcpu: 4, memoryGb: 8 } }
+              : {}),
+          }),
+        });
       },
       sessionList: async (opts) => longSessions.slice(0, opts?.limit ?? 100),
       sessionClose: async (sessionId) => {
@@ -175,6 +187,30 @@ describe("kubik-mcp server (sessions, commands, files)", () => {
       });
       expect(created.isError).not.toBe(true);
       expect(seenCreateByok).toEqual({ instaboxApiKey: "ibk_explicit_1" });
+      expect("size" in seenSessionCreates[0]).toBe(false);
+
+      const createdSized = await client.callTool({
+        name: "kubik_create_session",
+        arguments: {
+          size: "large",
+          ttl_seconds: 1800,
+          response_format: "json",
+        },
+      });
+      expect(createdSized.isError).not.toBe(true);
+      expect(seenSessionCreates[1].size).toBe("large");
+      expect(createdSized.structuredContent).toMatchObject({
+        session: {
+          size: "large",
+          resources: { vcpu: 4, memoryGb: 8 },
+        },
+      });
+
+      const invalidSizedSession = await client.callTool({
+        name: "kubik_create_session",
+        arguments: { size: "giant" },
+      });
+      expect(invalidSizedSession.isError).toBe(true);
 
       // Pagination without truncation (limit: 1 with 6 sessions) + CHARACTER_LIMIT item reduction (limit: 5)
       const firstPageRes = await client.callTool({

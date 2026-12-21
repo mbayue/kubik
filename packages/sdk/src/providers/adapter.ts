@@ -1,53 +1,28 @@
+import {
+  SANDBOX_SIZE_MINIMUMS,
+  SANDBOX_SIZES,
+  type ImageKind,
+  type ProviderSizeTable,
+  type SandboxResources,
+  type SandboxSize,
+  type SizeTableEntry,
+} from "../types.js";
+
 export type ProviderId = "daytona" | "blaxel" | "instabox" | "boxd" | "luxor";
 export type ProviderKind = "real";
 export type Capability =
   "ports" | "pause" | "background" | "gpu" | "fault-injection";
 export type FailureClass = "command" | "setup" | "infra";
 
-/** Named minimum sandbox sizes, smallest first (see GLOSSARY.md, "Sandbox Size"). */
-export type SandboxSize = "small" | "medium" | "large" | "xlarge";
-
-export const SANDBOX_SIZES: readonly SandboxSize[] = [
-  "small",
-  "medium",
-  "large",
-  "xlarge",
-];
-
-/** The least vCPU and memory a Provider must give to serve each Sandbox Size. */
-export const SANDBOX_SIZE_MINIMUMS: Readonly<
-  Record<SandboxSize, { vcpu: number; memoryGb: number }>
-> = {
-  small: { vcpu: 1, memoryGb: 2 },
-  medium: { vcpu: 2, memoryGb: 4 },
-  large: { vcpu: 4, memoryGb: 8 },
-  xlarge: { vcpu: 8, memoryGb: 16 },
+export {
+  SANDBOX_SIZE_MINIMUMS,
+  SANDBOX_SIZES,
+  type ImageKind,
+  type ProviderSizeTable,
+  type SandboxResources,
+  type SandboxSize,
+  type SizeTableEntry,
 };
-
-/** How a Provider accepts images: public OCI references, its own template ids, or none. */
-export type ImageKind = "oci" | "provider-template" | "none";
-
-/** What a Provider gives at one size, what it costs, and when a live probe measured it. */
-export interface SizeTableEntry {
-  vcpu: number;
-  memoryGb: number;
-  hourlyUsd: number;
-  /** ISO date (YYYY-MM-DD) of the live probe behind this entry. */
-  probedAt: string;
-}
-
-/** vCPU and memory GB actually given for a sandbox. */
-export interface SandboxResources {
-  vcpu: number;
-  memoryGb: number;
-}
-
-/** A Provider's default (no size requested) entry plus one entry per supported Sandbox Size. */
-export interface ProviderSizeTable {
-  default: SizeTableEntry;
-  /** A missing key means that Sandbox Size is unsupported. */
-  sizes: Partial<Record<SandboxSize, SizeTableEntry>>;
-}
 
 export interface ProviderDescriptor {
   id: ProviderId;

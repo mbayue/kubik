@@ -2,10 +2,11 @@
 
 All notable changes to `@kubik-dev/mcp` (`kubik-mcp-server`) are documented in this file.
 
-## Unreleased
+## 0.2.0 - 2026-12-22
 
 ### Added
 
+- **Sandbox Sizes:** Added optional `size` (`small`, `medium`, `large`, `xlarge`) to `kubik_create_run`, `kubik_create_race`, `kubik_create_session`, and `kubik_route_preview`; updated `kubik_list_providers` to display each Provider's default and per-Sandbox-Size vCPU, memory GB, and hourly USD rates; surfaced per-Provider supported sizes on `size_unsupported` errors; and updated Session `ttl_seconds` descriptions to state the `14400`s default server maximum alongside the `86400`s hard ceiling.
 - **Luxor Provider:** `kubik_*` tools, prompts, and `KUBIK_ROUTING_CHAIN` accept `luxor`; Remote and Worker BYOK forwarding supports `X-Kubik-Luxor-Key` and `KUBIK_BYOK_LUXOR_API_KEY`, with `LUXOR_API_KEY` for Standalone mode.
 
 ## 0.1.0 - 2026-12-18

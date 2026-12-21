@@ -8,7 +8,10 @@ import {
 } from "../providers/adapter.js";
 import { raceCreateWithDeadline } from "../providers/deadline.js";
 import {
+  buildSizeUnsupportedDetails,
   computeRoutePreview,
+  isProviderSizeSupported,
+  resolveProviderSizeEntry,
   type RoutePreviewResult,
 } from "../routing/engine.js";
 import type { RunsOperations } from "../runs.js";
@@ -31,6 +34,7 @@ import type {
   SandboxLeaseInfo,
 } from "../types.js";
 import {
+  assertValidSandboxSize,
   isTerminalRunStatus,
   MAX_STORED_LOGS,
   type StandaloneState,
@@ -119,6 +123,7 @@ export function createStandaloneRunsOperations(
   }
 
   function computePreview(opts: RoutePreviewOptions = {}): RoutePreviewResult {
+    assertValidSandboxSize(opts.size);
     return computeRoutePreview({
       providers: state.routingSnapshots(),
       policy: {
@@ -127,6 +132,7 @@ export function createStandaloneRunsOperations(
         quickFallbackMs: state.policy.quickFallbackMs,
       },
       pinnedProvider: opts.provider ?? null,
+      size: opts.size,
       expectedSeconds: opts.expectedSeconds,
     });
   }
@@ -164,6 +170,16 @@ export function createStandaloneRunsOperations(
         const fault = state.getFault(providerId);
         const attemptId = `${stored.run._id}_att_${attemptNumber}`;
         const attemptStartedAt = Date.now();
+        const requestedSizeEntry = stored.run.size
+          ? adapter.descriptor.sizeTable.sizes[stored.run.size]
+          : undefined;
+        const resolvedEntry = resolveProviderSizeEntry(
+          { providerId, sizeTable: adapter.descriptor.sizeTable },
+          stored.run.size,
+        );
+        const resources = resolvedEntry
+          ? { vcpu: resolvedEntry.vcpu, memoryGb: resolvedEntry.memoryGb }
+          : undefined;
 
         const attempt: AttemptInfo = {
           _id: attemptId,
@@ -171,6 +187,8 @@ export function createStandaloneRunsOperations(
           runId: stored.run._id,
           attemptNumber,
           providerId,
+          ...(stored.run.size ? { size: stored.run.size } : {}),
+          ...(resources ? { resources } : {}),
           status: "booting",
           bootMs: 0,
           execMs: 0,
@@ -185,6 +203,9 @@ export function createStandaloneRunsOperations(
         stored.attempts.push(attempt);
         stored.run.status = "booting";
         stored.run.selectedProvider = providerId;
+        if (resources) {
+          stored.run.resources = resources;
+        }
         appendRunLog(
           stored,
           "system",
@@ -206,6 +227,7 @@ export function createStandaloneRunsOperations(
               runId: stored.run._id,
               attemptNumber,
               timeoutSeconds,
+              ...(requestedSizeEntry ? { size: requestedSizeEntry } : {}),
               faultMode: fault.faultMode,
               faultSlowBootMs: fault.faultSlowBootMs,
             },
@@ -279,6 +301,7 @@ export function createStandaloneRunsOperations(
           const costUsd = estimateRunCostUsd(
             adapter.descriptor,
             bootMs + execMs,
+            requestedSizeEntry,
           );
           const isSuccess = execRes.exitCode === 0;
           const completedAt = Date.now();
@@ -329,6 +352,7 @@ export function createStandaloneRunsOperations(
             ? estimateRunCostUsd(
                 adapter.descriptor,
                 finalBootMs + measuredExecMs,
+                requestedSizeEntry,
               )
             : 0;
 
@@ -407,11 +431,20 @@ export function createStandaloneRunsOperations(
     opts: RunOptions,
     raceId: string | null,
   ): { stored: StoredRun; deduplicated: boolean } {
+    assertValidSandboxSize(opts.size);
     const trimmedKey = opts.idempotencyKey?.trim();
     if (trimmedKey && !raceId) {
       const existingId = state.idempotency.get(`run:${trimmedKey}`);
       const existing = existingId ? state.runs.get(existingId) : undefined;
       if (existing) {
+        if ((existing.run.size ?? undefined) !== (opts.size ?? undefined)) {
+          throw new KubikError(
+            409,
+            "idempotency_conflict",
+            `Idempotency key "${trimmedKey}" was already used with a different size`,
+            false,
+          );
+        }
         return { stored: existing, deduplicated: true };
       }
     }
@@ -426,12 +459,51 @@ export function createStandaloneRunsOperations(
       );
     }
 
-    const preview = computePreview({
-      provider: opts.provider ?? null,
-      policy: opts.policy,
+    const snapshots = state.routingSnapshots();
+    if (opts.provider && opts.size) {
+      const target = snapshots.find((p) => p.providerId === opts.provider);
+      if (
+        target &&
+        target.status !== "unconfigured" &&
+        !isProviderSizeSupported(target, opts.size)
+      ) {
+        throw new KubikError(
+          422,
+          "size_unsupported",
+          `Pinned provider "${target.name}" does not support size "${opts.size}"`,
+          false,
+          buildSizeUnsupportedDetails(snapshots, opts.size),
+        );
+      }
+    }
+
+    const preview = computeRoutePreview({
+      providers: snapshots,
+      policy: {
+        strategy: opts.policy ?? state.policy.strategy,
+        chain: state.policy.chain,
+        quickFallbackMs: state.policy.quickFallbackMs,
+      },
+      pinnedProvider: opts.provider ?? null,
+      size: opts.size,
       expectedSeconds: opts.timeoutSeconds,
     });
     if (preview.candidates.length === 0) {
+      if (opts.size) {
+        const configured = snapshots.filter((p) => p.status !== "unconfigured");
+        if (
+          configured.length > 0 &&
+          !configured.some((p) => isProviderSizeSupported(p, opts.size))
+        ) {
+          throw new KubikError(
+            422,
+            "size_unsupported",
+            `No configured providers support size "${opts.size}"`,
+            false,
+            buildSizeUnsupportedDetails(snapshots, opts.size),
+          );
+        }
+      }
       throw new KubikError(503, "no_eligible_provider", preview.reason, true);
     }
 
@@ -451,6 +523,8 @@ export function createStandaloneRunsOperations(
       ...(opts.visibility ? { visibility: opts.visibility } : {}),
       command,
       runtime: opts.runtime ?? "bash",
+      ...(opts.size ? { size: opts.size } : {}),
+      ...(preview.resources ? { resources: { ...preview.resources } } : {}),
       policyUsed: opts.provider ? `pinned:${opts.provider}` : preview.strategy,
       pinnedProvider: opts.provider ?? null,
       selectedProvider: preview.providerId,
@@ -629,6 +703,7 @@ export function createStandaloneRunsOperations(
 
   async function race(opts: RaceOptions): Promise<RaceCreated> {
     throwIfAborted(opts.signal);
+    assertValidSandboxSize(opts.size);
     const trimmedKey = opts.idempotencyKey?.trim();
     if (trimmedKey) {
       const existingId = state.idempotency.get(`race:${trimmedKey}`);
@@ -674,6 +749,27 @@ export function createStandaloneRunsOperations(
       }
     }
 
+    if (opts.size) {
+      const snapshotsById = new Map(
+        state.routingSnapshots().map((p) => [p.providerId, p]),
+      );
+      const laneSnapshots = uniqueProviders
+        .map((pid) => snapshotsById.get(pid))
+        .filter((p): p is NonNullable<typeof p> => p !== undefined);
+      const unsupportedLane = laneSnapshots.find(
+        (p) => !isProviderSizeSupported(p, opts.size),
+      );
+      if (unsupportedLane) {
+        throw new KubikError(
+          422,
+          "size_unsupported",
+          `Provider "${unsupportedLane.name}" does not support size "${opts.size}"`,
+          false,
+          buildSizeUnsupportedDetails(laneSnapshots, opts.size),
+        );
+      }
+    }
+
     const raceId = state.nextId("race");
     const runIds: string[] = [];
     for (const providerId of uniqueProviders) {
@@ -682,6 +778,7 @@ export function createStandaloneRunsOperations(
           command,
           runtime: opts.runtime,
           provider: providerId,
+          size: opts.size,
           timeoutSeconds: opts.timeoutSeconds,
           visibility: opts.visibility,
           wait: false,
@@ -700,6 +797,7 @@ export function createStandaloneRunsOperations(
         ...(opts.visibility ? { visibility: opts.visibility } : {}),
         command,
         runtime: opts.runtime ?? "bash",
+        ...(opts.size ? { size: opts.size } : {}),
         presetId: opts.presetId ?? null,
         providerIds: uniqueProviders,
         runIds,

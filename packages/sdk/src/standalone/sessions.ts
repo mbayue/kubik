@@ -20,7 +20,12 @@ import {
 } from "../providers/adapter.js";
 import { assertSafeSandboxPath } from "../providers/archive.js";
 import { raceCreateWithDeadline } from "../providers/deadline.js";
-import { computeRoutePreview } from "../routing/engine.js";
+import {
+  buildSizeUnsupportedDetails,
+  computeRoutePreview,
+  isProviderSizeSupported,
+  resolveProviderSizeEntry,
+} from "../routing/engine.js";
 import type {
   SessionAttachOptions,
   SessionByokCredentials,
@@ -47,6 +52,7 @@ import type {
 } from "../sessionTypes.js";
 import type { SandboxLeaseInfo } from "../types.js";
 import {
+  assertValidSandboxSize,
   isTerminalSessionStatus,
   MAX_STORED_LOGS,
   type StandaloneState,
@@ -360,9 +366,13 @@ export function createStandaloneSessionsNamespace(
             1,
             Date.now() - (stored.info.readyAt ?? stored.info.createdAt),
           );
+          const requestedSizeEntry = stored.info.size
+            ? adapter.descriptor.sizeTable.sizes[stored.info.size]
+            : undefined;
           const estimated = estimateRunCostUsd(
             adapter.descriptor,
             stored.info.bootMs + activeMs,
+            requestedSizeEntry,
           );
           costUsd = estimated;
           if (targetStatus === "closed") {
@@ -1025,6 +1035,7 @@ export function createStandaloneSessionsNamespace(
   return {
     async create(opts: SessionCreateOptions = {}): Promise<SessionHandle> {
       throwIfAborted(opts.signal);
+      assertValidSandboxSize(opts.size);
       const trimmedKey = opts.idempotencyKey?.trim();
       if (trimmedKey) {
         const existingId = state.idempotency.get(`session:${trimmedKey}`);
@@ -1032,6 +1043,14 @@ export function createStandaloneSessionsNamespace(
           ? state.sessions.get(existingId)
           : undefined;
         if (existing) {
+          if ((existing.info.size ?? undefined) !== (opts.size ?? undefined)) {
+            throw new KubikError(
+              409,
+              "idempotency_conflict",
+              `Idempotency key "${trimmedKey}" was already used with a different size`,
+              false,
+            );
+          }
           return buildSessionHandle(existing);
         }
       }
@@ -1060,6 +1079,30 @@ export function createStandaloneSessionsNamespace(
             .filter((p) => unlockedSet.has(p.providerId))
         : state.routingSnapshots();
 
+      if (opts.provider && opts.size) {
+        const target = routingSnapshots.find(
+          (p) => p.providerId === opts.provider,
+        );
+        if (
+          target &&
+          (target.status !== "unconfigured" ||
+            unlockedSet.has(opts.provider)) &&
+          !isProviderSizeSupported(target, opts.size)
+        ) {
+          throw new KubikError(
+            422,
+            "size_unsupported",
+            `Pinned provider "${target.name}" does not support size "${opts.size}"`,
+            false,
+            buildSizeUnsupportedDetails(
+              routingSnapshots,
+              opts.size,
+              hasSessionByok ? unlocked : undefined,
+            ),
+          );
+        }
+      }
+
       const preview = computeRoutePreview({
         providers: routingSnapshots,
         policy: {
@@ -1068,10 +1111,32 @@ export function createStandaloneSessionsNamespace(
           quickFallbackMs: state.policy.quickFallbackMs,
         },
         pinnedProvider: opts.provider ?? null,
+        size: opts.size,
         byokProviders: hasSessionByok ? unlocked : undefined,
       });
 
       if (preview.candidates.length === 0) {
+        if (opts.size) {
+          const configured = routingSnapshots.filter(
+            (p) => p.status !== "unconfigured" || unlockedSet.has(p.providerId),
+          );
+          if (
+            configured.length > 0 &&
+            !configured.some((p) => isProviderSizeSupported(p, opts.size))
+          ) {
+            throw new KubikError(
+              422,
+              "size_unsupported",
+              `No configured providers support size "${opts.size}"`,
+              false,
+              buildSizeUnsupportedDetails(
+                routingSnapshots,
+                opts.size,
+                hasSessionByok ? unlocked : undefined,
+              ),
+            );
+          }
+        }
         throw new KubikError(503, "no_eligible_provider", preview.reason, true);
       }
 
@@ -1094,6 +1159,7 @@ export function createStandaloneSessionsNamespace(
           _creationTime: now,
           source: "sdk",
           ...(opts.visibility ? { visibility: opts.visibility } : {}),
+          ...(opts.size ? { size: opts.size } : {}),
           status: "booting",
           policyUsed: opts.provider
             ? `pinned:${opts.provider}`
@@ -1150,6 +1216,19 @@ export function createStandaloneSessionsNamespace(
 
           const bootStartedAt = Date.now();
           const createFn = adapter.createSessionSandbox.bind(adapter);
+          const requestedSizeEntry = opts.size
+            ? adapter.descriptor.sizeTable.sizes[opts.size]
+            : undefined;
+          const resolvedEntry = resolveProviderSizeEntry(
+            { providerId, sizeTable: adapter.descriptor.sizeTable },
+            opts.size,
+          );
+          if (resolvedEntry) {
+            stored.info.resources = {
+              vcpu: resolvedEntry.vcpu,
+              memoryGb: resolvedEntry.memoryGb,
+            };
+          }
 
           try {
             const sandbox = await raceCreateWithDeadline({
@@ -1160,6 +1239,7 @@ export function createStandaloneSessionsNamespace(
                 ttlSeconds,
                 maxTtlSeconds: HARD_SESSION_MAX_TTL_SECONDS,
                 attemptNumber,
+                ...(requestedSizeEntry ? { size: requestedSizeEntry } : {}),
                 faultMode: fault.faultMode,
                 faultSlowBootMs: fault.faultSlowBootMs,
               },

@@ -11,6 +11,7 @@ import {
   ProviderIdSchema,
   ResponseFormatSchema,
   RoutingPolicySchema,
+  SandboxSizeSchema,
 } from "../schemas.js";
 
 /** Dependencies required to register Provider & Routing tools. */
@@ -28,9 +29,9 @@ export function registerProviderTools(
     "kubik_list_providers",
     {
       title: "List Kubik Providers",
-      description: `List all supported Kubik cloud sandbox Providers (daytona, blaxel, instabox, boxd, luxor) with current health status, billing model, hourly pricing, median boot/exec latency, active Sandbox Leases, Cooldown state, and capabilities.
+      description: `List all supported Kubik cloud sandbox Providers (daytona, blaxel, instabox, boxd, luxor) with current health status, default and per-Sandbox-Size vCPU/memory/hourly pricing, billing model, median boot/exec latency, active Sandbox Leases, Cooldown state, and capabilities.
 
-Use this before pinning a Provider or when diagnosing why a Run or Session failed with no eligible Provider.`,
+Use this before pinning a Provider, choosing a Sandbox Size, or diagnosing why a Run or Session failed with no eligible Provider.`,
       inputSchema: z.strictObject({
         response_format: ResponseFormatSchema,
       }),
@@ -71,6 +72,9 @@ Examples:
         policy: RoutingPolicySchema.optional().describe(
           "Optional Routing Policy override ('fastest', 'cheapest', or 'failover_chain')",
         ),
+        size: SandboxSizeSchema.optional().describe(
+          "Optional minimum Sandbox Size ('small', 'medium', 'large', or 'xlarge') to filter and price candidates",
+        ),
         expected_seconds: z
           .number()
           .positive()
@@ -88,11 +92,15 @@ Examples:
         openWorldHint: true,
       },
     },
-    async ({ provider, policy, expected_seconds, response_format }, ctx) =>
+    async (
+      { provider, policy, size, expected_seconds, response_format },
+      ctx,
+    ) =>
       executeTool(deps.knownSecrets, async () => {
         const preview = await deps.client.routePreview({
           ...(provider !== undefined ? { provider } : {}),
           ...(policy !== undefined ? { policy } : {}),
+          ...(size !== undefined ? { size } : {}),
           ...(expected_seconds !== undefined
             ? { expectedSeconds: expected_seconds }
             : {}),
