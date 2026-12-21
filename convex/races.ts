@@ -13,6 +13,7 @@ import {
   clampTimeoutSeconds,
   enforceSharedRealGuardrails,
   isRealProvider,
+  uiRunRateKey,
 } from "./guardrails";
 import {
   canViewResource,
@@ -162,6 +163,7 @@ async function submitRaceCore(
   const realCount = uniqueProviders.filter((id) => isRealProvider(id)).length;
   if (realCount > 0) {
     await enforceSharedRealGuardrails(ctx, {
+      source: args.source,
       scopeKey: args.scopeKey,
       realRunCount: realCount,
       now,
@@ -295,7 +297,7 @@ export const submitRace = mutation({
       providerIds: args.providerIds,
       presetId: args.presetId,
       timeoutSeconds: args.timeoutSeconds,
-      scopeKey: "shared:ui",
+      scopeKey: uiRunRateKey(ownerId),
     });
     return result.raceId;
   },

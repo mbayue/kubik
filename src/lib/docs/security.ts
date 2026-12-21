@@ -59,18 +59,18 @@ export function getSecurityDocPage(): DocPage {
               ],
               [
                 "UI Demo Session sub-cap",
-                "min($0.50, 20% of cap)/day",
-                "Max 1 active UI demo reserving operator slots",
+                "$2.00 / UTC day",
+                "Part of the Sessions cap and never above it; up to 3 active UI demos, never in the last real session slot",
               ],
               [
                 "Shared Runs rate limits",
-                "10/min & 200/day per scope; 20/min & 250/day global",
-                "Via @convex-dev/rate-limiter; bypassed only with BYOK",
+                "Website: 5/min & 30/day per visitor; API keys: 10/min & 200/day per key; 60/min & 2,000/day global",
+                'Visitor is the workspace owner, falling back to "shared:ui" with no owner; via @convex-dev/rate-limiter; bypassed only with BYOK',
               ],
               [
                 "UI Demo Session rate limits",
-                "2/min & 15/day",
-                'Isolated under key "shared:ui:demo"',
+                "2/min & 3/day per visitor; 100/day global",
+                'Keyed per workspace owner, falling back to "shared:ui:demo"; demos also use the 3/min per-scope and 6/min global Sessions buckets, but not the 60/day one',
               ],
               [
                 "Shared Sessions rate limits",
@@ -79,8 +79,8 @@ export function getSecurityDocPage(): DocPage {
               ],
               [
                 "Active shared real sessions",
-                "3 concurrent default (cap 50)",
-                "Checked before session provisioning",
+                "6 concurrent default (cap 50)",
+                "Checked before session provisioning; 1 slot reserved for operator and API-key Sessions",
               ],
               [
                 "Daily Run Explanations USD cap",
@@ -211,7 +211,7 @@ export function getSecurityDocPage(): DocPage {
                 "MAX_ACTIVE_REAL_SESSIONS",
                 "Convex env",
                 "Optional",
-                "Concurrent shared real sessions limit (default 3)",
+                "Concurrent shared real sessions limit (default 6, max 50; 1 slot reserved for operator and API-key Sessions)",
               ],
               [
                 "SENTRY_DSN / SENTRY_ENVIRONMENT",

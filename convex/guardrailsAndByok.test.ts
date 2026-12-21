@@ -3,7 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { env } from "./_generated/server";
-import { getUtcDayKey } from "./guardrails";
+import {
+  API_KEY_REAL_RUNS_PER_MINUTE,
+  GLOBAL_REAL_RUNS_PER_MINUTE,
+  getUtcDayKey,
+  VISITOR_REAL_RUNS_PER_MINUTE,
+} from "./guardrails";
 import type {
   ProviderCredentials,
   ProviderRegistry,
@@ -120,7 +125,8 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
     const t = createKubikConvexTest();
     await t.mutation(internal.providers.seedProviders, {});
 
-    for (let i = 0; i < 10; i++) {
+    // Runs without a workspace owner share the "shared:ui" visitor bucket.
+    for (let i = 0; i < VISITOR_REAL_RUNS_PER_MINUTE; i++) {
       await t.mutation(api.runs.submitRun, {
         command: `echo burst-${i}`,
         providerId: "daytona",
@@ -131,7 +137,7 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
     let rateError: unknown;
     try {
       await t.mutation(api.runs.submitRun, {
-        command: "echo burst-11",
+        command: "echo burst-over-limit",
         providerId: "daytona",
         runtime: "bash",
       });
@@ -413,7 +419,8 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
     });
     expect(isolatedKey.rawKey.startsWith("kbk_")).toBe(true);
 
-    // Drive 20 real-provider SDK runs split across 3 distinct API keys (10 + 10 = 20 global capacity)
+    // Fill the global per-minute cap with SDK runs split across distinct API
+    // keys, each staying inside its own per-key bucket.
     setProviderRegistryForTests({
       ...base,
       daytona: {
@@ -423,30 +430,25 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
     });
     await t.mutation(internal.providers.seedProviders, {});
 
-    for (let i = 0; i < 10; i++) {
-      await t.mutation(internal.runs.internalSubmitSdkRun, {
-        apiKeyId: keys[0],
-        ownerId: "anon:byok-test",
-        command: `echo a-${i}`,
-        runtime: "bash",
-        providerId: "daytona",
-      });
-    }
-    for (let i = 0; i < 10; i++) {
-      await t.mutation(internal.runs.internalSubmitSdkRun, {
-        apiKeyId: keys[1],
-        ownerId: "anon:byok-test",
-        command: `echo b-${i}`,
-        runtime: "bash",
-        providerId: "daytona",
-      });
+    const keysToFillGlobal =
+      GLOBAL_REAL_RUNS_PER_MINUTE / API_KEY_REAL_RUNS_PER_MINUTE;
+    for (let k = 0; k < keysToFillGlobal; k++) {
+      for (let i = 0; i < API_KEY_REAL_RUNS_PER_MINUTE; i++) {
+        await t.mutation(internal.runs.internalSubmitSdkRun, {
+          apiKeyId: keys[k],
+          ownerId: "anon:byok-test",
+          command: `echo k${k}-${i}`,
+          runtime: "bash",
+          providerId: "daytona",
+        });
+      }
     }
 
-    // Key 3 has never run a single request, yet global 20/min ceiling blocks it
+    // The next key has never run a single request, yet the global cap blocks it
     let globalLimitErr: unknown;
     try {
       await t.mutation(internal.runs.internalSubmitSdkRun, {
-        apiKeyId: keys[2],
+        apiKeyId: keys[keysToFillGlobal],
         ownerId: "anon:byok-test",
         command: "echo c-0",
         runtime: "bash",

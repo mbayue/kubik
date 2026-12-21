@@ -18,6 +18,7 @@ import {
   readBudgetTrippedInMutation,
   recordRealProviderSpend,
   recordRealSessionSpend,
+  uiRunRateKey,
 } from "./guardrails";
 import {
   adjustLeaseCounters,
@@ -218,6 +219,7 @@ async function planAndCreateRun(
 
   if (usesSharedRealProvider) {
     await enforceSharedRealGuardrails(ctx, {
+      source: args.source,
       scopeKey: args.scopeKey,
       realRunCount: 1,
       now,
@@ -463,7 +465,7 @@ export const submitRun = mutation({
       pinnedProvider: args.providerId ?? null,
       policyOverride: args.policyOverride,
       timeoutSeconds: args.timeoutSeconds,
-      scopeKey: "shared:ui",
+      scopeKey: uiRunRateKey(ownerId),
       isByok: false,
     });
 
@@ -807,12 +809,13 @@ export const internalBeginAttempt = internalMutation({
     ) {
       try {
         await enforceSharedRealGuardrails(ctx, {
+          source: run.source,
           scopeKey:
             run.source === "sdk"
               ? run.apiKeyId
                 ? `sdk:${run.apiKeyId}`
                 : "sdk:failover"
-              : "shared:ui",
+              : uiRunRateKey(run.ownerId),
           realRunCount: 1,
           now,
         });

@@ -20,7 +20,7 @@ _One command. Any sandbox. Real-time sandbox router, race playground, 1h+ statef
 Kubik is a multi-provider cloud sandbox router and operational console built on [Convex](https://www.convex.dev/). It routes ephemeral commands (`Runs`), parallel multi-provider `Races`, and 1h+ stateful workspaces (`Sessions`) across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), [Boxd](https://boxd.sh/), and [Luxor](https://luxor.ai/), with redacted error telemetry via [Sentry](https://sentry.io/).
 
 > [!NOTE]
-> Kubik opens in zero-login workspace isolation: each browser workspace holds a SHA-256-hashed `kubik_owner_secret` so private runs, BYOK credentials, fault toggles, Routing Policies, and API keys stay isolated while public UI demos remain inspectable read-only. Shared deployment keys are protected by `@convex-dev/rate-limiter`, `5s` to `60s` timeout clamping, and separate daily USD circuit breakers (`$2.00/day` for Runs, `$5.00/day` for Sessions, and a `$0.50/day` sub-cap with max 1 active slot reserving operator capacity for UI demo sessions).
+> Kubik opens in zero-login workspace isolation: each browser workspace holds a SHA-256-hashed `kubik_owner_secret` so private runs, BYOK credentials, fault toggles, Routing Policies, and API keys stay isolated while public UI demos remain inspectable read-only. Shared deployment keys are protected by `@convex-dev/rate-limiter` (per-visitor Run limits plus global ceilings), `5s` to `60s` timeout clamping, and separate daily USD circuit breakers (`$2.00/day` for Runs, `$5.00/day` for Sessions, and a `$2.00/day` sub-cap with up to 3 active UI demo sessions that never take the slot reserved for operator Sessions).
 
 ## Overview
 
@@ -230,7 +230,7 @@ See [`.env.example`](.env.example) (frontend) and [`.env.convex.example`](.env.c
 | `DAILY_BUDGET_CAP_USD`                    | Convex env | Optional | `2.00`: shared daily USD cap for ephemeral Runs                                  |
 | `SESSION_DAILY_BUDGET_CAP_USD`            | Convex env | Optional | `5.00`: shared daily USD cap for stateful Sessions                               |
 | `SESSION_MAX_TTL_SECONDS`                 | Convex env | Optional | `14400` (4h): Session TTL clamp ceiling (hard cap `86400`s)                      |
-| `MAX_ACTIVE_REAL_SESSIONS`                | Convex env | Optional | `3` (max `50`): concurrent shared real-provider Sessions limit                   |
+| `MAX_ACTIVE_REAL_SESSIONS`                | Convex env | Optional | `6` (max `50`): concurrent shared real Sessions; 1 kept for operator Sessions    |
 | `SENTRY_DSN`, `SENTRY_ENVIRONMENT`        | Convex env | Optional | Enables scrubbed Node action Envelope telemetry                                  |
 | `NEBIUS_API_KEY`, `NEBIUS_MODEL_ID`       | Convex env | Optional | Run Explanations on Nebius Token Factory; Explain is hidden unless both are set  |
 | `NEBIUS_FALLBACK_MODEL_ID`                | Convex env | Optional | Model for the one retry after a first-token stall (default: same model)          |
