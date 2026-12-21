@@ -123,6 +123,60 @@ describe("Ticket 04: Side-by-Side Race Playground", () => {
     });
   });
 
+  it("stores the requested size and each lane's resources, and refuses unsupported website Races atomically", async () => {
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const args = {
+      command: "uname -a",
+      runtime: "bash",
+      providerIds: ["blaxel", "instabox"],
+    } as const;
+    const submit = (size: "small" | "large" | "xlarge") =>
+      t.mutation(api.races.submitRace, {
+        ...args,
+        providerIds: [...args.providerIds],
+        size,
+      });
+
+    await expect(submit("large")).rejects.toMatchObject({
+      data: {
+        code: "size_unsupported",
+        details: {
+          size: "large",
+          providers: [
+            { id: "blaxel", sizes: ["small", "medium"] },
+            { id: "instabox", sizes: ["small", "medium", "large"] },
+          ],
+        },
+      },
+    });
+    await expect(submit("xlarge")).rejects.toMatchObject({
+      data: { code: "size_requires_byok" },
+    });
+    expect(await t.query(api.races.listRaces, {})).toEqual([]);
+    expect(await t.query(api.runs.listRuns, {})).toEqual([]);
+
+    const raceId = await submit("small");
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const detail = await t.query(api.races.getRaceDetail, { raceId });
+    expect(detail?.race.size).toBe("small");
+    expect(detail?.lanes).toHaveLength(2);
+    for (const [i, resources] of [
+      { vcpu: 1, memoryGb: 2 },
+      { vcpu: 4, memoryGb: 8 },
+    ].entries()) {
+      expect(detail?.lanes[i].run).toMatchObject({
+        size: "small",
+        resources,
+        status: "succeeded",
+      });
+      expect(detail?.lanes[i].attempts[0]).toMatchObject({
+        size: "small",
+        resources,
+      });
+    }
+  });
+
   it("promotes winning race insights to workspace Routing Policy and updates reactive Route Preview", async () => {
     const t = createKubikConvexTest();
     await t.mutation(internal.providers.seedProviders, {});

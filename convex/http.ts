@@ -1026,6 +1026,9 @@ http.route({
       const visRes = parseOptionalVisibility(body.visibility);
       if (!visRes.ok) return visRes.response;
 
+      const sizeRes = parseOptionalSize(body.size);
+      if (!sizeRes.ok) return sizeRes.response;
+
       const presetId =
         typeof body.presetId === "string" ? body.presetId : undefined;
       const timeoutSeconds =
@@ -1045,6 +1048,7 @@ http.route({
           idempotencyKey,
           command: body.command,
           runtime: runtimeRaw as "bash" | "python" | "node",
+          size: sizeRes.value,
           providerIds,
           presetId,
           timeoutSeconds,
@@ -1183,6 +1187,9 @@ http.route({
       const visRes = parseOptionalVisibility(body.visibility);
       if (!visRes.ok) return visRes.response;
 
+      const sizeRes = parseOptionalSize(body.size);
+      if (!sizeRes.ok) return sizeRes.response;
+
       const byok = extractByokHeaders(request);
       if (byok.hasAnyHeader && byok.byokProviders.length === 0) {
         return errorResponse(
@@ -1217,6 +1224,7 @@ http.route({
           idempotencyKey,
           providerId: pinnedProvider,
           policyOverride,
+          size: sizeRes.value,
           ttlSeconds,
           byokProviders: useByok ? byok.byokProviders : undefined,
           isByok: useByok,

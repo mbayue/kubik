@@ -25,11 +25,14 @@ import {
   toPublicRun,
   type ResourceVisibility,
 } from "./ownership";
-import type { ProviderId } from "./providers/adapter";
+import type { ProviderId, SandboxSize } from "./providers/adapter";
 import { upsertWorkspacePolicy } from "./routing";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
+  buildSizeUnsupportedDetails,
+  isProviderSizeSupported,
+  resolveProviderSizeEntry,
 } from "./routing/engine";
 import {
   providerIdValidator,
@@ -40,6 +43,7 @@ import {
   routingPolicyViewValidator,
   routingStrategyValidator,
   runtimeValidator,
+  sandboxSizeValidator,
 } from "./validators";
 
 function isActiveStatus(status: Doc<"runs">["status"]): boolean {
@@ -109,6 +113,7 @@ async function submitRaceCore(
     visibility: ResourceVisibility;
     command: string;
     runtime: "bash" | "python" | "node";
+    size?: SandboxSize;
     providerIds: ProviderId[];
     presetId?: string | null;
     timeoutSeconds?: number;
@@ -137,13 +142,20 @@ async function submitRaceCore(
     });
   }
 
+  if (args.source === "ui" && args.size === "xlarge") {
+    throw new ConvexError({
+      code: "size_requires_byok",
+      message: 'Sandbox size "xlarge" requires BYOK credentials on the website',
+    });
+  }
+
   const seededProviders = await ctx.db
     .query("providers")
     .withIndex("by_providerId")
     .take(20);
   const byId = new Map(seededProviders.map((p) => [p.providerId, p]));
 
-  for (const providerId of uniqueProviders) {
+  const laneProviders = uniqueProviders.map((providerId) => {
     const provider = byId.get(providerId);
     if (!provider) {
       throw new ConvexError({
@@ -157,6 +169,18 @@ async function submitRaceCore(
         message: `Provider "${provider.name}" is not configured`,
       });
     }
+    return provider;
+  });
+
+  const unsupportedLane = laneProviders.find(
+    (provider) => !isProviderSizeSupported(provider, args.size),
+  );
+  if (args.size && unsupportedLane) {
+    throw new ConvexError({
+      code: "size_unsupported",
+      message: `Provider "${unsupportedLane.name}" does not support size "${args.size}"`,
+      details: buildSizeUnsupportedDetails(laneProviders, args.size),
+    });
   }
 
   const now = Date.now();
@@ -178,6 +202,7 @@ async function submitRaceCore(
     visibility: args.visibility,
     command,
     runtime: args.runtime,
+    ...(args.size ? { size: args.size } : {}),
     presetId: args.presetId ?? null,
     providerIds: uniqueProviders,
     runIds: [],
@@ -185,7 +210,11 @@ async function submitRaceCore(
   });
 
   const runIds: Id<"runs">[] = [];
-  for (const providerId of uniqueProviders) {
+  for (const provider of laneProviders) {
+    const { providerId } = provider;
+    const sizeEntry = args.size
+      ? resolveProviderSizeEntry(provider, args.size)
+      : null;
     const runId = await ctx.db.insert("runs", {
       source: args.source,
       ...(args.ownerId ? { ownerId: args.ownerId } : {}),
@@ -193,6 +222,10 @@ async function submitRaceCore(
       visibility: args.visibility,
       command,
       runtime: args.runtime,
+      ...(args.size ? { size: args.size } : {}),
+      ...(sizeEntry
+        ? { resources: { vcpu: sizeEntry.vcpu, memoryGb: sizeEntry.memoryGb } }
+        : {}),
       policyUsed: "race",
       pinnedProvider: providerId,
       selectedProvider: providerId,
@@ -279,6 +312,7 @@ export const submitRace = mutation({
   args: {
     command: v.string(),
     runtime: runtimeValidator,
+    size: v.optional(sandboxSizeValidator),
     providerIds: v.array(providerIdValidator),
     presetId: v.optional(v.union(v.string(), v.null())),
     timeoutSeconds: v.optional(v.number()),
@@ -294,6 +328,7 @@ export const submitRace = mutation({
       visibility: args.visibility ?? "public",
       command: args.command,
       runtime: args.runtime,
+      size: args.size,
       providerIds: args.providerIds,
       presetId: args.presetId,
       timeoutSeconds: args.timeoutSeconds,
@@ -311,6 +346,7 @@ export const internalSubmitSdkRace = internalMutation({
     idempotencyKey: v.optional(v.string()),
     command: v.string(),
     runtime: runtimeValidator,
+    size: v.optional(sandboxSizeValidator),
     providerIds: v.array(providerIdValidator),
     presetId: v.optional(v.union(v.string(), v.null())),
     timeoutSeconds: v.optional(v.number()),
@@ -357,6 +393,7 @@ export const internalSubmitSdkRace = internalMutation({
       visibility: args.visibility ?? "private",
       command: args.command,
       runtime: args.runtime,
+      size: args.size,
       providerIds: args.providerIds,
       presetId: args.presetId,
       timeoutSeconds: args.timeoutSeconds,

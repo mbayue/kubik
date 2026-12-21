@@ -7,7 +7,6 @@ import { internalAction, type ActionCtx } from "./_generated/server";
 import { resolveWorkspaceKey } from "./ownership";
 import {
   clampSessionTtlSeconds,
-  HARD_SESSION_MAX_TTL_SECONDS,
   MAX_FOREGROUND_EXEC_SECONDS,
   MAX_SESSION_TRANSFER_BYTES,
 } from "./guardrails";
@@ -17,6 +16,7 @@ import {
   type ProviderCredentials,
   type ProviderId,
   type SandboxProviderAdapter,
+  type SandboxSize,
   type SessionCreateSpec,
   type SessionSandboxHandle,
 } from "./providers/adapter";
@@ -29,11 +29,13 @@ import { getNodeProviderAdapter } from "./providers/nodeRegistry";
 import { PROVIDER_CATALOG } from "./providers/registry";
 import { reportBackendError } from "./providers/sentry";
 import { storeRelayBlob } from "./relayStorage";
+import { resolveProviderSizeEntry } from "./routing/engine";
 import {
   failureClassValidator,
   providerCredentialsArgValidator,
   providerIdValidator,
   runtimeValidator,
+  sandboxSizeValidator,
   sessionCommandStatusValidator,
   sessionStatusValidator,
 } from "./validators";
@@ -230,6 +232,16 @@ async function executeBootSession(
       let handle: SessionSandboxHandle | null = null;
 
       try {
+        const sizeEntry = initialSession?.size
+          ? resolveProviderSizeEntry({ providerId }, initialSession.size)
+          : undefined;
+        if (sizeEntry === null) {
+          throw new ProviderAdapterError(
+            providerId,
+            "infra",
+            `Provider "${providerId}" does not support size "${initialSession?.size}"`,
+          );
+        }
         handle = await createSessionWithOptionalDeadline(
           adapter,
           {
@@ -237,6 +249,7 @@ async function executeBootSession(
             ttlSeconds: args.ttlSeconds,
             maxTtlSeconds: args.maxTtlSeconds,
             attemptNumber,
+            ...(sizeEntry ? { size: sizeEntry } : {}),
             faultMode: faultDoc.faultMode,
             faultSlowBootMs: faultDoc.faultSlowBootMs,
           },
@@ -1074,47 +1087,26 @@ export const renewSessionTtlAction = internalAction({
     note?: string;
   }> => {
     const creds = toProviderCredentials(args.credentials);
-    const session = await ctx.runQuery(internal.sessions.internalGetSession, {
-      sessionId: args.sessionId,
-    });
-    if (!session) {
-      throw new ConvexError({
-        code: "not_found",
-        message: "Session not found",
-      });
-    }
-    if (session.status !== "ready" || !session.selectedProvider) {
-      throw new ConvexError({
-        code: "conflict",
-        message: `Cannot renew TTL when session is "${session.status}"`,
-      });
-    }
-
-    const hardCapAt = session.createdAt + HARD_SESSION_MAX_TTL_SECONDS * 1000;
-    const remainingSeconds = Math.floor((hardCapAt - Date.now()) / 1000);
-    if (remainingSeconds <= 0) {
-      throw new ConvexError({
-        code: "conflict",
-        message: "Session has reached the 24-hour maximum lifetime limit",
-      });
-    }
-    const clampedTtl = Math.min(
-      clampSessionTtlSeconds(args.ttlSeconds),
-      remainingSeconds,
+    const renewal = await ctx.runQuery(
+      internal.sessions.internalCheckSessionTtlRenewal,
+      { sessionId: args.sessionId, ttlSeconds: args.ttlSeconds },
     );
     let providerRenewed = false;
     let note: string | undefined;
 
-    if (session.sandboxRef) {
-      const adapter = getNodeProviderAdapter(session.selectedProvider);
+    if (renewal.sandboxRef) {
+      const adapter = getNodeProviderAdapter(renewal.providerId);
       if (typeof adapter.connectSessionSandbox === "function") {
         let handle: SessionSandboxHandle | null = null;
         try {
           handle = await adapter.connectSessionSandbox(
-            session.sandboxRef,
+            renewal.sandboxRef,
             creds,
           );
-          const renewed = await handle.renewTtl(clampedTtl, session.createdAt);
+          const renewed = await handle.renewTtl(
+            renewal.ttlSeconds,
+            renewal.createdAt,
+          );
           providerRenewed = renewed.providerRenewed;
           note = renewed.note;
         } catch (error) {
@@ -1123,7 +1115,7 @@ export const renewSessionTtlAction = internalAction({
             error instanceof ProviderAdapterError
               ? error
               : new ProviderAdapterError(
-                  session.selectedProvider,
+                  renewal.providerId,
                   "infra",
                   error instanceof Error
                     ? error.message
@@ -1146,7 +1138,7 @@ export const renewSessionTtlAction = internalAction({
       internal.sessions.internalRenewSessionTtl,
       {
         sessionId: args.sessionId,
-        ttlSeconds: clampedTtl,
+        ttlSeconds: renewal.ttlSeconds,
       },
     );
 
@@ -1167,6 +1159,7 @@ async function performRemoteTeardownAndSettle(
     providerId: ProviderId;
     sandboxRef: string;
     createdAt: number;
+    size?: SandboxSize;
     finalStatus: "closed" | "killed";
     creds?: ProviderCredentials;
     isByok?: boolean;
@@ -1211,7 +1204,15 @@ async function performRemoteTeardownAndSettle(
     PROVIDER_CATALOG.find((item) => item.id === args.providerId) ??
     adapter.descriptor;
   const elapsedMs = Math.max(1_000, Date.now() - args.createdAt);
-  const estimatedCost = estimateRunCostUsd(descriptor, elapsedMs);
+  const sizeEntry = resolveProviderSizeEntry(
+    { providerId: args.providerId },
+    args.size,
+  );
+  const estimatedCost = estimateRunCostUsd(
+    descriptor,
+    elapsedMs,
+    sizeEntry ?? undefined,
+  );
 
   let settledCostUsd: number | null = null;
   let costSettled = false;
@@ -1336,6 +1337,7 @@ export const closeOrKillSessionAction = internalAction({
       providerId: began.selectedProvider,
       sandboxRef: began.sandboxRef,
       createdAt: began.createdAt,
+      size: began.size,
       finalStatus,
       creds,
       isByok: began.isByok,
@@ -1356,6 +1358,7 @@ export const teardownAndSettleSession = internalAction({
     providerId: providerIdValidator,
     sandboxRef: v.string(),
     createdAt: v.number(),
+    size: v.optional(sandboxSizeValidator),
     finalStatus: v.union(v.literal("closed"), v.literal("killed")),
   },
   returns: v.null(),

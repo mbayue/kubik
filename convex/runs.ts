@@ -940,6 +940,7 @@ export const internalBeginAttempt = internalMutation({
       runId: args.runId,
       attemptNumber: args.attemptNumber,
       providerId: args.providerId,
+      ...(run.size ? { size: run.size } : {}),
       ...(resources ? { resources } : {}),
       status: "booting",
       bootMs: 0,
@@ -1329,6 +1330,10 @@ export const internalReapExpiredLease = internalMutation({
           estimatedCostUsd = estimateRunCostUsd(
             descriptor,
             Math.max(1_000, now - session.createdAt),
+            resolveProviderSizeEntry(
+              { providerId: lease.providerId },
+              session.size,
+            ) ?? undefined,
           );
           await ctx.db.patch("sessions", session._id, {
             status: "timed_out",

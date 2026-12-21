@@ -185,6 +185,64 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     expect((await notFound.json()).error.code).toBe("not_found");
   });
 
+  it("validates Race sizes and allows API-key Races above the website limit", async () => {
+    setProviderRegistryForTests(
+      createMockProviderRegistry({ configured: ["boxd", "luxor", "instabox"] }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(api.apiKeys.createApiKey, {
+      name: "sized-race-client",
+      ownerSecret: TEST_OWNER_SECRET,
+    });
+    const headers = {
+      Authorization: `Bearer ${rawKey}`,
+      "Content-Type": "application/json",
+    };
+    const submit = (size: string, providers: string[]) =>
+      t.fetch("/v1/races", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ command: "uname -a", size, providers }),
+      });
+
+    const invalid = await submit("giant", ["boxd", "luxor"]);
+    expect(invalid.status).toBe(400);
+    expect((await invalid.json()).error.code).toBe("bad_request");
+
+    const unsupported = await submit("xlarge", ["boxd", "instabox"]);
+    expect(unsupported.status).toBe(422);
+    expect((await unsupported.json()).error).toMatchObject({
+      code: "size_unsupported",
+      details: {
+        size: "xlarge",
+        providers: [
+          { id: "boxd", sizes: ["small", "medium", "large", "xlarge"] },
+          { id: "instabox", sizes: ["small", "medium", "large"] },
+        ],
+      },
+    });
+
+    const accepted = await submit("xlarge", ["boxd", "luxor"]);
+    expect(accepted.status).toBe(202);
+    const { raceId } = await accepted.json();
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const response = await t.fetch(`/v1/races/${raceId}`, { headers });
+    expect(response.status).toBe(200);
+    const detail = await response.json();
+    expect(detail.race.size).toBe("xlarge");
+    expect(detail.lanes.map((lane: { run: unknown }) => lane.run)).toEqual([
+      expect.objectContaining({
+        size: "xlarge",
+        resources: { vcpu: 8, memoryGb: 32 },
+      }),
+      expect.objectContaining({
+        size: "xlarge",
+        resources: { vcpu: 8, memoryGb: 16 },
+      }),
+    ]);
+  });
+
   it("supports POST /v1/races with Idempotency-Key deduplication, GET /v1/races/:id, and uniform error envelopes", async () => {
     const t = createKubikConvexTest();
     await t.mutation(internal.providers.seedProviders, {});
