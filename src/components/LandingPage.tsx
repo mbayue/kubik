@@ -56,6 +56,13 @@ import {
   providerStatusColor,
   terminalStatusColor,
 } from "@/lib/runDisplay";
+import {
+  buildRunSizeItems,
+  formatSubmitError,
+  resolveSizeChoice,
+  sizeArgs,
+  type SizeChoice,
+} from "@/lib/sandboxSizes";
 import type { KubikTheme } from "@/lib/theme";
 import { useStableQuery } from "@/lib/useStableQuery";
 
@@ -185,6 +192,11 @@ export function LandingPage({
   );
   const [selectedTarget, setSelectedTarget] =
     useState<ProviderSelection>("auto");
+  const [chosenRunSize, setChosenRunSize] = useState<SizeChoice>("default");
+  const runSize = resolveSizeChoice(
+    chosenRunSize,
+    buildRunSizeItems(byokProviders.length > 0),
+  );
 
   const activePolicy: RoutingStrategy =
     policyOverride ?? routingPolicy?.strategy ?? "fastest";
@@ -194,6 +206,7 @@ export function LandingPage({
       pinnedProvider: selectedTarget === "auto" ? null : selectedTarget,
       policyOverride:
         selectedTarget === "auto" ? (policyOverride ?? undefined) : undefined,
+      ...sizeArgs(runSize),
       byokProviders,
       dayKey: todayKey,
       ownerSecret,
@@ -391,6 +404,7 @@ const result = await kubik.run({
             runtime,
             providerId: explicitProvider,
             policyOverride: runPolicyOverride,
+            ...sizeArgs(runSize),
             ownerSecret,
             credentials: byokCredentials,
           })
@@ -399,13 +413,12 @@ const result = await kubik.run({
             runtime,
             providerId: explicitProvider ?? undefined,
             policyOverride: runPolicyOverride,
+            ...sizeArgs(runSize),
             ownerSecret,
           });
       setSubmittedRunId(runId);
     } catch (error) {
-      setRunError(
-        error instanceof Error ? error.message : "Failed to submit run.",
-      );
+      setRunError(formatSubmitError(error, "Failed to submit run."));
     } finally {
       setSubmitting(false);
     }
@@ -543,6 +556,17 @@ const result = await kubik.run({
   }, [byokProviders, configuredCount, leaseSummary, providers]);
 
   const latestRace = latestRaces?.[0] ?? null;
+
+  const optionsSummary = [
+    selectedTarget !== "auto"
+      ? selectedTarget
+      : byokProviders.length > 0
+        ? `${byokProviders.length} BYOK`
+        : null,
+    runSize !== "default" ? runSize : null,
+  ]
+    .filter((part): part is string => part !== null)
+    .join(", ");
 
   return (
     <main
@@ -734,11 +758,7 @@ const result = await kubik.run({
                   />
                   <span className="truncate">
                     Presets, pin &amp; BYOK
-                    {selectedTarget !== "auto"
-                      ? ` (${selectedTarget})`
-                      : byokProviders.length > 0
-                        ? ` (${byokProviders.length} BYOK)`
-                        : ""}
+                    {optionsSummary ? ` (${optionsSummary})` : ""}
                   </span>
                   <ChevronDownIcon
                     className={`h-3.5 w-3.5 shrink-0 transition-transform duration-150 ${
@@ -804,6 +824,12 @@ const result = await kubik.run({
                     runtime={runtime}
                     selectedTarget={selectedTarget}
                     selectItems={selectItems}
+                    selectedSize={runSize}
+                    hasByok={byokProviders.length > 0}
+                    onSelectSize={(value) => {
+                      setChosenRunSize(value);
+                      setSubmittedRunId(null);
+                    }}
                     providersReady={Boolean(providers && providers.length > 0)}
                     routePreview={routePreview}
                     byokProviders={byokProviders}

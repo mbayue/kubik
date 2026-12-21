@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { Doc } from "../../convex/_generated/dataModel";
 import { EmptyState, ProviderFleetSkeleton } from "@/components/AsyncStates";
 import { providerStatusColor } from "@/lib/runDisplay";
+import { formatProviderSizeRange } from "@/lib/sandboxSizes";
 
 type ProviderId = Doc<"providers">["providerId"];
 type FaultMode = Doc<"providers">["faultMode"];
@@ -155,10 +156,14 @@ export function ProviderFleetStrip({
                 <span>${provider.hourlyUsd.toFixed(4)}/hr</span>
               </div>
 
-              <div className="tabular-nums flex items-center justify-between font-mono text-[12px] text-[var(--core-mute)]">
+              <div className="tabular-nums flex items-center justify-between gap-2 font-mono text-[12px] text-[var(--core-mute)]">
                 <span>Active leases: {provider.activeLeases}</span>
-                <span>
-                  {provider.defaultVcpu} vCPU · {provider.defaultMemoryGb} GB
+                <span
+                  title={`Sandbox Size range in vCPU/GB. Default ${provider.defaultVcpu} vCPU / ${provider.defaultMemoryGb} GB.`}
+                >
+                  {formatProviderSizeRange(provider.providerId) ??
+                    `${provider.defaultVcpu}/${provider.defaultMemoryGb}`}{" "}
+                  vCPU/GB
                 </span>
               </div>
 
