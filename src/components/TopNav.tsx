@@ -119,7 +119,9 @@ export function TopNav({
               onPrefetchByok?.();
             }}
             aria-label={
-              byokCount > 0 ? `BYOK Keys (${byokCount} active)` : "BYOK Keys"
+              byokCount > 0
+                ? `Provider keys (BYOK) · ${byokCount} active`
+                : "Provider keys (BYOK)"
             }
             className={`inline-flex min-h-11 items-center gap-1.5 rounded-[6px] border px-2.5 text-[13px] font-[540] tracking-[-0.015em] transition-colors duration-150 hover:opacity-80 sm:px-3 md:min-h-10 ${
               byokCount > 0

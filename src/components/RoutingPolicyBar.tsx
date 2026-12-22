@@ -12,9 +12,14 @@ import {
   RoutingPolicySkeleton,
 } from "@/components/AsyncStates";
 import { Input } from "@/components/ui/input";
+import {
+  formatPolicyLabel,
+  formatProviderName,
+  getFallbackHint,
+  type RoutingStrategy,
+} from "@/lib/routingLabels";
 
 type ProviderId = Doc<"providers">["providerId"];
-type RoutingStrategy = "fastest" | "cheapest" | "failover_chain";
 
 export interface RoutingPolicyView {
   strategy: RoutingStrategy;
@@ -42,19 +47,19 @@ const STRATEGY_OPTIONS: ReadonlyArray<{
 }> = [
   {
     value: "failover_chain",
-    label: "Failover chain",
+    label: formatPolicyLabel("failover_chain"),
     description:
       "Tries providers in order, failing over on infra errors or boot stalls.",
   },
   {
     value: "fastest",
-    label: "Fastest",
+    label: formatPolicyLabel("fastest"),
     description:
       "Picks the healthy provider with the lowest rolling median latency.",
   },
   {
     value: "cheapest",
-    label: "Cheapest",
+    label: formatPolicyLabel("cheapest"),
     description:
       "Picks the lowest estimated USD run cost (ties within 10% broken by speed).",
   },
@@ -80,8 +85,10 @@ export function RoutingPolicyBar({
   onUpdatePolicy,
 }: RoutingPolicyBarProps) {
   const fallbackInputId = useId();
+  const applyHintId = useId();
   const [saving, setSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [showRangeError, setShowRangeError] = useState(false);
   const [fallbackDraft, setFallbackDraft] = useState<{
     base: number;
     value: string;
@@ -111,6 +118,15 @@ export function RoutingPolicyBar({
     fallbackDraft !== null &&
     fallbackDraft.base === policy.quickFallbackMs &&
     parsedFallback !== policy.quickFallbackMs;
+  const fallbackHint = getFallbackHint({
+    saving,
+    isValid: isFallbackValid,
+    isEdited: isFallbackEdited,
+    showRangeError,
+    minMs: MIN_QUICK_FALLBACK_MS,
+    maxMs: MAX_QUICK_FALLBACK_MS,
+  });
+  const isRangeErrorShown = fallbackHint?.tone === "error";
 
   async function commitPolicy(next: {
     strategy: RoutingStrategy;
@@ -156,9 +172,15 @@ export function RoutingPolicyBar({
     });
   }
 
-  function handleApplyFallback(event: React.FormEvent) {
+  function handleApplyFallback(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!policy || !isFallbackValid || !isFallbackEdited || saving) return;
+    if (!policy || !isFallbackEdited || saving) return;
+    if (!isFallbackValid) {
+      setShowRangeError(true);
+      const field = event.currentTarget.elements.namedItem("quickFallbackMs");
+      if (field instanceof HTMLInputElement) field.focus();
+      return;
+    }
     void commitPolicy({
       strategy: policy.strategy,
       chain: policy.chain,
@@ -206,86 +228,116 @@ export function RoutingPolicyBar({
 
         {policy.strategy === "failover_chain" && (
           <div className="flex flex-col gap-3 border-t border-[var(--core-line)] pt-3.5 lg:flex-row lg:items-center lg:justify-between">
-            <div
-              role="list"
+            <ol
               aria-label="Failover chain order"
-              className="flex flex-wrap items-center gap-2"
+              className="flex w-full flex-col gap-2 md:w-auto md:flex-row md:flex-wrap md:items-center"
             >
-              {policy.chain.map((providerId, index) => (
-                <div
-                  key={providerId}
-                  role="listitem"
-                  className="inline-flex items-center rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] pl-3 pr-1"
-                >
-                  <span className="tabular-nums mr-2 font-mono text-[12px] font-semibold text-[var(--core-accent)]">
-                    {index + 1}.
-                  </span>
-                  <span className="mr-1.5 font-mono text-[13px] font-medium text-[var(--core-fg)]">
-                    {providerId}
-                  </span>
-                  <button
-                    type="button"
-                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-[5px] text-[var(--core-mute)] transition-colors hover:text-[var(--core-fg)] disabled:cursor-not-allowed disabled:opacity-35 sm:min-h-9 sm:min-w-9"
-                    aria-label={`Move ${providerId} earlier`}
-                    disabled={saving || index === 0}
-                    onClick={() => {
-                      handleMoveProvider(index, -1);
-                    }}
+              {policy.chain.map((providerId, index) => {
+                const providerName = formatProviderName(providerId);
+                return (
+                  <li
+                    key={providerId}
+                    className="flex w-full items-center justify-between rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] pl-3 pr-1 md:inline-flex md:w-auto md:justify-start"
                   >
-                    <ChevronLeftIcon className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-[5px] text-[var(--core-mute)] transition-colors hover:text-[var(--core-fg)] disabled:cursor-not-allowed disabled:opacity-35 sm:min-h-9 sm:min-w-9"
-                    aria-label={`Move ${providerId} later`}
-                    disabled={saving || index === policy.chain.length - 1}
-                    onClick={() => {
-                      handleMoveProvider(index, 1);
-                    }}
-                  >
-                    <ChevronRightIcon className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                </div>
-              ))}
-            </div>
+                    <div className="flex items-center">
+                      <span className="tabular-nums mr-2 font-mono text-[12px] font-semibold text-[var(--core-accent)]">
+                        {index + 1}.
+                      </span>
+                      <span className="mr-1.5 text-[13px] font-medium text-[var(--core-fg)]">
+                        {providerName}
+                      </span>
+                    </div>
+                    <div className="flex items-center">
+                      <button
+                        type="button"
+                        className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-[5px] text-[var(--core-mute)] transition-colors hover:text-[var(--core-fg)] disabled:cursor-not-allowed disabled:opacity-35 sm:min-h-9 sm:min-w-9"
+                        aria-label={`Move ${providerName} earlier`}
+                        disabled={saving || index === 0}
+                        onClick={() => {
+                          handleMoveProvider(index, -1);
+                        }}
+                      >
+                        <ChevronLeftIcon
+                          className="h-4 w-4"
+                          aria-hidden="true"
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-[5px] text-[var(--core-mute)] transition-colors hover:text-[var(--core-fg)] disabled:cursor-not-allowed disabled:opacity-35 sm:min-h-9 sm:min-w-9"
+                        aria-label={`Move ${providerName} later`}
+                        disabled={saving || index === policy.chain.length - 1}
+                        onClick={() => {
+                          handleMoveProvider(index, 1);
+                        }}
+                      >
+                        <ChevronRightIcon
+                          className="h-4 w-4"
+                          aria-hidden="true"
+                        />
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ol>
 
             <form
+              noValidate
               onSubmit={handleApplyFallback}
-              className="flex flex-wrap items-center gap-2"
+              className="flex flex-col items-start gap-1 lg:shrink-0 lg:items-end"
             >
-              <label
-                htmlFor={fallbackInputId}
-                className="font-mono text-[12px] font-medium whitespace-nowrap text-[var(--core-mute)]"
+              <div className="flex flex-wrap items-center gap-2">
+                <label
+                  htmlFor={fallbackInputId}
+                  className="text-[12px] font-medium whitespace-nowrap text-[var(--core-mute)]"
+                >
+                  Fail over after boot stall (ms)
+                </label>
+                <Input
+                  id={fallbackInputId}
+                  name="quickFallbackMs"
+                  autoComplete="off"
+                  type="number"
+                  inputMode="numeric"
+                  min={MIN_QUICK_FALLBACK_MS}
+                  max={MAX_QUICK_FALLBACK_MS}
+                  step={50}
+                  value={fallbackText}
+                  aria-invalid={isRangeErrorShown}
+                  aria-describedby={fallbackHint ? applyHintId : undefined}
+                  disabled={saving}
+                  onChange={(event) => {
+                    setFallbackDraft({
+                      base: policy.quickFallbackMs,
+                      value: event.target.value,
+                    });
+                    setShowRangeError(false);
+                    if (errorMessage) setErrorMessage(null);
+                  }}
+                  className="tabular-nums min-h-11 w-28 bg-[var(--core-paper)] font-mono text-sm sm:min-h-9"
+                />
+                <button
+                  type="submit"
+                  className="core-chip-btn min-h-11 px-3.5 sm:min-h-9"
+                  disabled={saving || !isFallbackEdited}
+                  aria-describedby={fallbackHint ? applyHintId : undefined}
+                >
+                  Apply
+                </button>
+              </div>
+              {/* Reserved line inside the form's own width, so the reason never widens the chain row or shifts it when it appears. */}
+              <span
+                id={applyHintId}
+                aria-live="polite"
+                className={`min-h-4 text-[11px] leading-4 ${
+                  isRangeErrorShown
+                    ? "text-[var(--status-err)]"
+                    : "text-[var(--core-mute)]"
+                }`}
               >
-                Quick fallback (ms)
-              </label>
-              <Input
-                id={fallbackInputId}
-                type="number"
-                inputMode="numeric"
-                min={MIN_QUICK_FALLBACK_MS}
-                max={MAX_QUICK_FALLBACK_MS}
-                step={50}
-                value={fallbackText}
-                aria-label="Quick fallback (ms)"
-                aria-invalid={!isFallbackValid}
-                disabled={saving}
-                onChange={(event) => {
-                  setFallbackDraft({
-                    base: policy.quickFallbackMs,
-                    value: event.target.value,
-                  });
-                  if (errorMessage) setErrorMessage(null);
-                }}
-                className="tabular-nums min-h-11 w-28 bg-[var(--core-paper)] font-mono text-sm sm:min-h-9"
-              />
-              <button
-                type="submit"
-                className="core-chip-btn min-h-11 px-3.5 sm:min-h-9"
-                disabled={saving || !isFallbackEdited || !isFallbackValid}
-              >
-                Apply
-              </button>
+                {fallbackHint?.message ?? ""}
+              </span>
             </form>
           </div>
         )}

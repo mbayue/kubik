@@ -1,5 +1,8 @@
 import type { Doc } from "../../convex/_generated/dataModel";
 import type { ByokProviderId } from "./byok";
+import { formatSeconds, formatUsd, NBSP } from "./numberFormat";
+
+export { formatSeconds, formatUsd };
 
 /** Return the CSS variable representing the color for a run status on card surfaces. */
 export function runStatusColor(status: Doc<"runs">["status"]): string {
@@ -77,11 +80,6 @@ export function logStreamColor(stream: Doc<"runLogs">["stream"]): string {
   }
 }
 
-/** Format a USD run cost to six decimal places for telemetry displays. */
-export function formatUsd(costUsd: number): string {
-  return `$${costUsd.toFixed(6)}`;
-}
-
 /** Return whether a run status is currently queued or executing. */
 export function isActiveRunStatus(status: Doc<"runs">["status"]): boolean {
   return status === "queued" || status === "booting" || status === "running";
@@ -130,6 +128,126 @@ export function isActiveSessionStatus(
     status === "ready" ||
     status === "closing"
   );
+}
+
+/** Display a Session's sandbox reference, or a state-aware placeholder when none exists yet. */
+export function formatSessionSandboxRef(
+  sandboxRef: string | null,
+  status: Doc<"sessions">["status"],
+): string {
+  if (sandboxRef) {
+    return sandboxRef;
+  }
+  return isActiveSessionStatus(status)
+    ? "provisioning sandbox…"
+    : "No sandbox created";
+}
+
+/** Label a Session's sandbox lease: its status, "pending" while still open, or "none" once ended without one. */
+export function formatSessionLeaseLabel(
+  leaseStatus: Doc<"sandboxLeases">["status"] | undefined,
+  sessionStatus: Doc<"sessions">["status"],
+): string {
+  if (leaseStatus) {
+    return leaseStatus;
+  }
+  return isActiveSessionStatus(sessionStatus) ? "pending" : "none";
+}
+
+/** Format a boot duration in seconds (for example 1962 -> "~2.0 s boot"). */
+export function formatBootDurationSeconds(
+  bootMs: number,
+  locale?: string,
+): string {
+  return `~${formatSeconds(bootMs, { locale })} boot`;
+}
+
+/** Plain label for a Run, Attempt or Session failure class. */
+export function formatFailureClassLabel(
+  failureClass: NonNullable<Doc<"runs">["failureClass"]>,
+): string {
+  switch (failureClass) {
+    case "command":
+      return "Command failed";
+    case "setup":
+      return "Setup failed";
+    case "infra":
+      return "Provider failure";
+  }
+}
+
+/** Readable label for a Provider health status. */
+export function formatProviderStatusLabel(
+  status: Doc<"providers">["status"],
+): string {
+  switch (status) {
+    case "healthy":
+      return "Healthy";
+    case "degraded":
+      return "Degraded";
+    case "cooldown":
+      return "Cooldown";
+    case "unconfigured":
+      return "Unconfigured";
+  }
+}
+
+/** Fewest Providers a Race can run on. */
+export const MIN_RACE_PROVIDERS = 2;
+
+/** Most Providers a Race can run on. */
+export const MAX_RACE_PROVIDERS = 4;
+
+/** Explain why a Race Provider chip is disabled, or null when toggleable. */
+export function getRaceProviderDisabledReason(args: {
+  isUnconfigured: boolean;
+  isBudgetLocked: boolean;
+  sizeBlockReason: string | null;
+  isSelected: boolean;
+  selectedCount: number;
+}): string | null {
+  if (args.isUnconfigured) {
+    return "Unconfigured";
+  }
+  if (args.isBudgetLocked) {
+    return "Budget cap reached";
+  }
+  if (args.sizeBlockReason !== null) {
+    return args.sizeBlockReason;
+  }
+  if (!args.isSelected && args.selectedCount >= MAX_RACE_PROVIDERS) {
+    return `${MAX_RACE_PROVIDERS} of ${MAX_RACE_PROVIDERS} selected`;
+  }
+  return null;
+}
+
+/**
+ * Format a Session's TTL for the Sessions feed and inspector strip, for
+ * example "TTL 2m". TTLs under a minute show seconds ("TTL 45s").
+ */
+export function formatSessionTtlLabel(ttlSeconds: number): string {
+  return ttlSeconds < 60
+    ? `TTL${NBSP}${Math.round(ttlSeconds)}s`
+    : `TTL${NBSP}${Math.round(ttlSeconds / 60)}m`;
+}
+
+/**
+ * Format a Session's cost for the inspector header. An unsettled cost is an
+ * estimate and gets a "~" marker ("Cost: ~$0.000293").
+ */
+export function formatSessionCostLabel(
+  costUsd: number,
+  costSettled: boolean,
+  locale?: string,
+): string {
+  return `Cost:${NBSP}${costSettled ? "" : "~"}${formatUsd(costUsd, 6, locale)}`;
+}
+
+/** Explain where a Session's displayed cost comes from, for its tooltip. */
+export function formatSessionCostTitle(costSettled: boolean): string {
+  return costSettled
+    ? "Settled from the Provider's usage report"
+    : "Estimated from Kubik's price table";
 }
 
 /** Format remaining milliseconds as a readable TTL countdown string. */

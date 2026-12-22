@@ -207,7 +207,7 @@ function ByokDrawerPanel({
                 id="byok-drawer-title"
                 className="font-display text-2xl font-[550] leading-none tracking-[-0.03em] text-[var(--core-fg)]"
               >
-                BYOK Keys
+                Provider keys (BYOK)
               </h2>
               <Badge variant="outline">Session only</Badge>
             </div>
@@ -216,7 +216,7 @@ function ByokDrawerPanel({
           <button
             type="button"
             className="core-btn-secondary min-h-11 px-3 sm:min-h-10"
-            aria-label="Close BYOK drawer"
+            aria-label="Close Provider keys (BYOK) drawer"
             onClick={onClose}
           >
             <XIcon className="h-4 w-4" aria-hidden="true" />
@@ -235,10 +235,9 @@ function ByokDrawerPanel({
                 aria-hidden="true"
               />
               <span>
-                Credentials stay strictly in browser sessionStorage for this
-                tab, are forwarded per request in memory, and are never
-                persisted in Convex database tables, run logs, or scheduled
-                arguments.
+                Keys stay in this tab&apos;s sessionStorage and are sent with
+                each request. Kubik never saves them in its database or Run
+                logs.
               </span>
             </div>
 
@@ -458,7 +457,7 @@ function ByokDrawerPanel({
                 <button
                   type="button"
                   className="inline-flex min-h-11 items-center rounded-[6px] border border-[var(--status-err)] bg-[var(--core-paper)] px-3.5 text-[13px] font-semibold text-[var(--status-err)] transition-opacity hover:opacity-80 sm:min-h-10"
-                  aria-label="Confirm clearing all session BYOK keys"
+                  aria-label="Confirm clearing all Provider keys (BYOK)"
                   onClick={handleClear}
                 >
                   Confirm clear?

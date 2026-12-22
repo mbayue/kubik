@@ -4,8 +4,8 @@ export function getSessionsDocPage(_base: string): DocPage {
   return {
     slug: "sessions",
     chapter: "04",
-    kicker: "04 / 1h+ stateful sessions",
-    title: "1h+ stateful sessions",
+    kicker: "04 / Sessions",
+    title: "Sessions",
     group: "Core platform",
     summary:
       "Persistent sandboxes, 2s to 10s adaptive detached polling, <= 25 MiB Convex File Storage relays, 24h max TTL renewals, and exact lease settlement.",

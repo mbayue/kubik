@@ -203,7 +203,7 @@ export function getApiDocPage(base: string): DocPage {
                 path: "/v1/sessions/:id/commands",
                 scope: "sessions | sessions:demo",
                 summary:
-                  "Start a detached 1h+ Session Command (max 4 concurrent active commands per Session).",
+                  "Start a detached Session Command (max 4 concurrent active commands per Session).",
                 notes:
                   "Header: Idempotency-Key? · Body: { command, runtime?, cwd? }",
               },

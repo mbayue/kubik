@@ -8,7 +8,7 @@ export function getQuickstartDocPage(base: string): DocPage {
     title: "Quickstart",
     group: "Getting started",
     summary:
-      "Route ephemeral commands and 1h+ stateful sessions across Daytona, Blaxel, InstaBox, Boxd, and Luxor through one Convex control plane.",
+      "Route ephemeral Runs and Sessions across Daytona, Blaxel, InstaBox, Boxd, and Luxor.",
     sections: [
       {
         id: "what-kubik-routes",
@@ -16,7 +16,7 @@ export function getQuickstartDocPage(base: string): DocPage {
         blocks: [
           {
             kind: "paragraph",
-            text: "Kubik separates compute into two first-class primitives backed by Convex realtime state: ephemeral Runs (one freshly booted sandbox per Attempt with automatic teardown and action-retrier cleanup) and long-lived stateful Sessions (persistent filesystems, foreground commands up to 300s, 1h+ detached Session Commands, file/archive relay, and live TTL renewal).",
+            text: "Runs get a fresh sandbox per Attempt and tear it down afterwards. Sessions keep one sandbox across commands and file transfers until closed or the TTL ends.",
           },
           {
             kind: "bullets",
@@ -35,7 +35,7 @@ export function getQuickstartDocPage(base: string): DocPage {
               },
               {
                 label: "Tracked Sandbox Leases",
-                text: "Every Attempt and Session owns an explicit Sandbox Lease with expectedExpiresAt-guarded TTL reaping and @convex-dev/action-retrier cleanup.",
+                text: "Every Attempt and Session owns a Sandbox Lease. Kubik reaps the sandbox when its TTL ends and retries failed cleanup.",
               },
             ],
           },
@@ -61,7 +61,7 @@ export function getQuickstartDocPage(base: string): DocPage {
                 target: { type: "view", view: "race" },
               },
               {
-                label: "Configure Session BYOK",
+                label: "Provider keys (BYOK)",
                 target: { type: "byok" },
               },
             ],
@@ -138,7 +138,7 @@ console.log(result.run.status, result.run.selectedProvider, result.run.size, res
       },
       {
         id: "first-stateful-session",
-        title: "First 1h+ stateful session",
+        title: "First Session",
         blocks: [
           {
             kind: "paragraph",

@@ -79,12 +79,12 @@ curl -sS -X POST https://mcp.kubik.my.id \\
         blocks: [
           {
             kind: "paragraph",
-            text: "Run kubik-mcp-server locally over standard input/output via npx -y @kubik-dev/mcp. Auto-detection targets Hosted Kubik (https://api.kubik.my.id) or a Self-Hosted server when KUBIK_API_KEY is present, and falls back to Standalone in-process Provider execution otherwise.",
+            text: "Run kubik-mcp-server locally over standard input/output via npx -y @kubik-dev/mcp. Auto-detection targets Hosted Kubik (https://api.kubik.my.id) or a self-hosted server when KUBIK_API_KEY is present, and falls back to Standalone in-process Provider execution otherwise.",
           },
           {
             kind: "code",
             title:
-              "Local stdio MCP configs across Hosted Kubik, Self-Hosted, and Standalone",
+              "Local stdio MCP configs across Hosted Kubik, Self-hosted, and Standalone",
             tabs: [
               {
                 label: "Hosted Kubik",
@@ -101,7 +101,7 @@ curl -sS -X POST https://mcp.kubik.my.id \\
 }`,
               },
               {
-                label: "Self-Hosted",
+                label: "Self-hosted",
                 code: `{
   "mcpServers": {
     "kubik": {
@@ -157,7 +157,7 @@ curl -sS -X POST https://mcp.kubik.my.id \\
         blocks: [
           {
             kind: "paragraph",
-            text: "Run your own HTTP MCP server either via Node Express (TRANSPORT=http) or deploy the edge Cloudflare Worker from workers/mcp/ in front of your Self-Hosted or Convex deployment.",
+            text: "Run your own HTTP MCP server either via Node Express (TRANSPORT=http) or deploy the edge Cloudflare Worker from workers/mcp/ in front of your self-hosted or Convex deployment.",
           },
           {
             kind: "code",
@@ -311,7 +311,7 @@ npx cf deploy
               [
                 "Sessions & Commands (9)",
                 "kubik_create_session, kubik_list_sessions, kubik_get_session, kubik_renew_session_ttl, kubik_close_session, kubik_exec_session, kubik_start_session_command, kubik_get_session_command, kubik_kill_session_command",
-                "Stateful 1h+ Sessions with optional size, <= 300s foreground exec, detached Session Commands, TTL renewal (default max 14400s, hard ceiling 86400s), and settlement",
+                "Stateful Sessions with optional size, <= 300s foreground exec, detached Session Commands, TTL renewal (default max 14400s, hard ceiling 86400s), and settlement",
               ],
               [
                 "Inline Files (2)",
