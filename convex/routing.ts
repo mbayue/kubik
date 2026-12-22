@@ -49,7 +49,9 @@ function sizeRequiresByokMessage(size?: SandboxSize): string {
 /**
  * Website requests above SHARED_KEY_MAX_SIZE route only to the visitor's BYOK
  * Providers that offer the size. Returns the pool to route over (unchanged
- * for other sources and sizes), or null when no BYOK Provider is left.
+ * for other sources and sizes), or null when no BYOK Provider is left. A
+ * pinned BYOK Provider without the size keeps the visitor's BYOK Providers so
+ * the caller reports 422 `size_unsupported` instead of 403.
  */
 export function websiteSizePool<
   T extends Pick<RoutingProviderSnapshot, "providerId" | "sizeTable">,
@@ -63,10 +65,16 @@ export function websiteSizePool<
       byokSet.has(provider.providerId) &&
       isProviderSizeSupported(provider, check.size),
   );
-  const pinnedLeft =
-    !check.pinnedProvider ||
-    fitting.some((provider) => provider.providerId === check.pinnedProvider);
-  return fitting.length > 0 && pinnedLeft ? fitting : null;
+  if (fitting.length === 0) {
+    return null;
+  }
+  const pinned = check.pinnedProvider;
+  if (!pinned || fitting.some((provider) => provider.providerId === pinned)) {
+    return fitting;
+  }
+  return byokSet.has(pinned)
+    ? check.pool.filter((provider) => byokSet.has(provider.providerId))
+    : null;
 }
 
 /** Like `websiteSizePool`, but throws 403 `size_requires_byok` when no BYOK Provider is left. */

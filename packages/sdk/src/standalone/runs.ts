@@ -687,6 +687,14 @@ export function createStandaloneRunsOperations(
       const existingId = state.idempotency.get(`race:${trimmedKey}`);
       const existing = existingId ? state.races.get(existingId) : undefined;
       if (existing) {
+        if (!sameSize(existing.race.size, opts.size)) {
+          throw new KubikError(
+            409,
+            "idempotency_conflict",
+            `Idempotency key "${trimmedKey}" was already used with a different size`,
+            false,
+          );
+        }
         return {
           raceId: existing.race._id,
           runIds: [...existing.race.runIds],

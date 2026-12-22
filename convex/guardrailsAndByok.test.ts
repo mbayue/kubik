@@ -730,5 +730,54 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
     expect((nonByokPinErr as ConvexError<{ code: string }>).data.code).toBe(
       "size_requires_byok",
     );
+
+    // Pinning a provider without a BYOK key stays 403 even when another BYOK provider fits xlarge
+    await expect(
+      t.action(api.byok.executeRunWithByok, {
+        command: "uname -a",
+        runtime: "bash",
+        providerId: "luxor",
+        size: "xlarge",
+        ownerSecret,
+        credentials: { boxdApiKey: "bxd_byok_xlarge_key" },
+      }),
+    ).rejects.toMatchObject({ data: { code: "size_requires_byok" } });
+    const previewPinnedNoKey = await t.query(api.routing.getRoutePreview, {
+      size: "xlarge",
+      pinnedProvider: "luxor",
+      byokProviders: ["boxd"],
+      ownerSecret,
+    });
+    expect(previewPinnedNoKey.reason).toBe(previewNoByok.reason);
+
+    // A BYOK pinned provider without xlarge is 422 size_unsupported when another BYOK provider fits
+    await expect(
+      t.action(api.byok.executeRunWithByok, {
+        command: "uname -a",
+        runtime: "bash",
+        providerId: "daytona",
+        size: "xlarge",
+        ownerSecret,
+        credentials: {
+          daytonaApiKey: "dtn_byok_pin_key",
+          boxdApiKey: "bxd_byok_xlarge_key",
+        },
+      }),
+    ).rejects.toMatchObject({
+      data: {
+        code: "size_unsupported",
+        message: 'Pinned provider "Daytona" does not support size "xlarge"',
+      },
+    });
+    const previewPinnedUnsized = await t.query(api.routing.getRoutePreview, {
+      size: "xlarge",
+      pinnedProvider: "daytona",
+      byokProviders: ["daytona", "boxd"],
+      ownerSecret,
+    });
+    expect(previewPinnedUnsized.providerId).toBeNull();
+    expect(previewPinnedUnsized.reason).toBe(
+      'Pinned provider "Daytona" does not support size "xlarge"',
+    );
   });
 });

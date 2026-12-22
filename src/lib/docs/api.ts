@@ -296,12 +296,6 @@ export function getApiDocPage(base: string): DocPage {
                 "Missing scope, cross-key access, or missing BYOK headers",
               ],
               [
-                "403",
-                "size_requires_byok",
-                "false",
-                "Website xlarge request without BYOK credentials",
-              ],
-              [
                 "404",
                 "not_found",
                 "false",
@@ -362,6 +356,10 @@ export function getApiDocPage(base: string): DocPage {
                 "Upstream Convex action or provider request exceeded deadline (POST /v1/runs returns 202 when the 45s sync wait expires)",
               ],
             ],
+          },
+          {
+            kind: "paragraph",
+            text: "/v1 API keys can request every size. 403 size_requires_byok applies only to website requests on kubik.my.id: any xlarge Race, or an xlarge Run or Session without a BYOK key for a Provider that offers xlarge.",
           },
         ],
       },

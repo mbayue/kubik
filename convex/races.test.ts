@@ -177,6 +177,48 @@ describe("Ticket 04: Side-by-Side Race Playground", () => {
     }
   });
 
+  it("rejects an SDK Race retry that reuses an Idempotency-Key with a different size", async () => {
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { apiKeyId } = await t.mutation(api.apiKeys.createApiKey, {
+      name: "race-idempotency",
+      ownerSecret: "race-idempotency-owner-secret",
+    });
+    const submit = (size?: "small" | "medium", idempotencyKey = "race-1") =>
+      t.mutation(internal.races.internalSubmitSdkRace, {
+        apiKeyId,
+        ownerId: "race-idempotency-owner",
+        idempotencyKey,
+        command: "uname -a",
+        runtime: "bash",
+        providerIds: ["blaxel", "instabox"],
+        size,
+      });
+
+    const created = await submit("small");
+    expect(created.deduplicated).toBe(false);
+    const retry = await submit("small");
+    expect(retry).toMatchObject({ raceId: created.raceId, deduplicated: true });
+
+    await expect(submit("medium")).rejects.toMatchObject({
+      data: { code: "idempotency_conflict" },
+    });
+    await expect(submit(undefined)).rejects.toMatchObject({
+      data: { code: "idempotency_conflict" },
+    });
+
+    // An unsized Race retried without a size still deduplicates
+    const unsized = await submit(undefined, "race-unsized");
+    expect(await submit(undefined, "race-unsized")).toMatchObject({
+      raceId: unsized.raceId,
+      deduplicated: true,
+    });
+    await expect(submit("small", "race-unsized")).rejects.toMatchObject({
+      data: { code: "idempotency_conflict" },
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+  });
+
   it("promotes winning race insights to workspace Routing Policy and updates reactive Route Preview", async () => {
     const t = createKubikConvexTest();
     await t.mutation(internal.providers.seedProviders, {});

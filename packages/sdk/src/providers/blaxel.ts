@@ -800,12 +800,8 @@ export function createBlaxelAdapter(
 
       const sdk = await sdkFactory();
       const requestedName = buildSandboxName(spec.runId, spec.attemptNumber);
-      const memoryGb =
-        spec.size?.memoryGb ??
-        computeBlaxelMemoryGb(
-          BLAXEL_DESCRIPTOR.defaultSize.vcpu,
-          BLAXEL_DESCRIPTOR.defaultSize.memoryGb,
-        );
+      const size = spec.size ?? BLAXEL_DESCRIPTOR.defaultSize;
+      const memoryGb = computeBlaxelMemoryGb(size.vcpu, size.memoryGb);
 
       let sandbox: BlaxelSandboxLike;
       try {
@@ -958,12 +954,8 @@ export function createBlaxelAdapter(
         spec.sessionId,
         spec.attemptNumber,
       );
-      const memoryGb =
-        spec.size?.memoryGb ??
-        computeBlaxelMemoryGb(
-          BLAXEL_DESCRIPTOR.defaultSize.vcpu,
-          BLAXEL_DESCRIPTOR.defaultSize.memoryGb,
-        );
+      const size = spec.size ?? BLAXEL_DESCRIPTOR.defaultSize;
+      const memoryGb = computeBlaxelMemoryGb(size.vcpu, size.memoryGb);
       const initialTtl = `${Math.max(300, Math.round(spec.ttlSeconds))}s`;
 
       let sandbox: BlaxelSandboxLike;

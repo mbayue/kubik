@@ -187,6 +187,43 @@ describe("Daytona adapter (Ticket 05)", () => {
     expect(createMock.mock.calls.at(-1)?.[0]).not.toHaveProperty("snapshot");
   });
 
+  it("refuses a size no snapshot covers as infra without creating a sandbox", async () => {
+    const createMock = vi.fn();
+    const adapter = createDaytonaAdapter(async () => ({
+      create: createMock,
+      get: vi.fn(),
+      list: async function* () {},
+    }));
+    const size = {
+      vcpu: 8,
+      memoryGb: 16,
+      hourlyUsd: 0.6624,
+      probedAt: "2026-12-21",
+    };
+    const creds = { daytonaApiKey: "dt_test" };
+    const refusal = { failureClass: "infra", status: 400 };
+
+    await expect(
+      adapter.create(
+        { runId: "run_uncovered", attemptNumber: 1, timeoutSeconds: 30, size },
+        creds,
+      ),
+    ).rejects.toMatchObject(refusal);
+    await expect(
+      adapter.createSessionSandbox!(
+        {
+          sessionId: "sess_uncovered",
+          ttlSeconds: 3600,
+          maxTtlSeconds: 14400,
+          attemptNumber: 1,
+          size,
+        },
+        creds,
+      ),
+    ).rejects.toMatchObject(refusal);
+    expect(createMock).not.toHaveBeenCalled();
+  });
+
   it("classifies a create-time size rejection as infra for Run and Session", async () => {
     const createMock = vi.fn(async () => {
       throw Object.assign(new Error("requested size is not offered"), {

@@ -36,6 +36,7 @@ import {
   DEFAULT_ROUTING_CHAIN,
   findSizeUnsupported,
   resolveProviderSizeEntry,
+  sameSize,
   toResources,
 } from "./routing/engine";
 import {
@@ -377,6 +378,12 @@ export const internalSubmitSdkRace = internalMutation({
           ? await ctx.db.get("races", existingRaceId)
           : null;
         if (existingRaceId && existingRace) {
+          if (!sameSize(existingRace.size, args.size)) {
+            throw new ConvexError({
+              code: "idempotency_conflict",
+              message: `Idempotency key "${trimmedKey}" was already used with a different size`,
+            });
+          }
           return {
             raceId: existingRaceId,
             runIds: existingRace.runIds,

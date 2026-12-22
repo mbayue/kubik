@@ -1058,6 +1058,46 @@ describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settle
     });
   });
 
+  it("returns 422 size_unsupported for a website BYOK Session pinned to a BYOK provider without xlarge, and 403 size_requires_byok otherwise", async () => {
+    setProviderRegistryForTests(
+      createMockProviderRegistry({ configured: ["daytona", "boxd", "luxor"] }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const plan = (providerId: "daytona" | "luxor", byok: string[]) =>
+      t.mutation(internal.sessions.internalPlanAndCreateSession, {
+        source: "ui",
+        providerId,
+        size: "xlarge",
+        ttlSeconds: 600,
+        isByok: byok.length > 0,
+        byokProviders: byok as ("daytona" | "boxd")[],
+        demoOnly: false,
+      });
+
+    await expect(plan("daytona", ["daytona", "boxd"])).rejects.toMatchObject({
+      data: {
+        code: "size_unsupported",
+        message: 'Pinned provider "Daytona" does not support size "xlarge"',
+      },
+    });
+    // No BYOK keys, and no BYOK provider fitting xlarge, stay 403 size_requires_byok
+    for (const [providerId, byok] of [
+      ["daytona", []],
+      ["luxor", []],
+      ["daytona", ["daytona"]],
+    ] as const) {
+      await expect(plan(providerId, [...byok])).rejects.toMatchObject({
+        data: { code: "size_requires_byok" },
+      });
+    }
+    // A BYOK Session pinned to a provider without a key is refused (403) before the size check
+    await expect(plan("luxor", ["boxd"])).rejects.toMatchObject({
+      data: { code: "forbidden" },
+    });
+    expect(await t.run((ctx) => ctx.db.query("sessions").take(1))).toEqual([]);
+  });
+
   it("launches a 120s real-provider demo session on the cheapest healthy provider and executes workspace commands", async () => {
     vi.useFakeTimers();
     const t = createKubikConvexTest();

@@ -2047,10 +2047,34 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       command: "uname -a",
       providers: ["boxd", "luxor"],
       size: "xlarge",
+      idempotencyKey: "race-sz-idem",
     });
     await new Promise((resolve) => setTimeout(resolve, 30));
     const raceDetail = await raceClient.getRace(acceptedRace.raceId);
     expect(raceDetail.race.size).toBe("xlarge");
+    // Same key + same size deduplicates; a different or omitted size is a 409
+    const raceRetry = await raceClient.race({
+      command: "uname -a",
+      providers: ["boxd", "luxor"],
+      size: "xlarge",
+      idempotencyKey: "race-sz-idem",
+    });
+    expect(raceRetry).toMatchObject({
+      raceId: acceptedRace.raceId,
+      deduplicated: true,
+    });
+    for (const size of ["large", undefined] as const) {
+      const raceIdemConflict = await captureKubikError(() =>
+        raceClient.race({
+          command: "uname -a",
+          providers: ["boxd", "luxor"],
+          size,
+          idempotencyKey: "race-sz-idem",
+        }),
+      );
+      expect(raceIdemConflict.status).toBe(409);
+      expect(raceIdemConflict.code).toBe("idempotency_conflict");
+    }
     expect(
       raceDetail.lanes.map((lane) => [
         lane.run.selectedProvider,

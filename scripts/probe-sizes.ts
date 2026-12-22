@@ -396,8 +396,15 @@ async function measureWithAdapter(
     values = parseMeasurement(result.stdout, candidate);
   } finally {
     if (handle) {
-      if (adapter.killByRef) await adapter.killByRef(handle.nativeId);
-      else await handle.kill();
+      try {
+        if (adapter.killByRef) await adapter.killByRef(handle.nativeId);
+        else await handle.kill();
+      } catch (cleanupError) {
+        // Log the sanitized label only so cleanup never masks the measurement error.
+        console.error(
+          `[probe-sizes] Cleanup failed for ${providerId} ${candidate.size} (${errorLabel(cleanupError)}).`,
+        );
+      }
     }
   }
 

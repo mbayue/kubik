@@ -129,7 +129,7 @@ function resolveDaytonaSizeSnapshot(
   if (!snapshot) {
     throw new ProviderAdapterError(
       "daytona",
-      "setup",
+      "infra",
       `No Daytona snapshot provides ${size.vcpu} vCPU / ${size.memoryGb} GiB`,
       400,
     );
