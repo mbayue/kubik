@@ -48,7 +48,7 @@ interface FaultModeGroupProps {
   faultMode: FaultMode;
   pending: boolean;
   descriptionId: string;
-  /** Compact chips stay on one row inside a 5-across desktop fleet card. */
+  /** Compact chips sit on one row in a wide fleet card and wrap instead of overflowing a narrow one. */
   compact?: boolean;
   onSelect: (mode: FaultMode) => void;
 }
@@ -68,7 +68,7 @@ function FaultModeGroup({
       aria-label={`Test failover for ${providerName}`}
       aria-describedby={descriptionId}
       aria-busy={pending}
-      className={compact ? "flex flex-nowrap gap-1" : "flex flex-wrap gap-1.5"}
+      className={compact ? "flex flex-wrap gap-1" : "flex flex-wrap gap-1.5"}
     >
       {FAULT_OPTIONS.map((option) => {
         const active = faultMode === option.mode;
