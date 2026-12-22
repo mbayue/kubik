@@ -5,6 +5,7 @@ import type { FunctionReturnType } from "convex/server";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
 import { Skeleton } from "@/components/ui/skeleton";
+import { formatMs } from "@/lib/numberFormat";
 import {
   explainButtonLabel,
   formatExplanationRequestError,
@@ -313,7 +314,7 @@ function StreamingElapsed({
         aria-hidden="true"
         className="tabular-nums font-mono text-[11px] text-[var(--core-mute)]"
       >
-        {label} · {elapsedMs} ms
+        {label} · {formatMs(elapsedMs)}
       </span>
       <span className="sr-only">{label}</span>
     </>
@@ -463,7 +464,7 @@ function NebiusBadge({
       <span aria-hidden="true">·</span>
       <span className="break-all">{compact ? shortModel : model}</span>
       <span aria-hidden="true">·</span>
-      <span>{Math.round(ttftMs)} ms first token</span>
+      <span>{formatMs(ttftMs)} first token</span>
       <span aria-hidden="true">·</span>
       <span>{tokensPerSecond} tok/s</span>
       <span aria-hidden="true">·</span>

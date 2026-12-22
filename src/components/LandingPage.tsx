@@ -476,7 +476,7 @@ const result = await kubik.run({
         runDetail.run.exitCode !== null
           ? `Exit ${runDetail.run.exitCode}`
           : runDetail.run.status.replace("_", " ");
-      return `${target} · ${totalMs} ms · ${formatUsd(runDetail.run.costUsd)} · ${exitLabel}`;
+      return `${target} · ${formatMs(totalMs)} · ${formatUsd(runDetail.run.costUsd)} · ${exitLabel}`;
     }
 
     if (routePreview === undefined) {
@@ -491,7 +491,7 @@ const result = await kubik.run({
       : "";
 
     if (routePreview.strategy === "pinned") {
-      return `${routePreview.providerName}${byokTag} · Pinned · ~${routePreview.expectedBootMs} ms boot`;
+      return `${routePreview.providerName}${byokTag} · Pinned · ~${formatMs(routePreview.expectedBootMs)} boot`;
     }
     if (routePreview.strategy === "cheapest") {
       return `${routePreview.providerName}${byokTag} · ${formatUsd(routePreview.estimatedCostUsd)} estimated`;
@@ -510,7 +510,7 @@ const result = await kubik.run({
           : "";
       return `${chainLabel}${fallbackPart}`;
     }
-    return `${routePreview.providerName}${byokTag} · ~${routePreview.expectedTotalMs} ms estimated`;
+    return `${routePreview.providerName}${byokTag} · ~${formatMs(routePreview.expectedTotalMs)} estimated`;
   }, [
     byokProviders,
     isViewingSubmittedRun,
@@ -893,8 +893,8 @@ const result = await kubik.run({
                             {runDetail.run.status.replace("_", " ")}
                           </span>
                           <span style={{ color: "var(--terminal-muted)" }}>
-                            Boot {runDetail.run.bootMs}ms / Exec{" "}
-                            {runDetail.run.execMs}ms ·{" "}
+                            Boot {formatMs(runDetail.run.bootMs)} / Exec{" "}
+                            {formatMs(runDetail.run.execMs)} ·{" "}
                             {formatUsd(runDetail.run.costUsd)}
                           </span>
                         </>

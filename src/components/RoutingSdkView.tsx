@@ -25,6 +25,7 @@ import {
 } from "@/lib/byok";
 import type { DocSlug } from "@/lib/docsRoutes";
 import { isPlainLeftClick } from "@/lib/navigation";
+import { formatMs } from "@/lib/numberFormat";
 import { useOwnerSecret } from "@/lib/owner";
 import { getConvexHttpBaseUrl, isByokTarget } from "@/lib/runDisplay";
 import { useConfirmWindow } from "@/lib/useConfirmWindow";
@@ -312,10 +313,12 @@ console.log("Exit:", done.command.exitCode);`;
                         <div className="tabular-nums flex flex-wrap items-center gap-3 font-mono text-[12px] text-[var(--core-mute)]">
                           <span>~${candidate.estimatedCostUsd.toFixed(6)}</span>
                           <span>·</span>
-                          <span>~{candidate.expectedBootMs}ms boot</span>
+                          <span>
+                            ~{formatMs(candidate.expectedBootMs)} boot
+                          </span>
                           <span>·</span>
                           <span className="font-semibold text-[var(--core-fg)]">
-                            ~{candidate.expectedTotalMs}ms total
+                            ~{formatMs(candidate.expectedTotalMs)} total
                           </span>
                         </div>
                       </div>

@@ -16,6 +16,7 @@ import {
   type PresetRuntime,
 } from "@/lib/presets";
 import { formatProviderName } from "@/lib/routingLabels";
+import { formatMs } from "@/lib/numberFormat";
 import { formatUsd } from "@/lib/runDisplay";
 import {
   buildRunSizeItems,
@@ -190,7 +191,8 @@ export function LandingRunOptionsPanel({
         <div className="flex flex-wrap items-center gap-2">
           {routePreview?.providerId ? (
             <span>
-              {routePreview.reason} · Boot ~{routePreview.expectedBootMs}ms ·{" "}
+              {routePreview.reason} · Boot ~
+              {formatMs(routePreview.expectedBootMs)} ·{" "}
               {formatUsd(routePreview.estimatedCostUsd)}
               {previewSize ? ` · ${previewSize}` : ""}
             </span>

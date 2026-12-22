@@ -17,6 +17,7 @@ import {
   getActiveByokProviders,
   type SessionByokCredentials,
 } from "@/lib/byok";
+import { formatMs } from "@/lib/numberFormat";
 import { useOwnerSecret } from "@/lib/owner";
 import {
   formatPolicyLabel,
@@ -668,8 +669,9 @@ export function MissionControl({
 
                         <div className="tabular-nums flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-0.5 font-mono text-[11px] text-[var(--core-mute)]">
                           <span>
-                            Boot {run.bootMs}ms · Exec {run.execMs}ms · Total{" "}
-                            {run.bootMs + run.execMs}ms
+                            Boot {formatMs(run.bootMs)} · Exec{" "}
+                            {formatMs(run.execMs)} · Total{" "}
+                            {formatMs(run.bootMs + run.execMs)}
                           </span>
                           <span>{formatUsd(run.costUsd)}</span>
                         </div>
@@ -851,8 +853,9 @@ export function MissionControl({
                                 </span>
                               </div>
                               <div className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
-                                Boot {attempt.bootMs}ms · Exec {attempt.execMs}
-                                ms · Total {attempt.bootMs + attempt.execMs}ms ·
+                                Boot {formatMs(attempt.bootMs)} · Exec{" "}
+                                {formatMs(attempt.execMs)} · Total{" "}
+                                {formatMs(attempt.bootMs + attempt.execMs)} ·
                                 Exit {attempt.exitCode ?? "pending"} ·{" "}
                                 {formatUsd(attempt.costUsd)}
                               </div>
@@ -1178,7 +1181,7 @@ export function MissionControl({
                       </span>
                     </div>
                     <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
-                      Boot {sessionDetail.session.bootMs}ms · Lease:{" "}
+                      Boot {formatMs(sessionDetail.session.bootMs)} · Lease:{" "}
                       <strong
                         style={{
                           color: sessionDetail.leases[0]

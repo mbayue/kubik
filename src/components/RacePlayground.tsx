@@ -27,6 +27,7 @@ import {
 } from "@/lib/byok";
 import { useOwnerSecret } from "@/lib/owner";
 import { submitFormOnModEnter } from "@/lib/keyboard";
+import { formatMs } from "@/lib/numberFormat";
 import {
   formatPolicyLabel,
   formatProviderName,
@@ -810,7 +811,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                         <div className="flex flex-col gap-1.5">
                           <div
                             role="img"
-                            aria-label={`${providerName} timing: Boot ${lane.run.bootMs}ms, Exec ${lane.run.execMs}ms, Total ${totalMs}ms`}
+                            aria-label={`${providerName} timing: Boot ${formatMs(lane.run.bootMs)}, Exec ${formatMs(lane.run.execMs)}, Total ${formatMs(totalMs)}`}
                             className="relative h-2.5 w-full overflow-hidden rounded-[4px] border border-[var(--core-line)] bg-[var(--core-paper)]"
                           >
                             <div
@@ -838,7 +839,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                                   backgroundColor: "var(--status-warn)",
                                 }}
                               />
-                              Boot {lane.run.bootMs}ms
+                              Boot {formatMs(lane.run.bootMs)}
                             </span>
                             <span className="inline-flex items-center gap-1.5">
                               <span
@@ -846,10 +847,10 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                                 className="inline-block size-2 rounded-[1px]"
                                 style={{ backgroundColor: "var(--status-ok)" }}
                               />
-                              Exec {lane.run.execMs}ms
+                              Exec {formatMs(lane.run.execMs)}
                             </span>
                             <span className="font-semibold text-[var(--core-fg)]">
-                              Total {totalMs}ms
+                              Total {formatMs(totalMs)}
                             </span>
                           </div>
                         </div>
