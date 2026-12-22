@@ -296,22 +296,22 @@ npx cf deploy
               [
                 "Providers & Routing (2)",
                 "kubik_list_providers, kubik_route_preview",
-                "Inspect health, hourly pricing, Cooldown state, and compute a read-only Route Preview",
+                "Inspect health, default and per-Sandbox-Size pricing, size tables, Cooldown state, and compute a read-only Route Preview for an optional size",
               ],
               [
                 "Ephemeral Runs (3)",
                 "kubik_create_run, kubik_get_run, kubik_kill_run",
-                "Routed single-command Runs with progress streaming, after_seq log pagination, and kill",
+                "Routed single-command Runs with optional size, progress streaming, after_seq log pagination, and kill",
               ],
               [
                 "Parallel Races (2)",
                 "kubik_create_race, kubik_get_race",
-                "Simultaneous 2-to-4 Provider Races comparing boot, command time, and USD cost",
+                "Simultaneous 2-to-4 Provider Races with optional size for every lane, comparing boot, command time, and USD cost",
               ],
               [
                 "Sessions & Commands (9)",
                 "kubik_create_session, kubik_list_sessions, kubik_get_session, kubik_renew_session_ttl, kubik_close_session, kubik_exec_session, kubik_start_session_command, kubik_get_session_command, kubik_kill_session_command",
-                "Stateful 1h+ Sessions with <= 300s foreground exec, detached Session Commands, TTL renewal, and settlement",
+                "Stateful 1h+ Sessions with optional size, <= 300s foreground exec, detached Session Commands, TTL renewal (default max 14400s, hard ceiling 86400s), and settlement",
               ],
               [
                 "Inline Files (2)",
@@ -323,6 +323,10 @@ npx cf deploy
           {
             kind: "bullets",
             items: [
+              {
+                label: "Sandbox Size",
+                text: "kubik_create_run, kubik_create_race, kubik_create_session and kubik_route_preview accept an optional size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). A size is a minimum; results include the size and resources given, and kubik_list_providers shows each Provider's sizes and prices.",
+              },
               {
                 label: "4 read-only JSON Resources",
                 text: "Read kubik://providers, kubik://runs/{runId}, kubik://races/{raceId}, and kubik://sessions/{sessionId} with automatic secret scrubbing.",

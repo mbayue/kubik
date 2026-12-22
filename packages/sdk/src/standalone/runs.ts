@@ -9,6 +9,10 @@ import {
 import { raceCreateWithDeadline } from "../providers/deadline.js";
 import {
   computeRoutePreview,
+  findSizeUnsupported,
+  resolveProviderSizeEntry,
+  sameSize,
+  toResources,
   type RoutePreviewResult,
 } from "../routing/engine.js";
 import type { RunsOperations } from "../runs.js";
@@ -31,8 +35,10 @@ import type {
   SandboxLeaseInfo,
 } from "../types.js";
 import {
+  assertValidSandboxSize,
   isTerminalRunStatus,
   MAX_STORED_LOGS,
+  sizeUnsupportedError,
   type StandaloneState,
   type StoredRun,
 } from "./state.js";
@@ -119,6 +125,7 @@ export function createStandaloneRunsOperations(
   }
 
   function computePreview(opts: RoutePreviewOptions = {}): RoutePreviewResult {
+    assertValidSandboxSize(opts.size);
     return computeRoutePreview({
       providers: state.routingSnapshots(),
       policy: {
@@ -127,6 +134,7 @@ export function createStandaloneRunsOperations(
         quickFallbackMs: state.policy.quickFallbackMs,
       },
       pinnedProvider: opts.provider ?? null,
+      size: opts.size,
       expectedSeconds: opts.expectedSeconds,
     });
   }
@@ -164,6 +172,15 @@ export function createStandaloneRunsOperations(
         const fault = state.getFault(providerId);
         const attemptId = `${stored.run._id}_att_${attemptNumber}`;
         const attemptStartedAt = Date.now();
+        const resolvedEntry = resolveProviderSizeEntry(
+          { providerId, sizeTable: adapter.descriptor.sizeTable },
+          stored.run.size,
+        );
+        const requestedSizeEntry =
+          stored.run.size && resolvedEntry ? resolvedEntry : undefined;
+        const resources = resolvedEntry
+          ? toResources(resolvedEntry)
+          : undefined;
 
         const attempt: AttemptInfo = {
           _id: attemptId,
@@ -171,6 +188,8 @@ export function createStandaloneRunsOperations(
           runId: stored.run._id,
           attemptNumber,
           providerId,
+          ...(stored.run.size ? { size: stored.run.size } : {}),
+          ...(resources ? { resources } : {}),
           status: "booting",
           bootMs: 0,
           execMs: 0,
@@ -185,6 +204,9 @@ export function createStandaloneRunsOperations(
         stored.attempts.push(attempt);
         stored.run.status = "booting";
         stored.run.selectedProvider = providerId;
+        if (resources) {
+          stored.run.resources = resources;
+        }
         appendRunLog(
           stored,
           "system",
@@ -206,6 +228,7 @@ export function createStandaloneRunsOperations(
               runId: stored.run._id,
               attemptNumber,
               timeoutSeconds,
+              ...(requestedSizeEntry ? { size: requestedSizeEntry } : {}),
               faultMode: fault.faultMode,
               faultSlowBootMs: fault.faultSlowBootMs,
             },
@@ -279,6 +302,7 @@ export function createStandaloneRunsOperations(
           const costUsd = estimateRunCostUsd(
             adapter.descriptor,
             bootMs + execMs,
+            requestedSizeEntry,
           );
           const isSuccess = execRes.exitCode === 0;
           const completedAt = Date.now();
@@ -329,6 +353,7 @@ export function createStandaloneRunsOperations(
             ? estimateRunCostUsd(
                 adapter.descriptor,
                 finalBootMs + measuredExecMs,
+                requestedSizeEntry,
               )
             : 0;
 
@@ -407,11 +432,20 @@ export function createStandaloneRunsOperations(
     opts: RunOptions,
     raceId: string | null,
   ): { stored: StoredRun; deduplicated: boolean } {
+    assertValidSandboxSize(opts.size);
     const trimmedKey = opts.idempotencyKey?.trim();
     if (trimmedKey && !raceId) {
       const existingId = state.idempotency.get(`run:${trimmedKey}`);
       const existing = existingId ? state.runs.get(existingId) : undefined;
       if (existing) {
+        if (!sameSize(existing.run.size, opts.size)) {
+          throw new KubikError(
+            409,
+            "idempotency_conflict",
+            `Idempotency key "${trimmedKey}" was already used with a different size`,
+            false,
+          );
+        }
         return { stored: existing, deduplicated: true };
       }
     }
@@ -426,9 +460,25 @@ export function createStandaloneRunsOperations(
       );
     }
 
-    const preview = computePreview({
-      provider: opts.provider ?? null,
-      policy: opts.policy,
+    const snapshots = state.routingSnapshots();
+    const sizeUnsupported = findSizeUnsupported({
+      pool: snapshots,
+      size: opts.size,
+      pinned: opts.provider ?? null,
+    });
+    if (sizeUnsupported) {
+      throw sizeUnsupportedError(sizeUnsupported);
+    }
+
+    const preview = computeRoutePreview({
+      providers: snapshots,
+      policy: {
+        strategy: opts.policy ?? state.policy.strategy,
+        chain: state.policy.chain,
+        quickFallbackMs: state.policy.quickFallbackMs,
+      },
+      pinnedProvider: opts.provider ?? null,
+      size: opts.size,
       expectedSeconds: opts.timeoutSeconds,
     });
     if (preview.candidates.length === 0) {
@@ -451,6 +501,8 @@ export function createStandaloneRunsOperations(
       ...(opts.visibility ? { visibility: opts.visibility } : {}),
       command,
       runtime: opts.runtime ?? "bash",
+      ...(opts.size ? { size: opts.size } : {}),
+      ...(preview.resources ? { resources: { ...preview.resources } } : {}),
       policyUsed: opts.provider ? `pinned:${opts.provider}` : preview.strategy,
       pinnedProvider: opts.provider ?? null,
       selectedProvider: preview.providerId,
@@ -629,11 +681,20 @@ export function createStandaloneRunsOperations(
 
   async function race(opts: RaceOptions): Promise<RaceCreated> {
     throwIfAborted(opts.signal);
+    assertValidSandboxSize(opts.size);
     const trimmedKey = opts.idempotencyKey?.trim();
     if (trimmedKey) {
       const existingId = state.idempotency.get(`race:${trimmedKey}`);
       const existing = existingId ? state.races.get(existingId) : undefined;
       if (existing) {
+        if (!sameSize(existing.race.size, opts.size)) {
+          throw new KubikError(
+            409,
+            "idempotency_conflict",
+            `Idempotency key "${trimmedKey}" was already used with a different size`,
+            false,
+          );
+        }
         return {
           raceId: existing.race._id,
           runIds: [...existing.race.runIds],
@@ -674,6 +735,15 @@ export function createStandaloneRunsOperations(
       }
     }
 
+    const unsupportedLane = findSizeUnsupported({
+      pool: state.routingSnapshots(),
+      size: opts.size,
+      pinned: uniqueProviders,
+    });
+    if (unsupportedLane) {
+      throw sizeUnsupportedError(unsupportedLane);
+    }
+
     const raceId = state.nextId("race");
     const runIds: string[] = [];
     for (const providerId of uniqueProviders) {
@@ -682,6 +752,7 @@ export function createStandaloneRunsOperations(
           command,
           runtime: opts.runtime,
           provider: providerId,
+          size: opts.size,
           timeoutSeconds: opts.timeoutSeconds,
           visibility: opts.visibility,
           wait: false,
@@ -700,6 +771,7 @@ export function createStandaloneRunsOperations(
         ...(opts.visibility ? { visibility: opts.visibility } : {}),
         command,
         runtime: opts.runtime ?? "bash",
+        ...(opts.size ? { size: opts.size } : {}),
         presetId: opts.presetId ?? null,
         providerIds: uniqueProviders,
         runIds,

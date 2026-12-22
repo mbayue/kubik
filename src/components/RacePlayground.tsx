@@ -10,6 +10,7 @@ import {
   RecentRacesSkeleton,
   SectionErrorBoundary,
 } from "@/components/AsyncStates";
+import { SandboxSizeSelect } from "@/components/SandboxSizeSelect";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -29,6 +30,14 @@ import {
   logStreamColor,
   runStatusColor,
 } from "@/lib/runDisplay";
+import {
+  buildSharedSizeItems,
+  formatResources,
+  formatSubmitError,
+  raceLaneSizeBlockReason,
+  sizeArgs,
+  type SizeChoice,
+} from "@/lib/sandboxSizes";
 import { useStableQuery } from "@/lib/useStableQuery";
 
 type ProviderId = Doc<"providers">["providerId"];
@@ -82,6 +91,9 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
     null,
   );
   const [manualRaceId, setManualRaceId] = useState<Id<"races"> | null>(null);
+  const [raceSize, setRaceSize] = useState<SizeChoice>("default");
+  const raceSizeItems = buildSharedSizeItems();
+  const raceSizeArg = sizeArgs(raceSize).size;
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -100,10 +112,11 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
       .filter(
         (provider) =>
           provider.status !== "unconfigured" &&
-          !(budgetTripped && provider.kind === "real"),
+          !(budgetTripped && provider.kind === "real") &&
+          raceLaneSizeBlockReason(provider.providerId, raceSizeArg) === null,
       )
       .map((provider) => provider.providerId);
-  }, [providers, budgetStatus?.tripped]);
+  }, [providers, budgetStatus?.tripped, raceSizeArg]);
 
   const providersById = useMemo(() => {
     const map = new Map<ProviderId, Doc<"providers">>();
@@ -193,14 +206,13 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
         command: cleanCommand,
         runtime,
         providerIds: selectedProviders,
+        ...sizeArgs(raceSize),
         presetId: activePreset ? activePreset.id : null,
         ownerSecret,
       });
       setManualRaceId(nextRaceId);
     } catch (error) {
-      setErrorMessage(
-        error instanceof Error ? error.message : "Failed to launch race.",
-      );
+      setErrorMessage(formatSubmitError(error, "Failed to launch race."));
     } finally {
       setSubmitting(false);
     }
@@ -326,6 +338,29 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
           </div>
 
           <div className="flex flex-col gap-2 border-t border-[var(--core-line)] pt-3.5">
+            <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">
+              Sandbox Size
+            </span>
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
+              <div className="w-full sm:w-56">
+                <SandboxSizeSelect
+                  items={raceSizeItems}
+                  value={raceSize}
+                  onValueChange={(value) => {
+                    setRaceSize(value);
+                    setErrorMessage(null);
+                  }}
+                  ariaLabel="Select Sandbox Size for every lane"
+                  disabled={submitting}
+                />
+              </div>
+              <p className="text-[13px] text-[var(--core-mute)]">
+                Every lane runs at this size. Providers without it are disabled.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-2 border-t border-[var(--core-line)] pt-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">
                 Providers to race
@@ -359,7 +394,14 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                   const isUnconfigured = provider.status === "unconfigured";
                   const isBudgetLocked =
                     Boolean(budgetStatus?.tripped) && provider.kind === "real";
-                  const isBlocked = isUnconfigured || isBudgetLocked;
+                  const sizeBlockReason = raceLaneSizeBlockReason(
+                    provider.providerId,
+                    raceSizeArg,
+                  );
+                  const isBlocked =
+                    isUnconfigured ||
+                    isBudgetLocked ||
+                    sizeBlockReason !== null;
                   const isSelected =
                     !isBlocked &&
                     selectedProviders.includes(provider.providerId);
@@ -377,9 +419,11 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                           ? `(${provider.name} unconfigured)`
                           : isBudgetLocked
                             ? `(${provider.name} budget cap reached)`
-                            : provider.status !== "healthy"
-                              ? `Toggle ${provider.name} (${provider.status})`
-                              : `Toggle ${provider.name}`
+                            : sizeBlockReason !== null
+                              ? `(${provider.name} ${sizeBlockReason})`
+                              : provider.status !== "healthy"
+                                ? `Toggle ${provider.name} (${provider.status})`
+                                : `Toggle ${provider.name}`
                       }
                       disabled={isBlocked || disabledByLimit || submitting}
                       onClick={() => {
@@ -390,6 +434,10 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                         <span>({provider.name} unconfigured)</span>
                       ) : isBudgetLocked ? (
                         <span>({provider.name} budget cap)</span>
+                      ) : sizeBlockReason !== null ? (
+                        <span>
+                          ({provider.name} {sizeBlockReason})
+                        </span>
                       ) : (
                         <>
                           <span>{provider.name}</span>
@@ -414,7 +462,9 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
               selectedProviders.length < 2 && (
                 <p className="text-xs text-[var(--core-mute)]">
                   {configuredProviderIds.length < 2
-                    ? "At least 2 configured providers are required to launch a race."
+                    ? raceSizeArg
+                      ? `At least 2 configured providers with the ${raceSizeArg} size are required to launch a race.`
+                      : "At least 2 configured providers are required to launch a race."
                     : "Select at least 2 providers to launch a race."}
                 </p>
               )}
@@ -583,6 +633,10 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                 <span className="font-mono text-[12px] text-[var(--core-mute)]">
                   Runtime: {detail.race.runtime}
                 </span>
+                <span className="text-[var(--core-mute)]">·</span>
+                <span className="font-mono text-[12px] text-[var(--core-mute)]">
+                  Size: {detail.race.size ?? "default"}
+                </span>
                 <InlineRefreshingHint active={detailRefreshing} />
               </div>
 
@@ -718,6 +772,12 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                         <div className="tabular-nums flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3 py-2 font-mono text-[12px] text-[var(--core-mute)]">
                           <span>Exit: {lane.run.exitCode ?? "pending"}</span>
                           <span>Cost: {formatUsd(lane.run.costUsd)}</span>
+                          <span>
+                            Size:{" "}
+                            {lane.run.resources
+                              ? formatResources(lane.run.resources)
+                              : (lane.run.size ?? "default")}
+                          </span>
                           <span>
                             Lease:{" "}
                             <span

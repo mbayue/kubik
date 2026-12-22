@@ -19,6 +19,15 @@ export function getSessionsDocPage(_base: string): DocPage {
             text: "Sessions follow queued -> booting -> ready -> closing -> closed | killed | timed_out | failed (while their underlying Sandbox Lease transitions through active -> released | reaped | killed). During boot, cancelRequestedAt guards prevent close or kill requests issued mid-provision from transitioning a dying session into ready or leaving dangling active leases.",
           },
           {
+            kind: "bullets",
+            items: [
+              {
+                label: "Sandbox Size",
+                text: "sessions.create() accepts an optional size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). A size is a minimum and is fixed for the Session's whole life. Session responses include the requested size and the resources actually given; if no Provider fits, create fails with 422 size_unsupported.",
+              },
+            ],
+          },
+          {
             kind: "table",
             caption: "Session lifetime limits from convex/guardrails.ts",
             columns: ["Parameter", "Value / range", "Enforcement"],

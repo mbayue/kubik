@@ -537,6 +537,24 @@ describe("kubik-mcp server (redaction, bounds, hardening)", () => {
         new SdkKubikError(503, "all_providers_failed", "All failed", true),
       ),
     ).toContain("All candidate Providers failed");
+    const sizeUnsupportedMsg = formatToolError(
+      new SdkKubikError(
+        422,
+        "size_unsupported",
+        'No configured providers support size "xlarge"',
+        false,
+        {
+          size: "xlarge",
+          providers: [
+            { id: "daytona", sizes: ["small", "medium", "large"] },
+            { id: "blaxel", sizes: ["small", "medium"] },
+          ],
+        },
+      ),
+    );
+    expect(sizeUnsupportedMsg).toContain("Sandbox Size unsupported");
+    expect(sizeUnsupportedMsg).toContain("daytona=[small, medium, large]");
+    expect(sizeUnsupportedMsg).toContain("blaxel=[small, medium]");
 
     // 8. Refresh abort during kubik_create_session closes Session instead of falling back
     let releaseRefresh!: () => void;

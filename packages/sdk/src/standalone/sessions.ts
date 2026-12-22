@@ -20,7 +20,13 @@ import {
 } from "../providers/adapter.js";
 import { assertSafeSandboxPath } from "../providers/archive.js";
 import { raceCreateWithDeadline } from "../providers/deadline.js";
-import { computeRoutePreview } from "../routing/engine.js";
+import {
+  computeRoutePreview,
+  findSizeUnsupported,
+  resolveProviderSizeEntry,
+  sameSize,
+  toResources,
+} from "../routing/engine.js";
 import type {
   SessionAttachOptions,
   SessionByokCredentials,
@@ -47,8 +53,10 @@ import type {
 } from "../sessionTypes.js";
 import type { SandboxLeaseInfo } from "../types.js";
 import {
+  assertValidSandboxSize,
   isTerminalSessionStatus,
   MAX_STORED_LOGS,
+  sizeUnsupportedError,
   type StandaloneState,
   type StoredSession,
 } from "./state.js";
@@ -360,9 +368,16 @@ export function createStandaloneSessionsNamespace(
             1,
             Date.now() - (stored.info.readyAt ?? stored.info.createdAt),
           );
+          const requestedSizeEntry = stored.info.size
+            ? (resolveProviderSizeEntry(
+                { providerId, sizeTable: adapter.descriptor.sizeTable },
+                stored.info.size,
+              ) ?? undefined)
+            : undefined;
           const estimated = estimateRunCostUsd(
             adapter.descriptor,
             stored.info.bootMs + activeMs,
+            requestedSizeEntry,
           );
           costUsd = estimated;
           if (targetStatus === "closed") {
@@ -1025,6 +1040,7 @@ export function createStandaloneSessionsNamespace(
   return {
     async create(opts: SessionCreateOptions = {}): Promise<SessionHandle> {
       throwIfAborted(opts.signal);
+      assertValidSandboxSize(opts.size);
       const trimmedKey = opts.idempotencyKey?.trim();
       if (trimmedKey) {
         const existingId = state.idempotency.get(`session:${trimmedKey}`);
@@ -1032,6 +1048,14 @@ export function createStandaloneSessionsNamespace(
           ? state.sessions.get(existingId)
           : undefined;
         if (existing) {
+          if (!sameSize(existing.info.size, opts.size)) {
+            throw new KubikError(
+              409,
+              "idempotency_conflict",
+              `Idempotency key "${trimmedKey}" was already used with a different size`,
+              false,
+            );
+          }
           return buildSessionHandle(existing);
         }
       }
@@ -1060,6 +1084,16 @@ export function createStandaloneSessionsNamespace(
             .filter((p) => unlockedSet.has(p.providerId))
         : state.routingSnapshots();
 
+      const sizeUnsupported = findSizeUnsupported({
+        pool: routingSnapshots,
+        size: opts.size,
+        byokProviders: unlocked,
+        pinned: opts.provider ?? null,
+      });
+      if (sizeUnsupported) {
+        throw sizeUnsupportedError(sizeUnsupported);
+      }
+
       const preview = computeRoutePreview({
         providers: routingSnapshots,
         policy: {
@@ -1068,6 +1102,7 @@ export function createStandaloneSessionsNamespace(
           quickFallbackMs: state.policy.quickFallbackMs,
         },
         pinnedProvider: opts.provider ?? null,
+        size: opts.size,
         byokProviders: hasSessionByok ? unlocked : undefined,
       });
 
@@ -1094,6 +1129,7 @@ export function createStandaloneSessionsNamespace(
           _creationTime: now,
           source: "sdk",
           ...(opts.visibility ? { visibility: opts.visibility } : {}),
+          ...(opts.size ? { size: opts.size } : {}),
           status: "booting",
           policyUsed: opts.provider
             ? `pinned:${opts.provider}`
@@ -1150,6 +1186,15 @@ export function createStandaloneSessionsNamespace(
 
           const bootStartedAt = Date.now();
           const createFn = adapter.createSessionSandbox.bind(adapter);
+          const resolvedEntry = resolveProviderSizeEntry(
+            { providerId, sizeTable: adapter.descriptor.sizeTable },
+            opts.size,
+          );
+          const requestedSizeEntry =
+            opts.size && resolvedEntry ? resolvedEntry : undefined;
+          if (resolvedEntry) {
+            stored.info.resources = toResources(resolvedEntry);
+          }
 
           try {
             const sandbox = await raceCreateWithDeadline({
@@ -1160,6 +1205,7 @@ export function createStandaloneSessionsNamespace(
                 ttlSeconds,
                 maxTtlSeconds: HARD_SESSION_MAX_TTL_SECONDS,
                 attemptNumber,
+                ...(requestedSizeEntry ? { size: requestedSizeEntry } : {}),
                 faultMode: fault.faultMode,
                 faultSlowBootMs: fault.faultSlowBootMs,
               },

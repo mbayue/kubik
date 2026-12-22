@@ -25,11 +25,19 @@ import {
   toPublicRun,
   type ResourceVisibility,
 } from "./ownership";
-import type { ProviderId } from "./providers/adapter";
-import { upsertWorkspacePolicy } from "./routing";
+import type { ProviderId, SandboxSize } from "./providers/adapter";
+import {
+  assertWebsiteSizeAllowed,
+  sizeUnsupportedError,
+  upsertWorkspacePolicy,
+} from "./routing";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
+  findSizeUnsupported,
+  resolveProviderSizeEntry,
+  sameSize,
+  toResources,
 } from "./routing/engine";
 import {
   providerIdValidator,
@@ -40,6 +48,7 @@ import {
   routingPolicyViewValidator,
   routingStrategyValidator,
   runtimeValidator,
+  sandboxSizeValidator,
 } from "./validators";
 
 function isActiveStatus(status: Doc<"runs">["status"]): boolean {
@@ -109,6 +118,7 @@ async function submitRaceCore(
     visibility: ResourceVisibility;
     command: string;
     runtime: "bash" | "python" | "node";
+    size?: SandboxSize;
     providerIds: ProviderId[];
     presetId?: string | null;
     timeoutSeconds?: number;
@@ -143,7 +153,7 @@ async function submitRaceCore(
     .take(20);
   const byId = new Map(seededProviders.map((p) => [p.providerId, p]));
 
-  for (const providerId of uniqueProviders) {
+  const laneProviders = uniqueProviders.map((providerId) => {
     const provider = byId.get(providerId);
     if (!provider) {
       throw new ConvexError({
@@ -157,6 +167,23 @@ async function submitRaceCore(
         message: `Provider "${provider.name}" is not configured`,
       });
     }
+    return provider;
+  });
+
+  // Website Races always use shared keys, so no BYOK Provider is left for
+  // sizes above SHARED_KEY_MAX_SIZE.
+  assertWebsiteSizeAllowed({
+    source: args.source,
+    size: args.size,
+    pool: laneProviders,
+  });
+  const unsupportedLane = findSizeUnsupported({
+    pool: seededProviders,
+    size: args.size,
+    pinned: uniqueProviders,
+  });
+  if (unsupportedLane) {
+    throw sizeUnsupportedError(unsupportedLane);
   }
 
   const now = Date.now();
@@ -178,6 +205,7 @@ async function submitRaceCore(
     visibility: args.visibility,
     command,
     runtime: args.runtime,
+    ...(args.size ? { size: args.size } : {}),
     presetId: args.presetId ?? null,
     providerIds: uniqueProviders,
     runIds: [],
@@ -185,7 +213,11 @@ async function submitRaceCore(
   });
 
   const runIds: Id<"runs">[] = [];
-  for (const providerId of uniqueProviders) {
+  for (const provider of laneProviders) {
+    const { providerId } = provider;
+    const sizeEntry = args.size
+      ? resolveProviderSizeEntry(provider, args.size)
+      : null;
     const runId = await ctx.db.insert("runs", {
       source: args.source,
       ...(args.ownerId ? { ownerId: args.ownerId } : {}),
@@ -193,6 +225,8 @@ async function submitRaceCore(
       visibility: args.visibility,
       command,
       runtime: args.runtime,
+      ...(args.size ? { size: args.size } : {}),
+      ...(sizeEntry ? { resources: toResources(sizeEntry) } : {}),
       policyUsed: "race",
       pinnedProvider: providerId,
       selectedProvider: providerId,
@@ -279,6 +313,7 @@ export const submitRace = mutation({
   args: {
     command: v.string(),
     runtime: runtimeValidator,
+    size: v.optional(sandboxSizeValidator),
     providerIds: v.array(providerIdValidator),
     presetId: v.optional(v.union(v.string(), v.null())),
     timeoutSeconds: v.optional(v.number()),
@@ -294,6 +329,7 @@ export const submitRace = mutation({
       visibility: args.visibility ?? "public",
       command: args.command,
       runtime: args.runtime,
+      size: args.size,
       providerIds: args.providerIds,
       presetId: args.presetId,
       timeoutSeconds: args.timeoutSeconds,
@@ -311,6 +347,7 @@ export const internalSubmitSdkRace = internalMutation({
     idempotencyKey: v.optional(v.string()),
     command: v.string(),
     runtime: runtimeValidator,
+    size: v.optional(sandboxSizeValidator),
     providerIds: v.array(providerIdValidator),
     presetId: v.optional(v.union(v.string(), v.null())),
     timeoutSeconds: v.optional(v.number()),
@@ -341,6 +378,12 @@ export const internalSubmitSdkRace = internalMutation({
           ? await ctx.db.get("races", existingRaceId)
           : null;
         if (existingRaceId && existingRace) {
+          if (!sameSize(existingRace.size, args.size)) {
+            throw new ConvexError({
+              code: "idempotency_conflict",
+              message: `Idempotency key "${trimmedKey}" was already used with a different size`,
+            });
+          }
           return {
             raceId: existingRaceId,
             runIds: existingRace.runIds,
@@ -357,6 +400,7 @@ export const internalSubmitSdkRace = internalMutation({
       visibility: args.visibility ?? "private",
       command: args.command,
       runtime: args.runtime,
+      size: args.size,
       providerIds: args.providerIds,
       presetId: args.presetId,
       timeoutSeconds: args.timeoutSeconds,

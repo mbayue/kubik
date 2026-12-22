@@ -2,10 +2,11 @@
 
 All notable changes to `@kubik-dev/sdk` are documented in this file.
 
-## Unreleased
+## 0.4.0 - 2026-12-22
 
 ### Added
 
+- **Sandbox Sizes:** Exported `SandboxSize`, `SANDBOX_SIZES`, `SANDBOX_SIZE_MINIMUMS`, `SandboxResources`, `ImageKind`, `ProviderSizeTable`, `SizeTableEntry`, `ProviderSupportedSizes`, and `SizeUnsupportedDetails` across `@kubik-dev/sdk`, `@kubik-dev/sdk/remote`, and `@kubik-dev/sdk/standalone`. Added `size?: SandboxSize` to `RunOptions`, `RaceOptions`, `SessionCreateOptions`, and `RoutePreviewOptions`; added `size` and `resources` to `RunInfo`, `AttemptInfo`, `SessionInfo`, and `RoutePreview` (plus `size` on `RaceInfo` and `imageKind` + `sizeTable` on `ProviderInfo`); and wired size filtering, per-size pricing, `size_unsupported` (`422` with per-Provider details), and `idempotency_conflict` (`409`) in Standalone mode.
 - **Luxor Provider:** Added `luxor` as a fifth real Provider with `ProviderId`, catalog entry, `LUXOR_API_KEY`, `luxorApiKey` credentials and `X-Kubik-Luxor-Key` BYOK header, a `./providers/luxor` export with `@luxorai/sandbox` as an optional peer dependency, and one-shot Runs/Races plus 1h+ Sessions support.
 
 ## 0.3.0 - 2026-12-18

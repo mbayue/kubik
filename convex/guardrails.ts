@@ -531,19 +531,6 @@ export async function readSessionBudgetTrippedInQuery(
   return doc.tripped || doc.spentUsd >= doc.capUsd;
 }
 
-export async function readSessionBudgetTrippedInMutation(
-  ctx: MutationCtx,
-  nowMs: number,
-): Promise<boolean> {
-  const dayKey = getUtcDayKey(nowMs);
-  const doc = await ctx.db
-    .query("sessionBudgetLedger")
-    .withIndex("by_dayKey", (q) => q.eq("dayKey", dayKey))
-    .first();
-  if (!doc) return false;
-  return doc.tripped || doc.spentUsd >= doc.capUsd;
-}
-
 export async function countActiveRealSessions(
   ctx: MutationCtx,
   excludeSessionId?: Id<"sessions">,
@@ -605,23 +592,27 @@ export async function countActiveRealSessionBreakdown(
   return { total, demoUi };
 }
 
-export async function enforceSessionRealGuardrails(
-  ctx: MutationCtx,
+export async function enforceSessionBudget(
+  ctx: Pick<QueryCtx, "db">,
   args: {
     now: number;
-    scopeKey: string;
     isDemoUi?: boolean;
-    excludeSessionId?: Id<"sessions">;
-    skipRateLimit?: boolean;
+    estimatedCostUsd: number;
   },
 ): Promise<void> {
-  const capUsd = getSessionDailyBudgetCapUsd();
   const dayKey = getUtcDayKey(args.now);
   const ledger = await ctx.db
     .query("sessionBudgetLedger")
     .withIndex("by_dayKey", (q) => q.eq("dayKey", dayKey))
     .first();
-  if (ledger && (ledger.tripped || ledger.spentUsd >= ledger.capUsd)) {
+  const configuredCapUsd = getSessionDailyBudgetCapUsd();
+  const capUsd = Math.min(configuredCapUsd, ledger?.capUsd ?? configuredCapUsd);
+  const spentUsd = ledger?.spentUsd ?? 0;
+  if (
+    ledger?.tripped ||
+    spentUsd >= capUsd ||
+    spentUsd + args.estimatedCostUsd > capUsd
+  ) {
     throw new ConvexError({
       code: "budget_exceeded",
       message: `Daily real-session budget ($${capUsd.toFixed(2)}/day) reached. Supply stateless BYOK headers to continue.`,
@@ -630,7 +621,11 @@ export async function enforceSessionRealGuardrails(
   }
   if (args.isDemoUi) {
     const demoCapUsd = getDemoSessionDailyBudgetCapUsd();
-    if ((ledger?.demoSpentUsd ?? 0) >= demoCapUsd) {
+    const demoSpentUsd = ledger?.demoSpentUsd ?? 0;
+    if (
+      demoSpentUsd >= demoCapUsd ||
+      demoSpentUsd + args.estimatedCostUsd > demoCapUsd
+    ) {
       throw new ConvexError({
         code: "budget_exceeded",
         message: `Daily UI demo session budget ($${demoCapUsd.toFixed(2)}/day) reached. Supply stateless BYOK headers to continue.`,
@@ -638,6 +633,20 @@ export async function enforceSessionRealGuardrails(
       });
     }
   }
+}
+
+export async function enforceSessionRealGuardrails(
+  ctx: MutationCtx,
+  args: {
+    now: number;
+    scopeKey: string;
+    isDemoUi?: boolean;
+    excludeSessionId?: Id<"sessions">;
+    skipRateLimit?: boolean;
+    estimatedCostUsd: number;
+  },
+): Promise<void> {
+  await enforceSessionBudget(ctx, args);
 
   const maxActive = getMaxActiveRealSessions();
   const active = await countActiveRealSessionBreakdown(

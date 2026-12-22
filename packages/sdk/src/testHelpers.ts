@@ -1,6 +1,7 @@
 import { expect } from "vitest";
 import {
   KubikError,
+  PROVIDER_CATALOG,
   type ProviderInfo,
   type RunDetail,
   type RunLogEntry,
@@ -80,26 +81,20 @@ export function makeFetchMock(
 }
 
 export function makeProvider(id: ProviderInfo["providerId"]): ProviderInfo {
-  const names: Record<ProviderInfo["providerId"], string> = {
-    blaxel: "Blaxel",
-    instabox: "InstaBox",
-    boxd: "Boxd",
-    daytona: "Daytona",
-    luxor: "Luxor",
-  };
+  const descriptor = PROVIDER_CATALOG.find((item) => item.id === id)!;
   return {
     _id: `prov_${id}`,
     _creationTime: 1_700_000_000_000,
     providerId: id,
-    name: names[id],
+    name: descriptor.name,
     kind: "real",
     status: "healthy",
-    billingModel: "allocated",
-    hourlyUsd: 0.05,
-    vcpuHourUsd: 0.03,
-    gbHourUsd: 0.02,
-    defaultVcpu: 1,
-    defaultMemoryGb: 1,
+    billingModel: descriptor.pricing.billingModel,
+    hourlyUsd: descriptor.sizeTable.default.hourlyUsd,
+    vcpuHourUsd: descriptor.pricing.vcpuHourUsd,
+    gbHourUsd: descriptor.pricing.gbHourUsd,
+    defaultVcpu: descriptor.sizeTable.default.vcpu,
+    defaultMemoryGb: descriptor.sizeTable.default.memoryGb,
     medianBootMs: 120,
     medianExecMs: 80,
     activeLeases: 0,
@@ -107,7 +102,9 @@ export function makeProvider(id: ProviderInfo["providerId"]): ProviderInfo {
     inCooldown: false,
     cooldownUntil: null,
     faultMode: "none",
-    capabilities: ["bash", "python", "node"],
+    capabilities: [...descriptor.capabilities],
+    imageKind: descriptor.imageKind,
+    sizeTable: descriptor.sizeTable,
   };
 }
 

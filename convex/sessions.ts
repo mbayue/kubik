@@ -11,17 +11,13 @@ import {
 } from "./_generated/server";
 import {
   clampSessionTtlSeconds,
+  enforceSessionBudget,
   enforceSessionRealGuardrails,
-  getSessionDailyBudgetCapUsd,
-  getSessionMaxTtlSeconds,
   HARD_SESSION_MAX_TTL_SECONDS,
   isRealProvider,
   MAX_CONCURRENT_SESSION_COMMANDS,
-  msUntilNextUtcDay,
-  readSessionBudgetTrippedInMutation,
   recordRealSessionSpend,
   SESSION_DEFAULT_TTL_SECONDS,
-  SESSION_MIN_TTL_SECONDS,
   sessionRateScopeKey,
 } from "./guardrails";
 import {
@@ -41,12 +37,22 @@ import {
   type ResourceVisibility,
 } from "./ownership";
 import { recordProviderAttemptOutcome } from "./providers";
-import type { ProviderId } from "./providers/adapter";
-import { loadWorkspacePolicy, normalizePolicyChain } from "./routing";
+import type { ProviderId, SandboxSize } from "./providers/adapter";
+import { withCatalogDescriptor } from "./providers/registry";
+import {
+  assertWebsiteSizeAllowed,
+  loadWorkspacePolicy,
+  normalizePolicyChain,
+  sizeUnsupportedError,
+} from "./routing";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
+  findSizeUnsupported,
+  resolveProviderSizeEntry,
+  sameSize,
   selectCandidates,
+  toResources,
   type RoutingPolicyConfig,
 } from "./routing/engine";
 import {
@@ -59,6 +65,8 @@ import {
   runSourceValidator,
   runtimeValidator,
   sandboxLeaseDocValidator,
+  sandboxResourcesValidator,
+  sandboxSizeValidator,
   sessionCommandDocValidator,
   sessionCommandModeValidator,
   sessionCommandStatusValidator,
@@ -251,6 +259,11 @@ async function readSessionDetailHelper(
   };
 }
 
+/** Worst-case shared spend for keeping a Session at `hourlyUsd` for `seconds`. */
+function worstCaseSessionCostUsd(hourlyUsd: number, seconds: number): number {
+  return (hourlyUsd * seconds) / 3600;
+}
+
 async function planAndCreateSessionInternal(
   ctx: MutationCtx,
   args: {
@@ -260,6 +273,7 @@ async function planAndCreateSessionInternal(
     visibility: ResourceVisibility;
     idempotencyKey?: string;
     providerId: ProviderId | null;
+    size?: SandboxSize;
     policyOverride?: "fastest" | "cheapest" | "failover_chain";
     ttlSeconds?: number;
     byokProviders?: ProviderId[];
@@ -290,6 +304,12 @@ async function planAndCreateSessionInternal(
         ? await ctx.db.get("sessions", existingSessionId)
         : null;
       if (existingSessionId && existingSession) {
+        if (!sameSize(existingSession.size, args.size)) {
+          throw new ConvexError({
+            code: "idempotency_conflict",
+            message: `Idempotency key "${trimmedKey}" was already used with a different size`,
+          });
+        }
         return {
           sessionId: existingSessionId,
           deduplicated: true,
@@ -298,6 +318,8 @@ async function planAndCreateSessionInternal(
           quickFallbackMs: null as number | null,
           ttlSeconds: existingSession.ttlSeconds,
           ttlDeadlineAt: existingSession.ttlDeadlineAt,
+          size: existingSession.size,
+          resources: existingSession.resources,
         };
       }
     }
@@ -327,11 +349,25 @@ async function planAndCreateSessionInternal(
   }
 
   const workspaceKey = resolveWorkspaceKey(args.ownerId ?? null);
-  const [providers, storedPolicy, budgetExhaustedForReal] = await Promise.all([
-    ctx.db.query("providers").withIndex("by_providerId").take(20),
+  const [providers, storedPolicy] = await Promise.all([
+    ctx.db
+      .query("providers")
+      .withIndex("by_providerId")
+      .take(20)
+      .then(withCatalogDescriptor),
     loadWorkspacePolicy(ctx, workspaceKey),
-    readSessionBudgetTrippedInMutation(ctx, now),
   ]);
+
+  const eligiblePool = assertWebsiteSizeAllowed({
+    source: args.source,
+    size: args.size,
+    pool:
+      args.isByok && byokSet.size > 0
+        ? providers.filter((p) => byokSet.has(p.providerId))
+        : providers,
+    byokProviders: args.isByok ? args.byokProviders : undefined,
+    pinnedProvider: args.providerId,
+  });
 
   if (args.providerId) {
     const target = providers.find((p) => p.providerId === args.providerId);
@@ -348,18 +384,16 @@ async function planAndCreateSessionInternal(
         message: `Provider "${target.name}" is not configured`,
       });
     }
-    if (
-      isRealProvider(args.providerId) &&
-      !unlockedByByok &&
-      budgetExhaustedForReal
-    ) {
-      const capUsd = getSessionDailyBudgetCapUsd();
-      throw new ConvexError({
-        code: "budget_exceeded",
-        message: `Daily real-session budget ($${capUsd.toFixed(2)}/day) reached. Supply stateless BYOK headers to continue.`,
-        retryAfterMs: msUntilNextUtcDay(now),
-      });
-    }
+  }
+
+  const sizeUnsupported = findSizeUnsupported({
+    pool: eligiblePool,
+    size: args.size,
+    byokProviders: args.byokProviders,
+    pinned: args.providerId,
+  });
+  if (sizeUnsupported) {
+    throw sizeUnsupportedError(sizeUnsupported);
   }
 
   const effectivePolicy: RoutingPolicyConfig = {
@@ -370,18 +404,13 @@ async function planAndCreateSessionInternal(
     quickFallbackMs: storedPolicy?.quickFallbackMs ?? DEFAULT_QUICK_FALLBACK_MS,
   };
 
-  const eligiblePool =
-    args.isByok && byokSet.size > 0
-      ? providers.filter((p) => byokSet.has(p.providerId))
-      : providers;
-
   const candidates = selectCandidates({
     providers: eligiblePool,
     policy: effectivePolicy,
     pinnedProvider: args.providerId,
+    size: args.size,
     expectedSeconds: ttlSeconds,
     byokProviders: args.byokProviders,
-    budgetExhaustedForReal,
   });
 
   if (candidates.length === 0) {
@@ -393,17 +422,29 @@ async function planAndCreateSessionInternal(
 
   const candidateProviders = candidates.map((c) => c.providerId);
   const primary = candidates[0];
-  const usesSharedRealProvider =
-    isRealProvider(primary.providerId) && !byokSet.has(primary.providerId);
+  const sharedCandidates = args.isByok
+    ? []
+    : candidateProviders.filter(isRealProvider);
 
-  if (usesSharedRealProvider) {
+  if (sharedCandidates.length > 0) {
     const isDemoUi = args.source === "ui" && !args.apiKeyId;
     const scopeKey = sessionRateScopeKey({
       apiKeyId: args.apiKeyId,
       isDemoUi,
       ownerId: args.ownerId,
     });
-    await enforceSessionRealGuardrails(ctx, { now, scopeKey, isDemoUi });
+    const maxHourlyUsd = Math.max(
+      ...sharedCandidates.map(
+        (providerId) =>
+          resolveProviderSizeEntry({ providerId }, args.size)?.hourlyUsd ?? 0,
+      ),
+    );
+    await enforceSessionRealGuardrails(ctx, {
+      now,
+      scopeKey,
+      isDemoUi,
+      estimatedCostUsd: worstCaseSessionCostUsd(maxHourlyUsd, ttlSeconds),
+    });
   }
 
   const policyUsed = args.providerId
@@ -420,6 +461,8 @@ async function planAndCreateSessionInternal(
     ...(args.ownerId ? { ownerId: args.ownerId } : {}),
     apiKeyId: args.apiKeyId,
     visibility: args.visibility,
+    ...(args.size ? { size: args.size } : {}),
+    resources: primary.resources,
     status: "queued",
     policyUsed,
     pinnedProvider: args.providerId,
@@ -468,6 +511,8 @@ async function planAndCreateSessionInternal(
     quickFallbackMs,
     ttlSeconds,
     ttlDeadlineAt,
+    size: args.size,
+    resources: primary.resources,
   };
 }
 
@@ -479,6 +524,7 @@ export const internalPlanAndCreateSession = internalMutation({
     visibility: v.optional(resourceVisibilityValidator),
     idempotencyKey: v.optional(v.string()),
     providerId: v.optional(v.union(providerIdValidator, v.null())),
+    size: v.optional(sandboxSizeValidator),
     policyOverride: v.optional(routingStrategyValidator),
     ttlSeconds: v.optional(v.number()),
     byokProviders: v.optional(v.array(providerIdValidator)),
@@ -493,6 +539,8 @@ export const internalPlanAndCreateSession = internalMutation({
     quickFallbackMs: v.union(v.number(), v.null()),
     ttlSeconds: v.number(),
     ttlDeadlineAt: v.number(),
+    size: v.optional(sandboxSizeValidator),
+    resources: v.optional(sandboxResourcesValidator),
   }),
   handler: async (ctx, args) => {
     return await planAndCreateSessionInternal(ctx, {
@@ -502,6 +550,7 @@ export const internalPlanAndCreateSession = internalMutation({
       visibility: args.visibility ?? "private",
       idempotencyKey: args.idempotencyKey,
       providerId: args.providerId ?? null,
+      size: args.size,
       policyOverride: args.policyOverride,
       ttlSeconds: args.ttlSeconds,
       byokProviders: args.byokProviders,
@@ -533,6 +582,10 @@ export const internalMarkSessionBooting = internalMutation({
     }
 
     const now = Date.now();
+    const sizeEntry = resolveProviderSizeEntry(
+      { providerId: args.providerId },
+      session.size,
+    );
     if (
       args.attemptNumber > 1 &&
       isRealProvider(args.providerId) &&
@@ -551,6 +604,10 @@ export const internalMarkSessionBooting = internalMutation({
           isDemoUi,
           excludeSessionId: args.sessionId,
           skipRateLimit: args.attemptNumber > 1,
+          estimatedCostUsd: worstCaseSessionCostUsd(
+            sizeEntry?.hourlyUsd ?? 0,
+            session.ttlSeconds,
+          ),
         });
       } catch (error) {
         const message =
@@ -577,6 +634,7 @@ export const internalMarkSessionBooting = internalMutation({
     await ctx.db.patch("sessions", args.sessionId, {
       status: "booting",
       selectedProvider: args.providerId,
+      resources: sizeEntry ? toResources(sizeEntry) : undefined,
     });
 
     await appendSingleSessionLog(ctx, {
@@ -1242,6 +1300,77 @@ export const internalMarkCommandKilled = internalMutation({
   },
 });
 
+async function planSessionTtlRenewal(
+  ctx: QueryCtx,
+  args: { sessionId: Id<"sessions">; ttlSeconds: number },
+) {
+  const session = await ctx.db.get("sessions", args.sessionId);
+  if (!session) {
+    throw new ConvexError({ code: "not_found", message: "Session not found" });
+  }
+  const providerId = session.selectedProvider;
+  if (session.status !== "ready" || !providerId) {
+    throw new ConvexError({
+      code: "conflict",
+      message: `Cannot renew TTL when session is "${session.status}"`,
+    });
+  }
+
+  const now = Date.now();
+  const hardCapAt = session.createdAt + HARD_SESSION_MAX_TTL_SECONDS * 1000;
+  const remainingSeconds = Math.floor((hardCapAt - now) / 1000);
+  if (remainingSeconds <= 0) {
+    throw new ConvexError({
+      code: "conflict",
+      message: "Session has reached the 24-hour maximum lifetime limit",
+    });
+  }
+  const ttlSeconds = Math.min(
+    clampSessionTtlSeconds(args.ttlSeconds),
+    remainingSeconds,
+  );
+  const ttlDeadlineAt = now + ttlSeconds * 1000;
+  const addedMs = ttlDeadlineAt - session.ttlDeadlineAt;
+  if (addedMs > 0 && !session.isByok && isRealProvider(providerId)) {
+    const entry = resolveProviderSizeEntry({ providerId }, session.size);
+    await enforceSessionBudget(ctx, {
+      now,
+      isDemoUi: session.source === "ui" && !session.apiKeyId,
+      estimatedCostUsd: worstCaseSessionCostUsd(
+        entry?.hourlyUsd ?? 0,
+        addedMs / 1000,
+      ),
+    });
+  }
+
+  return { session, providerId, now, ttlSeconds, ttlDeadlineAt };
+}
+
+export const internalCheckSessionTtlRenewal = internalQuery({
+  args: {
+    sessionId: v.id("sessions"),
+    ttlSeconds: v.number(),
+  },
+  returns: v.object({
+    providerId: providerIdValidator,
+    sandboxRef: v.union(v.string(), v.null()),
+    createdAt: v.number(),
+    ttlSeconds: v.number(),
+  }),
+  handler: async (ctx, args) => {
+    const { session, providerId, ttlSeconds } = await planSessionTtlRenewal(
+      ctx,
+      args,
+    );
+    return {
+      providerId,
+      sandboxRef: session.sandboxRef,
+      createdAt: session.createdAt,
+      ttlSeconds,
+    };
+  },
+});
+
 export const internalRenewSessionTtl = internalMutation({
   args: {
     sessionId: v.id("sessions"),
@@ -1252,45 +1381,14 @@ export const internalRenewSessionTtl = internalMutation({
     ttlDeadlineAt: v.number(),
   }),
   handler: async (ctx, args) => {
-    const session = await ctx.db.get("sessions", args.sessionId);
-    if (!session) {
-      throw new ConvexError({
-        code: "not_found",
-        message: "Session not found",
-      });
-    }
-    if (session.status !== "ready") {
-      throw new ConvexError({
-        code: "conflict",
-        message: `Cannot renew TTL for session in "${session.status}" state`,
-      });
-    }
-
-    const now = Date.now();
-    const maxAllowedTtl = getSessionMaxTtlSeconds();
-    const hardCapAt = session.createdAt + HARD_SESSION_MAX_TTL_SECONDS * 1000;
-    const remainingSeconds = Math.floor((hardCapAt - now) / 1000);
-    if (remainingSeconds <= 0) {
-      throw new ConvexError({
-        code: "conflict",
-        message: "Session has reached the 24-hour maximum lifetime limit",
-      });
-    }
-    const maxExtensionSeconds = Math.min(maxAllowedTtl, remainingSeconds);
-    const requestedTtl = clampSessionTtlSeconds(args.ttlSeconds);
-    const effectiveMinSeconds = Math.min(
-      SESSION_MIN_TTL_SECONDS,
-      maxExtensionSeconds,
+    const { now, ttlSeconds, ttlDeadlineAt } = await planSessionTtlRenewal(
+      ctx,
+      args,
     );
-    const newTtlSeconds = Math.min(
-      maxExtensionSeconds,
-      Math.max(effectiveMinSeconds, requestedTtl),
-    );
-    const newExpiresAt = Math.min(hardCapAt, now + newTtlSeconds * 1000);
 
     await ctx.db.patch("sessions", args.sessionId, {
-      ttlSeconds: newTtlSeconds,
-      ttlDeadlineAt: newExpiresAt,
+      ttlSeconds,
+      ttlDeadlineAt,
     });
 
     const leases = await ctx.db
@@ -1301,15 +1399,15 @@ export const internalRenewSessionTtl = internalMutation({
     for (const lease of leases) {
       if (lease.status !== "active") continue;
       await ctx.db.patch("sandboxLeases", lease._id, {
-        expiresAt: newExpiresAt,
+        expiresAt: ttlDeadlineAt,
       });
 
       await ctx.scheduler.runAt(
-        Math.max(now + 100, newExpiresAt + LEASE_REAP_BUFFER_MS),
+        Math.max(now + 100, ttlDeadlineAt + LEASE_REAP_BUFFER_MS),
         internal.runs.internalReapExpiredLease,
         {
           leaseId: lease._id,
-          expectedExpiresAt: newExpiresAt,
+          expectedExpiresAt: ttlDeadlineAt,
         },
       );
     }
@@ -1318,14 +1416,11 @@ export const internalRenewSessionTtl = internalMutation({
       sessionId: args.sessionId,
       commandId: null,
       stream: "system",
-      text: `Session TTL renewed to ${newTtlSeconds}s`,
+      text: `Session TTL renewed to ${ttlSeconds}s`,
       ts: now,
     });
 
-    return {
-      ttlSeconds: newTtlSeconds,
-      ttlDeadlineAt: newExpiresAt,
-    };
+    return { ttlSeconds, ttlDeadlineAt };
   },
 });
 
@@ -1348,6 +1443,7 @@ async function beginCloseSessionInternal(
       sandboxRef: session.sandboxRef,
       selectedProvider: session.selectedProvider,
       isByok: session.isByok,
+      size: session.size,
       createdAt: session.createdAt,
       costUsd: session.costUsd,
       settledCostUsd: session.settledCostUsd,
@@ -1439,6 +1535,7 @@ async function beginCloseSessionInternal(
     sandboxRef: session.sandboxRef,
     selectedProvider: session.selectedProvider,
     isByok: session.isByok,
+    size: session.size,
     createdAt: session.createdAt,
     costUsd: session.costUsd,
     settledCostUsd: session.settledCostUsd,
@@ -1457,6 +1554,7 @@ export const internalBeginCloseSession = internalMutation({
     sandboxRef: v.union(v.string(), v.null()),
     selectedProvider: v.union(providerIdValidator, v.null()),
     isByok: v.boolean(),
+    size: v.optional(sandboxSizeValidator),
     createdAt: v.number(),
     costUsd: v.number(),
     settledCostUsd: v.union(v.number(), v.null()),
@@ -1909,6 +2007,7 @@ async function executeKillSessionInternal(
         sessionId,
         providerId: began.selectedProvider,
         sandboxRef: began.sandboxRef,
+        size: began.size,
         createdAt: began.createdAt,
         finalStatus: "killed",
       },
@@ -1968,6 +2067,7 @@ export const internalKillSession = internalMutation({
 export const launchDemoSession = mutation({
   args: {
     ownerSecret: v.optional(v.string()),
+    size: v.optional(sandboxSizeValidator),
   },
   returns: v.id("sessions"),
   handler: async (ctx, args) => {
@@ -1978,6 +2078,7 @@ export const launchDemoSession = mutation({
       ownerId,
       visibility: "public",
       providerId: null,
+      size: args.size,
       policyOverride: "cheapest" as const,
       ttlSeconds: DEMO_SESSION_TTL_SECONDS,
       isByok: false,

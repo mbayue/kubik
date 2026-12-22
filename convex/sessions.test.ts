@@ -902,6 +902,202 @@ describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settle
     ).rejects.toThrow(/traversal/i);
   });
 
+  it.each(["close", "reap"] as const)(
+    "keeps boot failover within size-matched Providers and prices the winning size on %s",
+    async (ending) => {
+      vi.useFakeTimers();
+      const instabox = createMockProviderAdapter("instabox");
+      vi.spyOn(instabox.adapter, "createSessionSandbox").mockRejectedValue(
+        new ProviderAdapterError("instabox", "infra", "Capacity unavailable"),
+      );
+      const boxd = createMockProviderAdapter("boxd");
+      setProviderRegistryForTests(
+        createMockProviderRegistry({
+          configured: ["instabox", "blaxel", "boxd"],
+          adapters: { instabox: instabox.adapter, boxd: boxd.adapter },
+        }),
+      );
+      const t = createKubikConvexTest();
+      await t.mutation(internal.providers.seedProviders, {});
+      const plan = await t.mutation(
+        internal.sessions.internalPlanAndCreateSession,
+        {
+          source: "sdk",
+          policyOverride: "cheapest",
+          size: "large",
+          ttlSeconds: 3600,
+          isByok: false,
+          demoOnly: false,
+        },
+      );
+      expect(plan.candidateProviders).toEqual(["instabox", "boxd"]);
+      const boot = await t.action(internal.sessionRunner.bootSession, {
+        sessionId: plan.sessionId,
+        candidateProviders: plan.candidateProviders,
+        quickFallbackMs: plan.quickFallbackMs,
+        ttlSeconds: plan.ttlSeconds,
+        maxTtlSeconds: 14_400,
+        skipReaper: true,
+      });
+      expect(boot).toMatchObject({ status: "ready", selectedProvider: "boxd" });
+      expect(
+        await t.query(internal.sessions.internalGetSession, {
+          sessionId: plan.sessionId,
+        }),
+      ).toMatchObject({ size: "large", resources: { vcpu: 4, memoryGb: 16 } });
+
+      vi.advanceTimersByTime(3_600_000);
+      if (ending === "close") {
+        const closed = await t.action(
+          internal.sessionRunner.closeOrKillSessionAction,
+          { sessionId: plan.sessionId, mode: "close" },
+        );
+        expect(closed.costUsd).toBe(0.412);
+      } else {
+        const detail = await t.query(
+          internal.sessions.internalGetSessionDetailWithCursor,
+          { sessionId: plan.sessionId },
+        );
+        await t.mutation(internal.runs.internalReapExpiredLease, {
+          leaseId: detail!.leases[0]._id,
+          expectedExpiresAt: detail!.leases[0].expiresAt,
+        });
+        expect(
+          await t.query(internal.sessions.internalGetSession, {
+            sessionId: plan.sessionId,
+          }),
+        ).toMatchObject({ status: "timed_out", costUsd: 0.412 });
+      }
+    },
+  );
+
+  it("checks the most expensive fitting candidate for sized and default shared Sessions", async () => {
+    setProviderRegistryForTests(
+      createMockProviderRegistry({ configured: ["instabox", "boxd"] }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    await t.run((ctx) =>
+      recordRealSessionSpend(ctx, { costUsd: 4.9, now: Date.now() }),
+    );
+    const plan = {
+      source: "sdk",
+      policyOverride: "cheapest",
+      ttlSeconds: 3600,
+      isByok: false,
+      demoOnly: false,
+    } as const;
+    for (const size of ["large", undefined] as const) {
+      await expect(
+        t.mutation(internal.sessions.internalPlanAndCreateSession, {
+          ...plan,
+          size,
+        }),
+      ).rejects.toMatchObject({
+        data: { code: "budget_exceeded", retryAfterMs: expect.any(Number) },
+      });
+    }
+    expect(await t.run((ctx) => ctx.db.query("sessions").take(1))).toEqual([]);
+    await expect(
+      t.mutation(internal.sessions.internalPlanAndCreateSession, {
+        ...plan,
+        size: "large",
+        providerId: "instabox",
+      }),
+    ).resolves.toMatchObject({ candidateProviders: ["instabox"] });
+  });
+
+  it("allows large demo Sessions and checks the demo sub-cap before queuing", async () => {
+    vi.useFakeTimers();
+    setProviderRegistryForTests(
+      createMockProviderRegistry({ configured: ["instabox", "boxd"] }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const ownerSecret = demoVisitorSecret("sized");
+    await expect(
+      t.mutation(api.sessions.launchDemoSession, {
+        ownerSecret,
+        size: "xlarge",
+      }),
+    ).rejects.toMatchObject({ data: { code: "size_requires_byok" } });
+    const sessionId = await t.mutation(api.sessions.launchDemoSession, {
+      ownerSecret,
+      size: "large",
+    });
+    vi.advanceTimersByTime(0);
+    await t.finishInProgressScheduledFunctions();
+    const detail = await t.query(api.sessions.getSessionDetail, {
+      sessionId,
+      ownerSecret,
+    });
+    expect(detail?.session).toMatchObject({
+      size: "large",
+      resources: { vcpu: 4, memoryGb: 8 },
+      status: "ready",
+    });
+
+    await t.run((ctx) =>
+      recordRealSessionSpend(ctx, {
+        costUsd: 1.99,
+        now: Date.now(),
+        isDemoUi: true,
+      }),
+    );
+    // The cheaper InstaBox fits the remaining $0.01, but Boxd does not.
+    await expect(
+      t.mutation(api.sessions.launchDemoSession, {
+        ownerSecret: demoVisitorSecret("sized-over-budget"),
+        size: "large",
+      }),
+    ).rejects.toMatchObject({
+      data: {
+        code: "budget_exceeded",
+        message: expect.stringContaining("$2.00/day"),
+      },
+    });
+  });
+
+  it("returns 422 size_unsupported for a website BYOK Session pinned to a BYOK provider without xlarge, and 403 size_requires_byok otherwise", async () => {
+    setProviderRegistryForTests(
+      createMockProviderRegistry({ configured: ["daytona", "boxd", "luxor"] }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const plan = (providerId: "daytona" | "luxor", byok: string[]) =>
+      t.mutation(internal.sessions.internalPlanAndCreateSession, {
+        source: "ui",
+        providerId,
+        size: "xlarge",
+        ttlSeconds: 600,
+        isByok: byok.length > 0,
+        byokProviders: byok as ("daytona" | "boxd")[],
+        demoOnly: false,
+      });
+
+    await expect(plan("daytona", ["daytona", "boxd"])).rejects.toMatchObject({
+      data: {
+        code: "size_unsupported",
+        message: 'Pinned provider "Daytona" does not support size "xlarge"',
+      },
+    });
+    // No BYOK keys, and no BYOK provider fitting xlarge, stay 403 size_requires_byok
+    for (const [providerId, byok] of [
+      ["daytona", []],
+      ["luxor", []],
+      ["daytona", ["daytona"]],
+    ] as const) {
+      await expect(plan(providerId, [...byok])).rejects.toMatchObject({
+        data: { code: "size_requires_byok" },
+      });
+    }
+    // A BYOK Session pinned to a provider without a key is refused (403) before the size check
+    await expect(plan("luxor", ["boxd"])).rejects.toMatchObject({
+      data: { code: "forbidden" },
+    });
+    expect(await t.run((ctx) => ctx.db.query("sessions").take(1))).toEqual([]);
+  });
+
   it("launches a 120s real-provider demo session on the cheapest healthy provider and executes workspace commands", async () => {
     vi.useFakeTimers();
     const t = createKubikConvexTest();

@@ -11,6 +11,7 @@ import {
   type ProviderId,
   type ProviderRegistry,
   type ProviderUsageSummary,
+  type SandboxCreateSpec,
   type SandboxHandle,
   type SandboxProviderAdapter,
   type SessionSandboxHandle,
@@ -38,6 +39,7 @@ export interface MockProviderOptions {
   bootDelayMs?: number;
   execDelayMs?: number;
   fixedExecMs?: number;
+  onCreateSpec?: (spec: SandboxCreateSpec) => void;
   onCreateCreds?: (creds?: ProviderCredentials) => void;
   emittedStdoutLine?: string;
   detachedSteps?: number;
@@ -346,6 +348,7 @@ export function createMockProviderAdapter(
     configured: isConfigured,
     async create(spec, creds): Promise<SandboxHandle> {
       state.createCalls += 1;
+      opts.onCreateSpec?.(spec);
       opts.onCreateCreds?.(creds);
       if (!isConfigured(creds)) {
         throw new ProviderAdapterError(

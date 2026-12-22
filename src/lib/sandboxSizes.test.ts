@@ -1,0 +1,187 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildRunSizeItems,
+  buildSharedSizeItems,
+  describePreviewSize,
+  formatProviderSizeRange,
+  formatSubmitError,
+  raceLaneSizeBlockReason,
+  resolveSizeChoice,
+  sizeArgs,
+} from "./sandboxSizes";
+
+describe("Size select options", () => {
+  it("disables xlarge with a needs BYOK hint when no BYOK keys are set", () => {
+    const items = buildRunSizeItems(false);
+    expect(items.map((item) => item.value)).toEqual([
+      "default",
+      "small",
+      "medium",
+      "large",
+      "xlarge",
+    ]);
+    expect(
+      items.filter((item) => item.disabled).map((item) => item.value),
+    ).toEqual(["xlarge"]);
+    const xlarge = items.find((item) => item.value === "xlarge");
+    expect(xlarge?.label).toBe("xlarge (8 vCPU / 16 GB), needs BYOK");
+    expect(items[0]).toEqual({
+      label: "Default size",
+      value: "default",
+      disabled: false,
+    });
+    expect(items[1]?.label).toBe("small (1 vCPU / 2 GB)");
+  });
+
+  it("enables xlarge without the hint when BYOK keys are set", () => {
+    const items = buildRunSizeItems(true);
+    expect(items.every((item) => !item.disabled)).toBe(true);
+    expect(items.find((item) => item.value === "xlarge")?.label).toBe(
+      "xlarge (8 vCPU / 16 GB)",
+    );
+  });
+
+  it("caps Race and demo Session options at large", () => {
+    expect(buildSharedSizeItems().map((item) => item.value)).toEqual([
+      "default",
+      "small",
+      "medium",
+      "large",
+    ]);
+  });
+
+  it("falls back to default when the chosen size is disabled", () => {
+    expect(resolveSizeChoice("xlarge", buildRunSizeItems(false))).toBe(
+      "default",
+    );
+    expect(resolveSizeChoice("xlarge", buildRunSizeItems(true))).toBe("xlarge");
+    expect(resolveSizeChoice("medium", buildRunSizeItems(false))).toBe(
+      "medium",
+    );
+  });
+
+  it("sends no size for Default", () => {
+    expect(sizeArgs("default")).toEqual({});
+    expect("size" in sizeArgs("default")).toBe(false);
+    expect(sizeArgs("large")).toEqual({ size: "large" });
+  });
+});
+
+describe("Race lanes by size", () => {
+  it("keeps every Provider enabled at the default size", () => {
+    for (const id of [
+      "daytona",
+      "blaxel",
+      "instabox",
+      "boxd",
+      "luxor",
+    ] as const) {
+      expect(raceLaneSizeBlockReason(id, undefined)).toBeNull();
+    }
+  });
+
+  it("disables Providers without an entry for the chosen size, with the reason", () => {
+    expect(raceLaneSizeBlockReason("blaxel", "large")).toBe("no large size");
+    expect(raceLaneSizeBlockReason("daytona", "large")).toBeNull();
+    expect(raceLaneSizeBlockReason("blaxel", "medium")).toBeNull();
+    expect(raceLaneSizeBlockReason("daytona", "xlarge")).toBe("no xlarge size");
+    expect(raceLaneSizeBlockReason("boxd", "xlarge")).toBeNull();
+  });
+});
+
+describe("Provider size ranges", () => {
+  it("shows the smallest to largest entry in vCPU/GB", () => {
+    expect(formatProviderSizeRange("luxor")).toBe("1/2 – 8/16");
+    expect(formatProviderSizeRange("boxd")).toBe("1/4 – 8/32");
+    expect(formatProviderSizeRange("daytona")).toBe("2/4 – 4/8");
+    expect(formatProviderSizeRange("blaxel")).toBe("1/2 – 2/4");
+  });
+
+  it("collapses a fixed size to one value", () => {
+    expect(formatProviderSizeRange("instabox")).toBe("4/8");
+  });
+});
+
+describe("Route Preview size", () => {
+  it("shows the size given and the hourly price at that size", () => {
+    expect(
+      describePreviewSize({
+        providerId: "boxd",
+        size: "large",
+        resources: { vcpu: 4, memoryGb: 16 },
+      }),
+    ).toBe("large · 4 vCPU / 16 GB · $0.4120/hr");
+  });
+
+  it("uses the default entry price when no size is chosen", () => {
+    expect(
+      describePreviewSize({
+        providerId: "daytona",
+        resources: { vcpu: 1, memoryGb: 1 },
+      }),
+    ).toBe("1 vCPU / 1 GB · $0.0666/hr");
+  });
+
+  it("returns null without a route", () => {
+    expect(
+      describePreviewSize({ providerId: null, size: "large", resources: null }),
+    ).toBeNull();
+  });
+});
+
+describe("Size error messages", () => {
+  it("explains size_unsupported with the sizes each Provider offers", () => {
+    const error = Object.assign(new Error("[CONVEX] Server Error"), {
+      data: {
+        code: "size_unsupported",
+        message: 'No configured providers support size "xlarge"',
+        details: {
+          size: "xlarge",
+          providers: [
+            { id: "daytona", sizes: ["small", "medium", "large"] },
+            { id: "blaxel", sizes: [] },
+          ],
+        },
+      },
+    });
+    expect(formatSubmitError(error, "Failed to submit run.")).toBe(
+      "The xlarge size isn't available here. Sizes by Provider: Daytona: small, medium, large; Blaxel: default only. Pick another size or Provider.",
+    );
+  });
+
+  it("explains size_unsupported when no Provider is configured", () => {
+    const error = {
+      data: {
+        code: "size_unsupported",
+        details: { size: "large", providers: [] },
+      },
+    };
+    expect(formatSubmitError(error, "Failed")).toBe(
+      "No configured Provider offers the large size. Pick another size.",
+    );
+  });
+
+  it("explains size_requires_byok and names the Providers that offer xlarge", () => {
+    const error = {
+      data: {
+        code: "size_requires_byok",
+        message:
+          'Sandbox size "xlarge" requires BYOK credentials on the website',
+      },
+    };
+    expect(formatSubmitError(error, "Failed")).toBe(
+      "The xlarge size needs your own Provider keys on the website. Add BYOK keys for Boxd or Luxor, or pick large or smaller.",
+    );
+  });
+
+  it("falls back to the structured message, then the error message", () => {
+    expect(
+      formatSubmitError(
+        { data: { code: "rate_limited", message: "Too many runs" } },
+        "Failed",
+      ),
+    ).toBe("Too many runs");
+    expect(formatSubmitError(new Error("boom"), "Failed")).toBe("boom");
+    expect(formatSubmitError("nope", "Failed")).toBe("Failed");
+  });
+});

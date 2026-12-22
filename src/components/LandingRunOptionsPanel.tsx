@@ -1,5 +1,7 @@
 import { KeyRoundIcon } from "lucide-react";
+import type { Doc } from "../../convex/_generated/dataModel";
 import type { ProviderSelection } from "@/components/QuickRunBar";
+import { SandboxSizeSelect } from "@/components/SandboxSizeSelect";
 import {
   Select,
   SelectContent,
@@ -14,6 +16,14 @@ import {
   type PresetRuntime,
 } from "@/lib/presets";
 import { formatUsd } from "@/lib/runDisplay";
+import {
+  buildRunSizeItems,
+  describePreviewSize,
+  type SandboxSize,
+  type SizeChoice,
+} from "@/lib/sandboxSizes";
+
+type ProviderId = Doc<"providers">["providerId"];
 
 const RUNTIMES: ReadonlyArray<PresetRuntime> = ["bash", "python", "node"];
 
@@ -28,11 +38,15 @@ export interface LandingRunOptionsPanelProps {
   runtime: PresetRuntime;
   selectedTarget: ProviderSelection;
   selectItems: Array<LandingRunOptionsSelectItem>;
+  selectedSize: SizeChoice;
+  hasByok: boolean;
   providersReady: boolean;
   routePreview:
     | {
-        providerId: string | null;
+        providerId: ProviderId | null;
         reason: string;
+        size?: SandboxSize;
+        resources: { vcpu: number; memoryGb: number } | null;
         expectedBootMs: number;
         estimatedCostUsd: number;
       }
@@ -40,26 +54,32 @@ export interface LandingRunOptionsPanelProps {
   byokProviders: ReadonlyArray<string>;
   onSelectPreset: (preset: CommandPreset) => void;
   onSelectTarget: (target: ProviderSelection) => void;
+  onSelectSize: (size: SizeChoice) => void;
   onSelectRuntime: (runtime: PresetRuntime) => void;
   onOpenByok: () => void;
   onPrefetchByok?: () => void;
 }
 
-/** Lazy-loaded hero options drawer containing presets, provider pin selector, runtime, and BYOK trigger. */
+/** Lazy-loaded hero options drawer containing presets, provider pin selector, Sandbox Size, runtime, and BYOK trigger. */
 export function LandingRunOptionsPanel({
   command,
   runtime,
   selectedTarget,
   selectItems,
+  selectedSize,
+  hasByok,
   providersReady,
   routePreview,
   byokProviders,
   onSelectPreset,
   onSelectTarget,
+  onSelectSize,
   onSelectRuntime,
   onOpenByok,
   onPrefetchByok,
 }: LandingRunOptionsPanelProps) {
+  const sizeItems = buildRunSizeItems(hasByok);
+  const previewSize = routePreview ? describePreviewSize(routePreview) : null;
   return (
     <div
       role="region"
@@ -97,6 +117,19 @@ export function LandingRunOptionsPanel({
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="flex flex-col gap-1.5">
           <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">
+            Sandbox Size
+          </span>
+          <SandboxSizeSelect
+            items={sizeItems}
+            value={selectedSize}
+            onValueChange={onSelectSize}
+            ariaLabel="Select Sandbox Size"
+            triggerClassName="rounded-[6px] border-[var(--core-line)]"
+          />
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">
             Provider pin
           </span>
           <Select
@@ -131,12 +164,12 @@ export function LandingRunOptionsPanel({
           </Select>
         </div>
 
-        <div className="flex flex-col gap-1.5">
+        <div className="flex flex-col gap-1.5 sm:col-span-2">
           <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">
             Runtime
           </span>
           <div
-            className="core-segment"
+            className="core-segment [&>button]:flex-1"
             role="group"
             aria-label="Command runtime"
           >
@@ -162,6 +195,7 @@ export function LandingRunOptionsPanel({
             <span>
               {routePreview.reason} · Boot ~{routePreview.expectedBootMs}ms ·{" "}
               {formatUsd(routePreview.estimatedCostUsd)}
+              {previewSize ? ` · ${previewSize}` : ""}
             </span>
           ) : routePreview ? (
             <span style={{ color: "var(--status-err)" }}>

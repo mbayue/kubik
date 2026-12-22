@@ -37,6 +37,28 @@ export function formatToolError(
       message = `Rate or concurrency limit reached: ${base}.${waitHint}`;
     } else if (error.code === "provider_setup_error") {
       message = `Provider setup error: ${base}. Verify Provider credentials/configuration via kubik_list_providers (setup errors do not fail over automatically).`;
+    } else if (error.code === "size_unsupported") {
+      const providers = Array.isArray(error.details?.providers)
+        ? (
+            error.details.providers as Array<{
+              id?: unknown;
+              sizes?: unknown;
+            }>
+          )
+            .filter(
+              (item): item is { id: string; sizes?: unknown } =>
+                typeof item?.id === "string",
+            )
+            .map((item) => {
+              const sizes = Array.isArray(item.sizes)
+                ? item.sizes.filter((s): s is string => typeof s === "string")
+                : [];
+              return `${item.id}=[${sizes.join(", ") || "none"}]`;
+            })
+        : [];
+      const supportedSuffix =
+        providers.length > 0 ? ` (supported: ${providers.join("; ")})` : "";
+      message = `Sandbox Size unsupported: ${base}${supportedSuffix}. Call kubik_list_providers to inspect sizes and prices.`;
     } else if (
       error.code === "no_eligible_provider" ||
       error.code === "no_provider" ||

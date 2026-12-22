@@ -38,33 +38,43 @@ export const seedProviders = internalMutation({
         .query("providers")
         .withIndex("by_providerId", (q) => q.eq("providerId", descriptor.id))
         .first();
+      // Catalog-owned fields are refreshed on every seed so stored rows never
+      // drift from the code catalog that charged cost is computed from.
+      const catalogFields = {
+        name: descriptor.name,
+        kind: descriptor.kind,
+        billingModel: descriptor.pricing.billingModel,
+        hourlyUsd: descriptor.sizeTable.default.hourlyUsd,
+        vcpuHourUsd: descriptor.pricing.vcpuHourUsd,
+        gbHourUsd: descriptor.pricing.gbHourUsd,
+        defaultVcpu: descriptor.sizeTable.default.vcpu,
+        defaultMemoryGb: descriptor.sizeTable.default.memoryGb,
+        capabilities: [...descriptor.capabilities],
+      };
       if (existing) {
         if (existing.status === "unconfigured" && isConfigured) {
           await ctx.db.patch("providers", existing._id, {
+            ...catalogFields,
             status: "healthy",
           });
         } else if (existing.status !== "unconfigured" && !isConfigured) {
           await ctx.db.patch("providers", existing._id, {
+            ...catalogFields,
             status: "unconfigured",
             consecutiveInfraFailures: 0,
             inCooldown: false,
             cooldownUntil: null,
           });
+        } else {
+          await ctx.db.patch("providers", existing._id, catalogFields);
         }
         continue;
       }
 
       await ctx.db.insert("providers", {
         providerId: descriptor.id,
-        name: descriptor.name,
-        kind: descriptor.kind,
+        ...catalogFields,
         status: isConfigured ? "healthy" : "unconfigured",
-        billingModel: descriptor.pricing.billingModel,
-        hourlyUsd: descriptor.pricing.hourlyUsd,
-        vcpuHourUsd: descriptor.pricing.vcpuHourUsd,
-        gbHourUsd: descriptor.pricing.gbHourUsd,
-        defaultVcpu: descriptor.defaultSize.vcpu,
-        defaultMemoryGb: descriptor.defaultSize.memoryGb,
         medianBootMs: descriptor.baselineBootMs,
         medianExecMs: descriptor.baselineExecMs,
         activeLeases: 0,
@@ -73,7 +83,6 @@ export const seedProviders = internalMutation({
         cooldownUntil: null,
         faultMode: "none",
         faultSlowBootMs: DEFAULT_SLOW_BOOT_MS,
-        capabilities: [...descriptor.capabilities],
       });
     }
 

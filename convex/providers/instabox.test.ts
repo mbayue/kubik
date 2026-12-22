@@ -118,6 +118,147 @@ describe("InstaBox adapter (Phase 2 Ticket 01)", () => {
     expect(sandboxKill).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps InstaBox's fixed resources when Run or Session receives a size entry", async () => {
+    const sizes = [
+      {
+        vcpu: 4,
+        memoryGb: 8,
+        hourlyUsd: 0.034,
+        probedAt: "2026-12-21",
+      },
+      {
+        vcpu: 4,
+        memoryGb: 8,
+        hourlyUsd: 0.034,
+        probedAt: "2026-12-21",
+      },
+      {
+        vcpu: 4,
+        memoryGb: 8,
+        hourlyUsd: 0.034,
+        probedAt: "2026-12-21",
+      },
+    ];
+    const sandbox: InstaboxSandboxLike = {
+      sandboxId: "m_instabox_sized",
+      commands: {
+        run: vi.fn(async () => ({
+          stdout: "",
+          stderr: "",
+          exitCode: 0,
+          timedOut: false,
+        })),
+      },
+      kill: vi.fn(async () => true),
+    };
+    const createMachineMock = vi.fn(
+      async (_payload: InstaboxCreateMachinePayload) => ({
+        id: "op_sized",
+        machineId: "m_instabox_sized",
+        state: "succeeded" as const,
+      }),
+    );
+    const client: InstaboxClientLike = {
+      createMachine: createMachineMock,
+      getOperation: vi.fn(async () => ({
+        id: "op_sized",
+        machineId: "m_instabox_sized",
+        state: "succeeded" as const,
+      })),
+      connectSandbox: vi.fn(async () => sandbox),
+      createSandboxFallback: vi.fn(),
+      killById: vi.fn(async () => true),
+    };
+    const adapter = createInstaboxAdapter(async () => client);
+    const creds = { instaboxApiKey: "ibk_test" };
+
+    for (const size of sizes) {
+      await adapter.create(
+        { runId: "run_sized", attemptNumber: 1, timeoutSeconds: 30, size },
+        creds,
+      );
+      expect(createMachineMock.mock.calls.at(-1)?.[0]).not.toHaveProperty(
+        "size",
+      );
+
+      await adapter.createSessionSandbox!(
+        {
+          sessionId: "sess_sized",
+          ttlSeconds: 3600,
+          maxTtlSeconds: 14400,
+          attemptNumber: 1,
+          size,
+        },
+        creds,
+      );
+      expect(createMachineMock.mock.calls.at(-1)?.[0]).not.toHaveProperty(
+        "size",
+      );
+    }
+
+    await adapter.create(
+      { runId: "run_default", attemptNumber: 1, timeoutSeconds: 30 },
+      creds,
+    );
+    expect(createMachineMock.mock.calls.at(-1)?.[0]).not.toHaveProperty("size");
+    await adapter.createSessionSandbox!(
+      {
+        sessionId: "sess_default",
+        ttlSeconds: 3600,
+        maxTtlSeconds: 14400,
+        attemptNumber: 1,
+      },
+      creds,
+    );
+    expect(createMachineMock.mock.calls.at(-1)?.[0]).not.toHaveProperty("size");
+  });
+
+  it("keeps create errors unchanged with a size, since InstaBox sends no size", async () => {
+    const createMachineMock = vi.fn(async () => {
+      throw Object.assign(
+        new Error("size is not allowed by the current plan"),
+        {
+          status: 400,
+          code: "spec_not_allowed",
+        },
+      );
+    });
+    const client: InstaboxClientLike = {
+      createMachine: createMachineMock,
+      getOperation: vi.fn(),
+      connectSandbox: vi.fn(),
+      createSandboxFallback: vi.fn(),
+      killById: vi.fn(async () => true),
+    };
+    const adapter = createInstaboxAdapter(async () => client);
+    const size = {
+      vcpu: 4,
+      memoryGb: 8,
+      hourlyUsd: 0.034,
+      probedAt: "2026-12-21",
+    };
+    const creds = { instaboxApiKey: "ibk_test" };
+
+    await expect(
+      adapter.create(
+        { runId: "run_rejected", attemptNumber: 1, timeoutSeconds: 30, size },
+        creds,
+      ),
+    ).rejects.toMatchObject({ failureClass: "setup", status: 400 });
+    await expect(
+      adapter.createSessionSandbox!(
+        {
+          sessionId: "sess_rejected",
+          ttlSeconds: 3600,
+          maxTtlSeconds: 14400,
+          attemptNumber: 1,
+          size,
+        },
+        creds,
+      ),
+    ).rejects.toMatchObject({ failureClass: "setup", status: 400 });
+  });
+
   it("falls back to Sandbox.create on 400 unknown_field and cleans up partial VM if connect fails", async () => {
     const killById = vi.fn(async () => true);
     const fallbackMock = vi.fn(async () => ({

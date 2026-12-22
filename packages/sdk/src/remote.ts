@@ -22,7 +22,19 @@ import {
   DEFAULT_RETRY_BASE_DELAY_MS,
   DEFAULT_RETRY_MAX_DELAY_MS,
 } from "./transport.js";
-import type { CloseAllResult, RemoteKubikClientOptions } from "./types.js";
+import {
+  SANDBOX_SIZE_MINIMUMS,
+  SANDBOX_SIZES,
+  type CloseAllResult,
+  type ImageKind,
+  type ProviderSizeTable,
+  type ProviderSupportedSizes,
+  type RemoteKubikClientOptions,
+  type SandboxResources,
+  type SandboxSize,
+  type SizeTableEntry,
+  type SizeUnsupportedDetails,
+} from "./types.js";
 
 export type {
   AttemptInfo,
@@ -92,6 +104,17 @@ export type {
 } from "./sessionTypes.js";
 
 export { createAbortError, isAbortError, KubikError, type KubikErrorEnvelope };
+export {
+  SANDBOX_SIZE_MINIMUMS,
+  SANDBOX_SIZES,
+  type ImageKind,
+  type ProviderSizeTable,
+  type ProviderSupportedSizes,
+  type SandboxResources,
+  type SandboxSize,
+  type SizeTableEntry,
+  type SizeUnsupportedDetails,
+};
 export {
   DEFAULT_MAX_CONSECUTIVE_POLL_FAILURES,
   DEFAULT_MAX_RETRIES,

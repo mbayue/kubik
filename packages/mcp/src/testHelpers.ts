@@ -2,6 +2,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import {
   KubikError,
+  PROVIDER_CATALOG,
   type CloseAllResult,
   type KillRunResult,
   type KubikClient,
@@ -56,19 +57,23 @@ export async function connectTestClient(
 export function makeProviderInfo(
   overrides: Partial<ProviderInfo> = {},
 ): ProviderInfo {
+  const providerId = overrides.providerId ?? "daytona";
+  const descriptor =
+    PROVIDER_CATALOG.find((item) => item.id === providerId) ??
+    PROVIDER_CATALOG[0];
   return {
-    _id: "prov_daytona",
+    _id: `prov_${providerId}`,
     _creationTime: 1_700_000_000_000,
-    providerId: "daytona",
-    name: "Daytona",
+    providerId,
+    name: descriptor.name,
     kind: "real",
     status: "healthy",
-    billingModel: "allocated",
-    hourlyUsd: 0.0666,
-    vcpuHourUsd: 0.0504,
-    gbHourUsd: 0.0162,
-    defaultVcpu: 1,
-    defaultMemoryGb: 1,
+    billingModel: descriptor.pricing.billingModel,
+    hourlyUsd: descriptor.sizeTable.default.hourlyUsd,
+    vcpuHourUsd: descriptor.pricing.vcpuHourUsd,
+    gbHourUsd: descriptor.pricing.gbHourUsd,
+    defaultVcpu: descriptor.sizeTable.default.vcpu,
+    defaultMemoryGb: descriptor.sizeTable.default.memoryGb,
     medianBootMs: 420,
     medianExecMs: 85,
     activeLeases: 0,
@@ -76,7 +81,9 @@ export function makeProviderInfo(
     inCooldown: false,
     cooldownUntil: null,
     faultMode: "none",
-    capabilities: ["ports", "pause", "custom-image", "background"],
+    capabilities: [...descriptor.capabilities],
+    imageKind: descriptor.imageKind,
+    sizeTable: descriptor.sizeTable,
     ...overrides,
   };
 }

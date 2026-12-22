@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "./_generated/api";
-import { MAX_SESSION_TRANSFER_BYTES } from "./guardrails";
+import {
+  MAX_SESSION_TRANSFER_BYTES,
+  recordRealSessionSpend,
+} from "./guardrails";
 import type {
   ProviderRegistry,
   SessionSandboxHandle,
@@ -12,6 +15,7 @@ import {
 } from "./providers/registry";
 import {
   createKubikConvexTest,
+  createMockProviderAdapter,
   createMockProviderRegistry,
 } from "./test.setup";
 
@@ -32,6 +36,145 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
   afterEach(() => {
     resetProviderRegistryForTests();
     vi.useRealTimers();
+  });
+
+  it("creates sized Sessions, returns resources, and checks size on idempotent retries", async () => {
+    const boxd = createMockProviderAdapter("boxd");
+    const create = vi.spyOn(boxd.adapter, "createSessionSandbox");
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["boxd", "blaxel"],
+        adapters: { boxd: boxd.adapter },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "sized-session-client",
+    });
+    const post = (provider: string, size?: string) =>
+      t.fetch("/v1/sessions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${rawKey}`,
+          "Content-Type": "application/json",
+          "Idempotency-Key": "sized-session",
+        },
+        body: JSON.stringify({ provider, size, ttlSeconds: 600 }),
+      });
+
+    const invalid = await post("boxd", "giant");
+    expect(invalid.status).toBe(400);
+    expect((await invalid.json()).error.code).toBe("bad_request");
+    const unsupported = await post("blaxel", "large");
+    expect(unsupported.status).toBe(422);
+    expect((await unsupported.json()).error).toMatchObject({
+      code: "size_unsupported",
+      details: {
+        size: "large",
+        providers: expect.arrayContaining([
+          { id: "blaxel", sizes: ["small", "medium"] },
+        ]),
+      },
+    });
+
+    const accepted = await post("boxd", "xlarge");
+    expect(accepted.status).toBe(201);
+    const { session } = await accepted.json();
+    expect(session).toMatchObject({
+      size: "xlarge",
+      resources: { vcpu: 8, memoryGb: 32 },
+    });
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        size: expect.objectContaining({ vcpu: 8, memoryGb: 32 }),
+      }),
+      undefined,
+    );
+
+    const retry = await post("boxd", "xlarge");
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toMatchObject({
+      deduplicated: true,
+      session: {
+        _id: session._id,
+        size: "xlarge",
+        resources: session.resources,
+      },
+    });
+    for (const size of ["large", undefined]) {
+      const conflict = await post("boxd", size);
+      expect(conflict.status).toBe(409);
+      expect((await conflict.json()).error.code).toBe("idempotency_conflict");
+    }
+    expect(boxd.sessionCreateCalls).toBe(1);
+  });
+
+  it("checks only the added TTL at the actual size price before provider renewal and exempts BYOK", async () => {
+    vi.useFakeTimers();
+    const boxd = createMockProviderAdapter("boxd");
+    const connect = vi.spyOn(boxd.adapter, "connectSessionSandbox");
+    setProviderRegistryForTests(createHttpTestRegistry({ boxd: boxd.adapter }));
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "sized-session-renewal",
+    });
+    const sharedHeaders = {
+      Authorization: `Bearer ${rawKey}`,
+      "Content-Type": "application/json",
+    };
+    const byokHeaders = {
+      ...sharedHeaders,
+      "X-Kubik-Boxd-Key": "boxd-request-test-key",
+    };
+    const create = (headers: Record<string, string>, ttlSeconds: number) =>
+      t.fetch("/v1/sessions", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ provider: "boxd", size: "large", ttlSeconds }),
+      });
+    const renew = (id: string, ttlSeconds: number, headers = sharedHeaders) =>
+      t.fetch(`/v1/sessions/${id}/renew`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ ttlSeconds }),
+      });
+
+    const original = await create(sharedHeaders, 600);
+    expect(original.status).toBe(201);
+    const { session } = await original.json();
+    await t.run((ctx) =>
+      recordRealSessionSpend(ctx, { costUsd: 4.9, now: Date.now() }),
+    );
+
+    // The 600 added seconds cost $0.069. The full 1200s would cost $0.137.
+    const accepted = await renew(session._id, 1200);
+    expect(accepted.status).toBe(200);
+    expect((await accepted.json()).ttlSeconds).toBe(1200);
+
+    // The next 1200s cost $0.137 at large, or $0.069 at the default size.
+    const rejected = await renew(session._id, 2400);
+    expect(rejected.status).toBe(429);
+    expect((await rejected.json()).error).toMatchObject({
+      code: "budget_exceeded",
+      details: { retryAfterMs: expect.any(Number) },
+    });
+    expect(connect).toHaveBeenCalledTimes(1);
+    const detail = await t.fetch(`/v1/sessions/${session._id}`, {
+      headers: sharedHeaders,
+    });
+    expect((await detail.json()).session.ttlSeconds).toBe(1200);
+
+    const shared = await create(sharedHeaders, 3600);
+    expect(shared.status).toBe(429);
+    expect((await shared.json()).error.code).toBe("budget_exceeded");
+    expect(boxd.sessionCreateCalls).toBe(1);
+    const byok = await create(byokHeaders, 3600);
+    expect(byok.status).toBe(201);
+    const { session: ownSession } = await byok.json();
+    expect(ownSession.isByok).toBe(true);
+    expect((await renew(ownSession._id, 7200, byokHeaders)).status).toBe(200);
   });
 
   it("handles CORS preflight (including PUT + X-Kubik-*), enforces scopes (sessions:demo vs sessions), and supports stateless BYOK without DB persistence", async () => {

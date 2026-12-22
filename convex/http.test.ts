@@ -82,6 +82,20 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     expect(okResp.status).toBe(200);
     const okBody = await okResp.json();
     expect(okBody.providers).toHaveLength(5);
+    const daytonaProvider = okBody.providers.find(
+      (item: { providerId: string }) => item.providerId === "daytona",
+    );
+    expect(daytonaProvider).toMatchObject({
+      imageKind: "none",
+      sizeTable: {
+        default: { vcpu: 1, memoryGb: 1, hourlyUsd: 0.0666 },
+        sizes: {
+          small: { vcpu: 2, memoryGb: 4, hourlyUsd: 0.1656 },
+          medium: { vcpu: 2, memoryGb: 4, hourlyUsd: 0.1656 },
+          large: { vcpu: 4, memoryGb: 8, hourlyUsd: 0.3312 },
+        },
+      },
+    });
 
     // Revoking immediately rejects subsequent requests.
     await t.mutation(api.apiKeys.revokeApiKey, {
@@ -183,6 +197,65 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     });
     expect(notFound.status).toBe(404);
     expect((await notFound.json()).error.code).toBe("not_found");
+  });
+
+  it("validates Race sizes and allows API-key Races above the website limit", async () => {
+    setProviderRegistryForTests(
+      createMockProviderRegistry({ configured: ["boxd", "luxor", "instabox"] }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(api.apiKeys.createApiKey, {
+      name: "sized-race-client",
+      ownerSecret: TEST_OWNER_SECRET,
+    });
+    const headers = {
+      Authorization: `Bearer ${rawKey}`,
+      "Content-Type": "application/json",
+    };
+    const submit = (size: string, providers: string[]) =>
+      t.fetch("/v1/races", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ command: "uname -a", size, providers }),
+      });
+
+    const invalid = await submit("giant", ["boxd", "luxor"]);
+    expect(invalid.status).toBe(400);
+    expect((await invalid.json()).error.code).toBe("bad_request");
+
+    const unsupported = await submit("xlarge", ["boxd", "instabox"]);
+    expect(unsupported.status).toBe(422);
+    expect((await unsupported.json()).error).toMatchObject({
+      code: "size_unsupported",
+      details: {
+        size: "xlarge",
+        providers: [
+          { id: "boxd", sizes: ["small", "medium", "large", "xlarge"] },
+          { id: "instabox", sizes: ["small", "medium", "large"] },
+          { id: "luxor", sizes: ["small", "medium", "large", "xlarge"] },
+        ],
+      },
+    });
+
+    const accepted = await submit("xlarge", ["boxd", "luxor"]);
+    expect(accepted.status).toBe(202);
+    const { raceId } = await accepted.json();
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const response = await t.fetch(`/v1/races/${raceId}`, { headers });
+    expect(response.status).toBe(200);
+    const detail = await response.json();
+    expect(detail.race.size).toBe("xlarge");
+    expect(detail.lanes.map((lane: { run: unknown }) => lane.run)).toEqual([
+      expect.objectContaining({
+        size: "xlarge",
+        resources: { vcpu: 8, memoryGb: 32 },
+      }),
+      expect.objectContaining({
+        size: "xlarge",
+        resources: { vcpu: 8, memoryGb: 16 },
+      }),
+    ]);
   });
 
   it("supports POST /v1/races with Idempotency-Key deduplication, GET /v1/races/:id, and uniform error envelopes", async () => {
@@ -420,5 +493,262 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
         mutableEnv.NEBIUS_API_KEY = originalNebiusKey;
       }
     }
+  });
+
+  it("supports sized Runs and Route Preview over HTTP, validates unknown sizes, returns 422 size_unsupported and 409 idempotency_conflict, and allows xlarge for API keys", async () => {
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["blaxel", "instabox"],
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(api.apiKeys.createApiKey, {
+      name: "sized-http-client",
+      ownerSecret: TEST_OWNER_SECRET,
+    });
+    const authHeaders = {
+      Authorization: `Bearer ${rawKey}`,
+      "Content-Type": "application/json",
+    };
+
+    // 400 on unknown size for both /v1/route-preview and /v1/runs
+    const badPreviewSize = await t.fetch("/v1/route-preview", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ size: "giant" }),
+    });
+    expect(badPreviewSize.status).toBe(400);
+    expect((await badPreviewSize.json()).error.code).toBe("bad_request");
+
+    const badRunSize = await t.fetch("/v1/runs", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ command: "uname -a", size: "mega", wait: false }),
+    });
+    expect(badRunSize.status).toBe(400);
+    expect((await badRunSize.json()).error.code).toBe("bad_request");
+
+    // Route Preview with size filters out blaxel and returns instabox's large resources & price
+    const largePreviewRes = await t.fetch("/v1/route-preview", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        size: "large",
+        policy: "fastest",
+        expectedSeconds: 3600,
+      }),
+    });
+    expect(largePreviewRes.status).toBe(200);
+    const largePreview = await largePreviewRes.json();
+    expect(largePreview.providerId).toBe("instabox");
+    expect(largePreview.size).toBe("large");
+    expect(largePreview.resources).toEqual({ vcpu: 4, memoryGb: 8 });
+    expect(largePreview.estimatedCostUsd).toBe(0.034);
+    expect(largePreview.candidates).toEqual([
+      expect.objectContaining({
+        providerId: "instabox",
+        resources: { vcpu: 4, memoryGb: 8 },
+      }),
+    ]);
+
+    // 422 size_unsupported (unpinned) when no configured provider supports xlarge
+    const unpinnedUnsupported = await t.fetch("/v1/runs", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        command: "uname -a",
+        size: "xlarge",
+        wait: false,
+      }),
+    });
+    expect(unpinnedUnsupported.status).toBe(422);
+    const unpinnedBody = await unpinnedUnsupported.json();
+    expect(unpinnedBody.error).toMatchObject({
+      code: "size_unsupported",
+      retryable: false,
+      details: {
+        size: "xlarge",
+        providers: [
+          { id: "blaxel", sizes: ["small", "medium"] },
+          { id: "instabox", sizes: ["small", "medium", "large"] },
+        ],
+      },
+    });
+
+    // 422 size_unsupported (pinned) when pinned provider doesn't support large
+    const pinnedUnsupported = await t.fetch("/v1/runs", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        command: "uname -a",
+        provider: "blaxel",
+        size: "large",
+        wait: false,
+      }),
+    });
+    expect(pinnedUnsupported.status).toBe(422);
+    const pinnedBody = await pinnedUnsupported.json();
+    expect(pinnedBody.error).toMatchObject({
+      code: "size_unsupported",
+      retryable: false,
+      details: {
+        size: "large",
+        providers: [
+          { id: "blaxel", sizes: ["small", "medium"] },
+          { id: "instabox", sizes: ["small", "medium", "large"] },
+        ],
+      },
+    });
+
+    // Sized Run accepted, stored, and returned with size & resources + idempotency conflict check
+    const idemHeaders = {
+      ...authHeaders,
+      "Idempotency-Key": "idem-sized-run-1",
+    };
+    const createLarge = await t.fetch("/v1/runs", {
+      method: "POST",
+      headers: idemHeaders,
+      body: JSON.stringify({
+        command: "uname -a",
+        size: "large",
+        wait: false,
+      }),
+    });
+    expect(createLarge.status).toBe(202);
+    const createdLarge = await createLarge.json();
+    expect(createdLarge.deduplicated).toBe(false);
+
+    // Same key + same size deduplicates
+    const retrySameSize = await t.fetch("/v1/runs", {
+      method: "POST",
+      headers: idemHeaders,
+      body: JSON.stringify({
+        command: "uname -a",
+        size: "large",
+        wait: false,
+      }),
+    });
+    expect(retrySameSize.status).toBe(202);
+    const retrySameBody = await retrySameSize.json();
+    expect(retrySameBody.deduplicated).toBe(true);
+    expect(retrySameBody.runId).toBe(createdLarge.runId);
+
+    // Same key + different size returns 409 idempotency_conflict
+    const conflictDifferentSize = await t.fetch("/v1/runs", {
+      method: "POST",
+      headers: idemHeaders,
+      body: JSON.stringify({
+        command: "uname -a",
+        size: "small",
+        wait: false,
+      }),
+    });
+    expect(conflictDifferentSize.status).toBe(409);
+    expect((await conflictDifferentSize.json()).error.code).toBe(
+      "idempotency_conflict",
+    );
+
+    // Same key + omitted size when stored run had size returns 409 idempotency_conflict
+    const conflictOmittedSize = await t.fetch("/v1/runs", {
+      method: "POST",
+      headers: idemHeaders,
+      body: JSON.stringify({
+        command: "uname -a",
+        wait: false,
+      }),
+    });
+    expect(conflictOmittedSize.status).toBe(409);
+    expect((await conflictOmittedSize.json()).error.code).toBe(
+      "idempotency_conflict",
+    );
+
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    const detailRes = await t.fetch(`/v1/runs/${createdLarge.runId}`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${rawKey}` },
+    });
+    expect(detailRes.status).toBe(200);
+    const detail = await detailRes.json();
+    expect(detail.run.status).toBe("succeeded");
+    expect(detail.run.size).toBe("large");
+    expect(detail.run.resources).toEqual({ vcpu: 4, memoryGb: 8 });
+    expect(detail.attempts[0].resources).toEqual({ vcpu: 4, memoryGb: 8 });
+
+    // Unsized idempotent run + retry with size -> 409 idempotency_conflict
+    const unsizedIdemHeaders = {
+      ...authHeaders,
+      "Idempotency-Key": "idem-unsized-run-1",
+    };
+    const createUnsized = await t.fetch("/v1/runs", {
+      method: "POST",
+      headers: unsizedIdemHeaders,
+      body: JSON.stringify({ command: "uname -a", wait: false }),
+    });
+    expect(createUnsized.status).toBe(202);
+    const conflictAddedSize = await t.fetch("/v1/runs", {
+      method: "POST",
+      headers: unsizedIdemHeaders,
+      body: JSON.stringify({ command: "uname -a", size: "small", wait: false }),
+    });
+    expect(conflictAddedSize.status).toBe(409);
+    expect((await conflictAddedSize.json()).error.code).toBe(
+      "idempotency_conflict",
+    );
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    // API-key Runs and Route Preview accept xlarge (no size_requires_byok)
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["boxd", "luxor"],
+      }),
+    );
+    await t.mutation(internal.providers.seedProviders, {});
+
+    const xlargePreviewRes = await t.fetch("/v1/route-preview", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        size: "xlarge",
+        policy: "cheapest",
+        expectedSeconds: 3600,
+      }),
+    });
+    expect(xlargePreviewRes.status).toBe(200);
+    const xlargePreview = await xlargePreviewRes.json();
+    expect(xlargePreview.providerId).toBe("luxor");
+    expect(xlargePreview.size).toBe("xlarge");
+    expect(xlargePreview.resources).toEqual({ vcpu: 8, memoryGb: 16 });
+    expect(xlargePreview.estimatedCostUsd).toBe(0.6624);
+
+    const xlargeRunRes = await t.fetch("/v1/runs", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        command: "uname -a",
+        policy: "cheapest",
+        size: "xlarge",
+        wait: false,
+      }),
+    });
+    expect(xlargeRunRes.status).toBe(202);
+    const xlargeCreated = await xlargeRunRes.json();
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    const xlargeDetailRes = await t.fetch(`/v1/runs/${xlargeCreated.runId}`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${rawKey}` },
+    });
+    expect(xlargeDetailRes.status).toBe(200);
+    const xlargeDetail = await xlargeDetailRes.json();
+    expect(xlargeDetail.run.status).toBe("succeeded");
+    expect(xlargeDetail.run.selectedProvider).toBe("luxor");
+    expect(xlargeDetail.run.size).toBe("xlarge");
+    expect(xlargeDetail.run.resources).toEqual({ vcpu: 8, memoryGb: 16 });
+    expect(xlargeDetail.attempts[0].resources).toEqual({
+      vcpu: 8,
+      memoryGb: 16,
+    });
   });
 });

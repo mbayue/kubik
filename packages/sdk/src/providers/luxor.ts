@@ -1,6 +1,7 @@
 import {
   assertRemoteByteCountWithinLimit,
   ProviderAdapterError,
+  reclassifySizeRejection,
   type DetachedPollOptions,
   type DetachedPollResult,
   type DetachedStartResult,
@@ -12,6 +13,7 @@ import {
   type SandboxCreateSpec,
   type SandboxHandle,
   type SandboxProviderAdapter,
+  type SizeTableEntry,
   type SessionCreateSpec,
   type SessionExecOptions,
   type SessionSandboxHandle,
@@ -376,6 +378,7 @@ async function closeAdmittedSession(session: LuxorSessionLike): Promise<void> {
 async function createLuxorSession(
   client: LuxorClientLike,
   options: LuxorCreateOptionsLike,
+  size?: SizeTableEntry,
 ): Promise<LuxorSessionLike> {
   try {
     return await client.create(options);
@@ -384,7 +387,11 @@ async function createLuxorSession(
     const admitted = admittedSessionOf(error);
     if (admitted) await closeAdmittedSession(admitted);
     closeClientQuietly(client);
-    throw classifyLuxorError(error);
+    throw reclassifySizeRejection(
+      "luxor",
+      classifyLuxorError(error),
+      admitted ? undefined : size,
+    );
   }
 }
 
@@ -762,22 +769,27 @@ export function createLuxorAdapter(
     ): Promise<SandboxHandle> {
       const resolved = requireLuxorCredentials(creds, env);
       const client = await buildClient(clientFactory, resolved);
-      const session = await createLuxorSession(client, {
-        name: buildSessionName(spec.runId, spec.attemptNumber),
-        cpuCores: LUXOR_DESCRIPTOR.defaultSize.vcpu,
-        memoryMb: LUXOR_DESCRIPTOR.defaultSize.memoryGb * 1024,
-        allowInbound: false,
-        maxDurationMs: maxDurationMsFor(
-          spec.timeoutSeconds,
-          RUN_DURATION_MARGIN_SECONDS,
-        ),
-        waitTimeoutMs: createWaitTimeoutMs(spec.timeoutSeconds),
-        tags: ["kubik", "kubik-run"],
-        metadata: {
-          "kubik-run": spec.runId,
-          "kubik-attempt": String(spec.attemptNumber),
+      const size = spec.size ?? LUXOR_DESCRIPTOR.defaultSize;
+      const session = await createLuxorSession(
+        client,
+        {
+          name: buildSessionName(spec.runId, spec.attemptNumber),
+          cpuCores: size.vcpu,
+          memoryMb: size.memoryGb * 1024,
+          allowInbound: false,
+          maxDurationMs: maxDurationMsFor(
+            spec.timeoutSeconds,
+            RUN_DURATION_MARGIN_SECONDS,
+          ),
+          waitTimeoutMs: createWaitTimeoutMs(spec.timeoutSeconds),
+          tags: ["kubik", "kubik-run"],
+          metadata: {
+            "kubik-run": spec.runId,
+            "kubik-attempt": String(spec.attemptNumber),
+          },
         },
-      });
+        spec.size,
+      );
 
       return {
         nativeId: session.id,
@@ -819,22 +831,27 @@ export function createLuxorAdapter(
     ): Promise<SessionSandboxHandle> {
       const resolved = requireLuxorCredentials(creds, env);
       const client = await buildClient(clientFactory, resolved);
-      const session = await createLuxorSession(client, {
-        name: buildSessionName(spec.sessionId, spec.attemptNumber),
-        cpuCores: LUXOR_DESCRIPTOR.defaultSize.vcpu,
-        memoryMb: LUXOR_DESCRIPTOR.defaultSize.memoryGb * 1024,
-        allowInbound: false,
-        maxDurationMs: maxDurationMsFor(
-          spec.ttlSeconds,
-          SESSION_DURATION_MARGIN_SECONDS,
-        ),
-        waitTimeoutMs: createWaitTimeoutMs(spec.ttlSeconds),
-        tags: ["kubik", "kubik-session"],
-        metadata: {
-          "kubik-session": spec.sessionId,
-          "kubik-attempt": String(spec.attemptNumber),
+      const size = spec.size ?? LUXOR_DESCRIPTOR.defaultSize;
+      const session = await createLuxorSession(
+        client,
+        {
+          name: buildSessionName(spec.sessionId, spec.attemptNumber),
+          cpuCores: size.vcpu,
+          memoryMb: size.memoryGb * 1024,
+          allowInbound: false,
+          maxDurationMs: maxDurationMsFor(
+            spec.ttlSeconds,
+            SESSION_DURATION_MARGIN_SECONDS,
+          ),
+          waitTimeoutMs: createWaitTimeoutMs(spec.ttlSeconds),
+          tags: ["kubik", "kubik-session"],
+          metadata: {
+            "kubik-session": spec.sessionId,
+            "kubik-attempt": String(spec.attemptNumber),
+          },
         },
-      });
+        spec.size,
+      );
       return buildLuxorSessionHandle(client, session);
     },
 

@@ -1,5 +1,11 @@
 // @vitest-environment node
-import { type RaceDetail } from "@kubik-dev/sdk";
+import {
+  SANDBOX_SIZES,
+  type RaceDetail,
+  type RaceOptions,
+  type RoutePreviewOptions,
+  type RunOptions,
+} from "@kubik-dev/sdk";
 import { describe, expect, it } from "vitest";
 import { CHARACTER_LIMIT } from "./constants.js";
 import {
@@ -11,9 +17,11 @@ import {
 
 describe("kubik-mcp server (tools, runs, races)", () => {
   it("registers all 18 tools with annotations, validates strict schemas, and serves Providers & Route Preview", async () => {
+    const seenPreviews: RoutePreviewOptions[] = [];
     const mock = makeMockKubikClient({
       providers: async () => [
         makeProviderInfo({ providerId: "daytona", name: "Daytona" }),
+        makeProviderInfo({ providerId: "blaxel", name: "Blaxel" }),
         makeProviderInfo({
           providerId: "instabox",
           name: "InstaBox",
@@ -21,7 +29,37 @@ describe("kubik-mcp server (tools, runs, races)", () => {
           inCooldown: true,
           cooldownUntil: 1_700_000_060_000,
         }),
+        makeProviderInfo({ providerId: "boxd", name: "Boxd" }),
       ],
+      routePreview: async (opts) => {
+        seenPreviews.push(opts ?? {});
+        return {
+          providerId: "daytona",
+          providerName: "Daytona",
+          strategy: opts?.policy ?? "fastest",
+          ...(opts?.size ? { size: opts.size } : {}),
+          resources: opts?.size
+            ? { vcpu: 4, memoryGb: 8 }
+            : { vcpu: 1, memoryGb: 1 },
+          estimatedCostUsd: 0.0005,
+          expectedBootMs: 420,
+          expectedTotalMs: 505,
+          quickFallbackMs: null,
+          candidates: [
+            {
+              providerId: "daytona",
+              providerName: "Daytona",
+              estimatedCostUsd: 0.0005,
+              expectedBootMs: 420,
+              expectedTotalMs: 505,
+              resources: opts?.size
+                ? { vcpu: 4, memoryGb: 8 }
+                : { vcpu: 1, memoryGb: 1 },
+            },
+          ],
+          reason: "Lowest rolling median boot + exec",
+        };
+      },
     });
     const { client, close } = await connectTestClient({
       client: mock,
@@ -56,16 +94,44 @@ describe("kubik-mcp server (tools, runs, races)", () => {
       const closeTool = tools.find((t) => t.name === "kubik_close_session")!;
       expect(closeTool.annotations?.destructiveHint).toBe(true);
 
-      // Markdown default (no structuredContent)
+      // Sandbox Size enum exposed on create_run, create_race, create_session, route_preview
+      for (const toolName of [
+        "kubik_create_run",
+        "kubik_create_race",
+        "kubik_create_session",
+        "kubik_route_preview",
+      ]) {
+        const schema = tools.find((t) => t.name === toolName)!.inputSchema as {
+          properties?: Record<string, { enum?: string[] }>;
+        };
+        expect(schema.properties?.size?.enum).toEqual([...SANDBOX_SIZES]);
+      }
+
+      // Session TTL description states real default maximum 14400
+      const createSessionSchema = tools.find(
+        (t) => t.name === "kubik_create_session",
+      )!.inputSchema as {
+        properties?: Record<string, { description?: string }>;
+      };
+      expect(
+        createSessionSchema.properties?.ttl_seconds?.description,
+      ).toContain("14400");
+
+      // Markdown default (no structuredContent) shows each Provider's sizes and prices
       const mdRes = await client.callTool({
         name: "kubik_list_providers",
         arguments: {},
       });
       expect(mdRes.isError).not.toBe(true);
       expect(mdRes.structuredContent).toBeUndefined();
-      expect((mdRes.content[0] as { text: string }).text).toContain("InstaBox");
+      const mdText = (mdRes.content[0] as { text: string }).text;
+      expect(mdText).toContain("InstaBox");
+      expect(mdText).toContain("small: 2/4 @ $0.1656/hr");
+      expect(mdText).toContain("large: 4/8 @ $0.3312/hr");
+      expect(mdText).toContain("small: 1/2 @ $0.0828/hr");
+      expect(mdText).toContain("xlarge: 8/32 @ $0.8240/hr");
 
-      // JSON mode (returns structuredContent + matching text)
+      // JSON mode (returns structuredContent + matching text) forwards size when provided and omits when absent
       const jsonRes = await client.callTool({
         name: "kubik_route_preview",
         arguments: {
@@ -82,6 +148,30 @@ describe("kubik-mcp server (tools, runs, races)", () => {
       expect(JSON.parse((jsonRes.content[0] as { text: string }).text)).toEqual(
         jsonRes.structuredContent,
       );
+      expect("size" in seenPreviews[0]).toBe(false);
+
+      const sizedPreview = await client.callTool({
+        name: "kubik_route_preview",
+        arguments: {
+          policy: "cheapest",
+          size: "large",
+          expected_seconds: 120,
+          response_format: "json",
+        },
+      });
+      expect(sizedPreview.isError).not.toBe(true);
+      expect(sizedPreview.structuredContent).toMatchObject({
+        size: "large",
+        resources: { vcpu: 4, memoryGb: 8 },
+      });
+      expect(seenPreviews[1].size).toBe("large");
+
+      // Invalid size rejected by Zod enum
+      const badPreviewSize = await client.callTool({
+        name: "kubik_route_preview",
+        arguments: { size: "giant" },
+      });
+      expect(badPreviewSize.isError).toBe(true);
 
       // Unknown parameter rejected by strictObject
       const strictReject = await client.callTool({
@@ -96,8 +186,11 @@ describe("kubik-mcp server (tools, runs, races)", () => {
 
   it("executes Runs (awaited with progress, wait=false, get, kill, log truncation) and Races", async () => {
     let racePolls = 0;
+    const seenRuns: RunOptions[] = [];
+    const seenRaces: RaceOptions[] = [];
     const mock = makeMockKubikClient({
       run: async (opts) => {
+        seenRuns.push(opts);
         if (opts.wait === false) {
           return {
             runId: "run_async_1",
@@ -107,6 +200,14 @@ describe("kubik-mcp server (tools, runs, races)", () => {
         }
         opts.onStdout?.("hello stdout\n");
         return makeRunDetail();
+      },
+      race: async (opts) => {
+        seenRaces.push(opts);
+        return {
+          raceId: "race_1",
+          runIds: ["r1", "r2"],
+          deduplicated: false,
+        };
       },
       getRun: async (runId) => {
         if (runId === "run_huge_logs") {
@@ -176,6 +277,7 @@ describe("kubik-mcp server (tools, runs, races)", () => {
         name: "kubik_create_run",
         arguments: {
           command: "sleep 10",
+          size: "large",
           wait: false,
           response_format: "json",
         },
@@ -185,6 +287,14 @@ describe("kubik-mcp server (tools, runs, races)", () => {
         status: "queued",
         deduplicated: false,
       });
+      expect("size" in seenRuns[0]).toBe(false);
+      expect(seenRuns[1].size).toBe("large");
+
+      const badRunSize = await client.callTool({
+        name: "kubik_create_run",
+        arguments: { command: "echo no", size: "giant", wait: false },
+      });
+      expect(badRunSize.isError).toBe(true);
 
       const hugeRun = await client.callTool({
         name: "kubik_get_run",
@@ -231,11 +341,25 @@ describe("kubik-mcp server (tools, runs, races)", () => {
         arguments: {
           command: "uname -a",
           providers: ["daytona", "instabox"],
+          size: "medium",
           wait: false,
           response_format: "json",
         },
       });
       expect(asyncRace.structuredContent).toMatchObject({ raceId: "race_1" });
+      expect("size" in seenRaces[0]).toBe(false);
+      expect(seenRaces[1].size).toBe("medium");
+
+      const badRaceSize = await client.callTool({
+        name: "kubik_create_race",
+        arguments: {
+          command: "uname -a",
+          providers: ["daytona", "instabox"],
+          size: "giant",
+          wait: false,
+        },
+      });
+      expect(badRaceSize.isError).toBe(true);
 
       const gotRace = await client.callTool({
         name: "kubik_get_race",

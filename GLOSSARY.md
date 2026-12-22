@@ -40,6 +40,14 @@ _Avoid_: Container, instance, ledger row, orphan
 A long-lived stateful sandbox workspace backed by a single Sandbox Lease across multiple commands and file transfers until explicitly closed, killed, or reaped on TTL expiry.
 _Avoid_: Persistent run, workspace VM, long-lived container
 
+**Sandbox Size**:
+A named minimum of vCPU and memory (`small` 1 vCPU / 2 GB, `medium` 2 / 4, `large` 4 / 8, `xlarge` 8 / 16) that a Run, Race or Session asks for. Only Providers that can meet it are routed to. The Provider may give more than the minimum, and Kubik records what it actually gave. Without one, each Provider uses its own default size.
+_Avoid_: Preset, tier, instance type, shape, plan
+
+**Custom Image**:
+A public container image, pinned to a tag or digest, that a Session boots from instead of the Provider's default image. Only Providers that accept public image references are routed to.
+_Avoid_: Template, snapshot, base image, runtime
+
 **Session Command**:
 A foreground or detached command executed inside an active Session, tracking its stream output, incremental cursor, exit code, and cancellation state without provisioning a new sandbox.
 _Avoid_: Job, task, background run, attempt

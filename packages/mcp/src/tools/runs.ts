@@ -15,6 +15,7 @@ import {
   ResponseFormatSchema,
   RoutingPolicySchema,
   RuntimeSchema,
+  SandboxSizeSchema,
   VisibilitySchema,
 } from "../schemas.js";
 
@@ -52,6 +53,9 @@ Examples:
         ),
         policy: RoutingPolicySchema.optional().describe(
           "Optional Routing Policy override when provider is omitted",
+        ),
+        size: SandboxSizeSchema.optional().describe(
+          "Optional minimum Sandbox Size ('small' 1 vCPU / 2 GB, 'medium' 2 / 4, 'large' 4 / 8, 'xlarge' 8 / 16; omit for Provider default)",
         ),
         timeout_seconds: z
           .number()
@@ -95,6 +99,7 @@ Examples:
           ...(args.runtime !== undefined ? { runtime: args.runtime } : {}),
           ...(args.provider !== undefined ? { provider: args.provider } : {}),
           ...(args.policy !== undefined ? { policy: args.policy } : {}),
+          ...(args.size !== undefined ? { size: args.size } : {}),
           ...(args.timeout_seconds !== undefined
             ? { timeoutSeconds: args.timeout_seconds }
             : {}),

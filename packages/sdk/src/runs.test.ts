@@ -42,6 +42,7 @@ describe("@kubik-dev/sdk runs & races", () => {
       runtime: "python",
       provider: "blaxel",
       policy: "fastest",
+      size: "medium",
       timeoutSeconds: 15,
       wait: false,
       idempotencyKey: "k1",
@@ -63,6 +64,7 @@ describe("@kubik-dev/sdk runs & races", () => {
       runtime: "python",
       provider: "blaxel",
       policy: "fastest",
+      size: "medium",
       timeoutSeconds: 15,
       wait: false,
     });
@@ -281,6 +283,7 @@ describe("@kubik-dev/sdk runs & races", () => {
         source: "sdk",
         command: "node -v",
         runtime: "node",
+        size: "medium",
         presetId: "runtime-probe",
         providerIds: ["blaxel", "instabox"],
         runIds: ["run_a", "run_b"],
@@ -328,6 +331,7 @@ describe("@kubik-dev/sdk runs & races", () => {
       command: "node -v",
       runtime: "node",
       providers: ["blaxel", "instabox"],
+      size: "medium",
       presetId: "runtime-probe",
       timeoutSeconds: 20,
       idempotencyKey: "race-idem-1",
@@ -337,6 +341,7 @@ describe("@kubik-dev/sdk runs & races", () => {
     expect(killed).toEqual(killResult);
     expect(raced).toEqual(raceCreated);
     expect(detail.cheapestProviderId).toBe("instabox");
+    expect(detail.race.size).toBe("medium");
 
     expect(requests[0].url).toBe("https://kubik.example/v1/runs/run%2Fspecial");
     expect(requests[1].url).toBe(
@@ -356,6 +361,7 @@ describe("@kubik-dev/sdk runs & races", () => {
       command: "node -v",
       runtime: "node",
       providers: ["blaxel", "instabox"],
+      size: "medium",
       presetId: "runtime-probe",
       timeoutSeconds: 20,
     });
@@ -395,12 +401,16 @@ describe("@kubik-dev/sdk runs & races", () => {
       visibility: "public",
     });
 
-    expect((requests[0].body as { visibility?: string }).visibility).toBe(
-      "public",
-    );
-    expect((requests[1].body as { visibility?: string }).visibility).toBe(
-      "public",
-    );
+    expect(requests[0].body).toEqual({
+      command: "echo hi",
+      visibility: "public",
+      wait: false,
+    });
+    expect(requests[1].body).toEqual({
+      command: "echo hi",
+      providers: ["blaxel", "instabox"],
+      visibility: "public",
+    });
   });
 
   it("recovers from transient 503/504/network poll errors during run(), fails immediately on 401/404, and supports run({ signal }) cancellation", async () => {

@@ -6,6 +6,7 @@ import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import type { ActionCtx } from "../_generated/server";
 import { resolveWorkspaceKey } from "../ownership";
+import { resolveProviderSizeEntry } from "../routing/engine";
 import {
   ProviderAdapterError,
   type ProviderCredentials,
@@ -282,8 +283,24 @@ export async function executeRunCandidates(
 
       let shouldFailover = false;
       let cancelledMidExec = false;
+      const sizeEntry = run.size
+        ? (resolveProviderSizeEntry(
+            { providerId, sizeTable: adapter.descriptor.sizeTable },
+            run.size,
+          ) ?? undefined)
+        : undefined;
 
       try {
+        if (run.size && !sizeEntry) {
+          // Like Session boot: an adapter without an entry for the size is an
+          // infra failure, so failover moves on to the next candidate.
+          throw new ProviderAdapterError(
+            providerId,
+            "infra",
+            `Provider "${adapter.descriptor.name}" does not support size "${run.size}"`,
+          );
+        }
+
         const timeoutSeconds = Math.max(
           5,
           Math.round((run.ttlDeadlineAt - run.createdAt) / 1000),
@@ -296,6 +313,7 @@ export async function executeRunCandidates(
             runId: args.runId,
             attemptNumber,
             timeoutSeconds,
+            ...(sizeEntry ? { size: sizeEntry } : {}),
             faultMode: faultDoc.faultMode,
             faultSlowBootMs: faultDoc.faultSlowBootMs,
           },
@@ -349,7 +367,11 @@ export async function executeRunCandidates(
         await flushLogs();
 
         const totalMs = bootMs + execResult.durationMs;
-        const costUsd = estimateRunCostUsd(adapter.descriptor, totalMs);
+        const costUsd = estimateRunCostUsd(
+          adapter.descriptor,
+          totalMs,
+          sizeEntry,
+        );
         const isSuccess = execResult.exitCode === 0;
 
         await ctx.runMutation(internal.runs.internalCompleteAttempt, {
@@ -389,6 +411,7 @@ export async function executeRunCandidates(
             ? estimateRunCostUsd(
                 adapter.descriptor,
                 finalBootMs + measuredExecMs,
+                sizeEntry,
               )
             : 0;
 

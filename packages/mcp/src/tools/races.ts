@@ -22,6 +22,7 @@ import {
   ProviderIdSchema,
   ResponseFormatSchema,
   RuntimeSchema,
+  SandboxSizeSchema,
   VisibilitySchema,
 } from "../schemas.js";
 
@@ -83,6 +84,9 @@ Examples:
         runtime: RuntimeSchema.optional().describe(
           "Execution runtime hint ('bash', 'python', or 'node')",
         ),
+        size: SandboxSizeSchema.optional().describe(
+          "Optional minimum Sandbox Size required for every Race lane ('small', 'medium', 'large', or 'xlarge')",
+        ),
         timeout_seconds: z
           .number()
           .int()
@@ -122,6 +126,7 @@ Examples:
           command: args.command,
           providers: args.providers,
           ...(args.runtime !== undefined ? { runtime: args.runtime } : {}),
+          ...(args.size !== undefined ? { size: args.size } : {}),
           ...(args.timeout_seconds !== undefined
             ? { timeoutSeconds: args.timeout_seconds }
             : {}),

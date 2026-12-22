@@ -7,6 +7,8 @@ import type {
   RunSource,
   Runtime,
   SandboxLeaseInfo,
+  SandboxResources,
+  SandboxSize,
 } from "./types.js";
 
 /** Granted API key scopes. */
@@ -53,6 +55,8 @@ export interface SessionInfo {
   _creationTime: number;
   source: RunSource;
   visibility?: ResourceVisibility;
+  size?: SandboxSize;
+  resources?: SandboxResources;
   status: SessionStatus;
   policyUsed: string;
   pinnedProvider: ProviderId | null;
@@ -191,6 +195,7 @@ export interface SessionFileTransferOptions {
 export interface SessionCreateOptions {
   provider?: ProviderId;
   policy?: RoutingStrategy;
+  size?: SandboxSize;
   ttlSeconds?: number;
   visibility?: ResourceVisibility;
   idempotencyKey?: string;

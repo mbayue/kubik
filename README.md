@@ -72,13 +72,15 @@ flowchart LR
 
 Kubik ships zero runtime simulators; every Run, Race, and Session executes on live cloud infrastructure behind `SandboxProviderAdapter`:
 
-| Provider ID | Official SDK             | Default VM    | Rate & Billing Model      | Capabilities                                          | Adapter                                       |
-| ----------- | ------------------------ | ------------- | ------------------------- | ----------------------------------------------------- | --------------------------------------------- |
-| `daytona`   | `@daytonaio/sdk`         | 1 vCPU / 1 GB | `$0.0666/hr` (allocated)  | `ports`, `pause`, `custom-image`, `background`        | [`daytona.ts`](convex/providers/daytona.ts)   |
-| `blaxel`    | `@blaxel/core`           | 1 vCPU / 2 GB | `$0.0830/hr` (allocated)  | `ports`, `custom-image`, `background`                 | [`blaxel.ts`](convex/providers/blaxel.ts)     |
-| `instabox`  | `@insforge/instabox-sdk` | 4 vCPU / 8 GB | `$0.0340/hr` (allocated)  | `ports`, `pause`, `background`, `custom-image`, `gpu` | [`instabox.ts`](convex/providers/instabox.ts) |
-| `boxd`      | `@boxd-sh/sdk`           | 2 vCPU / 8 GB | `$0.2060/hr` (active-cpu) | `ports`, `pause`, `background`, `custom-image`        | [`boxd.ts`](convex/providers/boxd.ts)         |
-| `luxor`     | `@luxorai/sandbox`       | 1 vCPU / 1 GB | `$0.0666/hr` (allocated)  | `pause`, `background`, `custom-image`                 | [`luxor.ts`](convex/providers/luxor.ts)       |
+| Provider ID | Official SDK             | Sandbox Sizes       | Default rate & billing model | Capabilities                          | Adapter                                       |
+| ----------- | ------------------------ | ------------------- | ---------------------------- | ------------------------------------- | --------------------------------------------- |
+| `daytona`   | `@daytonaio/sdk`         | `small` to `large`  | `$0.0666/hr` (allocated)     | `ports`, `pause`, `background`        | [`daytona.ts`](convex/providers/daytona.ts)   |
+| `blaxel`    | `@blaxel/core`           | `small` to `medium` | `$0.0830/hr` (allocated)     | `ports`, `background`                 | [`blaxel.ts`](convex/providers/blaxel.ts)     |
+| `instabox`  | `@insforge/instabox-sdk` | `small` to `large`  | `$0.0340/hr` (allocated)     | `ports`, `pause`, `background`, `gpu` | [`instabox.ts`](convex/providers/instabox.ts) |
+| `boxd`      | `@boxd-sh/sdk`           | `small` to `xlarge` | `$0.2060/hr` (active-cpu)    | `ports`, `pause`, `background`        | [`boxd.ts`](convex/providers/boxd.ts)         |
+| `luxor`     | `@luxorai/sandbox`       | `small` to `xlarge` | `$0.0666/hr` (allocated)     | `pause`, `background`                 | [`luxor.ts`](convex/providers/luxor.ts)       |
+
+Every Run, Race and Session can ask for a Sandbox Size: `small` (1 vCPU / 2 GB), `medium` (2 / 4), `large` (4 / 8) or `xlarge` (8 / 16). A size is a minimum. Kubik routes only to Providers that can meet it, returns the `size` and `resources` actually given, and lists each Provider's size table and prices on `GET /v1/providers`. Without a size, each Provider uses its default entry. On kubik.my.id, shared keys can request up to `large`; `xlarge` needs BYOK keys.
 
 A Luxor workspace that has never purchased credits can only reach common developer services, so commands that download from other hosts fail there.
 
@@ -138,7 +140,7 @@ bun --env-file=.env.convex run scripts/smoke-sessions.ts
 
 All 21 `/v1/*` routes on `https://api.kubik.my.id` (backed by the stateless `kubik-api-proxy` Cloudflare Worker in front of your Convex HTTP Actions origin) authenticate via SHA-256-hashed `Authorization: Bearer kbk_...` keys and enforce `doc.apiKeyId === auth.apiKeyId` (`403 forbidden` on cross-key reads/writes), with `/health` returning service status metadata. `@kubik-dev/sdk` works either **Standalone** (`@kubik-dev/sdk/standalone`, or omit `baseUrl`/`apiKey` to route directly against installed Provider SDKs) or **Remote** (`baseUrl` + `apiKey`, with tree-shakable `@kubik-dev/sdk/remote`), requiring `https:` outside loopback hosts (`localhost`, `127.0.0.1`, `::1`) and sending `redirect: "error"` on every request.
 
-- **Runs, Races & Routing (7 routes):** `GET /v1/providers`, `POST /v1/route-preview`, `POST /v1/runs` (`runs` scope; polls up to 45s on `wait: true` and returns HTTP `202` with `{ runId, status }` if still running), `GET /v1/runs/:id`, `POST /v1/runs/:id/kill`, `POST /v1/races` (`runs` scope), `GET /v1/races/:id`.
+- **Runs, Races & Routing (7 routes):** `GET /v1/providers`, `POST /v1/route-preview`, `POST /v1/runs` (`runs` scope; polls up to 45s on `wait: true` and returns HTTP `202` with `{ runId, status }` if still running), `GET /v1/runs/:id`, `POST /v1/runs/:id/kill`, `POST /v1/races` (`runs` scope), `GET /v1/races/:id`. Runs, Races, Sessions and Route Preview accept an optional `size`, and responses include `size` and `resources`.
 - **Stateful 1h+ Sessions (14 routes):** `POST /v1/sessions`, `GET /v1/sessions` (`?limit=N`, default `25`, max `100`), `GET /v1/sessions/:id`, `POST /v1/sessions/:id/renew`, `POST /v1/sessions/:id/close`, `POST /v1/sessions/:id/kill`, `POST /v1/sessions/:id/exec`, `POST /v1/sessions/:id/commands` (max 4 concurrent active commands per Session), `GET /v1/sessions/:id/commands/:commandId`, `POST /v1/sessions/:id/commands/:commandId/kill`, `PUT|GET /v1/sessions/:id/files?path=...`, `PUT|GET /v1/sessions/:id/archive?dir=...`.
 - **API key scopes:** Self-serve keys created in `/routing` carry `["runs", "sessions:demo"]` and require stateless `X-Kubik-*` BYOK headers to create real Sessions. HTTP retries read only the `Idempotency-Key` request header (`@kubik-dev/sdk` sets it from `idempotencyKey`). Mint an operator CLI key with shared Session access via:
 
@@ -189,7 +191,7 @@ console.log(done.command.status, done.command.exitCode);
 
 ### MCP Server (`@kubik-dev/mcp`)
 
-Connect remotely to hosted **`https://mcp.kubik.my.id`** (`Authorization: Bearer kbk_...`) or run locally via `stdio` / self-hosted Streamable HTTP (`TRANSPORT=http`) to expose all **Providers**, **Route Preview**, **Runs**, **Races**, **Sessions**, detached **Session Commands**, and inline `/tmp/...` file operations:
+Connect remotely to hosted **`https://mcp.kubik.my.id`** (`Authorization: Bearer kbk_...`) or run locally via `stdio` / self-hosted Streamable HTTP (`TRANSPORT=http`) to expose all **Providers**, **Route Preview**, **Runs**, **Races**, **Sessions**, detached **Session Commands**, and inline `/tmp/...` file operations. Create tools and Route Preview accept an optional `size`, and `kubik_list_providers` shows each Provider's sizes and prices:
 
 ```json
 {
@@ -277,3 +279,4 @@ vercel domains add kubik.my.id
   - [ADR 0006](docs/adr/0006-mode-b-plus-owner-isolation-and-visibility.md): Owner isolation and visibility
   - [ADR 0007](docs/adr/0007-kubik-mcp-server-and-open-core-tooling-boundary.md): Kubik MCP Server (`@kubik-dev/mcp`) and open-core tooling boundary
   - [ADR 0008](docs/adr/0008-run-explanations-send-redacted-run-data-to-nebius.md): Run Explanations send redacted Run data to Nebius Token Factory
+  - [ADR 0009](docs/adr/0009-sandbox-sizes-as-named-minimums-with-per-provider-size-tables.md): Sandbox Sizes are named minimums routed through per-Provider size tables

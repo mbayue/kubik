@@ -102,6 +102,186 @@ describe("Blaxel adapter (Ticket 06)", () => {
     expect(listSpy).not.toHaveBeenCalled();
   });
 
+  it("maps each size entry to Blaxel memory for Run and Session creates", async () => {
+    const sizes = [
+      {
+        vcpu: 1,
+        memoryGb: 2,
+        hourlyUsd: 0.0828,
+        probedAt: "2026-12-21",
+      },
+      {
+        vcpu: 2,
+        memoryGb: 4,
+        hourlyUsd: 0.1656,
+        probedAt: "2026-12-21",
+      },
+    ];
+    const fakeSandbox = {
+      metadata: { name: "kubik-bx-sized" },
+      process: {
+        exec: vi.fn(async () => ({ status: "completed", exitCode: 0 })),
+        wait: vi.fn(),
+      },
+      delete: vi.fn(async () => ({})),
+    };
+    const createMock = vi.fn(
+      async (
+        _config: Parameters<BlaxelSdkLike["SandboxInstance"]["create"]>[0],
+      ) => fakeSandbox,
+    );
+    const mockSdk: BlaxelSdkLike = {
+      initialize: vi.fn(),
+      SandboxInstance: {
+        create: createMock,
+        delete: vi.fn(async () => ({})),
+      },
+    };
+    const adapter = createBlaxelAdapter(async () => mockSdk);
+    const creds = { blaxelApiKey: "bl_test", blaxelWorkspace: "ws-test" };
+
+    for (const size of sizes) {
+      await adapter.create(
+        { runId: "run_sized", attemptNumber: 1, timeoutSeconds: 30, size },
+        creds,
+      );
+      expect(createMock.mock.calls.at(-1)?.[0].memory).toBe(
+        size.memoryGb * 1024,
+      );
+
+      await adapter.createSessionSandbox!(
+        {
+          sessionId: "sess_sized",
+          ttlSeconds: 3600,
+          maxTtlSeconds: 14400,
+          attemptNumber: 1,
+          size,
+        },
+        creds,
+      );
+      expect(createMock.mock.calls.at(-1)?.[0].memory).toBe(
+        size.memoryGb * 1024,
+      );
+    }
+
+    await adapter.create(
+      { runId: "run_default", attemptNumber: 1, timeoutSeconds: 30 },
+      creds,
+    );
+    expect(createMock.mock.calls.at(-1)?.[0].memory).toBe(2048);
+    await adapter.createSessionSandbox!(
+      {
+        sessionId: "sess_default",
+        ttlSeconds: 3600,
+        maxTtlSeconds: 14400,
+        attemptNumber: 1,
+      },
+      creds,
+    );
+    expect(createMock.mock.calls.at(-1)?.[0].memory).toBe(2048);
+  });
+
+  it("classifies a create-time size rejection as infra for Run and Session", async () => {
+    const createMock = vi.fn(async () => {
+      throw Object.assign(new Error("requested resource capacity exceeded"), {
+        status: 400,
+      });
+    });
+    const mockSdk: BlaxelSdkLike = {
+      initialize: vi.fn(),
+      SandboxInstance: {
+        create: createMock,
+        delete: vi.fn(async () => ({})),
+      },
+    };
+    const adapter = createBlaxelAdapter(async () => mockSdk);
+    const size = {
+      vcpu: 2,
+      memoryGb: 4,
+      hourlyUsd: 0.1656,
+      probedAt: "2026-12-21",
+    };
+    const creds = { blaxelApiKey: "bl_test", blaxelWorkspace: "ws-test" };
+
+    await expect(
+      adapter.create(
+        { runId: "run_rejected", attemptNumber: 1, timeoutSeconds: 30, size },
+        creds,
+      ),
+    ).rejects.toMatchObject({ failureClass: "infra", status: 400 });
+    await expect(
+      adapter.createSessionSandbox!(
+        {
+          sessionId: "sess_rejected",
+          ttlSeconds: 3600,
+          maxTtlSeconds: 14400,
+          attemptNumber: 1,
+          size,
+        },
+        creds,
+      ),
+    ).rejects.toMatchObject({ failureClass: "infra", status: 400 });
+  });
+
+  const sizedCreateError = async (message: string, status: number) => {
+    const mockSdk: BlaxelSdkLike = {
+      initialize: vi.fn(),
+      SandboxInstance: {
+        create: vi.fn(async () => {
+          throw Object.assign(new Error(message), { status });
+        }),
+        delete: vi.fn(async () => ({})),
+      },
+    };
+    const adapter = createBlaxelAdapter(async () => mockSdk);
+    const size = {
+      vcpu: 2,
+      memoryGb: 4,
+      hourlyUsd: 0.1656,
+      probedAt: "2026-12-21",
+    };
+    return adapter
+      .create(
+        { runId: "run_sized_err", attemptNumber: 1, timeoutSeconds: 30, size },
+        { blaxelApiKey: "bl_test", blaxelWorkspace: "ws-test" },
+      )
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+  };
+
+  it("keeps sized permission, not-found and spec setup errors classified as setup", async () => {
+    for (const [message, status] of [
+      ["Insufficient permissions", 403],
+      ["Insufficient permissions for this workspace", 400],
+      ["Resource not found", 404],
+      ["Resource quota policy not found", 404],
+      ["invalid sandbox spec: unknown field ports", 400],
+    ] as const) {
+      await expect(sizedCreateError(message, status)).resolves.toMatchObject({
+        failureClass: "setup",
+        status,
+      });
+    }
+  });
+
+  it("classifies Blaxel quota rejections of a size as infra", async () => {
+    const quotaMessage =
+      "Quota exceeded: requested memory 8192 MB exceeds the workspace limit; limit is 4096 MB (HTTP 429 QUOTA_EXCEEDED)";
+    await expect(sizedCreateError(quotaMessage, 429)).resolves.toMatchObject({
+      failureClass: "infra",
+      status: 429,
+    });
+    await expect(sizedCreateError(quotaMessage, 400)).resolves.toMatchObject({
+      failureClass: "infra",
+      status: 400,
+    });
+    await expect(
+      sizedCreateError("QUOTA_EXCEEDED", 400),
+    ).resolves.toMatchObject({ failureClass: "infra", status: 400 });
+  });
+
   it("streams onStdout/onStderr chunks and preserves non-zero exit codes as normal results", async () => {
     const mockSdk: BlaxelSdkLike = {
       initialize: vi.fn(),
