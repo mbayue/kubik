@@ -6,32 +6,46 @@ import {
   formatSeconds,
   formatSessionLeaseLabel,
   formatSessionSandboxRef,
-  formatSessionTtlCostLine,
+  formatSessionCostLabel,
+  formatSessionCostTitle,
+  formatSessionTtlLabel,
   getRaceProviderDisabledReason,
   MAX_RACE_PROVIDERS,
 } from "./runDisplay";
 
-describe("formatSessionTtlCostLine", () => {
-  it("shows whole minutes and an estimated cost", () => {
-    expect(formatSessionTtlCostLine(3600, false)).toBe(
-      "60 min TTL · cost is an estimate",
-    );
+describe("formatSessionTtlLabel", () => {
+  it("shows minutes like the Sessions feed", () => {
+    expect(formatSessionTtlLabel(120)).toBe("TTL 2m");
+    expect(formatSessionTtlLabel(3600)).toBe("TTL 60m");
   });
 
-  it("shows whole minutes and a settled cost", () => {
-    expect(formatSessionTtlCostLine(300, true)).toBe(
-      "5 min TTL · cost settled",
-    );
-  });
-
-  it("shows seconds for TTLs that are not whole minutes", () => {
-    expect(formatSessionTtlCostLine(90, false)).toBe(
-      "90 s TTL · cost is an estimate",
-    );
+  it("rounds TTLs that are not whole minutes", () => {
+    expect(formatSessionTtlLabel(90)).toBe("TTL 2m");
   });
 
   it("shows seconds for TTLs under a minute", () => {
-    expect(formatSessionTtlCostLine(45, true)).toBe("45 s TTL · cost settled");
+    expect(formatSessionTtlLabel(45)).toBe("TTL 45s");
+  });
+});
+
+describe("formatSessionCostLabel", () => {
+  it("marks an unsettled cost as approximate", () => {
+    expect(formatSessionCostLabel(0.000293, false)).toBe("Cost: ~$0.000293");
+  });
+
+  it("shows a settled cost without the marker", () => {
+    expect(formatSessionCostLabel(0.000293, true)).toBe("Cost: $0.000293");
+  });
+});
+
+describe("formatSessionCostTitle", () => {
+  it("explains estimated and settled costs", () => {
+    expect(formatSessionCostTitle(false)).toBe(
+      "Estimated from Kubik's price table",
+    );
+    expect(formatSessionCostTitle(true)).toBe(
+      "Settled from the Provider's usage report",
+    );
   });
 });
 

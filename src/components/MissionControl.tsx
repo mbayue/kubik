@@ -29,7 +29,9 @@ import {
   formatSessionLeaseLabel,
   formatSessionSandboxRef,
   formatSessionStatusLabel,
-  formatSessionTtlCostLine,
+  formatSessionCostLabel,
+  formatSessionCostTitle,
+  formatSessionTtlLabel,
   formatUsd,
   hasEligibleByokExecution,
   isActiveRunStatus,
@@ -1030,7 +1032,7 @@ export function MissionControl({
                                 prefix="TTL "
                               />
                             ) : (
-                              `TTL ${Math.round(sess.ttlSeconds / 60)}m · closed`
+                              `${formatSessionTtlLabel(sess.ttlSeconds)} · closed`
                             )}
                           </span>
                           <span>
@@ -1062,11 +1064,18 @@ export function MissionControl({
                       ) : (
                         "Closed"
                       )}{" "}
-                      · Cost:{" "}
-                      {formatUsd(
-                        sessionDetail.session.settledCostUsd ??
-                          sessionDetail.session.costUsd,
-                      )}
+                      ·{" "}
+                      <span
+                        title={formatSessionCostTitle(
+                          sessionDetail.session.costSettled,
+                        )}
+                      >
+                        {formatSessionCostLabel(
+                          sessionDetail.session.settledCostUsd ??
+                            sessionDetail.session.costUsd,
+                          sessionDetail.session.costSettled,
+                        )}
+                      </span>
                     </span>
                     {isActiveSessionStatus(sessionDetail.session.status) &&
                       (sessionDetail.session.isOwner ? (
@@ -1195,10 +1204,7 @@ export function MissionControl({
                       </strong>
                     </span>
                     <span className="tabular-nums">
-                      {formatSessionTtlCostLine(
-                        sessionDetail.session.ttlSeconds,
-                        sessionDetail.session.costSettled,
-                      )}
+                      {formatSessionTtlLabel(sessionDetail.session.ttlSeconds)}
                     </span>
                   </div>
 

@@ -234,19 +234,31 @@ export function getRaceProviderDisabledReason(args: {
 }
 
 /**
- * Format a Session's TTL and cost state for the inspector strip, for example
- * "60 min TTL · cost is an estimate". TTLs under a minute or not a whole
- * number of minutes show seconds ("90 s TTL").
+ * Format a Session's TTL for the Sessions feed and inspector strip, for
+ * example "TTL 2m". TTLs under a minute show seconds ("TTL 45s").
  */
-export function formatSessionTtlCostLine(
-  ttlSeconds: number,
+export function formatSessionTtlLabel(ttlSeconds: number): string {
+  return ttlSeconds < 60
+    ? `TTL ${Math.round(ttlSeconds)}s`
+    : `TTL ${Math.round(ttlSeconds / 60)}m`;
+}
+
+/**
+ * Format a Session's cost for the inspector header. An unsettled cost is an
+ * estimate and gets a "~" marker ("Cost: ~$0.000293").
+ */
+export function formatSessionCostLabel(
+  costUsd: number,
   costSettled: boolean,
 ): string {
-  const ttl =
-    ttlSeconds >= 60 && ttlSeconds % 60 === 0
-      ? `${ttlSeconds / 60} min TTL`
-      : `${Math.round(ttlSeconds)} s TTL`;
-  return `${ttl} · ${costSettled ? "cost settled" : "cost is an estimate"}`;
+  return `Cost: ${costSettled ? "" : "~"}${formatUsd(costUsd)}`;
+}
+
+/** Explain where a Session's displayed cost comes from, for its tooltip. */
+export function formatSessionCostTitle(costSettled: boolean): string {
+  return costSettled
+    ? "Settled from the Provider's usage report"
+    : "Estimated from Kubik's price table";
 }
 
 /** Format remaining milliseconds as a readable TTL countdown string. */
