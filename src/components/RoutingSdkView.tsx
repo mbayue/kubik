@@ -26,10 +26,6 @@ import {
 import type { DocSlug } from "@/lib/docsRoutes";
 import { isPlainLeftClick } from "@/lib/navigation";
 import { useOwnerSecret } from "@/lib/owner";
-import {
-  formatBootStallFallback,
-  formatPolicyLabel,
-} from "@/lib/routingLabels";
 import { getConvexHttpBaseUrl, isByokTarget } from "@/lib/runDisplay";
 import { useConfirmWindow } from "@/lib/useConfirmWindow";
 import { useCopyFeedback } from "@/lib/useCopyFeedback";
@@ -272,21 +268,8 @@ console.log("Exit:", done.command.exitCode);`;
               <div className="core-panel-head">
                 <div className="flex flex-wrap items-center gap-2.5">
                   <h2 className="core-panel-title">Route preview</h2>
-                  <Badge variant="outline">
-                    {formatPolicyLabel(routePreview.strategy)}
-                  </Badge>
-                  {routePreview.quickFallbackMs !== null && (
-                    <Badge variant="outline" className="tabular-nums">
-                      {formatBootStallFallback(routePreview.quickFallbackMs, {
-                        capitalize: true,
-                      })}
-                    </Badge>
-                  )}
                   <InlineRefreshingHint active={routePreviewRefreshing} />
                 </div>
-                <span className="font-mono text-[12px] text-[var(--core-mute)]">
-                  {routePreview.reason}
-                </span>
               </div>
 
               {routePreview.candidates.length === 0 ? (
@@ -319,9 +302,6 @@ console.log("Exit:", done.command.exitCode);`;
                           </span>
                           <span className="text-[14px] font-semibold text-[var(--core-fg)]">
                             {candidate.providerName}
-                          </span>
-                          <span className="font-mono text-[var(--core-mute)]">
-                            ({candidate.providerId})
                           </span>
                           {isPrimary && (
                             <Badge variant="secondary">Primary</Badge>
@@ -437,7 +417,8 @@ console.log("Exit:", done.command.exitCode);`;
                   </div>
                   <button
                     type="button"
-                    className="core-btn-secondary min-h-11 px-3.5 sm:min-h-9"
+                    className="core-btn-secondary"
+                    data-size="sm"
                     onClick={() => {
                       void handleCopy("rawKey", createdKey.rawKey);
                     }}
@@ -546,7 +527,7 @@ console.log("Exit:", done.command.exitCode);`;
                               <button
                                 type="button"
                                 autoFocus
-                                className="core-chip-btn min-h-11 sm:min-h-8"
+                                className="core-chip-btn"
                                 aria-label={`Cancel revoking API key ${apiKey.name}`}
                                 onClick={() => revokeConfirm.cancel()}
                               >
@@ -554,7 +535,7 @@ console.log("Exit:", done.command.exitCode);`;
                               </button>
                               <button
                                 type="button"
-                                className="inline-flex min-h-11 items-center rounded-[5px] border border-[var(--status-err)] bg-[var(--core-paper)] px-2.5 text-[12px] font-semibold text-[var(--status-err)] transition-opacity hover:opacity-80 sm:min-h-8"
+                                className="inline-flex min-h-11 items-center rounded-[5px] border border-[var(--status-err)] bg-[var(--core-paper)] px-2.5 text-[12px] font-semibold text-[var(--status-err)] transition-opacity hover:opacity-80 sm:min-h-9"
                                 aria-label={`Confirm revoke API key ${apiKey.name}`}
                                 onClick={() => {
                                   void handleRevokeKey(apiKey._id);
@@ -572,7 +553,7 @@ console.log("Exit:", done.command.exitCode);`;
                                 );
                               }}
                               type="button"
-                              className="core-chip-btn min-h-11 sm:min-h-8"
+                              className="core-chip-btn"
                               disabled={isRevoking}
                               aria-label={`Revoke API key ${apiKey.name}`}
                               onClick={() => {
@@ -589,7 +570,7 @@ console.log("Exit:", done.command.exitCode);`;
               )}
             </div>
 
-            <div className="rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] p-3.5 text-xs">
+            <div className="border-t border-[var(--core-line)] pt-4 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-col gap-0.5">
                   <span className="font-semibold text-[var(--core-fg)]">
@@ -604,7 +585,7 @@ console.log("Exit:", done.command.exitCode);`;
                 </div>
                 <button
                   type="button"
-                  className="core-chip-btn min-h-11 sm:min-h-8"
+                  className="core-chip-btn"
                   onClick={() => {
                     void handleCopy("operatorCli", operatorCliSnippet);
                   }}
@@ -619,7 +600,7 @@ console.log("Exit:", done.command.exitCode);`;
                   </span>
                 </button>
               </div>
-              <pre className="mt-2 overflow-x-auto overscroll-x-contain rounded-[4px] border border-[var(--core-line)] bg-[var(--core-surface)] px-3 py-2 font-mono text-[12px] text-[var(--core-fg)]">
+              <pre className="mt-2 overflow-x-auto overscroll-x-contain rounded-[6px] bg-[var(--core-paper)] px-3.5 py-2.5 font-mono text-[12px] text-[var(--core-fg)]">
                 <code>{operatorCliSnippet}</code>
               </pre>
             </div>
@@ -668,7 +649,8 @@ console.log("Exit:", done.command.exitCode);`;
                 return (
                   <a
                     href={`/docs/${targetSlug}`}
-                    className="core-btn-secondary min-h-11 px-3 text-[13px] sm:min-h-8"
+                    className="core-btn-secondary"
+                    data-size="sm"
                     onClick={(event) => {
                       if (!isPlainLeftClick(event)) return;
                       event.preventDefault();

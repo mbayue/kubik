@@ -118,7 +118,8 @@ export function RunExplanationButton({
     <div className="flex flex-wrap items-center gap-2">
       <button
         type="button"
-        className="core-btn-secondary inline-flex min-h-11 items-center gap-1.5 px-3 font-mono text-[13px] sm:min-h-8"
+        className="core-btn-secondary"
+        data-size="sm"
         data-tone={needsAttention ? "attention" : undefined}
         disabled={requesting}
         aria-busy={requesting}
@@ -396,7 +397,7 @@ function FixBlock({ fix }: { fix: string }) {
                 void copy("fix", fix);
               }}
               aria-label={copied ? "Copied fix command" : "Copy fix command"}
-              className="core-chip-btn min-h-11 shrink-0 px-2.5 font-mono text-[13px] sm:min-h-8"
+              className="core-chip-btn shrink-0"
             >
               {copied ? (
                 <CheckIcon className="h-3.5 w-3.5" aria-hidden="true" />

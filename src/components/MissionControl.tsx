@@ -21,6 +21,7 @@ import { useOwnerSecret } from "@/lib/owner";
 import { formatPolicyLabel } from "@/lib/routingLabels";
 import {
   formatCountdownMs,
+  formatSessionSandboxRef,
   formatSessionStatusLabel,
   formatUsd,
   hasEligibleByokExecution,
@@ -393,62 +394,80 @@ export function MissionControl({
         </Alert>
       )}
 
-      <SectionErrorBoundary compact title="Provider fleet unavailable">
-        <ProviderFleetStrip
-          providers={providers}
-          byokProviders={byokProviders}
-          onOpenByok={onOpenByok}
-          onToggleFault={async (providerId, faultMode) => {
-            await toggleProviderFault({ providerId, faultMode, ownerSecret });
-          }}
-        />
-      </SectionErrorBoundary>
+      <div className="flex flex-col gap-6">
+        <div className="order-2 md:order-1">
+          <SectionErrorBoundary compact title="Provider fleet unavailable">
+            <ProviderFleetStrip
+              providers={providers}
+              byokProviders={byokProviders}
+              onOpenByok={onOpenByok}
+              onToggleFault={async (providerId, faultMode) => {
+                await toggleProviderFault({
+                  providerId,
+                  faultMode,
+                  ownerSecret,
+                });
+              }}
+            />
+          </SectionErrorBoundary>
+        </div>
 
-      <SectionErrorBoundary compact title="Routing policy unavailable">
-        <RoutingPolicyBar
-          policy={routingPolicy}
-          onUpdatePolicy={async (args) => {
-            await updateRoutingPolicy({ ...args, ownerSecret });
-          }}
-        />
-      </SectionErrorBoundary>
+        <div className="order-3 md:order-2">
+          <SectionErrorBoundary compact title="Routing policy unavailable">
+            <RoutingPolicyBar
+              policy={routingPolicy}
+              onUpdatePolicy={async (args) => {
+                await updateRoutingPolicy({ ...args, ownerSecret });
+              }}
+            />
+          </SectionErrorBoundary>
+        </div>
 
-      <QuickRunBar
-        providers={providers}
-        activePolicyStrategy={routingPolicy?.strategy}
-        selectedTarget={selectedTarget}
-        onSelectTarget={setSelectedTarget}
-        selectedSize={runSize}
-        onSelectSize={setChosenRunSize}
-        routePreview={routePreview}
-        isPreviewRefreshing={routePreviewRefreshing}
-        byokProviders={byokProviders}
-        budgetTripped={budgetStatus?.tripped}
-        onSubmitRun={async (args) => {
-          const explicitProvider = args.providerId ?? null;
-          const isByok = hasEligibleByokExecution(
-            explicitProvider ?? routePreview?.providerId ?? null,
-            routePreview?.candidates.map((candidate) => candidate.providerId),
-            byokProviders,
-          );
-          if (isByok) {
-            setManualRunId(null);
-          }
-          setInspectorMode("runs");
-          setKillError(null);
-          const id = isByok
-            ? await executeRunWithByok({
-                command: args.command,
-                runtime: args.runtime,
-                providerId: explicitProvider,
-                ...sizeArgs(runSize),
-                ownerSecret,
-                credentials: byokCredentials,
-              })
-            : await submitRun({ ...args, ...sizeArgs(runSize), ownerSecret });
-          setManualRunId(id);
-        }}
-      />
+        <div className="order-1 md:order-3">
+          <QuickRunBar
+            providers={providers}
+            activePolicyStrategy={routingPolicy?.strategy}
+            selectedTarget={selectedTarget}
+            onSelectTarget={setSelectedTarget}
+            selectedSize={runSize}
+            onSelectSize={setChosenRunSize}
+            routePreview={routePreview}
+            isPreviewRefreshing={routePreviewRefreshing}
+            byokProviders={byokProviders}
+            budgetTripped={budgetStatus?.tripped}
+            onSubmitRun={async (args) => {
+              const explicitProvider = args.providerId ?? null;
+              const isByok = hasEligibleByokExecution(
+                explicitProvider ?? routePreview?.providerId ?? null,
+                routePreview?.candidates.map(
+                  (candidate) => candidate.providerId,
+                ),
+                byokProviders,
+              );
+              if (isByok) {
+                setManualRunId(null);
+              }
+              setInspectorMode("runs");
+              setKillError(null);
+              const id = isByok
+                ? await executeRunWithByok({
+                    command: args.command,
+                    runtime: args.runtime,
+                    providerId: explicitProvider,
+                    ...sizeArgs(runSize),
+                    ownerSecret,
+                    credentials: byokCredentials,
+                  })
+                : await submitRun({
+                    ...args,
+                    ...sizeArgs(runSize),
+                    ownerSecret,
+                  });
+              setManualRunId(id);
+            }}
+          />
+        </div>
+      </div>
 
       <div className="flex min-h-11 flex-wrap items-center justify-between gap-3 sm:min-h-10">
         <div
@@ -475,9 +494,9 @@ export function MissionControl({
         </div>
 
         {inspectorMode === "sessions" && (
-          <div className="flex flex-wrap items-center gap-3 font-mono text-[12px] text-[var(--core-mute)]">
+          <div className="flex flex-wrap items-center gap-3">
             {sessionBudgetStatus && (
-              <span className="tabular-nums">
+              <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
                 Session spend today: ${sessionBudgetStatus.spentUsd.toFixed(4)}{" "}
                 of ${sessionBudgetStatus.capUsd.toFixed(2)}
               </span>
@@ -489,12 +508,12 @@ export function MissionControl({
                 onValueChange={setDemoSessionSize}
                 ariaLabel="Select demo Session size"
                 disabled={launchingDemoSession}
-                triggerClassName="font-sans"
               />
             </div>
             <button
               type="button"
-              className="core-btn-secondary min-h-11 sm:min-h-9"
+              className="core-btn-secondary"
+              data-size="sm"
               disabled={launchingDemoSession}
               onClick={() => {
                 void handleLaunchDemoSession();
@@ -617,15 +636,17 @@ export function MissionControl({
                 </div>
                 {runDetail ? (
                   <div className="flex flex-wrap items-center gap-2.5">
-                    <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
-                      Exit: {runDetail.run.exitCode ?? "pending"} · Cost:{" "}
-                      {formatUsd(runDetail.run.costUsd)}
-                    </span>
+                    {runDetail.attempts.length === 0 && (
+                      <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
+                        Exit: {runDetail.run.exitCode ?? "pending"} · Cost:{" "}
+                        {formatUsd(runDetail.run.costUsd)}
+                      </span>
+                    )}
                     {isActiveRunStatus(runDetail.run.status) &&
                       (runDetail.run.isOwner ? (
                         <button
                           type="button"
-                          className="inline-flex min-h-11 items-center gap-1.5 rounded-[6px] border border-[var(--status-err)] bg-[var(--core-paper)] px-3 font-mono text-[12px] font-semibold text-[var(--status-err)] transition-opacity hover:opacity-80 sm:min-h-8"
+                          className="inline-flex min-h-11 items-center gap-1.5 rounded-[6px] border border-[var(--status-err)] bg-[var(--core-paper)] px-3 font-mono text-[12px] font-semibold text-[var(--status-err)] transition-opacity hover:opacity-80 sm:min-h-9"
                           disabled={killingRunId === runDetail.run._id}
                           onClick={() => {
                             void handleKillRun(runDetail.run._id);
@@ -674,38 +695,30 @@ export function MissionControl({
                     </Alert>
                   )}
 
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className="font-mono text-sm font-semibold capitalize"
-                        style={{ color: runStatusColor(runDetail.run.status) }}
-                      >
-                        {runDetail.run.status.replace("_", " ")}
-                      </span>
-                      <Badge variant="outline">
-                        {formatPolicyLabel(runDetail.run.policyUsed)}
-                      </Badge>
-                      {runDetail.run.source === "sdk" && (
-                        <Badge variant="secondary">SDK</Badge>
-                      )}
-                      {runDetail.run.isByok && (
-                        <Badge variant="outline">BYOK</Badge>
-                      )}
-                      {runDetail.run.failureClass && (
-                        <Badge variant="destructive">
-                          {runDetail.run.failureClass} failure
-                        </Badge>
-                      )}
-                    </div>
-                    <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
-                      Boot {runDetail.run.bootMs}ms · Exec{" "}
-                      {runDetail.run.execMs}ms
-                      {" · Total "}
-                      {runDetail.run.bootMs + runDetail.run.execMs}ms
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className="font-mono text-sm font-semibold capitalize"
+                      style={{ color: runStatusColor(runDetail.run.status) }}
+                    >
+                      {runDetail.run.status.replace("_", " ")}
                     </span>
+                    <Badge variant="outline">
+                      {formatPolicyLabel(runDetail.run.policyUsed)}
+                    </Badge>
+                    {runDetail.run.source === "sdk" && (
+                      <Badge variant="secondary">SDK</Badge>
+                    )}
+                    {runDetail.run.isByok && (
+                      <Badge variant="outline">BYOK</Badge>
+                    )}
+                    {runDetail.run.failureClass && (
+                      <Badge variant="destructive">
+                        {runDetail.run.failureClass} failure
+                      </Badge>
+                    )}
                   </div>
 
-                  <div className="flex items-center gap-2 overflow-x-auto rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3.5 py-2.5 font-mono text-[13px] text-[var(--core-fg)]">
+                  <div className="flex items-center gap-2 overflow-x-auto rounded-[6px] bg-[var(--core-paper)] px-3.5 py-2.5 font-mono text-[13px] text-[var(--core-fg)]">
                     <span className="font-bold text-[var(--core-accent)]">
                       $
                     </span>
@@ -729,15 +742,18 @@ export function MissionControl({
                         Waiting for Provider assignment…
                       </div>
                     ) : (
-                      <div className="flex flex-col gap-2">
+                      <div className="divide-y divide-[var(--core-line)] border-t border-[var(--core-line)]">
                         {runDetail.attempts.map((attempt) => {
                           const lease = runDetail.leases.find(
                             (item) => item.attemptId === attempt._id,
                           );
+                          const showAttemptStatus =
+                            runDetail.attempts.length > 1 ||
+                            attempt.status !== runDetail.run.status;
                           return (
                             <div
                               key={attempt._id}
-                              className="flex flex-col gap-1 rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3.5 py-2.5 text-xs"
+                              className="flex flex-col gap-1 py-2.5 text-xs"
                             >
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <span className="flex flex-wrap items-center gap-1.5">
@@ -747,14 +763,16 @@ export function MissionControl({
                                       {attempt.providerId}
                                     </strong>
                                   </span>
-                                  <span
-                                    className="font-mono font-semibold capitalize"
-                                    style={{
-                                      color: runStatusColor(attempt.status),
-                                    }}
-                                  >
-                                    ({attempt.status.replace("_", " ")})
-                                  </span>
+                                  {showAttemptStatus && (
+                                    <span
+                                      className="font-mono font-semibold capitalize"
+                                      style={{
+                                        color: runStatusColor(attempt.status),
+                                      }}
+                                    >
+                                      ({attempt.status.replace("_", " ")})
+                                    </span>
+                                  )}
                                   {attempt.failureClass && (
                                     <Badge variant="destructive">
                                       {attempt.failureClass}
@@ -818,7 +836,7 @@ export function MissionControl({
                       role="log"
                       aria-live="off"
                       aria-label="Streaming terminal logs"
-                      className="log-stream-container min-h-56 max-h-96 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-[12px] leading-relaxed"
+                      className={`log-stream-container ${isActiveRunStatus(runDetail.run.status) ? "min-h-56 " : ""}max-h-96 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-[12px] leading-relaxed`}
                     >
                       {runDetail.logs.length === 0 ? (
                         <div style={{ color: "var(--terminal-muted)" }}>
@@ -941,7 +959,10 @@ export function MissionControl({
                         </div>
 
                         <div className="w-full truncate font-mono text-[12px] text-[var(--core-mute)]">
-                          {sess.sandboxRef ?? "provisioning sandbox…"}
+                          {formatSessionSandboxRef(
+                            sess.sandboxRef,
+                            sess.status,
+                          )}
                         </div>
 
                         <div className="tabular-nums flex w-full items-center justify-between font-mono text-[11px] text-[var(--core-mute)]">
@@ -994,7 +1015,7 @@ export function MissionControl({
                       (sessionDetail.session.isOwner ? (
                         <button
                           type="button"
-                          className="inline-flex min-h-11 items-center gap-1.5 rounded-[6px] border border-[var(--status-err)] bg-[var(--core-paper)] px-3 font-mono text-[12px] font-semibold text-[var(--status-err)] transition-opacity hover:opacity-80 sm:min-h-8"
+                          className="inline-flex min-h-11 items-center gap-1.5 rounded-[6px] border border-[var(--status-err)] bg-[var(--core-paper)] px-3 font-mono text-[12px] font-semibold text-[var(--status-err)] transition-opacity hover:opacity-80 sm:min-h-9"
                           disabled={
                             killingSessionId === sessionDetail.session._id
                           }
@@ -1097,11 +1118,14 @@ export function MissionControl({
                     </span>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3.5 py-2.5 font-mono text-[12px] text-[var(--core-mute)]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] bg-[var(--core-paper)] px-3.5 py-2.5 font-mono text-[12px] text-[var(--core-mute)]">
                     <span className="truncate">
                       Sandbox:{" "}
                       <strong className="text-[var(--core-fg)]">
-                        {sessionDetail.session.sandboxRef ?? "provisioning"}
+                        {formatSessionSandboxRef(
+                          sessionDetail.session.sandboxRef,
+                          sessionDetail.session.status,
+                        )}
                       </strong>
                     </span>
                     <span className="tabular-nums">
@@ -1122,11 +1146,11 @@ export function MissionControl({
                         No commands executed in this session yet.
                       </div>
                     ) : (
-                      <div className="flex max-h-48 flex-col gap-2 overflow-y-auto overscroll-contain">
+                      <div className="flex max-h-48 flex-col divide-y divide-[var(--core-line)] overflow-y-auto overscroll-contain border-t border-[var(--core-line)]">
                         {sessionDetail.commands.map((cmd) => (
                           <div
                             key={cmd._id}
-                            className="flex shrink-0 flex-col gap-1 rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3.5 py-2 text-xs"
+                            className="flex shrink-0 flex-col gap-1 py-2 text-xs"
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <span className="flex items-center gap-1.5 font-mono">
@@ -1187,7 +1211,7 @@ export function MissionControl({
                       role="log"
                       aria-live="off"
                       aria-label="Session terminal logs"
-                      className="log-stream-container min-h-48 max-h-80 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-[12px] leading-relaxed"
+                      className={`log-stream-container ${isActiveSessionStatus(sessionDetail.session.status) ? "min-h-48 " : ""}max-h-80 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-[12px] leading-relaxed`}
                     >
                       {sessionDetail.logs.length === 0 ? (
                         <div style={{ color: "var(--terminal-muted)" }}>

@@ -12,13 +12,14 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { COMMAND_PRESETS, type PresetRuntime } from "@/lib/presets";
+import { formatPolicyLabel } from "@/lib/routingLabels";
 import {
-  formatBootStallFallback,
-  formatPolicyLabel,
-} from "@/lib/routingLabels";
+  formatBootDurationSeconds,
+  submitFormOnModEnter,
+} from "@/lib/runDisplay";
 import {
   buildRunSizeItems,
-  describePreviewSize,
+  formatResources,
   formatSubmitError,
   type SandboxSize,
   type SizeChoice,
@@ -72,7 +73,6 @@ export function QuickRunBar({
   onSubmitRun,
 }: QuickRunBarProps) {
   const sizeItems = buildRunSizeItems((byokProviders?.length ?? 0) > 0);
-  const previewSize = routePreview ? describePreviewSize(routePreview) : null;
   const [command, setCommand] = useState(COMMAND_PRESETS[0].command);
   const [runtime, setRuntime] = useState<PresetRuntime>(
     COMMAND_PRESETS[0].runtime,
@@ -182,18 +182,19 @@ export function QuickRunBar({
                   : "transition-opacity duration-150"
               }
             >
+              Route Preview:{" "}
               <strong className="font-semibold text-[var(--core-fg)]">
                 {routePreview.providerName}
                 {byokProviders?.includes(routePreview.providerId)
                   ? " (BYOK)"
                   : ""}
               </strong>
-              {previewSize ? ` · ${previewSize}` : ""}
-              {" · "}~${routePreview.estimatedCostUsd.toFixed(6)}
-              {" · "}~{routePreview.expectedBootMs}ms boot
-              {routePreview.quickFallbackMs !== null
-                ? ` · ${formatBootStallFallback(routePreview.quickFallbackMs)}`
+              {routePreview.resources
+                ? ` · ${routePreview.size ?? "default size"} ${formatResources(routePreview.resources)}`
                 : ""}
+              {" · "}~${routePreview.estimatedCostUsd.toFixed(6)}
+              {" · "}
+              {formatBootDurationSeconds(routePreview.expectedBootMs)}
             </span>
           ) : (
             <span style={{ color: "var(--status-err)" }}>
@@ -289,6 +290,7 @@ export function QuickRunBar({
               setCommand(event.target.value);
               if (errorMessage) setErrorMessage(null);
             }}
+            onKeyDown={submitFormOnModEnter}
             placeholder="uname -a && python3 --version"
             className="core-prompt-input"
           />

@@ -99,7 +99,8 @@ export class SectionErrorBoundary extends Component<
             <button
               type="button"
               onClick={this.handleRetry}
-              className="core-btn-secondary min-h-11 sm:min-h-9"
+              className="core-btn-secondary"
+              data-size="sm"
             >
               <RefreshCwIcon className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Retry</span>
@@ -231,7 +232,8 @@ export function EmptyState({
           type="button"
           onClick={onAction}
           disabled={actionDisabled}
-          className="core-btn-secondary mt-1 min-h-11 sm:min-h-9"
+          className="core-btn-secondary mt-1"
+          data-size="sm"
         >
           {actionLabel}
         </button>
@@ -260,7 +262,7 @@ export function InlineRefreshingHint({
   );
 }
 
-/** Layout-matched fleet skeleton (auto-fill grid, any Provider count) reserving card height including the size range and fault rows. */
+/** Layout-matched fleet skeleton (auto-fit grid, any Provider count) reserving card height including the size range and fault rows. */
 export function ProviderFleetSkeleton() {
   return (
     <section aria-label="Provider fleet loading" className="core-panel">
@@ -268,28 +270,25 @@ export function ProviderFleetSkeleton() {
         <h2 className="core-panel-title">Provider fleet</h2>
         <Skeleton className="h-4 w-32" />
       </div>
-      <div className="-mr-px -mb-px grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))]">
-        {[0, 1, 2, 3].map((slot) => (
+      <div className="-mr-px -mb-px grid grid-cols-1 md:grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))]">
+        {[0, 1, 2, 3, 4].map((slot) => (
           <div
             key={slot}
-            className="flex flex-col gap-2.5 p-4 shadow-[inset_-1px_-1px_0_var(--core-line)]"
+            className="flex flex-col gap-2 px-3.5 py-2.5 shadow-[inset_-1px_-1px_0_var(--core-line)] md:gap-2.5 md:p-4"
           >
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-baseline gap-2">
-                <Skeleton className="h-5 w-20" />
-                <Skeleton className="h-4 w-12" />
-              </div>
+            <div className="flex items-center justify-between gap-2 md:items-start">
+              <Skeleton className="h-5 w-20" />
               <Skeleton className="h-4 w-14" />
             </div>
-            <div className="flex items-center justify-between">
+            <div className="hidden items-center justify-between md:flex">
               <Skeleton className="h-4 w-24" />
               <Skeleton className="h-4 w-20" />
             </div>
-            <div className="flex items-center justify-between">
+            <div className="hidden items-center justify-between md:flex">
               <Skeleton className="h-4 w-24" />
               <Skeleton className="h-4 w-32" />
             </div>
-            <div className="mt-auto flex flex-col gap-2 border-t border-[var(--core-line)] pt-2.5">
+            <div className="mt-auto hidden flex-col gap-2 border-t border-[var(--core-line)] pt-2.5 md:flex">
               <Skeleton className="h-3.5 w-36" />
               <div className="flex flex-wrap gap-1.5">
                 <Skeleton className="h-9 w-16 rounded-[5px]" />
@@ -323,7 +322,7 @@ export function RoutingPolicySkeleton() {
   );
 }
 
-/** Layout-matched Route Preview skeleton reserving header badges and 4 candidate rows. */
+/** Layout-matched Route Preview skeleton reserving 4 candidate rows. */
 export function RoutePreviewSkeleton() {
   return (
     <div
@@ -332,12 +331,7 @@ export function RoutePreviewSkeleton() {
       className="core-panel"
     >
       <div className="core-panel-head">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h2 className="core-panel-title">Route preview</h2>
-          <Skeleton className="h-5 w-24 rounded-[5px]" />
-          <Skeleton className="h-5 w-24 rounded-[5px]" />
-        </div>
-        <Skeleton className="h-4 w-60 max-w-full" />
+        <h2 className="core-panel-title">Route preview</h2>
       </div>
       <div className="divide-y divide-[var(--core-line)]">
         {[0, 1, 2, 3].map((idx) => (
@@ -348,7 +342,6 @@ export function RoutePreviewSkeleton() {
             <div className="flex items-center gap-2">
               <Skeleton className="h-4 w-6" />
               <Skeleton className="h-4 w-24" />
-              <Skeleton className="h-4 w-16" />
             </div>
             <div className="flex items-center gap-3">
               <Skeleton className="h-4 w-20" />
@@ -400,7 +393,7 @@ export function InspectorPanelSkeleton() {
       <Skeleton className="h-10 w-full rounded-[6px]" />
       <div className="flex flex-col gap-2">
         <Skeleton className="h-3.5 w-48" />
-        <div className="flex flex-col gap-1.5 rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3.5 py-2.5">
+        <div className="flex flex-col gap-1.5 border-t border-[var(--core-line)] py-2.5">
           <div className="flex items-center justify-between gap-2">
             <Skeleton className="h-4 w-36" />
             <Skeleton className="h-4 w-28" />
@@ -630,14 +623,10 @@ export function WorkspacePageSkeleton({ view }: { view: RouteView }) {
               run time and cost, then promote the winner.
             </p>
           </div>
-          <div className="core-panel flex min-h-[42px] items-center px-3.5 py-2.5 lg:shrink-0">
-            <Skeleton className="h-4 w-56 max-w-full" />
-          </div>
         </div>
         <section className="core-panel">
           <div className="core-panel-head">
             <h2 className="core-panel-title">Race configuration</h2>
-            <Skeleton className="h-4 w-24" />
           </div>
           <div className="flex flex-col gap-4 p-4">
             <div className="flex flex-col gap-2">

@@ -58,6 +58,7 @@ import {
   isByokTarget,
   logStreamColor,
   providerStatusColor,
+  submitFormOnModEnter,
   terminalStatusColor,
 } from "@/lib/runDisplay";
 import {
@@ -640,6 +641,7 @@ const result = await kubik.run({
                     setCommand(event.target.value);
                     if (runError) setRunError(null);
                   }}
+                  onKeyDown={submitFormOnModEnter}
                   placeholder="uname -a && python3 --version && node -v"
                   className="core-prompt-input"
                 />
@@ -737,7 +739,7 @@ const result = await kubik.run({
               </div>
 
               {/* Quiet secondary disclosure bar keeping single-line stability on mobile */}
-              <div className="mt-3 flex flex-nowrap items-center justify-between gap-2 text-[12px] text-[var(--core-mute)]">
+              <div className="mt-3 flex flex-nowrap items-center justify-between gap-2 text-[13px] text-[var(--core-mute)]">
                 <button
                   type="button"
                   aria-expanded={optionsOpen}
@@ -747,7 +749,7 @@ const result = await kubik.run({
                     prefetchLandingRunOptionsPanel();
                     setOptionsOpen((open) => !open);
                   }}
-                  className="inline-flex min-h-11 min-w-0 items-center gap-1.5 font-mono transition-colors hover:text-[var(--core-fg)] sm:min-h-8"
+                  className="inline-flex min-h-11 min-w-0 items-center gap-1.5 transition-colors hover:text-[var(--core-fg)] sm:min-h-9"
                 >
                   <SlidersHorizontalIcon
                     className="h-3.5 w-3.5 shrink-0 text-[var(--core-accent)]"
@@ -771,7 +773,7 @@ const result = await kubik.run({
                   onClick={() => {
                     setOutputOpen((open) => !open);
                   }}
-                  className="inline-flex min-h-11 shrink-0 items-center gap-1.5 font-mono transition-colors hover:text-[var(--core-fg)] sm:min-h-8"
+                  className="inline-flex min-h-11 shrink-0 items-center gap-1.5 transition-colors hover:text-[var(--core-fg)] sm:min-h-9"
                 >
                   <TerminalIcon
                     className="h-3.5 w-3.5 shrink-0 text-[var(--core-accent)]"
@@ -1110,7 +1112,7 @@ const result = await kubik.run({
                   onPrefetchByok?.();
                 }}
                 onClick={onOpenByok}
-                className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-[6px] border border-[var(--core-line)] px-4 text-[14px] font-[540] text-[var(--core-fg)] transition-opacity hover:opacity-75"
+                className="core-btn-secondary"
               >
                 <KeyRoundIcon
                   className="h-4 w-4 text-[var(--core-accent)]"
@@ -1175,9 +1177,11 @@ const result = await kubik.run({
                         <span className="font-semibold text-[var(--core-fg)]">
                           {provider.name}
                         </span>
-                        <span className="font-mono text-[12px] text-[var(--core-mute)]">
-                          {hasByok ? "BYOK" : "Shared keys"}
-                        </span>
+                        {hasByok && (
+                          <span className="font-mono text-[12px] text-[var(--core-mute)]">
+                            BYOK
+                          </span>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-4 font-mono text-[12px]">

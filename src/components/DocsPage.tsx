@@ -384,7 +384,7 @@ export function DocsPage({
         return (
           <p
             key={blockKey}
-            className="text-[15px] leading-[1.68] text-[var(--core-fg)]"
+            className="max-w-[65ch] text-[15px] leading-[1.68] text-[var(--core-fg)]"
           >
             {block.text}
           </p>
@@ -405,7 +405,9 @@ export function DocsPage({
                     {item.label}
                   </span>
                 )}
-                <span className="text-[var(--core-fg)]">{item.text}</span>
+                <span className="max-w-[65ch] text-[var(--core-fg)]">
+                  {item.text}
+                </span>
               </li>
             ))}
           </ul>
@@ -432,7 +434,7 @@ export function DocsPage({
                 {block.title}
               </span>
             </div>
-            <p className="text-[14px] leading-[1.6] text-[var(--core-fg)]">
+            <p className="max-w-[65ch] text-[14px] leading-[1.6] text-[var(--core-fg)]">
               {block.text}
             </p>
           </div>
@@ -608,7 +610,8 @@ export function DocsPage({
               event.preventDefault();
               onNavigate("routing");
             }}
-            className="core-btn-secondary min-h-11 px-3 text-[13px] md:min-h-9"
+            className="core-btn-secondary"
+            data-size="sm"
           >
             <KeyRoundIcon className="h-3.5 w-3.5" aria-hidden="true" />
             <span>API keys</span>

@@ -132,6 +132,85 @@ export function isActiveSessionStatus(
   );
 }
 
+/** Display a Session's sandbox reference, or a state-aware placeholder when none exists yet. */
+export function formatSessionSandboxRef(
+  sandboxRef: string | null,
+  status: Doc<"sessions">["status"],
+): string {
+  if (sandboxRef) {
+    return sandboxRef;
+  }
+  return isActiveSessionStatus(status)
+    ? "provisioning sandbox…"
+    : "No sandbox created";
+}
+
+/** Format a boot duration in seconds (for example 1962 -> "~2.0 s boot"). */
+export function formatBootDurationSeconds(bootMs: number): string {
+  return `~${(bootMs / 1000).toFixed(1)} s boot`;
+}
+
+/** Explain why the Routing Policy fallback Apply button is disabled, or null when enabled. */
+export function getApplyFallbackDisabledReason(args: {
+  saving: boolean;
+  isValid: boolean;
+  isEdited: boolean;
+  minMs: number;
+  maxMs: number;
+}): string | null {
+  if (args.saving) {
+    return null;
+  }
+  if (!args.isValid) {
+    return `Enter ${args.minMs} to ${args.maxMs} ms`;
+  }
+  if (!args.isEdited) {
+    return "No changes";
+  }
+  return null;
+}
+
+/** Explain why a Race Provider chip is disabled, or null when toggleable. */
+export function getRaceProviderDisabledReason(args: {
+  isUnconfigured: boolean;
+  isBudgetLocked: boolean;
+  sizeBlockReason: string | null;
+  isSelected: boolean;
+  selectedCount: number;
+  maxProviders?: number;
+}): string | null {
+  if (args.isUnconfigured) {
+    return "Unconfigured";
+  }
+  if (args.isBudgetLocked) {
+    return "Budget cap reached";
+  }
+  if (args.sizeBlockReason !== null) {
+    return args.sizeBlockReason;
+  }
+  const maxProviders = args.maxProviders ?? 4;
+  if (!args.isSelected && args.selectedCount >= maxProviders) {
+    return `${maxProviders} of ${maxProviders} selected`;
+  }
+  return null;
+}
+
+/** Submit the enclosing command form when the user presses Ctrl+Enter or Cmd+Enter. */
+export function submitFormOnModEnter(event: {
+  metaKey: boolean;
+  ctrlKey: boolean;
+  key: string;
+  preventDefault: () => void;
+  currentTarget: { form: HTMLFormElement | null };
+}): boolean {
+  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+    event.preventDefault();
+    event.currentTarget.form?.requestSubmit();
+    return true;
+  }
+  return false;
+}
+
 /** Format remaining milliseconds as a readable TTL countdown string. */
 export function formatCountdownMs(remainingMs: number): string {
   if (!Number.isFinite(remainingMs) || remainingMs <= 0) {
