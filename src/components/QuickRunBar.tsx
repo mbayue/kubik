@@ -12,9 +12,12 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { COMMAND_PRESETS, type PresetRuntime } from "@/lib/presets";
+import { submitFormOnModEnter } from "@/lib/keyboard";
+import { formatPolicyLabel, type RoutingStrategy } from "@/lib/routingLabels";
+import { formatBootDurationSeconds, formatUsd } from "@/lib/runDisplay";
 import {
   buildRunSizeItems,
-  describePreviewSize,
+  formatResources,
   formatSubmitError,
   type SandboxSize,
   type SizeChoice,
@@ -26,7 +29,7 @@ export type ProviderSelection = "auto" | ProviderId;
 export interface RoutePreviewView {
   providerId: ProviderId | null;
   providerName: string | null;
-  strategy: "fastest" | "cheapest" | "failover_chain" | "pinned";
+  strategy: RoutingStrategy | "pinned";
   size?: SandboxSize;
   resources: { vcpu: number; memoryGb: number } | null;
   estimatedCostUsd: number;
@@ -38,6 +41,7 @@ export interface RoutePreviewView {
 
 interface QuickRunBarProps {
   providers: Doc<"providers">[] | undefined;
+  activePolicyStrategy?: RoutingStrategy;
   selectedTarget: ProviderSelection;
   onSelectTarget: (target: ProviderSelection) => void;
   selectedSize: SizeChoice;
@@ -55,6 +59,7 @@ interface QuickRunBarProps {
 
 export function QuickRunBar({
   providers,
+  activePolicyStrategy,
   selectedTarget,
   onSelectTarget,
   selectedSize,
@@ -66,7 +71,6 @@ export function QuickRunBar({
   onSubmitRun,
 }: QuickRunBarProps) {
   const sizeItems = buildRunSizeItems((byokProviders?.length ?? 0) > 0);
-  const previewSize = routePreview ? describePreviewSize(routePreview) : null;
   const [command, setCommand] = useState(COMMAND_PRESETS[0].command);
   const [runtime, setRuntime] = useState<PresetRuntime>(
     COMMAND_PRESETS[0].runtime,
@@ -80,7 +84,9 @@ export function QuickRunBar({
     disabled?: boolean;
   }> = [
     {
-      label: "Auto (active policy)",
+      label: activePolicyStrategy
+        ? `Auto (${formatPolicyLabel(activePolicyStrategy)})`
+        : "Auto (Routing Policy)",
       value: "auto",
       disabled: false,
     },
@@ -104,7 +110,7 @@ export function QuickRunBar({
         label:
           provider.status === "unconfigured"
             ? `${provider.name} (unconfigured)`
-            : `${provider.name} (Cloud)`,
+            : `${provider.name} (shared keys)`,
         value: provider.providerId,
         disabled: provider.status === "unconfigured",
       };
@@ -174,18 +180,19 @@ export function QuickRunBar({
                   : "transition-opacity duration-150"
               }
             >
+              Route Preview:{" "}
               <strong className="font-semibold text-[var(--core-fg)]">
                 {routePreview.providerName}
                 {byokProviders?.includes(routePreview.providerId)
                   ? " (BYOK)"
                   : ""}
               </strong>
-              {previewSize ? ` · ${previewSize}` : ""}
-              {" · "}~${routePreview.estimatedCostUsd.toFixed(6)}
-              {" · "}~{routePreview.expectedBootMs}ms boot
-              {routePreview.quickFallbackMs !== null
-                ? ` · fallback ${routePreview.quickFallbackMs}ms`
+              {routePreview.resources
+                ? ` · ${routePreview.size ?? "default size"} ${formatResources(routePreview.resources)}`
                 : ""}
+              {" · "}~{formatUsd(routePreview.estimatedCostUsd)}
+              {" · "}
+              {formatBootDurationSeconds(routePreview.expectedBootMs)}
             </span>
           ) : (
             <span style={{ color: "var(--status-err)" }}>
@@ -281,6 +288,7 @@ export function QuickRunBar({
               setCommand(event.target.value);
               if (errorMessage) setErrorMessage(null);
             }}
+            onKeyDown={submitFormOnModEnter}
             placeholder="uname -a && python3 --version"
             className="core-prompt-input"
           />

@@ -25,9 +25,8 @@ export function SentryErrorFallback({ onReset }: SentryErrorFallbackProps) {
               Something went wrong
             </h1>
             <p className="text-[15px] leading-relaxed text-[var(--core-mute)]">
-              An unexpected UI error interrupted this view. Session BYOK
-              credentials remain restricted to browser memory and are scrubbed
-              before error telemetry leaves the browser.
+              An unexpected UI error interrupted this view. Your BYOK keys stay
+              in this tab and are removed from error reports.
             </p>
 
             <div className="flex flex-wrap items-center gap-3 pt-2">

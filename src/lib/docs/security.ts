@@ -39,7 +39,7 @@ export function getSecurityDocPage(): DocPage {
       },
       {
         id: "guardrails-and-quotas",
-        title: "Rate limits & budget circuit breakers",
+        title: "Rate limits & daily spend caps",
         blocks: [
           {
             kind: "table",

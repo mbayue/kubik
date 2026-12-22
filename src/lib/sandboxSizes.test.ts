@@ -3,6 +3,7 @@ import {
   buildRunSizeItems,
   buildSharedSizeItems,
   describePreviewSize,
+  formatProviderSizeDetails,
   formatProviderSizeRange,
   formatSubmitError,
   raceLaneSizeBlockReason,
@@ -24,20 +25,20 @@ describe("Size select options", () => {
       items.filter((item) => item.disabled).map((item) => item.value),
     ).toEqual(["xlarge"]);
     const xlarge = items.find((item) => item.value === "xlarge");
-    expect(xlarge?.label).toBe("xlarge (8 vCPU / 16 GB), needs BYOK");
+    expect(xlarge?.label).toBe("xlarge (8\u00a0vCPU / 16\u00a0GB), needs BYOK");
     expect(items[0]).toEqual({
       label: "Default size",
       value: "default",
       disabled: false,
     });
-    expect(items[1]?.label).toBe("small (1 vCPU / 2 GB)");
+    expect(items[1]?.label).toBe("small (1\u00a0vCPU / 2\u00a0GB)");
   });
 
   it("enables xlarge without the hint when BYOK keys are set", () => {
     const items = buildRunSizeItems(true);
     expect(items.every((item) => !item.disabled)).toBe(true);
     expect(items.find((item) => item.value === "xlarge")?.label).toBe(
-      "xlarge (8 vCPU / 16 GB)",
+      "xlarge (8\u00a0vCPU / 16\u00a0GB)",
     );
   });
 
@@ -90,36 +91,57 @@ describe("Race lanes by size", () => {
 });
 
 describe("Provider size ranges", () => {
-  it("shows the smallest to largest entry in vCPU/GB", () => {
-    expect(formatProviderSizeRange("luxor")).toBe("1/2 – 8/16");
-    expect(formatProviderSizeRange("boxd")).toBe("1/4 – 8/32");
-    expect(formatProviderSizeRange("daytona")).toBe("2/4 – 4/8");
-    expect(formatProviderSizeRange("blaxel")).toBe("1/2 – 2/4");
+  it("shows the named Sandbox Size range per Provider", () => {
+    expect(formatProviderSizeRange("luxor")).toBe("Sizes: small to xlarge");
+    expect(formatProviderSizeRange("boxd")).toBe("Sizes: small to xlarge");
+    expect(formatProviderSizeRange("daytona")).toBe("Sizes: small to large");
+    expect(formatProviderSizeRange("blaxel")).toBe("Sizes: small to medium");
+    expect(formatProviderSizeRange("instabox")).toBe("Sizes: small to large");
   });
 
-  it("collapses a fixed size to one value", () => {
-    expect(formatProviderSizeRange("instabox")).toBe("4/8");
+  it("puts exact vCPU/GB ranges in tooltip details without en dashes", () => {
+    expect(formatProviderSizeDetails("luxor")).toBe(
+      "Sizes: 1/2 to 8/16\u00a0vCPU/GB. Default: 1\u00a0vCPU / 1\u00a0GB.",
+    );
+    expect(formatProviderSizeDetails("boxd")).toBe(
+      "Sizes: 1/4 to 8/32\u00a0vCPU/GB. Default: 2\u00a0vCPU / 8\u00a0GB.",
+    );
+    expect(formatProviderSizeDetails("daytona")).toBe(
+      "Sizes: 2/4 to 4/8\u00a0vCPU/GB. Default: 1\u00a0vCPU / 1\u00a0GB.",
+    );
+    expect(formatProviderSizeDetails("blaxel")).toBe(
+      "Sizes: 1/2 to 2/4\u00a0vCPU/GB. Default: 1\u00a0vCPU / 2\u00a0GB.",
+    );
+    expect(formatProviderSizeDetails("instabox")).toBe(
+      "Sizes: 4/8\u00a0vCPU/GB. Default: 4\u00a0vCPU / 8\u00a0GB.",
+    );
   });
 });
 
 describe("Route Preview size", () => {
   it("shows the size given and the hourly price at that size", () => {
     expect(
-      describePreviewSize({
-        providerId: "boxd",
-        size: "large",
-        resources: { vcpu: 4, memoryGb: 16 },
-      }),
-    ).toBe("large · 4 vCPU / 16 GB · $0.4120/hr");
+      describePreviewSize(
+        {
+          providerId: "boxd",
+          size: "large",
+          resources: { vcpu: 4, memoryGb: 16 },
+        },
+        "en-US",
+      ),
+    ).toBe("large · 4\u00a0vCPU / 16\u00a0GB · $0.4120/hr");
   });
 
   it("uses the default entry price when no size is chosen", () => {
     expect(
-      describePreviewSize({
-        providerId: "daytona",
-        resources: { vcpu: 1, memoryGb: 1 },
-      }),
-    ).toBe("1 vCPU / 1 GB · $0.0666/hr");
+      describePreviewSize(
+        {
+          providerId: "daytona",
+          resources: { vcpu: 1, memoryGb: 1 },
+        },
+        "en-US",
+      ),
+    ).toBe("1\u00a0vCPU / 1\u00a0GB · $0.0666/hr");
   });
 
   it("returns null without a route", () => {

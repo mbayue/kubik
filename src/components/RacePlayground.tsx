@@ -1,4 +1,11 @@
-import { useMemo, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { ArrowUpRightIcon, CoinsIcon, TrophyIcon } from "lucide-react";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
@@ -19,15 +26,27 @@ import {
   type SessionByokCredentials,
 } from "@/lib/byok";
 import { useOwnerSecret } from "@/lib/owner";
+import { submitFormOnModEnter } from "@/lib/keyboard";
+import { formatMs } from "@/lib/numberFormat";
+import {
+  formatPolicyLabel,
+  formatProviderName,
+  type RoutingStrategy,
+} from "@/lib/routingLabels";
 import {
   RACE_PRESETS,
   type PresetRuntime,
   type RacePreset,
 } from "@/lib/presets";
 import {
+  formatProviderStatusLabel,
   formatUsd,
+  getRaceProviderDisabledReason,
+  isActiveRunStatus,
   leaseStatusColor,
   logStreamColor,
+  MAX_RACE_PROVIDERS,
+  MIN_RACE_PROVIDERS,
   runStatusColor,
 } from "@/lib/runDisplay";
 import {
@@ -41,7 +60,6 @@ import {
 import { useStableQuery } from "@/lib/useStableQuery";
 
 type ProviderId = Doc<"providers">["providerId"];
-type RoutingStrategy = "fastest" | "cheapest" | "failover_chain";
 type RaceStatus = "running" | "completed" | "failed";
 
 export interface RacePlaygroundProps {
@@ -60,6 +78,12 @@ function raceStatusColor(status: RaceStatus): string {
 }
 
 export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
+  const providerLimitHintId = useId();
+  const recentRacesStripRef = useRef<HTMLDivElement | null>(null);
+  const [recentStripScroll, setRecentStripScroll] = useState({
+    canLeft: false,
+    canRight: false,
+  });
   const ownerSecret = useOwnerSecret();
   const [todayKey] = useState(() => new Date().toISOString().slice(0, 10));
   const byokProviders = useMemo(
@@ -130,9 +154,11 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
   const selectedProviders = useMemo<ProviderId[]>(() => {
     const validSet = new Set(configuredProviderIds);
     if (manualProviders === null) {
-      return configuredProviderIds.slice(0, 4);
+      return configuredProviderIds.slice(0, MAX_RACE_PROVIDERS);
     }
-    return manualProviders.filter((id) => validSet.has(id)).slice(0, 4);
+    return manualProviders
+      .filter((id) => validSet.has(id))
+      .slice(0, MAX_RACE_PROVIDERS);
   }, [configuredProviderIds, manualProviders]);
 
   const activeRaceId: Id<"races"> | null =
@@ -159,10 +185,13 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
     setRuntime(preset.runtime);
     setPresetId(preset.id);
     setErrorMessage(null);
-    if (selectedProviders.length < 2 || selectedProviders.length > 4) {
+    if (
+      selectedProviders.length < MIN_RACE_PROVIDERS ||
+      selectedProviders.length > MAX_RACE_PROVIDERS
+    ) {
       setManualProviders(
         configuredProviderIds.length > 0
-          ? configuredProviderIds.slice(0, 4)
+          ? configuredProviderIds.slice(0, MAX_RACE_PROVIDERS)
           : null,
       );
     }
@@ -177,12 +206,14 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
       );
       return;
     }
-    if (selectedProviders.length >= 4) {
+    if (selectedProviders.length >= MAX_RACE_PROVIDERS) {
       return;
     }
     const nextSet = new Set([...selectedProviders, providerId]);
     setManualProviders(
-      configuredProviderIds.filter((id) => nextSet.has(id)).slice(0, 4),
+      configuredProviderIds
+        .filter((id) => nextSet.has(id))
+        .slice(0, MAX_RACE_PROVIDERS),
     );
   }
 
@@ -193,8 +224,13 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
       setErrorMessage("Enter a command before launching a race.");
       return;
     }
-    if (selectedProviders.length < 2 || selectedProviders.length > 4) {
-      setErrorMessage("Select between 2 and 4 configured providers.");
+    if (
+      selectedProviders.length < MIN_RACE_PROVIDERS ||
+      selectedProviders.length > MAX_RACE_PROVIDERS
+    ) {
+      setErrorMessage(
+        `Select between ${MIN_RACE_PROVIDERS} and ${MAX_RACE_PROVIDERS} configured Providers.`,
+      );
       return;
     }
 
@@ -230,9 +266,14 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
         strategy,
         ownerSecret,
       });
+      const policyLabel = formatPolicyLabel(updated.strategy);
+      const chainSuffix =
+        updated.strategy === "failover_chain"
+          ? ` (${updated.chain.map(formatProviderName).join(" -> ")})`
+          : "";
       setPromotionNotice({
         raceId,
-        message: `Active policy updated to ${updated.strategy} (${updated.chain.join(" -> ")})`,
+        message: `Routing Policy set to ${policyLabel}${chainSuffix}.`,
       });
     } catch (error) {
       setPromoteError(
@@ -252,6 +293,48 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
       )
     : 1;
 
+  const recentRacesCount = recentRaces?.length ?? 0;
+
+  useEffect(() => {
+    const el = recentRacesStripRef.current;
+    if (!el) return;
+
+    function updateScrollCue() {
+      const node = recentRacesStripRef.current;
+      if (!node) return;
+      const canLeft = node.scrollLeft > 4;
+      const canRight =
+        node.scrollLeft + node.clientWidth < node.scrollWidth - 4;
+      setRecentStripScroll((prev) =>
+        prev.canLeft === canLeft && prev.canRight === canRight
+          ? prev
+          : { canLeft, canRight },
+      );
+    }
+
+    updateScrollCue();
+    el.addEventListener("scroll", updateScrollCue, { passive: true });
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(updateScrollCue);
+      observer.observe(el);
+    }
+    window.addEventListener("resize", updateScrollCue);
+    return () => {
+      el.removeEventListener("scroll", updateScrollCue);
+      observer?.disconnect();
+      window.removeEventListener("resize", updateScrollCue);
+    };
+  }, [recentRacesCount]);
+
+  const hasLimitDisabledProvider =
+    selectedProviders.length >= MAX_RACE_PROVIDERS &&
+    configuredProviderIds.length > MAX_RACE_PROVIDERS;
+
+  const hasWinnerBadges =
+    detail?.status === "completed" &&
+    (detail.fastestRunId !== null || detail.cheapestRunId !== null);
+
   const laneGridCols =
     detail && detail.lanes.length <= 2
       ? "md:grid-cols-2"
@@ -270,39 +353,15 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
           <div className="core-kicker mb-2">02 / Race playground</div>
           <h1 className="core-workspace-h1">Race Playground</h1>
           <p className="mt-1.5 text-[15px] leading-relaxed text-[var(--core-mute)]">
-            Run one workload across providers in parallel, inspect boot vs
-            execution splits, and promote the winning policy.
+            Run one command on 2 to 4 Providers at once, compare boot time, run
+            time and cost, then promote the winner.
           </p>
-        </div>
-
-        <div
-          role="status"
-          aria-label="Current routing policy summary"
-          className="core-panel tabular-nums flex min-h-[42px] items-center px-3.5 py-2.5 font-mono text-[12px] text-[var(--core-mute)] lg:shrink-0"
-        >
-          {routingPolicy && routePreview ? (
-            <span>
-              Routing policy:{" "}
-              <strong className="font-semibold text-[var(--core-fg)]">
-                {routingPolicy.strategy}
-              </strong>
-              {" · "}Next route:{" "}
-              <strong className="font-semibold text-[var(--core-accent)]">
-                {routePreview.providerName ?? "none"}
-              </strong>
-            </span>
-          ) : (
-            <Skeleton className="h-4 w-56" />
-          )}
         </div>
       </div>
 
       <section aria-label="Race configuration" className="core-panel">
         <div className="core-panel-head">
           <h2 className="core-panel-title">Race configuration</h2>
-          <span className="font-mono text-[12px] text-[var(--core-mute)]">
-            Runtime: {runtime}
-          </span>
         </div>
 
         <div className="flex flex-col gap-4 p-4">
@@ -366,7 +425,8 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                 Providers to race
               </span>
               <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
-                {selectedProviders.length}/4 selected (2 to 4 required)
+                {selectedProviders.length}/{MAX_RACE_PROVIDERS} selected (
+                {MIN_RACE_PROVIDERS} to {MAX_RACE_PROVIDERS} required)
               </span>
             </div>
 
@@ -381,8 +441,8 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
               </div>
             ) : providers.length === 0 ? (
               <div className="text-xs text-[var(--core-mute)]">
-                No providers configured yet. Seed provider credentials or add
-                BYOK keys.
+                No Providers are set up on this deployment. Add your own
+                Provider keys (BYOK) to run commands.
               </div>
             ) : (
               <div
@@ -406,7 +466,19 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                     !isBlocked &&
                     selectedProviders.includes(provider.providerId);
                   const disabledByLimit =
-                    !isSelected && selectedProviders.length >= 4;
+                    !isSelected &&
+                    selectedProviders.length >= MAX_RACE_PROVIDERS;
+                  const disabledReason = getRaceProviderDisabledReason({
+                    isUnconfigured,
+                    isBudgetLocked,
+                    sizeBlockReason,
+                    isSelected,
+                    selectedCount: selectedProviders.length,
+                  });
+                  const statusLabel =
+                    provider.status !== "healthy"
+                      ? formatProviderStatusLabel(provider.status)
+                      : null;
 
                   return (
                     <button
@@ -415,41 +487,35 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                       className="core-chip-btn"
                       aria-pressed={isSelected}
                       aria-label={
-                        isUnconfigured
-                          ? `(${provider.name} unconfigured)`
-                          : isBudgetLocked
-                            ? `(${provider.name} budget cap reached)`
-                            : sizeBlockReason !== null
-                              ? `(${provider.name} ${sizeBlockReason})`
-                              : provider.status !== "healthy"
-                                ? `Toggle ${provider.name} (${provider.status})`
-                                : `Toggle ${provider.name}`
+                        disabledReason !== null
+                          ? `${provider.name} (${disabledReason})`
+                          : statusLabel !== null
+                            ? `Toggle ${provider.name} (${statusLabel})`
+                            : `Toggle ${provider.name}`
+                      }
+                      title={disabledReason ?? undefined}
+                      aria-describedby={
+                        disabledByLimit ? providerLimitHintId : undefined
                       }
                       disabled={isBlocked || disabledByLimit || submitting}
                       onClick={() => {
                         handleToggleProvider(provider.providerId);
                       }}
                     >
-                      {isUnconfigured ? (
-                        <span>({provider.name} unconfigured)</span>
-                      ) : isBudgetLocked ? (
-                        <span>({provider.name} budget cap)</span>
-                      ) : sizeBlockReason !== null ? (
-                        <span>
-                          ({provider.name} {sizeBlockReason})
+                      <span>{provider.name}</span>
+                      {isBlocked && disabledReason !== null ? (
+                        <span className="font-mono text-[11px]">
+                          ({disabledReason})
                         </span>
                       ) : (
-                        <>
-                          <span>{provider.name}</span>
-                          {provider.status !== "healthy" && (
-                            <span
-                              className="font-mono text-[11px] capitalize"
-                              style={{ color: "var(--status-warn)" }}
-                            >
-                              ({provider.status})
-                            </span>
-                          )}
-                        </>
+                        statusLabel !== null && (
+                          <span
+                            className="font-mono text-[11px]"
+                            style={{ color: "var(--status-warn)" }}
+                          >
+                            ({statusLabel})
+                          </span>
+                        )
                       )}
                     </button>
                   );
@@ -457,15 +523,24 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
               </div>
             )}
 
+            {hasLimitDisabledProvider && (
+              <p
+                id={providerLimitHintId}
+                className="text-xs text-[var(--core-mute)]"
+              >
+                Deselect a Provider to pick another.
+              </p>
+            )}
+
             {providers &&
               providers.length > 0 &&
-              selectedProviders.length < 2 && (
+              selectedProviders.length < MIN_RACE_PROVIDERS && (
                 <p className="text-xs text-[var(--core-mute)]">
-                  {configuredProviderIds.length < 2
+                  {configuredProviderIds.length < MIN_RACE_PROVIDERS
                     ? raceSizeArg
-                      ? `At least 2 configured providers with the ${raceSizeArg} size are required to launch a race.`
-                      : "At least 2 configured providers are required to launch a race."
-                    : "Select at least 2 providers to launch a race."}
+                      ? `At least ${MIN_RACE_PROVIDERS} configured Providers with the ${raceSizeArg} size are required to launch a race.`
+                      : `At least ${MIN_RACE_PROVIDERS} configured Providers are required to launch a race.`
+                    : `Select at least ${MIN_RACE_PROVIDERS} Providers to launch a race.`}
                 </p>
               )}
           </div>
@@ -497,6 +572,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                 }
                 if (errorMessage) setErrorMessage(null);
               }}
+              onKeyDown={submitFormOnModEnter}
               placeholder="uname -a && python3 --version && node -v"
               className="core-prompt-input"
             />
@@ -536,59 +612,79 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
             <h2 className="core-panel-title">Recent races</h2>
             <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
               {recentRaces.length} recorded
+              {(recentStripScroll.canLeft || recentStripScroll.canRight) && (
+                <span> · Scroll →</span>
+              )}
             </span>
           </div>
 
-          <div className="flex gap-2.5 overflow-x-auto overscroll-x-contain p-4">
-            {recentRaces.map((item) => {
-              const selected = activeRaceId === item.race._id;
-              const matchedPreset = item.race.presetId
-                ? RACE_PRESETS.find((p) => p.id === item.race.presetId)
-                : null;
-              const title = matchedPreset?.label ?? "Custom race";
+          <div className="relative">
+            {recentStripScroll.canLeft && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 left-0 z-10 w-10 bg-gradient-to-r from-[var(--core-surface)] to-transparent"
+              />
+            )}
+            {recentStripScroll.canRight && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 right-0 z-10 w-10 bg-gradient-to-l from-[var(--core-surface)] to-transparent"
+              />
+            )}
+            <div
+              ref={recentRacesStripRef}
+              className="flex gap-2.5 overflow-x-auto overscroll-x-contain p-4"
+            >
+              {recentRaces.map((item) => {
+                const selected = activeRaceId === item.race._id;
+                const matchedPreset = item.race.presetId
+                  ? RACE_PRESETS.find((p) => p.id === item.race.presetId)
+                  : null;
+                const title = matchedPreset?.label ?? "Custom race";
 
-              return (
-                <button
-                  key={item.race._id}
-                  type="button"
-                  aria-pressed={selected}
-                  onClick={() => {
-                    setManualRaceId(item.race._id);
-                    setPromoteError(null);
-                  }}
-                  className={`flex min-h-11 w-64 shrink-0 flex-col justify-between gap-1.5 rounded-[6px] border px-3.5 py-2.5 text-left transition-colors ${
-                    selected
-                      ? "border-[var(--core-segment-active-border)] bg-[var(--core-segment-active-bg)]"
-                      : "border-[var(--core-line)] bg-[var(--core-paper)] hover:opacity-85"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span
-                      className={`truncate font-semibold ${
-                        selected
-                          ? "text-[var(--core-accent)]"
-                          : "text-[var(--core-fg)]"
-                      }`}
-                    >
-                      {title}
-                    </span>
-                    <span
-                      className="shrink-0 font-mono text-[11px] font-semibold capitalize"
-                      style={{ color: raceStatusColor(item.status) }}
-                    >
-                      {item.status}
-                    </span>
-                  </div>
+                return (
+                  <button
+                    key={item.race._id}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => {
+                      setManualRaceId(item.race._id);
+                      setPromoteError(null);
+                    }}
+                    className={`flex min-h-11 w-64 shrink-0 flex-col justify-between gap-1.5 rounded-[6px] border px-3.5 py-2.5 text-left transition-colors ${
+                      selected
+                        ? "border-[var(--core-segment-active-border)] bg-[var(--core-segment-active-bg)]"
+                        : "border-[var(--core-line)] bg-[var(--core-paper)] hover:border-[var(--core-fg)] hover:bg-[var(--core-surface)]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span
+                        className={`truncate font-semibold ${
+                          selected
+                            ? "text-[var(--core-accent)]"
+                            : "text-[var(--core-fg)]"
+                        }`}
+                      >
+                        {title}
+                      </span>
+                      <span
+                        className="shrink-0 font-mono text-[11px] font-semibold capitalize"
+                        style={{ color: raceStatusColor(item.status) }}
+                      >
+                        {item.status}
+                      </span>
+                    </div>
 
-                  <div className="tabular-nums flex items-center justify-between gap-2 font-mono text-[11px] text-[var(--core-mute)]">
-                    <span className="truncate">{item.race.command}</span>
-                    <span className="shrink-0">
-                      {item.completedCount}/{item.totalCount} lanes
-                    </span>
-                  </div>
-                </button>
-              );
-            })}
+                    <div className="tabular-nums flex items-center justify-between gap-2 font-mono text-[11px] text-[var(--core-mute)]">
+                      <span className="truncate">{item.race.command}</span>
+                      <span className="shrink-0">
+                        {item.completedCount}/{item.totalCount} lanes
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </section>
       ) : null}
@@ -617,6 +713,8 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
             aria-label="Parallel race results"
             className="flex flex-col gap-5"
           >
+            {/* Lane names are h3 under this h2, ahead of the Promote h2 later in the section. */}
+            <h2 className="sr-only">Race results</h2>
             <div className="core-panel flex flex-col justify-between gap-3 px-4 py-3 sm:flex-row sm:items-center">
               <div className="flex flex-wrap items-center gap-2.5 text-xs">
                 <span
@@ -687,6 +785,9 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                     (lane.run.execMs / maxTotalMs) * 100,
                   );
                   const lease = lane.leases[0] ?? null;
+                  const requestedSize = detail.race.size ?? "default";
+                  const laneSize = lane.run.size ?? "default";
+                  const showLaneSize = laneSize !== requestedSize;
 
                   return (
                     <article
@@ -694,27 +795,12 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                       aria-label={`${providerName} race lane`}
                       className="core-panel flex flex-col"
                     >
-                      <div className="core-panel-head">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="text-[15px] font-semibold text-[var(--core-fg)]">
-                            {providerName}
-                          </h3>
-                          {isFastest && (
-                            <Badge variant="secondary">
-                              <TrophyIcon data-icon="inline-start" />
-                              Fastest
-                            </Badge>
-                          )}
-                          {isCheapest && (
-                            <Badge variant="outline">
-                              <CoinsIcon data-icon="inline-start" />
-                              Cheapest
-                            </Badge>
-                          )}
-                        </div>
-
+                      <div className="core-panel-head" data-nowrap="">
+                        <h3 className="min-w-0 truncate text-[15px] font-semibold text-[var(--core-fg)]">
+                          {providerName}
+                        </h3>
                         <span
-                          className="font-mono text-[12px] font-semibold capitalize"
+                          className="shrink-0 whitespace-nowrap font-mono text-[12px] font-semibold capitalize"
                           style={{ color: runStatusColor(lane.run.status) }}
                         >
                           {lane.run.status.replace("_", " ")}
@@ -725,7 +811,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                         <div className="flex flex-col gap-1.5">
                           <div
                             role="img"
-                            aria-label={`${providerName} timing: Boot ${lane.run.bootMs}ms, Exec ${lane.run.execMs}ms, Total ${totalMs}ms`}
+                            aria-label={`${providerName} timing: Boot ${formatMs(lane.run.bootMs)}, Exec ${formatMs(lane.run.execMs)}, Total ${formatMs(totalMs)}`}
                             className="relative h-2.5 w-full overflow-hidden rounded-[4px] border border-[var(--core-line)] bg-[var(--core-paper)]"
                           >
                             <div
@@ -753,7 +839,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                                   backgroundColor: "var(--status-warn)",
                                 }}
                               />
-                              Boot {lane.run.bootMs}ms
+                              Boot {formatMs(lane.run.bootMs)}
                             </span>
                             <span className="inline-flex items-center gap-1.5">
                               <span
@@ -761,23 +847,43 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                                 className="inline-block size-2 rounded-[1px]"
                                 style={{ backgroundColor: "var(--status-ok)" }}
                               />
-                              Exec {lane.run.execMs}ms
+                              Exec {formatMs(lane.run.execMs)}
                             </span>
                             <span className="font-semibold text-[var(--core-fg)]">
-                              Total {totalMs}ms
+                              Total {formatMs(totalMs)}
                             </span>
                           </div>
                         </div>
 
-                        <div className="tabular-nums flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3 py-2 font-mono text-[12px] text-[var(--core-mute)]">
+                        {hasWinnerBadges && (
+                          // Every lane reserves this row so the Exit/Cost rows and output panes line up across lanes.
+                          <div className="flex h-5 flex-nowrap items-center gap-1.5">
+                            {isFastest && (
+                              <Badge variant="secondary">
+                                <TrophyIcon data-icon="inline-start" />
+                                Fastest
+                              </Badge>
+                            )}
+                            {isCheapest && (
+                              <Badge variant="outline">
+                                <CoinsIcon data-icon="inline-start" />
+                                Cheapest
+                              </Badge>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="tabular-nums flex flex-wrap items-center justify-between gap-2 border-y border-[var(--core-line)] py-2 font-mono text-[12px] text-[var(--core-mute)]">
                           <span>Exit: {lane.run.exitCode ?? "pending"}</span>
                           <span>Cost: {formatUsd(lane.run.costUsd)}</span>
-                          <span>
-                            Size:{" "}
-                            {lane.run.resources
-                              ? formatResources(lane.run.resources)
-                              : (lane.run.size ?? "default")}
-                          </span>
+                          {showLaneSize && (
+                            <span>
+                              Size:{" "}
+                              {lane.run.resources
+                                ? formatResources(lane.run.resources)
+                                : laneSize}
+                            </span>
+                          )}
                           <span>
                             Lease:{" "}
                             <span
@@ -808,7 +914,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                               className="font-mono text-[11px] font-medium"
                               style={{ color: "var(--terminal-muted)" }}
                             >
-                              Output stream
+                              Output
                             </span>
                             <span
                               className="tabular-nums font-mono text-[11px]"
@@ -822,7 +928,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                             role="log"
                             aria-live="off"
                             aria-label={`${providerName} streaming logs`}
-                            className="log-stream-container min-h-48 max-h-80 flex-1 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-[12px] leading-relaxed"
+                            className={`${isActiveRunStatus(lane.run.status) ? "min-h-48 " : ""}max-h-80 flex-1 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-[12px] leading-relaxed`}
                           >
                             {lane.logs.length === 0 ? (
                               <div style={{ color: "var(--terminal-muted)" }}>
@@ -860,17 +966,21 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
 
             {detail.status === "completed" && (
               <section
-                aria-label="Promote race winner to active policy"
+                aria-label="Promote race winner to Routing Policy"
                 className="core-panel"
               >
                 <div className="core-panel-head">
-                  <h2 className="core-panel-title">Promote to active policy</h2>
+                  <h2 className="core-panel-title">
+                    Promote to Routing Policy
+                  </h2>
                   <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
                     Current:{" "}
                     <strong className="font-semibold text-[var(--core-fg)]">
-                      {routingPolicy?.strategy ?? "loading…"}
+                      {routingPolicy
+                        ? formatPolicyLabel(routingPolicy.strategy)
+                        : "loading…"}
                     </strong>
-                    {" · "}Route preview:{" "}
+                    {" · "}Route Preview:{" "}
                     <strong className="font-semibold text-[var(--core-accent)]">
                       {routePreview === undefined
                         ? "loading…"
@@ -895,7 +1005,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                       />
                       <span>
                         {promotingStrategy === "fastest"
-                          ? "Promoting..."
+                          ? "Promoting…"
                           : "Promote fastest"}
                       </span>
                     </button>
@@ -914,7 +1024,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                       />
                       <span>
                         {promotingStrategy === "cheapest"
-                          ? "Promoting..."
+                          ? "Promoting…"
                           : "Promote cheapest"}
                       </span>
                     </button>
@@ -936,7 +1046,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                       />
                       <span>
                         {promotingStrategy === "failover_chain"
-                          ? "Promoting..."
+                          ? "Promoting…"
                           : "Promote winning chain"}
                       </span>
                     </button>

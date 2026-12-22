@@ -15,6 +15,8 @@ import {
   type CommandPreset,
   type PresetRuntime,
 } from "@/lib/presets";
+import { formatProviderName } from "@/lib/routingLabels";
+import { formatMs } from "@/lib/numberFormat";
 import { formatUsd } from "@/lib/runDisplay";
 import {
   buildRunSizeItems,
@@ -97,15 +99,11 @@ export function LandingRunOptionsPanel({
               <button
                 key={preset.id}
                 type="button"
+                className="core-chip-btn"
                 aria-pressed={active}
                 onClick={() => {
                   onSelectPreset(preset);
                 }}
-                className={`min-h-11 rounded-[5px] border px-2.5 text-[13px] font-medium transition-colors sm:min-h-8 ${
-                  active
-                    ? "border-[var(--core-segment-active-border)] bg-[var(--core-segment-active-bg)] text-[var(--core-accent)]"
-                    : "border-[var(--core-line)] bg-background text-[var(--core-fg)] hover:opacity-80"
-                }`}
               >
                 {preset.label}
               </button>
@@ -193,7 +191,8 @@ export function LandingRunOptionsPanel({
         <div className="flex flex-wrap items-center gap-2">
           {routePreview?.providerId ? (
             <span>
-              {routePreview.reason} · Boot ~{routePreview.expectedBootMs}ms ·{" "}
+              {routePreview.reason} · Boot ~
+              {formatMs(routePreview.expectedBootMs)} ·{" "}
               {formatUsd(routePreview.estimatedCostUsd)}
               {previewSize ? ` · ${previewSize}` : ""}
             </span>
@@ -215,13 +214,13 @@ export function LandingRunOptionsPanel({
             onPrefetchByok?.();
           }}
           onClick={onOpenByok}
-          className="inline-flex min-h-11 items-center gap-1 text-[13px] font-medium text-[var(--core-accent)] underline underline-offset-4 hover:opacity-80 sm:min-h-8"
+          className="inline-flex min-h-11 items-center gap-1 text-[13px] font-medium text-[var(--core-accent)] underline underline-offset-4 transition-colors hover:text-[var(--core-fg)] sm:min-h-9"
         >
           <KeyRoundIcon className="h-3.5 w-3.5" aria-hidden="true" />
           <span>
             {byokProviders.length > 0
-              ? `BYOK (${byokProviders.join(", ")})`
-              : "Configure BYOK keys"}
+              ? `BYOK (${byokProviders.map(formatProviderName).join(", ")})`
+              : "Provider keys (BYOK)"}
           </span>
         </button>
       </div>

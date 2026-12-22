@@ -79,7 +79,7 @@ export function getProvidersDocPage(): DocPage {
       },
       {
         id: "session-byok",
-        title: "Stateless session BYOK (UI drawer)",
+        title: "Provider keys (BYOK)",
         blocks: [
           {
             kind: "paragraph",
@@ -102,7 +102,7 @@ export function getProvidersDocPage(): DocPage {
             kind: "actions",
             items: [
               {
-                label: "Open BYOK drawer",
+                label: "Open Provider keys (BYOK)",
                 target: { type: "byok" },
               },
             ],

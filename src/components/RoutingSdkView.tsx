@@ -25,6 +25,7 @@ import {
 } from "@/lib/byok";
 import type { DocSlug } from "@/lib/docsRoutes";
 import { isPlainLeftClick } from "@/lib/navigation";
+import { formatMs } from "@/lib/numberFormat";
 import { useOwnerSecret } from "@/lib/owner";
 import { getConvexHttpBaseUrl, isByokTarget } from "@/lib/runDisplay";
 import { useConfirmWindow } from "@/lib/useConfirmWindow";
@@ -234,8 +235,8 @@ console.log("Exit:", done.command.exitCode);`;
           <div className="core-kicker mb-2">03 / Routing &amp; SDK</div>
           <h1 className="core-workspace-h1">Routing &amp; SDK</h1>
           <p className="mt-1.5 text-[15px] leading-relaxed text-[var(--core-mute)]">
-            Manage routing policies, inspect live candidate ordering, issue
-            hashed API keys, and connect external Bun or Node agents.
+            Set the Routing Policy, check the Route Preview, create API keys,
+            and connect Bun or Node agents.
           </p>
         </div>
 
@@ -268,17 +269,8 @@ console.log("Exit:", done.command.exitCode);`;
               <div className="core-panel-head">
                 <div className="flex flex-wrap items-center gap-2.5">
                   <h2 className="core-panel-title">Route preview</h2>
-                  <Badge variant="outline">{routePreview.strategy}</Badge>
-                  {routePreview.quickFallbackMs !== null && (
-                    <Badge variant="outline" className="tabular-nums">
-                      Fallback: {routePreview.quickFallbackMs}ms
-                    </Badge>
-                  )}
                   <InlineRefreshingHint active={routePreviewRefreshing} />
                 </div>
-                <span className="font-mono text-[12px] text-[var(--core-mute)]">
-                  {routePreview.reason}
-                </span>
               </div>
 
               {routePreview.candidates.length === 0 ? (
@@ -312,9 +304,6 @@ console.log("Exit:", done.command.exitCode);`;
                           <span className="text-[14px] font-semibold text-[var(--core-fg)]">
                             {candidate.providerName}
                           </span>
-                          <span className="font-mono text-[var(--core-mute)]">
-                            ({candidate.providerId})
-                          </span>
                           {isPrimary && (
                             <Badge variant="secondary">Primary</Badge>
                           )}
@@ -324,10 +313,12 @@ console.log("Exit:", done.command.exitCode);`;
                         <div className="tabular-nums flex flex-wrap items-center gap-3 font-mono text-[12px] text-[var(--core-mute)]">
                           <span>~${candidate.estimatedCostUsd.toFixed(6)}</span>
                           <span>·</span>
-                          <span>~{candidate.expectedBootMs}ms boot</span>
+                          <span>
+                            ~{formatMs(candidate.expectedBootMs)} boot
+                          </span>
                           <span>·</span>
                           <span className="font-semibold text-[var(--core-fg)]">
-                            ~{candidate.expectedTotalMs}ms total
+                            ~{formatMs(candidate.expectedTotalMs)} total
                           </span>
                         </div>
                       </div>
@@ -429,7 +420,8 @@ console.log("Exit:", done.command.exitCode);`;
                   </div>
                   <button
                     type="button"
-                    className="core-btn-secondary min-h-11 px-3.5 sm:min-h-9"
+                    className="core-btn-secondary"
+                    data-size="sm"
                     onClick={() => {
                       void handleCopy("rawKey", createdKey.rawKey);
                     }}
@@ -538,7 +530,7 @@ console.log("Exit:", done.command.exitCode);`;
                               <button
                                 type="button"
                                 autoFocus
-                                className="core-chip-btn min-h-11 sm:min-h-8"
+                                className="core-chip-btn"
                                 aria-label={`Cancel revoking API key ${apiKey.name}`}
                                 onClick={() => revokeConfirm.cancel()}
                               >
@@ -546,7 +538,7 @@ console.log("Exit:", done.command.exitCode);`;
                               </button>
                               <button
                                 type="button"
-                                className="inline-flex min-h-11 items-center rounded-[5px] border border-[var(--status-err)] bg-[var(--core-paper)] px-2.5 text-[12px] font-semibold text-[var(--status-err)] transition-opacity hover:opacity-80 sm:min-h-8"
+                                className="inline-flex min-h-11 items-center rounded-[5px] border border-[var(--status-err)] bg-[var(--core-paper)] px-2.5 text-[12px] font-semibold text-[var(--status-err)] transition-colors hover:bg-[var(--status-err)] hover:text-[var(--core-paper)] sm:min-h-9"
                                 aria-label={`Confirm revoke API key ${apiKey.name}`}
                                 onClick={() => {
                                   void handleRevokeKey(apiKey._id);
@@ -564,7 +556,7 @@ console.log("Exit:", done.command.exitCode);`;
                                 );
                               }}
                               type="button"
-                              className="core-chip-btn min-h-11 sm:min-h-8"
+                              className="core-chip-btn"
                               disabled={isRevoking}
                               aria-label={`Revoke API key ${apiKey.name}`}
                               onClick={() => {
@@ -581,23 +573,22 @@ console.log("Exit:", done.command.exitCode);`;
               )}
             </div>
 
-            <div className="rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] p-3.5 text-xs">
+            <div className="border-t border-[var(--core-line)] pt-4 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-col gap-0.5">
                   <span className="font-semibold text-[var(--core-fg)]">
-                    Operator production sessions keys (CLI)
+                    Operator keys with full{" "}
+                    <code className="font-mono">sessions</code> scope (CLI)
                   </span>
                   <span className="text-[var(--core-mute)]">
-                    Self-serve keys receive{" "}
-                    <code className="font-mono">runs, sessions:demo</code>{" "}
-                    (stateless X-Kubik-* BYOK sessions). Mint full{" "}
-                    <code className="font-mono">sessions</code> scope via Convex
-                    CLI:
+                    Keys created here get{" "}
+                    <code className="font-mono">runs, sessions:demo</code>.
+                    Create a full-scope key with the Convex CLI:
                   </span>
                 </div>
                 <button
                   type="button"
-                  className="core-chip-btn min-h-11 sm:min-h-8"
+                  className="core-chip-btn"
                   onClick={() => {
                     void handleCopy("operatorCli", operatorCliSnippet);
                   }}
@@ -612,7 +603,7 @@ console.log("Exit:", done.command.exitCode);`;
                   </span>
                 </button>
               </div>
-              <pre className="mt-2 overflow-x-auto overscroll-x-contain rounded-[4px] border border-[var(--core-line)] bg-[var(--core-surface)] px-3 py-2 font-mono text-[12px] text-[var(--core-fg)]">
+              <pre className="mt-2 overflow-x-auto overscroll-x-contain rounded-[6px] bg-[var(--core-paper)] px-3.5 py-2.5 font-mono text-[12px] text-[var(--core-fg)]">
                 <code>{operatorCliSnippet}</code>
               </pre>
             </div>
@@ -646,7 +637,7 @@ console.log("Exit:", done.command.exitCode);`;
                 aria-pressed={sdkTab === "sessions"}
                 onClick={() => setSdkTab("sessions")}
               >
-                1h+ Sessions
+                Sessions
               </button>
             </div>
           </div>
@@ -661,7 +652,8 @@ console.log("Exit:", done.command.exitCode);`;
                 return (
                   <a
                     href={`/docs/${targetSlug}`}
-                    className="core-btn-secondary min-h-11 px-3 text-[13px] sm:min-h-8"
+                    className="core-btn-secondary"
+                    data-size="sm"
                     onClick={(event) => {
                       if (!isPlainLeftClick(event)) return;
                       event.preventDefault();
