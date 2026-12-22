@@ -4,6 +4,7 @@ import {
   anchoredScrollTop,
   formatEarlierChunksLabel,
   isNearBottom,
+  nextFrozenStart,
   windowLogs,
 } from "./logWindow";
 
@@ -40,6 +41,49 @@ describe("windowLogs", () => {
       hiddenCount: 3,
     });
     expect(windowLogs([], false)).toEqual({ visible: [], hiddenCount: 0 });
+  });
+});
+
+describe("windowLogs while the reader is scrolled up", () => {
+  it("keeps the frozen start as new chunks arrive", () => {
+    const before = windowLogs(makeLogs(250), false, LOG_WINDOW_SIZE, null);
+    expect(before.hiddenCount).toBe(50);
+    const after = windowLogs(
+      makeLogs(260),
+      false,
+      LOG_WINDOW_SIZE,
+      before.hiddenCount,
+    );
+    expect(after.hiddenCount).toBe(50);
+    expect(after.visible[0]).toEqual({ id: 50 });
+    expect(after.visible).toHaveLength(210);
+  });
+
+  it("does not start hiding chunks that were in view when the log fit", () => {
+    const after = windowLogs(makeLogs(240), false, LOG_WINDOW_SIZE, 0);
+    expect(after.hiddenCount).toBe(0);
+    expect(after.visible).toHaveLength(240);
+  });
+
+  it("never hides more than the unfrozen window would", () => {
+    expect(windowLogs(makeLogs(250), false, LOG_WINDOW_SIZE, 120)).toEqual(
+      windowLogs(makeLogs(250), false, LOG_WINDOW_SIZE, null),
+    );
+  });
+});
+
+describe("nextFrozenStart", () => {
+  it("freezes the current start when the reader leaves the bottom", () => {
+    expect(nextFrozenStart(null, false, 40)).toBe(40);
+  });
+
+  it("keeps an existing freeze while the reader stays scrolled up", () => {
+    expect(nextFrozenStart(40, false, 60)).toBe(40);
+  });
+
+  it("releases the freeze back at the tail", () => {
+    expect(nextFrozenStart(40, true, 60)).toBeNull();
+    expect(nextFrozenStart(null, true, 0)).toBeNull();
   });
 });
 

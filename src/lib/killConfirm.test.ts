@@ -1,20 +1,33 @@
 import { describe, expect, it } from "vitest";
 import {
+  KILL_CONFIRM_GUARD_MS,
   KILL_CONFIRM_MS,
   killButtonLabel,
   killConfirmAnnouncement,
-  resolveConfirmClick,
+  resolveKillClick,
 } from "./killConfirm";
 
-describe("resolveConfirmClick", () => {
-  it("arms on the first click and confirms on a second click for the same target", () => {
-    expect(resolveConfirmClick(null, "run-a")).toBe("arm");
-    expect(resolveConfirmClick("run-a", "run-a")).toBe("confirm");
+describe("resolveKillClick", () => {
+  it("arms on the first click", () => {
+    expect(resolveKillClick(null, 1_000)).toBe("arm");
   });
 
-  it("arms again when a different target was armed", () => {
-    expect(resolveConfirmClick("run-a", "run-b")).toBe("arm");
-    expect(resolveConfirmClick<boolean>(true, true)).toBe("confirm");
+  it("ignores a second click inside the double-click guard", () => {
+    expect(KILL_CONFIRM_GUARD_MS).toBe(400);
+    expect(resolveKillClick(1_000, 1_000)).toBe("ignore");
+    expect(resolveKillClick(1_000, 1_250)).toBe("ignore");
+    expect(resolveKillClick(1_000, 1_399)).toBe("ignore");
+  });
+
+  it("confirms once the guard has passed", () => {
+    expect(resolveKillClick(1_000, 1_400)).toBe("confirm");
+    expect(resolveKillClick(1_000, 4_000)).toBe("confirm");
+  });
+
+  it("honours a custom guard", () => {
+    expect(resolveKillClick(0, 50, 100)).toBe("ignore");
+    expect(resolveKillClick(0, 100, 100)).toBe("confirm");
+    expect(resolveKillClick(0, 0, 0)).toBe("confirm");
   });
 });
 

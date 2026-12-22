@@ -26,15 +26,22 @@ interface RunExplanationButtonProps {
   runStatus: Doc<"runs">["status"];
   attemptCount: number;
   ownerSecret: string;
+  /** `isRunExplanationEnabled`, queried once by the parent. */
+  enabled: boolean | undefined;
 }
 
 interface RunExplanationCardProps {
   runId: Id<"runs">;
   ownerSecret: string;
+  /** `isRunExplanationEnabled`, queried once by the parent; gates "Try again". */
+  enabled: boolean | undefined;
   compact?: boolean;
 }
 
-interface RunExplanationProps extends RunExplanationButtonProps {
+interface RunExplanationProps extends Omit<
+  RunExplanationButtonProps,
+  "enabled"
+> {
   compact?: boolean;
   className?: string;
 }
@@ -61,26 +68,58 @@ function focusExplanationSection(runId: Id<"runs">): void {
   }
 }
 
+/**
+ * Request (or retry) a Run Explanation, then move focus to its section. The
+ * pending flag and error belong to `runId`, so they do not leak to another
+ * Run when the selection changes.
+ */
+function useRequestExplanation(runId: Id<"runs">, ownerSecret: string) {
+  const requestExplanation = useMutation(
+    api.explanations.requestRunExplanation,
+  );
+  const [pendingRunId, setPendingRunId] = useState<Id<"runs"> | null>(null);
+  const [errorState, setErrorState] = useState<{
+    runId: Id<"runs">;
+    message: string;
+  } | null>(null);
+
+  async function request() {
+    setPendingRunId(runId);
+    setErrorState(null);
+    try {
+      await requestExplanation({ runId, ownerSecret });
+      focusExplanationSection(runId);
+    } catch (error) {
+      setErrorState({ runId, message: formatExplanationRequestError(error) });
+    } finally {
+      setPendingRunId(null);
+    }
+  }
+
+  return {
+    request,
+    pending: pendingRunId === runId,
+    error: errorState?.runId === runId ? errorState.message : null,
+  };
+}
+
 /** Explain control shown only for finished Runs without a saved answer. */
 export function RunExplanationButton({
   runId,
   runStatus,
   attemptCount,
   ownerSecret,
+  enabled,
 }: RunExplanationButtonProps) {
-  const enabled = useQuery(api.explanations.isRunExplanationEnabled, {});
   const explanation = useQuery(api.explanations.getRunExplanation, {
     runId,
     ownerSecret,
   });
-  const requestExplanation = useMutation(
-    api.explanations.requestRunExplanation,
-  );
-  const [requesting, setRequesting] = useState(false);
-  const [errorState, setErrorState] = useState<{
-    runId: Id<"runs">;
-    message: string;
-  } | null>(null);
+  const {
+    request,
+    pending: requesting,
+    error: errorMessage,
+  } = useRequestExplanation(runId, ownerSecret);
 
   // A failed explanation shows its own "Try again" button in the card.
   const visible =
@@ -90,24 +129,7 @@ export function RunExplanationButton({
     return null;
   }
 
-  const errorMessage = errorState?.runId === runId ? errorState.message : null;
   const needsAttention = needsExplanationAttention(runStatus, attemptCount);
-
-  async function handleRequest() {
-    setRequesting(true);
-    setErrorState(null);
-    try {
-      await requestExplanation({ runId, ownerSecret });
-      focusExplanationSection(runId);
-    } catch (error) {
-      setErrorState({
-        runId,
-        message: formatExplanationRequestError(error),
-      });
-    } finally {
-      setRequesting(false);
-    }
-  }
 
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -119,17 +141,14 @@ export function RunExplanationButton({
         disabled={requesting}
         aria-busy={requesting}
         onClick={() => {
-          void handleRequest();
+          void request();
         }}
       >
         <RouteIcon className="h-3.5 w-3.5" aria-hidden="true" />
         {explainButtonLabel(runStatus, attemptCount)}
       </button>
       {errorMessage && (
-        <span
-          role="alert"
-          className="font-mono text-[11px] text-[var(--status-err)]"
-        >
+        <span role="alert" className="text-[12px] text-[var(--status-err)]">
           {errorMessage}
         </span>
       )}
@@ -141,6 +160,7 @@ export function RunExplanationButton({
 export function RunExplanationCard({
   runId,
   ownerSecret,
+  enabled,
   compact = false,
 }: RunExplanationCardProps) {
   const explanation = useQuery(api.explanations.getRunExplanation, {
@@ -156,6 +176,7 @@ export function RunExplanationCard({
       explanation={explanation}
       compact={compact}
       ownerSecret={ownerSecret}
+      retryEnabled={enabled === true}
     />
   );
 }
@@ -166,14 +187,16 @@ export function RunExplanation({
   className,
   ...buttonProps
 }: RunExplanationProps) {
+  const enabled = useQuery(api.explanations.isRunExplanationEnabled, {});
   return (
     <div
       className={`flex min-w-0 flex-col gap-2 empty:hidden ${className ?? ""}`}
     >
-      <RunExplanationButton {...buttonProps} />
+      <RunExplanationButton {...buttonProps} enabled={enabled} />
       <RunExplanationCard
         runId={buttonProps.runId}
         ownerSecret={buttonProps.ownerSecret}
+        enabled={enabled}
         compact={compact}
       />
     </div>
@@ -184,10 +207,12 @@ function ExplanationCardContent({
   explanation,
   compact,
   ownerSecret,
+  retryEnabled,
 }: {
   explanation: RunExplanationRecord;
   compact: boolean;
   ownerSecret: string;
+  retryEnabled: boolean;
 }) {
   const streaming = explanation.status === "streaming";
   const failed = explanation.status === "failed";
@@ -196,25 +221,11 @@ function ExplanationCardContent({
   const parsed = parseExplanationText(explanation.text);
   const sectionRef = useRef<HTMLElement>(null);
   const runId = explanation.runId;
-  const requestExplanation = useMutation(
-    api.explanations.requestRunExplanation,
-  );
-  const retryEnabled = useQuery(api.explanations.isRunExplanationEnabled, {});
-  const [retrying, setRetrying] = useState(false);
-  const [retryError, setRetryError] = useState<string | null>(null);
-
-  async function handleRetry() {
-    setRetrying(true);
-    setRetryError(null);
-    try {
-      await requestExplanation({ runId, ownerSecret });
-      focusExplanationSection(runId);
-    } catch (error) {
-      setRetryError(formatExplanationRequestError(error));
-    } finally {
-      setRetrying(false);
-    }
-  }
+  const {
+    request: retry,
+    pending: retrying,
+    error: retryError,
+  } = useRequestExplanation(runId, ownerSecret);
 
   // Announce "ready" once when this view sees streaming turn into done, never
   // for an answer that was already saved when it opened.
@@ -281,7 +292,7 @@ function ExplanationCardContent({
           >
             Explanation failed.
           </p>
-          {retryEnabled === true && (
+          {retryEnabled && (
             <button
               type="button"
               className="core-btn-secondary"
@@ -289,18 +300,15 @@ function ExplanationCardContent({
               disabled={retrying}
               aria-busy={retrying}
               onClick={() => {
-                void handleRetry();
+                void retry();
               }}
             >
               <RouteIcon className="h-3.5 w-3.5" aria-hidden="true" />
-              Try again
+              {retrying ? "Retrying…" : "Try again"}
             </button>
           )}
           {retryError && (
-            <span
-              role="alert"
-              className="font-mono text-[11px] text-[var(--status-err)]"
-            >
+            <span role="alert" className="text-[12px] text-[var(--status-err)]">
               {retryError}
             </span>
           )}

@@ -1,9 +1,11 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { Doc } from "../../convex/_generated/dataModel";
 import {
+  LOG_WINDOW_SIZE,
   anchoredScrollTop,
   formatEarlierChunksLabel,
   isNearBottom,
+  nextFrozenStart,
   windowLogs,
 } from "@/lib/logWindow";
 import { logStreamColor } from "@/lib/runDisplay";
@@ -28,8 +30,10 @@ export interface LogPaneProps {
 /**
  * Terminal log pane shared by Mission Control, the Race lanes and the landing
  * page. Renders the newest chunks with a "Show earlier" button above them and
- * stays pinned to the bottom while the reader has not scrolled up. Give it a
- * `key` per Run or Session so the expanded state resets on selection.
+ * stays pinned to the bottom while the reader has not scrolled up. While they
+ * are scrolled up the window stops sliding, so new output never moves the
+ * text in view. Give it a `key` per Run or Session so the expanded state
+ * resets on selection.
  */
 export function LogPane({
   logs,
@@ -39,12 +43,18 @@ export function LogPane({
   rowGapClassName = "gap-3",
 }: LogPaneProps) {
   const [expanded, setExpanded] = useState(false);
+  const [frozenStart, setFrozenStart] = useState<number | null>(null);
   const paneRef = useRef<HTMLDivElement | null>(null);
   const followTailRef = useRef(true);
   const anchorRef = useRef<{ scrollTop: number; scrollHeight: number } | null>(
     null,
   );
-  const { visible, hiddenCount } = windowLogs(logs, expanded);
+  const { visible, hiddenCount } = windowLogs(
+    logs,
+    expanded,
+    LOG_WINDOW_SIZE,
+    frozenStart,
+  );
   const lastId = visible.length > 0 ? visible[visible.length - 1]._id : null;
 
   useLayoutEffect(() => {
@@ -81,7 +91,10 @@ export function LogPane({
       aria-label={ariaLabel}
       tabIndex={0}
       onScroll={(event) => {
-        followTailRef.current = isNearBottom(event.currentTarget);
+        const nearBottom = isNearBottom(event.currentTarget);
+        followTailRef.current = nearBottom;
+        const next = nextFrozenStart(frozenStart, nearBottom, hiddenCount);
+        if (next !== frozenStart) setFrozenStart(next);
       }}
       className={className}
     >

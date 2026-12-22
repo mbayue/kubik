@@ -7,6 +7,7 @@ import {
   parseSdkTabSearch,
   raceSearchUpdates,
   readIdParam,
+  resolveSelection,
   sdkTabSearchUpdates,
 } from "./urlState";
 
@@ -89,6 +90,73 @@ describe("Mission Control URL state", () => {
         ),
       ).toBe(search);
     }
+  });
+});
+
+describe("resolveSelection", () => {
+  const feed = ["new", "mid", "old"];
+
+  it("shows the latest item when nothing is selected", () => {
+    expect(resolveSelection(null, feed, "idle")).toEqual({
+      activeId: "new",
+      pending: false,
+      stale: false,
+    });
+    expect(resolveSelection(null, undefined, "idle").activeId).toBeNull();
+    expect(resolveSelection(null, [], "idle").activeId).toBeNull();
+  });
+
+  it("keeps a selected id that is in the feed", () => {
+    expect(resolveSelection("mid", feed, "idle")).toEqual({
+      activeId: "mid",
+      pending: false,
+      stale: false,
+    });
+  });
+
+  it("keeps an older id the detail lookup found", () => {
+    expect(resolveSelection("older", feed, "found")).toEqual({
+      activeId: "older",
+      pending: false,
+      stale: false,
+    });
+  });
+
+  it("waits while the feed or the lookup is loading", () => {
+    for (const lookup of ["idle", "checking"] as const) {
+      expect(resolveSelection("older", feed, lookup)).toEqual({
+        activeId: null,
+        pending: true,
+        stale: false,
+      });
+    }
+    expect(resolveSelection("older", undefined, "missing").pending).toBe(true);
+  });
+
+  it("falls back to the latest item and marks an unknown or hidden id stale", () => {
+    expect(resolveSelection("gone", feed, "missing")).toEqual({
+      activeId: "new",
+      pending: false,
+      stale: true,
+    });
+    expect(resolveSelection("gone", [], "missing")).toEqual({
+      activeId: null,
+      pending: false,
+      stale: true,
+    });
+    // Clearing the stale id drops only its param from the URL.
+    expect(
+      applySearchUpdates(
+        "?run=gone&utm=x",
+        consoleSearchUpdates({ tab: "runs", runId: null, sessionId: null }),
+      ),
+    ).toBe("?utm=x");
+    expect(
+      applySearchUpdates(
+        "?tab=sessions&session=gone",
+        consoleSearchUpdates({ tab: "sessions", runId: null, sessionId: null }),
+      ),
+    ).toBe("?tab=sessions");
   });
 });
 

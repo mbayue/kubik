@@ -24,23 +24,15 @@ import {
   type SessionByokCredentials,
 } from "@/lib/byok";
 import type { DocSlug } from "@/lib/docsRoutes";
-import { isPlainLeftClick, parsePathToView } from "@/lib/navigation";
+import { isPlainLeftClick } from "@/lib/navigation";
 import { formatMs } from "@/lib/numberFormat";
 import { useOwnerSecret } from "@/lib/owner";
 import { getConvexHttpBaseUrl, isByokTarget } from "@/lib/runDisplay";
-import {
-  parseSdkTabSearch,
-  sdkTabSearchUpdates,
-  type SdkTab,
-} from "@/lib/urlState";
+import { useUrlTab } from "@/lib/urlHistory";
+import { parseSdkTabSearch, sdkTabSearchUpdates } from "@/lib/urlState";
 import { useConfirmWindow } from "@/lib/useConfirmWindow";
 import { useCopyFeedback } from "@/lib/useCopyFeedback";
 import { useStableQuery } from "@/lib/useStableQuery";
-import {
-  readInitialSearch,
-  usePopStateSearch,
-  writeSearch,
-} from "@/lib/useUrlSearch";
 import { RoutingPolicyBar } from "./RoutingPolicyBar";
 
 type CopyTarget = "rawKey" | "operatorCli" | "sdkSnippet" | "curlSnippet";
@@ -113,19 +105,11 @@ export function RoutingSdkView({
     resetMs: 5000,
     getFallbackFocus: () => keyNameInputRef.current,
   });
-  const [sdkTab, setSdkTab] = useState<SdkTab>(() =>
-    parseSdkTabSearch(readInitialSearch()),
+  const { tab: sdkTab, selectTab: selectSdkTab } = useUrlTab(
+    "routing",
+    parseSdkTabSearch,
+    sdkTabSearchUpdates,
   );
-  usePopStateSearch((search) => {
-    if (parsePathToView(window.location.pathname) !== "routing") return;
-    setSdkTab(parseSdkTabSearch(search));
-  });
-
-  function selectSdkTab(tab: SdkTab) {
-    if (tab === sdkTab) return;
-    writeSearch(sdkTabSearchUpdates(tab), "push");
-    setSdkTab(tab);
-  }
   const {
     copiedKey: copiedTarget,
     copyError,

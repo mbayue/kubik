@@ -1,5 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { isByokDraftDirty } from "./byok";
+import { BYOK_FIELDS, isByokDraftDirty } from "./byok";
+
+describe("BYOK_FIELDS", () => {
+  it("lists every SessionByokCredentials field once", () => {
+    expect([...BYOK_FIELDS].sort()).toEqual([
+      "blaxelApiKey",
+      "blaxelWorkspace",
+      "boxdApiKey",
+      "boxdRegion",
+      "daytonaApiKey",
+      "instaboxApiKey",
+      "luxorApiKey",
+    ]);
+  });
+});
 
 describe("isByokDraftDirty", () => {
   it("is clean when nothing was typed and nothing is saved", () => {
@@ -31,15 +45,7 @@ describe("isByokDraftDirty", () => {
   });
 
   it("checks every BYOK field, including the Blaxel workspace and Boxd region", () => {
-    for (const field of [
-      "daytonaApiKey",
-      "blaxelApiKey",
-      "blaxelWorkspace",
-      "instaboxApiKey",
-      "boxdApiKey",
-      "boxdRegion",
-      "luxorApiKey",
-    ] as const) {
+    for (const field of BYOK_FIELDS) {
       expect(isByokDraftDirty({ [field]: "x" }, {}), field).toBe(true);
     }
   });

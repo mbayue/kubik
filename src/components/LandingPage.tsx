@@ -235,6 +235,7 @@ export function LandingPage({
   const [copiedSdk, setCopiedSdk] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const commandInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     return () => {
@@ -638,6 +639,7 @@ const result = await kubik.run({
                   $
                 </b>
                 <input
+                  ref={commandInputRef}
                   type="text"
                   name="command"
                   autoComplete="off"
@@ -742,8 +744,8 @@ const result = await kubik.run({
                     onKill={() => {
                       void handleKillActiveRun(runDetail.run._id);
                     }}
-                    iconClassName="h-3 w-3"
-                    className="ml-auto inline-flex min-h-11 shrink-0 items-center gap-1 rounded-[4px] border px-2.5 py-0.5 font-mono text-[11px] font-semibold sm:min-h-7"
+                    getFallbackFocus={() => commandInputRef.current}
+                    className="ml-auto shrink-0"
                   />
                 )}
               </div>
@@ -823,9 +825,9 @@ const result = await kubik.run({
                       id={optionsPanelId}
                       role="status"
                       aria-busy="true"
-                      aria-label="Loading run options"
                       className="mt-3 flex flex-col gap-3 rounded-[8px] border border-[var(--core-line)] bg-[var(--core-surface)] p-3.5"
                     >
+                      <span className="sr-only">Loading run options…</span>
                       <Skeleton className="h-14 w-full" />
                       <Skeleton className="h-14 w-full" />
                       <Skeleton className="h-5 w-2/3" />
@@ -930,7 +932,7 @@ const result = await kubik.run({
                             onKill={() => {
                               void handleKillActiveRun(runDetail.run._id);
                             }}
-                            className="inline-flex min-h-11 items-center gap-1 rounded-[4px] border px-2.5 text-[12px] font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white sm:min-h-7"
+                            getFallbackFocus={() => commandInputRef.current}
                           />
                         )}
                       <a

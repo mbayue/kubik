@@ -522,7 +522,7 @@
   letter-spacing: 0.005em;
 }
 
-.core-result svg {
+.core-result > svg {
   color: var(--core-accent);
   flex-shrink: 0;
 }
@@ -989,6 +989,26 @@
 
 .core-btn-secondary[data-tone="attention"]:hover:not(:disabled) {
   border-color: var(--core-accent);
+}
+
+/* Destructive actions (Kill, Discard, Clear all keys). Hover and an armed two-step confirm (`data-state="armed"`) fill with the error color. */
+.core-btn-secondary[data-tone="danger"] {
+  color: var(--status-err);
+  border-color: var(--status-err);
+  background: var(--core-paper);
+  font-weight: 600;
+  transition:
+    opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.core-btn-secondary[data-tone="danger"]:hover:not(:disabled),
+.core-btn-secondary[data-tone="danger"][data-state="armed"] {
+  color: var(--core-paper);
+  border-color: var(--status-err);
+  background: var(--status-err);
 }
 
 .core-btn-secondary:disabled {

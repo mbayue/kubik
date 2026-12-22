@@ -7,7 +7,7 @@ import {
   type FormEvent,
 } from "react";
 import { ArrowUpRightIcon, CoinsIcon, TrophyIcon } from "lucide-react";
-import { useMutation, useQuery } from "convex/react";
+import { useConvex, useMutation, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
 import {
@@ -56,9 +56,18 @@ import {
   sizeArgs,
   type SizeChoice,
 } from "@/lib/sandboxSizes";
-import { parseRaceSearch, raceSearchUpdates } from "@/lib/urlState";
+import {
+  readInitialSearch,
+  usePopStateSearch,
+  writeSearch,
+} from "@/lib/urlHistory";
+import {
+  parseRaceSearch,
+  raceSearchUpdates,
+  resolveSelection,
+} from "@/lib/urlState";
+import { useIdLookup } from "@/lib/useIdLookup";
 import { useStableQuery } from "@/lib/useStableQuery";
-import { readInitialSearch, writeSearch } from "@/lib/useUrlSearch";
 import { LogPane } from "./LogPane";
 
 type ProviderId = Doc<"providers">["providerId"];
@@ -116,11 +125,9 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
   const [manualProviders, setManualProviders] = useState<ProviderId[] | null>(
     null,
   );
-  const [manualRaceId, setManualRaceId] = useState<Id<"races"> | null>(null);
-  // A Race id from a shared `/race?race=<id>` link. Used only once it shows up
-  // in Recent races, so an unknown id falls back to the latest Race.
-  const [requestedRaceId] = useState(() =>
-    parseRaceSearch(readInitialSearch()),
+  // Starts from a shared `/race?race=<id>` link, then follows clicks.
+  const [manualRaceId, setManualRaceId] = useState<Id<"races"> | null>(
+    () => parseRaceSearch(readInitialSearch()) as Id<"races"> | null,
   );
   const [raceSize, setRaceSize] = useState<SizeChoice>("default");
   const raceSizeItems = buildSharedSizeItems();
@@ -168,19 +175,37 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
       .slice(0, MAX_RACE_PROVIDERS);
   }, [configuredProviderIds, manualProviders]);
 
-  const requestedRace = requestedRaceId
-    ? (recentRaces?.find((item) => item.race._id === requestedRaceId) ?? null)
-    : null;
-  const activeRaceId: Id<"races"> | null =
-    manualRaceId ??
-    requestedRace?.race._id ??
-    recentRaces?.[0]?.race._id ??
-    null;
+  // A Race id that is not in Recent races (an older shared link) is checked
+  // once with getRaceDetail; unknown or hidden ids fall back to the latest.
+  const convex = useConvex();
+  const raceFeedIds = useMemo(
+    () => recentRaces?.map((item) => item.race._id),
+    [recentRaces],
+  );
+  const raceLookup = useIdLookup(
+    manualRaceId,
+    manualRaceId !== null &&
+      raceFeedIds !== undefined &&
+      !raceFeedIds.includes(manualRaceId),
+    (id) =>
+      convex.query(api.races.getRaceDetail, {
+        raceId: id as Id<"races">,
+        ownerSecret,
+      }),
+  );
+  const raceSelection = resolveSelection(manualRaceId, raceFeedIds, raceLookup);
+  if (raceSelection.stale) setManualRaceId(null);
+  const activeRaceId = raceSelection.activeId;
 
+  // Keep `?race=` on the Race being shown (replace, so picks add no history).
   useEffect(() => {
-    if (manualRaceId === null) return;
-    writeSearch(raceSearchUpdates(manualRaceId), "replace");
-  }, [manualRaceId]);
+    if (raceSelection.pending || raceSelection.stale) return;
+    writeSearch("race", raceSearchUpdates(activeRaceId), "replace");
+  }, [activeRaceId, raceSelection.pending, raceSelection.stale]);
+
+  usePopStateSearch("race", (search) => {
+    setManualRaceId(parseRaceSearch(search) as Id<"races"> | null);
+  });
 
   const {
     data: detail,
@@ -710,7 +735,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
       ) : null}
 
       <SectionErrorBoundary title="Race results unavailable">
-        {recentRaces === undefined || detailLoading ? (
+        {recentRaces === undefined || detailLoading || raceSelection.pending ? (
           <RaceLanesSkeleton />
         ) : activeRaceId === null ? (
           <section aria-label="Empty race state" className="core-panel">

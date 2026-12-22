@@ -4,12 +4,23 @@ export type KillTargetKind = "run" | "session";
 /** How long a first click on Kill stays armed before it resets. */
 export const KILL_CONFIRM_MS = 5000;
 
-/** What a click on a two-step confirm button should do. */
-export function resolveConfirmClick<T>(
-  pending: T | null,
-  target: T,
-): "arm" | "confirm" {
-  return pending !== null && pending === target ? "confirm" : "arm";
+/**
+ * Clicks this soon after arming are ignored, so a fast double-click arms the
+ * button instead of arming and confirming in one go.
+ */
+export const KILL_CONFIRM_GUARD_MS = 400;
+
+/**
+ * What a click on Kill should do. `armedAt` is when the button was armed, or
+ * null while it is idle.
+ */
+export function resolveKillClick(
+  armedAt: number | null,
+  now: number,
+  guardMs: number = KILL_CONFIRM_GUARD_MS,
+): "arm" | "ignore" | "confirm" {
+  if (armedAt === null) return "arm";
+  return now - armedAt < guardMs ? "ignore" : "confirm";
 }
 
 /**

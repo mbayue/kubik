@@ -69,6 +69,47 @@ export function raceSearchUpdates(raceId: string | null): SearchUpdates {
   return { race: raceId };
 }
 
+/**
+ * Result of looking up a selected id with its detail query: "idle" when no
+ * lookup is needed, "checking" while it runs, "found" when this visitor may
+ * see the record, "missing" when it does not exist, is hidden or is malformed.
+ */
+export type IdLookup = "idle" | "checking" | "found" | "missing";
+
+export interface ResolvedSelection<T extends string> {
+  /** Run, Session or Race to show, or null while there is nothing to show. */
+  activeId: T | null;
+  /** True while the selected id is still being looked up. */
+  pending: boolean;
+  /** True once the selected id is known to be unusable; clear it from the URL. */
+  stale: boolean;
+}
+
+/**
+ * Pick the record to show from a selected id (from the URL or a click), the
+ * recent feed and the detail lookup for ids missing from the feed. A selected
+ * id is kept while it is in the feed or the lookup found it, so a shared link
+ * to an older record still opens. An id that is missing or hidden falls back
+ * to the latest feed item once the feed has loaded.
+ */
+export function resolveSelection<T extends string>(
+  selectedId: T | null,
+  feedIds: ReadonlyArray<T> | undefined,
+  lookup: IdLookup,
+): ResolvedSelection<T> {
+  const latest = feedIds?.[0] ?? null;
+  if (selectedId === null) {
+    return { activeId: latest, pending: false, stale: false };
+  }
+  if (feedIds?.includes(selectedId) || lookup === "found") {
+    return { activeId: selectedId, pending: false, stale: false };
+  }
+  if (lookup === "missing" && feedIds !== undefined) {
+    return { activeId: latest, pending: false, stale: true };
+  }
+  return { activeId: null, pending: true, stale: false };
+}
+
 export type SdkTab = "runs" | "sessions";
 
 /** Routing & SDK quickstart tab from `/routing?sdk=sessions`. Runs is the default. */
