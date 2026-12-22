@@ -14,7 +14,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { COMMAND_PRESETS, type PresetRuntime } from "@/lib/presets";
 import { submitFormOnModEnter } from "@/lib/keyboard";
 import { formatPolicyLabel, type RoutingStrategy } from "@/lib/routingLabels";
-import { formatBootDurationSeconds } from "@/lib/runDisplay";
+import { formatBootDurationSeconds, formatUsd } from "@/lib/runDisplay";
 import {
   buildRunSizeItems,
   formatResources,
@@ -190,7 +190,7 @@ export function QuickRunBar({
               {routePreview.resources
                 ? ` · ${routePreview.size ?? "default size"} ${formatResources(routePreview.resources)}`
                 : ""}
-              {" · "}~${routePreview.estimatedCostUsd.toFixed(6)}
+              {" · "}~{formatUsd(routePreview.estimatedCostUsd)}
               {" · "}
               {formatBootDurationSeconds(routePreview.expectedBootMs)}
             </span>

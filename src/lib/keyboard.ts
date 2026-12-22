@@ -37,3 +37,30 @@ export function submitFormOnModEnter(event: ModEnterKeyEvent): boolean {
   event.currentTarget.form?.requestSubmit();
   return true;
 }
+
+/**
+ * Next option index for a roving-tabindex radio group: Arrow Right/Down moves
+ * forward, Arrow Left/Up moves back (both wrap), Home and End jump to the ends.
+ * Returns null for any other key or an empty group.
+ */
+export function getRovingIndex(
+  key: string,
+  currentIndex: number,
+  count: number,
+): number | null {
+  if (count <= 0) return null;
+  switch (key) {
+    case "ArrowRight":
+    case "ArrowDown":
+      return (currentIndex + 1) % count;
+    case "ArrowLeft":
+    case "ArrowUp":
+      return (currentIndex - 1 + count) % count;
+    case "Home":
+      return 0;
+    case "End":
+      return count - 1;
+    default:
+      return null;
+  }
+}

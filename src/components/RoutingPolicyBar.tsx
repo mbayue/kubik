@@ -15,7 +15,7 @@ import { Input } from "@/components/ui/input";
 import {
   formatPolicyLabel,
   formatProviderName,
-  getApplyFallbackDisabledReason,
+  getFallbackHint,
   type RoutingStrategy,
 } from "@/lib/routingLabels";
 
@@ -88,6 +88,7 @@ export function RoutingPolicyBar({
   const applyHintId = useId();
   const [saving, setSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [showRangeError, setShowRangeError] = useState(false);
   const [fallbackDraft, setFallbackDraft] = useState<{
     base: number;
     value: string;
@@ -117,13 +118,15 @@ export function RoutingPolicyBar({
     fallbackDraft !== null &&
     fallbackDraft.base === policy.quickFallbackMs &&
     parsedFallback !== policy.quickFallbackMs;
-  const applyDisabledReason = getApplyFallbackDisabledReason({
+  const fallbackHint = getFallbackHint({
     saving,
     isValid: isFallbackValid,
     isEdited: isFallbackEdited,
+    showRangeError,
     minMs: MIN_QUICK_FALLBACK_MS,
     maxMs: MAX_QUICK_FALLBACK_MS,
   });
+  const isRangeErrorShown = fallbackHint?.tone === "error";
 
   async function commitPolicy(next: {
     strategy: RoutingStrategy;
@@ -169,9 +172,15 @@ export function RoutingPolicyBar({
     });
   }
 
-  function handleApplyFallback(event: React.FormEvent) {
+  function handleApplyFallback(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!policy || !isFallbackValid || !isFallbackEdited || saving) return;
+    if (!policy || !isFallbackEdited || saving) return;
+    if (!isFallbackValid) {
+      setShowRangeError(true);
+      const field = event.currentTarget.elements.namedItem("quickFallbackMs");
+      if (field instanceof HTMLInputElement) field.focus();
+      return;
+    }
     void commitPolicy({
       strategy: policy.strategy,
       chain: policy.chain,
@@ -219,17 +228,15 @@ export function RoutingPolicyBar({
 
         {policy.strategy === "failover_chain" && (
           <div className="flex flex-col gap-3 border-t border-[var(--core-line)] pt-3.5 lg:flex-row lg:items-center lg:justify-between">
-            <div
-              role="list"
+            <ol
               aria-label="Failover chain order"
               className="flex w-full flex-col gap-2 md:w-auto md:flex-row md:flex-wrap md:items-center"
             >
               {policy.chain.map((providerId, index) => {
                 const providerName = formatProviderName(providerId);
                 return (
-                  <div
+                  <li
                     key={providerId}
-                    role="listitem"
                     className="flex w-full items-center justify-between rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] pl-3 pr-1 md:inline-flex md:w-auto md:justify-start"
                   >
                     <div className="flex items-center">
@@ -270,12 +277,13 @@ export function RoutingPolicyBar({
                         />
                       </button>
                     </div>
-                  </div>
+                  </li>
                 );
               })}
-            </div>
+            </ol>
 
             <form
+              noValidate
               onSubmit={handleApplyFallback}
               className="flex flex-col items-start gap-1 lg:shrink-0 lg:items-end"
             >
@@ -288,19 +296,23 @@ export function RoutingPolicyBar({
                 </label>
                 <Input
                   id={fallbackInputId}
+                  name="quickFallbackMs"
+                  autoComplete="off"
                   type="number"
                   inputMode="numeric"
                   min={MIN_QUICK_FALLBACK_MS}
                   max={MAX_QUICK_FALLBACK_MS}
                   step={50}
                   value={fallbackText}
-                  aria-invalid={!isFallbackValid}
+                  aria-invalid={isRangeErrorShown}
+                  aria-describedby={fallbackHint ? applyHintId : undefined}
                   disabled={saving}
                   onChange={(event) => {
                     setFallbackDraft({
                       base: policy.quickFallbackMs,
                       value: event.target.value,
                     });
+                    setShowRangeError(false);
                     if (errorMessage) setErrorMessage(null);
                   }}
                   className="tabular-nums min-h-11 w-28 bg-[var(--core-paper)] font-mono text-sm sm:min-h-9"
@@ -308,10 +320,8 @@ export function RoutingPolicyBar({
                 <button
                   type="submit"
                   className="core-chip-btn min-h-11 px-3.5 sm:min-h-9"
-                  disabled={saving || !isFallbackEdited || !isFallbackValid}
-                  aria-describedby={
-                    applyDisabledReason ? applyHintId : undefined
-                  }
+                  disabled={saving || !isFallbackEdited}
+                  aria-describedby={fallbackHint ? applyHintId : undefined}
                 >
                   Apply
                 </button>
@@ -320,9 +330,13 @@ export function RoutingPolicyBar({
               <span
                 id={applyHintId}
                 aria-live="polite"
-                className="min-h-4 text-[11px] leading-4 text-[var(--core-mute)]"
+                className={`min-h-4 text-[11px] leading-4 ${
+                  isRangeErrorShown
+                    ? "text-[var(--status-err)]"
+                    : "text-[var(--core-mute)]"
+                }`}
               >
-                {applyDisabledReason ?? ""}
+                {fallbackHint?.message ?? ""}
               </span>
             </form>
           </div>

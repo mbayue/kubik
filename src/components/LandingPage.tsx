@@ -64,6 +64,7 @@ import {
   terminalStatusColor,
 } from "@/lib/runDisplay";
 import { submitFormOnModEnter } from "@/lib/keyboard";
+import { formatHourlyUsd, formatMs } from "@/lib/numberFormat";
 import {
   buildRunSizeItems,
   formatSubmitError,
@@ -1137,9 +1138,9 @@ const result = await kubik.run({
                 <span className="font-mono text-[12px] text-[var(--core-mute)]">
                   Shared-key spend today:{" "}
                   <strong className="font-semibold text-[var(--core-fg)]">
-                    ${budgetStatus.spentUsd.toFixed(4)}
+                    {formatUsd(budgetStatus.spentUsd, 4)}
                   </strong>{" "}
-                  / ${budgetStatus.capUsd.toFixed(2)}
+                  / {formatUsd(budgetStatus.capUsd, 2)}
                 </span>
               )}
             </div>
@@ -1158,8 +1159,8 @@ const result = await kubik.run({
               </div>
             ) : providers.length === 0 ? (
               <EmptyState
-                title="No providers configured"
-                description="No Providers are set up on this deployment. Add your own Provider keys (BYOK) to run commands."
+                title="No Providers are set up on this deployment"
+                description="Add your own Provider keys (BYOK) to run commands."
                 actionLabel="Provider keys (BYOK)"
                 onAction={onOpenByok}
                 className="flex flex-col items-start gap-2 px-4 py-5"
@@ -1189,8 +1190,8 @@ const result = await kubik.run({
 
                       <div className="flex flex-wrap items-center gap-4 font-mono text-[12px]">
                         <span className="text-[var(--core-mute)]">
-                          Boot {provider.medianBootMs}ms · $
-                          {provider.hourlyUsd.toFixed(4)}/hr
+                          Boot {formatMs(provider.medianBootMs)} ·{" "}
+                          {formatHourlyUsd(provider.hourlyUsd)}
                         </span>
                         <span
                           className="font-semibold capitalize"

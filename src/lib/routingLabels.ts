@@ -1,7 +1,7 @@
 import type { ProviderId } from "../../packages/sdk/src/providers/adapter";
 import { PROVIDER_CATALOG_BY_ID } from "../../packages/sdk/src/providers/catalog";
 import type { RoutingStrategy } from "../../packages/sdk/src/routing/engine";
-import { formatSeconds } from "./runDisplay";
+import { formatMs, formatNumber, formatSeconds } from "./numberFormat";
 
 export type { RoutingStrategy };
 
@@ -58,26 +58,41 @@ export function formatPolicyLabel(policyOrStrategy: PolicyLabelInput): string {
 }
 
 /** Formats the boot-stall failover delay in seconds (for example "fail over after 2 s"). */
-export function formatBootStallFallback(ms: number): string {
-  return `fail over after ${formatSeconds(ms, { trimZero: true })}`;
+export function formatBootStallFallback(ms: number, locale?: string): string {
+  return `fail over after ${formatSeconds(ms, { trimZero: true, locale })}`;
 }
 
-/** Explain why the Routing Policy fallback Apply button is disabled, or null when enabled. */
-export function getApplyFallbackDisabledReason(args: {
+/** The hint under the Routing Policy fallback field, and whether it is a range error. */
+export interface FallbackHint {
+  message: string;
+  tone: "error" | "muted";
+}
+
+/**
+ * Hint for the Routing Policy fallback field: the range error once the visitor
+ * tried to apply an out-of-range value, "No changes" while the value is
+ * unedited, otherwise null.
+ */
+export function getFallbackHint(args: {
   saving: boolean;
   isValid: boolean;
   isEdited: boolean;
+  showRangeError: boolean;
   minMs: number;
   maxMs: number;
-}): string | null {
+  locale?: string;
+}): FallbackHint | null {
   if (args.saving) {
     return null;
   }
-  if (!args.isValid) {
-    return `Enter ${args.minMs} to ${args.maxMs} ms`;
+  if (!args.isValid && args.showRangeError) {
+    return {
+      message: `Enter ${formatNumber(args.minMs, args.locale)} to ${formatMs(args.maxMs, args.locale)}`,
+      tone: "error",
+    };
   }
   if (!args.isEdited) {
-    return "No changes";
+    return { message: "No changes", tone: "muted" };
   }
   return null;
 }

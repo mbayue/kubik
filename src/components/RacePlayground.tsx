@@ -228,7 +228,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
       selectedProviders.length > MAX_RACE_PROVIDERS
     ) {
       setErrorMessage(
-        `Select between ${MIN_RACE_PROVIDERS} and ${MAX_RACE_PROVIDERS} configured providers.`,
+        `Select between ${MIN_RACE_PROVIDERS} and ${MAX_RACE_PROVIDERS} configured Providers.`,
       );
       return;
     }
@@ -537,9 +537,9 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                 <p className="text-xs text-[var(--core-mute)]">
                   {configuredProviderIds.length < MIN_RACE_PROVIDERS
                     ? raceSizeArg
-                      ? `At least 2 configured providers with the ${raceSizeArg} size are required to launch a race.`
-                      : "At least 2 configured providers are required to launch a race."
-                    : "Select at least 2 providers to launch a race."}
+                      ? `At least ${MIN_RACE_PROVIDERS} configured Providers with the ${raceSizeArg} size are required to launch a race.`
+                      : `At least ${MIN_RACE_PROVIDERS} configured Providers are required to launch a race.`
+                    : `Select at least ${MIN_RACE_PROVIDERS} Providers to launch a race.`}
                 </p>
               )}
           </div>
@@ -653,7 +653,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                     className={`flex min-h-11 w-64 shrink-0 flex-col justify-between gap-1.5 rounded-[6px] border px-3.5 py-2.5 text-left transition-colors ${
                       selected
                         ? "border-[var(--core-segment-active-border)] bg-[var(--core-segment-active-bg)]"
-                        : "border-[var(--core-line)] bg-[var(--core-paper)] hover:opacity-85"
+                        : "border-[var(--core-line)] bg-[var(--core-paper)] hover:border-[var(--core-fg)] hover:bg-[var(--core-surface)]"
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2 text-xs">
@@ -712,6 +712,8 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
             aria-label="Parallel race results"
             className="flex flex-col gap-5"
           >
+            {/* Lane names are h3 under this h2, ahead of the Promote h2 later in the section. */}
+            <h2 className="sr-only">Race results</h2>
             <div className="core-panel flex flex-col justify-between gap-3 px-4 py-3 sm:flex-row sm:items-center">
               <div className="flex flex-wrap items-center gap-2.5 text-xs">
                 <span

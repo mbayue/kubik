@@ -1,5 +1,8 @@
 import type { Doc } from "../../convex/_generated/dataModel";
 import type { ByokProviderId } from "./byok";
+import { formatSeconds, formatUsd, NBSP } from "./numberFormat";
+
+export { formatSeconds, formatUsd };
 
 /** Return the CSS variable representing the color for a run status on card surfaces. */
 export function runStatusColor(status: Doc<"runs">["status"]): string {
@@ -77,11 +80,6 @@ export function logStreamColor(stream: Doc<"runLogs">["stream"]): string {
   }
 }
 
-/** Format a USD run cost to six decimal places for telemetry displays. */
-export function formatUsd(costUsd: number): string {
-  return `$${costUsd.toFixed(6)}`;
-}
-
 /** Return whether a run status is currently queued or executing. */
 export function isActiveRunStatus(status: Doc<"runs">["status"]): boolean {
   return status === "queued" || status === "booting" || status === "running";
@@ -156,22 +154,12 @@ export function formatSessionLeaseLabel(
   return isActiveSessionStatus(sessionStatus) ? "pending" : "none";
 }
 
-/**
- * Format milliseconds as seconds with one decimal (for example 1962 -> "2.0 s").
- * With `trimZero`, whole seconds drop the ".0" (2000 -> "2 s").
- */
-export function formatSeconds(
-  ms: number,
-  options?: { trimZero?: boolean },
-): string {
-  const fixed = (ms / 1000).toFixed(1);
-  const value = options?.trimZero ? fixed.replace(/\.0$/, "") : fixed;
-  return `${value} s`;
-}
-
 /** Format a boot duration in seconds (for example 1962 -> "~2.0 s boot"). */
-export function formatBootDurationSeconds(bootMs: number): string {
-  return `~${formatSeconds(bootMs)} boot`;
+export function formatBootDurationSeconds(
+  bootMs: number,
+  locale?: string,
+): string {
+  return `~${formatSeconds(bootMs, { locale })} boot`;
 }
 
 /** Plain label for a Run, Attempt or Session failure class. */
@@ -239,8 +227,8 @@ export function getRaceProviderDisabledReason(args: {
  */
 export function formatSessionTtlLabel(ttlSeconds: number): string {
   return ttlSeconds < 60
-    ? `TTL ${Math.round(ttlSeconds)}s`
-    : `TTL ${Math.round(ttlSeconds / 60)}m`;
+    ? `TTL${NBSP}${Math.round(ttlSeconds)}s`
+    : `TTL${NBSP}${Math.round(ttlSeconds / 60)}m`;
 }
 
 /**
@@ -250,8 +238,9 @@ export function formatSessionTtlLabel(ttlSeconds: number): string {
 export function formatSessionCostLabel(
   costUsd: number,
   costSettled: boolean,
+  locale?: string,
 ): string {
-  return `Cost: ${costSettled ? "" : "~"}${formatUsd(costUsd)}`;
+  return `Cost:${NBSP}${costSettled ? "" : "~"}${formatUsd(costUsd, 6, locale)}`;
 }
 
 /** Explain where a Session's displayed cost comes from, for its tooltip. */

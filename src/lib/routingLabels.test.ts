@@ -4,7 +4,7 @@ import {
   formatPolicyLabel,
   formatProviderName,
   formatRunProviderLabel,
-  getApplyFallbackDisabledReason,
+  getFallbackHint,
 } from "./routingLabels";
 
 describe("formatPolicyLabel", () => {
@@ -52,48 +52,69 @@ describe("formatRunProviderLabel", () => {
 
 describe("formatBootStallFallback", () => {
   it("formats whole and fractional second delays with shared wording", () => {
-    expect(formatBootStallFallback(2000)).toBe("fail over after 2 s");
-    expect(formatBootStallFallback(1500)).toBe("fail over after 1.5 s");
+    expect(formatBootStallFallback(2000, "en-US")).toBe(
+      "fail over after 2\u00a0s",
+    );
+    expect(formatBootStallFallback(1500, "en-US")).toBe(
+      "fail over after 1.5\u00a0s",
+    );
   });
 });
 
-describe("getApplyFallbackDisabledReason", () => {
-  const base = { saving: false, minMs: 1500, maxMs: 30000 };
+describe("getFallbackHint", () => {
+  const base = {
+    saving: false,
+    minMs: 1500,
+    maxMs: 30000,
+    locale: "en-US",
+  };
 
   it("returns No changes when valid and unedited", () => {
     expect(
-      getApplyFallbackDisabledReason({
+      getFallbackHint({
         ...base,
         isValid: true,
         isEdited: false,
+        showRangeError: false,
       }),
-    ).toBe("No changes");
+    ).toEqual({ message: "No changes", tone: "muted" });
   });
 
-  it("returns range guidance when invalid", () => {
+  it("shows the grouped range error only after an apply attempt", () => {
     expect(
-      getApplyFallbackDisabledReason({
+      getFallbackHint({
         ...base,
         isValid: false,
         isEdited: true,
-      }),
-    ).toBe("Enter 1500 to 30000 ms");
-  });
-
-  it("returns null when enabled or saving", () => {
-    expect(
-      getApplyFallbackDisabledReason({
-        ...base,
-        isValid: true,
-        isEdited: true,
+        showRangeError: false,
       }),
     ).toBeNull();
     expect(
-      getApplyFallbackDisabledReason({
+      getFallbackHint({
+        ...base,
+        isValid: false,
+        isEdited: true,
+        showRangeError: true,
+      }),
+    ).toEqual({ message: "Enter 1,500 to 30,000\u00a0ms", tone: "error" });
+  });
+
+  it("returns null when ready to apply or saving", () => {
+    expect(
+      getFallbackHint({
+        ...base,
+        isValid: true,
+        isEdited: true,
+        showRangeError: false,
+      }),
+    ).toBeNull();
+    expect(
+      getFallbackHint({
         ...base,
         saving: true,
-        isValid: true,
-        isEdited: false,
+        isValid: false,
+        isEdited: true,
+        showRangeError: true,
       }),
     ).toBeNull();
   });

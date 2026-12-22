@@ -535,7 +535,7 @@ console.log("Exit:", done.command.exitCode);`;
                               </button>
                               <button
                                 type="button"
-                                className="inline-flex min-h-11 items-center rounded-[5px] border border-[var(--status-err)] bg-[var(--core-paper)] px-2.5 text-[12px] font-semibold text-[var(--status-err)] transition-opacity hover:opacity-80 sm:min-h-9"
+                                className="inline-flex min-h-11 items-center rounded-[5px] border border-[var(--status-err)] bg-[var(--core-paper)] px-2.5 text-[12px] font-semibold text-[var(--status-err)] transition-colors hover:bg-[var(--status-err)] hover:text-[var(--core-paper)] sm:min-h-9"
                                 aria-label={`Confirm revoke API key ${apiKey.name}`}
                                 onClick={() => {
                                   void handleRevokeKey(apiKey._id);

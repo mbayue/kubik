@@ -427,8 +427,8 @@ export function MissionControl({
         <Alert variant="destructive">
           <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
             <span>
-              Daily shared-key spend cap reached ($
-              {budgetStatus.capUsd.toFixed(2)}/day). Your own Provider keys
+              Daily shared-key spend cap reached (
+              {formatUsd(budgetStatus.capUsd, 2)}/day). Your own Provider keys
               (BYOK) still work for Daytona, Blaxel, InstaBox, Boxd, or Luxor.
             </span>
             <button
@@ -545,8 +545,9 @@ export function MissionControl({
           <div className="flex flex-wrap items-center gap-3">
             {sessionBudgetStatus && (
               <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
-                Session spend today: ${sessionBudgetStatus.spentUsd.toFixed(4)}{" "}
-                of ${sessionBudgetStatus.capUsd.toFixed(2)}
+                Session spend today:{" "}
+                {formatUsd(sessionBudgetStatus.spentUsd, 4)} of{" "}
+                {formatUsd(sessionBudgetStatus.capUsd, 2)}
               </span>
             )}
             <div className="w-full sm:w-52">
@@ -944,7 +945,7 @@ export function MissionControl({
               ) : sessions.length === 0 ? (
                 <EmptyState
                   title="No stateful sessions yet"
-                  description="Click Start 2-minute demo session to boot a 2-minute Session, or connect via kubik.sessions in @kubik-dev/sdk."
+                  description="Start a 2-minute demo session to try one, or open a Session with kubik.sessions in @kubik-dev/sdk."
                   actionLabel="Start 2-minute demo session"
                   onAction={() => {
                     void handleLaunchDemoSession();

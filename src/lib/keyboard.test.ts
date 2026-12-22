@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { submitFormOnModEnter, type ModEnterKeyEvent } from "./keyboard";
+import {
+  getRovingIndex,
+  submitFormOnModEnter,
+  type ModEnterKeyEvent,
+} from "./keyboard";
 
 function keyEvent(overrides: Partial<ModEnterKeyEvent> = {}) {
   const preventDefault = vi.fn();
@@ -76,5 +80,25 @@ describe("submitFormOnModEnter", () => {
     });
     expect(submitFormOnModEnter(event)).toBe(true);
     expect(preventDefault).toHaveBeenCalledOnce();
+  });
+});
+
+describe("getRovingIndex", () => {
+  it("moves forward and back with the arrow keys, wrapping at the ends", () => {
+    expect(getRovingIndex("ArrowRight", 0, 3)).toBe(1);
+    expect(getRovingIndex("ArrowDown", 2, 3)).toBe(0);
+    expect(getRovingIndex("ArrowLeft", 0, 3)).toBe(2);
+    expect(getRovingIndex("ArrowUp", 2, 3)).toBe(1);
+  });
+
+  it("jumps to the first and last option with Home and End", () => {
+    expect(getRovingIndex("Home", 2, 3)).toBe(0);
+    expect(getRovingIndex("End", 0, 3)).toBe(2);
+  });
+
+  it("ignores other keys and empty groups", () => {
+    expect(getRovingIndex("Enter", 1, 3)).toBeNull();
+    expect(getRovingIndex(" ", 1, 3)).toBeNull();
+    expect(getRovingIndex("ArrowRight", 0, 0)).toBeNull();
   });
 });

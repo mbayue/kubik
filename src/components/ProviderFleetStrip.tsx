@@ -1,7 +1,9 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ChevronDownIcon } from "lucide-react";
 import type { Doc } from "../../convex/_generated/dataModel";
 import { EmptyState, ProviderFleetSkeleton } from "@/components/AsyncStates";
+import { getRovingIndex } from "@/lib/keyboard";
+import { formatHourlyUsd, formatMs } from "@/lib/numberFormat";
 import {
   formatProviderStatusLabel,
   providerStatusColor,
@@ -62,27 +64,55 @@ function FaultModeGroup({
   compact = false,
   onSelect,
 }: FaultModeGroupProps) {
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const checkedIndex = Math.max(
+    0,
+    FAULT_OPTIONS.findIndex((option) => option.mode === faultMode),
+  );
+
+  function handleKeyDown(
+    event: React.KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) {
+    const nextIndex = getRovingIndex(event.key, index, FAULT_OPTIONS.length);
+    if (nextIndex === null) return;
+    event.preventDefault();
+    optionRefs.current[nextIndex]?.focus();
+    if (!pending && nextIndex !== checkedIndex) {
+      onSelect(FAULT_OPTIONS[nextIndex].mode);
+    }
+  }
+
   return (
     <div
-      role="group"
+      role="radiogroup"
       aria-label={`Test failover for ${providerName}`}
       aria-describedby={descriptionId}
       aria-busy={pending}
       className={compact ? "flex flex-wrap gap-1" : "flex flex-wrap gap-1.5"}
     >
-      {FAULT_OPTIONS.map((option) => {
-        const active = faultMode === option.mode;
+      {FAULT_OPTIONS.map((option, index) => {
+        const active = index === checkedIndex;
+        // aria-disabled instead of disabled while saving, so focus stays on the chip during arrow-key moves.
         return (
           <button
             key={option.mode}
+            ref={(element) => {
+              optionRefs.current[index] = element;
+            }}
             type="button"
+            role="radio"
             className="core-chip-btn whitespace-nowrap"
             data-size={compact ? "sm" : undefined}
             data-tone={option.mode === "none" ? undefined : "danger"}
-            aria-pressed={active}
-            disabled={pending}
+            aria-checked={active}
+            aria-disabled={pending || undefined}
+            tabIndex={active ? 0 : -1}
+            onKeyDown={(event) => {
+              handleKeyDown(event, index);
+            }}
             onClick={() => {
-              if (!active) {
+              if (!active && !pending) {
                 onSelect(option.mode);
               }
             }}
@@ -105,6 +135,7 @@ export function ProviderFleetStrip({
     providers?.some((provider) => provider.inCooldown) ?? false;
   const failoverPanelId = useId();
   const failoverDescriptionId = useId();
+  const sizeDetailsIdPrefix = useId();
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [pendingFaultId, setPendingFaultId] = useState<ProviderId | null>(null);
   const [mobileFailoverOpen, setMobileFailoverOpen] = useState(false);
@@ -162,8 +193,8 @@ export function ProviderFleetStrip({
           </span>
         </div>
         <EmptyState
-          title="No providers configured yet"
-          description="No Providers are set up on this deployment. Add your own Provider keys (BYOK) to run commands."
+          title="No Providers are set up on this deployment"
+          description="Add your own Provider keys (BYOK) to run commands."
           actionLabel={onOpenByok ? "Provider keys (BYOK)" : undefined}
           onAction={onOpenByok}
           className="flex flex-col items-start gap-2 p-5"
@@ -208,6 +239,10 @@ export function ProviderFleetStrip({
               ? Math.max(0, Math.ceil((provider.cooldownUntil - nowMs) / 1000))
               : 0;
           const isFaultPending = pendingFaultId === provider.providerId;
+          const sizeDetailsId = `${sizeDetailsIdPrefix}-${provider.providerId}`;
+          const sizeDetails =
+            formatProviderSizeDetails(provider.providerId) ??
+            `Default: ${formatResources({ vcpu: provider.defaultVcpu, memoryGb: provider.defaultMemoryGb })}.`;
           const providerError =
             actionError?.providerId === provider.providerId
               ? actionError.message
@@ -229,8 +264,8 @@ export function ProviderFleetStrip({
                     </span>
                   )}
                   <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)] md:hidden">
-                    {provider.medianBootMs}ms · ${provider.hourlyUsd.toFixed(4)}
-                    /hr
+                    {formatMs(provider.medianBootMs)} ·{" "}
+                    {formatHourlyUsd(provider.hourlyUsd)}
                   </span>
                 </div>
                 <span
@@ -242,32 +277,27 @@ export function ProviderFleetStrip({
               </div>
 
               <div className="tabular-nums hidden items-center justify-between font-mono text-[12px] text-[var(--core-mute)] md:flex">
-                <span>Boot {provider.medianBootMs}ms</span>
-                <span>${provider.hourlyUsd.toFixed(4)}/hr</span>
+                <span>Boot {formatMs(provider.medianBootMs)}</span>
+                <span>{formatHourlyUsd(provider.hourlyUsd)}</span>
               </div>
 
               <div className="tabular-nums hidden flex-wrap items-center justify-between gap-x-2 gap-y-0.5 font-mono text-[12px] text-[var(--core-mute)] md:flex">
                 <span>Active leases: {provider.activeLeases}</span>
-                <span
-                  title={
-                    formatProviderSizeDetails(provider.providerId) ??
-                    `Default: ${formatResources({ vcpu: provider.defaultVcpu, memoryGb: provider.defaultMemoryGb })}.`
-                  }
-                >
+                <span title={sizeDetails} aria-describedby={sizeDetailsId}>
                   {formatProviderSizeRange(provider.providerId) ??
                     "Default size"}
                 </span>
+                <span id={sizeDetailsId} className="sr-only">
+                  {sizeDetails}
+                </span>
               </div>
 
+              {/* One live region stays mounted per Provider and only its text changes, so entering cooldown is announced reliably. */}
+              <span role="status" className="sr-only">
+                {provider.inCooldown ? `${provider.name} is in cooldown.` : ""}
+              </span>
               {provider.inCooldown && (
-                <div
-                  role="status"
-                  aria-label={`${provider.name} cooldown warning`}
-                  className="flex items-center justify-between gap-2 rounded-[6px] bg-[var(--core-paper)] px-3 py-2"
-                >
-                  <span className="sr-only">
-                    {provider.name} is in cooldown.
-                  </span>
+                <div className="flex items-center justify-between gap-2 rounded-[6px] bg-[var(--core-paper)] px-3 py-2">
                   <span
                     aria-hidden="true"
                     className="tabular-nums font-mono text-[12px] font-medium"
@@ -281,12 +311,17 @@ export function ProviderFleetStrip({
               {(displayStatus !== "unconfigured" ||
                 provider.faultMode !== "none") && (
                 <div className="mt-auto hidden flex-col gap-2 border-t border-[var(--core-line)] pt-2.5 md:flex">
-                  <span
-                    className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase"
-                    title="No sandbox cost"
-                  >
-                    Test failover
-                  </span>
+                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                    <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">
+                      Test failover
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className="font-mono text-[11px] text-[var(--core-mute)]"
+                    >
+                      No sandbox cost
+                    </span>
+                  </div>
                   <FaultModeGroup
                     providerName={provider.name}
                     faultMode={provider.faultMode}

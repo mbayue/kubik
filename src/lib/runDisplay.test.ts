@@ -15,26 +15,30 @@ import {
 
 describe("formatSessionTtlLabel", () => {
   it("shows minutes like the Sessions feed", () => {
-    expect(formatSessionTtlLabel(120)).toBe("TTL 2m");
-    expect(formatSessionTtlLabel(3600)).toBe("TTL 60m");
+    expect(formatSessionTtlLabel(120)).toBe("TTL\u00a02m");
+    expect(formatSessionTtlLabel(3600)).toBe("TTL\u00a060m");
   });
 
   it("rounds TTLs that are not whole minutes", () => {
-    expect(formatSessionTtlLabel(90)).toBe("TTL 2m");
+    expect(formatSessionTtlLabel(90)).toBe("TTL\u00a02m");
   });
 
   it("shows seconds for TTLs under a minute", () => {
-    expect(formatSessionTtlLabel(45)).toBe("TTL 45s");
+    expect(formatSessionTtlLabel(45)).toBe("TTL\u00a045s");
   });
 });
 
 describe("formatSessionCostLabel", () => {
   it("marks an unsettled cost as approximate", () => {
-    expect(formatSessionCostLabel(0.000293, false)).toBe("Cost: ~$0.000293");
+    expect(formatSessionCostLabel(0.000293, false, "en-US")).toBe(
+      "Cost:\u00a0~$0.000293",
+    );
   });
 
   it("shows a settled cost without the marker", () => {
-    expect(formatSessionCostLabel(0.000293, true)).toBe("Cost: $0.000293");
+    expect(formatSessionCostLabel(0.000293, true, "en-US")).toBe(
+      "Cost:\u00a0$0.000293",
+    );
   });
 });
 
@@ -91,16 +95,20 @@ describe("formatSessionLeaseLabel", () => {
 
 describe("formatBootDurationSeconds", () => {
   it("rounds milliseconds to one decimal place in seconds", () => {
-    expect(formatBootDurationSeconds(1962)).toBe("~2.0 s boot");
-    expect(formatBootDurationSeconds(1460)).toBe("~1.5 s boot");
+    expect(formatBootDurationSeconds(1962, "en-US")).toBe("~2.0\u00a0s boot");
+    expect(formatBootDurationSeconds(1460, "en-US")).toBe("~1.5\u00a0s boot");
   });
 });
 
 describe("formatSeconds", () => {
   it("keeps one decimal by default and trims a whole-second .0 on request", () => {
-    expect(formatSeconds(1962)).toBe("2.0 s");
-    expect(formatSeconds(2000, { trimZero: true })).toBe("2 s");
-    expect(formatSeconds(1500, { trimZero: true })).toBe("1.5 s");
+    expect(formatSeconds(1962, { locale: "en-US" })).toBe("2.0\u00a0s");
+    expect(formatSeconds(2000, { trimZero: true, locale: "en-US" })).toBe(
+      "2\u00a0s",
+    );
+    expect(formatSeconds(1500, { trimZero: true, locale: "en-US" })).toBe(
+      "1.5\u00a0s",
+    );
   });
 });
 

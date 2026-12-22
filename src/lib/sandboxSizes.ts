@@ -16,6 +16,7 @@ import {
   resolveProviderSizeEntry,
   SHARED_KEY_MAX_SIZE,
 } from "../../packages/sdk/src/routing/engine";
+import { formatHourlyUsd, NBSP } from "./numberFormat";
 
 export type { SandboxSize };
 
@@ -34,7 +35,7 @@ export function sizeArgs(choice: SizeChoice): { size?: SandboxSize } {
 }
 
 export function formatResources(resources: SandboxResources): string {
-  return `${resources.vcpu} vCPU / ${resources.memoryGb} GB`;
+  return `${resources.vcpu}${NBSP}vCPU / ${resources.memoryGb}${NBSP}GB`;
 }
 
 function sizeOptionLabel(size: SandboxSize): string {
@@ -117,18 +118,21 @@ export function formatProviderSizeDetails(
   const high = `${last.vcpu}/${last.memoryGb}`;
   const range = low === high ? low : `${low} to ${high}`;
   const def = descriptor.sizeTable.default;
-  return `Sizes: ${range} vCPU/GB. Default: ${def.vcpu} vCPU / ${def.memoryGb} GB.`;
+  return `Sizes: ${range}${NBSP}vCPU/GB. Default: ${formatResources(def)}.`;
 }
 
 /**
  * The size a Route Preview would give and the hourly price at that size, for
  * example "medium · 2 vCPU / 4 GB · $0.1656/hr". Null when there is no route.
  */
-export function describePreviewSize(preview: {
-  providerId: ProviderId | null;
-  size?: SandboxSize;
-  resources: SandboxResources | null;
-}): string | null {
+export function describePreviewSize(
+  preview: {
+    providerId: ProviderId | null;
+    size?: SandboxSize;
+    resources: SandboxResources | null;
+  },
+  locale?: string,
+): string | null {
   if (!preview.providerId || !preview.resources) return null;
   const entry = resolveProviderSizeEntry(
     { providerId: preview.providerId },
@@ -137,7 +141,7 @@ export function describePreviewSize(preview: {
   const parts = [
     ...(preview.size ? [preview.size] : []),
     formatResources(preview.resources),
-    ...(entry ? [`$${entry.hourlyUsd.toFixed(4)}/hr`] : []),
+    ...(entry ? [formatHourlyUsd(entry.hourlyUsd, locale)] : []),
   ];
   return parts.join(" · ");
 }
