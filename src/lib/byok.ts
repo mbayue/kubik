@@ -143,6 +143,29 @@ export function clearSessionByok(): SessionByokCredentials {
   return {};
 }
 
+const BYOK_FIELDS: ReadonlyArray<keyof SessionByokCredentials> = [
+  "daytonaApiKey",
+  "blaxelApiKey",
+  "blaxelWorkspace",
+  "instaboxApiKey",
+  "boxdApiKey",
+  "boxdRegion",
+  "luxorApiKey",
+];
+
+/**
+ * True when the drawer's typed keys differ from the saved ones, ignoring
+ * surrounding whitespace (saving trims it anyway).
+ */
+export function isByokDraftDirty(
+  draft: SessionByokCredentials,
+  saved: SessionByokCredentials,
+): boolean {
+  return BYOK_FIELDS.some(
+    (field) => (draft[field] ?? "").trim() !== (saved[field] ?? "").trim(),
+  );
+}
+
 export function getActiveByokProviders(
   creds: SessionByokCredentials,
 ): ByokProviderId[] {

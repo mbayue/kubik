@@ -24,13 +24,23 @@ import {
   type SessionByokCredentials,
 } from "@/lib/byok";
 import type { DocSlug } from "@/lib/docsRoutes";
-import { isPlainLeftClick } from "@/lib/navigation";
+import { isPlainLeftClick, parsePathToView } from "@/lib/navigation";
 import { formatMs } from "@/lib/numberFormat";
 import { useOwnerSecret } from "@/lib/owner";
 import { getConvexHttpBaseUrl, isByokTarget } from "@/lib/runDisplay";
+import {
+  parseSdkTabSearch,
+  sdkTabSearchUpdates,
+  type SdkTab,
+} from "@/lib/urlState";
 import { useConfirmWindow } from "@/lib/useConfirmWindow";
 import { useCopyFeedback } from "@/lib/useCopyFeedback";
 import { useStableQuery } from "@/lib/useStableQuery";
+import {
+  readInitialSearch,
+  usePopStateSearch,
+  writeSearch,
+} from "@/lib/useUrlSearch";
 import { RoutingPolicyBar } from "./RoutingPolicyBar";
 
 type CopyTarget = "rawKey" | "operatorCli" | "sdkSnippet" | "curlSnippet";
@@ -103,7 +113,19 @@ export function RoutingSdkView({
     resetMs: 5000,
     getFallbackFocus: () => keyNameInputRef.current,
   });
-  const [sdkTab, setSdkTab] = useState<"runs" | "sessions">("runs");
+  const [sdkTab, setSdkTab] = useState<SdkTab>(() =>
+    parseSdkTabSearch(readInitialSearch()),
+  );
+  usePopStateSearch((search) => {
+    if (parsePathToView(window.location.pathname) !== "routing") return;
+    setSdkTab(parseSdkTabSearch(search));
+  });
+
+  function selectSdkTab(tab: SdkTab) {
+    if (tab === sdkTab) return;
+    writeSearch(sdkTabSearchUpdates(tab), "push");
+    setSdkTab(tab);
+  }
   const {
     copiedKey: copiedTarget,
     copyError,
@@ -199,7 +221,9 @@ console.log("Exit:", done.command.exitCode);`;
       setKeyName("");
     } catch (error) {
       setKeyError(
-        error instanceof Error ? error.message : "Failed to generate API key.",
+        error instanceof Error
+          ? error.message
+          : "Failed to generate API key. Try again.",
       );
     } finally {
       setCreatingKey(false);
@@ -217,7 +241,9 @@ console.log("Exit:", done.command.exitCode);`;
       setCreatedKey((prev) => (prev?.apiKeyId === apiKeyId ? null : prev));
     } catch (error) {
       setKeyError(
-        error instanceof Error ? error.message : "Failed to revoke API key.",
+        error instanceof Error
+          ? error.message
+          : "Failed to revoke API key. Try again.",
       );
     } finally {
       setRevokingKeyId((prev) => (prev === apiKeyId ? null : prev));
@@ -280,8 +306,7 @@ console.log("Exit:", done.command.exitCode);`;
                   </Alert>
                 </div>
               ) : (
-                <div
-                  role="list"
+                <ul
                   aria-label="Eligible candidate order"
                   className="divide-y divide-[var(--core-line)]"
                 >
@@ -292,9 +317,8 @@ console.log("Exit:", done.command.exitCode);`;
                       byokProviders,
                     );
                     return (
-                      <div
+                      <li
                         key={candidate.providerId}
-                        role="listitem"
                         className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
                       >
                         <div className="flex flex-wrap items-center gap-2">
@@ -321,10 +345,10 @@ console.log("Exit:", done.command.exitCode);`;
                             ~{formatMs(candidate.expectedTotalMs)} total
                           </span>
                         </div>
-                      </div>
+                      </li>
                     );
                   })}
-                </div>
+                </ul>
               )}
             </div>
           )}
@@ -369,7 +393,7 @@ console.log("Exit:", done.command.exitCode);`;
                   setKeyName(event.target.value);
                   if (keyError) setKeyError(null);
                 }}
-                placeholder="ci-agent or cursor-local"
+                placeholder="ci-agent…"
                 maxLength={80}
                 className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
               />
@@ -470,8 +494,7 @@ console.log("Exit:", done.command.exitCode);`;
                   className="flex flex-col items-start gap-1.5 py-2"
                 />
               ) : (
-                <div
-                  role="list"
+                <ul
                   aria-label="Issued API keys"
                   className="divide-y divide-[var(--core-line)] overflow-hidden rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)]"
                 >
@@ -480,14 +503,13 @@ console.log("Exit:", done.command.exitCode);`;
                     const isRevoking = revokingKeyId === apiKey._id;
 
                     return (
-                      <div
+                      <li
                         key={apiKey._id}
-                        role="listitem"
                         className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
                       >
-                        <div className="flex flex-col gap-1">
+                        <div className="flex min-w-0 flex-col gap-1">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-[14px] font-semibold text-[var(--core-fg)]">
+                            <span className="min-w-0 text-[14px] font-semibold wrap-anywhere text-[var(--core-fg)]">
                               {apiKey.name}
                             </span>
                             <span className="font-mono text-[var(--core-mute)]">
@@ -566,10 +588,10 @@ console.log("Exit:", done.command.exitCode);`;
                               {isRevoking ? "Revoking…" : "Revoke"}
                             </button>
                           ))}
-                      </div>
+                      </li>
                     );
                   })}
-                </div>
+                </ul>
               )}
             </div>
 
@@ -628,14 +650,14 @@ console.log("Exit:", done.command.exitCode);`;
               <button
                 type="button"
                 aria-pressed={sdkTab === "runs"}
-                onClick={() => setSdkTab("runs")}
+                onClick={() => selectSdkTab("runs")}
               >
                 Runs &amp; Races
               </button>
               <button
                 type="button"
                 aria-pressed={sdkTab === "sessions"}
-                onClick={() => setSdkTab("sessions")}
+                onClick={() => selectSdkTab("sessions")}
               >
                 Sessions
               </button>

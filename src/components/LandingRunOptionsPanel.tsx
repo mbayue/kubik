@@ -36,6 +36,8 @@ export interface LandingRunOptionsSelectItem {
 }
 
 export interface LandingRunOptionsPanelProps {
+  /** Target of the disclosure button's `aria-controls`. */
+  id?: string;
   command: string;
   runtime: PresetRuntime;
   selectedTarget: ProviderSelection;
@@ -64,6 +66,7 @@ export interface LandingRunOptionsPanelProps {
 
 /** Lazy-loaded hero options drawer containing presets, provider pin selector, Sandbox Size, runtime, and BYOK trigger. */
 export function LandingRunOptionsPanel({
+  id,
   command,
   runtime,
   selectedTarget,
@@ -84,6 +87,7 @@ export function LandingRunOptionsPanel({
   const previewSize = routePreview ? describePreviewSize(routePreview) : null;
   return (
     <div
+      id={id}
       role="region"
       aria-label="Run options"
       className="mt-3 flex flex-col gap-3 rounded-[8px] border border-[var(--core-line)] bg-[var(--core-surface)] p-3.5 text-[13px]"

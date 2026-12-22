@@ -57,10 +57,10 @@ export function TopNav({
             event.preventDefault();
             onNavigate("landing");
           }}
-          className="core-brand order-1 min-h-11 shrink-0 transition-opacity duration-150 hover:opacity-80"
+          className="core-brand order-1 min-h-11 shrink-0"
         >
           <KubikLogo />
-          <span>Kubik</span>
+          <span translate="no">Kubik</span>
         </a>
 
         <nav
@@ -73,7 +73,7 @@ export function TopNav({
                 <a
                   key="providers"
                   href="#providers"
-                  className="inline-flex min-h-11 shrink-0 items-center text-[13px] sm:text-[14px] font-[550] tracking-[-0.02em] text-[var(--core-fg)] whitespace-nowrap transition-opacity duration-150 hover:opacity-75"
+                  className="inline-flex min-h-11 shrink-0 items-center text-[13px] sm:text-[14px] font-[550] tracking-[-0.02em] text-[var(--core-fg)] whitespace-nowrap decoration-2 underline-offset-8 hover:underline"
                 >
                   Providers
                 </a>
@@ -96,10 +96,10 @@ export function TopNav({
                   event.preventDefault();
                   onNavigate(item.view);
                 }}
-                className={`inline-flex min-h-11 shrink-0 items-center text-[13px] sm:text-[14px] font-[550] tracking-[-0.02em] whitespace-nowrap transition-opacity duration-150 hover:opacity-75 ${
+                className={`inline-flex min-h-11 shrink-0 items-center text-[13px] sm:text-[14px] font-[550] tracking-[-0.02em] whitespace-nowrap decoration-2 underline-offset-8 ${
                   active
-                    ? "text-[var(--core-accent)] underline decoration-2 underline-offset-8"
-                    : "text-[var(--core-fg)]"
+                    ? "text-[var(--core-accent)] underline"
+                    : "text-[var(--core-fg)] hover:underline"
                 }`}
               >
                 {item.label}
@@ -123,10 +123,10 @@ export function TopNav({
                 ? `Provider keys (BYOK) · ${byokCount} active`
                 : "Provider keys (BYOK)"
             }
-            className={`inline-flex min-h-11 items-center gap-1.5 rounded-[6px] border px-2.5 text-[13px] font-[540] tracking-[-0.015em] transition-colors duration-150 hover:opacity-80 sm:px-3 md:min-h-10 ${
+            className={`inline-flex min-h-11 items-center gap-1.5 rounded-[6px] border px-2.5 text-[13px] font-[540] tracking-[-0.015em] transition-colors duration-150 sm:px-3 md:min-h-10 ${
               byokCount > 0
-                ? "border-[var(--core-segment-active-border)] bg-[var(--core-segment-active-bg)] text-[var(--core-accent)]"
-                : "border-[var(--core-line)] bg-transparent text-[var(--core-fg)]"
+                ? "border-[var(--core-segment-active-border)] bg-[var(--core-segment-active-bg)] text-[var(--core-accent)] hover:border-[var(--core-accent)]"
+                : "border-[var(--core-line)] bg-transparent text-[var(--core-fg)] hover:border-[var(--core-fg)] hover:bg-[var(--core-surface)]"
             }`}
           >
             <KeyRoundIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -151,7 +151,7 @@ export function TopNav({
                 ? "Switch to light theme"
                 : "Switch to dark theme"
             }
-            className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-[6px] border border-[var(--core-line)] bg-transparent px-2.5 text-[13px] font-[540] text-[var(--core-fg)] transition-opacity duration-150 hover:opacity-75 md:min-h-10 md:min-w-10"
+            className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-[6px] border border-[var(--core-line)] bg-transparent px-2.5 text-[13px] font-[540] text-[var(--core-fg)] transition-colors duration-150 hover:border-[var(--core-fg)] hover:bg-[var(--core-surface)] md:min-h-10 md:min-w-10"
           >
             {theme === "dark" ? (
               <SunIcon className="h-4 w-4 shrink-0" aria-hidden="true" />

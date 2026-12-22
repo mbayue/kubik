@@ -2,6 +2,7 @@ import {
   Suspense,
   lazy,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -13,7 +14,6 @@ import {
   ChevronDownIcon,
   CopyIcon,
   KeyRoundIcon,
-  OctagonXIcon,
   SlidersHorizontalIcon,
   TerminalIcon,
 } from "lucide-react";
@@ -25,7 +25,9 @@ import {
   CoreSculptureCanvas,
   type CoreActiveLayer,
 } from "@/components/CoreSculptureCanvas";
+import { KillButton } from "@/components/KillButton";
 import type { LandingRunOptionsSelectItem } from "@/components/LandingRunOptionsPanel";
+import { LogPane } from "@/components/LogPane";
 import type { ProviderSelection } from "@/components/QuickRunBar";
 import { RunExplanation } from "@/components/RunExplanation";
 import type { AppView } from "@/components/TopNav";
@@ -50,6 +52,7 @@ import {
   formatBootStallFallback,
   formatPolicyLabel,
   formatProviderName,
+  formatRunProviderLabel,
   type RoutingStrategy,
 } from "@/lib/routingLabels";
 import {
@@ -58,7 +61,6 @@ import {
   hasEligibleByokExecution,
   isActiveRunStatus,
   isByokTarget,
-  logStreamColor,
   formatProviderStatusLabel,
   providerStatusColor,
   terminalStatusColor,
@@ -227,6 +229,8 @@ export function LandingPage({
 
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [outputOpen, setOutputOpen] = useState(false);
+  const optionsPanelId = useId();
+  const outputPanelId = useId();
 
   const [copiedSdk, setCopiedSdk] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
@@ -458,10 +462,9 @@ const result = await kubik.run({
       return "Submitting run to live router…";
     }
     if (isViewingSubmittedRun && runDetail) {
-      const target =
-        runDetail.run.selectedProvider ??
-        runDetail.run.pinnedProvider ??
-        "auto";
+      const target = formatRunProviderLabel(
+        runDetail.run.selectedProvider ?? runDetail.run.pinnedProvider,
+      );
       if (isActiveRunStatus(runDetail.run.status)) {
         const statusWord =
           runDetail.run.status === "booting"
@@ -561,7 +564,7 @@ const result = await kubik.run({
 
   const optionsSummary = [
     selectedTarget !== "auto"
-      ? selectedTarget
+      ? formatProviderName(selectedTarget)
       : byokProviders.length > 0
         ? `${byokProviders.length} BYOK`
         : null,
@@ -670,7 +673,7 @@ const result = await kubik.run({
                   >
                     <path d="M6 5v14l12-7Z" fill="currentColor" />
                   </svg>
-                  <span>{submitting ? "Running" : "Run"}</span>
+                  <span>{submitting ? "Running…" : "Run"}</span>
                 </button>
               </form>
 
@@ -684,12 +687,7 @@ const result = await kubik.run({
                 </div>
               )}
 
-              <div
-                role="status"
-                className="core-result tabular-nums"
-                aria-label="Live route preview"
-                aria-live="polite"
-              >
+              <div className="core-result tabular-nums">
                 <svg
                   aria-hidden="true"
                   viewBox="0 0 24 24"
@@ -703,42 +701,50 @@ const result = await kubik.run({
                 >
                   <path d="M3 12h5c6 0 3-7 9-7h4m-4-3 4 3-4 3M9 12c5 0 2 7 8 7h4m-4-3 4 3-4 3" />
                 </svg>
-                {routePreview === undefined &&
-                !submitting &&
-                !isViewingSubmittedRun ? (
-                  <>
-                    <Skeleton className="h-4 w-52" />
-                    <span className="sr-only">Resolving live route</span>
-                  </>
-                ) : (
-                  <span
-                    className={`min-w-0 truncate transition-opacity duration-150 ${
-                      routePreviewRefreshing &&
-                      !submitting &&
-                      !isViewingSubmittedRun
-                        ? "opacity-70"
-                        : ""
-                    }`}
-                    style={
-                      routeHasError ? { color: "var(--status-err)" } : undefined
-                    }
-                    title={routeReadoutText}
-                  >
-                    {routeReadoutText}
-                  </span>
-                )}
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="flex min-w-0 items-center"
+                >
+                  {routePreview === undefined &&
+                  !submitting &&
+                  !isViewingSubmittedRun ? (
+                    <>
+                      <Skeleton className="h-4 w-52" />
+                      <span className="sr-only">Resolving live route</span>
+                    </>
+                  ) : (
+                    <span
+                      className={`min-w-0 truncate transition-opacity duration-150 ${
+                        routePreviewRefreshing &&
+                        !submitting &&
+                        !isViewingSubmittedRun
+                          ? "opacity-70"
+                          : ""
+                      }`}
+                      style={
+                        routeHasError
+                          ? { color: "var(--status-err)" }
+                          : undefined
+                      }
+                      title={routeReadoutText}
+                    >
+                      {routeReadoutText}
+                    </span>
+                  )}
+                </div>
                 {isSubmittedRunActive && runDetail && runDetail.run.isOwner && (
-                  <button
-                    type="button"
-                    disabled={killing}
-                    onClick={() => {
+                  <KillButton
+                    key={runDetail.run._id}
+                    kind="run"
+                    compact
+                    killing={killing}
+                    onKill={() => {
                       void handleKillActiveRun(runDetail.run._id);
                     }}
-                    className="ml-auto inline-flex min-h-11 shrink-0 items-center gap-1 rounded-[4px] border border-[var(--status-err)] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--status-err)] transition-opacity hover:opacity-80 sm:min-h-7"
-                  >
-                    <OctagonXIcon className="h-3 w-3" aria-hidden="true" />
-                    <span>{killing ? "Killing" : "Kill"}</span>
-                  </button>
+                    iconClassName="h-3 w-3"
+                    className="ml-auto inline-flex min-h-11 shrink-0 items-center gap-1 rounded-[4px] border px-2.5 py-0.5 font-mono text-[11px] font-semibold sm:min-h-7"
+                  />
                 )}
               </div>
 
@@ -747,6 +753,7 @@ const result = await kubik.run({
                 <button
                   type="button"
                   aria-expanded={optionsOpen}
+                  aria-controls={optionsPanelId}
                   onPointerEnter={prefetchLandingRunOptionsPanel}
                   onFocus={prefetchLandingRunOptionsPanel}
                   onClick={() => {
@@ -774,6 +781,7 @@ const result = await kubik.run({
                 <button
                   type="button"
                   aria-expanded={outputOpen}
+                  aria-controls={outputPanelId}
                   onClick={() => {
                     setOutputOpen((open) => !open);
                   }}
@@ -812,6 +820,8 @@ const result = await kubik.run({
                 <Suspense
                   fallback={
                     <div
+                      id={optionsPanelId}
+                      role="status"
                       aria-busy="true"
                       aria-label="Loading run options"
                       className="mt-3 flex flex-col gap-3 rounded-[8px] border border-[var(--core-line)] bg-[var(--core-surface)] p-3.5"
@@ -823,6 +833,7 @@ const result = await kubik.run({
                   }
                 >
                   <LandingRunOptionsPanel
+                    id={optionsPanelId}
                     command={command}
                     runtime={runtime}
                     selectedTarget={selectedTarget}
@@ -857,6 +868,7 @@ const result = await kubik.run({
               {/* Collapsible / Auto-opening Live Sandbox Output Stream */}
               {outputOpen && (
                 <div
+                  id={outputPanelId}
                   role="region"
                   aria-label="Live sandbox output"
                   className="mt-3 overflow-hidden rounded-[8px] border border-white/10"
@@ -870,9 +882,10 @@ const result = await kubik.run({
                       {runDetail ? (
                         <>
                           <span className="font-mono font-semibold">
-                            {runDetail.run.selectedProvider ??
-                              runDetail.run.pinnedProvider ??
-                              "auto"}
+                            {formatRunProviderLabel(
+                              runDetail.run.selectedProvider ??
+                                runDetail.run.pinnedProvider,
+                            )}
                           </span>
                           {runDetail.run.isByok && (
                             <span style={{ color: "var(--terminal-muted)" }}>
@@ -909,20 +922,16 @@ const result = await kubik.run({
                       {runDetail &&
                         isActiveRunStatus(runDetail.run.status) &&
                         runDetail.run.isOwner && (
-                          <button
-                            type="button"
-                            disabled={killing}
-                            onClick={() => {
+                          <KillButton
+                            key={runDetail.run._id}
+                            kind="run"
+                            tone="terminal"
+                            killing={killing}
+                            onKill={() => {
                               void handleKillActiveRun(runDetail.run._id);
                             }}
-                            className="inline-flex min-h-11 items-center gap-1 rounded-[4px] border border-[var(--terminal-err)] px-2.5 text-[12px] font-semibold text-[var(--terminal-err)] transition-colors hover:bg-[var(--terminal-err)]/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white sm:min-h-7"
-                          >
-                            <OctagonXIcon
-                              className="h-3.5 w-3.5"
-                              aria-hidden="true"
-                            />
-                            <span>{killing ? "Killing…" : "Kill run"}</span>
-                          </button>
+                            className="inline-flex min-h-11 items-center gap-1 rounded-[4px] border px-2.5 text-[12px] font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white sm:min-h-7"
+                          />
                         )}
                       <a
                         href="/console"
@@ -958,49 +967,42 @@ const result = await kubik.run({
                     </div>
                   )}
 
-                  <div className="min-h-28 max-h-48 overflow-y-auto overscroll-contain px-3.5 py-2.5 font-mono text-[12px] leading-relaxed">
-                    {runs === undefined ? (
-                      <div className="flex flex-col gap-2">
-                        <Skeleton className="h-3.5 w-3/4 bg-white/15" />
-                        <Skeleton className="h-3.5 w-1/2 bg-white/15" />
-                      </div>
-                    ) : !activeRunId ? (
-                      <div style={{ color: "var(--terminal-muted)" }}>
-                        Ready to execute. Press Run above to stream live stdout
-                        and stderr.
-                      </div>
-                    ) : runDetail === undefined ? (
-                      <div style={{ color: "var(--terminal-muted)" }}>
-                        Connecting to live run stream…
-                      </div>
-                    ) : runDetail === null ? (
-                      <div style={{ color: "var(--terminal-muted)" }}>
-                        Selected run record is no longer available.
-                      </div>
-                    ) : runDetail.logs.length === 0 ? (
-                      <div style={{ color: "var(--terminal-muted)" }}>
-                        Waiting for sandbox output…
-                      </div>
-                    ) : (
-                      runDetail.logs.map((entry) => (
-                        <div
-                          key={entry._id}
-                          className="flex gap-2.5 py-0.5 break-words"
-                          style={{ color: logStreamColor(entry.stream) }}
-                        >
-                          <span
-                            className="shrink-0"
-                            style={{ color: "var(--terminal-muted)" }}
-                          >
-                            [{entry.stream}]
-                          </span>
-                          <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
-                            {entry.text}
-                          </span>
+                  <LogPane
+                    key={activeRunId ?? "none"}
+                    logs={
+                      runs !== undefined && activeRunId && runDetail
+                        ? runDetail.logs
+                        : []
+                    }
+                    ariaLabel="Streaming terminal logs"
+                    rowGapClassName="gap-2.5"
+                    className="min-h-28 max-h-48 overflow-y-auto overscroll-contain px-3.5 py-2.5 font-mono text-[12px] leading-relaxed"
+                    empty={
+                      runs === undefined ? (
+                        <div className="flex flex-col gap-2">
+                          <Skeleton className="h-3.5 w-3/4 bg-white/15" />
+                          <Skeleton className="h-3.5 w-1/2 bg-white/15" />
                         </div>
-                      ))
-                    )}
-                  </div>
+                      ) : !activeRunId ? (
+                        <div style={{ color: "var(--terminal-muted)" }}>
+                          Ready to execute. Press Run above to stream live
+                          stdout and stderr.
+                        </div>
+                      ) : runDetail === undefined ? (
+                        <div style={{ color: "var(--terminal-muted)" }}>
+                          Connecting to live run stream…
+                        </div>
+                      ) : runDetail === null ? (
+                        <div style={{ color: "var(--terminal-muted)" }}>
+                          Selected run record is no longer available.
+                        </div>
+                      ) : (
+                        <div style={{ color: "var(--terminal-muted)" }}>
+                          Waiting for sandbox output…
+                        </div>
+                      )
+                    }
+                  />
                 </div>
               )}
 
@@ -1062,7 +1064,7 @@ const result = await kubik.run({
               event.preventDefault();
               onNavigate("routing");
             }}
-            className="inline-flex min-h-11 items-center gap-1.5 font-mono text-[13px] font-medium text-[var(--core-accent)] no-underline transition-opacity duration-150 hover:opacity-75 sm:min-h-10"
+            className="inline-flex min-h-11 items-center gap-1.5 font-mono text-[13px] font-medium text-[var(--core-accent)] no-underline decoration-1 underline-offset-4 hover:underline sm:min-h-10"
           >
             <span>TypeScript quickstart</span>
             <ArrowUpRightIcon className="h-4 w-4" aria-hidden="true" />

@@ -82,15 +82,9 @@ export function RunExplanationButton({
     message: string;
   } | null>(null);
 
-  const answerExists =
-    explanation !== undefined &&
-    explanation !== null &&
-    explanation.status !== "failed";
+  // A failed explanation shows its own "Try again" button in the card.
   const visible =
-    enabled === true &&
-    isFinishedRunStatus(runStatus) &&
-    explanation !== undefined &&
-    !answerExists;
+    enabled === true && isFinishedRunStatus(runStatus) && explanation === null;
 
   if (!visible) {
     return null;
@@ -161,6 +155,7 @@ export function RunExplanationCard({
       key={explanation._id}
       explanation={explanation}
       compact={compact}
+      ownerSecret={ownerSecret}
     />
   );
 }
@@ -188,9 +183,11 @@ export function RunExplanation({
 function ExplanationCardContent({
   explanation,
   compact,
+  ownerSecret,
 }: {
   explanation: RunExplanationRecord;
   compact: boolean;
+  ownerSecret: string;
 }) {
   const streaming = explanation.status === "streaming";
   const failed = explanation.status === "failed";
@@ -199,6 +196,25 @@ function ExplanationCardContent({
   const parsed = parseExplanationText(explanation.text);
   const sectionRef = useRef<HTMLElement>(null);
   const runId = explanation.runId;
+  const requestExplanation = useMutation(
+    api.explanations.requestRunExplanation,
+  );
+  const retryEnabled = useQuery(api.explanations.isRunExplanationEnabled, {});
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
+
+  async function handleRetry() {
+    setRetrying(true);
+    setRetryError(null);
+    try {
+      await requestExplanation({ runId, ownerSecret });
+      focusExplanationSection(runId);
+    } catch (error) {
+      setRetryError(formatExplanationRequestError(error));
+    } finally {
+      setRetrying(false);
+    }
+  }
 
   // Announce "ready" once when this view sees streaming turn into done, never
   // for an answer that was already saved when it opened.
@@ -258,12 +274,37 @@ function ExplanationCardContent({
       </div>
 
       {failed ? (
-        <p
-          role="alert"
-          className="text-[13px] leading-relaxed text-[var(--status-err)]"
-        >
-          Explanation failed, try again
-        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <p
+            role="alert"
+            className="text-[13px] leading-relaxed text-[var(--status-err)]"
+          >
+            Explanation failed.
+          </p>
+          {retryEnabled === true && (
+            <button
+              type="button"
+              className="core-btn-secondary"
+              data-size="sm"
+              disabled={retrying}
+              aria-busy={retrying}
+              onClick={() => {
+                void handleRetry();
+              }}
+            >
+              <RouteIcon className="h-3.5 w-3.5" aria-hidden="true" />
+              Try again
+            </button>
+          )}
+          {retryError && (
+            <span
+              role="alert"
+              className="font-mono text-[11px] text-[var(--status-err)]"
+            >
+              {retryError}
+            </span>
+          )}
+        </div>
       ) : waiting ? (
         <AnswerSkeleton lines={compact ? 2 : 3} />
       ) : (
@@ -301,7 +342,7 @@ function StreamingElapsed({
     if (!active) return;
     const timer = window.setInterval(() => {
       setNow(Date.now());
-    }, 50);
+    }, 250);
     return () => window.clearInterval(timer);
   }, [active]);
 

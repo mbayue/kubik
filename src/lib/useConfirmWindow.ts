@@ -3,6 +3,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 export interface UseConfirmWindowOptions {
   resetMs?: number;
   getFallbackFocus?: () => HTMLElement | null;
+  /**
+   * Restore focus when the window closes (default true). Turn it off for a
+   * single button that only changes its label, which keeps focus itself.
+   */
+  restoreFocus?: boolean;
 }
 
 function isFocusableElement(
@@ -28,6 +33,7 @@ function isFocusableElement(
  */
 export function useConfirmWindow<T>(options: UseConfirmWindowOptions = {}) {
   const resetMs = options.resetMs ?? 5000;
+  const restoreFocus = options.restoreFocus ?? true;
   const [pending, setPending] = useState<T | null>(null);
   const triggersRef = useRef(new Map<T, HTMLElement>());
   const lastTargetRef = useRef<T | null>(null);
@@ -58,6 +64,7 @@ export function useConfirmWindow<T>(options: UseConfirmWindowOptions = {}) {
     lastTargetRef.current = null;
     const activeAtArm = activeAtArmRef.current;
     activeAtArmRef.current = null;
+    if (!restoreFocus) return;
     const trigger =
       target !== null ? (triggersRef.current.get(target) ?? null) : null;
     const active = document.activeElement;
@@ -79,7 +86,7 @@ export function useConfirmWindow<T>(options: UseConfirmWindowOptions = {}) {
     if (isFocusableElement(fallback)) {
       fallback.focus();
     }
-  }, [pending]);
+  }, [pending, restoreFocus]);
 
   const registerTrigger = useCallback(
     (target: T, element: HTMLElement | null) => {

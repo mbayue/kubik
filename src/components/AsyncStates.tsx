@@ -164,7 +164,14 @@ export function ConnectionStatusBanner() {
   );
 
   if (!visible) {
-    return null;
+    // The live region stays mounted (empty) so the first message is announced.
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className="pointer-events-none fixed right-4 bottom-[calc(1rem+env(safe-area-inset-bottom))] left-4 z-40 sm:left-auto sm:max-w-md"
+      />
+    );
   }
 
   const label = !network.isOnline
@@ -177,7 +184,7 @@ export function ConnectionStatusBanner() {
     <div
       role="status"
       aria-live="polite"
-      className="fixed right-4 bottom-4 left-4 z-40 sm:left-auto sm:max-w-md"
+      className="fixed right-4 bottom-[calc(1rem+env(safe-area-inset-bottom))] left-4 z-40 sm:left-auto sm:max-w-md"
     >
       <div className="core-panel flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs shadow-md">
         <div className="flex min-w-0 items-center gap-2">
@@ -251,13 +258,18 @@ export function InlineRefreshingHint({
   label?: string;
 }) {
   const show = useDelayedFlag(active, 180);
-  if (!show) return null;
+  // Mounted while idle (empty, out of flow) so the live region exists before
+  // its text appears and the hint is announced.
   return (
     <span
       aria-live="polite"
-      className="font-mono text-[11px] font-medium text-[var(--core-mute)]"
+      className={
+        show
+          ? "font-mono text-[11px] font-medium text-[var(--core-mute)]"
+          : "sr-only"
+      }
     >
-      {label}
+      {show ? label : ""}
     </span>
   );
 }

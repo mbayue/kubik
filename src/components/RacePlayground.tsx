@@ -44,7 +44,6 @@ import {
   getRaceProviderDisabledReason,
   isActiveRunStatus,
   leaseStatusColor,
-  logStreamColor,
   MAX_RACE_PROVIDERS,
   MIN_RACE_PROVIDERS,
   runStatusColor,
@@ -57,7 +56,10 @@ import {
   sizeArgs,
   type SizeChoice,
 } from "@/lib/sandboxSizes";
+import { parseRaceSearch, raceSearchUpdates } from "@/lib/urlState";
 import { useStableQuery } from "@/lib/useStableQuery";
+import { readInitialSearch, writeSearch } from "@/lib/useUrlSearch";
+import { LogPane } from "./LogPane";
 
 type ProviderId = Doc<"providers">["providerId"];
 type RaceStatus = "running" | "completed" | "failed";
@@ -115,6 +117,11 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
     null,
   );
   const [manualRaceId, setManualRaceId] = useState<Id<"races"> | null>(null);
+  // A Race id from a shared `/race?race=<id>` link. Used only once it shows up
+  // in Recent races, so an unknown id falls back to the latest Race.
+  const [requestedRaceId] = useState(() =>
+    parseRaceSearch(readInitialSearch()),
+  );
   const [raceSize, setRaceSize] = useState<SizeChoice>("default");
   const raceSizeItems = buildSharedSizeItems();
   const raceSizeArg = sizeArgs(raceSize).size;
@@ -161,8 +168,19 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
       .slice(0, MAX_RACE_PROVIDERS);
   }, [configuredProviderIds, manualProviders]);
 
+  const requestedRace = requestedRaceId
+    ? (recentRaces?.find((item) => item.race._id === requestedRaceId) ?? null)
+    : null;
   const activeRaceId: Id<"races"> | null =
-    manualRaceId ?? recentRaces?.[0]?.race._id ?? null;
+    manualRaceId ??
+    requestedRace?.race._id ??
+    recentRaces?.[0]?.race._id ??
+    null;
+
+  useEffect(() => {
+    if (manualRaceId === null) return;
+    writeSearch(raceSearchUpdates(manualRaceId), "replace");
+  }, [manualRaceId]);
 
   const {
     data: detail,
@@ -248,7 +266,9 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
       });
       setManualRaceId(nextRaceId);
     } catch (error) {
-      setErrorMessage(formatSubmitError(error, "Failed to launch race."));
+      setErrorMessage(
+        formatSubmitError(error, "Failed to launch race. Try again."),
+      );
     } finally {
       setSubmitting(false);
     }
@@ -279,7 +299,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
       setPromoteError(
         error instanceof Error
           ? error.message
-          : "Failed to promote race policy.",
+          : "Failed to promote race policy. Try again.",
       );
     } finally {
       setPromotingStrategy(null);
@@ -705,7 +725,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
           <section aria-label="Missing race state" className="core-panel">
             <EmptyState
               title="Race unavailable"
-              description="Selected race record is no longer available."
+              description="Selected race record is no longer available. Pick another Race from Recent races."
             />
           </section>
         ) : (
@@ -901,7 +921,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
 
                         {lane.run.errorMessage && (
                           <p
-                            className="text-xs"
+                            className="text-xs break-words"
                             style={{ color: "var(--status-err)" }}
                           >
                             {lane.run.errorMessage}
@@ -924,38 +944,17 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                             </span>
                           </div>
 
-                          <div
-                            role="log"
-                            aria-live="off"
-                            aria-label={`${providerName} streaming logs`}
+                          <LogPane
+                            logs={lane.logs}
+                            ariaLabel={`${providerName} streaming logs`}
+                            rowGapClassName="gap-2.5"
                             className={`${isActiveRunStatus(lane.run.status) ? "min-h-48 " : ""}max-h-80 flex-1 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-[12px] leading-relaxed`}
-                          >
-                            {lane.logs.length === 0 ? (
+                            empty={
                               <div style={{ color: "var(--terminal-muted)" }}>
                                 Waiting for output…
                               </div>
-                            ) : (
-                              lane.logs.map((entry) => (
-                                <div
-                                  key={entry._id}
-                                  className="flex gap-2.5 py-0.5 break-words"
-                                  style={{
-                                    color: logStreamColor(entry.stream),
-                                  }}
-                                >
-                                  <span
-                                    className="shrink-0"
-                                    style={{ color: "var(--terminal-muted)" }}
-                                  >
-                                    [{entry.stream}]
-                                  </span>
-                                  <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
-                                    {entry.text}
-                                  </span>
-                                </div>
-                              ))
-                            )}
-                          </div>
+                            }
+                          />
                         </div>
                       </div>
                     </article>

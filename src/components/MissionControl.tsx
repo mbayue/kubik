@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { OctagonXIcon, PlayIcon } from "lucide-react";
+import { PlayIcon } from "lucide-react";
 import { useAction, useMutation, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
@@ -17,6 +17,7 @@ import {
   getActiveByokProviders,
   type SessionByokCredentials,
 } from "@/lib/byok";
+import { parsePathToView } from "@/lib/navigation";
 import { formatMs } from "@/lib/numberFormat";
 import { useOwnerSecret } from "@/lib/owner";
 import {
@@ -38,7 +39,6 @@ import {
   isActiveRunStatus,
   isActiveSessionStatus,
   leaseStatusColor,
-  logStreamColor,
   runStatusColor,
   sessionStatusColor,
 } from "@/lib/runDisplay";
@@ -51,7 +51,19 @@ import {
   type SizeChoice,
 } from "@/lib/sandboxSizes";
 import { formatExactTime, formatRelativeTime } from "@/lib/timeDisplay";
+import {
+  consoleSearchUpdates,
+  parseConsoleSearch,
+  type ConsoleTab,
+} from "@/lib/urlState";
 import { useStableQuery } from "@/lib/useStableQuery";
+import {
+  readInitialSearch,
+  usePopStateSearch,
+  writeSearch,
+} from "@/lib/useUrlSearch";
+import { KillButton } from "./KillButton";
+import { LogPane } from "./LogPane";
 import { ProviderFleetStrip } from "./ProviderFleetStrip";
 import { QuickRunBar, type ProviderSelection } from "./QuickRunBar";
 import { RoutingPolicyBar } from "./RoutingPolicyBar";
@@ -209,12 +221,17 @@ export function MissionControl({
   const updateRoutingPolicy = useMutation(api.routing.updateRoutingPolicy);
   const toggleProviderFault = useMutation(api.providers.toggleProviderFault);
 
-  const [inspectorMode, setInspectorMode] = useState<"runs" | "sessions">(
-    "runs",
+  const [initialUrlState] = useState(() =>
+    parseConsoleSearch(readInitialSearch()),
   );
-  const [manualRunId, setManualRunId] = useState<Id<"runs"> | null>(null);
+  const [inspectorMode, setInspectorMode] = useState<ConsoleTab>(
+    initialUrlState.tab,
+  );
+  const [manualRunId, setManualRunId] = useState<Id<"runs"> | null>(
+    initialUrlState.runId as Id<"runs"> | null,
+  );
   const [manualSessionId, setManualSessionId] = useState<Id<"sessions"> | null>(
-    null,
+    initialUrlState.sessionId as Id<"sessions"> | null,
   );
   const [killingRunId, setKillingRunId] = useState<Id<"runs"> | null>(null);
   const [killingSessionId, setKillingSessionId] =
@@ -224,6 +241,41 @@ export function MissionControl({
   const demoSessionSizeItems = buildSharedSizeItems();
   const [killError, setKillError] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
+
+  // Mirror the tab and the picked Run or Session in the URL. Picking a row
+  // replaces the history entry; tab clicks push one in selectInspectorMode.
+  useEffect(() => {
+    if (parsePathToView(window.location.pathname) !== "console") return;
+    writeSearch(
+      consoleSearchUpdates({
+        tab: inspectorMode,
+        runId: manualRunId,
+        sessionId: manualSessionId,
+      }),
+      "replace",
+    );
+  }, [inspectorMode, manualRunId, manualSessionId]);
+
+  usePopStateSearch((search) => {
+    if (parsePathToView(window.location.pathname) !== "console") return;
+    const next = parseConsoleSearch(search);
+    setInspectorMode(next.tab);
+    setManualRunId(next.runId as Id<"runs"> | null);
+    setManualSessionId(next.sessionId as Id<"sessions"> | null);
+  });
+
+  function selectInspectorMode(mode: ConsoleTab) {
+    if (mode === inspectorMode) return;
+    writeSearch(
+      consoleSearchUpdates({
+        tab: mode,
+        runId: manualRunId,
+        sessionId: manualSessionId,
+      }),
+      "push",
+    );
+    setInspectorMode(mode);
+  }
 
   const activeRunId =
     manualRunId && runs?.some((run) => run._id === manualRunId)
@@ -527,16 +579,14 @@ export function MissionControl({
           <button
             type="button"
             aria-pressed={inspectorMode === "runs"}
-            onClick={() => setInspectorMode("runs")}
+            onClick={() => selectInspectorMode("runs")}
           >
             Runs ({runs ? runs.length : "…"})
           </button>
           <button
             type="button"
             aria-pressed={inspectorMode === "sessions"}
-            onClick={() => {
-              setInspectorMode("sessions");
-            }}
+            onClick={() => selectInspectorMode("sessions")}
           >
             Sessions ({sessions ? sessions.length : "…"})
           </button>
@@ -698,24 +748,15 @@ export function MissionControl({
                     )}
                     {isActiveRunStatus(runDetail.run.status) &&
                       (runDetail.run.isOwner ? (
-                        <button
-                          type="button"
-                          className="inline-flex min-h-11 items-center gap-1.5 rounded-[6px] border border-[var(--status-err)] bg-[var(--core-paper)] px-3 font-mono text-[12px] font-semibold text-[var(--status-err)] transition-opacity hover:opacity-80 sm:min-h-9"
-                          disabled={killingRunId === runDetail.run._id}
-                          onClick={() => {
+                        <KillButton
+                          key={runDetail.run._id}
+                          kind="run"
+                          killing={killingRunId === runDetail.run._id}
+                          onKill={() => {
                             void handleKillRun(runDetail.run._id);
                           }}
-                        >
-                          <OctagonXIcon
-                            className="h-3.5 w-3.5"
-                            aria-hidden="true"
-                          />
-                          <span>
-                            {killingRunId === runDetail.run._id
-                              ? "Killing…"
-                              : "Kill run"}
-                          </span>
-                        </button>
+                          className="inline-flex min-h-11 items-center gap-1.5 rounded-[6px] border px-3 font-mono text-[12px] font-semibold sm:min-h-9"
+                        />
                       ) : (
                         <Badge variant="outline">Read-only</Badge>
                       ))}
@@ -739,7 +780,7 @@ export function MissionControl({
               ) : runDetail === null ? (
                 <EmptyState
                   title="Run unavailable"
-                  description="The selected run record is no longer available."
+                  description="The selected run record is no longer available. Pick another Run from the feed."
                 />
               ) : (
                 <div className="flex flex-col gap-4 p-4">
@@ -838,7 +879,7 @@ export function MissionControl({
                                     </Badge>
                                   )}
                                 </span>
-                                <span className="tabular-nums font-mono text-[var(--core-mute)]">
+                                <span className="tabular-nums min-w-0 font-mono break-all text-[var(--core-mute)]">
                                   {attempt.sandboxRef ?? "no sandbox"} · lease:{" "}
                                   <span
                                     className="font-semibold"
@@ -860,7 +901,7 @@ export function MissionControl({
                                 {formatUsd(attempt.costUsd)}
                               </div>
                               {attempt.errorMessage && (
-                                <span className="text-[var(--core-mute)]">
+                                <span className="break-words text-[var(--core-mute)]">
                                   {attempt.errorMessage}
                                 </span>
                               )}
@@ -892,36 +933,17 @@ export function MissionControl({
                       </span>
                     </div>
 
-                    <div
-                      role="log"
-                      aria-live="off"
-                      aria-label="Streaming terminal logs"
+                    <LogPane
+                      key={runDetail.run._id}
+                      logs={runDetail.logs}
+                      ariaLabel="Streaming terminal logs"
                       className={`${isActiveRunStatus(runDetail.run.status) ? "min-h-56 " : ""}max-h-96 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-[12px] leading-relaxed`}
-                    >
-                      {runDetail.logs.length === 0 ? (
+                      empty={
                         <div style={{ color: "var(--terminal-muted)" }}>
                           Waiting for output…
                         </div>
-                      ) : (
-                        runDetail.logs.map((entry) => (
-                          <div
-                            key={entry._id}
-                            className="flex gap-3 py-0.5 break-words"
-                            style={{ color: logStreamColor(entry.stream) }}
-                          >
-                            <span
-                              className="shrink-0"
-                              style={{ color: "var(--terminal-muted)" }}
-                            >
-                              [{entry.stream}]
-                            </span>
-                            <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
-                              {entry.text}
-                            </span>
-                          </div>
-                        ))
-                      )}
-                    </div>
+                      }
+                    />
                   </div>
                 </div>
               )}
@@ -1083,26 +1105,17 @@ export function MissionControl({
                     </span>
                     {isActiveSessionStatus(sessionDetail.session.status) &&
                       (sessionDetail.session.isOwner ? (
-                        <button
-                          type="button"
-                          className="inline-flex min-h-11 items-center gap-1.5 rounded-[6px] border border-[var(--status-err)] bg-[var(--core-paper)] px-3 font-mono text-[12px] font-semibold text-[var(--status-err)] transition-opacity hover:opacity-80 sm:min-h-9"
-                          disabled={
+                        <KillButton
+                          key={sessionDetail.session._id}
+                          kind="session"
+                          killing={
                             killingSessionId === sessionDetail.session._id
                           }
-                          onClick={() => {
+                          onKill={() => {
                             void handleKillSession(sessionDetail.session._id);
                           }}
-                        >
-                          <OctagonXIcon
-                            className="h-3.5 w-3.5"
-                            aria-hidden="true"
-                          />
-                          <span>
-                            {killingSessionId === sessionDetail.session._id
-                              ? "Killing…"
-                              : "Kill session"}
-                          </span>
-                        </button>
+                          className="inline-flex min-h-11 items-center gap-1.5 rounded-[6px] border px-3 font-mono text-[12px] font-semibold sm:min-h-9"
+                        />
                       ) : (
                         <Badge variant="outline">Read-only</Badge>
                       ))}
@@ -1139,7 +1152,7 @@ export function MissionControl({
               ) : sessionDetail === null ? (
                 <EmptyState
                   title="Session unavailable"
-                  description="The selected session record is no longer available."
+                  description="The selected session record is no longer available. Pick another Session from the feed."
                 />
               ) : (
                 <div className="flex flex-col gap-4 p-4">
@@ -1282,36 +1295,17 @@ export function MissionControl({
                       </span>
                     </div>
 
-                    <div
-                      role="log"
-                      aria-live="off"
-                      aria-label="Session terminal logs"
+                    <LogPane
+                      key={sessionDetail.session._id}
+                      logs={sessionDetail.logs}
+                      ariaLabel="Session terminal logs"
                       className={`${isActiveSessionStatus(sessionDetail.session.status) ? "min-h-48 " : ""}max-h-80 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-[12px] leading-relaxed`}
-                    >
-                      {sessionDetail.logs.length === 0 ? (
+                      empty={
                         <div style={{ color: "var(--terminal-muted)" }}>
                           Waiting for session output…
                         </div>
-                      ) : (
-                        sessionDetail.logs.map((entry) => (
-                          <div
-                            key={entry._id}
-                            className="flex gap-3 py-0.5 break-words"
-                            style={{ color: logStreamColor(entry.stream) }}
-                          >
-                            <span
-                              className="shrink-0"
-                              style={{ color: "var(--terminal-muted)" }}
-                            >
-                              [{entry.stream}]
-                            </span>
-                            <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
-                              {entry.text}
-                            </span>
-                          </div>
-                        ))
-                      )}
-                    </div>
+                      }
+                    />
                   </div>
                 </div>
               )}
