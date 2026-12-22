@@ -14,19 +14,91 @@ import {
   resolveOwnerId,
   resolveWorkspaceKey,
 } from "./ownership";
-import type { ProviderId } from "./providers/adapter";
+import type { ProviderId, SandboxSize } from "./providers/adapter";
+import { withCatalogDescriptor } from "./providers/registry";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
   computeRoutePreview,
+  isProviderSizeSupported,
+  requiresByokOnWebsite,
   type RoutingPolicyConfig,
+  type RoutingProviderSnapshot,
+  type SizeUnsupported,
 } from "./routing/engine";
 import {
   providerIdValidator,
   routePreviewValidator,
   routingPolicyViewValidator,
   routingStrategyValidator,
+  sandboxSizeValidator,
 } from "./validators";
+
+type WebsiteSizeCheck<T> = {
+  source: "ui" | "sdk";
+  size?: SandboxSize;
+  pool: T[];
+  byokProviders?: ProviderId[];
+  pinnedProvider?: ProviderId | null;
+};
+
+function sizeRequiresByokMessage(size?: SandboxSize): string {
+  return `Sandbox size "${size}" requires BYOK credentials on the website`;
+}
+
+/**
+ * Website requests above SHARED_KEY_MAX_SIZE route only to the visitor's BYOK
+ * Providers that offer the size. Returns the pool to route over (unchanged
+ * for other sources and sizes), or null when no BYOK Provider is left. A
+ * pinned BYOK Provider without the size keeps the visitor's BYOK Providers so
+ * the caller reports 422 `size_unsupported` instead of 403.
+ */
+export function websiteSizePool<
+  T extends Pick<RoutingProviderSnapshot, "providerId" | "sizeTable">,
+>(check: WebsiteSizeCheck<T>): T[] | null {
+  if (check.source !== "ui" || !requiresByokOnWebsite(check.size)) {
+    return check.pool;
+  }
+  const byokSet = new Set<ProviderId>(check.byokProviders ?? []);
+  const fitting = check.pool.filter(
+    (provider) =>
+      byokSet.has(provider.providerId) &&
+      isProviderSizeSupported(provider, check.size),
+  );
+  if (fitting.length === 0) {
+    return null;
+  }
+  const pinned = check.pinnedProvider;
+  if (!pinned || fitting.some((provider) => provider.providerId === pinned)) {
+    return fitting;
+  }
+  return byokSet.has(pinned)
+    ? check.pool.filter((provider) => byokSet.has(provider.providerId))
+    : null;
+}
+
+/** Like `websiteSizePool`, but throws 403 `size_requires_byok` when no BYOK Provider is left. */
+export function assertWebsiteSizeAllowed<
+  T extends Pick<RoutingProviderSnapshot, "providerId" | "sizeTable">,
+>(check: WebsiteSizeCheck<T>): T[] {
+  const pool = websiteSizePool(check);
+  if (!pool) {
+    throw new ConvexError({
+      code: "size_requires_byok",
+      message: sizeRequiresByokMessage(check.size),
+    });
+  }
+  return pool;
+}
+
+/** Wraps a size check failure in the 422 `size_unsupported` error. */
+export function sizeUnsupportedError(found: SizeUnsupported) {
+  return new ConvexError({
+    code: "size_unsupported",
+    message: found.message,
+    details: found.details,
+  });
+}
 
 const MIN_QUICK_FALLBACK_MS = 1_500;
 const MAX_QUICK_FALLBACK_MS = 30_000;
@@ -183,13 +255,19 @@ async function computeWorkspaceRoutePreview(
     workspaceKey: string;
     pinnedProvider?: ProviderId | null;
     policyOverride?: "fastest" | "cheapest" | "failover_chain";
+    size?: SandboxSize;
     expectedSeconds?: number;
     byokProviders?: ProviderId[];
     dayKey?: string;
+    source: "ui" | "sdk";
   },
 ) {
   const [providers, storedPolicy, budgetExhaustedForReal] = await Promise.all([
-    ctx.db.query("providers").withIndex("by_providerId").take(20),
+    ctx.db
+      .query("providers")
+      .withIndex("by_providerId")
+      .take(20)
+      .then(withCatalogDescriptor),
     loadWorkspacePolicy(ctx, args.workspaceKey),
     readBudgetTrippedInQuery(ctx, args.dayKey),
   ]);
@@ -207,10 +285,34 @@ async function computeWorkspaceRoutePreview(
       ? args.expectedSeconds
       : 5;
 
+  const routingProviders = websiteSizePool({
+    source: args.source,
+    size: args.size,
+    pool: providers,
+    byokProviders: args.byokProviders,
+    pinnedProvider: args.pinnedProvider,
+  });
+  if (!routingProviders) {
+    return {
+      providerId: null,
+      providerName: null,
+      strategy: args.pinnedProvider ? ("pinned" as const) : policy.strategy,
+      size: args.size,
+      resources: null,
+      estimatedCostUsd: 0,
+      expectedBootMs: 0,
+      expectedTotalMs: 0,
+      quickFallbackMs: null,
+      candidates: [],
+      reason: sizeRequiresByokMessage(args.size),
+    };
+  }
+
   return computeRoutePreview({
-    providers,
+    providers: routingProviders,
     policy,
     pinnedProvider: args.pinnedProvider ?? null,
+    size: args.size,
     expectedSeconds,
     byokProviders: args.byokProviders,
     budgetExhaustedForReal,
@@ -221,6 +323,7 @@ export const getRoutePreview = query({
   args: {
     pinnedProvider: v.optional(v.union(providerIdValidator, v.null())),
     policyOverride: v.optional(routingStrategyValidator),
+    size: v.optional(sandboxSizeValidator),
     expectedSeconds: v.optional(v.number()),
     byokProviders: v.optional(v.array(providerIdValidator)),
     dayKey: v.optional(v.string()),
@@ -233,9 +336,11 @@ export const getRoutePreview = query({
       workspaceKey: resolveWorkspaceKey(ownerId),
       pinnedProvider: args.pinnedProvider,
       policyOverride: args.policyOverride,
+      size: args.size,
       expectedSeconds: args.expectedSeconds,
       byokProviders: args.byokProviders,
       dayKey: args.dayKey,
+      source: "ui",
     });
   },
 });
@@ -245,6 +350,7 @@ export const internalGetRoutePreview = internalQuery({
     workspaceKey: v.optional(v.string()),
     pinnedProvider: v.optional(v.union(providerIdValidator, v.null())),
     policyOverride: v.optional(routingStrategyValidator),
+    size: v.optional(sandboxSizeValidator),
     expectedSeconds: v.optional(v.number()),
     byokProviders: v.optional(v.array(providerIdValidator)),
     dayKey: v.optional(v.string()),
@@ -255,9 +361,11 @@ export const internalGetRoutePreview = internalQuery({
       workspaceKey: args.workspaceKey ?? DEFAULT_WORKSPACE_KEY,
       pinnedProvider: args.pinnedProvider,
       policyOverride: args.policyOverride,
+      size: args.size,
       expectedSeconds: args.expectedSeconds,
       byokProviders: args.byokProviders,
       dayKey: args.dayKey,
+      source: "sdk",
     });
   },
 });

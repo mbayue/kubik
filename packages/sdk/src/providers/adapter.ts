@@ -1,20 +1,44 @@
+import {
+  SANDBOX_SIZE_MINIMUMS,
+  SANDBOX_SIZES,
+  type ImageKind,
+  type ProviderSizeTable,
+  type SandboxResources,
+  type SandboxSize,
+  type SizeTableEntry,
+} from "../types.js";
+
 export type ProviderId = "daytona" | "blaxel" | "instabox" | "boxd" | "luxor";
 export type ProviderKind = "real";
 export type Capability =
-  "ports" | "pause" | "background" | "custom-image" | "gpu" | "fault-injection";
+  "ports" | "pause" | "background" | "gpu" | "fault-injection";
 export type FailureClass = "command" | "setup" | "infra";
+
+export {
+  SANDBOX_SIZE_MINIMUMS,
+  SANDBOX_SIZES,
+  type ImageKind,
+  type ProviderSizeTable,
+  type SandboxResources,
+  type SandboxSize,
+  type SizeTableEntry,
+};
 
 export interface ProviderDescriptor {
   id: ProviderId;
   name: string;
   kind: ProviderKind;
   capabilities: Capability[];
+  imageKind: ImageKind;
+  sizeTable: ProviderSizeTable;
+  /** Derived from `sizeTable.default`; `hourlyUsd` mirrors its price. */
   pricing: {
     vcpuHourUsd: number;
     gbHourUsd: number;
     hourlyUsd: number;
     billingModel: "allocated" | "active-cpu";
   };
+  /** Derived from `sizeTable.default`. */
   defaultSize: {
     vcpu: number;
     memoryGb: number;
@@ -38,6 +62,7 @@ export interface SandboxCreateSpec {
   runId: string;
   attemptNumber: number;
   timeoutSeconds: number;
+  size?: SizeTableEntry;
   faultMode?: "none" | "forceBootError" | "forceSlowBoot";
   faultSlowBootMs?: number;
   signal?: AbortSignal;
@@ -48,6 +73,7 @@ export interface SessionCreateSpec {
   ttlSeconds: number;
   maxTtlSeconds: number;
   attemptNumber: number;
+  size?: SizeTableEntry;
   faultMode?: "none" | "forceBootError" | "forceSlowBoot";
   faultSlowBootMs?: number;
   signal?: AbortSignal;
@@ -170,14 +196,48 @@ export class ProviderAdapterError extends Error {
   }
 }
 
+/** Quota, capacity and size-not-offered wording a Provider uses when it rejects a requested size. */
+const SIZE_REJECTION_MESSAGE =
+  /\b(?:quota|quota_exceeded|capacity|v?cpus?|memory|resources?\s+exhausted|spec_not_allowed|(?:size|spec)s?\s+(?:is\s+|are\s+)?not\s+(?:offered|allowed|available|supported))\b/i;
+
+/** Auth and missing-resource statuses stay `setup` even when the message mentions a size. */
+const NEVER_RECLASSIFIED_STATUSES = new Set([401, 403, 404]);
+
+export function reclassifySizeRejection(
+  providerId: ProviderId,
+  error: ProviderAdapterError,
+  size?: SizeTableEntry,
+): ProviderAdapterError {
+  if (
+    !size ||
+    error.providerId !== providerId ||
+    error.failureClass === "infra" ||
+    (error.status !== undefined &&
+      NEVER_RECLASSIFIED_STATUSES.has(error.status)) ||
+    !SIZE_REJECTION_MESSAGE.test(error.message)
+  ) {
+    return error;
+  }
+  return new ProviderAdapterError(
+    providerId,
+    "infra",
+    error.message,
+    error.status,
+  );
+}
+
 export type ProviderRegistry = Record<ProviderId, SandboxProviderAdapter>;
 
 export function estimateRunCostUsd(
   descriptor: ProviderDescriptor,
   durationMs: number,
+  sizeEntry?: SizeTableEntry,
 ): number {
   const seconds = Math.max(1, durationMs / 1000);
-  return Number(((descriptor.pricing.hourlyUsd / 3600) * seconds).toFixed(6));
+  const hourlyUsd = sizeEntry
+    ? sizeEntry.hourlyUsd
+    : descriptor.pricing.hourlyUsd;
+  return Number(((hourlyUsd / 3600) * seconds).toFixed(6));
 }
 
 export function assertRemoteByteCountWithinLimit(

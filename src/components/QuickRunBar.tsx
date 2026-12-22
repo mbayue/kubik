@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { Doc } from "../../convex/_generated/dataModel";
+import { SandboxSizeSelect } from "@/components/SandboxSizeSelect";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   Select,
@@ -11,6 +12,13 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { COMMAND_PRESETS, type PresetRuntime } from "@/lib/presets";
+import {
+  buildRunSizeItems,
+  describePreviewSize,
+  formatSubmitError,
+  type SandboxSize,
+  type SizeChoice,
+} from "@/lib/sandboxSizes";
 
 type ProviderId = Doc<"providers">["providerId"];
 export type ProviderSelection = "auto" | ProviderId;
@@ -19,6 +27,8 @@ export interface RoutePreviewView {
   providerId: ProviderId | null;
   providerName: string | null;
   strategy: "fastest" | "cheapest" | "failover_chain" | "pinned";
+  size?: SandboxSize;
+  resources: { vcpu: number; memoryGb: number } | null;
   estimatedCostUsd: number;
   expectedBootMs: number;
   expectedTotalMs: number;
@@ -30,6 +40,8 @@ interface QuickRunBarProps {
   providers: Doc<"providers">[] | undefined;
   selectedTarget: ProviderSelection;
   onSelectTarget: (target: ProviderSelection) => void;
+  selectedSize: SizeChoice;
+  onSelectSize: (size: SizeChoice) => void;
   routePreview: RoutePreviewView | undefined;
   isPreviewRefreshing?: boolean;
   byokProviders?: ProviderId[];
@@ -45,12 +57,16 @@ export function QuickRunBar({
   providers,
   selectedTarget,
   onSelectTarget,
+  selectedSize,
+  onSelectSize,
   routePreview,
   isPreviewRefreshing = false,
   byokProviders,
   budgetTripped,
   onSubmitRun,
 }: QuickRunBarProps) {
+  const sizeItems = buildRunSizeItems((byokProviders?.length ?? 0) > 0);
+  const previewSize = routePreview ? describePreviewSize(routePreview) : null;
   const [command, setCommand] = useState(COMMAND_PRESETS[0].command);
   const [runtime, setRuntime] = useState<PresetRuntime>(
     COMMAND_PRESETS[0].runtime,
@@ -112,9 +128,7 @@ export function QuickRunBar({
         runtime,
       });
     } catch (error) {
-      setErrorMessage(
-        error instanceof Error ? error.message : "Failed to submit run.",
-      );
+      setErrorMessage(formatSubmitError(error, "Failed to submit run."));
     } finally {
       setSubmitting(false);
     }
@@ -166,6 +180,7 @@ export function QuickRunBar({
                   ? " (BYOK)"
                   : ""}
               </strong>
+              {previewSize ? ` · ${previewSize}` : ""}
               {" · "}~${routePreview.estimatedCostUsd.toFixed(6)}
               {" · "}~{routePreview.expectedBootMs}ms boot
               {routePreview.quickFallbackMs !== null
@@ -203,35 +218,46 @@ export function QuickRunBar({
             })}
           </div>
 
-          <div className="w-full md:w-64">
-            <Select
-              items={selectItems}
-              value={selectedTarget}
-              onValueChange={(value) => {
-                if (value) onSelectTarget(value);
-              }}
-              disabled={!providers || providers.length === 0}
-            >
-              <SelectTrigger
-                aria-label="Select sandbox routing target"
-                className="min-h-11 w-full bg-[var(--core-paper)] text-[13px] sm:min-h-9"
+          <div className="flex w-full flex-col gap-2 sm:flex-row md:w-auto md:shrink-0">
+            <div className="w-full sm:w-56">
+              <SandboxSizeSelect
+                items={sizeItems}
+                value={selectedSize}
+                onValueChange={onSelectSize}
+                ariaLabel="Select Sandbox Size"
+              />
+            </div>
+
+            <div className="w-full sm:w-64">
+              <Select
+                items={selectItems}
+                value={selectedTarget}
+                onValueChange={(value) => {
+                  if (value) onSelectTarget(value);
+                }}
+                disabled={!providers || providers.length === 0}
               >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent alignItemWithTrigger={false}>
-                <SelectGroup>
-                  {selectItems.map((item) => (
-                    <SelectItem
-                      key={item.value}
-                      value={item.value}
-                      disabled={item.disabled}
-                    >
-                      {item.label}
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
+                <SelectTrigger
+                  aria-label="Select sandbox routing target"
+                  className="min-h-11 w-full bg-[var(--core-paper)] text-[13px] sm:min-h-9"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent alignItemWithTrigger={false}>
+                  <SelectGroup>
+                    {selectItems.map((item) => (
+                      <SelectItem
+                        key={item.value}
+                        value={item.value}
+                        disabled={item.disabled}
+                      >
+                        {item.label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </div>
           </div>
         </div>
 

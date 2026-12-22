@@ -14,8 +14,10 @@ import {
   type SandboxCreateSpec,
   type SandboxHandle,
   type SandboxProviderAdapter,
+  type SandboxSize,
   type SessionCreateSpec,
   type SessionSandboxHandle,
+  type SizeTableEntry,
 } from "./index.js";
 import { importOptionalPackage } from "./providers/env.js";
 import { createRemoteKubikClient } from "./remote.js";
@@ -1757,5 +1759,390 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
 
     releasePoll();
     await sess.close();
+  });
+
+  it("supports Sandbox Size filtering, per-size pricing, resources, size_unsupported, and idempotency_conflict across Standalone runs, races, sessions, and providers()", async () => {
+    const seenRunSizes: Array<{
+      providerId: ProviderId;
+      size: SizeTableEntry | undefined;
+    }> = [];
+    const seenSessionSizes: Array<{
+      providerId: ProviderId;
+      size: SizeTableEntry | undefined;
+    }> = [];
+
+    const makeSizedSessionHandle = (
+      nativeId: string,
+    ): SessionSandboxHandle => ({
+      nativeId,
+      async exec() {
+        return { exitCode: 0, stdout: "ok\n", stderr: "", durationMs: 5 };
+      },
+      async startDetached() {
+        return { remoteCommandRef: "ref_1" };
+      },
+      async pollDetached() {
+        return {
+          status: "exited",
+          exitCode: 0,
+          stdoutChunk: "",
+          stderrChunk: "",
+          nextStdoutOffset: 0,
+          nextStderrOffset: 0,
+        };
+      },
+      async killDetached() {},
+      async writeFile() {},
+      async readFile() {
+        return new Uint8Array(0);
+      },
+      async uploadArchive() {},
+      async downloadArchive() {
+        return new Uint8Array(0);
+      },
+      async renewTtl() {
+        return { providerRenewed: true };
+      },
+      async kill() {},
+    });
+
+    const { adapters, createCalls } = makeMockRegistry({
+      blaxel: {
+        configured: true,
+        create: async (spec) => {
+          seenRunSizes.push({ providerId: "blaxel", size: spec.size });
+          return {
+            nativeId: `bl_${spec.runId}`,
+            async exec() {
+              return {
+                exitCode: 0,
+                stdout: "blaxel\n",
+                stderr: "",
+                durationMs: 3_600_000,
+              };
+            },
+            async kill() {},
+          };
+        },
+        createSessionSandbox: async (spec) => {
+          seenSessionSizes.push({ providerId: "blaxel", size: spec.size });
+          return makeSizedSessionHandle(`bl_sess_${spec.sessionId}`);
+        },
+      },
+      daytona: {
+        configured: true,
+        create: async (spec) => {
+          seenRunSizes.push({ providerId: "daytona", size: spec.size });
+          return {
+            nativeId: `dt_${spec.runId}`,
+            async exec() {
+              return {
+                exitCode: 0,
+                stdout: "daytona\n",
+                stderr: "",
+                durationMs: 3_600_000,
+              };
+            },
+            async kill() {},
+          };
+        },
+        createSessionSandbox: async (spec) => {
+          seenSessionSizes.push({ providerId: "daytona", size: spec.size });
+          return makeSizedSessionHandle(`dt_sess_${spec.sessionId}`);
+        },
+      },
+      boxd: {
+        configured: true,
+        create: async (spec) => {
+          seenRunSizes.push({ providerId: "boxd", size: spec.size });
+          if (spec.size?.vcpu === 4) {
+            throw new ProviderAdapterError(
+              "boxd",
+              "infra",
+              "capacity exceeded for 4 vCPU class",
+              503,
+            );
+          }
+          return {
+            nativeId: `bx_${spec.runId}`,
+            async exec() {
+              return {
+                exitCode: 0,
+                stdout: "boxd\n",
+                stderr: "",
+                durationMs: 10,
+              };
+            },
+            async kill() {},
+          };
+        },
+      },
+    });
+
+    const kubik = createKubikClient({
+      adapters,
+      policy: { strategy: "fastest" },
+    });
+
+    // 1. providers() exposes sizeTable and imageKind from catalog
+    const providers = await kubik.providers();
+    const boxdInfo = providers.find((p) => p.providerId === "boxd")!;
+    const instaboxInfo = providers.find((p) => p.providerId === "instabox")!;
+    expect(boxdInfo.imageKind).toBe("none");
+    expect(boxdInfo.sizeTable.sizes.xlarge).toMatchObject({
+      vcpu: 8,
+      memoryGb: 32,
+      hourlyUsd: 0.824,
+    });
+    expect(instaboxInfo.imageKind).toBe("provider-template");
+    expect(instaboxInfo.sizeTable.sizes.xlarge).toBeUndefined();
+
+    // 2. routePreview({ size }) filters non-fitting Blaxel and prices at size entry
+    const fastestLarge = await kubik.routePreview({ size: "large" });
+    expect(fastestLarge.size).toBe("large");
+    expect(fastestLarge.providerId).toBe("boxd");
+    expect(fastestLarge.resources).toEqual({ vcpu: 4, memoryGb: 16 });
+    expect(fastestLarge.candidates.map((c) => c.providerId)).toEqual([
+      "boxd",
+      "daytona",
+    ]);
+
+    const cheapestLarge = await kubik.routePreview({
+      size: "large",
+      policy: "cheapest",
+      expectedSeconds: 3600,
+    });
+    expect(cheapestLarge.providerId).toBe("daytona");
+    expect(cheapestLarge.estimatedCostUsd).toBe(0.3312);
+    expect(cheapestLarge.resources).toEqual({ vcpu: 4, memoryGb: 8 });
+
+    // 3. No-size Run passes spec.size = undefined, records default resources, and bills default rate
+    const defaultRun = await kubik.run({
+      command: "echo default",
+      provider: "daytona",
+    });
+    expect(seenRunSizes[0]).toEqual({ providerId: "daytona", size: undefined });
+    expect(defaultRun.run.size).toBeUndefined();
+    expect(defaultRun.run.resources).toEqual({ vcpu: 1, memoryGb: 1 });
+    expect(defaultRun.attempts[0].size).toBeUndefined();
+    expect(defaultRun.attempts[0].resources).toEqual({ vcpu: 1, memoryGb: 1 });
+    expect(defaultRun.run.costUsd).toBeCloseTo(0.0666, 3);
+
+    // 4. Sized Run fails over only across fitting candidates (boxd infra -> skips blaxel -> daytona) and bills size rate
+    const sizedRun = await kubik.run({
+      command: "echo large",
+      size: "large",
+      idempotencyKey: "run-sz-idem",
+    });
+    expect(sizedRun.run.status).toBe("succeeded");
+    expect(sizedRun.run.selectedProvider).toBe("daytona");
+    expect(sizedRun.run.size).toBe("large");
+    expect(sizedRun.run.resources).toEqual({ vcpu: 4, memoryGb: 8 });
+    expect(sizedRun.attempts.map((a) => [a.providerId, a.status])).toEqual([
+      ["boxd", "failed"],
+      ["daytona", "succeeded"],
+    ]);
+    expect(sizedRun.attempts[0].resources).toEqual({ vcpu: 4, memoryGb: 16 });
+    expect(sizedRun.attempts[1].size).toBe("large");
+    expect(sizedRun.attempts[1].resources).toEqual({ vcpu: 4, memoryGb: 8 });
+    expect(sizedRun.run.costUsd).toBeCloseTo(0.3312, 3);
+    expect(seenRunSizes[2]).toEqual({
+      providerId: "daytona",
+      size: PROVIDER_CATALOG.find((p) => p.id === "daytona")!.sizeTable.sizes
+        .large,
+    });
+
+    // Idempotency conflict when retrying same key with different size
+    const runIdemConflict = await captureKubikError(() =>
+      kubik.run({
+        command: "echo large",
+        size: "small",
+        idempotencyKey: "run-sz-idem",
+        wait: false,
+      }),
+    );
+    expect(runIdemConflict.status).toBe(409);
+    expect(runIdemConflict.code).toBe("idempotency_conflict");
+
+    // Invalid size string rejected with 400 bad_request
+    const badSizeErr = await captureKubikError(() =>
+      kubik.run({
+        command: "echo bad",
+        size: "giant" as SandboxSize,
+        wait: false,
+      }),
+    );
+    expect(badSizeErr.status).toBe(400);
+    expect(badSizeErr.code).toBe("bad_request");
+
+    // Pinned provider that lacks size throws 422 size_unsupported with configured provider details
+    const pinnedUnsupported = await captureKubikError(() =>
+      kubik.run({
+        command: "echo nope",
+        provider: "blaxel",
+        size: "large",
+      }),
+    );
+    expect(pinnedUnsupported.status).toBe(422);
+    expect(pinnedUnsupported.code).toBe("size_unsupported");
+    expect(pinnedUnsupported.retryable).toBe(false);
+    expect(pinnedUnsupported.details).toEqual({
+      size: "large",
+      providers: [
+        { id: "daytona", sizes: ["small", "medium", "large"] },
+        { id: "blaxel", sizes: ["small", "medium"] },
+        { id: "boxd", sizes: ["small", "medium", "large", "xlarge"] },
+      ],
+    });
+
+    // Unpinned when no configured provider supports xlarge -> 422 size_unsupported
+    const noXlargeRegistry = makeMockRegistry({
+      daytona: { configured: true },
+      blaxel: { configured: true },
+    });
+    const noXlargeClient = createKubikClient({
+      adapters: noXlargeRegistry.adapters,
+    });
+    const unpinnedUnsupported = await captureKubikError(() =>
+      noXlargeClient.run({ command: "echo xlarge", size: "xlarge" }),
+    );
+    expect(unpinnedUnsupported.status).toBe(422);
+    expect(unpinnedUnsupported.code).toBe("size_unsupported");
+    expect(unpinnedUnsupported.details).toEqual({
+      size: "xlarge",
+      providers: [
+        { id: "daytona", sizes: ["small", "medium", "large"] },
+        { id: "blaxel", sizes: ["small", "medium"] },
+      ],
+    });
+
+    // 5. Race refuses before creating any lane if any lane lacks size, and records per-lane resources when accepted
+    const callsBeforeRefusedRace = createCalls.length;
+    const refusedRace = await captureKubikError(() =>
+      kubik.race({
+        command: "uname -a",
+        providers: ["boxd", "blaxel"],
+        size: "large",
+      }),
+    );
+    expect(refusedRace.status).toBe(422);
+    expect(refusedRace.code).toBe("size_unsupported");
+    // Details list every configured Provider, not only the Race lanes
+    expect(refusedRace.details).toEqual({
+      size: "large",
+      providers: [
+        { id: "daytona", sizes: ["small", "medium", "large"] },
+        { id: "blaxel", sizes: ["small", "medium"] },
+        { id: "boxd", sizes: ["small", "medium", "large", "xlarge"] },
+      ],
+    });
+    expect(createCalls.length).toBe(callsBeforeRefusedRace);
+
+    const raceRegistry = makeMockRegistry({
+      boxd: { configured: true },
+      luxor: { configured: true },
+    });
+    const raceClient = createKubikClient({ adapters: raceRegistry.adapters });
+    const acceptedRace = await raceClient.race({
+      command: "uname -a",
+      providers: ["boxd", "luxor"],
+      size: "xlarge",
+      idempotencyKey: "race-sz-idem",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const raceDetail = await raceClient.getRace(acceptedRace.raceId);
+    expect(raceDetail.race.size).toBe("xlarge");
+    // Same key + same size deduplicates; a different or omitted size is a 409
+    const raceRetry = await raceClient.race({
+      command: "uname -a",
+      providers: ["boxd", "luxor"],
+      size: "xlarge",
+      idempotencyKey: "race-sz-idem",
+    });
+    expect(raceRetry).toMatchObject({
+      raceId: acceptedRace.raceId,
+      deduplicated: true,
+    });
+    for (const size of ["large", undefined] as const) {
+      const raceIdemConflict = await captureKubikError(() =>
+        raceClient.race({
+          command: "uname -a",
+          providers: ["boxd", "luxor"],
+          size,
+          idempotencyKey: "race-sz-idem",
+        }),
+      );
+      expect(raceIdemConflict.status).toBe(409);
+      expect(raceIdemConflict.code).toBe("idempotency_conflict");
+    }
+    expect(
+      raceDetail.lanes.map((lane) => [
+        lane.run.selectedProvider,
+        lane.run.size,
+        lane.run.resources,
+      ]),
+    ).toEqual([
+      ["boxd", "xlarge", { vcpu: 8, memoryGb: 32 }],
+      ["luxor", "xlarge", { vcpu: 8, memoryGb: 16 }],
+    ]);
+
+    // 6. Sessions filter by size, pass spec.size, settle fallback cost at size price, and enforce errors
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-22T00:00:00.000Z"));
+      const sess = await kubik.sessions.create({
+        size: "large",
+        policy: "cheapest",
+        idempotencyKey: "sess-sz-idem",
+      });
+      expect(sess.info.selectedProvider).toBe("daytona");
+      expect(sess.info.size).toBe("large");
+      expect(sess.info.resources).toEqual({ vcpu: 4, memoryGb: 8 });
+      expect(seenSessionSizes).toEqual([
+        {
+          providerId: "daytona",
+          size: PROVIDER_CATALOG.find((p) => p.id === "daytona")!.sizeTable
+            .sizes.large,
+        },
+      ]);
+
+      const sessIdemConflict = await captureKubikError(() =>
+        kubik.sessions.create({
+          size: "small",
+          idempotencyKey: "sess-sz-idem",
+        }),
+      );
+      expect(sessIdemConflict.status).toBe(409);
+      expect(sessIdemConflict.code).toBe("idempotency_conflict");
+
+      const sessPinnedUnsupported = await captureKubikError(() =>
+        kubik.sessions.create({
+          provider: "blaxel",
+          size: "large",
+        }),
+      );
+      expect(sessPinnedUnsupported.status).toBe(422);
+      expect(sessPinnedUnsupported.code).toBe("size_unsupported");
+
+      const sessUnpinnedUnsupported = await captureKubikError(() =>
+        noXlargeClient.sessions.create({ size: "xlarge" }),
+      );
+      expect(sessUnpinnedUnsupported.status).toBe(422);
+      expect(sessUnpinnedUnsupported.code).toBe("size_unsupported");
+      expect(sessUnpinnedUnsupported.details).toEqual({
+        size: "xlarge",
+        providers: [
+          { id: "daytona", sizes: ["small", "medium", "large"] },
+          { id: "blaxel", sizes: ["small", "medium"] },
+        ],
+      });
+
+      vi.setSystemTime(new Date("2026-12-22T01:00:00.000Z"));
+      const closed = await sess.close();
+      expect(closed.costUsd).toBeCloseTo(0.3312, 3);
+      expect(closed.settledCostUsd).toBeCloseTo(0.3312, 3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

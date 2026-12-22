@@ -30,11 +30,20 @@ import {
   runStatusColor,
   sessionStatusColor,
 } from "@/lib/runDisplay";
+import {
+  buildRunSizeItems,
+  buildSharedSizeItems,
+  formatSubmitError,
+  resolveSizeChoice,
+  sizeArgs,
+  type SizeChoice,
+} from "@/lib/sandboxSizes";
 import { useStableQuery } from "@/lib/useStableQuery";
 import { ProviderFleetStrip } from "./ProviderFleetStrip";
 import { QuickRunBar, type ProviderSelection } from "./QuickRunBar";
 import { RoutingPolicyBar } from "./RoutingPolicyBar";
 import { RunExplanationButton, RunExplanationCard } from "./RunExplanation";
+import { SandboxSizeSelect } from "./SandboxSizeSelect";
 
 export interface MissionControlProps {
   byokCredentials: SessionByokCredentials;
@@ -127,9 +136,15 @@ export function MissionControl({
 
   const [selectedTarget, setSelectedTarget] =
     useState<ProviderSelection>("auto");
+  const [chosenRunSize, setChosenRunSize] = useState<SizeChoice>("default");
+  const runSize = resolveSizeChoice(
+    chosenRunSize,
+    buildRunSizeItems(byokProviders.length > 0),
+  );
   const { data: routePreview, isRefreshing: routePreviewRefreshing } =
     useStableQuery(api.routing.getRoutePreview, {
       pinnedProvider: selectedTarget === "auto" ? null : selectedTarget,
+      ...sizeArgs(runSize),
       byokProviders,
       dayKey: todayKey,
       ownerSecret,
@@ -154,6 +169,8 @@ export function MissionControl({
   const [killingSessionId, setKillingSessionId] =
     useState<Id<"sessions"> | null>(null);
   const [launchingDemoSession, setLaunchingDemoSession] = useState(false);
+  const [demoSessionSize, setDemoSessionSize] = useState<SizeChoice>("default");
+  const demoSessionSizeItems = buildSharedSizeItems();
   const [killError, setKillError] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
 
@@ -223,13 +240,12 @@ export function MissionControl({
     try {
       const id = await launchDemoSession({
         ownerSecret,
+        ...sizeArgs(demoSessionSize),
       });
       setManualSessionId(id);
     } catch (error) {
       setSessionError(
-        error instanceof Error
-          ? error.message
-          : "Failed to launch demo session.",
+        formatSubmitError(error, "Failed to launch demo session."),
       );
     } finally {
       setLaunchingDemoSession(false);
@@ -397,6 +413,8 @@ export function MissionControl({
         providers={providers}
         selectedTarget={selectedTarget}
         onSelectTarget={setSelectedTarget}
+        selectedSize={runSize}
+        onSelectSize={setChosenRunSize}
         routePreview={routePreview}
         isPreviewRefreshing={routePreviewRefreshing}
         byokProviders={byokProviders}
@@ -418,10 +436,11 @@ export function MissionControl({
                 command: args.command,
                 runtime: args.runtime,
                 providerId: explicitProvider,
+                ...sizeArgs(runSize),
                 ownerSecret,
                 credentials: byokCredentials,
               })
-            : await submitRun({ ...args, ownerSecret });
+            : await submitRun({ ...args, ...sizeArgs(runSize), ownerSecret });
           setManualRunId(id);
         }}
       />
@@ -458,6 +477,16 @@ export function MissionControl({
                 {sessionBudgetStatus.capUsd.toFixed(2)}
               </span>
             )}
+            <div className="w-full sm:w-52">
+              <SandboxSizeSelect
+                items={demoSessionSizeItems}
+                value={demoSessionSize}
+                onValueChange={setDemoSessionSize}
+                ariaLabel="Select demo Session size"
+                disabled={launchingDemoSession}
+                triggerClassName="font-sans"
+              />
+            </div>
             <button
               type="button"
               className="core-btn-secondary min-h-11 sm:min-h-9"

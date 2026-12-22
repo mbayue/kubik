@@ -9,7 +9,13 @@ import {
   isRealProvider,
   MAX_SESSION_TRANSFER_BYTES,
 } from "./guardrails";
-import type { ProviderCredentials, ProviderId } from "./providers/adapter";
+import {
+  SANDBOX_SIZES,
+  type ProviderCredentials,
+  type ProviderId,
+  type SandboxSize,
+} from "./providers/adapter";
+import { withCatalogDescriptor } from "./providers/registry";
 import { collectServerSecrets } from "./providers/sentry";
 import { storeRelayBlob } from "./relayStorage";
 
@@ -162,6 +168,12 @@ function mapConvexErrorToResponse(err: unknown): Response {
     typeof payload?.retryAfterMs === "number"
       ? payload.retryAfterMs
       : undefined;
+  const details =
+    payload?.details &&
+    typeof payload.details === "object" &&
+    !Array.isArray(payload.details)
+      ? (payload.details as Record<string, unknown>)
+      : undefined;
 
   switch (code) {
     case "bad_request":
@@ -170,14 +182,20 @@ function mapConvexErrorToResponse(err: unknown): Response {
       return errorResponse(401, code, message, false);
     case "forbidden":
       return errorResponse(403, code, message, false);
+    case "size_requires_byok":
+      return errorResponse(403, code, message, false);
     case "not_found":
       return errorResponse(404, code, message, false);
     case "conflict":
+      return errorResponse(409, code, message, false);
+    case "idempotency_conflict":
       return errorResponse(409, code, message, false);
     case "payload_too_large":
       return errorResponse(413, code, message, false);
     case "no_provider":
       return errorResponse(422, code, message, false);
+    case "size_unsupported":
+      return errorResponse(422, code, message, false, details);
     case "concurrency_limit":
       return errorResponse(
         429,
@@ -475,6 +493,7 @@ const VALID_RUNTIMES = new Set(["bash", "python", "node"]);
 const VALID_STRATEGIES = new Set(["fastest", "cheapest", "failover_chain"]);
 
 const VALID_VISIBILITIES = new Set(["public", "private"]);
+const VALID_SIZES = new Set<SandboxSize>(SANDBOX_SIZES);
 
 function parseOptionalVisibility(
   value: unknown,
@@ -496,6 +515,26 @@ function parseOptionalVisibility(
     };
   }
   return { ok: true, value: value as "public" | "private" };
+}
+
+function parseOptionalSize(
+  value: unknown,
+): { ok: true; value?: SandboxSize } | { ok: false; response: Response } {
+  if (value === undefined || value === null) {
+    return { ok: true };
+  }
+  if (typeof value !== "string" || !VALID_SIZES.has(value as SandboxSize)) {
+    return {
+      ok: false,
+      response: errorResponse(
+        400,
+        "bad_request",
+        `Invalid size "${describeInvalid(value)}". Expected one of: ${SANDBOX_SIZES.join(", ")}`,
+        false,
+      ),
+    };
+  }
+  return { ok: true, value: value as SandboxSize };
 }
 
 function sanitizeHttpDoc<T extends Record<string, unknown>>(
@@ -587,7 +626,9 @@ http.route({
       const auth = await authenticateBearerKey(ctx, request);
       if (!auth.ok) return auth.response;
 
-      const providers = await ctx.runQuery(api.providers.listProviders, {});
+      const providers = withCatalogDescriptor(
+        await ctx.runQuery(api.providers.listProviders, {}),
+      );
       return jsonResponse({ providers });
     } catch (err) {
       return mapConvexErrorToResponse(err);
@@ -642,6 +683,9 @@ http.route({
           "fastest" | "cheapest" | "failover_chain";
       }
 
+      const sizeRes = parseOptionalSize(body.size);
+      if (!sizeRes.ok) return sizeRes.response;
+
       const expectedSeconds =
         typeof body.expectedSeconds === "number" &&
         Number.isFinite(body.expectedSeconds)
@@ -655,6 +699,7 @@ http.route({
           workspaceKey: auth.ownerId,
           pinnedProvider,
           policyOverride,
+          size: sizeRes.value,
           expectedSeconds,
           dayKey,
         },
@@ -741,6 +786,9 @@ http.route({
       const visRes = parseOptionalVisibility(body.visibility);
       if (!visRes.ok) return visRes.response;
 
+      const sizeRes = parseOptionalSize(body.size);
+      if (!sizeRes.ok) return sizeRes.response;
+
       const timeoutSeconds =
         typeof body.timeoutSeconds === "number" &&
         Number.isFinite(body.timeoutSeconds)
@@ -761,6 +809,7 @@ http.route({
           runtime: runtimeRaw as "bash" | "python" | "node",
           providerId: pinnedProvider,
           policyOverride,
+          size: sizeRes.value,
           timeoutSeconds,
         },
       );
@@ -980,6 +1029,9 @@ http.route({
       const visRes = parseOptionalVisibility(body.visibility);
       if (!visRes.ok) return visRes.response;
 
+      const sizeRes = parseOptionalSize(body.size);
+      if (!sizeRes.ok) return sizeRes.response;
+
       const presetId =
         typeof body.presetId === "string" ? body.presetId : undefined;
       const timeoutSeconds =
@@ -999,6 +1051,7 @@ http.route({
           idempotencyKey,
           command: body.command,
           runtime: runtimeRaw as "bash" | "python" | "node",
+          size: sizeRes.value,
           providerIds,
           presetId,
           timeoutSeconds,
@@ -1137,6 +1190,9 @@ http.route({
       const visRes = parseOptionalVisibility(body.visibility);
       if (!visRes.ok) return visRes.response;
 
+      const sizeRes = parseOptionalSize(body.size);
+      if (!sizeRes.ok) return sizeRes.response;
+
       const byok = extractByokHeaders(request);
       if (byok.hasAnyHeader && byok.byokProviders.length === 0) {
         return errorResponse(
@@ -1171,6 +1227,7 @@ http.route({
           idempotencyKey,
           providerId: pinnedProvider,
           policyOverride,
+          size: sizeRes.value,
           ttlSeconds,
           byokProviders: useByok ? byok.byokProviders : undefined,
           isByok: useByok,

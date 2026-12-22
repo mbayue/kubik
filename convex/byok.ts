@@ -11,6 +11,7 @@ import {
   resourceVisibilityValidator,
   routingStrategyValidator,
   runtimeValidator,
+  sandboxSizeValidator,
 } from "./validators";
 
 export { redactByokSecrets } from "./providers/executor";
@@ -21,6 +22,7 @@ export const executeRunWithByok = action({
     runtime: runtimeValidator,
     providerId: v.optional(v.union(providerIdValidator, v.null())),
     policyOverride: v.optional(routingStrategyValidator),
+    size: v.optional(sandboxSizeValidator),
     timeoutSeconds: v.optional(v.number()),
     ownerSecret: v.string(),
     visibility: v.optional(resourceVisibilityValidator),
@@ -83,6 +85,7 @@ export const executeRunWithByok = action({
       runtime: args.runtime,
       providerId: args.providerId ?? null,
       policyOverride: args.policyOverride,
+      size: args.size,
       timeoutSeconds: args.timeoutSeconds,
       byokProviders,
       ownerSecret: args.ownerSecret,

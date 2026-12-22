@@ -1,15 +1,37 @@
 import {
   isProviderConfiguredWithEnv,
   PROVIDER_CATALOG,
+  PROVIDER_CATALOG_BY_ID,
 } from "@kubik-dev/sdk/providers/catalog";
 import { env } from "../_generated/server";
 import type {
+  ImageKind,
   ProviderCredentials,
   ProviderId,
   ProviderRegistry,
+  ProviderSizeTable,
 } from "./adapter";
 
 export { PROVIDER_CATALOG };
+
+/** Replaces stored Provider row prices with the code catalog's prices, size tables, and image kinds. */
+export function withCatalogDescriptor<
+  T extends { providerId: ProviderId; hourlyUsd: number },
+>(
+  rows: T[],
+): Array<T & { imageKind?: ImageKind; sizeTable?: ProviderSizeTable }> {
+  return rows.map((row) => {
+    const descriptor = PROVIDER_CATALOG_BY_ID.get(row.providerId);
+    return descriptor
+      ? {
+          ...row,
+          hourlyUsd: descriptor.sizeTable.default.hourlyUsd,
+          imageKind: descriptor.imageKind,
+          sizeTable: descriptor.sizeTable,
+        }
+      : row;
+  });
+}
 
 let testOverrideRegistry: ProviderRegistry | null = null;
 

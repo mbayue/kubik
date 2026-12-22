@@ -34,18 +34,45 @@ export function getRoutingDocPage(): DocPage {
               [
                 "fastest",
                 "Lowest expected total duration (medianBootMs + medianExecMs)",
-                "Tries fastest configured non-cooldown provider first; falls back across remaining candidates on infra errors.",
+                "Tries fastest configured non-cooldown provider that fits the requested Sandbox Size first; falls back across remaining fitting candidates on infra errors.",
               ],
               [
                 "cheapest",
-                "Lowest estimated hourlyUsd for expected duration",
+                "Lowest estimated hourlyUsd at the requested Sandbox Size for expected duration",
                 "10% price tie-breaker (PRICE_TIE_RATIO = 0.1): candidates within 10% of minimum cost sort by lower total latency.",
               ],
               [
                 "failover_chain",
                 "Explicit ordered chain (default: daytona, blaxel, instabox, boxd, luxor)",
-                "Boots candidate 1 with quickFallbackMs timer (clamped 1500ms to 30000ms, default 2000ms). Late creates abort and clean up.",
+                "Boots the first candidate that fits the requested Sandbox Size with a quickFallbackMs timer (clamped 1500ms to 30000ms, default 2000ms). Late creates abort and clean up.",
               ],
+            ],
+          },
+        ],
+      },
+      {
+        id: "sandbox-sizes",
+        title: "Sandbox Sizes & routing",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "Runs, Races and Sessions can request a minimum Sandbox Size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). Before a Routing Policy ranks candidates, Providers without an entry for the requested size are dropped, including pinned Providers. cheapest compares each candidate's hourly price at that size; fastest and failover_chain order only the Providers that fit. Without a size, each Provider uses its default entry.",
+          },
+          {
+            kind: "bullets",
+            items: [
+              {
+                label: "Route Preview",
+                text: "Accepts the same size and returns the size it would give, the vCPU and memory resources, and the estimated cost at that size.",
+              },
+              {
+                label: "Refusals",
+                text: "If no Provider can meet the size, the request fails with 422 size_unsupported and details { size, providers: [{ id, sizes }] }. Website visitors without BYOK keys can request up to large; xlarge returns 403 size_requires_byok. Reusing an idempotency key with a different size returns 409 idempotency_conflict.",
+              },
+              {
+                label: "Failover",
+                text: "A Provider that rejects the size at create time (quota, capacity, size not offered) is classified as infra, so failover moves to the next fitting Provider and never to a smaller size.",
+              },
             ],
           },
         ],
@@ -82,8 +109,8 @@ export function getRoutingDocPage(): DocPage {
               ],
               [
                 "infra",
-                "Boot timeout / stall, 429 rate limit, 5xx upstream outage, quickFallbackMs exceed",
-                "Yes (next healthy candidate)",
+                "Boot timeout / stall, 429 rate limit, 5xx upstream outage, quickFallbackMs exceed, Provider rejecting the requested Sandbox Size at create time",
+                "Yes (next healthy candidate that fits the requested size)",
                 "Yes (only on shared non-BYOK non-fault attempts)",
               ],
             ],
@@ -139,7 +166,7 @@ export function getRoutingDocPage(): DocPage {
         blocks: [
           {
             kind: "paragraph",
-            text: "The /race workspace and POST /v1/races execute the same runtime and command simultaneously across 2 to 4 selected providers, comparing boot ms vs execution ms stacked bars, live stdout/stderr lanes, Fastest and Cheapest badges, and 1-click workspace policy promotion.",
+            text: "The /race workspace and POST /v1/races execute the same runtime and command simultaneously across 2 to 4 selected providers, comparing boot ms vs execution ms stacked bars, live stdout/stderr lanes, Fastest and Cheapest badges, and 1-click workspace policy promotion. Races do not route: every selected Provider must support the requested Sandbox Size or the Race fails with size_unsupported, and each lane shows the size it got.",
           },
           {
             kind: "actions",

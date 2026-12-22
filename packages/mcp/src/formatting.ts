@@ -18,7 +18,7 @@ import type {
   SessionRenewResult,
   SessionUploadResult,
 } from "@kubik-dev/sdk/remote";
-import { CHARACTER_LIMIT } from "./constants.js";
+import { CHARACTER_LIMIT, SANDBOX_SIZES } from "./constants.js";
 import { formatToolError } from "./errors.js";
 import { redactDeep, redactSensitiveText } from "./redact.js";
 
@@ -391,6 +391,22 @@ function formatLogsBlock(
   return lines;
 }
 
+function formatProviderSizesCell(provider: ProviderInfo): string {
+  const sizes = provider.sizeTable?.sizes;
+  if (!sizes) {
+    return "none";
+  }
+  const entries: string[] = [];
+  for (const size of SANDBOX_SIZES) {
+    const entry = sizes[size];
+    if (!entry) continue;
+    entries.push(
+      `${size}: ${entry.vcpu}/${entry.memoryGb} @ $${entry.hourlyUsd.toFixed(4)}/hr`,
+    );
+  }
+  return entries.length > 0 ? entries.join(", ") : "none";
+}
+
 /** Format Provider catalog and health statuses as Markdown. */
 export function formatProvidersMarkdown(providers: ProviderInfo[]): string {
   if (providers.length === 0) {
@@ -399,8 +415,8 @@ export function formatProvidersMarkdown(providers: ProviderInfo[]): string {
   const lines = [
     `# Kubik Providers (${providers.length})`,
     "",
-    "| Provider | Status | Rate/hr | Billing | Median Boot | Median Exec | Active Sandbox Leases | Cooldown | Capabilities |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    "| Provider | Status | Default (Rate/hr) | Sandbox Sizes (vCPU/GB @ $/hr) | Billing | Median Boot | Median Exec | Active Sandbox Leases | Cooldown | Capabilities |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
   ];
   for (const p of providers) {
     const cooldown = p.inCooldown
@@ -408,8 +424,16 @@ export function formatProvidersMarkdown(providers: ProviderInfo[]): string {
       : "No";
     const capabilities =
       p.capabilities.length > 0 ? p.capabilities.join(", ") : "none";
+    const defEntry = p.sizeTable?.default;
+    const defVcpu = defEntry?.vcpu ?? p.defaultVcpu;
+    const defMem = defEntry?.memoryGb ?? p.defaultMemoryGb;
+    const defRate = defEntry?.hourlyUsd ?? p.hourlyUsd;
+    const defaultSummary =
+      defVcpu !== undefined && defMem !== undefined
+        ? `${defVcpu}/${defMem} @ $${defRate.toFixed(4)}/hr`
+        : `$${defRate.toFixed(4)}/hr`;
     lines.push(
-      `| ${p.name} (\`${p.providerId}\`) | ${p.status} | $${p.hourlyUsd.toFixed(4)} | ${p.billingModel} | ${p.medianBootMs}ms | ${p.medianExecMs}ms | ${p.activeLeases} | ${cooldown} | ${capabilities} |`,
+      `| ${p.name} (\`${p.providerId}\`) | ${p.status} | ${defaultSummary} | ${formatProviderSizesCell(p)} | ${p.billingModel} | ${p.medianBootMs}ms | ${p.medianExecMs}ms | ${p.activeLeases} | ${cooldown} | ${capabilities} |`,
     );
   }
   return lines.join("\n");
@@ -421,6 +445,12 @@ export function formatRoutePreviewMarkdown(preview: RoutePreview): string {
     "# Route Preview",
     `- Selected Provider: ${preview.providerName ? `${preview.providerName} (\`${preview.providerId}\`)` : "None"}`,
     `- Routing Policy: \`${preview.strategy}\``,
+    ...(preview.size ? [`- Sandbox Size: \`${preview.size}\``] : []),
+    ...(preview.resources
+      ? [
+          `- Resources: ${preview.resources.vcpu} vCPU / ${preview.resources.memoryGb} GB`,
+        ]
+      : []),
     `- Estimated cost: ${formatUsd(preview.estimatedCostUsd)}`,
     `- Expected boot: ${preview.expectedBootMs}ms`,
     `- Expected total: ${preview.expectedTotalMs}ms`,
@@ -475,6 +505,10 @@ export function formatRunDetailResult(
       `- Status: \`${r.status}\``,
       `- Provider: ${r.selectedProvider ? `\`${r.selectedProvider}\`` : "none"} (policy: \`${r.policyUsed}\`)`,
       `- Runtime: \`${r.runtime}\``,
+      ...(r.size ? [`- Sandbox Size: \`${r.size}\``] : []),
+      ...(r.resources
+        ? [`- Resources: ${r.resources.vcpu} vCPU / ${r.resources.memoryGb} GB`]
+        : []),
       `- Boot / Exec: ${r.bootMs}ms / ${r.execMs}ms`,
       `- Cost: ${formatUsd(r.costUsd)}`,
       `- Exit code: ${r.exitCode ?? "n/a"}`,
@@ -561,6 +595,7 @@ export function formatRaceDetailResult(
     const lines = [
       `# Race \`${typed.race._id}\``,
       `- Status: \`${typed.status}\` (${typed.completedCount}/${typed.totalCount} lanes finished)`,
+      ...(typed.race.size ? [`- Sandbox Size: \`${typed.race.size}\``] : []),
       `- Fastest Provider: ${typed.fastestProviderId ? `\`${typed.fastestProviderId}\` (Run \`${typed.fastestRunId}\`)` : "n/a"}`,
       `- Cheapest Provider: ${typed.cheapestProviderId ? `\`${typed.cheapestProviderId}\` (Run \`${typed.cheapestRunId}\`)` : "n/a"}`,
       "",
@@ -653,6 +688,10 @@ export function formatSessionDetailResult(
       `# Session \`${s._id}\``,
       `- Status: \`${s.status}\``,
       `- Provider: ${s.selectedProvider ? `\`${s.selectedProvider}\`` : "pending"} (policy: \`${s.policyUsed}\`, BYOK: ${s.isByok})`,
+      ...(s.size ? [`- Sandbox Size: \`${s.size}\``] : []),
+      ...(s.resources
+        ? [`- Resources: ${s.resources.vcpu} vCPU / ${s.resources.memoryGb} GB`]
+        : []),
       `- Sandbox ref: ${s.sandboxRef ? `\`${s.sandboxRef}\`` : "n/a"}`,
       `- TTL: ${s.ttlSeconds}s (expires ${formatTs(s.ttlDeadlineAt)})`,
       `- Cost: ${formatUsd(s.settledCostUsd ?? s.costUsd)} (settled: ${s.costSettled})`,

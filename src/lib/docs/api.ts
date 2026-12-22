@@ -80,15 +80,16 @@ export function getApiDocPage(base: string): DocPage {
                 path: "/v1/providers",
                 scope: "any valid kbk_ key",
                 summary:
-                  "List all 5 configured cloud providers, pricing metadata, median latencies, and cooldown state.",
+                  "List all 5 configured cloud providers, default and per-Sandbox-Size pricing, size tables, image kind, median latencies, and cooldown state.",
               },
               {
                 method: "POST",
                 path: "/v1/route-preview",
                 scope: "any valid kbk_ key",
                 summary:
-                  "Compute ordered candidate providers and cost/boot estimates without provisioning a sandbox.",
-                notes: "Body: { provider?, policy?, expectedSeconds? }",
+                  "Compute ordered candidate providers and cost/boot estimates for an optional Sandbox Size without provisioning a sandbox.",
+                notes:
+                  "Body: { provider?, policy?, size?, expectedSeconds? } · Response includes the requested size and the resources given.",
               },
               {
                 method: "POST",
@@ -97,7 +98,7 @@ export function getApiDocPage(base: string): DocPage {
                 summary:
                   "Submit an ephemeral Run. With wait: true (default), polls up to 45s and returns 200 if terminal, or HTTP 202 with { runId, status } if still running.",
                 notes:
-                  "Header: Idempotency-Key? · Body: { command, runtime?, provider?, policy?, timeoutSeconds?, visibility?, wait? }",
+                  "Header: Idempotency-Key? · Body: { command, runtime?, provider?, policy?, size?, timeoutSeconds?, visibility?, wait? }",
               },
               {
                 method: "GET",
@@ -118,18 +119,22 @@ export function getApiDocPage(base: string): DocPage {
                 path: "/v1/races",
                 scope: "runs",
                 summary:
-                  "Launch a parallel 2-to-4 provider Race running the same command across distinct providers.",
+                  "Launch a parallel 2-to-4 provider Race running the same command across distinct providers. Every lane must support the requested Sandbox Size.",
                 notes:
-                  "Header: Idempotency-Key? · Body: { command, runtime?, providers[], presetId?, timeoutSeconds?, visibility? }",
+                  "Header: Idempotency-Key? · Body: { command, runtime?, providers[], size?, presetId?, timeoutSeconds?, visibility? }",
               },
               {
                 method: "GET",
                 path: "/v1/races/:id",
                 scope: "any valid kbk_ key (owner-checked)",
                 summary:
-                  "Read Race progress, Fastest and Cheapest winners, and per-provider telemetry.",
+                  "Read Race progress, Fastest and Cheapest winners, per-provider telemetry, and the size each lane got.",
               },
             ],
+          },
+          {
+            kind: "paragraph",
+            text: "POST /v1/route-preview, POST /v1/runs, POST /v1/races and POST /v1/sessions accept an optional size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). A size is a minimum. Responses include the requested size and resources: { vcpu, memoryGb } actually given. Providers that cannot meet the size are skipped; if none fits, the request returns 422 size_unsupported with details: { size, providers: [{ id, sizes }] }. Reusing an Idempotency-Key with a different size returns 409 idempotency_conflict.",
           },
         ],
       },
@@ -145,9 +150,9 @@ export function getApiDocPage(base: string): DocPage {
                 path: "/v1/sessions",
                 scope: "sessions (or sessions:demo + BYOK)",
                 summary:
-                  "Provision and wait for a stateful Session sandbox, tracking TTL lease and initial state.",
+                  "Provision and wait for a stateful Session sandbox, tracking TTL lease and initial state. An optional size is fixed for the Session's whole life.",
                 notes:
-                  "Header: Idempotency-Key? · Body: { provider?, policy?, ttlSeconds?, visibility? }",
+                  "Header: Idempotency-Key? · Body: { provider?, policy?, size?, ttlSeconds?, visibility? }",
               },
               {
                 method: "GET",
@@ -276,7 +281,7 @@ export function getApiDocPage(base: string): DocPage {
                 "400",
                 "bad_request",
                 "false",
-                "Invalid arguments, malformed JSON, or path error",
+                "Invalid arguments, malformed JSON, unknown size, or path error",
               ],
               [
                 "401",
@@ -303,6 +308,12 @@ export function getApiDocPage(base: string): DocPage {
                 "Session not ready or hard 24h TTL ceiling exhausted",
               ],
               [
+                "409",
+                "idempotency_conflict",
+                "false",
+                "Idempotency key reused with a different size",
+              ],
+              [
                 "413",
                 "payload_too_large",
                 "false",
@@ -315,10 +326,16 @@ export function getApiDocPage(base: string): DocPage {
                 "No configured healthy non-cooldown provider matched",
               ],
               [
+                "422",
+                "size_unsupported",
+                "false",
+                "No provider can meet the requested size; details lists { size, providers: [{ id, sizes }] }",
+              ],
+              [
                 "429",
                 "rate_limited / concurrency_limit / budget_exceeded",
                 "true / false",
-                "Quota or concurrency limit hit; inspect retryAfterMs",
+                "Quota, concurrency, or budget limit hit; budget_exceeded also covers a shared-key Session's worst-case cost; inspect retryAfterMs",
               ],
               [
                 "502",
@@ -339,6 +356,10 @@ export function getApiDocPage(base: string): DocPage {
                 "Upstream Convex action or provider request exceeded deadline (POST /v1/runs returns 202 when the 45s sync wait expires)",
               ],
             ],
+          },
+          {
+            kind: "paragraph",
+            text: "/v1 API keys can request every size. 403 size_requires_byok applies only to website requests on kubik.my.id: any xlarge Race, or an xlarge Run or Session without a BYOK key for a Provider that offers xlarge.",
           },
         ],
       },

@@ -93,6 +93,153 @@ describe("Boxd adapter (Phase 2 Ticket 01)", () => {
     expect(closeClientMock).toHaveBeenCalledTimes(1);
   });
 
+  it("maps each size entry to Boxd config for Run and Session creates", async () => {
+    const sizes = [
+      {
+        vcpu: 1,
+        memoryGb: 4,
+        hourlyUsd: 0.103,
+        probedAt: "2026-12-21",
+      },
+      {
+        vcpu: 2,
+        memoryGb: 8,
+        hourlyUsd: 0.206,
+        probedAt: "2026-12-21",
+      },
+      {
+        vcpu: 4,
+        memoryGb: 16,
+        hourlyUsd: 0.412,
+        probedAt: "2026-12-21",
+      },
+      {
+        vcpu: 8,
+        memoryGb: 32,
+        hourlyUsd: 0.824,
+        probedAt: "2026-12-21",
+      },
+    ];
+    const createCalls: Array<
+      Parameters<BoxdClientLike["machines"]["create"]>[0]
+    > = [];
+    const client: BoxdClientLike = {
+      machines: {
+        create: vi.fn(async (params) => {
+          createCalls.push(params);
+          return { id: "vm_boxd_sized" };
+        }),
+        waitUntilReady: vi.fn(async () => ({})),
+        exec: vi.fn(async () => ({
+          stdout: "",
+          stderr: "",
+          exitCode: 0,
+          success: true,
+        })),
+        delete: vi.fn(async () => {}),
+      },
+      close: vi.fn(async () => {}),
+    };
+    const adapter = createBoxdAdapter(async () => client);
+    const creds = { boxdApiKey: "bxd_test" };
+
+    for (const size of sizes) {
+      await adapter.create(
+        { runId: "run_sized", attemptNumber: 1, timeoutSeconds: 30, size },
+        creds,
+      );
+      expect(createCalls.at(-1)?.config).toEqual({
+        vcpu: size.vcpu,
+        memory: `${size.memoryGb}G`,
+        ssh: false,
+      });
+
+      await adapter.createSessionSandbox!(
+        {
+          sessionId: "sess_sized",
+          ttlSeconds: 3600,
+          maxTtlSeconds: 14400,
+          attemptNumber: 1,
+          size,
+        },
+        creds,
+      );
+      expect(createCalls.at(-1)?.config).toEqual({
+        vcpu: size.vcpu,
+        memory: `${size.memoryGb}G`,
+        ssh: false,
+      });
+    }
+
+    await adapter.create(
+      { runId: "run_default", attemptNumber: 1, timeoutSeconds: 30 },
+      creds,
+    );
+    expect(createCalls.at(-1)?.config).toEqual({
+      vcpu: 2,
+      memory: "8G",
+      ssh: false,
+    });
+    await adapter.createSessionSandbox!(
+      {
+        sessionId: "sess_default",
+        ttlSeconds: 3600,
+        maxTtlSeconds: 14400,
+        attemptNumber: 1,
+      },
+      creds,
+    );
+    expect(createCalls.at(-1)?.config).toEqual({
+      vcpu: 2,
+      memory: "8G",
+      ssh: false,
+    });
+  });
+
+  it("classifies a create-time size rejection as infra for Run and Session", async () => {
+    const createMock = vi.fn(async () => {
+      throw Object.assign(new Error("resource capacity exceeded"), {
+        httpStatus: 400,
+      });
+    });
+    const client: BoxdClientLike = {
+      machines: {
+        create: createMock,
+        waitUntilReady: vi.fn(async () => ({})),
+        exec: vi.fn(),
+        delete: vi.fn(async () => {}),
+      },
+      close: vi.fn(async () => {}),
+    };
+    const adapter = createBoxdAdapter(async () => client);
+    const size = {
+      vcpu: 2,
+      memoryGb: 8,
+      hourlyUsd: 0.206,
+      probedAt: "2026-12-21",
+    };
+    const creds = { boxdApiKey: "bxd_test" };
+
+    await expect(
+      adapter.create(
+        { runId: "run_rejected", attemptNumber: 1, timeoutSeconds: 30, size },
+        creds,
+      ),
+    ).rejects.toMatchObject({ failureClass: "infra", status: 400 });
+    await expect(
+      adapter.createSessionSandbox!(
+        {
+          sessionId: "sess_rejected",
+          ttlSeconds: 3600,
+          maxTtlSeconds: 14400,
+          attemptNumber: 1,
+          size,
+        },
+        creds,
+      ),
+    ).rejects.toMatchObject({ failureClass: "infra", status: 400 });
+  });
+
   it("streams UTF-8-safe separated stdout and stderr via streamExec with closeStdin: true", async () => {
     const rocketBytes = new TextEncoder().encode("🚀 ok\n");
     const splitA = rocketBytes.slice(0, 2);

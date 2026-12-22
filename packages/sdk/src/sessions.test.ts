@@ -151,6 +151,10 @@ describe("@kubik-dev/sdk sessions", () => {
     expect(closeReqs).toHaveLength(1);
     expect(closeReqs[0].headers["x-kubik-instabox-key"]).toBe("ibk_local_only");
     expect(requests[0].headers["idempotency-key"]).toBe("create-idem-1");
+    expect(requests[0].body).toEqual({
+      provider: "instabox",
+      ttlSeconds: 3600,
+    });
 
     // Thrown exception inside block still runs close(), and swallows 409 cleanly.
     closeMode = "conflict409";
@@ -766,11 +770,16 @@ describe("@kubik-dev/sdk sessions", () => {
     }
   });
 
-  it("forwards optional visibility on sessions.create()", async () => {
+  it("forwards optional size and visibility on sessions.create()", async () => {
     const { fetchMock, requests } = makeFetchMock(() =>
       jsonRes(
         {
-          session: makeSessionInfo({ _id: "sess_vis", visibility: "public" }),
+          session: makeSessionInfo({
+            _id: "sess_vis",
+            visibility: "public",
+            size: "medium",
+            resources: { vcpu: 2, memoryGb: 4 },
+          }),
           commands: [],
           logs: [],
           leases: [],
@@ -788,13 +797,22 @@ describe("@kubik-dev/sdk sessions", () => {
 
     const session = await kubik.sessions.create({
       provider: "blaxel",
+      policy: "cheapest",
+      size: "medium",
+      ttlSeconds: 1800,
       visibility: "public",
     });
 
-    expect((requests[0].body as { visibility?: string }).visibility).toBe(
-      "public",
-    );
+    expect(requests[0].body).toEqual({
+      provider: "blaxel",
+      policy: "cheapest",
+      size: "medium",
+      ttlSeconds: 1800,
+      visibility: "public",
+    });
     expect(session.info.visibility).toBe("public");
+    expect(session.info.size).toBe("medium");
+    expect(session.info.resources).toEqual({ vcpu: 2, memoryGb: 4 });
 
     const clonedSnapshot = session.info as unknown as { visibility?: string };
     clonedSnapshot.visibility = "private";

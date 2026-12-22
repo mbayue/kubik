@@ -3,10 +3,20 @@ import {
   createKubikClient,
   DEFAULT_MAX_RETRIES,
   isAbortError,
+  SANDBOX_SIZES,
   type KubikRetryEvent,
   type ProviderInfo,
   type RoutePreview,
+  type SandboxSize,
 } from "./index.js";
+import {
+  SANDBOX_SIZES as REMOTE_SANDBOX_SIZES,
+  type SandboxSize as RemoteSandboxSize,
+} from "./remote.js";
+import {
+  SANDBOX_SIZES as STANDALONE_SANDBOX_SIZES,
+  type SandboxSize as StandaloneSandboxSize,
+} from "./standalone/index.js";
 import {
   captureKubikError,
   jsonRes,
@@ -71,6 +81,19 @@ describe("@kubik-dev/sdk createKubikClient", () => {
     const providers = await client.providers();
     expect(providers).toHaveLength(1);
     expect(providers[0].providerId).toBe("blaxel");
+    expect(providers[0].imageKind).toBe("none");
+    expect(providers[0].sizeTable.sizes.medium).toMatchObject({
+      vcpu: 2,
+      memoryGb: 4,
+    });
+
+    const orderedSizes: readonly SandboxSize[] = SANDBOX_SIZES;
+    const remoteSizes: readonly RemoteSandboxSize[] = REMOTE_SANDBOX_SIZES;
+    const standaloneSizes: readonly StandaloneSandboxSize[] =
+      STANDALONE_SANDBOX_SIZES;
+    expect(orderedSizes).toEqual(["small", "medium", "large", "xlarge"]);
+    expect(remoteSizes).toEqual(orderedSizes);
+    expect(standaloneSizes).toEqual(orderedSizes);
 
     const instaboxSample: ProviderInfo = makeProvider("instabox");
     const boxdSample: ProviderInfo = makeProvider("boxd");
@@ -122,11 +145,13 @@ describe("@kubik-dev/sdk createKubikClient", () => {
     await client.routePreview({
       provider: null,
       policy: "cheapest",
+      size: "large",
       expectedSeconds: 12,
     });
     expect(requests[1].body).toEqual({
       provider: null,
       policy: "cheapest",
+      size: "large",
       expectedSeconds: 12,
     });
   });
@@ -175,6 +200,22 @@ describe("@kubik-dev/sdk createKubikClient", () => {
         },
         429,
       ),
+      jsonRes(
+        {
+          error: {
+            code: "size_unsupported",
+            message: 'No configured providers support size "xlarge"',
+            retryable: false,
+            details: {
+              size: "xlarge",
+              providers: [
+                { id: "daytona", sizes: ["small", "medium", "large"] },
+              ],
+            },
+          },
+        },
+        422,
+      ),
       new Response("Bad Gateway", { status: 502, statusText: "Bad Gateway" }),
     ];
 
@@ -214,6 +255,17 @@ describe("@kubik-dev/sdk createKubikClient", () => {
     expect(eRate.code).toBe("rate_limited");
     expect(eRate.retryable).toBe(true);
     expect(eRate.retryAfterMs).toBe(1250);
+
+    const eSize = await captureKubikError(() =>
+      client.run({ command: "echo 1", size: "xlarge" }),
+    );
+    expect(eSize.status).toBe(422);
+    expect(eSize.code).toBe("size_unsupported");
+    expect(eSize.retryable).toBe(false);
+    expect(eSize.details).toEqual({
+      size: "xlarge",
+      providers: [{ id: "daytona", sizes: ["small", "medium", "large"] }],
+    });
 
     const ePlain = await captureKubikError(() => client.providers());
     expect(ePlain.status).toBe(502);

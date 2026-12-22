@@ -260,7 +260,7 @@ export function InlineRefreshingHint({
   );
 }
 
-/** Layout-matched fleet skeleton (auto-fill grid, any Provider count) reserving card height including fault rows. */
+/** Layout-matched fleet skeleton (auto-fill grid, any Provider count) reserving card height including the size range and fault rows. */
 export function ProviderFleetSkeleton() {
   return (
     <section aria-label="Provider fleet loading" className="core-panel">
@@ -287,7 +287,7 @@ export function ProviderFleetSkeleton() {
             </div>
             <div className="flex items-center justify-between">
               <Skeleton className="h-4 w-24" />
-              <Skeleton className="h-4 w-20" />
+              <Skeleton className="h-4 w-32" />
             </div>
             <div className="mt-auto flex flex-col gap-2 border-t border-[var(--core-line)] pt-2.5">
               <Skeleton className="h-3.5 w-36" />

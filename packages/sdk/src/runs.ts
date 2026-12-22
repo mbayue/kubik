@@ -75,7 +75,11 @@ export function createRunsOperations(
   async function routePreview(
     opts: RoutePreviewOptions = {},
   ): Promise<RoutePreview> {
-    const { signal, ...body } = opts;
+    const { signal, size, ...rest } = opts;
+    const body = {
+      ...rest,
+      ...(size !== undefined ? { size } : {}),
+    };
     return await transport.requestJson<RoutePreview>(
       "POST",
       "/v1/route-preview",
@@ -117,6 +121,7 @@ export function createRunsOperations(
           runtime: opts.runtime,
           provider: opts.provider,
           policy: opts.policy,
+          ...(opts.size !== undefined ? { size: opts.size } : {}),
           timeoutSeconds: opts.timeoutSeconds,
           visibility: opts.visibility,
           wait: false,
@@ -172,6 +177,7 @@ export function createRunsOperations(
         command: opts.command,
         runtime: opts.runtime,
         providers: opts.providers,
+        ...(opts.size !== undefined ? { size: opts.size } : {}),
         presetId: opts.presetId,
         timeoutSeconds: opts.timeoutSeconds,
         visibility: opts.visibility,

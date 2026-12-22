@@ -1,14 +1,18 @@
-import type {
-  ProviderCredentials,
-  ProviderId,
-  ProviderRegistry,
-  SandboxHandle,
-  SessionSandboxHandle,
+import { KubikError } from "../errors.js";
+import {
+  SANDBOX_SIZES,
+  type ProviderCredentials,
+  type ProviderId,
+  type ProviderRegistry,
+  type SandboxHandle,
+  type SandboxSize,
+  type SessionSandboxHandle,
 } from "../providers/adapter.js";
 import { getDefaultProcessEnv, type ProviderEnv } from "../providers/env.js";
 import type {
   RoutingPolicyConfig,
   RoutingProviderSnapshot,
+  SizeUnsupported,
 } from "../routing/engine.js";
 import type {
   SessionCloseResult,
@@ -37,6 +41,32 @@ export const MAX_STORED_RUNS = 200;
 export const MAX_STORED_RACES = 100;
 export const MAX_STORED_SESSIONS = 100;
 export const MAX_STORED_LOGS = 2_000;
+
+/** Validates a requested Sandbox Size against the supported catalog sizes. */
+export function assertValidSandboxSize(size?: SandboxSize): void {
+  if (
+    size !== undefined &&
+    !(SANDBOX_SIZES as readonly string[]).includes(size)
+  ) {
+    throw new KubikError(
+      400,
+      "bad_request",
+      `Invalid size "${String(size)}". Expected one of: ${SANDBOX_SIZES.join(", ")}`,
+      false,
+    );
+  }
+}
+
+/** Wraps a size check failure in the 422 `size_unsupported` error. */
+export function sizeUnsupportedError(found: SizeUnsupported): KubikError {
+  return new KubikError(
+    422,
+    "size_unsupported",
+    found.message,
+    false,
+    found.details,
+  );
+}
 
 /** Returns true once a standalone run reaches any terminal lifecycle status. */
 export function isTerminalRunStatus(status: RunInfo["status"]): boolean {
@@ -243,11 +273,11 @@ export function createStandaloneState(opts: {
       kind: desc.kind,
       status,
       billingModel: desc.pricing.billingModel,
-      hourlyUsd: desc.pricing.hourlyUsd,
+      hourlyUsd: desc.sizeTable.default.hourlyUsd,
       vcpuHourUsd: desc.pricing.vcpuHourUsd,
       gbHourUsd: desc.pricing.gbHourUsd,
-      defaultVcpu: desc.defaultSize.vcpu,
-      defaultMemoryGb: desc.defaultSize.memoryGb,
+      defaultVcpu: desc.sizeTable.default.vcpu,
+      defaultMemoryGb: desc.sizeTable.default.memoryGb,
       medianBootMs: computeMedian(m.bootSamples, desc.baselineBootMs),
       medianExecMs: computeMedian(m.execSamples, desc.baselineExecMs),
       activeLeases: m.activeLeases,
@@ -259,6 +289,8 @@ export function createStandaloneState(opts: {
         ? { faultSlowBootMs: m.faultSlowBootMs }
         : {}),
       capabilities: [...desc.capabilities],
+      imageKind: desc.imageKind,
+      sizeTable: desc.sizeTable,
     };
   }
 
@@ -342,6 +374,7 @@ export function createStandaloneState(opts: {
           medianExecMs: p.medianExecMs,
           inCooldown: p.inCooldown,
           cooldownUntil: p.cooldownUntil,
+          sizeTable: opts.adapters[id].descriptor.sizeTable,
         };
       });
     },

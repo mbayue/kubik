@@ -98,6 +98,202 @@ describe("Daytona adapter (Ticket 05)", () => {
     expect(orphanDeleted).toHaveBeenCalledTimes(1);
   });
 
+  it("selects the smallest covering snapshot for Run and Session creates", async () => {
+    const sizes = [
+      {
+        entry: {
+          vcpu: 2,
+          memoryGb: 4,
+          hourlyUsd: 0.1656,
+          probedAt: "2026-12-21",
+        },
+        snapshot: "daytona-medium",
+      },
+      {
+        entry: {
+          vcpu: 2,
+          memoryGb: 4,
+          hourlyUsd: 0.1656,
+          probedAt: "2026-12-21",
+        },
+        snapshot: "daytona-medium",
+      },
+      {
+        entry: {
+          vcpu: 4,
+          memoryGb: 8,
+          hourlyUsd: 0.3312,
+          probedAt: "2026-12-21",
+        },
+        snapshot: "daytona-large",
+      },
+    ];
+    const sandbox: DaytonaSandboxLike = {
+      id: "dt-sized",
+      process: {
+        executeCommand: async () => ({ exitCode: 0, result: "" }),
+      },
+      fs: { downloadFile: async () => "" },
+      delete: async () => {},
+    };
+    const createMock = vi.fn(async (_params?: unknown) => sandbox);
+    const adapter = createDaytonaAdapter(async () => ({
+      create: createMock,
+      get: vi.fn(),
+      list: async function* () {},
+    }));
+    const creds = { daytonaApiKey: "dt_test" };
+
+    for (const { entry: size, snapshot } of sizes) {
+      await adapter.create(
+        { runId: "run_sized", attemptNumber: 1, timeoutSeconds: 30, size },
+        creds,
+      );
+      expect(createMock.mock.calls.at(-1)?.[0]).toMatchObject({
+        snapshot,
+      });
+      expect(createMock.mock.calls.at(-1)?.[0]).not.toHaveProperty("resources");
+
+      await adapter.createSessionSandbox!(
+        {
+          sessionId: "sess_sized",
+          ttlSeconds: 3600,
+          maxTtlSeconds: 14400,
+          attemptNumber: 1,
+          size,
+        },
+        creds,
+      );
+      expect(createMock.mock.calls.at(-1)?.[0]).toMatchObject({
+        snapshot,
+      });
+      expect(createMock.mock.calls.at(-1)?.[0]).not.toHaveProperty("resources");
+    }
+
+    await adapter.create(
+      { runId: "run_default", attemptNumber: 1, timeoutSeconds: 30 },
+      creds,
+    );
+    expect(createMock.mock.calls.at(-1)?.[0]).not.toHaveProperty("snapshot");
+    await adapter.createSessionSandbox!(
+      {
+        sessionId: "sess_default",
+        ttlSeconds: 3600,
+        maxTtlSeconds: 14400,
+        attemptNumber: 1,
+      },
+      creds,
+    );
+    expect(createMock.mock.calls.at(-1)?.[0]).not.toHaveProperty("snapshot");
+  });
+
+  it("refuses a size no snapshot covers as infra without creating a sandbox", async () => {
+    const createMock = vi.fn();
+    const adapter = createDaytonaAdapter(async () => ({
+      create: createMock,
+      get: vi.fn(),
+      list: async function* () {},
+    }));
+    const size = {
+      vcpu: 8,
+      memoryGb: 16,
+      hourlyUsd: 0.6624,
+      probedAt: "2026-12-21",
+    };
+    const creds = { daytonaApiKey: "dt_test" };
+    const refusal = { failureClass: "infra", status: 400 };
+
+    await expect(
+      adapter.create(
+        { runId: "run_uncovered", attemptNumber: 1, timeoutSeconds: 30, size },
+        creds,
+      ),
+    ).rejects.toMatchObject(refusal);
+    await expect(
+      adapter.createSessionSandbox!(
+        {
+          sessionId: "sess_uncovered",
+          ttlSeconds: 3600,
+          maxTtlSeconds: 14400,
+          attemptNumber: 1,
+          size,
+        },
+        creds,
+      ),
+    ).rejects.toMatchObject(refusal);
+    expect(createMock).not.toHaveBeenCalled();
+  });
+
+  it("classifies a create-time size rejection as infra for Run and Session", async () => {
+    const createMock = vi.fn(async () => {
+      throw Object.assign(new Error("requested size is not offered"), {
+        statusCode: 400,
+      });
+    });
+    const client: DaytonaClientLike = {
+      create: createMock,
+      get: vi.fn(),
+      list: async function* () {},
+    };
+    const adapter = createDaytonaAdapter(async () => client);
+    const size = {
+      vcpu: 2,
+      memoryGb: 4,
+      hourlyUsd: 0.1668,
+      probedAt: "2026-12-21",
+    };
+    const creds = { daytonaApiKey: "dt_test" };
+
+    await expect(
+      adapter.create(
+        { runId: "run_rejected", attemptNumber: 1, timeoutSeconds: 30, size },
+        creds,
+      ),
+    ).rejects.toMatchObject({ failureClass: "infra", status: 400 });
+    await expect(
+      adapter.createSessionSandbox!(
+        {
+          sessionId: "sess_rejected",
+          ttlSeconds: 3600,
+          maxTtlSeconds: 14400,
+          attemptNumber: 1,
+          ...{ size },
+        },
+        creds,
+      ),
+    ).rejects.toMatchObject({ failureClass: "infra", status: 400 });
+  });
+
+  it("keeps a size-shaped 401 create error classified as setup", async () => {
+    const size = {
+      vcpu: 1,
+      memoryGb: 2,
+      hourlyUsd: 0.0834,
+      probedAt: "2026-12-21",
+    };
+    const client: DaytonaClientLike = {
+      create: vi.fn(async () => {
+        throw Object.assign(new Error("size is not allowed"), {
+          statusCode: 401,
+        });
+      }),
+      get: vi.fn(),
+      list: async function* () {},
+    };
+    const adapter = createDaytonaAdapter(async () => client);
+    await expect(
+      adapter.create(
+        {
+          runId: "run_auth_rejected",
+          attemptNumber: 1,
+          timeoutSeconds: 30,
+          size,
+        },
+        { daytonaApiKey: "dt_test" },
+      ),
+    ).rejects.toMatchObject({ failureClass: "setup", status: 401 });
+  });
+
   it("captures separated stdout and stderr via session streaming, preserves non-zero exit codes, and kills cleanly", async () => {
     const deleteSessionMock = vi.fn(async () => {});
     const sandboxDeleteMock = vi.fn(async () => {});
