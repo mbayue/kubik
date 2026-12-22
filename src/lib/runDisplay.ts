@@ -233,6 +233,22 @@ export function getRaceProviderDisabledReason(args: {
   return null;
 }
 
+/**
+ * Format a Session's TTL and cost state for the inspector strip, for example
+ * "60 min TTL · cost is an estimate". TTLs under a minute or not a whole
+ * number of minutes show seconds ("90 s TTL").
+ */
+export function formatSessionTtlCostLine(
+  ttlSeconds: number,
+  costSettled: boolean,
+): string {
+  const ttl =
+    ttlSeconds >= 60 && ttlSeconds % 60 === 0
+      ? `${ttlSeconds / 60} min TTL`
+      : `${Math.round(ttlSeconds)} s TTL`;
+  return `${ttl} · ${costSettled ? "cost settled" : "cost is an estimate"}`;
+}
+
 /** Format remaining milliseconds as a readable TTL countdown string. */
 export function formatCountdownMs(remainingMs: number): string {
   if (!Number.isFinite(remainingMs) || remainingMs <= 0) {

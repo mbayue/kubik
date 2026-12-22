@@ -6,9 +6,34 @@ import {
   formatSeconds,
   formatSessionLeaseLabel,
   formatSessionSandboxRef,
+  formatSessionTtlCostLine,
   getRaceProviderDisabledReason,
   MAX_RACE_PROVIDERS,
 } from "./runDisplay";
+
+describe("formatSessionTtlCostLine", () => {
+  it("shows whole minutes and an estimated cost", () => {
+    expect(formatSessionTtlCostLine(3600, false)).toBe(
+      "60 min TTL · cost is an estimate",
+    );
+  });
+
+  it("shows whole minutes and a settled cost", () => {
+    expect(formatSessionTtlCostLine(300, true)).toBe(
+      "5 min TTL · cost settled",
+    );
+  });
+
+  it("shows seconds for TTLs that are not whole minutes", () => {
+    expect(formatSessionTtlCostLine(90, false)).toBe(
+      "90 s TTL · cost is an estimate",
+    );
+  });
+
+  it("shows seconds for TTLs under a minute", () => {
+    expect(formatSessionTtlCostLine(45, true)).toBe("45 s TTL · cost settled");
+  });
+});
 
 describe("formatSessionSandboxRef", () => {
   it("returns the sandboxRef when present", () => {

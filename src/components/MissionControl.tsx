@@ -29,6 +29,7 @@ import {
   formatSessionLeaseLabel,
   formatSessionSandboxRef,
   formatSessionStatusLabel,
+  formatSessionTtlCostLine,
   formatUsd,
   hasEligibleByokExecution,
   isActiveRunStatus,
@@ -1194,11 +1195,10 @@ export function MissionControl({
                       </strong>
                     </span>
                     <span className="tabular-nums">
-                      Window:{" "}
-                      {Math.round(sessionDetail.session.ttlSeconds / 60)}m ·{" "}
-                      {sessionDetail.session.costSettled
-                        ? "Usage settled"
-                        : "Estimated cost"}
+                      {formatSessionTtlCostLine(
+                        sessionDetail.session.ttlSeconds,
+                        sessionDetail.session.costSettled,
+                      )}
                     </span>
                   </div>
 
