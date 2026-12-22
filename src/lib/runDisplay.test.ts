@@ -4,6 +4,7 @@ import {
   formatFailureClassLabel,
   formatProviderStatusLabel,
   formatSeconds,
+  formatSessionLeaseLabel,
   formatSessionSandboxRef,
   getRaceProviderDisabledReason,
   MAX_RACE_PROVIDERS,
@@ -26,6 +27,25 @@ describe("formatSessionSandboxRef", () => {
   it("shows No sandbox created for terminal Sessions without a sandboxRef", () => {
     for (const status of ["closed", "killed", "failed", "timed_out"] as const) {
       expect(formatSessionSandboxRef(null, status)).toBe("No sandbox created");
+    }
+  });
+});
+
+describe("formatSessionLeaseLabel", () => {
+  it("returns the lease status when a lease exists", () => {
+    expect(formatSessionLeaseLabel("active", "ready")).toBe("active");
+    expect(formatSessionLeaseLabel("released", "closed")).toBe("released");
+  });
+
+  it("shows pending for open Sessions without a lease", () => {
+    for (const status of ["queued", "booting", "ready", "closing"] as const) {
+      expect(formatSessionLeaseLabel(undefined, status)).toBe("pending");
+    }
+  });
+
+  it("shows none for ended Sessions without a lease", () => {
+    for (const status of ["closed", "killed", "failed", "timed_out"] as const) {
+      expect(formatSessionLeaseLabel(undefined, status)).toBe("none");
     }
   });
 });

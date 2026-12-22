@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { OctagonXIcon, PlayIcon } from "lucide-react";
 import { useAction, useMutation, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
@@ -26,6 +26,7 @@ import {
 import {
   formatCountdownMs,
   formatFailureClassLabel,
+  formatSessionLeaseLabel,
   formatSessionSandboxRef,
   formatSessionStatusLabel,
   formatUsd,
@@ -45,6 +46,7 @@ import {
   sizeArgs,
   type SizeChoice,
 } from "@/lib/sandboxSizes";
+import { formatExactTime, formatRelativeTime } from "@/lib/timeDisplay";
 import { useStableQuery } from "@/lib/useStableQuery";
 import { ProviderFleetStrip } from "./ProviderFleetStrip";
 import { QuickRunBar, type ProviderSelection } from "./QuickRunBar";
@@ -104,6 +106,44 @@ function SessionCountdown({
       {prefix}
       {formatCountdownMs(deadlineAt - nowMs)}
     </>
+  );
+}
+
+const minuteTickListeners = new Set<() => void>();
+let minuteTickTimer: number | null = null;
+let minuteTickNow = Date.now();
+
+function subscribeMinuteTick(listener: () => void): () => void {
+  minuteTickListeners.add(listener);
+  if (minuteTickTimer === null) {
+    minuteTickNow = Date.now();
+    minuteTickTimer = window.setInterval(() => {
+      minuteTickNow = Date.now();
+      for (const fn of minuteTickListeners) {
+        fn();
+      }
+    }, 60_000);
+  }
+  return () => {
+    minuteTickListeners.delete(listener);
+    if (minuteTickListeners.size === 0 && minuteTickTimer !== null) {
+      window.clearInterval(minuteTickTimer);
+      minuteTickTimer = null;
+    }
+  };
+}
+
+function getMinuteTickNow(): number {
+  return minuteTickNow;
+}
+
+/** Leaf relative start time on a shared 1-minute tick, with the exact local time on hover. */
+function StartedAt({ at }: { at: number }) {
+  const nowMs = useSyncExternalStore(subscribeMinuteTick, getMinuteTickNow);
+  return (
+    <time dateTime={new Date(at).toISOString()} title={formatExactTime(at)}>
+      {formatRelativeTime(at, nowMs)}
+    </time>
   );
 }
 
@@ -606,6 +646,9 @@ export function MissionControl({
                             <span className="font-mono text-[11px] text-[var(--core-mute)]">
                               · {formatPolicyLabel(run.policyUsed)}
                             </span>
+                            <span className="tabular-nums font-mono text-[11px] text-[var(--core-mute)]">
+                              · <StartedAt at={run.createdAt} />
+                            </span>
                           </span>
                           <span
                             className="shrink-0 font-mono text-[12px] font-semibold capitalize"
@@ -721,6 +764,9 @@ export function MissionControl({
                         {formatFailureClassLabel(runDetail.run.failureClass)}
                       </Badge>
                     )}
+                    <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
+                      Started <StartedAt at={runDetail.run.createdAt} />
+                    </span>
                   </div>
 
                   <div className="flex items-center gap-2 overflow-x-auto rounded-[6px] bg-[var(--core-paper)] px-3.5 py-2.5 font-mono text-[13px] text-[var(--core-fg)]">
@@ -948,6 +994,9 @@ export function MissionControl({
                             <span className="font-mono text-[11px] text-[var(--core-mute)]">
                               · {formatPolicyLabel(sess.policyUsed)}
                             </span>
+                            <span className="tabular-nums font-mono text-[11px] text-[var(--core-mute)]">
+                              · <StartedAt at={sess.createdAt} />
+                            </span>
                           </span>
                           <span
                             className="shrink-0 font-mono text-[12px] font-semibold capitalize"
@@ -1112,6 +1161,10 @@ export function MissionControl({
                           )}
                         </Badge>
                       )}
+                      <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
+                        Started{" "}
+                        <StartedAt at={sessionDetail.session.createdAt} />
+                      </span>
                     </div>
                     <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
                       Boot {sessionDetail.session.bootMs}ms · Lease:{" "}
@@ -1122,7 +1175,10 @@ export function MissionControl({
                             : "var(--core-mute)",
                         }}
                       >
-                        {sessionDetail.leases[0]?.status ?? "pending"}
+                        {formatSessionLeaseLabel(
+                          sessionDetail.leases[0]?.status,
+                          sessionDetail.session.status,
+                        )}
                       </strong>
                     </span>
                   </div>

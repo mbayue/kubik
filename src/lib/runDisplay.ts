@@ -145,6 +145,17 @@ export function formatSessionSandboxRef(
     : "No sandbox created";
 }
 
+/** Label a Session's sandbox lease: its status, "pending" while still open, or "none" once ended without one. */
+export function formatSessionLeaseLabel(
+  leaseStatus: Doc<"sandboxLeases">["status"] | undefined,
+  sessionStatus: Doc<"sessions">["status"],
+): string {
+  if (leaseStatus) {
+    return leaseStatus;
+  }
+  return isActiveSessionStatus(sessionStatus) ? "pending" : "none";
+}
+
 /**
  * Format milliseconds as seconds with one decimal (for example 1962 -> "2.0 s").
  * With `trimZero`, whole seconds drop the ".0" (2000 -> "2 s").
