@@ -12,6 +12,7 @@ import {
   RoutingPolicySkeleton,
 } from "@/components/AsyncStates";
 import { Input } from "@/components/ui/input";
+import { formatPolicyLabel } from "@/lib/routingLabels";
 
 type ProviderId = Doc<"providers">["providerId"];
 type RoutingStrategy = "fastest" | "cheapest" | "failover_chain";
@@ -42,19 +43,19 @@ const STRATEGY_OPTIONS: ReadonlyArray<{
 }> = [
   {
     value: "failover_chain",
-    label: "Failover chain",
+    label: formatPolicyLabel("failover_chain"),
     description:
       "Tries providers in order, failing over on infra errors or boot stalls.",
   },
   {
     value: "fastest",
-    label: "Fastest",
+    label: formatPolicyLabel("fastest"),
     description:
       "Picks the healthy provider with the lowest rolling median latency.",
   },
   {
     value: "cheapest",
-    label: "Cheapest",
+    label: formatPolicyLabel("cheapest"),
     description:
       "Picks the lowest estimated USD run cost (ties within 10% broken by speed).",
   },
@@ -257,7 +258,7 @@ export function RoutingPolicyBar({
                 htmlFor={fallbackInputId}
                 className="font-mono text-[12px] font-medium whitespace-nowrap text-[var(--core-mute)]"
               >
-                Quick fallback (ms)
+                Fail over after boot stall (ms)
               </label>
               <Input
                 id={fallbackInputId}
@@ -267,7 +268,7 @@ export function RoutingPolicyBar({
                 max={MAX_QUICK_FALLBACK_MS}
                 step={50}
                 value={fallbackText}
-                aria-label="Quick fallback (ms)"
+                aria-label="Fail over after boot stall (ms)"
                 aria-invalid={!isFallbackValid}
                 disabled={saving}
                 onChange={(event) => {

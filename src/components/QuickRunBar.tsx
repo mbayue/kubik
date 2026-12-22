@@ -13,6 +13,10 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { COMMAND_PRESETS, type PresetRuntime } from "@/lib/presets";
 import {
+  formatBootStallFallback,
+  formatPolicyLabel,
+} from "@/lib/routingLabels";
+import {
   buildRunSizeItems,
   describePreviewSize,
   formatSubmitError,
@@ -38,6 +42,7 @@ export interface RoutePreviewView {
 
 interface QuickRunBarProps {
   providers: Doc<"providers">[] | undefined;
+  activePolicyStrategy?: "fastest" | "cheapest" | "failover_chain";
   selectedTarget: ProviderSelection;
   onSelectTarget: (target: ProviderSelection) => void;
   selectedSize: SizeChoice;
@@ -55,6 +60,7 @@ interface QuickRunBarProps {
 
 export function QuickRunBar({
   providers,
+  activePolicyStrategy,
   selectedTarget,
   onSelectTarget,
   selectedSize,
@@ -80,7 +86,9 @@ export function QuickRunBar({
     disabled?: boolean;
   }> = [
     {
-      label: "Auto (active policy)",
+      label: activePolicyStrategy
+        ? `Auto (${formatPolicyLabel(activePolicyStrategy)})`
+        : "Auto (Routing Policy)",
       value: "auto",
       disabled: false,
     },
@@ -104,7 +112,7 @@ export function QuickRunBar({
         label:
           provider.status === "unconfigured"
             ? `${provider.name} (unconfigured)`
-            : `${provider.name} (Cloud)`,
+            : `${provider.name} (shared keys)`,
         value: provider.providerId,
         disabled: provider.status === "unconfigured",
       };
@@ -184,7 +192,7 @@ export function QuickRunBar({
               {" · "}~${routePreview.estimatedCostUsd.toFixed(6)}
               {" · "}~{routePreview.expectedBootMs}ms boot
               {routePreview.quickFallbackMs !== null
-                ? ` · fallback ${routePreview.quickFallbackMs}ms`
+                ? ` · ${formatBootStallFallback(routePreview.quickFallbackMs)}`
                 : ""}
             </span>
           ) : (

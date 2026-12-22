@@ -169,7 +169,7 @@ export function ConnectionStatusBanner() {
   const label = !network.isOnline
     ? "Offline mode. Live updates will resume once connected."
     : network.isReconnecting
-      ? "Reconnecting to live control plane…"
+      ? "Reconnecting to live updates…"
       : "Slow connection detected. Waiting for live state…";
 
   return (
@@ -589,8 +589,8 @@ export function WorkspacePageSkeleton({ view }: { view: RouteView }) {
             <div className="core-kicker mb-2">03 / Routing &amp; SDK</div>
             <h1 className="core-workspace-h1">Routing &amp; SDK</h1>
             <p className="mt-1.5 text-[15px] leading-relaxed text-[var(--core-mute)]">
-              Manage routing policies, inspect live candidate ordering, issue
-              hashed API keys, and connect external Bun or Node agents.
+              Set the Routing Policy, check the Route Preview, create API keys,
+              and connect Bun or Node agents.
             </p>
           </div>
           <div className="core-panel flex flex-col gap-0.5 px-3.5 py-2.5 font-mono text-[12px] lg:shrink-0">
@@ -626,8 +626,8 @@ export function WorkspacePageSkeleton({ view }: { view: RouteView }) {
             <div className="core-kicker mb-2">02 / Race playground</div>
             <h1 className="core-workspace-h1">Race Playground</h1>
             <p className="mt-1.5 text-[15px] leading-relaxed text-[var(--core-mute)]">
-              Run one workload across providers in parallel, inspect boot vs
-              execution splits, and promote the winning policy.
+              Run one command on 2 to 4 Providers at once, compare boot time,
+              run time and cost, then promote the winner.
             </p>
           </div>
           <div className="core-panel flex min-h-[42px] items-center px-3.5 py-2.5 lg:shrink-0">
@@ -686,8 +686,8 @@ export function WorkspacePageSkeleton({ view }: { view: RouteView }) {
           <div className="core-kicker mb-2">01 / Mission control</div>
           <h1 className="core-workspace-h1">Mission Control</h1>
           <p className="mt-1.5 text-[15px] leading-relaxed text-[var(--core-mute)]">
-            Live sandbox execution, routing policy control, failover telemetry,
-            and tracked sandbox leases.
+            Start Runs and Sessions, set the Routing Policy, and watch each
+            Attempt and Sandbox Lease.
           </p>
         </div>
         <div className="core-panel flex flex-col divide-y divide-[var(--core-line)] sm:flex-row sm:divide-x sm:divide-y-0 lg:shrink-0">
@@ -766,7 +766,7 @@ export function ByokDrawerSkeleton({ onClose }: { onClose: () => void }) {
         role="dialog"
         aria-modal="true"
         aria-busy="true"
-        aria-label="Loading Session BYOK keys drawer"
+        aria-label="Loading Provider keys (BYOK) drawer"
         className="relative z-10 flex h-full w-full max-w-lg flex-col border-l border-[var(--core-line)] bg-[var(--core-surface)] text-[var(--core-fg)] shadow-2xl"
       >
         <div className="core-panel-head border-b border-[var(--core-line)] px-5 py-4">

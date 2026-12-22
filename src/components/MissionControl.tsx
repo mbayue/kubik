@@ -18,6 +18,7 @@ import {
   type SessionByokCredentials,
 } from "@/lib/byok";
 import { useOwnerSecret } from "@/lib/owner";
+import { formatPolicyLabel } from "@/lib/routingLabels";
 import {
   formatCountdownMs,
   formatSessionStatusLabel,
@@ -245,7 +246,7 @@ export function MissionControl({
       setManualSessionId(id);
     } catch (error) {
       setSessionError(
-        formatSubmitError(error, "Failed to launch demo session."),
+        formatSubmitError(error, "Failed to start demo session."),
       );
     } finally {
       setLaunchingDemoSession(false);
@@ -269,9 +270,8 @@ export function MissionControl({
           <div className="core-kicker mb-2">01 / Mission control</div>
           <h1 className="core-workspace-h1">Mission Control</h1>
           <p className="mt-1.5 text-[15px] leading-relaxed text-[var(--core-mute)]">
-            Live sandbox execution across Daytona, Blaxel, InstaBox, Boxd, and
-            Luxor, routing policy control, failover telemetry, and tracked
-            sandbox leases.
+            Start Runs and Sessions, set the Routing Policy, and watch each
+            Attempt and Sandbox Lease.
           </p>
         </div>
 
@@ -283,15 +283,15 @@ export function MissionControl({
           {budgetStatus ? (
             <div
               role="group"
-              aria-label="Daily shared budget"
+              aria-label="Shared-key spend today"
               className="flex min-h-[40px] flex-wrap items-center gap-2.5 px-3.5 py-2.5 sm:flex-nowrap"
             >
               <span className="whitespace-nowrap text-[var(--core-mute)]">
-                Daily budget
+                Shared-key spend today
               </span>
               <div
                 role="progressbar"
-                aria-label="Daily shared budget usage"
+                aria-label="Shared-key spend today usage"
                 aria-valuemin={0}
                 aria-valuemax={budgetStatus.capUsd}
                 aria-valuenow={budgetStatus.spentUsd}
@@ -328,9 +328,9 @@ export function MissionControl({
           )}
 
           {leaseSummary ? (
-            <div className="flex min-h-[40px] flex-wrap items-center gap-x-3.5 gap-y-1 px-3.5 py-2.5 whitespace-nowrap text-[var(--core-mute)]">
+            <div className="flex min-h-[40px] flex-wrap items-center gap-x-2 gap-y-1 px-3.5 py-2.5 whitespace-nowrap text-[var(--core-mute)]">
+              <span>Sandbox leases:</span>
               <span>
-                Active:{" "}
                 <strong
                   className="font-semibold"
                   style={{
@@ -341,25 +341,29 @@ export function MissionControl({
                   }}
                 >
                   {leaseSummary.active}
-                </strong>
+                </strong>{" "}
+                active
               </span>
+              <span aria-hidden="true">·</span>
               <span>
-                Released:{" "}
                 <strong className="font-semibold text-[var(--core-fg)]">
                   {leaseSummary.released}
-                </strong>
+                </strong>{" "}
+                released
               </span>
+              <span aria-hidden="true">·</span>
               <span>
-                Killed:{" "}
                 <strong className="font-semibold text-[var(--core-fg)]">
                   {leaseSummary.killed}
-                </strong>
+                </strong>{" "}
+                killed
               </span>
+              <span aria-hidden="true">·</span>
               <span>
-                Reaped:{" "}
                 <strong className="font-semibold text-[var(--core-fg)]">
                   {leaseSummary.reaped}
-                </strong>
+                </strong>{" "}
+                reaped
               </span>
             </div>
           ) : (
@@ -374,16 +378,16 @@ export function MissionControl({
         <Alert variant="destructive">
           <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
             <span>
-              Daily shared real-provider cap reached ($
-              {budgetStatus.capUsd.toFixed(2)}/day). Session BYOK keys can still
-              run Daytona, Blaxel, InstaBox, Boxd, or Luxor.
+              Daily shared-key spend cap reached ($
+              {budgetStatus.capUsd.toFixed(2)}/day). Your own Provider keys
+              (BYOK) still work for Daytona, Blaxel, InstaBox, Boxd, or Luxor.
             </span>
             <button
               type="button"
               className="core-btn-secondary shrink-0"
               onClick={onOpenByok}
             >
-              Enter BYOK keys
+              Provider keys (BYOK)
             </button>
           </AlertDescription>
         </Alert>
@@ -411,6 +415,7 @@ export function MissionControl({
 
       <QuickRunBar
         providers={providers}
+        activePolicyStrategy={routingPolicy?.strategy}
         selectedTarget={selectedTarget}
         onSelectTarget={setSelectedTarget}
         selectedSize={runSize}
@@ -473,8 +478,8 @@ export function MissionControl({
           <div className="flex flex-wrap items-center gap-3 font-mono text-[12px] text-[var(--core-mute)]">
             {sessionBudgetStatus && (
               <span className="tabular-nums">
-                Session budget: ${sessionBudgetStatus.spentUsd.toFixed(4)} / $
-                {sessionBudgetStatus.capUsd.toFixed(2)}
+                Session spend today: ${sessionBudgetStatus.spentUsd.toFixed(4)}{" "}
+                of ${sessionBudgetStatus.capUsd.toFixed(2)}
               </span>
             )}
             <div className="w-full sm:w-52">
@@ -498,8 +503,8 @@ export function MissionControl({
               <PlayIcon className="h-3.5 w-3.5" aria-hidden="true" />
               <span>
                 {launchingDemoSession
-                  ? "Launching…"
-                  : "Launch demo session (2m)"}
+                  ? "Starting…"
+                  : "Start 2-minute demo session"}
               </span>
             </button>
           </div>
@@ -531,7 +536,7 @@ export function MissionControl({
               ) : runs.length === 0 ? (
                 <EmptyState
                   title="No runs yet"
-                  description="Choose a preset above and click Execute run to stream your first sandbox execution."
+                  description="Pick a command above and click Execute run. Its output streams here."
                 />
               ) : (
                 <div className="max-h-[580px] divide-y divide-[var(--core-line)] overflow-y-auto overscroll-contain">
@@ -565,12 +570,8 @@ export function MissionControl({
                                 run.pinnedProvider ??
                                 "auto"}
                             </span>
-                            {run.source === "sdk" ? (
+                            {run.source === "sdk" && (
                               <Badge variant="secondary">SDK</Badge>
-                            ) : (
-                              <span className="font-mono text-[11px] text-[var(--core-mute)]">
-                                ({run.source.toUpperCase()})
-                              </span>
                             )}
                             {run.isByok && (
                               <Badge variant="outline">BYOK</Badge>
@@ -579,7 +580,7 @@ export function MissionControl({
                               <Badge variant="outline">Private</Badge>
                             )}
                             <span className="font-mono text-[11px] text-[var(--core-mute)]">
-                              · {run.policyUsed}
+                              · {formatPolicyLabel(run.policyUsed)}
                             </span>
                           </span>
                           <span
@@ -682,7 +683,7 @@ export function MissionControl({
                         {runDetail.run.status.replace("_", " ")}
                       </span>
                       <Badge variant="outline">
-                        {runDetail.run.policyUsed}
+                        {formatPolicyLabel(runDetail.run.policyUsed)}
                       </Badge>
                       {runDetail.run.source === "sdk" && (
                         <Badge variant="secondary">SDK</Badge>
@@ -725,7 +726,7 @@ export function MissionControl({
                     </div>
                     {runDetail.attempts.length === 0 ? (
                       <div className="text-xs text-[var(--core-mute)]">
-                        Waiting for Provider assignment...
+                        Waiting for Provider assignment…
                       </div>
                     ) : (
                       <div className="flex flex-col gap-2">
@@ -803,7 +804,7 @@ export function MissionControl({
                         className="font-mono text-[12px] font-medium"
                         style={{ color: "var(--terminal-muted)" }}
                       >
-                        Live stdout / stderr stream
+                        Output
                       </span>
                       <span
                         className="tabular-nums font-mono text-[11px]"
@@ -869,8 +870,8 @@ export function MissionControl({
               ) : sessions.length === 0 ? (
                 <EmptyState
                   title="No stateful sessions yet"
-                  description="Click Launch demo session (2m) to boot a 2-minute real cloud session, or connect via kubik.sessions in @kubik-dev/sdk."
-                  actionLabel="Launch demo session (2m)"
+                  description="Click Start 2-minute demo session to boot a 2-minute Session, or connect via kubik.sessions in @kubik-dev/sdk."
+                  actionLabel="Start 2-minute demo session"
                   onAction={() => {
                     void handleLaunchDemoSession();
                   }}
@@ -910,12 +911,8 @@ export function MissionControl({
                                 sess.pinnedProvider ??
                                 "auto"}
                             </span>
-                            {sess.source === "sdk" ? (
+                            {sess.source === "sdk" && (
                               <Badge variant="secondary">SDK</Badge>
-                            ) : (
-                              <span className="font-mono text-[11px] text-[var(--core-mute)]">
-                                (UI)
-                              </span>
                             )}
                             {sess.isByok && (
                               <Badge variant="outline">BYOK</Badge>
@@ -924,7 +921,7 @@ export function MissionControl({
                               <Badge variant="outline">Private</Badge>
                             )}
                             <span className="font-mono text-[11px] text-[var(--core-mute)]">
-                              · {sess.policyUsed}
+                              · {formatPolicyLabel(sess.policyUsed)}
                             </span>
                           </span>
                           <span
@@ -1040,7 +1037,7 @@ export function MissionControl({
                 <EmptyState
                   title="No session selected"
                   description="Stateful sandbox sessions, attached commands, lease TTLs, and streaming stdout/stderr logs appear here once launched."
-                  actionLabel="Launch demo session (2m)"
+                  actionLabel="Start 2-minute demo session"
                   onAction={() => {
                     void handleLaunchDemoSession();
                   }}
@@ -1072,7 +1069,7 @@ export function MissionControl({
                         )}
                       </span>
                       <Badge variant="outline">
-                        {sessionDetail.session.policyUsed}
+                        {formatPolicyLabel(sessionDetail.session.policyUsed)}
                       </Badge>
                       {sessionDetail.session.source === "sdk" && (
                         <Badge variant="secondary">SDK</Badge>
@@ -1176,7 +1173,7 @@ export function MissionControl({
                         className="font-mono text-[12px] font-medium"
                         style={{ color: "var(--terminal-muted)" }}
                       >
-                        Session output stream
+                        Output
                       </span>
                       <span
                         className="tabular-nums font-mono text-[11px]"

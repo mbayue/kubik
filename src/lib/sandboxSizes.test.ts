@@ -3,6 +3,7 @@ import {
   buildRunSizeItems,
   buildSharedSizeItems,
   describePreviewSize,
+  formatProviderSizeDetails,
   formatProviderSizeRange,
   formatSubmitError,
   raceLaneSizeBlockReason,
@@ -90,15 +91,30 @@ describe("Race lanes by size", () => {
 });
 
 describe("Provider size ranges", () => {
-  it("shows the smallest to largest entry in vCPU/GB", () => {
-    expect(formatProviderSizeRange("luxor")).toBe("1/2 – 8/16");
-    expect(formatProviderSizeRange("boxd")).toBe("1/4 – 8/32");
-    expect(formatProviderSizeRange("daytona")).toBe("2/4 – 4/8");
-    expect(formatProviderSizeRange("blaxel")).toBe("1/2 – 2/4");
+  it("shows the named Sandbox Size range per Provider", () => {
+    expect(formatProviderSizeRange("luxor")).toBe("Sizes: small to xlarge");
+    expect(formatProviderSizeRange("boxd")).toBe("Sizes: small to xlarge");
+    expect(formatProviderSizeRange("daytona")).toBe("Sizes: small to large");
+    expect(formatProviderSizeRange("blaxel")).toBe("Sizes: small to medium");
+    expect(formatProviderSizeRange("instabox")).toBe("Sizes: small to large");
   });
 
-  it("collapses a fixed size to one value", () => {
-    expect(formatProviderSizeRange("instabox")).toBe("4/8");
+  it("puts exact vCPU/GB ranges in tooltip details without en dashes", () => {
+    expect(formatProviderSizeDetails("luxor")).toBe(
+      "Sandbox Sizes: 1/2 to 8/16 vCPU/GB. Default: 1 vCPU / 1 GB.",
+    );
+    expect(formatProviderSizeDetails("boxd")).toBe(
+      "Sandbox Sizes: 1/4 to 8/32 vCPU/GB. Default: 2 vCPU / 8 GB.",
+    );
+    expect(formatProviderSizeDetails("daytona")).toBe(
+      "Sandbox Sizes: 2/4 to 4/8 vCPU/GB. Default: 1 vCPU / 1 GB.",
+    );
+    expect(formatProviderSizeDetails("blaxel")).toBe(
+      "Sandbox Sizes: 1/2 to 2/4 vCPU/GB. Default: 1 vCPU / 2 GB.",
+    );
+    expect(formatProviderSizeDetails("instabox")).toBe(
+      "Sandbox Sizes: 4/8 vCPU/GB. Default: 4 vCPU / 8 GB.",
+    );
   });
 });
 

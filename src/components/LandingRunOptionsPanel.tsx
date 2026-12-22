@@ -221,7 +221,7 @@ export function LandingRunOptionsPanel({
           <span>
             {byokProviders.length > 0
               ? `BYOK (${byokProviders.join(", ")})`
-              : "Configure BYOK keys"}
+              : "Provider keys (BYOK)"}
           </span>
         </button>
       </div>

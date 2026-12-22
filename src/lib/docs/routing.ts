@@ -8,7 +8,7 @@ export function getRoutingDocPage(): DocPage {
     title: "Routing & failover",
     group: "Getting started",
     summary:
-      "Deterministic provider selection, bounded quickFallbackMs stall hedging, 3-class error classification, cooldown isolation, and Race promotion.",
+      "How Kubik picks a Provider, fails over on stalls and infrastructure errors, applies Cooldown, and promotes Race winners.",
     sections: [
       {
         id: "routing-policies",
@@ -16,7 +16,7 @@ export function getRoutingDocPage(): DocPage {
         blocks: [
           {
             kind: "paragraph",
-            text: "Every unpinned Run or Session resolves candidate order through convex/routing/engine.ts against the caller's workspace Routing Policy (stored per workspaceKey in routingPolicies). Route Preview stays reactive in Convex queries without Date.now() jitter.",
+            text: "Unpinned Runs and Sessions try Providers in the order your Routing Policy sets. Route Preview updates live.",
           },
           {
             kind: "paragraph",
@@ -162,7 +162,7 @@ export function getRoutingDocPage(): DocPage {
       },
       {
         id: "race-playground",
-        title: "Side-by-Side Race Playground",
+        title: "Side-by-side Races",
         blocks: [
           {
             kind: "paragraph",

@@ -19,6 +19,7 @@ import {
   type SessionByokCredentials,
 } from "@/lib/byok";
 import { useOwnerSecret } from "@/lib/owner";
+import { formatPolicyLabel, formatProviderName } from "@/lib/routingLabels";
 import {
   RACE_PRESETS,
   type PresetRuntime,
@@ -230,9 +231,14 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
         strategy,
         ownerSecret,
       });
+      const policyLabel = formatPolicyLabel(updated.strategy);
+      const chainSuffix =
+        updated.strategy === "failover_chain"
+          ? ` (${updated.chain.map(formatProviderName).join(" -> ")})`
+          : "";
       setPromotionNotice({
         raceId,
-        message: `Active policy updated to ${updated.strategy} (${updated.chain.join(" -> ")})`,
+        message: `Routing Policy set to ${policyLabel}${chainSuffix}.`,
       });
     } catch (error) {
       setPromoteError(
@@ -270,8 +276,8 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
           <div className="core-kicker mb-2">02 / Race playground</div>
           <h1 className="core-workspace-h1">Race Playground</h1>
           <p className="mt-1.5 text-[15px] leading-relaxed text-[var(--core-mute)]">
-            Run one workload across providers in parallel, inspect boot vs
-            execution splits, and promote the winning policy.
+            Run one command on 2 to 4 Providers at once, compare boot time, run
+            time and cost, then promote the winner.
           </p>
         </div>
 
@@ -282,11 +288,11 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
         >
           {routingPolicy && routePreview ? (
             <span>
-              Routing policy:{" "}
+              Routing Policy:{" "}
               <strong className="font-semibold text-[var(--core-fg)]">
-                {routingPolicy.strategy}
+                {formatPolicyLabel(routingPolicy.strategy)}
               </strong>
-              {" · "}Next route:{" "}
+              {" · "}Route Preview:{" "}
               <strong className="font-semibold text-[var(--core-accent)]">
                 {routePreview.providerName ?? "none"}
               </strong>
@@ -808,7 +814,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                               className="font-mono text-[11px] font-medium"
                               style={{ color: "var(--terminal-muted)" }}
                             >
-                              Output stream
+                              Output
                             </span>
                             <span
                               className="tabular-nums font-mono text-[11px]"
@@ -860,17 +866,21 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
 
             {detail.status === "completed" && (
               <section
-                aria-label="Promote race winner to active policy"
+                aria-label="Promote race winner to Routing Policy"
                 className="core-panel"
               >
                 <div className="core-panel-head">
-                  <h2 className="core-panel-title">Promote to active policy</h2>
+                  <h2 className="core-panel-title">
+                    Promote to Routing Policy
+                  </h2>
                   <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
                     Current:{" "}
                     <strong className="font-semibold text-[var(--core-fg)]">
-                      {routingPolicy?.strategy ?? "loading…"}
+                      {routingPolicy
+                        ? formatPolicyLabel(routingPolicy.strategy)
+                        : "loading…"}
                     </strong>
-                    {" · "}Route preview:{" "}
+                    {" · "}Route Preview:{" "}
                     <strong className="font-semibold text-[var(--core-accent)]">
                       {routePreview === undefined
                         ? "loading…"
@@ -895,7 +905,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                       />
                       <span>
                         {promotingStrategy === "fastest"
-                          ? "Promoting..."
+                          ? "Promoting…"
                           : "Promote fastest"}
                       </span>
                     </button>
@@ -914,7 +924,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                       />
                       <span>
                         {promotingStrategy === "cheapest"
-                          ? "Promoting..."
+                          ? "Promoting…"
                           : "Promote cheapest"}
                       </span>
                     </button>
@@ -936,7 +946,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                       />
                       <span>
                         {promotingStrategy === "failover_chain"
-                          ? "Promoting..."
+                          ? "Promoting…"
                           : "Promote winning chain"}
                       </span>
                     </button>

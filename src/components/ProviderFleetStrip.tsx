@@ -2,7 +2,10 @@ import { useEffect, useState } from "react";
 import type { Doc } from "../../convex/_generated/dataModel";
 import { EmptyState, ProviderFleetSkeleton } from "@/components/AsyncStates";
 import { providerStatusColor } from "@/lib/runDisplay";
-import { formatProviderSizeRange } from "@/lib/sandboxSizes";
+import {
+  formatProviderSizeDetails,
+  formatProviderSizeRange,
+} from "@/lib/sandboxSizes";
 
 type ProviderId = Doc<"providers">["providerId"];
 type FaultMode = Doc<"providers">["faultMode"];
@@ -88,8 +91,8 @@ export function ProviderFleetStrip({
         </div>
         <EmptyState
           title="No providers configured yet"
-          description="Shared cloud provider records have not been initialized on this deployment. Seed server credentials or add Session BYOK keys to execute workloads."
-          actionLabel={onOpenByok ? "Session BYOK keys" : undefined}
+          description="No Providers are set up on this deployment. Add your own Provider keys (BYOK) to run commands."
+          actionLabel={onOpenByok ? "Provider keys (BYOK)" : undefined}
           onAction={onOpenByok}
           className="flex flex-col items-start gap-2 p-5"
         />
@@ -140,7 +143,7 @@ export function ProviderFleetStrip({
                     {provider.name}
                   </span>
                   <span className="font-mono text-[12px] text-[var(--core-mute)]">
-                    {isByok ? "Cloud · BYOK" : "Cloud"}
+                    {isByok ? "BYOK" : "Shared keys"}
                   </span>
                 </div>
                 <span
@@ -159,11 +162,13 @@ export function ProviderFleetStrip({
               <div className="tabular-nums flex items-center justify-between gap-2 font-mono text-[12px] text-[var(--core-mute)]">
                 <span>Active leases: {provider.activeLeases}</span>
                 <span
-                  title={`Sandbox Size range in vCPU/GB. Default ${provider.defaultVcpu} vCPU / ${provider.defaultMemoryGb} GB.`}
+                  title={
+                    formatProviderSizeDetails(provider.providerId) ??
+                    `Default: ${provider.defaultVcpu} vCPU / ${provider.defaultMemoryGb} GB.`
+                  }
                 >
                   {formatProviderSizeRange(provider.providerId) ??
-                    `${provider.defaultVcpu}/${provider.defaultMemoryGb}`}{" "}
-                  vCPU/GB
+                    "Default size"}
                 </span>
               </div>
 
@@ -190,11 +195,11 @@ export function ProviderFleetStrip({
                 provider.faultMode !== "none") && (
                 <div className="mt-auto flex flex-col gap-2 border-t border-[var(--core-line)] pt-2.5">
                   <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">
-                    Fault injection ($0 pre-call)
+                    Test failover (no sandbox cost)
                   </span>
                   <div
                     role="group"
-                    aria-label={`Fault injection for ${provider.name}`}
+                    aria-label={`Test failover for ${provider.name}`}
                     aria-busy={isFaultPending}
                     className="flex flex-wrap gap-1.5"
                   >

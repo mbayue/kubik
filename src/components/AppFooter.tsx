@@ -39,7 +39,7 @@ export function AppFooter({
             <span>Kubik</span>
           </a>
           <span className="text-[13px]">
-            Sandbox Router, Race Playground, and Mission Control on Convex.
+            Sandbox Router, Race Playground, and Mission Control.
           </span>
         </div>
 
@@ -86,7 +86,7 @@ export function AppFooter({
             }}
             className="inline-flex min-h-11 items-center rounded-[5px] px-2.5 text-[13px] text-[var(--core-mute)] transition-colors duration-150 hover:text-[var(--core-fg)] sm:min-h-10"
           >
-            Session BYOK
+            Provider keys (BYOK)
           </button>
         </nav>
       </div>

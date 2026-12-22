@@ -26,6 +26,10 @@ import {
 import type { DocSlug } from "@/lib/docsRoutes";
 import { isPlainLeftClick } from "@/lib/navigation";
 import { useOwnerSecret } from "@/lib/owner";
+import {
+  formatBootStallFallback,
+  formatPolicyLabel,
+} from "@/lib/routingLabels";
 import { getConvexHttpBaseUrl, isByokTarget } from "@/lib/runDisplay";
 import { useConfirmWindow } from "@/lib/useConfirmWindow";
 import { useCopyFeedback } from "@/lib/useCopyFeedback";
@@ -234,8 +238,8 @@ console.log("Exit:", done.command.exitCode);`;
           <div className="core-kicker mb-2">03 / Routing &amp; SDK</div>
           <h1 className="core-workspace-h1">Routing &amp; SDK</h1>
           <p className="mt-1.5 text-[15px] leading-relaxed text-[var(--core-mute)]">
-            Manage routing policies, inspect live candidate ordering, issue
-            hashed API keys, and connect external Bun or Node agents.
+            Set the Routing Policy, check the Route Preview, create API keys,
+            and connect Bun or Node agents.
           </p>
         </div>
 
@@ -268,10 +272,14 @@ console.log("Exit:", done.command.exitCode);`;
               <div className="core-panel-head">
                 <div className="flex flex-wrap items-center gap-2.5">
                   <h2 className="core-panel-title">Route preview</h2>
-                  <Badge variant="outline">{routePreview.strategy}</Badge>
+                  <Badge variant="outline">
+                    {formatPolicyLabel(routePreview.strategy)}
+                  </Badge>
                   {routePreview.quickFallbackMs !== null && (
                     <Badge variant="outline" className="tabular-nums">
-                      Fallback: {routePreview.quickFallbackMs}ms
+                      {formatBootStallFallback(routePreview.quickFallbackMs, {
+                        capitalize: true,
+                      })}
                     </Badge>
                   )}
                   <InlineRefreshingHint active={routePreviewRefreshing} />
@@ -585,14 +593,13 @@ console.log("Exit:", done.command.exitCode);`;
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-col gap-0.5">
                   <span className="font-semibold text-[var(--core-fg)]">
-                    Operator production sessions keys (CLI)
+                    Operator keys with full{" "}
+                    <code className="font-mono">sessions</code> scope (CLI)
                   </span>
                   <span className="text-[var(--core-mute)]">
-                    Self-serve keys receive{" "}
-                    <code className="font-mono">runs, sessions:demo</code>{" "}
-                    (stateless X-Kubik-* BYOK sessions). Mint full{" "}
-                    <code className="font-mono">sessions</code> scope via Convex
-                    CLI:
+                    Keys created here get{" "}
+                    <code className="font-mono">runs, sessions:demo</code>.
+                    Create a full-scope key with the Convex CLI:
                   </span>
                 </div>
                 <button
@@ -646,7 +653,7 @@ console.log("Exit:", done.command.exitCode);`;
                 aria-pressed={sdkTab === "sessions"}
                 onClick={() => setSdkTab("sessions")}
               >
-                1h+ Sessions
+                Sessions
               </button>
             </div>
           </div>

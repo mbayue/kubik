@@ -47,6 +47,10 @@ import {
   prefetchLandingRunOptionsPanel,
 } from "@/lib/routePreload";
 import {
+  formatBootStallFallback,
+  formatPolicyLabel,
+} from "@/lib/routingLabels";
+import {
   formatUsd,
   getConvexHttpBaseUrl,
   hasEligibleByokExecution,
@@ -89,11 +93,21 @@ const POLICY_OPTIONS: ReadonlyArray<{
   figLabel: string;
   layer: CoreActiveLayer;
 }> = [
-  { value: "fastest", label: "Fastest", figLabel: "Latency", layer: 0 },
-  { value: "cheapest", label: "Cheapest", figLabel: "Cost", layer: 1 },
+  {
+    value: "fastest",
+    label: formatPolicyLabel("fastest"),
+    figLabel: "Latency",
+    layer: 0,
+  },
+  {
+    value: "cheapest",
+    label: formatPolicyLabel("cheapest"),
+    figLabel: "Cost",
+    layer: 1,
+  },
   {
     value: "failover_chain",
-    label: "Failover",
+    label: formatPolicyLabel("failover_chain"),
     figLabel: "Fallback",
     layer: 2,
   },
@@ -136,25 +150,6 @@ const HTTP_ENDPOINTS: ReadonlyArray<{
     summary: "Preview policy candidate ranking",
   },
 ];
-
-function formatFallbackSeconds(ms: number): string {
-  const seconds = ms / 1000;
-  const formatted = Number.isInteger(seconds)
-    ? String(seconds)
-    : seconds.toFixed(1).replace(/\.0$/, "");
-  return `${formatted} s fallback`;
-}
-
-function policyDisplayName(strategy: RoutingStrategy): string {
-  switch (strategy) {
-    case "fastest":
-      return "Fastest";
-    case "cheapest":
-      return "Cheapest";
-    case "failover_chain":
-      return "Failover";
-  }
-}
 
 /**
  * Core landing page at `/` featuring the isometric halftone dither sculpture,
@@ -321,7 +316,7 @@ export function LandingPage({
 
   const selectItems: Array<LandingRunOptionsSelectItem> = [
     {
-      label: `Auto (${policyDisplayName(activePolicy)})`,
+      label: `Auto (${formatPolicyLabel(activePolicy)})`,
       value: "auto",
       disabled: false,
     },
@@ -345,7 +340,7 @@ export function LandingPage({
         label:
           provider.status === "unconfigured"
             ? `${provider.name} (unconfigured)`
-            : `${provider.name} (Cloud)`,
+            : `${provider.name} (shared keys)`,
         value: provider.providerId,
         disabled: provider.status === "unconfigured",
       };
@@ -508,7 +503,7 @@ const result = await kubik.run({
           : `${routePreview.providerName}${byokTag}`;
       const fallbackPart =
         routePreview.quickFallbackMs !== null
-          ? ` · ${formatFallbackSeconds(routePreview.quickFallbackMs)}`
+          ? ` · ${formatBootStallFallback(routePreview.quickFallbackMs)}`
           : "";
       return `${chainLabel}${fallbackPart}`;
     }
@@ -543,7 +538,9 @@ const result = await kubik.run({
       parts.push(`BYOK active (${byokProviders.join(", ")})`);
     } else {
       parts.push(
-        configuredCount > 0 ? "Cloud pool active" : "Add BYOK keys to run",
+        configuredCount > 0
+          ? "Shared keys active"
+          : "Add Provider keys (BYOK) to run",
       );
     }
     if (providers && providers.length > 0) {
@@ -897,7 +894,7 @@ const result = await kubik.run({
                         </>
                       ) : (
                         <span style={{ color: "var(--terminal-muted)" }}>
-                          Live terminal stream
+                          Output
                         </span>
                       )}
                     </div>
@@ -1077,13 +1074,13 @@ const result = await kubik.run({
           <div className="flex min-w-0 flex-col gap-4 lg:col-span-5">
             <div className="core-kicker mb-0">01 / Fleet &amp; leases</div>
             <h2 className="font-display text-3xl leading-[1.06] font-[550] tracking-[-0.04em] [text-wrap:balance] text-[var(--core-fg)] sm:text-4xl">
-              Live fleet telemetry and lease accounting
+              Every Provider and Sandbox Lease, live
             </h2>
             <p className="text-[15px] leading-relaxed text-[var(--core-mute)]">
-              Track Daytona, Blaxel, InstaBox, Boxd, and Luxor with active runs,
-              attempt trails, two-failure cooldown circuit breakers, daily
-              shared spend caps, and tracked sandbox leases inside Mission
-              Control&apos;s persistent two-pane layout.
+              See health, active Runs, and Sandbox Leases for each Provider. Two
+              infrastructure failures in a row put a Provider into Cooldown for
+              60 seconds, and routing skips it. Shared keys have a daily spend
+              cap.
             </p>
             <div className="flex flex-wrap gap-3 pt-1">
               <a
@@ -1119,7 +1116,7 @@ const result = await kubik.run({
                   className="h-4 w-4 text-[var(--core-accent)]"
                   aria-hidden="true"
                 />
-                <span>Session BYOK keys</span>
+                <span>Provider keys (BYOK)</span>
               </button>
             </div>
           </div>
@@ -1133,7 +1130,7 @@ const result = await kubik.run({
                 <Skeleton className="h-4 w-44" />
               ) : (
                 <span className="font-mono text-[12px] text-[var(--core-mute)]">
-                  Daily shared budget:{" "}
+                  Shared-key spend today:{" "}
                   <strong className="font-semibold text-[var(--core-fg)]">
                     ${budgetStatus.spentUsd.toFixed(4)}
                   </strong>{" "}
@@ -1157,8 +1154,8 @@ const result = await kubik.run({
             ) : providers.length === 0 ? (
               <EmptyState
                 title="No providers configured"
-                description="Seed shared deployment credentials or enter Session BYOK keys to execute commands across cloud sandboxes."
-                actionLabel="Session BYOK keys"
+                description="No Providers are set up on this deployment. Add your own Provider keys (BYOK) to run commands."
+                actionLabel="Provider keys (BYOK)"
                 onAction={onOpenByok}
                 className="flex flex-col items-start gap-2 px-4 py-5"
               />
@@ -1179,7 +1176,7 @@ const result = await kubik.run({
                           {provider.name}
                         </span>
                         <span className="font-mono text-[12px] text-[var(--core-mute)]">
-                          Cloud
+                          {hasByok ? "BYOK" : "Shared keys"}
                         </span>
                       </div>
 
@@ -1216,12 +1213,30 @@ const result = await kubik.run({
                 <Skeleton className="h-4 w-64" />
               ) : (
                 <>
-                  <span>Tracked sandbox leases</span>
-                  <div className="flex flex-wrap items-center gap-4 text-[var(--core-fg)]">
-                    <span>Active: {leaseSummary.active}</span>
-                    <span>Released: {leaseSummary.released}</span>
-                    <span>Killed: {leaseSummary.killed}</span>
-                    <span>Reaped: {leaseSummary.reaped}</span>
+                  <span>Sandbox leases</span>
+                  <div className="flex flex-wrap items-center gap-2 text-[var(--core-fg)]">
+                    <span>{leaseSummary.active} active</span>
+                    <span
+                      aria-hidden="true"
+                      className="text-[var(--core-mute)]"
+                    >
+                      ·
+                    </span>
+                    <span>{leaseSummary.released} released</span>
+                    <span
+                      aria-hidden="true"
+                      className="text-[var(--core-mute)]"
+                    >
+                      ·
+                    </span>
+                    <span>{leaseSummary.killed} killed</span>
+                    <span
+                      aria-hidden="true"
+                      className="text-[var(--core-mute)]"
+                    >
+                      ·
+                    </span>
+                    <span>{leaseSummary.reaped} reaped</span>
                   </div>
                 </>
               )}
@@ -1346,12 +1361,11 @@ const result = await kubik.run({
           <div className="flex min-w-0 flex-col gap-4 lg:col-span-5">
             <div className="core-kicker mb-0">03 / TypeScript SDK</div>
             <h2 className="font-display text-3xl leading-[1.06] font-[550] tracking-[-0.04em] [text-wrap:balance] text-[var(--core-fg)] sm:text-4xl">
-              One TypeScript SDK into the same live ledger
+              Send Runs from your agents with the TypeScript SDK
             </h2>
             <p className="text-[15px] leading-relaxed text-[var(--core-mute)]">
-              Mint SHA-256 hashed API keys and stream agent workloads over HTTPS
-              into the identical Convex routing table, idempotency cache, and
-              Mission Control inspector.
+              Create an API key and send Runs from your agents over HTTPS. They
+              follow your Routing Policy and show up in Mission Control.
             </p>
 
             <div className="border-t border-[var(--core-line)] pt-2">

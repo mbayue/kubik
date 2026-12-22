@@ -86,10 +86,25 @@ export function resolveSizeChoice(
   return item && !item.disabled ? choice : "default";
 }
 /**
- * The vCPU/GB range a Provider's size table covers, smallest to largest entry
- * (for example "1/2 – 8/16"). A Provider without sized entries shows its default.
+ * The named Sandbox Size range a Provider supports (for example
+ * "Sizes: small to medium"). A Provider without sized entries shows
+ * "Default size only".
  */
 export function formatProviderSizeRange(providerId: ProviderId): string | null {
+  const descriptor = PROVIDER_CATALOG_BY_ID.get(providerId);
+  if (!descriptor) return null;
+  const supported = getSupportedSizes(descriptor.sizeTable);
+  if (supported.length === 0) return "Default size only";
+  if (supported.length === 1) return `Size: ${supported[0]}`;
+  return `Sizes: ${supported[0]} to ${supported[supported.length - 1]}`;
+}
+
+/**
+ * Exact vCPU/GB range and default size for a Provider tooltip.
+ */
+export function formatProviderSizeDetails(
+  providerId: ProviderId,
+): string | null {
   const descriptor = PROVIDER_CATALOG_BY_ID.get(providerId);
   if (!descriptor) return null;
   const entries = getSupportedSizes(descriptor.sizeTable).flatMap((size) => {
@@ -100,7 +115,9 @@ export function formatProviderSizeRange(providerId: ProviderId): string | null {
   const last = entries[entries.length - 1] ?? descriptor.sizeTable.default;
   const low = `${first.vcpu}/${first.memoryGb}`;
   const high = `${last.vcpu}/${last.memoryGb}`;
-  return low === high ? low : `${low} – ${high}`;
+  const range = low === high ? low : `${low} to ${high}`;
+  const def = descriptor.sizeTable.default;
+  return `Sandbox Sizes: ${range} vCPU/GB. Default: ${def.vcpu} vCPU / ${def.memoryGb} GB.`;
 }
 
 /**
