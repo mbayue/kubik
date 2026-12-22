@@ -15,6 +15,7 @@ import {
   type CommandPreset,
   type PresetRuntime,
 } from "@/lib/presets";
+import { formatProviderName } from "@/lib/routingLabels";
 import { formatUsd } from "@/lib/runDisplay";
 import {
   buildRunSizeItems,
@@ -216,7 +217,7 @@ export function LandingRunOptionsPanel({
           <KeyRoundIcon className="h-3.5 w-3.5" aria-hidden="true" />
           <span>
             {byokProviders.length > 0
-              ? `BYOK (${byokProviders.join(", ")})`
+              ? `BYOK (${byokProviders.map(formatProviderName).join(", ")})`
               : "Provider keys (BYOK)"}
           </span>
         </button>

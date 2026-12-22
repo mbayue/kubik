@@ -26,20 +26,27 @@ import {
   type SessionByokCredentials,
 } from "@/lib/byok";
 import { useOwnerSecret } from "@/lib/owner";
-import { formatPolicyLabel, formatProviderName } from "@/lib/routingLabels";
+import { submitFormOnModEnter } from "@/lib/keyboard";
+import {
+  formatPolicyLabel,
+  formatProviderName,
+  type RoutingStrategy,
+} from "@/lib/routingLabels";
 import {
   RACE_PRESETS,
   type PresetRuntime,
   type RacePreset,
 } from "@/lib/presets";
 import {
+  formatProviderStatusLabel,
   formatUsd,
   getRaceProviderDisabledReason,
   isActiveRunStatus,
   leaseStatusColor,
   logStreamColor,
+  MAX_RACE_PROVIDERS,
+  MIN_RACE_PROVIDERS,
   runStatusColor,
-  submitFormOnModEnter,
 } from "@/lib/runDisplay";
 import {
   buildSharedSizeItems,
@@ -52,7 +59,6 @@ import {
 import { useStableQuery } from "@/lib/useStableQuery";
 
 type ProviderId = Doc<"providers">["providerId"];
-type RoutingStrategy = "fastest" | "cheapest" | "failover_chain";
 type RaceStatus = "running" | "completed" | "failed";
 
 export interface RacePlaygroundProps {
@@ -147,9 +153,11 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
   const selectedProviders = useMemo<ProviderId[]>(() => {
     const validSet = new Set(configuredProviderIds);
     if (manualProviders === null) {
-      return configuredProviderIds.slice(0, 4);
+      return configuredProviderIds.slice(0, MAX_RACE_PROVIDERS);
     }
-    return manualProviders.filter((id) => validSet.has(id)).slice(0, 4);
+    return manualProviders
+      .filter((id) => validSet.has(id))
+      .slice(0, MAX_RACE_PROVIDERS);
   }, [configuredProviderIds, manualProviders]);
 
   const activeRaceId: Id<"races"> | null =
@@ -176,10 +184,13 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
     setRuntime(preset.runtime);
     setPresetId(preset.id);
     setErrorMessage(null);
-    if (selectedProviders.length < 2 || selectedProviders.length > 4) {
+    if (
+      selectedProviders.length < MIN_RACE_PROVIDERS ||
+      selectedProviders.length > MAX_RACE_PROVIDERS
+    ) {
       setManualProviders(
         configuredProviderIds.length > 0
-          ? configuredProviderIds.slice(0, 4)
+          ? configuredProviderIds.slice(0, MAX_RACE_PROVIDERS)
           : null,
       );
     }
@@ -194,12 +205,14 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
       );
       return;
     }
-    if (selectedProviders.length >= 4) {
+    if (selectedProviders.length >= MAX_RACE_PROVIDERS) {
       return;
     }
     const nextSet = new Set([...selectedProviders, providerId]);
     setManualProviders(
-      configuredProviderIds.filter((id) => nextSet.has(id)).slice(0, 4),
+      configuredProviderIds
+        .filter((id) => nextSet.has(id))
+        .slice(0, MAX_RACE_PROVIDERS),
     );
   }
 
@@ -210,8 +223,13 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
       setErrorMessage("Enter a command before launching a race.");
       return;
     }
-    if (selectedProviders.length < 2 || selectedProviders.length > 4) {
-      setErrorMessage("Select between 2 and 4 configured providers.");
+    if (
+      selectedProviders.length < MIN_RACE_PROVIDERS ||
+      selectedProviders.length > MAX_RACE_PROVIDERS
+    ) {
+      setErrorMessage(
+        `Select between ${MIN_RACE_PROVIDERS} and ${MAX_RACE_PROVIDERS} configured providers.`,
+      );
       return;
     }
 
@@ -309,7 +327,12 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
   }, [recentRacesCount]);
 
   const hasLimitDisabledProvider =
-    selectedProviders.length >= 4 && configuredProviderIds.length > 4;
+    selectedProviders.length >= MAX_RACE_PROVIDERS &&
+    configuredProviderIds.length > MAX_RACE_PROVIDERS;
+
+  const hasWinnerBadges =
+    detail?.status === "completed" &&
+    (detail.fastestRunId !== null || detail.cheapestRunId !== null);
 
   const laneGridCols =
     detail && detail.lanes.length <= 2
@@ -401,7 +424,8 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                 Providers to race
               </span>
               <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
-                {selectedProviders.length}/4 selected (2 to 4 required)
+                {selectedProviders.length}/{MAX_RACE_PROVIDERS} selected (
+                {MIN_RACE_PROVIDERS} to {MAX_RACE_PROVIDERS} required)
               </span>
             </div>
 
@@ -416,8 +440,8 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
               </div>
             ) : providers.length === 0 ? (
               <div className="text-xs text-[var(--core-mute)]">
-                No providers configured yet. Seed provider credentials or add
-                BYOK keys.
+                No Providers are set up on this deployment. Add your own
+                Provider keys (BYOK) to run commands.
               </div>
             ) : (
               <div
@@ -441,7 +465,8 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                     !isBlocked &&
                     selectedProviders.includes(provider.providerId);
                   const disabledByLimit =
-                    !isSelected && selectedProviders.length >= 4;
+                    !isSelected &&
+                    selectedProviders.length >= MAX_RACE_PROVIDERS;
                   const disabledReason = getRaceProviderDisabledReason({
                     isUnconfigured,
                     isBudgetLocked,
@@ -449,6 +474,10 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                     isSelected,
                     selectedCount: selectedProviders.length,
                   });
+                  const statusLabel =
+                    provider.status !== "healthy"
+                      ? formatProviderStatusLabel(provider.status)
+                      : null;
 
                   return (
                     <button
@@ -457,17 +486,11 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                       className="core-chip-btn"
                       aria-pressed={isSelected}
                       aria-label={
-                        isUnconfigured
-                          ? `(${provider.name} unconfigured)`
-                          : isBudgetLocked
-                            ? `(${provider.name} budget cap reached)`
-                            : sizeBlockReason !== null
-                              ? `(${provider.name} ${sizeBlockReason})`
-                              : disabledByLimit
-                                ? `${provider.name} (4 of 4 selected)`
-                                : provider.status !== "healthy"
-                                  ? `Toggle ${provider.name} (${provider.status})`
-                                  : `Toggle ${provider.name}`
+                        disabledReason !== null
+                          ? `${provider.name} (${disabledReason})`
+                          : statusLabel !== null
+                            ? `Toggle ${provider.name} (${statusLabel})`
+                            : `Toggle ${provider.name}`
                       }
                       title={disabledReason ?? undefined}
                       aria-describedby={
@@ -478,26 +501,20 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                         handleToggleProvider(provider.providerId);
                       }}
                     >
-                      {isUnconfigured ? (
-                        <span>({provider.name} unconfigured)</span>
-                      ) : isBudgetLocked ? (
-                        <span>({provider.name} budget cap)</span>
-                      ) : sizeBlockReason !== null ? (
-                        <span>
-                          ({provider.name} {sizeBlockReason})
+                      <span>{provider.name}</span>
+                      {isBlocked && disabledReason !== null ? (
+                        <span className="font-mono text-[11px]">
+                          ({disabledReason})
                         </span>
                       ) : (
-                        <>
-                          <span>{provider.name}</span>
-                          {provider.status !== "healthy" && (
-                            <span
-                              className="font-mono text-[11px] capitalize"
-                              style={{ color: "var(--status-warn)" }}
-                            >
-                              ({provider.status})
-                            </span>
-                          )}
-                        </>
+                        statusLabel !== null && (
+                          <span
+                            className="font-mono text-[11px]"
+                            style={{ color: "var(--status-warn)" }}
+                          >
+                            ({statusLabel})
+                          </span>
+                        )
                       )}
                     </button>
                   );
@@ -510,15 +527,15 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                 id={providerLimitHintId}
                 className="text-xs text-[var(--core-mute)]"
               >
-                4 of 4 selected. Deselect a Provider to pick another.
+                Deselect a Provider to pick another.
               </p>
             )}
 
             {providers &&
               providers.length > 0 &&
-              selectedProviders.length < 2 && (
+              selectedProviders.length < MIN_RACE_PROVIDERS && (
                 <p className="text-xs text-[var(--core-mute)]">
-                  {configuredProviderIds.length < 2
+                  {configuredProviderIds.length < MIN_RACE_PROVIDERS
                     ? raceSizeArg
                       ? `At least 2 configured providers with the ${raceSizeArg} size are required to launch a race.`
                       : "At least 2 configured providers are required to launch a race."
@@ -775,7 +792,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                       aria-label={`${providerName} race lane`}
                       className="core-panel flex flex-col"
                     >
-                      <div className="core-panel-head flex-nowrap gap-2">
+                      <div className="core-panel-head" data-nowrap="">
                         <h3 className="min-w-0 truncate text-[15px] font-semibold text-[var(--core-fg)]">
                           {providerName}
                         </h3>
@@ -835,8 +852,9 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                           </div>
                         </div>
 
-                        {(isFastest || isCheapest) && (
-                          <div className="flex flex-wrap items-center gap-1.5">
+                        {hasWinnerBadges && (
+                          // Every lane reserves this row so the Exit/Cost rows and output panes line up across lanes.
+                          <div className="flex h-5 flex-nowrap items-center gap-1.5">
                             {isFastest && (
                               <Badge variant="secondary">
                                 <TrophyIcon data-icon="inline-start" />
@@ -907,7 +925,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                             role="log"
                             aria-live="off"
                             aria-label={`${providerName} streaming logs`}
-                            className={`log-stream-container ${isActiveRunStatus(lane.run.status) ? "min-h-48 " : ""}max-h-80 flex-1 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-[12px] leading-relaxed`}
+                            className={`${isActiveRunStatus(lane.run.status) ? "min-h-48 " : ""}max-h-80 flex-1 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-[12px] leading-relaxed`}
                           >
                             {lane.logs.length === 0 ? (
                               <div style={{ color: "var(--terminal-muted)" }}>

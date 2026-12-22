@@ -1,10 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   formatBootDurationSeconds,
+  formatFailureClassLabel,
+  formatProviderStatusLabel,
+  formatSeconds,
   formatSessionSandboxRef,
-  getApplyFallbackDisabledReason,
   getRaceProviderDisabledReason,
-  submitFormOnModEnter,
+  MAX_RACE_PROVIDERS,
 } from "./runDisplay";
 
 describe("formatSessionSandboxRef", () => {
@@ -35,55 +37,34 @@ describe("formatBootDurationSeconds", () => {
   });
 });
 
-describe("getApplyFallbackDisabledReason", () => {
-  it("returns No changes when valid and unedited", () => {
-    expect(
-      getApplyFallbackDisabledReason({
-        saving: false,
-        isValid: true,
-        isEdited: false,
-        minMs: 1500,
-        maxMs: 30000,
-      }),
-    ).toBe("No changes");
+describe("formatSeconds", () => {
+  it("keeps one decimal by default and trims a whole-second .0 on request", () => {
+    expect(formatSeconds(1962)).toBe("2.0 s");
+    expect(formatSeconds(2000, { trimZero: true })).toBe("2 s");
+    expect(formatSeconds(1500, { trimZero: true })).toBe("1.5 s");
   });
+});
 
-  it("returns range guidance when invalid", () => {
-    expect(
-      getApplyFallbackDisabledReason({
-        saving: false,
-        isValid: false,
-        isEdited: true,
-        minMs: 1500,
-        maxMs: 30000,
-      }),
-    ).toBe("Enter 1500 to 30000 ms");
+describe("formatFailureClassLabel", () => {
+  it("maps every failure class to plain wording", () => {
+    expect(formatFailureClassLabel("command")).toBe("Command failed");
+    expect(formatFailureClassLabel("setup")).toBe("Setup failed");
+    expect(formatFailureClassLabel("infra")).toBe("Provider failure");
   });
+});
 
-  it("returns null when enabled or saving", () => {
-    expect(
-      getApplyFallbackDisabledReason({
-        saving: false,
-        isValid: true,
-        isEdited: true,
-        minMs: 1500,
-        maxMs: 30000,
-      }),
-    ).toBeNull();
-    expect(
-      getApplyFallbackDisabledReason({
-        saving: true,
-        isValid: true,
-        isEdited: false,
-        minMs: 1500,
-        maxMs: 30000,
-      }),
-    ).toBeNull();
+describe("formatProviderStatusLabel", () => {
+  it("maps every Provider status to a readable label", () => {
+    expect(formatProviderStatusLabel("healthy")).toBe("Healthy");
+    expect(formatProviderStatusLabel("degraded")).toBe("Degraded");
+    expect(formatProviderStatusLabel("cooldown")).toBe("Cooldown");
+    expect(formatProviderStatusLabel("unconfigured")).toBe("Unconfigured");
   });
 });
 
 describe("getRaceProviderDisabledReason", () => {
   it("explains the 4-provider limit for unselected chips", () => {
+    expect(MAX_RACE_PROVIDERS).toBe(4);
     expect(
       getRaceProviderDisabledReason({
         isUnconfigured: false,
@@ -135,57 +116,5 @@ describe("getRaceProviderDisabledReason", () => {
         selectedCount: 2,
       }),
     ).toBe("no large size");
-  });
-});
-
-describe("submitFormOnModEnter", () => {
-  it("submits on Ctrl+Enter and Cmd+Enter", () => {
-    for (const mods of [
-      { ctrlKey: true, metaKey: false },
-      { ctrlKey: false, metaKey: true },
-    ]) {
-      const preventDefault = vi.fn();
-      const requestSubmit = vi.fn();
-      const handled = submitFormOnModEnter({
-        ...mods,
-        key: "Enter",
-        preventDefault,
-        currentTarget: {
-          form: { requestSubmit } as unknown as HTMLFormElement,
-        },
-      });
-      expect(handled).toBe(true);
-      expect(preventDefault).toHaveBeenCalledOnce();
-      expect(requestSubmit).toHaveBeenCalledOnce();
-    }
-  });
-
-  it("ignores plain Enter and non-Enter modified keys", () => {
-    const preventDefault = vi.fn();
-    const requestSubmit = vi.fn();
-    expect(
-      submitFormOnModEnter({
-        ctrlKey: false,
-        metaKey: false,
-        key: "Enter",
-        preventDefault,
-        currentTarget: {
-          form: { requestSubmit } as unknown as HTMLFormElement,
-        },
-      }),
-    ).toBe(false);
-    expect(
-      submitFormOnModEnter({
-        ctrlKey: true,
-        metaKey: false,
-        key: "k",
-        preventDefault,
-        currentTarget: {
-          form: { requestSubmit } as unknown as HTMLFormElement,
-        },
-      }),
-    ).toBe(false);
-    expect(preventDefault).not.toHaveBeenCalled();
-    expect(requestSubmit).not.toHaveBeenCalled();
   });
 });

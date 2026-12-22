@@ -145,30 +145,59 @@ export function formatSessionSandboxRef(
     : "No sandbox created";
 }
 
-/** Format a boot duration in seconds (for example 1962 -> "~2.0 s boot"). */
-export function formatBootDurationSeconds(bootMs: number): string {
-  return `~${(bootMs / 1000).toFixed(1)} s boot`;
+/**
+ * Format milliseconds as seconds with one decimal (for example 1962 -> "2.0 s").
+ * With `trimZero`, whole seconds drop the ".0" (2000 -> "2 s").
+ */
+export function formatSeconds(
+  ms: number,
+  options?: { trimZero?: boolean },
+): string {
+  const fixed = (ms / 1000).toFixed(1);
+  const value = options?.trimZero ? fixed.replace(/\.0$/, "") : fixed;
+  return `${value} s`;
 }
 
-/** Explain why the Routing Policy fallback Apply button is disabled, or null when enabled. */
-export function getApplyFallbackDisabledReason(args: {
-  saving: boolean;
-  isValid: boolean;
-  isEdited: boolean;
-  minMs: number;
-  maxMs: number;
-}): string | null {
-  if (args.saving) {
-    return null;
-  }
-  if (!args.isValid) {
-    return `Enter ${args.minMs} to ${args.maxMs} ms`;
-  }
-  if (!args.isEdited) {
-    return "No changes";
-  }
-  return null;
+/** Format a boot duration in seconds (for example 1962 -> "~2.0 s boot"). */
+export function formatBootDurationSeconds(bootMs: number): string {
+  return `~${formatSeconds(bootMs)} boot`;
 }
+
+/** Plain label for a Run, Attempt or Session failure class. */
+export function formatFailureClassLabel(
+  failureClass: NonNullable<Doc<"runs">["failureClass"]>,
+): string {
+  switch (failureClass) {
+    case "command":
+      return "Command failed";
+    case "setup":
+      return "Setup failed";
+    case "infra":
+      return "Provider failure";
+  }
+}
+
+/** Readable label for a Provider health status. */
+export function formatProviderStatusLabel(
+  status: Doc<"providers">["status"],
+): string {
+  switch (status) {
+    case "healthy":
+      return "Healthy";
+    case "degraded":
+      return "Degraded";
+    case "cooldown":
+      return "Cooldown";
+    case "unconfigured":
+      return "Unconfigured";
+  }
+}
+
+/** Fewest Providers a Race can run on. */
+export const MIN_RACE_PROVIDERS = 2;
+
+/** Most Providers a Race can run on. */
+export const MAX_RACE_PROVIDERS = 4;
 
 /** Explain why a Race Provider chip is disabled, or null when toggleable. */
 export function getRaceProviderDisabledReason(args: {
@@ -177,7 +206,6 @@ export function getRaceProviderDisabledReason(args: {
   sizeBlockReason: string | null;
   isSelected: boolean;
   selectedCount: number;
-  maxProviders?: number;
 }): string | null {
   if (args.isUnconfigured) {
     return "Unconfigured";
@@ -188,27 +216,10 @@ export function getRaceProviderDisabledReason(args: {
   if (args.sizeBlockReason !== null) {
     return args.sizeBlockReason;
   }
-  const maxProviders = args.maxProviders ?? 4;
-  if (!args.isSelected && args.selectedCount >= maxProviders) {
-    return `${maxProviders} of ${maxProviders} selected`;
+  if (!args.isSelected && args.selectedCount >= MAX_RACE_PROVIDERS) {
+    return `${MAX_RACE_PROVIDERS} of ${MAX_RACE_PROVIDERS} selected`;
   }
   return null;
-}
-
-/** Submit the enclosing command form when the user presses Ctrl+Enter or Cmd+Enter. */
-export function submitFormOnModEnter(event: {
-  metaKey: boolean;
-  ctrlKey: boolean;
-  key: string;
-  preventDefault: () => void;
-  currentTarget: { form: HTMLFormElement | null };
-}): boolean {
-  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-    event.preventDefault();
-    event.currentTarget.form?.requestSubmit();
-    return true;
-  }
-  return false;
 }
 
 /** Format remaining milliseconds as a readable TTL countdown string. */

@@ -117,7 +117,7 @@ export function formatProviderSizeDetails(
   const high = `${last.vcpu}/${last.memoryGb}`;
   const range = low === high ? low : `${low} to ${high}`;
   const def = descriptor.sizeTable.default;
-  return `Sandbox Sizes: ${range} vCPU/GB. Default: ${def.vcpu} vCPU / ${def.memoryGb} GB.`;
+  return `Sizes: ${range} vCPU/GB. Default: ${def.vcpu} vCPU / ${def.memoryGb} GB.`;
 }
 
 /**

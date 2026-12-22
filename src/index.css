@@ -844,6 +844,12 @@
   padding: 0.75rem 1rem;
 }
 
+/* One-line panel heads (Race lanes). This rule is unlayered like `.core-panel-head`, so a Tailwind `flex-nowrap` utility can't override it. */
+.core-panel-head[data-nowrap] {
+  flex-wrap: nowrap;
+  gap: 0.5rem;
+}
+
 .core-panel-title {
   margin: 0;
   font-family: var(--font-mono);
@@ -993,6 +999,13 @@
   opacity: 0.82;
 }
 
+/* Compact chips for tight rows (the 3 fault chips in a 5-across fleet card). Height stays 36px (44px on mobile). */
+.core-chip-btn[data-size="sm"] {
+  gap: 0.25rem;
+  padding: 0 0.5rem;
+  font-size: 12px;
+}
+
 .core-chip-btn[aria-pressed="true"] {
   color: var(--core-accent);
   border-color: var(--core-segment-active-border);
@@ -1015,6 +1028,7 @@
   outline-offset: 2px;
 }
 
+/* 640px matches Tailwind `sm`, which components use for the same tap-target switch (`min-h-11 sm:min-h-9`). Layout switches (fleet cards, console order) use Tailwind `md` (768px). */
 @media (max-width: 640px) {
   .core-term-btn,
   .core-chip-btn,

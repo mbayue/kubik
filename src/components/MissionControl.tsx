@@ -18,9 +18,14 @@ import {
   type SessionByokCredentials,
 } from "@/lib/byok";
 import { useOwnerSecret } from "@/lib/owner";
-import { formatPolicyLabel } from "@/lib/routingLabels";
+import {
+  formatPolicyLabel,
+  formatProviderName,
+  formatRunProviderLabel,
+} from "@/lib/routingLabels";
 import {
   formatCountdownMs,
+  formatFailureClassLabel,
   formatSessionSandboxRef,
   formatSessionStatusLabel,
   formatUsd,
@@ -585,9 +590,9 @@ export function MissionControl({
                                   : "font-semibold"
                               }
                             >
-                              {run.selectedProvider ??
-                                run.pinnedProvider ??
-                                "auto"}
+                              {formatRunProviderLabel(
+                                run.selectedProvider ?? run.pinnedProvider,
+                              )}
                             </span>
                             {run.source === "sdk" && (
                               <Badge variant="secondary">SDK</Badge>
@@ -614,7 +619,7 @@ export function MissionControl({
                           $ {run.command}
                         </div>
 
-                        <div className="tabular-nums flex w-full items-center justify-between font-mono text-[11px] text-[var(--core-mute)]">
+                        <div className="tabular-nums flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-0.5 font-mono text-[11px] text-[var(--core-mute)]">
                           <span>
                             Boot {run.bootMs}ms · Exec {run.execMs}ms · Total{" "}
                             {run.bootMs + run.execMs}ms
@@ -713,7 +718,7 @@ export function MissionControl({
                     )}
                     {runDetail.run.failureClass && (
                       <Badge variant="destructive">
-                        {runDetail.run.failureClass} failure
+                        {formatFailureClassLabel(runDetail.run.failureClass)}
                       </Badge>
                     )}
                   </div>
@@ -760,7 +765,7 @@ export function MissionControl({
                                   <span>
                                     Attempt #{attempt.attemptNumber}:{" "}
                                     <strong className="text-[var(--core-fg)]">
-                                      {attempt.providerId}
+                                      {formatProviderName(attempt.providerId)}
                                     </strong>
                                   </span>
                                   {showAttemptStatus && (
@@ -775,7 +780,9 @@ export function MissionControl({
                                   )}
                                   {attempt.failureClass && (
                                     <Badge variant="destructive">
-                                      {attempt.failureClass}
+                                      {formatFailureClassLabel(
+                                        attempt.failureClass,
+                                      )}
                                     </Badge>
                                   )}
                                 </span>
@@ -836,7 +843,7 @@ export function MissionControl({
                       role="log"
                       aria-live="off"
                       aria-label="Streaming terminal logs"
-                      className={`log-stream-container ${isActiveRunStatus(runDetail.run.status) ? "min-h-56 " : ""}max-h-96 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-[12px] leading-relaxed`}
+                      className={`${isActiveRunStatus(runDetail.run.status) ? "min-h-56 " : ""}max-h-96 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-[12px] leading-relaxed`}
                     >
                       {runDetail.logs.length === 0 ? (
                         <div style={{ color: "var(--terminal-muted)" }}>
@@ -925,9 +932,9 @@ export function MissionControl({
                                   : "font-semibold"
                               }
                             >
-                              {sess.selectedProvider ??
-                                sess.pinnedProvider ??
-                                "auto"}
+                              {formatRunProviderLabel(
+                                sess.selectedProvider ?? sess.pinnedProvider,
+                              )}
                             </span>
                             {sess.source === "sdk" && (
                               <Badge variant="secondary">SDK</Badge>
@@ -965,7 +972,7 @@ export function MissionControl({
                           )}
                         </div>
 
-                        <div className="tabular-nums flex w-full items-center justify-between font-mono text-[11px] text-[var(--core-mute)]">
+                        <div className="tabular-nums flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-0.5 font-mono text-[11px] text-[var(--core-mute)]">
                           <span>
                             {active ? (
                               <SessionCountdown
@@ -1100,7 +1107,9 @@ export function MissionControl({
                       )}
                       {sessionDetail.session.failureClass && (
                         <Badge variant="destructive">
-                          {sessionDetail.session.failureClass} failure
+                          {formatFailureClassLabel(
+                            sessionDetail.session.failureClass,
+                          )}
                         </Badge>
                       )}
                     </div>
@@ -1211,7 +1220,7 @@ export function MissionControl({
                       role="log"
                       aria-live="off"
                       aria-label="Session terminal logs"
-                      className={`log-stream-container ${isActiveSessionStatus(sessionDetail.session.status) ? "min-h-48 " : ""}max-h-80 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-[12px] leading-relaxed`}
+                      className={`${isActiveSessionStatus(sessionDetail.session.status) ? "min-h-48 " : ""}max-h-80 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-[12px] leading-relaxed`}
                     >
                       {sessionDetail.logs.length === 0 ? (
                         <div style={{ color: "var(--terminal-muted)" }}>

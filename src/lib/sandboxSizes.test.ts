@@ -101,19 +101,19 @@ describe("Provider size ranges", () => {
 
   it("puts exact vCPU/GB ranges in tooltip details without en dashes", () => {
     expect(formatProviderSizeDetails("luxor")).toBe(
-      "Sandbox Sizes: 1/2 to 8/16 vCPU/GB. Default: 1 vCPU / 1 GB.",
+      "Sizes: 1/2 to 8/16 vCPU/GB. Default: 1 vCPU / 1 GB.",
     );
     expect(formatProviderSizeDetails("boxd")).toBe(
-      "Sandbox Sizes: 1/4 to 8/32 vCPU/GB. Default: 2 vCPU / 8 GB.",
+      "Sizes: 1/4 to 8/32 vCPU/GB. Default: 2 vCPU / 8 GB.",
     );
     expect(formatProviderSizeDetails("daytona")).toBe(
-      "Sandbox Sizes: 2/4 to 4/8 vCPU/GB. Default: 1 vCPU / 1 GB.",
+      "Sizes: 2/4 to 4/8 vCPU/GB. Default: 1 vCPU / 1 GB.",
     );
     expect(formatProviderSizeDetails("blaxel")).toBe(
-      "Sandbox Sizes: 1/2 to 2/4 vCPU/GB. Default: 1 vCPU / 2 GB.",
+      "Sizes: 1/2 to 2/4 vCPU/GB. Default: 1 vCPU / 2 GB.",
     );
     expect(formatProviderSizeDetails("instabox")).toBe(
-      "Sandbox Sizes: 4/8 vCPU/GB. Default: 4 vCPU / 8 GB.",
+      "Sizes: 4/8 vCPU/GB. Default: 4 vCPU / 8 GB.",
     );
   });
 });

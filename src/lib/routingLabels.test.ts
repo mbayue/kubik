@@ -3,6 +3,8 @@ import {
   formatBootStallFallback,
   formatPolicyLabel,
   formatProviderName,
+  formatRunProviderLabel,
+  getApplyFallbackDisabledReason,
 } from "./routingLabels";
 
 describe("formatPolicyLabel", () => {
@@ -28,6 +30,7 @@ describe("formatPolicyLabel", () => {
     );
     expect(formatPolicyLabel("pinned:")).toBe("Pinned");
     expect(formatPolicyLabel("custom_policy")).toBe("custom_policy");
+    expect(formatPolicyLabel("toString")).toBe("toString");
   });
 });
 
@@ -39,12 +42,59 @@ describe("formatProviderName", () => {
   });
 });
 
+describe("formatRunProviderLabel", () => {
+  it("shows the Provider name, or Auto before routing picks one", () => {
+    expect(formatRunProviderLabel("blaxel")).toBe("Blaxel");
+    expect(formatRunProviderLabel(null)).toBe("Auto");
+    expect(formatRunProviderLabel(undefined)).toBe("Auto");
+  });
+});
+
 describe("formatBootStallFallback", () => {
   it("formats whole and fractional second delays with shared wording", () => {
     expect(formatBootStallFallback(2000)).toBe("fail over after 2 s");
     expect(formatBootStallFallback(1500)).toBe("fail over after 1.5 s");
-    expect(formatBootStallFallback(2000, { capitalize: true })).toBe(
-      "Fail over after 2 s",
-    );
+  });
+});
+
+describe("getApplyFallbackDisabledReason", () => {
+  const base = { saving: false, minMs: 1500, maxMs: 30000 };
+
+  it("returns No changes when valid and unedited", () => {
+    expect(
+      getApplyFallbackDisabledReason({
+        ...base,
+        isValid: true,
+        isEdited: false,
+      }),
+    ).toBe("No changes");
+  });
+
+  it("returns range guidance when invalid", () => {
+    expect(
+      getApplyFallbackDisabledReason({
+        ...base,
+        isValid: false,
+        isEdited: true,
+      }),
+    ).toBe("Enter 1500 to 30000 ms");
+  });
+
+  it("returns null when enabled or saving", () => {
+    expect(
+      getApplyFallbackDisabledReason({
+        ...base,
+        isValid: true,
+        isEdited: true,
+      }),
+    ).toBeNull();
+    expect(
+      getApplyFallbackDisabledReason({
+        ...base,
+        saving: true,
+        isValid: true,
+        isEdited: false,
+      }),
+    ).toBeNull();
   });
 });

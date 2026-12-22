@@ -12,11 +12,9 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { COMMAND_PRESETS, type PresetRuntime } from "@/lib/presets";
-import { formatPolicyLabel } from "@/lib/routingLabels";
-import {
-  formatBootDurationSeconds,
-  submitFormOnModEnter,
-} from "@/lib/runDisplay";
+import { submitFormOnModEnter } from "@/lib/keyboard";
+import { formatPolicyLabel, type RoutingStrategy } from "@/lib/routingLabels";
+import { formatBootDurationSeconds } from "@/lib/runDisplay";
 import {
   buildRunSizeItems,
   formatResources,
@@ -31,7 +29,7 @@ export type ProviderSelection = "auto" | ProviderId;
 export interface RoutePreviewView {
   providerId: ProviderId | null;
   providerName: string | null;
-  strategy: "fastest" | "cheapest" | "failover_chain" | "pinned";
+  strategy: RoutingStrategy | "pinned";
   size?: SandboxSize;
   resources: { vcpu: number; memoryGb: number } | null;
   estimatedCostUsd: number;
@@ -43,7 +41,7 @@ export interface RoutePreviewView {
 
 interface QuickRunBarProps {
   providers: Doc<"providers">[] | undefined;
-  activePolicyStrategy?: "fastest" | "cheapest" | "failover_chain";
+  activePolicyStrategy?: RoutingStrategy;
   selectedTarget: ProviderSelection;
   onSelectTarget: (target: ProviderSelection) => void;
   selectedSize: SizeChoice;

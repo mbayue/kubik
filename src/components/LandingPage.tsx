@@ -49,6 +49,8 @@ import {
 import {
   formatBootStallFallback,
   formatPolicyLabel,
+  formatProviderName,
+  type RoutingStrategy,
 } from "@/lib/routingLabels";
 import {
   formatUsd,
@@ -57,10 +59,11 @@ import {
   isActiveRunStatus,
   isByokTarget,
   logStreamColor,
+  formatProviderStatusLabel,
   providerStatusColor,
-  submitFormOnModEnter,
   terminalStatusColor,
 } from "@/lib/runDisplay";
+import { submitFormOnModEnter } from "@/lib/keyboard";
 import {
   buildRunSizeItems,
   formatSubmitError,
@@ -76,8 +79,6 @@ const LandingRunOptionsPanel = lazy(() =>
     default: module.LandingRunOptionsPanel,
   })),
 );
-
-type RoutingStrategy = "fastest" | "cheapest" | "failover_chain";
 
 export interface LandingPageProps {
   theme: KubikTheme;
@@ -536,7 +537,9 @@ const result = await kubik.run({
   const heroFootStatus = useMemo(() => {
     const parts: string[] = [];
     if (byokProviders.length > 0) {
-      parts.push(`BYOK active (${byokProviders.join(", ")})`);
+      parts.push(
+        `BYOK active (${byokProviders.map(formatProviderName).join(", ")})`,
+      );
     } else {
       parts.push(
         configuredCount > 0
@@ -954,7 +957,7 @@ const result = await kubik.run({
                     </div>
                   )}
 
-                  <div className="log-stream-container min-h-28 max-h-48 overflow-y-auto overscroll-contain px-3.5 py-2.5 font-mono text-[12px] leading-relaxed">
+                  <div className="min-h-28 max-h-48 overflow-y-auto overscroll-contain px-3.5 py-2.5 font-mono text-[12px] leading-relaxed">
                     {runs === undefined ? (
                       <div className="flex flex-col gap-2">
                         <Skeleton className="h-3.5 w-3/4 bg-white/15" />
@@ -1202,8 +1205,8 @@ const result = await kubik.run({
                           {hasByok
                             ? provider.status === "unconfigured"
                               ? "Ready (BYOK)"
-                              : `${provider.status} (BYOK)`
-                            : provider.status}
+                              : `${formatProviderStatusLabel(provider.status)} (BYOK)`
+                            : formatProviderStatusLabel(provider.status)}
                         </span>
                       </div>
                     </div>
@@ -1341,10 +1344,16 @@ const result = await kubik.run({
                   </span>
                   <div className="flex flex-wrap items-center gap-3 text-[var(--core-fg)]">
                     {latestRace.fastestProviderId && (
-                      <span>Fastest: {latestRace.fastestProviderId}</span>
+                      <span>
+                        Fastest:{" "}
+                        {formatProviderName(latestRace.fastestProviderId)}
+                      </span>
                     )}
                     {latestRace.cheapestProviderId && (
-                      <span>Cheapest: {latestRace.cheapestProviderId}</span>
+                      <span>
+                        Cheapest:{" "}
+                        {formatProviderName(latestRace.cheapestProviderId)}
+                      </span>
                     )}
                   </div>
                 </>

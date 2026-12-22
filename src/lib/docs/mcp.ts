@@ -311,7 +311,7 @@ npx cf deploy
               [
                 "Sessions & Commands (9)",
                 "kubik_create_session, kubik_list_sessions, kubik_get_session, kubik_renew_session_ttl, kubik_close_session, kubik_exec_session, kubik_start_session_command, kubik_get_session_command, kubik_kill_session_command",
-                "Stateful 1h+ Sessions with optional size, <= 300s foreground exec, detached Session Commands, TTL renewal (default max 14400s, hard ceiling 86400s), and settlement",
+                "Stateful Sessions with optional size, <= 300s foreground exec, detached Session Commands, TTL renewal (default max 14400s, hard ceiling 86400s), and settlement",
               ],
               [
                 "Inline Files (2)",

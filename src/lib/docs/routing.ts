@@ -135,7 +135,7 @@ export function getRoutingDocPage(): DocPage {
       },
       {
         id: "cooldowns-and-faults",
-        title: "Cooldown isolation & $0 pre-call fault injection",
+        title: "Cooldown isolation & test failover (no sandbox cost)",
         blocks: [
           {
             kind: "bullets",
@@ -153,7 +153,7 @@ export function getRoutingDocPage(): DocPage {
                 text: "Manual cooldown clearing is restricted to internalResetProviderCooldown via Convex CLI; public browsers display live remaining cooldown countdowns only.",
               },
               {
-                label: "$0 pre-call fault injection",
+                label: "Test failover (no sandbox cost)",
                 text: "Per-workspace providerFaults (forceBootError, forceSlowBoot 3500ms) fire before any remote SDK billable call so failover can be rehearsed locally at zero cost.",
               },
             ],

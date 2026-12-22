@@ -1,15 +1,20 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { ChevronDownIcon } from "lucide-react";
 import type { Doc } from "../../convex/_generated/dataModel";
 import { EmptyState, ProviderFleetSkeleton } from "@/components/AsyncStates";
-import { providerStatusColor } from "@/lib/runDisplay";
+import {
+  formatProviderStatusLabel,
+  providerStatusColor,
+} from "@/lib/runDisplay";
 import {
   formatProviderSizeDetails,
   formatProviderSizeRange,
+  formatResources,
 } from "@/lib/sandboxSizes";
 
 type ProviderId = Doc<"providers">["providerId"];
 type FaultMode = Doc<"providers">["faultMode"];
+type ProviderStatus = Doc<"providers">["status"];
 
 export interface ProviderFleetStripProps {
   providers: Doc<"providers">[] | undefined;
@@ -27,6 +32,69 @@ const FAULT_OPTIONS: ReadonlyArray<{ mode: FaultMode; label: string }> = [
   { mode: "forceSlowBoot", label: "Slow boot" },
 ];
 
+/** A Provider unlocked by the visitor's BYOK key shows as healthy even when shared keys are unconfigured. */
+function getDisplayStatus(
+  provider: Doc<"providers">,
+  byokProviders: ProviderId[] | undefined,
+): ProviderStatus {
+  const isByok = Boolean(byokProviders?.includes(provider.providerId));
+  return isByok && provider.status === "unconfigured"
+    ? "healthy"
+    : provider.status;
+}
+
+interface FaultModeGroupProps {
+  providerName: string;
+  faultMode: FaultMode;
+  pending: boolean;
+  descriptionId: string;
+  /** Compact chips stay on one row inside a 5-across desktop fleet card. */
+  compact?: boolean;
+  onSelect: (mode: FaultMode) => void;
+}
+
+/** Normal / Boot error / Slow boot chips for one Provider, shared by the desktop cards and the mobile disclosure. */
+function FaultModeGroup({
+  providerName,
+  faultMode,
+  pending,
+  descriptionId,
+  compact = false,
+  onSelect,
+}: FaultModeGroupProps) {
+  return (
+    <div
+      role="group"
+      aria-label={`Test failover for ${providerName}`}
+      aria-describedby={descriptionId}
+      aria-busy={pending}
+      className={compact ? "flex flex-nowrap gap-1" : "flex flex-wrap gap-1.5"}
+    >
+      {FAULT_OPTIONS.map((option) => {
+        const active = faultMode === option.mode;
+        return (
+          <button
+            key={option.mode}
+            type="button"
+            className="core-chip-btn whitespace-nowrap"
+            data-size={compact ? "sm" : undefined}
+            data-tone={option.mode === "none" ? undefined : "danger"}
+            aria-pressed={active}
+            disabled={pending}
+            onClick={() => {
+              if (!active) {
+                onSelect(option.mode);
+              }
+            }}
+          >
+            {option.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function ProviderFleetStrip({
   providers,
   byokProviders,
@@ -35,6 +103,8 @@ export function ProviderFleetStrip({
 }: ProviderFleetStripProps) {
   const hasCooldown =
     providers?.some((provider) => provider.inCooldown) ?? false;
+  const failoverPanelId = useId();
+  const failoverDescriptionId = useId();
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [pendingFaultId, setPendingFaultId] = useState<ProviderId | null>(null);
   const [mobileFailoverOpen, setMobileFailoverOpen] = useState(false);
@@ -110,14 +180,11 @@ export function ProviderFleetStrip({
   const activeFaultCount = providers.filter(
     (provider) => provider.faultMode !== "none",
   ).length;
-  const failoverProviders = providers.filter((provider) => {
-    const isByok = Boolean(byokProviders?.includes(provider.providerId));
-    const displayStatus =
-      isByok && provider.status === "unconfigured"
-        ? "healthy"
-        : provider.status;
-    return displayStatus !== "unconfigured" || provider.faultMode !== "none";
-  });
+  const failoverProviders = providers.filter(
+    (provider) =>
+      getDisplayStatus(provider, byokProviders) !== "unconfigured" ||
+      provider.faultMode !== "none",
+  );
 
   return (
     <section aria-label="Provider fleet" className="core-panel">
@@ -127,14 +194,15 @@ export function ProviderFleetStrip({
           {configuredCount}/{providers.length} providers ready
         </span>
       </div>
+      <span id={failoverDescriptionId} className="sr-only">
+        No sandbox cost.
+      </span>
 
+      {/* md (768px) is the console's mobile layout breakpoint, matching MissionControl's order-* switch. The 44px tap-target rule in index.css follows sm (640px). */}
       <div className="-mr-px -mb-px grid grid-cols-1 md:grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))]">
         {providers.map((provider) => {
           const isByok = Boolean(byokProviders?.includes(provider.providerId));
-          const displayStatus: Doc<"providers">["status"] =
-            isByok && provider.status === "unconfigured"
-              ? "healthy"
-              : provider.status;
+          const displayStatus = getDisplayStatus(provider, byokProviders);
           const remainingSeconds =
             provider.inCooldown && provider.cooldownUntil !== null
               ? Math.max(0, Math.ceil((provider.cooldownUntil - nowMs) / 1000))
@@ -166,10 +234,10 @@ export function ProviderFleetStrip({
                   </span>
                 </div>
                 <span
-                  className="shrink-0 font-mono text-[12px] font-semibold capitalize"
+                  className="shrink-0 font-mono text-[12px] font-semibold"
                   style={{ color: providerStatusColor(displayStatus) }}
                 >
-                  {displayStatus}
+                  {formatProviderStatusLabel(displayStatus)}
                 </span>
               </div>
 
@@ -183,7 +251,7 @@ export function ProviderFleetStrip({
                 <span
                   title={
                     formatProviderSizeDetails(provider.providerId) ??
-                    `Default: ${provider.defaultVcpu} vCPU / ${provider.defaultMemoryGb} GB.`
+                    `Default: ${formatResources({ vcpu: provider.defaultVcpu, memoryGb: provider.defaultMemoryGb })}.`
                   }
                 >
                   {formatProviderSizeRange(provider.providerId) ??
@@ -213,42 +281,22 @@ export function ProviderFleetStrip({
               {(displayStatus !== "unconfigured" ||
                 provider.faultMode !== "none") && (
                 <div className="mt-auto hidden flex-col gap-2 border-t border-[var(--core-line)] pt-2.5 md:flex">
-                  <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">
-                    Test failover (no sandbox cost)
-                  </span>
-                  <div
-                    role="group"
-                    aria-label={`Test failover for ${provider.name}`}
-                    aria-busy={isFaultPending}
-                    className="flex flex-wrap gap-1.5"
+                  <span
+                    className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase"
+                    title="No sandbox cost"
                   >
-                    {FAULT_OPTIONS.map((option) => {
-                      const active = provider.faultMode === option.mode;
-                      return (
-                        <button
-                          key={option.mode}
-                          type="button"
-                          className="core-chip-btn"
-                          data-tone={
-                            option.mode === "none" ? undefined : "danger"
-                          }
-                          aria-pressed={active}
-                          aria-label={`Set ${provider.name} fault mode to ${option.label}`}
-                          disabled={isFaultPending}
-                          onClick={() => {
-                            if (!active) {
-                              void handleToggleFault(
-                                provider.providerId,
-                                option.mode,
-                              );
-                            }
-                          }}
-                        >
-                          {option.label}
-                        </button>
-                      );
-                    })}
-                  </div>
+                    Test failover
+                  </span>
+                  <FaultModeGroup
+                    providerName={provider.name}
+                    faultMode={provider.faultMode}
+                    pending={isFaultPending}
+                    descriptionId={failoverDescriptionId}
+                    compact
+                    onSelect={(mode) => {
+                      void handleToggleFault(provider.providerId, mode);
+                    }}
+                  />
                 </div>
               )}
 
@@ -271,6 +319,7 @@ export function ProviderFleetStrip({
           <button
             type="button"
             aria-expanded={mobileFailoverOpen}
+            aria-controls={failoverPanelId}
             onClick={() => {
               setMobileFailoverOpen((open) => !open);
             }}
@@ -278,6 +327,9 @@ export function ProviderFleetStrip({
           >
             <span className="flex items-center gap-2">
               <span>Test failover</span>
+              <span className="text-[12px] font-normal text-[var(--core-mute)]">
+                (no sandbox cost)
+              </span>
               {activeFaultCount > 0 && (
                 <span
                   className="font-mono text-[12px] font-semibold"
@@ -295,56 +347,28 @@ export function ProviderFleetStrip({
             />
           </button>
 
-          {mobileFailoverOpen && (
-            <div className="divide-y divide-[var(--core-line)] border-t border-[var(--core-line)] px-3.5 pb-3">
-              {failoverProviders.map((provider) => {
-                const isFaultPending = pendingFaultId === provider.providerId;
-                return (
-                  <div
-                    key={provider._id}
-                    className="flex flex-col gap-2 py-2.5"
-                  >
-                    <span className="text-[13px] font-semibold text-[var(--core-fg)]">
-                      {provider.name}
-                    </span>
-                    <div
-                      role="group"
-                      aria-label={`Test failover for ${provider.name}`}
-                      aria-busy={isFaultPending}
-                      className="flex flex-wrap gap-1.5"
-                    >
-                      {FAULT_OPTIONS.map((option) => {
-                        const active = provider.faultMode === option.mode;
-                        return (
-                          <button
-                            key={option.mode}
-                            type="button"
-                            className="core-chip-btn"
-                            data-tone={
-                              option.mode === "none" ? undefined : "danger"
-                            }
-                            aria-pressed={active}
-                            aria-label={`Set ${provider.name} fault mode to ${option.label}`}
-                            disabled={isFaultPending}
-                            onClick={() => {
-                              if (!active) {
-                                void handleToggleFault(
-                                  provider.providerId,
-                                  option.mode,
-                                );
-                              }
-                            }}
-                          >
-                            {option.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
+          <div
+            id={failoverPanelId}
+            hidden={!mobileFailoverOpen}
+            className="divide-y divide-[var(--core-line)] border-t border-[var(--core-line)] px-3.5 pb-3"
+          >
+            {failoverProviders.map((provider) => (
+              <div key={provider._id} className="flex flex-col gap-2 py-2.5">
+                <span className="text-[13px] font-semibold text-[var(--core-fg)]">
+                  {provider.name}
+                </span>
+                <FaultModeGroup
+                  providerName={provider.name}
+                  faultMode={provider.faultMode}
+                  pending={pendingFaultId === provider.providerId}
+                  descriptionId={failoverDescriptionId}
+                  onSelect={(mode) => {
+                    void handleToggleFault(provider.providerId, mode);
+                  }}
+                />
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </section>
