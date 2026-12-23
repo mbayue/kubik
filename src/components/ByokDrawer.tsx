@@ -75,7 +75,10 @@ function ByokDrawerPanel({
         : null;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    firstInputRef.current?.focus();
+    const isFinePointer =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(pointer: fine)").matches;
+    (isFinePointer ? firstInputRef.current : dialogRef.current)?.focus();
 
     function getFocusableElements(): HTMLElement[] {
       const root = dialogRef.current;
@@ -148,6 +151,17 @@ function ByokDrawerPanel({
     luxorApiKey: luxorApiKey.trim() || undefined,
   };
   const draftActive = getActiveByokProviders(draftCreds);
+  const draftDirty = isByokDraftDirty(draftCreds, credentials);
+
+  useEffect(() => {
+    if (!draftDirty) return;
+    function handleBeforeUnload(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [draftDirty]);
   const hasAnyDraftOrSaved = Boolean(
     daytonaApiKey.trim() ||
     blaxelApiKey.trim() ||
@@ -243,7 +257,7 @@ function ByokDrawerPanel({
         tabIndex={-1}
         aria-modal="true"
         aria-labelledby="byok-drawer-title"
-        className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-[var(--core-line)] bg-[var(--core-surface)] text-[var(--core-fg)] shadow-xl outline-none"
+        className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-[var(--core-line)] bg-[var(--core-surface)] text-[var(--core-fg)] shadow-xl outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ring)]"
       >
         <div className="flex items-center justify-between gap-3 border-b border-[var(--core-line)] px-5 py-4">
           <div>
