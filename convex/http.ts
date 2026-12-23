@@ -224,7 +224,7 @@ function mapConvexErrorToResponse(err: unknown): Response {
         retryAfterMs !== undefined ? { retryAfterMs } : undefined,
       );
     case "provider_setup_error":
-      return errorResponse(502, code, message, false);
+      return errorResponse(422, code, message, false);
     case "all_providers_failed":
       return errorResponse(503, code, message, true);
     case "timeout":
@@ -1315,7 +1315,7 @@ http.route({
         bootResult.failureClass === "setup"
           ? "provider_setup_error"
           : "all_providers_failed";
-      const status = bootResult.failureClass === "setup" ? 502 : 503;
+      const status = bootResult.failureClass === "setup" ? 422 : 503;
       return errorResponse(
         status,
         errCode,

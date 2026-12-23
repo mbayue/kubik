@@ -525,7 +525,7 @@ describe("kubik-mcp server (redaction, bounds, hardening)", () => {
     expect(
       formatToolError(
         new SdkKubikError(
-          502,
+          422,
           "provider_setup_error",
           "Invalid provider token",
           false,

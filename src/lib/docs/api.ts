@@ -348,10 +348,10 @@ export function getApiDocPage(base: string): DocPage {
                 "Quota, concurrency, or budget limit hit; budget_exceeded also covers a shared-key Session's worst-case cost; inspect retryAfterMs",
               ],
               [
-                "502",
+                "422",
                 "provider_setup_error",
                 "false",
-                "Upstream provider rejected setup/auth configuration",
+                "Upstream provider rejected setup/auth configuration, or a Custom Image is missing required tools or failed verification",
               ],
               [
                 "503",

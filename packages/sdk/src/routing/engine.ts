@@ -344,6 +344,7 @@ export async function verifyImageSessionTools(options: {
     missing.length > 0
       ? `Custom image is missing required tools: ${missing.join(", ")}. Add them to the image or use another image.`
       : `Custom image could not be verified: ${failure}`,
+    failureClass === "setup" ? 422 : undefined,
   );
 }
 const MAX_IMAGE_REF_LENGTH = 512;

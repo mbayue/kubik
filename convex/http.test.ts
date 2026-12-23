@@ -436,7 +436,7 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
       },
       body: JSON.stringify({ provider: "luxor", ttlSeconds: 300 }),
     });
-    expect(res.status).toBe(502);
+    expect(res.status).toBe(422);
     const body = await res.json();
     expect(body.error.code).toBe("provider_setup_error");
     expect(body.error.message).toContain("InvalidAuthTokenError");

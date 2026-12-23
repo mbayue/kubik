@@ -2596,6 +2596,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
         kubik.sessions.create({ image: IMAGE }),
       );
       expect(err.code).toBe("provider_setup_error");
+      expect(err.status).toBe(422);
       expect(err.message).toContain("setsid, dd");
       expect(checkCommand).toContain("command -v");
       expect(daytonaKilled).toBe(1);
