@@ -7,7 +7,7 @@ import {
   type FormEvent,
 } from "react";
 import { ArrowUpRightIcon, CoinsIcon, TrophyIcon } from "lucide-react";
-import { useMutation, useQuery } from "convex/react";
+import { useConvex, useMutation, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
 import {
@@ -44,7 +44,6 @@ import {
   getRaceProviderDisabledReason,
   isActiveRunStatus,
   leaseStatusColor,
-  logStreamColor,
   MAX_RACE_PROVIDERS,
   MIN_RACE_PROVIDERS,
   runStatusColor,
@@ -57,7 +56,19 @@ import {
   sizeArgs,
   type SizeChoice,
 } from "@/lib/sandboxSizes";
+import {
+  readInitialSearch,
+  usePopStateSearch,
+  writeSearch,
+} from "@/lib/urlHistory";
+import {
+  parseRaceSearch,
+  raceSearchUpdates,
+  resolveSelection,
+} from "@/lib/urlState";
+import { useIdLookup } from "@/lib/useIdLookup";
 import { useStableQuery } from "@/lib/useStableQuery";
+import { LogPane } from "./LogPane";
 
 type ProviderId = Doc<"providers">["providerId"];
 type RaceStatus = "running" | "completed" | "failed";
@@ -114,7 +125,10 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
   const [manualProviders, setManualProviders] = useState<ProviderId[] | null>(
     null,
   );
-  const [manualRaceId, setManualRaceId] = useState<Id<"races"> | null>(null);
+  // Starts from a shared `/race?race=<id>` link, then follows clicks.
+  const [manualRaceId, setManualRaceId] = useState<Id<"races"> | null>(
+    () => parseRaceSearch(readInitialSearch()) as Id<"races"> | null,
+  );
   const [raceSize, setRaceSize] = useState<SizeChoice>("default");
   const raceSizeItems = buildSharedSizeItems();
   const raceSizeArg = sizeArgs(raceSize).size;
@@ -161,8 +175,37 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
       .slice(0, MAX_RACE_PROVIDERS);
   }, [configuredProviderIds, manualProviders]);
 
-  const activeRaceId: Id<"races"> | null =
-    manualRaceId ?? recentRaces?.[0]?.race._id ?? null;
+  // A Race id that is not in Recent races (an older shared link) is checked
+  // once with getRaceDetail; unknown or hidden ids fall back to the latest.
+  const convex = useConvex();
+  const raceFeedIds = useMemo(
+    () => recentRaces?.map((item) => item.race._id),
+    [recentRaces],
+  );
+  const raceLookup = useIdLookup(
+    manualRaceId,
+    manualRaceId !== null &&
+      raceFeedIds !== undefined &&
+      !raceFeedIds.includes(manualRaceId),
+    (id) =>
+      convex.query(api.races.getRaceDetail, {
+        raceId: id as Id<"races">,
+        ownerSecret,
+      }),
+  );
+  const raceSelection = resolveSelection(manualRaceId, raceFeedIds, raceLookup);
+  if (raceSelection.stale) setManualRaceId(null);
+  const activeRaceId = raceSelection.activeId;
+
+  // Keep `?race=` on the Race being shown (replace, so picks add no history).
+  useEffect(() => {
+    if (raceSelection.pending || raceSelection.stale) return;
+    writeSearch("race", raceSearchUpdates(activeRaceId), "replace");
+  }, [activeRaceId, raceSelection.pending, raceSelection.stale]);
+
+  usePopStateSearch("race", (search) => {
+    setManualRaceId(parseRaceSearch(search) as Id<"races"> | null);
+  });
 
   const {
     data: detail,
@@ -248,7 +291,9 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
       });
       setManualRaceId(nextRaceId);
     } catch (error) {
-      setErrorMessage(formatSubmitError(error, "Failed to launch race."));
+      setErrorMessage(
+        formatSubmitError(error, "Failed to launch race. Try again."),
+      );
     } finally {
       setSubmitting(false);
     }
@@ -279,7 +324,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
       setPromoteError(
         error instanceof Error
           ? error.message
-          : "Failed to promote race policy.",
+          : "Failed to promote race policy. Try again.",
       );
     } finally {
       setPromotingStrategy(null);
@@ -690,7 +735,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
       ) : null}
 
       <SectionErrorBoundary title="Race results unavailable">
-        {recentRaces === undefined || detailLoading ? (
+        {recentRaces === undefined || detailLoading || raceSelection.pending ? (
           <RaceLanesSkeleton />
         ) : activeRaceId === null ? (
           <section aria-label="Empty race state" className="core-panel">
@@ -705,7 +750,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
           <section aria-label="Missing race state" className="core-panel">
             <EmptyState
               title="Race unavailable"
-              description="Selected race record is no longer available."
+              description="Selected race record is no longer available. Pick another Race from Recent races."
             />
           </section>
         ) : (
@@ -901,7 +946,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
 
                         {lane.run.errorMessage && (
                           <p
-                            className="text-xs"
+                            className="text-xs break-words"
                             style={{ color: "var(--status-err)" }}
                           >
                             {lane.run.errorMessage}
@@ -924,38 +969,17 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                             </span>
                           </div>
 
-                          <div
-                            role="log"
-                            aria-live="off"
-                            aria-label={`${providerName} streaming logs`}
+                          <LogPane
+                            logs={lane.logs}
+                            ariaLabel={`${providerName} streaming logs`}
+                            rowGapClassName="gap-2.5"
                             className={`${isActiveRunStatus(lane.run.status) ? "min-h-48 " : ""}max-h-80 flex-1 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-[12px] leading-relaxed`}
-                          >
-                            {lane.logs.length === 0 ? (
+                            empty={
                               <div style={{ color: "var(--terminal-muted)" }}>
                                 Waiting for output…
                               </div>
-                            ) : (
-                              lane.logs.map((entry) => (
-                                <div
-                                  key={entry._id}
-                                  className="flex gap-2.5 py-0.5 break-words"
-                                  style={{
-                                    color: logStreamColor(entry.stream),
-                                  }}
-                                >
-                                  <span
-                                    className="shrink-0"
-                                    style={{ color: "var(--terminal-muted)" }}
-                                  >
-                                    [{entry.stream}]
-                                  </span>
-                                  <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
-                                    {entry.text}
-                                  </span>
-                                </div>
-                              ))
-                            )}
-                          </div>
+                            }
+                          />
                         </div>
                       </div>
                     </article>

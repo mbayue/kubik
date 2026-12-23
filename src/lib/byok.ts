@@ -143,6 +143,34 @@ export function clearSessionByok(): SessionByokCredentials {
   return {};
 }
 
+/** Every BYOK field. A field added to SessionByokCredentials fails typecheck until it is listed here. */
+const BYOK_FIELD_SET: Record<keyof SessionByokCredentials, true> = {
+  daytonaApiKey: true,
+  blaxelApiKey: true,
+  blaxelWorkspace: true,
+  instaboxApiKey: true,
+  boxdApiKey: true,
+  boxdRegion: true,
+  luxorApiKey: true,
+};
+
+export const BYOK_FIELDS = Object.keys(BYOK_FIELD_SET) as ReadonlyArray<
+  keyof SessionByokCredentials
+>;
+
+/**
+ * True when the drawer's typed keys differ from the saved ones, ignoring
+ * surrounding whitespace (saving trims it anyway).
+ */
+export function isByokDraftDirty(
+  draft: SessionByokCredentials,
+  saved: SessionByokCredentials,
+): boolean {
+  return BYOK_FIELDS.some(
+    (field) => (draft[field] ?? "").trim() !== (saved[field] ?? "").trim(),
+  );
+}
+
 export function getActiveByokProviders(
   creds: SessionByokCredentials,
 ): ByokProviderId[] {

@@ -89,7 +89,7 @@ function DocsNavPanel({
               onSearchChange("");
             }
           }}
-          placeholder="Filter guides & endpoints"
+          placeholder="Filter guides & endpoints…"
           aria-label="Filter documentation"
           className="min-h-11 bg-[var(--core-paper)] pr-12 pl-9 text-sm md:pr-9"
         />
@@ -417,7 +417,7 @@ export function DocsPage({
         return (
           <div
             key={blockKey}
-            role={isWarn ? "alert" : "note"}
+            role="note"
             className="rounded-[8px] border border-[var(--core-line)] bg-[var(--core-surface)] p-4"
             style={isWarn ? { borderColor: "var(--status-warn)" } : undefined}
           >
@@ -768,6 +768,7 @@ export function DocsPage({
                 <li key={sec.id}>
                   <a
                     href={`/docs/${activePage.slug}#${sec.id}`}
+                    aria-current={active ? "location" : undefined}
                     onClick={(event) => {
                       if (!isPlainLeftClick(event)) return;
                       event.preventDefault();

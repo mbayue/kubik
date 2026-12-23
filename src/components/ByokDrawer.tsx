@@ -4,6 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import {
   getActiveByokProviders,
+  isByokDraftDirty,
   type ByokProviderId,
   type SessionByokCredentials,
 } from "@/lib/byok";
@@ -40,7 +41,12 @@ function ByokDrawerPanel({
   const luxorKeyId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const firstInputRef = useRef<HTMLInputElement | null>(null);
-  const onCloseRef = useRef(onClose);
+  const discardPromptId = useId();
+  const [discardPrompt, setDiscardPrompt] = useState(false);
+  const focusBeforePromptRef = useRef<HTMLElement | null>(null);
+  const requestCloseRef = useRef<(source: "button" | "escape") => void>(() =>
+    onClose(),
+  );
 
   const [daytonaApiKey, setDaytonaApiKey] = useState(
     credentials.daytonaApiKey ?? "",
@@ -57,14 +63,10 @@ function ByokDrawerPanel({
   const [boxdApiKey, setBoxdApiKey] = useState(credentials.boxdApiKey ?? "");
   const [boxdRegion, setBoxdRegion] = useState(credentials.boxdRegion ?? "");
   const [luxorApiKey, setLuxorApiKey] = useState(credentials.luxorApiKey ?? "");
-  const clearConfirm = useConfirmWindow<true>({
+  const clearConfirm = useConfirmWindow<"clear">({
     resetMs: 5000,
     getFallbackFocus: () => firstInputRef.current,
   });
-
-  useEffect(() => {
-    onCloseRef.current = onClose;
-  }, [onClose]);
 
   useEffect(() => {
     const previousActive =
@@ -89,7 +91,7 @@ function ByokDrawerPanel({
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         event.preventDefault();
-        onCloseRef.current();
+        requestCloseRef.current("escape");
         return;
       }
       if (event.key !== "Tab") {
@@ -164,7 +166,51 @@ function ByokDrawerPanel({
     if (clearConfirm.pending !== null) {
       clearConfirm.cancel();
     }
+    if (discardPrompt) {
+      setDiscardPrompt(false);
+    }
   }
+
+  /**
+   * Close right away when nothing changed; otherwise ask before discarding
+   * typed keys. Pressing Close (or the backdrop) again while the prompt is
+   * open discards; Escape keeps editing.
+   */
+  function requestClose(source: "button" | "escape") {
+    if (discardPrompt) {
+      if (source === "escape") {
+        keepEditing();
+      } else {
+        onClose();
+      }
+      return;
+    }
+    if (!isByokDraftDirty(draftCreds, credentials)) {
+      onClose();
+      return;
+    }
+    focusBeforePromptRef.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    setDiscardPrompt(true);
+  }
+
+  function keepEditing() {
+    setDiscardPrompt(false);
+    const previous = focusBeforePromptRef.current;
+    focusBeforePromptRef.current = null;
+    if (previous && previous.isConnected) {
+      previous.focus();
+    } else {
+      firstInputRef.current?.focus();
+    }
+  }
+
+  // The Escape listener is registered once, so it reads the latest handler.
+  useEffect(() => {
+    requestCloseRef.current = requestClose;
+  });
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -187,7 +233,7 @@ function ByokDrawerPanel({
     <div className="fixed inset-0 z-50 flex justify-end">
       <div
         aria-hidden="true"
-        onClick={onClose}
+        onClick={() => requestClose("button")}
         className="fixed inset-0 bg-black/45 backdrop-blur-xs dark:bg-black/65"
       />
 
@@ -217,12 +263,46 @@ function ByokDrawerPanel({
             type="button"
             className="core-btn-secondary min-h-11 px-3 sm:min-h-10"
             aria-label="Close Provider keys (BYOK) drawer"
-            onClick={onClose}
+            onClick={() => requestClose("button")}
           >
             <XIcon className="h-4 w-4" aria-hidden="true" />
             <span>Close</span>
           </button>
         </div>
+
+        {discardPrompt && (
+          <div
+            role="group"
+            aria-labelledby={discardPromptId}
+            className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--core-line)] bg-[var(--core-paper)] px-5 py-3"
+          >
+            <p
+              id={discardPromptId}
+              className="text-[13px] font-medium text-[var(--core-fg)]"
+            >
+              Discard unsaved keys?
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                autoFocus
+                className="core-chip-btn min-h-11 sm:min-h-10"
+                onClick={keepEditing}
+              >
+                Keep editing
+              </button>
+              <button
+                type="button"
+                className="core-btn-secondary"
+                data-size="sm"
+                data-tone="danger"
+                onClick={onClose}
+              >
+                Discard
+              </button>
+            </div>
+          </div>
+        )}
 
         <form
           onSubmit={handleSubmit}
@@ -270,6 +350,7 @@ function ByokDrawerPanel({
                 <Input
                   ref={firstInputRef}
                   id={daytonaId}
+                  name="daytonaApiKey"
                   type="password"
                   autoComplete="off"
                   spellCheck={false}
@@ -295,6 +376,7 @@ function ByokDrawerPanel({
                   </label>
                   <Input
                     id={blaxelKeyId}
+                    name="blaxelApiKey"
                     type="password"
                     autoComplete="off"
                     spellCheck={false}
@@ -319,6 +401,7 @@ function ByokDrawerPanel({
                   </label>
                   <Input
                     id={blaxelWorkspaceId}
+                    name="blaxelWorkspace"
                     type="text"
                     autoComplete="off"
                     spellCheck={false}
@@ -326,22 +409,22 @@ function ByokDrawerPanel({
                     onChange={(event) => {
                       updateField(setBlaxelWorkspace, event.target.value);
                     }}
-                    placeholder="my-workspace"
+                    placeholder="my-workspace…"
                     className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
                   />
                 </div>
               </div>
 
-              {partialBlaxel && (
-                <p
-                  role="status"
-                  className="text-xs"
-                  style={{ color: "var(--status-warn)" }}
-                >
-                  Enter both BL_API_KEY and BL_WORKSPACE to unlock Blaxel BYOK
-                  runs.
-                </p>
-              )}
+              {/* Stays mounted so the hint is announced when it appears. */}
+              <p
+                role="status"
+                className={partialBlaxel ? "text-xs" : "sr-only"}
+                style={{ color: "var(--status-warn)" }}
+              >
+                {partialBlaxel
+                  ? "Enter both BL_API_KEY and BL_WORKSPACE to unlock Blaxel BYOK runs."
+                  : ""}
+              </p>
 
               <div className="flex flex-col gap-1.5 border-t border-[var(--core-line)] pt-4">
                 <label
@@ -355,6 +438,7 @@ function ByokDrawerPanel({
                 </label>
                 <Input
                   id={instaboxKeyId}
+                  name="instaboxApiKey"
                   type="password"
                   autoComplete="off"
                   spellCheck={false}
@@ -380,6 +464,7 @@ function ByokDrawerPanel({
                   </label>
                   <Input
                     id={boxdKeyId}
+                    name="boxdApiKey"
                     type="password"
                     autoComplete="off"
                     spellCheck={false}
@@ -404,6 +489,7 @@ function ByokDrawerPanel({
                   </label>
                   <Input
                     id={boxdRegionId}
+                    name="boxdRegion"
                     type="text"
                     autoComplete="off"
                     spellCheck={false}
@@ -411,7 +497,7 @@ function ByokDrawerPanel({
                     onChange={(event) => {
                       updateField(setBoxdRegion, event.target.value);
                     }}
-                    placeholder="fra or nyc"
+                    placeholder="fra or nyc…"
                     className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
                   />
                 </div>
@@ -429,6 +515,7 @@ function ByokDrawerPanel({
                 </label>
                 <Input
                   id={luxorKeyId}
+                  name="luxorApiKey"
                   type="password"
                   autoComplete="off"
                   spellCheck={false}
@@ -444,7 +531,7 @@ function ByokDrawerPanel({
           </div>
 
           <div className="mt-6 flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--core-line)] pt-4">
-            {clearConfirm.isArmed(true) ? (
+            {clearConfirm.isArmed("clear") ? (
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -456,22 +543,23 @@ function ByokDrawerPanel({
                 </button>
                 <button
                   type="button"
-                  className="inline-flex min-h-11 items-center rounded-[6px] border border-[var(--status-err)] bg-[var(--core-paper)] px-3.5 text-[13px] font-semibold text-[var(--status-err)] transition-opacity hover:opacity-80 sm:min-h-10"
-                  aria-label="Confirm clearing all Provider keys (BYOK)"
+                  className="core-btn-secondary"
+                  data-size="sm"
+                  data-tone="danger"
                   onClick={handleClear}
                 >
-                  Confirm clear?
+                  Clear all keys
                 </button>
               </div>
             ) : (
               <button
                 ref={(element) => {
-                  clearConfirm.registerTrigger(true, element);
+                  clearConfirm.registerTrigger("clear", element);
                 }}
                 type="button"
                 className="core-btn-secondary"
                 disabled={!hasAnyDraftOrSaved}
-                onClick={() => clearConfirm.arm(true)}
+                onClick={() => clearConfirm.arm("clear")}
               >
                 Clear keys
               </button>
