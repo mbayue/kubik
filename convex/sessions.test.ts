@@ -1,5 +1,13 @@
 import type { ConvexError } from "convex/values";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import {
@@ -30,6 +38,7 @@ import {
   createKubikConvexTest,
   createMockProviderAdapter,
   createMockProviderRegistry,
+  pinRateLimiterShards,
 } from "./test.setup";
 
 function createTestRegistry(
@@ -1271,14 +1280,19 @@ describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settle
     const t = createKubikConvexTest();
     await t.mutation(internal.providers.seedProviders, {});
 
+    // The daily demo bucket is sharded; pinned to two shards it holds half
+    // the cap.
+    onTestFinished(pinRateLimiterShards());
+    const demosToFill = GLOBAL_DEMO_SESSIONS_PER_DAY / 2;
+
     // Each demo is killed before the next, and 11s between launches keeps
     // the global 6/min Session bucket refilled.
-    for (let i = 0; i < GLOBAL_DEMO_SESSIONS_PER_DAY; i++) {
+    for (let i = 0; i < demosToFill; i++) {
       vi.setSystemTime(start + i * 11_000);
       await launchAndKillDemo(t, demoVisitorSecret(`global-day-${i}`));
     }
 
-    vi.setSystemTime(start + GLOBAL_DEMO_SESSIONS_PER_DAY * 11_000);
+    vi.setSystemTime(start + demosToFill * 11_000);
     const overDayCap = await t
       .mutation(api.sessions.launchDemoSession, {
         ownerSecret: demoVisitorSecret("global-day-over"),

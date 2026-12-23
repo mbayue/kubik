@@ -1,5 +1,13 @@
 import { ConvexError } from "convex/values";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { env } from "./_generated/server";
@@ -16,7 +24,23 @@ import {
 import {
   createKubikConvexTest,
   createMockProviderRegistry,
+  pinRateLimiterShards,
 } from "./test.setup";
+
+/** Empties shards 0 and 1 (one per call) of the sharded global daily bucket. */
+async function drainPinnedExplanationShards(
+  t: ReturnType<typeof createKubikConvexTest>,
+): Promise<void> {
+  await t.run(async (ctx) => {
+    for (let call = 0; call < 2; call += 1) {
+      const status = await rateLimiter.limit(ctx, "globalExplanationsPerDay", {
+        key: "global",
+        count: GLOBAL_EXPLANATIONS_PER_DAY / 4,
+      });
+      expect(status.ok).toBe(true);
+    }
+  });
+}
 
 const FAKE_NEBIUS_KEY = "nebius-fake-key-0123456789abcdef";
 const MODEL = "nvidia/Nemotron-3_5-Lightning";
@@ -926,12 +950,9 @@ describe("Run Explanations", () => {
     }
 
     // A tripped global limit refuses after the per-owner limits were checked.
-    await t.run(async (ctx) => {
-      await rateLimiter.limit(ctx, "globalExplanationsPerDay", {
-        key: "global",
-        count: GLOBAL_EXPLANATIONS_PER_DAY,
-      });
-    });
+    // The bucket is sharded; pinned to two shards it holds half its cap.
+    onTestFinished(pinRateLimiterShards());
+    await drainPinnedExplanationShards(t);
     await refuseTimes(4, "rate_limited");
     await t.run(async (ctx) => {
       await rateLimiter.reset(ctx, "globalExplanationsPerDay", {
@@ -1027,13 +1048,9 @@ describe("Run Explanations", () => {
       events: standardStream(),
     }));
     const runId = await insertFinishedRun(t);
-    await t.run(async (ctx) => {
-      const status = await rateLimiter.limit(ctx, "globalExplanationsPerDay", {
-        key: "global",
-        count: 2_000,
-      });
-      expect(status.ok).toBe(true);
-    });
+    // The bucket is sharded; pinned to two shards it holds half its cap.
+    onTestFinished(pinRateLimiterShards());
+    await drainPinnedExplanationShards(t);
 
     const error = await captureConvexError(
       t.mutation(api.explanations.requestRunExplanation, {

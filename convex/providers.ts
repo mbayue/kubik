@@ -6,7 +6,9 @@ import {
   mutation,
   query,
   type MutationCtx,
+  type QueryCtx,
 } from "./_generated/server";
+import { leaseProviderKey, shardedCounter } from "./counters";
 import {
   DEFAULT_WORKSPACE_KEY,
   requireOwnerId,
@@ -131,16 +133,30 @@ export const seedProviders = internalMutation({
   },
 });
 
+async function overlayActiveLeases<
+  T extends { providerId: ProviderId; activeLeases: number },
+>(ctx: QueryCtx, provider: T): Promise<T> {
+  const count = await shardedCounter.count(
+    ctx,
+    leaseProviderKey(provider.providerId),
+  );
+  return { ...provider, activeLeases: Math.max(0, count) };
+}
+
 export const listProviders = query({
   args: {
     ownerSecret: v.optional(v.string()),
   },
   returns: v.array(providerDocValidator),
   handler: async (ctx, args) => {
-    const [providers, ownerId] = await Promise.all([
+    const [providerRows, ownerId] = await Promise.all([
       ctx.db.query("providers").withIndex("by_providerId").take(20),
       resolveOwnerId(ctx, args.ownerSecret),
     ]);
+    // `providers.activeLeases` is deprecated; live counts are sharded.
+    const providers = await Promise.all(
+      providerRows.map((provider) => overlayActiveLeases(ctx, provider)),
+    );
 
     const faultByProvider = new Map<
       ProviderId,
@@ -183,10 +199,11 @@ export const internalGetProvider = internalQuery({
   args: { providerId: providerIdValidator },
   returns: v.union(providerDocValidator, v.null()),
   handler: async (ctx, args) => {
-    return await ctx.db
+    const provider = await ctx.db
       .query("providers")
       .withIndex("by_providerId", (q) => q.eq("providerId", args.providerId))
       .first();
+    return provider ? await overlayActiveLeases(ctx, provider) : null;
   },
 });
 
@@ -334,6 +351,12 @@ export const internalClearCooldown = internalMutation({
   },
 });
 
+/** True when a median moved by under 150ms and under 10% of its value. */
+function isSmallMedianDelta(next: number, current: number): boolean {
+  const delta = Math.abs(next - current);
+  return delta < 150 && (current === 0 ? delta === 0 : delta / current < 0.1);
+}
+
 export async function recordProviderAttemptOutcome(
   ctx: MutationCtx,
   args: {
@@ -404,6 +427,21 @@ export async function recordProviderAttemptOutcome(
     args.execMs > 0
       ? Math.round((provider.medianExecMs * 3 + args.execMs) / 4)
       : provider.medianExecMs;
+
+  // A clean Provider whose medians barely moved needs no write; skipping it
+  // keeps steady-state Attempts from contending on the `providers` row.
+  const alreadyClean =
+    provider.status === "healthy" &&
+    provider.consecutiveInfraFailures === 0 &&
+    !provider.inCooldown &&
+    provider.cooldownUntil === null;
+  if (
+    alreadyClean &&
+    isSmallMedianDelta(nextBootMs, provider.medianBootMs) &&
+    isSmallMedianDelta(nextExecMs, provider.medianExecMs)
+  ) {
+    return { enteredCooldown: false, cooldownUntil: null };
+  }
 
   await ctx.db.patch("providers", provider._id, {
     consecutiveInfraFailures: 0,

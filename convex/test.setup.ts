@@ -1,7 +1,9 @@
 /// <reference types="vite/client" />
 import actionRetrierTest from "@convex-dev/action-retrier/test";
 import rateLimiterTest from "@convex-dev/rate-limiter/test";
+import shardedCounterTest from "@convex-dev/sharded-counter/test";
 import { convexTest } from "convex-test";
+import { vi } from "vitest";
 import {
   ProviderAdapterError,
   type DetachedPollResult,
@@ -31,7 +33,19 @@ export function createKubikConvexTest() {
   const t = convexTest(schema, modules);
   actionRetrierTest.register(t);
   rateLimiterTest.register(t);
+  shardedCounterTest.register(t);
   return t;
+}
+
+/**
+ * Sharded rate-limit buckets sample two random shards per call. Pinning
+ * `Math.random` to 0 makes every call use shards 0 and 1, so a sharded bucket
+ * of capacity N drains deterministically after N / 2 units. Call the returned
+ * function to restore `Math.random`.
+ */
+export function pinRateLimiterShards(): () => void {
+  const spy = vi.spyOn(Math, "random").mockReturnValue(0);
+  return () => spy.mockRestore();
 }
 
 export interface MockProviderOptions {
