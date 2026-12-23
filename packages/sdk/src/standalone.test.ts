@@ -2154,6 +2154,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       opts: {
         checkStdout?: string;
         checkExitCode?: number;
+        checkError?: Error;
         onKill?: () => void;
         onExec?: (command: string) => void;
       } = {},
@@ -2162,6 +2163,9 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
         nativeId,
         async exec(command) {
           opts.onExec?.(command);
+          if (opts.checkError) {
+            throw opts.checkError;
+          }
           return {
             exitCode: opts.checkExitCode ?? 0,
             stdout: opts.checkStdout ?? "",
@@ -2362,7 +2366,57 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       await first.close();
     });
 
-    it("uses a 5 minute create deadline named create deadline, with no quick fallback", async () => {
+    it("gives the next candidate only the remaining create budget, with no quick fallback", async () => {
+      vi.useFakeTimers();
+      const blaxelSpecs: Array<number | undefined> = [];
+      const { adapters } = makeMockRegistry({
+        daytona: {
+          configured: true,
+          createSessionSandbox: async () =>
+            await new Promise<SessionSandboxHandle>((_resolve, reject) => {
+              setTimeout(
+                () =>
+                  reject(
+                    new ProviderAdapterError(
+                      "daytona",
+                      "infra",
+                      "image pull capacity exhausted",
+                      503,
+                    ),
+                  ),
+                120_000,
+              );
+            }),
+        },
+        blaxel: {
+          configured: true,
+          createSessionSandbox: async (spec) => {
+            blaxelSpecs.push(spec.createTimeoutMs);
+            return makeImageHandle(`bl_${spec.sessionId}`);
+          },
+        },
+      });
+      const kubik = createKubikClient({
+        adapters,
+        policy: {
+          strategy: "failover_chain",
+          chain: ["daytona", "blaxel"],
+          quickFallbackMs: 1000,
+        },
+      });
+
+      const pending = kubik.sessions.create({ image: IMAGE });
+      // Without an image the 1s quick fallback would already have failed over.
+      await vi.advanceTimersByTimeAsync(119_000);
+      expect(blaxelSpecs).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      const session = await pending;
+      expect(blaxelSpecs).toEqual([180_000]);
+      expect(session.info.selectedProvider).toBe("blaxel");
+      await session.close();
+    });
+
+    it("stops failing over once the shared 5 minute create budget is spent", async () => {
       vi.useFakeTimers();
       let blaxelCalls = 0;
       const { adapters } = makeMockRegistry({
@@ -2394,21 +2448,94 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
         },
       });
 
-      const pending = kubik.sessions.create({ image: IMAGE });
-      // Without an image the 1s quick fallback would already have failed over.
+      const failure = captureKubikError(() =>
+        kubik.sessions.create({ image: IMAGE }),
+      );
       await vi.advanceTimersByTimeAsync(299_000);
       expect(blaxelCalls).toBe(0);
       await vi.advanceTimersByTimeAsync(1_000);
-      const session = await pending;
-      expect(blaxelCalls).toBe(1);
-      expect(session.info.selectedProvider).toBe("blaxel");
+      const err = await failure;
+      expect(blaxelCalls).toBe(0);
+      expect(err.message).toContain("create deadline (300000ms)");
       const daytona = (await kubik.providers()).find(
         (p) => p.providerId === "daytona",
       )!;
       expect(daytona.consecutiveInfraFailures).toBe(1);
+    });
+
+    it("tears down the sandbox and fails over when the tool check hits a transient infra error", async () => {
+      let daytonaKilled = 0;
+      let blaxelCalls = 0;
+      const { adapters } = makeMockRegistry({
+        daytona: {
+          configured: true,
+          createSessionSandbox: async (spec) =>
+            makeImageHandle(`dt_${spec.sessionId}`, {
+              checkError: new ProviderAdapterError(
+                "daytona",
+                "infra",
+                "Daytona command timed out after 30s",
+                504,
+              ),
+              onKill: () => {
+                daytonaKilled += 1;
+              },
+            }),
+        },
+        blaxel: {
+          configured: true,
+          createSessionSandbox: async (spec) => {
+            blaxelCalls += 1;
+            return makeImageHandle(`bl_${spec.sessionId}`);
+          },
+        },
+      });
+      const kubik = createKubikClient({
+        adapters,
+        policy: { strategy: "failover_chain", chain: ["daytona", "blaxel"] },
+      });
+
+      const session = await kubik.sessions.create({ image: IMAGE });
+      expect(session.info.selectedProvider).toBe("blaxel");
+      expect(daytonaKilled).toBe(1);
+      expect(blaxelCalls).toBe(1);
       await session.close();
     });
 
+    it("fails an unknown image as setup without failing over", async () => {
+      let blaxelCalls = 0;
+      const { adapters } = makeMockRegistry({
+        daytona: {
+          configured: true,
+          createSessionSandbox: async () => {
+            throw new ProviderAdapterError(
+              "daytona",
+              "setup",
+              "Image node:22.11.0-bookworm not found",
+              404,
+            );
+          },
+        },
+        blaxel: {
+          configured: true,
+          createSessionSandbox: async (spec) => {
+            blaxelCalls += 1;
+            return makeImageHandle(`bl_${spec.sessionId}`);
+          },
+        },
+      });
+      const kubik = createKubikClient({
+        adapters,
+        policy: { strategy: "failover_chain", chain: ["daytona", "blaxel"] },
+      });
+
+      const err = await captureKubikError(() =>
+        kubik.sessions.create({ image: IMAGE }),
+      );
+      expect(err.code).not.toBe("provider_infra_error");
+      expect(err.status).toBe(404);
+      expect(blaxelCalls).toBe(0);
+    });
     it("names the create deadline in the timeout error when every Provider times out", async () => {
       vi.useFakeTimers();
       const { adapters } = makeMockRegistry({

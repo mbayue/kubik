@@ -31,9 +31,8 @@ import { reportBackendError } from "./providers/sentry";
 import { storeRelayBlob } from "./relayStorage";
 import {
   IMAGE_SESSION_CREATE_DEADLINE_MS,
-  REQUIRED_SESSION_TOOLS,
-  REQUIRED_SESSION_TOOLS_CHECK_COMMAND,
   resolveProviderSizeEntry,
+  verifyImageSessionTools,
 } from "./routing/engine";
 import {
   failureClassValidator,
@@ -127,54 +126,6 @@ async function createSessionWithOptionalDeadline(
 
 type SessionDoc = Doc<"sessions">;
 
-/**
- * Checks a freshly booted Custom Image sandbox for the tools Session features
- * need. A missing tool (or a failed check) tears the sandbox down and throws a
- * `setup` error, so the Session fails without failing over.
- */
-async function assertImageHasRequiredTools(
-  handle: SessionSandboxHandle,
-  providerId: ProviderId,
-  onKillFallback: () => Promise<void>,
-): Promise<void> {
-  let missing: string[] = [];
-  let checkFailure: string | null = null;
-  try {
-    const result = await handle.exec(REQUIRED_SESSION_TOOLS_CHECK_COMMAND, {
-      timeoutSeconds: 30,
-    });
-    const reported = result.stdout
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean);
-    missing = REQUIRED_SESSION_TOOLS.filter((tool) => reported.includes(tool));
-    if (result.exitCode !== 0 && missing.length === 0) {
-      checkFailure = `the tool check exited with code ${result.exitCode}`;
-    }
-  } catch (error) {
-    checkFailure =
-      error instanceof Error
-        ? `the tool check failed (${error.message})`
-        : "the tool check failed";
-  }
-  if (missing.length === 0 && checkFailure === null) {
-    return;
-  }
-
-  try {
-    await handle.kill();
-  } catch {
-    await onKillFallback().catch(() => {});
-  }
-  throw new ProviderAdapterError(
-    providerId,
-    "setup",
-    missing.length > 0
-      ? `Custom image is missing required tools: ${missing.join(", ")}. Add them to the image or use another image.`
-      : `Custom image could not be verified: ${checkFailure}`,
-  );
-}
-
 type BootSessionResult = {
   status: SessionDoc["status"];
   selectedProvider: ProviderId | null;
@@ -241,6 +192,10 @@ async function executeBootSession(
     initialSession?.ownerId ?? null,
   );
   const pendingTimeoutKills: Array<Promise<void>> = [];
+  // One total create budget shared by every candidate of an image boot.
+  const imageBootDeadlineAt = initialSession?.image
+    ? Date.now() + IMAGE_SESSION_CREATE_DEADLINE_MS
+    : null;
 
   try {
     for (let index = 0; index < args.candidateProviders.length; index++) {
@@ -284,6 +239,28 @@ async function executeBootSession(
       );
       const adapter = getNodeProviderAdapter(providerId);
       const bootStartedAt = Date.now();
+      const remainingMs =
+        imageBootDeadlineAt === null
+          ? null
+          : imageBootDeadlineAt - bootStartedAt;
+      if (remainingMs !== null && remainingMs <= 0) {
+        const message = `Session boot exceeded create deadline (${IMAGE_SESSION_CREATE_DEADLINE_MS}ms)`;
+        lastFailureClass = "infra";
+        lastErrorMessage = message;
+        await ctx.runMutation(
+          internal.sessions.internalRecordSessionBootFailure,
+          {
+            sessionId: args.sessionId,
+            providerId,
+            bootMs: 1,
+            failureClass: "infra",
+            errorMessage: message,
+            finalize: true,
+            faultInjected: faultDoc.faultMode !== "none",
+          },
+        );
+        break;
+      }
       let handle: SessionSandboxHandle | null = null;
 
       try {
@@ -306,13 +283,14 @@ async function executeBootSession(
             attemptNumber,
             ...(sizeEntry ? { size: sizeEntry } : {}),
             ...(initialSession?.image ? { image: initialSession.image } : {}),
+            ...(remainingMs !== null ? { createTimeoutMs: remainingMs } : {}),
             faultMode: faultDoc.faultMode,
             faultSlowBootMs: faultDoc.faultSlowBootMs,
           },
           // Image boots get a longer create deadline on every candidate and
           // no quick fallback; only an `infra` failure fails over.
-          initialSession?.image
-            ? IMAGE_SESSION_CREATE_DEADLINE_MS
+          remainingMs !== null
+            ? remainingMs
             : hasMoreCandidates
               ? args.quickFallbackMs
               : null,
@@ -336,13 +314,17 @@ async function executeBootSession(
 
         if (initialSession?.image) {
           const bootedRef = handle.nativeId;
-          await assertImageHasRequiredTools(handle, providerId, async () => {
-            if (!creds?.byokOnly) {
-              await ctx.runMutation(
-                internal.sessions.internalEnqueueKillRetry,
-                { providerId, sandboxRef: bootedRef },
-              );
-            }
+          await verifyImageSessionTools({
+            handle,
+            providerId,
+            onKillFallback: async () => {
+              if (!creds?.byokOnly) {
+                await ctx.runMutation(
+                  internal.sessions.internalEnqueueKillRetry,
+                  { providerId, sandboxRef: bootedRef },
+                );
+              }
+            },
           });
         }
 

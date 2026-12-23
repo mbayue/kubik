@@ -27,12 +27,11 @@ import {
   IMAGE_SESSION_CREATE_DEADLINE_MS,
   isProviderImageSupported,
   parseCustomImageRef,
-  REQUIRED_SESSION_TOOLS,
-  REQUIRED_SESSION_TOOLS_CHECK_COMMAND,
   resolveProviderSizeEntry,
   sameImage,
   sameSize,
   toResources,
+  verifyImageSessionTools,
 } from "../routing/engine.js";
 import type {
   SessionAttachOptions,
@@ -133,50 +132,6 @@ async function toUint8Array(
     return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
   }
   return new Uint8Array(await data.arrayBuffer());
-}
-
-/**
- * Checks a freshly booted Custom Image sandbox for the tools Session features
- * need. A missing tool (or a failed check) tears the sandbox down and throws a
- * `setup` error, so the Session fails without failing over.
- */
-async function assertImageHasRequiredTools(
-  sandbox: SessionSandboxHandle,
-  providerId: ProviderId,
-): Promise<void> {
-  let missing: string[] = [];
-  let checkFailure: string | null = null;
-  try {
-    const result = await sandbox.exec(REQUIRED_SESSION_TOOLS_CHECK_COMMAND, {
-      timeoutSeconds: 30,
-    });
-    const reported = result.stdout
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean);
-    missing = REQUIRED_SESSION_TOOLS.filter((tool) => reported.includes(tool));
-    if (result.exitCode !== 0 && missing.length === 0) {
-      checkFailure = `the tool check exited with code ${result.exitCode}`;
-    }
-  } catch (error) {
-    checkFailure =
-      error instanceof Error
-        ? `the tool check failed (${error.message})`
-        : "the tool check failed";
-  }
-  if (missing.length === 0 && checkFailure === null) {
-    return;
-  }
-
-  await sandbox.kill().catch(() => {});
-  await sandbox.dispose?.().catch(() => {});
-  throw new ProviderAdapterError(
-    providerId,
-    "setup",
-    missing.length > 0
-      ? `Custom image is missing required tools: ${missing.join(", ")}. Add them to the image or use another image.`
-      : `Custom image could not be verified: ${checkFailure}`,
-  );
 }
 
 function toKubikError(
@@ -1257,6 +1212,10 @@ export function createStandaloneSessionsNamespace(
       };
 
       let lastFailure: KubikError | null = null;
+      // One total create budget shared by every candidate of an image boot.
+      const imageBootDeadlineAt = opts.image
+        ? Date.now() + IMAGE_SESSION_CREATE_DEADLINE_MS
+        : null;
       try {
         for (let idx = 0; idx < candidates.length; idx++) {
           if (bootController.signal.aborted || opts.signal?.aborted) {
@@ -1278,6 +1237,21 @@ export function createStandaloneSessionsNamespace(
           }
 
           const bootStartedAt = Date.now();
+          const remainingMs =
+            imageBootDeadlineAt === null
+              ? null
+              : imageBootDeadlineAt - bootStartedAt;
+          if (remainingMs !== null && remainingMs <= 0) {
+            throw (
+              lastFailure ??
+              new KubikError(
+                504,
+                "provider_infra_error",
+                `Session boot exceeded create deadline (${IMAGE_SESSION_CREATE_DEADLINE_MS}ms)`,
+                true,
+              )
+            );
+          }
           const createFn = adapter.createSessionSandbox.bind(adapter);
           const resolvedEntry = resolveProviderSizeEntry(
             { providerId, sizeTable: adapter.descriptor.sizeTable },
@@ -1300,16 +1274,20 @@ export function createStandaloneSessionsNamespace(
                 attemptNumber,
                 ...(requestedSizeEntry ? { size: requestedSizeEntry } : {}),
                 ...(opts.image ? { image: opts.image } : {}),
+                ...(remainingMs !== null
+                  ? { createTimeoutMs: remainingMs }
+                  : {}),
                 faultMode: fault.faultMode,
                 faultSlowBootMs: fault.faultSlowBootMs,
               },
               // Image boots get a longer create deadline on every candidate and
               // no quick fallback; only an `infra` failure fails over.
-              quickFallbackMs: opts.image
-                ? IMAGE_SESSION_CREATE_DEADLINE_MS
-                : hasMore
-                  ? preview.quickFallbackMs
-                  : null,
+              quickFallbackMs:
+                remainingMs !== null
+                  ? remainingMs
+                  : hasMore
+                    ? preview.quickFallbackMs
+                    : null,
               timeoutLabel: "Session boot",
               ...(opts.image ? { deadlineLabel: "create deadline" } : {}),
               cancelSignal: bootController.signal,
@@ -1326,7 +1304,7 @@ export function createStandaloneSessionsNamespace(
             }
 
             if (opts.image) {
-              await assertImageHasRequiredTools(sandbox, providerId);
+              await verifyImageSessionTools({ handle: sandbox, providerId });
             }
 
             const readyAt = Date.now();

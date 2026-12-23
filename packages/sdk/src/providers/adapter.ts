@@ -81,6 +81,8 @@ export interface SessionCreateSpec {
   image?: string;
   faultMode?: "none" | "forceBootError" | "forceSlowBoot";
   faultSlowBootMs?: number;
+  /** Remaining create budget in ms; defaults to IMAGE_SESSION_CREATE_DEADLINE_MS when image is set. */
+  createTimeoutMs?: number;
   signal?: AbortSignal;
 }
 

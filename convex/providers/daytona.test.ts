@@ -632,7 +632,7 @@ describe("Daytona Custom Image Sessions", () => {
       ephemeral: true,
     });
     expect(params).not.toHaveProperty("snapshot");
-    expect(options).toEqual({ timeout: 300 });
+    expect(options).toEqual({ timeout: 305 });
   });
 
   it("passes the image without resources or snapshot when no size is requested", async () => {
@@ -651,9 +651,26 @@ describe("Daytona Custom Image Sessions", () => {
     expect(params).toMatchObject({ image });
     expect(params).not.toHaveProperty("snapshot");
     expect(params).not.toHaveProperty("resources");
-    expect(options).toEqual({ timeout: 300 });
+    expect(options).toEqual({ timeout: 305 });
   });
 
+  it("derives the SDK create timeout from the remaining budget plus a 5 s buffer", async () => {
+    const createMock = vi.fn(
+      async (_params?: unknown, _options?: { timeout?: number }) => sandbox,
+    );
+    const adapter = createDaytonaAdapter(async () => ({
+      create: createMock,
+      get: vi.fn(),
+      list: async function* () {},
+    }));
+
+    await adapter.createSessionSandbox!(
+      { ...spec, createTimeoutMs: 120_500 },
+      creds,
+    );
+
+    expect(createMock.mock.calls.at(-1)![1]).toEqual({ timeout: 126 });
+  });
   it("keeps the snapshot create unchanged when no image is requested", async () => {
     const createMock = vi.fn(
       async (_params?: unknown, _options?: { timeout?: number }) => sandbox,

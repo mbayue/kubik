@@ -2295,8 +2295,169 @@ describe("Custom Image Sessions (Ticket 09)", () => {
     });
     expect(boxd.sessionCreateCalls).toBe(0);
     const delays = timers.mock.calls.map((call) => call[1]);
-    expect(delays).toContain(300_000);
+    expect(
+      delays.some((d) => typeof d === "number" && d > 299_000 && d <= 300_000),
+    ).toBe(true);
     expect(delays).not.toContain(50);
     timers.mockRestore();
+  });
+
+  /** Boots an image Session on daytona then boxd and returns the boot result. */
+  async function bootImageSession(t: ReturnType<typeof createKubikConvexTest>) {
+    await t.mutation(internal.providers.seedProviders, {});
+    const plan = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      { ...basePlan, policyOverride: "failover_chain", image },
+    );
+    const boot = await t.action(internal.sessionRunner.bootSession, {
+      sessionId: plan.sessionId,
+      candidateProviders: ["daytona", "boxd"],
+      quickFallbackMs: plan.quickFallbackMs,
+      ttlSeconds: plan.ttlSeconds,
+      maxTtlSeconds: 14400,
+      skipReaper: true,
+    });
+    return { plan, boot };
+  }
+
+  it("shares one 5 minute create budget across failover candidates", async () => {
+    const realNow = Date.now.bind(Date);
+    let skewMs = 0;
+    const nowSpy = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => realNow() + skewMs);
+    try {
+      const boxd = createMockProviderAdapter("boxd");
+      const boxdCreate = vi.spyOn(boxd.adapter, "createSessionSandbox");
+      const daytona = createMockProviderAdapter("daytona");
+      daytona.adapter.createSessionSandbox = async () => {
+        skewMs += 120_000;
+        throw new ProviderAdapterError(
+          "daytona",
+          "infra",
+          "Daytona image pull capacity exhausted",
+          503,
+        );
+      };
+      setProviderRegistryForTests(
+        createMockProviderRegistry({
+          configured: ["daytona", "boxd"],
+          adapters: { daytona: daytona.adapter, boxd: boxd.adapter },
+        }),
+      );
+      const t = createKubikConvexTest();
+      const { boot } = await bootImageSession(t);
+
+      expect(boot).toMatchObject({ status: "ready", selectedProvider: "boxd" });
+      const spec = boxdCreate.mock.calls[0][0];
+      expect(spec.createTimeoutMs).toBeLessThanOrEqual(180_000);
+      expect(spec.createTimeoutMs).toBeGreaterThan(170_000);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("stops failing over once the shared create budget is spent", async () => {
+    const realNow = Date.now.bind(Date);
+    let skewMs = 0;
+    const nowSpy = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => realNow() + skewMs);
+    try {
+      const boxd = createMockProviderAdapter("boxd");
+      const daytona = createMockProviderAdapter("daytona");
+      daytona.adapter.createSessionSandbox = async () => {
+        skewMs += 301_000;
+        throw new ProviderAdapterError(
+          "daytona",
+          "infra",
+          "Session boot exceeded create deadline",
+          504,
+        );
+      };
+      setProviderRegistryForTests(
+        createMockProviderRegistry({
+          configured: ["daytona", "boxd"],
+          adapters: { daytona: daytona.adapter, boxd: boxd.adapter },
+        }),
+      );
+      const t = createKubikConvexTest();
+      const { plan, boot } = await bootImageSession(t);
+
+      expect(boot.status).toBe("failed");
+      expect(boot.failureClass).toBe("infra");
+      expect(boot.errorMessage).toContain("create deadline");
+      expect(boxd.sessionCreateCalls).toBe(0);
+      const session = await t.query(internal.sessions.internalGetSession, {
+        sessionId: plan.sessionId,
+      });
+      expect(session).toMatchObject({
+        status: "failed",
+        failureClass: "infra",
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("tears down the sandbox and fails over when the tool check hits a transient infra error", async () => {
+    const daytona = createMockProviderAdapter("daytona");
+    const boxd = createMockProviderAdapter("boxd");
+    const original = daytona.adapter.createSessionSandbox!.bind(
+      daytona.adapter,
+    );
+    daytona.adapter.createSessionSandbox = async (spec, creds) => {
+      const handle = await original(spec, creds);
+      handle.exec = vi.fn(async () => {
+        throw new ProviderAdapterError(
+          "daytona",
+          "infra",
+          "Daytona command timed out after 30s",
+          504,
+        );
+      });
+      return handle;
+    };
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["daytona", "boxd"],
+        adapters: { daytona: daytona.adapter, boxd: boxd.adapter },
+      }),
+    );
+    const t = createKubikConvexTest();
+    const { boot } = await bootImageSession(t);
+
+    expect(boot).toMatchObject({ status: "ready", selectedProvider: "boxd" });
+    expect(daytona.handleKillCalls).toHaveLength(1);
+    expect(boxd.sessionCreateCalls).toBe(1);
+  });
+
+  it("fails an unknown image as setup without failing over", async () => {
+    const daytona = createMockProviderAdapter("daytona");
+    const boxd = createMockProviderAdapter("boxd");
+    daytona.adapter.createSessionSandbox = async () => {
+      throw new ProviderAdapterError(
+        "daytona",
+        "setup",
+        "Image oven/bun:1.2.21-debian not found",
+        404,
+      );
+    };
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["daytona", "boxd"],
+        adapters: { daytona: daytona.adapter, boxd: boxd.adapter },
+      }),
+    );
+    const t = createKubikConvexTest();
+    const { plan, boot } = await bootImageSession(t);
+
+    expect(boot.status).toBe("failed");
+    expect(boot.failureClass).toBe("setup");
+    expect(boxd.sessionCreateCalls).toBe(0);
+    const session = await t.query(internal.sessions.internalGetSession, {
+      sessionId: plan.sessionId,
+    });
+    expect(session).toMatchObject({ status: "failed", failureClass: "setup" });
   });
 });

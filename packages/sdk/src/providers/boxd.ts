@@ -1080,10 +1080,21 @@ export function createBoxdAdapter(
         );
       }
 
+      if (spec.signal?.aborted) {
+        await client.machines.delete(machine.id).catch(() => {});
+        await client.close?.().catch(() => {});
+        throw new ProviderAdapterError(
+          "boxd",
+          "infra",
+          "Session boot cancelled on Boxd",
+          499,
+        );
+      }
+
       try {
         await client.machines.waitUntilReady(machine.id, {
           timeout: spec.image
-            ? IMAGE_SESSION_CREATE_DEADLINE_MS
+            ? (spec.createTimeoutMs ?? IMAGE_SESSION_CREATE_DEADLINE_MS)
             : Math.min(90_000, Math.max(30_000, spec.ttlSeconds * 1000)),
         });
       } catch (error) {

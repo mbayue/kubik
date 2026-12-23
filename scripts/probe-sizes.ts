@@ -17,6 +17,7 @@ import { createLuxorAdapter } from "../convex/providers/luxor";
 import { PROVIDER_CATALOG } from "../packages/sdk/src/providers/catalog.js";
 import {
   parseCustomImageRef,
+  parseMissingSessionTools,
   REQUIRED_SESSION_TOOLS,
   REQUIRED_SESSION_TOOLS_CHECK_COMMAND,
 } from "../packages/sdk/src/routing/engine.js";
@@ -723,10 +724,7 @@ async function probeImage(
     const result = await handle.exec(REQUIRED_SESSION_TOOLS_CHECK_COMMAND, {
       timeoutSeconds: 30,
     });
-    const missing = result.stdout
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean);
+    const missing = parseMissingSessionTools(result.stdout);
     const found = REQUIRED_SESSION_TOOLS.filter(
       (tool) => !missing.includes(tool),
     );

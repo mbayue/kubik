@@ -1,5 +1,6 @@
 import {
   IMAGE_SESSION_CREATE_DEADLINE_MS,
+  ProviderAdapterError,
   SANDBOX_SIZES,
   type ImageKind,
   type ProviderId,
@@ -7,6 +8,7 @@ import {
   type ProviderSizeTable,
   type SandboxResources,
   type SandboxSize,
+  type SessionSandboxHandle,
   type SizeTableEntry,
 } from "../providers/adapter.js";
 import { PROVIDER_CATALOG_BY_ID } from "../providers/catalog.js";
@@ -283,6 +285,67 @@ export { IMAGE_SESSION_CREATE_DEADLINE_MS };
 /** Prints the name of each required tool the sandbox image lacks, one per line. */
 export const REQUIRED_SESSION_TOOLS_CHECK_COMMAND = `for t in ${REQUIRED_SESSION_TOOLS.join(" ")}; do command -v "$t" >/dev/null 2>&1 || printf '%s\n' "$t"; done`;
 
+/** Returns the required Session tools a tool-check run reported as missing. */
+export function parseMissingSessionTools(stdout: string): string[] {
+  const reported = stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return REQUIRED_SESSION_TOOLS.filter((tool) => reported.includes(tool));
+}
+
+/**
+ * Checks a freshly booted Custom Image sandbox for the tools Session features
+ * need. A missing tool, a non-zero exit or a `setup` error from the check tears
+ * the sandbox down and throws a `setup` error (no failover). Any other error
+ * from the check (timeout, transport, 5xx) tears the sandbox down and throws an
+ * `infra` error so the next `oci` Provider is tried.
+ */
+export async function verifyImageSessionTools(options: {
+  handle: SessionSandboxHandle;
+  providerId: ProviderId;
+  onKillFallback?: () => Promise<void>;
+}): Promise<void> {
+  const { handle, providerId, onKillFallback } = options;
+  let missing: string[] = [];
+  let failure: string | null = null;
+  let failureClass: "setup" | "infra" = "setup";
+  try {
+    const result = await handle.exec(REQUIRED_SESSION_TOOLS_CHECK_COMMAND, {
+      timeoutSeconds: 30,
+    });
+    missing = parseMissingSessionTools(result.stdout);
+    if (result.exitCode !== 0 && missing.length === 0) {
+      failure = `the tool check exited with code ${result.exitCode}`;
+    }
+  } catch (error) {
+    failure =
+      error instanceof Error
+        ? `the tool check failed (${error.message})`
+        : "the tool check failed";
+    failureClass =
+      error instanceof ProviderAdapterError && error.failureClass === "setup"
+        ? "setup"
+        : "infra";
+  }
+  if (missing.length === 0 && failure === null) {
+    return;
+  }
+
+  try {
+    await handle.kill();
+  } catch {
+    await onKillFallback?.().catch(() => {});
+  }
+  await handle.dispose?.().catch(() => {});
+  throw new ProviderAdapterError(
+    providerId,
+    failureClass,
+    missing.length > 0
+      ? `Custom image is missing required tools: ${missing.join(", ")}. Add them to the image or use another image.`
+      : `Custom image could not be verified: ${failure}`,
+  );
+}
 const MAX_IMAGE_REF_LENGTH = 512;
 const IMAGE_DIGEST_PATTERN = /^(.+)@sha256:[0-9a-f]{64}$/;
 const IMAGE_TAG_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
@@ -343,7 +406,7 @@ export function parseCustomImageRef(raw: unknown): CustomImageParseResult {
     if (!IMAGE_TAG_PATTERN.test(tag)) {
       return invalidImage("image tag is not valid");
     }
-    if (tag.toLowerCase() === "latest") {
+    if (!hasDigest && tag.toLowerCase() === "latest") {
       return invalidImage(
         'image must not use the "latest" tag; pin a version tag or a digest',
       );

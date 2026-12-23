@@ -218,6 +218,82 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
     expect((await byok.json()).session).toMatchObject({ image, isByok: true });
   });
 
+  it("returns 422 image_unsupported listing every oci Provider for a BYOK caller with only an instabox key", async () => {
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "image-byok-instabox",
+    });
+    const image = "oven/bun:1.2.21-debian";
+    const res = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${rawKey}`,
+        "Content-Type": "application/json",
+        "X-Kubik-Instabox-Key": "instabox-request-test-key",
+      },
+      body: JSON.stringify({ image, ttlSeconds: 600 }),
+    });
+
+    expect(res.status).toBe(422);
+    const { error } = await res.json();
+    expect(error).toMatchObject({
+      code: "image_unsupported",
+      details: { image },
+    });
+    expect([...error.details.providers].sort()).toEqual([
+      "blaxel",
+      "boxd",
+      "daytona",
+    ]);
+  });
+
+  it("enforces the worst-case daily budget when renewing a shared-key image Session", async () => {
+    vi.useFakeTimers();
+    const boxd = createMockProviderAdapter("boxd");
+    const connect = vi.spyOn(boxd.adapter, "connectSessionSandbox");
+    setProviderRegistryForTests(createHttpTestRegistry({ boxd: boxd.adapter }));
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "image-session-renewal",
+    });
+    const headers = {
+      Authorization: `Bearer ${rawKey}`,
+      "Content-Type": "application/json",
+    };
+    const original = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        provider: "boxd",
+        size: "large",
+        image: "oven/bun:1.2.21-debian",
+        ttlSeconds: 600,
+      }),
+    });
+    expect(original.status).toBe(201);
+    const { session } = await original.json();
+    expect(session.image).toBe("oven/bun:1.2.21-debian");
+    await t.run((ctx) =>
+      recordRealSessionSpend(ctx, { costUsd: 4.9, now: Date.now() }),
+    );
+    const renew = (ttlSeconds: number) =>
+      t.fetch(`/v1/sessions/${session._id}/renew`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ ttlSeconds }),
+      });
+
+    expect((await renew(1200)).status).toBe(200);
+    const rejected = await renew(2400);
+    expect(rejected.status).toBe(429);
+    expect((await rejected.json()).error).toMatchObject({
+      code: "budget_exceeded",
+      details: { retryAfterMs: expect.any(Number) },
+    });
+    expect(connect).toHaveBeenCalledTimes(1);
+  });
   it("checks only the added TTL at the actual size price before provider renewal and exempts BYOK", async () => {
     vi.useFakeTimers();
     const boxd = createMockProviderAdapter("boxd");

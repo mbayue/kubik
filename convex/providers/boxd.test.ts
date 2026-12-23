@@ -639,6 +639,46 @@ describe("Boxd Custom Image Sessions", () => {
     expect(waitMock.mock.calls.at(-1)?.[1]).toMatchObject({ timeout: 300_000 });
   });
 
+  it("uses the remaining create budget as the readiness timeout", async () => {
+    const { client, waitMock } = makeClient();
+    const adapter = createBoxdAdapter(async () => client);
+
+    await adapter.createSessionSandbox!(
+      { ...spec, image: "oven/bun:1.2.21-debian", createTimeoutMs: 120_000 },
+      creds,
+    );
+
+    expect(waitMock.mock.calls.at(-1)?.[1]).toMatchObject({ timeout: 120_000 });
+  });
+
+  it("deletes the machine and skips waitUntilReady when the boot was aborted during create", async () => {
+    const { client, waitMock } = makeClient();
+    const controller = new AbortController();
+    const deleteMock = vi.fn(async () => {});
+    const closeMock = vi.fn(async () => {});
+    client.machines.delete = deleteMock;
+    client.close = closeMock;
+    client.machines.create = vi.fn(async () => {
+      controller.abort();
+      return { id: "vm_boxd_image" };
+    });
+    const adapter = createBoxdAdapter(async () => client);
+
+    await expect(
+      adapter.createSessionSandbox!(
+        { ...spec, image: "oven/bun:1.2.21-debian", signal: controller.signal },
+        creds,
+      ),
+    ).rejects.toMatchObject({
+      failureClass: "infra",
+      status: 499,
+      message: "Session boot cancelled on Boxd",
+    });
+
+    expect(waitMock).not.toHaveBeenCalled();
+    expect(deleteMock).toHaveBeenCalledWith("vm_boxd_image");
+    expect(closeMock).toHaveBeenCalled();
+  });
   it("omits the image and keeps the 90 s readiness cap when no image is requested", async () => {
     const { client, createCalls, waitMock } = makeClient();
     const adapter = createBoxdAdapter(async () => client);

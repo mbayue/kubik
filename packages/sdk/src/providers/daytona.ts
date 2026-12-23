@@ -1,5 +1,6 @@
 import {
   assertRemoteByteCountWithinLimit,
+  IMAGE_SESSION_CREATE_DEADLINE_MS,
   ProviderAdapterError,
   reclassifySizeRejection,
   type DetachedPollOptions,
@@ -116,9 +117,6 @@ export type DaytonaClientFactory = (
   apiKey: string,
   opts?: { isByok?: boolean },
 ) => Promise<DaytonaClientLike>;
-
-/** Image creates pull and build the image, so they get the 5 minute Session deadline. */
-const IMAGE_CREATE_TIMEOUT_SECONDS = 300;
 
 const DAYTONA_SIZE_SNAPSHOTS = [
   { name: "daytona-small", vcpu: 1, memoryGb: 1 },
@@ -957,7 +955,14 @@ export function createDaytonaAdapter(
         };
         sandbox = spec.image
           ? await client.create(params, {
-              timeout: IMAGE_CREATE_TIMEOUT_SECONDS,
+              // +5s so the "create deadline" race error wins over the SDK timeout.
+              timeout: Math.max(
+                1,
+                Math.ceil(
+                  (spec.createTimeoutMs ?? IMAGE_SESSION_CREATE_DEADLINE_MS) /
+                    1000,
+                ) + 5,
+              ),
             })
           : await client.create(params);
       } catch (error) {

@@ -853,6 +853,8 @@ describe("Custom Image references", () => {
     `ubuntu@sha256:${"0123456789abcdef".repeat(4)}`,
     `oven/bun:1.2.21${digest}`,
     `registry.example.com:5000/repo${digest}`,
+    `oven/bun:latest${digest}`,
+    `ubuntu:LATEST${digest}`,
   ])("accepts %s", (ref) => {
     expect(parseCustomImageRef(ref)).toEqual({ ok: true, image: ref });
     expect(isValidCustomImageRef(ref)).toBe(true);
@@ -864,9 +866,9 @@ describe("Custom Image references", () => {
     "oven/bun",
     "ghcr.io/org/app",
     "registry.example.com:5000/repo",
+    "oven/bun:latest",
     "ubuntu:latest",
     "ubuntu:LATEST",
-    `ubuntu:latest${digest}`,
     "ubuntu:",
     "ubuntu :22.04",
     "ubuntu:22.04\n",
