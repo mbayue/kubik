@@ -192,6 +192,8 @@ async function executeBootSession(
     initialSession?.ownerId ?? null,
   );
   const pendingTimeoutKills: Array<Promise<void>> = [];
+  let lastAttemptProviderId: ProviderId | null = null;
+  let lastAttemptBootMs = 1;
   // One total create budget shared by every candidate of an image boot.
   const imageBootDeadlineAt = initialSession?.image
     ? Date.now() + IMAGE_SESSION_CREATE_DEADLINE_MS
@@ -205,6 +207,29 @@ async function executeBootSession(
       const nextProviderId = hasMoreCandidates
         ? args.candidateProviders[index + 1]
         : undefined;
+
+      if (
+        imageBootDeadlineAt !== null &&
+        imageBootDeadlineAt - Date.now() <= 0
+      ) {
+        // Budget spent before this candidate started: finalize against the
+        // candidate that actually ran so the untried one is never touched.
+        await ctx.runMutation(
+          internal.sessions.internalRecordSessionBootFailure,
+          {
+            sessionId: args.sessionId,
+            providerId: lastAttemptProviderId ?? providerId,
+            bootMs: lastAttemptProviderId ? lastAttemptBootMs : 1,
+            failureClass: lastFailureClass ?? "infra",
+            errorMessage:
+              lastErrorMessage ??
+              `Session boot exceeded create deadline (${IMAGE_SESSION_CREATE_DEADLINE_MS}ms)`,
+            finalize: true,
+            skipOutcomeRecording: lastAttemptProviderId !== null,
+          },
+        );
+        break;
+      }
 
       const bootCheck = await ctx.runMutation(
         internal.sessions.internalMarkSessionBooting,
@@ -242,25 +267,7 @@ async function executeBootSession(
       const remainingMs =
         imageBootDeadlineAt === null
           ? null
-          : imageBootDeadlineAt - bootStartedAt;
-      if (remainingMs !== null && remainingMs <= 0) {
-        const message = `Session boot exceeded create deadline (${IMAGE_SESSION_CREATE_DEADLINE_MS}ms)`;
-        lastFailureClass = "infra";
-        lastErrorMessage = message;
-        await ctx.runMutation(
-          internal.sessions.internalRecordSessionBootFailure,
-          {
-            sessionId: args.sessionId,
-            providerId,
-            bootMs: 1,
-            failureClass: "infra",
-            errorMessage: message,
-            finalize: true,
-            faultInjected: faultDoc.faultMode !== "none",
-          },
-        );
-        break;
-      }
+          : Math.max(1, imageBootDeadlineAt - bootStartedAt);
       let handle: SessionSandboxHandle | null = null;
 
       try {
@@ -287,7 +294,7 @@ async function executeBootSession(
             faultMode: faultDoc.faultMode,
             faultSlowBootMs: faultDoc.faultSlowBootMs,
           },
-          // Image boots get a longer create deadline on every candidate and
+          // Image boots share one shared create deadline across candidates and
           // no quick fallback; only an `infra` failure fails over.
           remainingMs !== null
             ? remainingMs
@@ -314,8 +321,10 @@ async function executeBootSession(
 
         if (initialSession?.image) {
           const bootedRef = handle.nativeId;
+          const verifyHandle = handle;
+          handle = null;
           await verifyImageSessionTools({
-            handle,
+            handle: verifyHandle,
             providerId,
             onKillFallback: async () => {
               if (!creds?.byokOnly) {
@@ -326,6 +335,7 @@ async function executeBootSession(
               }
             },
           });
+          handle = verifyHandle;
         }
 
         const bootMs = Math.max(1, Date.now() - bootStartedAt);
@@ -381,7 +391,17 @@ async function executeBootSession(
           error instanceof Error ? error.message : "Session boot failed",
         );
         const bootMs = Math.max(1, Date.now() - bootStartedAt);
-        const shouldFailover = failureClass === "infra" && hasMoreCandidates;
+        const remainingAfterFailure =
+          imageBootDeadlineAt === null
+            ? null
+            : imageBootDeadlineAt - Date.now();
+        const shouldFailover =
+          failureClass === "infra" &&
+          hasMoreCandidates &&
+          (remainingAfterFailure === null || remainingAfterFailure > 0);
+
+        lastAttemptProviderId = providerId;
+        lastAttemptBootMs = bootMs;
 
         lastFailureClass = failureClass;
         lastErrorMessage = message;

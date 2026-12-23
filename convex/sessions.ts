@@ -836,6 +836,7 @@ export const internalRecordSessionBootFailure = internalMutation({
     finalize: v.boolean(),
     failoverTargetProvider: v.optional(providerIdValidator),
     faultInjected: v.optional(v.boolean()),
+    skipOutcomeRecording: v.optional(v.boolean()),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
@@ -850,16 +851,18 @@ export const internalRecordSessionBootFailure = internalMutation({
       return null;
     }
 
-    await recordProviderAttemptOutcome(ctx, {
-      providerId: args.providerId,
-      succeeded: false,
-      failureClass: args.failureClass,
-      bootMs: args.bootMs,
-      execMs: 0,
-      now,
-      isByok: session.isByok,
-      faultInjected: Boolean(args.faultInjected),
-    });
+    if (!args.skipOutcomeRecording) {
+      await recordProviderAttemptOutcome(ctx, {
+        providerId: args.providerId,
+        succeeded: false,
+        failureClass: args.failureClass,
+        bootMs: args.bootMs,
+        execMs: 0,
+        now,
+        isByok: session.isByok,
+        faultInjected: Boolean(args.faultInjected),
+      });
+    }
 
     if (args.finalize) {
       await ctx.db.patch("sessions", args.sessionId, {

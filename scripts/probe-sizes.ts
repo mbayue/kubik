@@ -238,6 +238,10 @@ function sanitizeReason(error: unknown): string {
       /\b(api[_-]?key|token|secret|password|authorization)(["' ]*[:=]\s*)["']?[^\s"',;]+/gi,
       "$1$2[redacted]",
     )
+    .replace(
+      /(?<![A-Za-z0-9])(?:kbk|dtn|bl|ibk|bxd|lx|tk|sk|ghp|npm)_[A-Za-z0-9_-]{6,}/g,
+      "[redacted]",
+    )
     .replace(/\b[A-Za-z0-9_-]{32,}\b/g, "[redacted]")
     .replace(/\s+/g, " ")
     .trim();

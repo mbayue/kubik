@@ -2357,6 +2357,39 @@ describe("Custom Image Sessions (Ticket 09)", () => {
     }
   });
 
+  /** Reads Provider health rows and Session log text after a boot. */
+  async function readBootAftermath(
+    t: ReturnType<typeof createKubikConvexTest>,
+    sessionId: Id<"sessions">,
+  ) {
+    const snapshot = await t.run(async (ctx) => {
+      const rows = await ctx.db.query("providers").collect();
+      const allLogs = await ctx.db.query("sessionLogs").collect();
+      const now = Date.now();
+      return {
+        providers: rows.map((r) => ({
+          providerId: r.providerId,
+          consecutiveInfraFailures: r.consecutiveInfraFailures,
+          inCooldown: r.cooldownUntil !== null && r.cooldownUntil > now,
+        })),
+        logText: allLogs
+          .filter((l) => l.sessionId === sessionId)
+          .map((l) => l.text)
+          .join("\n"),
+      };
+    });
+    return {
+      health: (id: string) => {
+        const row = snapshot.providers.find((r) => r.providerId === id);
+        return {
+          consecutiveInfraFailures: row?.consecutiveInfraFailures ?? -1,
+          inCooldown: row?.inCooldown ?? false,
+        };
+      },
+      logText: snapshot.logText,
+    };
+  }
+
   it("stops failing over once the shared create budget is spent", async () => {
     const realNow = Date.now.bind(Date);
     let skewMs = 0;
@@ -2394,7 +2427,62 @@ describe("Custom Image Sessions (Ticket 09)", () => {
       expect(session).toMatchObject({
         status: "failed",
         failureClass: "infra",
+        selectedProvider: "daytona",
       });
+      const after = await readBootAftermath(t, plan.sessionId);
+      expect(after.health("boxd")).toEqual({
+        consecutiveInfraFailures: 0,
+        inCooldown: false,
+      });
+      expect(after.health("daytona").consecutiveInfraFailures).toBe(1);
+      expect(after.logText).not.toContain("Session boot failed on boxd");
+      expect(after.logText).not.toContain("switching to boxd");
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("never marks or charges an untried Provider when the budget expires after an infra failure", async () => {
+    const base = Date.now();
+    let offset = 0;
+    let armed = false;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => {
+      const value = base + offset;
+      if (armed) offset += 6;
+      return value;
+    });
+    try {
+      const boxd = createMockProviderAdapter("boxd");
+      const daytona = createMockProviderAdapter("daytona");
+      daytona.adapter.createSessionSandbox = async () => {
+        offset += 299_990;
+        armed = true;
+        throw new ProviderAdapterError(
+          "daytona",
+          "infra",
+          "Daytona image pull capacity exhausted",
+          503,
+        );
+      };
+      setProviderRegistryForTests(
+        createMockProviderRegistry({
+          configured: ["daytona", "boxd"],
+          adapters: { daytona: daytona.adapter, boxd: boxd.adapter },
+        }),
+      );
+      const t = createKubikConvexTest();
+      const { plan, boot } = await bootImageSession(t);
+      armed = false;
+
+      expect(boot.status).toBe("failed");
+      expect(boxd.sessionCreateCalls).toBe(0);
+      const session = await t.query(internal.sessions.internalGetSession, {
+        sessionId: plan.sessionId,
+      });
+      expect(session?.selectedProvider).toBe("daytona");
+      const after = await readBootAftermath(t, plan.sessionId);
+      expect(after.health("boxd").consecutiveInfraFailures).toBe(0);
+      expect(after.health("daytona").consecutiveInfraFailures).toBe(1);
     } finally {
       nowSpy.mockRestore();
     }
