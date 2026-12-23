@@ -44,7 +44,7 @@ The probe creates a sandbox at each size, reads the CPU count and total memory f
 
 ### Probing custom images
 
-A Provider that boots public OCI images is marked `imageKind: "oci"`, and only after a live image probe passes. Run it with a pinned public image (an explicit non-`latest` tag or an `@sha256` digest):
+A Provider that boots public OCI images is marked `imageKind: "oci"`, and only after a live image probe passes. The probe imports adapters from `packages/sdk/src/providers/<id>.ts` (live source, never a built `dist`) and prints the image's `/etc/os-release` (and `bun --version` for bun images), so a silent fallback to a default image shows up. Run it with a pinned public image (an explicit non-`latest` tag or an `@sha256` digest):
 
 ```bash
 bun --env-file=.env.convex scripts/probe-sizes.ts <provider> --image <ref>

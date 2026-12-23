@@ -138,7 +138,7 @@ export function getApiDocPage(base: string): DocPage {
           },
           {
             kind: "paragraph",
-            text: "POST /v1/sessions also accepts an optional image: a pinned public OCI reference with an explicit tag other than latest, or an @sha256 digest (at most 512 characters). It needs a sessions-scoped key or BYOK headers, and only Providers with image kind oci (Daytona, Blaxel and Boxd) can serve it. A malformed or unpinned image returns 400 bad_request; if no configured Provider takes images, or the pinned Provider does not, the request returns 422 image_unsupported with details: { image, providers } listing the oci Providers. Size and image filters combine. Reusing an Idempotency-Key with a different image returns 409 idempotency_conflict. The Session response includes image.",
+            text: "POST /v1/sessions also accepts an optional image: a pinned public OCI reference with an explicit tag other than latest, or an @sha256 digest (at most 512 characters). It needs a sessions-scoped key or BYOK headers, and only Providers with image kind oci (Daytona and Boxd) can serve it. A malformed or unpinned image returns 400 bad_request; if no configured Provider takes images, or the pinned Provider does not, the request returns 422 image_unsupported with details: { image, providers } listing the oci Providers. Size and image filters combine. Reusing an Idempotency-Key with a different image returns 409 idempotency_conflict. The Session response includes image.",
           },
         ],
       },

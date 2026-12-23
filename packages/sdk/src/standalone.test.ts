@@ -2316,7 +2316,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       expect(unpinned.retryable).toBe(false);
       expect(unpinned.details).toEqual({
         image: IMAGE,
-        providers: ["daytona", "blaxel", "boxd"],
+        providers: ["daytona", "boxd"],
       });
 
       const full = makeMockRegistry({
@@ -2333,7 +2333,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       expect(pinned.code).toBe("image_unsupported");
       expect(pinned.details).toEqual({
         image: IMAGE,
-        providers: ["daytona", "blaxel", "boxd"],
+        providers: ["daytona", "boxd"],
       });
     });
 
@@ -2368,7 +2368,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
 
     it("gives the next candidate only the remaining create budget, with no quick fallback", async () => {
       vi.useFakeTimers();
-      const blaxelSpecs: Array<number | undefined> = [];
+      const boxdSpecs: Array<number | undefined> = [];
       const { adapters } = makeMockRegistry({
         daytona: {
           configured: true,
@@ -2388,11 +2388,11 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
               );
             }),
         },
-        blaxel: {
+        boxd: {
           configured: true,
           createSessionSandbox: async (spec) => {
-            blaxelSpecs.push(spec.createTimeoutMs);
-            return makeImageHandle(`bl_${spec.sessionId}`);
+            boxdSpecs.push(spec.createTimeoutMs);
+            return makeImageHandle(`bx_${spec.sessionId}`);
           },
         },
       });
@@ -2400,7 +2400,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
         adapters,
         policy: {
           strategy: "failover_chain",
-          chain: ["daytona", "blaxel"],
+          chain: ["daytona", "boxd"],
           quickFallbackMs: 1000,
         },
       });
@@ -2408,17 +2408,17 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       const pending = kubik.sessions.create({ image: IMAGE });
       // Without an image the 1s quick fallback would already have failed over.
       await vi.advanceTimersByTimeAsync(119_000);
-      expect(blaxelSpecs).toEqual([]);
+      expect(boxdSpecs).toEqual([]);
       await vi.advanceTimersByTimeAsync(1_000);
       const session = await pending;
-      expect(blaxelSpecs).toEqual([180_000]);
-      expect(session.info.selectedProvider).toBe("blaxel");
+      expect(boxdSpecs).toEqual([180_000]);
+      expect(session.info.selectedProvider).toBe("boxd");
       await session.close();
     });
 
     it("stops failing over once the shared 5 minute create budget is spent", async () => {
       vi.useFakeTimers();
-      let blaxelCalls = 0;
+      let boxdCalls = 0;
       const { adapters } = makeMockRegistry({
         daytona: {
           configured: true,
@@ -2431,11 +2431,11 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
               );
             }),
         },
-        blaxel: {
+        boxd: {
           configured: true,
           createSessionSandbox: async (spec) => {
-            blaxelCalls += 1;
-            return makeImageHandle(`bl_${spec.sessionId}`);
+            boxdCalls += 1;
+            return makeImageHandle(`bx_${spec.sessionId}`);
           },
         },
       });
@@ -2443,7 +2443,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
         adapters,
         policy: {
           strategy: "failover_chain",
-          chain: ["daytona", "blaxel"],
+          chain: ["daytona", "boxd"],
           quickFallbackMs: 1000,
         },
       });
@@ -2452,10 +2452,10 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
         kubik.sessions.create({ image: IMAGE }),
       );
       await vi.advanceTimersByTimeAsync(299_000);
-      expect(blaxelCalls).toBe(0);
+      expect(boxdCalls).toBe(0);
       await vi.advanceTimersByTimeAsync(1_000);
       const err = await failure;
-      expect(blaxelCalls).toBe(0);
+      expect(boxdCalls).toBe(0);
       expect(err.message).toContain("create deadline (300000ms)");
       const daytona = (await kubik.providers()).find(
         (p) => p.providerId === "daytona",
@@ -2465,7 +2465,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
 
     it("tears down the sandbox and fails over when the tool check hits a transient infra error", async () => {
       let daytonaKilled = 0;
-      let blaxelCalls = 0;
+      let boxdCalls = 0;
       const { adapters } = makeMockRegistry({
         daytona: {
           configured: true,
@@ -2482,28 +2482,28 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
               },
             }),
         },
-        blaxel: {
+        boxd: {
           configured: true,
           createSessionSandbox: async (spec) => {
-            blaxelCalls += 1;
-            return makeImageHandle(`bl_${spec.sessionId}`);
+            boxdCalls += 1;
+            return makeImageHandle(`bx_${spec.sessionId}`);
           },
         },
       });
       const kubik = createKubikClient({
         adapters,
-        policy: { strategy: "failover_chain", chain: ["daytona", "blaxel"] },
+        policy: { strategy: "failover_chain", chain: ["daytona", "boxd"] },
       });
 
       const session = await kubik.sessions.create({ image: IMAGE });
-      expect(session.info.selectedProvider).toBe("blaxel");
+      expect(session.info.selectedProvider).toBe("boxd");
       expect(daytonaKilled).toBe(1);
-      expect(blaxelCalls).toBe(1);
+      expect(boxdCalls).toBe(1);
       await session.close();
     });
 
     it("fails an unknown image as setup without failing over", async () => {
-      let blaxelCalls = 0;
+      let boxdCalls = 0;
       const { adapters } = makeMockRegistry({
         daytona: {
           configured: true,
@@ -2516,17 +2516,17 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
             );
           },
         },
-        blaxel: {
+        boxd: {
           configured: true,
           createSessionSandbox: async (spec) => {
-            blaxelCalls += 1;
-            return makeImageHandle(`bl_${spec.sessionId}`);
+            boxdCalls += 1;
+            return makeImageHandle(`bx_${spec.sessionId}`);
           },
         },
       });
       const kubik = createKubikClient({
         adapters,
-        policy: { strategy: "failover_chain", chain: ["daytona", "blaxel"] },
+        policy: { strategy: "failover_chain", chain: ["daytona", "boxd"] },
       });
 
       const err = await captureKubikError(() =>
@@ -2534,7 +2534,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       );
       expect(err.code).not.toBe("provider_infra_error");
       expect(err.status).toBe(404);
-      expect(blaxelCalls).toBe(0);
+      expect(boxdCalls).toBe(0);
     });
     it("names the create deadline in the timeout error when every Provider times out", async () => {
       vi.useFakeTimers();
@@ -2563,7 +2563,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
 
     it("fails as setup with teardown and no failover when a required tool is missing", async () => {
       let daytonaKilled = 0;
-      let blaxelCalls = 0;
+      let boxdCalls = 0;
       let checkCommand = "";
       const { adapters } = makeMockRegistry({
         daytona: {
@@ -2579,17 +2579,17 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
               },
             }),
         },
-        blaxel: {
+        boxd: {
           configured: true,
           createSessionSandbox: async (spec) => {
-            blaxelCalls += 1;
-            return makeImageHandle(`bl_${spec.sessionId}`);
+            boxdCalls += 1;
+            return makeImageHandle(`bx_${spec.sessionId}`);
           },
         },
       });
       const kubik = createKubikClient({
         adapters,
-        policy: { strategy: "failover_chain", chain: ["daytona", "blaxel"] },
+        policy: { strategy: "failover_chain", chain: ["daytona", "boxd"] },
       });
 
       const err = await captureKubikError(() =>
@@ -2599,7 +2599,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       expect(err.message).toContain("setsid, dd");
       expect(checkCommand).toContain("command -v");
       expect(daytonaKilled).toBe(1);
-      expect(blaxelCalls).toBe(0);
+      expect(boxdCalls).toBe(0);
     });
 
     it("skips the tool check for plain Sessions and still fails over on infra errors with an image", async () => {
@@ -2616,17 +2616,17 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
             );
           },
         },
-        blaxel: {
+        boxd: {
           configured: true,
           createSessionSandbox: async (spec) =>
-            makeImageHandle(`bl_${spec.sessionId}`, {
+            makeImageHandle(`bx_${spec.sessionId}`, {
               onExec: (command) => execCommands.push(command),
             }),
         },
       });
       const kubik = createKubikClient({
         adapters,
-        policy: { strategy: "failover_chain", chain: ["daytona", "blaxel"] },
+        policy: { strategy: "failover_chain", chain: ["daytona", "boxd"] },
       });
 
       const plain = await kubik.sessions.create();
@@ -2634,7 +2634,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       await plain.close();
 
       const withImage = await kubik.sessions.create({ image: IMAGE });
-      expect(withImage.info.selectedProvider).toBe("blaxel");
+      expect(withImage.info.selectedProvider).toBe("boxd");
       expect(execCommands).toHaveLength(1);
       await withImage.close();
     });

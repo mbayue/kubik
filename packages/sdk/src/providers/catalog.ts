@@ -78,7 +78,7 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     name: "Blaxel",
     kind: "real",
     capabilities: ["ports", "background"],
-    imageKind: "oci",
+    imageKind: "provider-template",
     sizeTable: {
       default: {
         vcpu: 1,

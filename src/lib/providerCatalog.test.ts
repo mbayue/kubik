@@ -63,7 +63,7 @@ describe("Provider catalog check", () => {
     );
     expect(imageKinds).toEqual({
       daytona: "oci",
-      blaxel: "oci",
+      blaxel: "provider-template",
       instabox: "provider-template",
       boxd: "oci",
       luxor: "provider-template",

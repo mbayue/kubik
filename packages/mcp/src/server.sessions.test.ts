@@ -458,7 +458,7 @@ describe("kubik-mcp server (sessions, commands, files)", () => {
             "image_unsupported",
             'Pinned provider "InstaBox" does not support custom images',
             false,
-            { image, providers: ["daytona", "blaxel", "boxd"] },
+            { image, providers: ["boxd", "daytona"] },
           );
         }
         return makeSessionDetail({
@@ -507,7 +507,7 @@ describe("kubik-mcp server (sessions, commands, files)", () => {
       expect(unsupported.isError).toBe(true);
       const errText = (unsupported.content[0] as { text: string }).text;
       expect(errText).toContain("Custom Image unsupported");
-      expect(errText).toContain("(oci Providers: daytona, blaxel, boxd)");
+      expect(errText).toContain("(oci Providers: boxd, daytona)");
       expect(errText).toContain("kubik_list_providers");
 
       const listed = await client.callTool({

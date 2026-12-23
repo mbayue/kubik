@@ -27,7 +27,7 @@ export function getSessionsDocPage(_base: string): DocPage {
               },
               {
                 label: "Custom Image",
-                text: "sessions.create() accepts an optional image: a public OCI reference pinned to an explicit tag other than latest, or to an @sha256 digest. Custom Images need a sessions-scoped API key or BYOK credentials; demo Sessions can't use them. Only Providers with image kind oci (Daytona, Blaxel and Boxd) can serve one, and InstaBox and Luxor are skipped. Like size, the image is fixed for the Session's whole life and returned on the Session. If no Provider takes images, create fails with 422 image_unsupported.",
+                text: "sessions.create() accepts an optional image: a public OCI reference pinned to an explicit tag other than latest, or to an @sha256 digest. Custom Images need a sessions-scoped API key or BYOK credentials; demo Sessions can't use them. Only Providers with image kind oci (Daytona and Boxd) can serve one, and Blaxel, InstaBox and Luxor are skipped. Like size, the image is fixed for the Session's whole life and returned on the Session. If no Provider takes images, create fails with 422 image_unsupported.",
               },
               {
                 label: "Create deadline",

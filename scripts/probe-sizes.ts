@@ -1,8 +1,8 @@
 // Run with: bun --env-file=.env.convex scripts/probe-sizes.ts <provider> [size...]
 // Image probe: bun --env-file=.env.convex scripts/probe-sizes.ts <provider> --image <ref>
 import { Daytona, type DaytonaConfig } from "@daytonaio/sdk";
-import { createBlaxelAdapter } from "../convex/providers/blaxel";
-import { createBoxdAdapter } from "../convex/providers/boxd";
+import { createBlaxelAdapter } from "../packages/sdk/src/providers/blaxel.js";
+import { createBoxdAdapter } from "../packages/sdk/src/providers/boxd.js";
 import {
   SANDBOX_SIZE_MINIMUMS,
   SANDBOX_SIZES,
@@ -10,10 +10,10 @@ import {
   type SandboxProviderAdapter,
   type SandboxSize,
   type SizeTableEntry,
-} from "../convex/providers/adapter";
-import { createDaytonaAdapter } from "../convex/providers/daytona";
-import { createInstaboxAdapter } from "../convex/providers/instabox";
-import { createLuxorAdapter } from "../convex/providers/luxor";
+} from "../packages/sdk/src/providers/adapter.js";
+import { createDaytonaAdapter } from "../packages/sdk/src/providers/daytona.js";
+import { createInstaboxAdapter } from "../packages/sdk/src/providers/instabox.js";
+import { createLuxorAdapter } from "../packages/sdk/src/providers/luxor.js";
 import { PROVIDER_CATALOG } from "../packages/sdk/src/providers/catalog.js";
 import {
   parseCustomImageRef,
@@ -223,6 +223,25 @@ function errorLabel(error: unknown): string {
     (part): part is number => typeof part === "number" && Number.isFinite(part),
   );
   return `${code ?? "provider_error"}${status ? ` HTTP ${status}` : ""}`;
+}
+
+function sanitizeReason(error: unknown): string {
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : "";
+  const scrubbed = message
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 [redacted]")
+    .replace(
+      /\b(api[_-]?key|token|secret|password|authorization)(["' ]*[:=]\s*)["']?[^\s"',;]+/gi,
+      "$1$2[redacted]",
+    )
+    .replace(/\b[A-Za-z0-9_-]{32,}\b/g, "[redacted]")
+    .replace(/\s+/g, " ")
+    .trim();
+  return scrubbed.length > 300 ? `${scrubbed.slice(0, 300)}...` : scrubbed;
 }
 
 function isSizeSpecificRejection(error: unknown): boolean {
@@ -729,6 +748,18 @@ async function probeImage(
       (tool) => !missing.includes(tool),
     );
     passed = result.exitCode === 0 && missing.length === 0;
+    const osRelease = await handle.exec("cat /etc/os-release | head -n 2", {
+      timeoutSeconds: 30,
+    });
+    console.log(
+      `OS release: ${osRelease.stdout.trim().replace(/\r?\n/g, " | ") || "unavailable"}`,
+    );
+    if (/bun/i.test(image)) {
+      const bun = await handle.exec("bun --version", { timeoutSeconds: 30 });
+      console.log(
+        `bun --version: ${bun.exitCode === 0 ? bun.stdout.trim() : `FAILED (exit ${bun.exitCode})`}`,
+      );
+    }
     console.log(`Boot seconds: ${bootSeconds.toFixed(1)}`);
     if (bootSeconds > 90) console.log("Note: boot took longer than 90 s");
     console.log(`Tool check exit code: ${result.exitCode}`);
@@ -739,6 +770,7 @@ async function probeImage(
     const elapsed = (Date.now() - startedAt) / 1000;
     console.log(`Elapsed seconds: ${elapsed.toFixed(1)}`);
     console.log(`Result: FAIL (${errorLabel(error)})`);
+    console.log(`Reason: ${sanitizeReason(error) || "no message"}`);
   } finally {
     if (handle) {
       try {

@@ -100,7 +100,7 @@ await using session = await kubik.sessions.create({
 });
 ```
 
-- **Providers:** Only Providers with `imageKind: "oci"` (Daytona, Blaxel and Boxd) can boot one. InstaBox and Luxor use their own templates and are skipped. Size and image filters combine.
+- **Providers:** Only Providers with `imageKind: "oci"` (Daytona and Boxd) can boot one. Blaxel, InstaBox and Luxor use Provider-managed templates (`imageKind: "provider-template"`) and are skipped. Size and image filters combine.
 - **Access:** On Hosted Kubik the key needs the `sessions` scope, or you pass BYOK credentials. Demo Sessions can't use images.
 - **Required tools:** The image must include `bash`, `setsid`, `tar`, `base64`, `stat` and `dd`. Right after boot Kubik checks for them. A missing tool fails the create with `provider_setup_error` and does not fail over, because another Provider would boot the same image.
 - **Create deadline:** Every candidate gets a 5 minute create deadline (`IMAGE_SESSION_CREATE_DEADLINE_MS`) and no quick fallback; only `infra` failures fail over. A timeout reads `Session boot exceeded create deadline (300000ms)`. In Remote mode the client raises its create timeout to `330000` ms when `image` is set (`90000` ms otherwise).

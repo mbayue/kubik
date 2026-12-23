@@ -115,7 +115,7 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
     const create = vi.spyOn(daytona.adapter, "createSessionSandbox");
     setProviderRegistryForTests(
       createMockProviderRegistry({
-        configured: ["daytona", "instabox"],
+        configured: ["daytona", "blaxel", "instabox"],
         adapters: { daytona: daytona.adapter },
       }),
     );
@@ -162,8 +162,15 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
       retryable: false,
       details: {
         image,
-        providers: expect.arrayContaining(["daytona", "blaxel", "boxd"]),
+        providers: ["boxd", "daytona"],
       },
+    });
+
+    const blaxelPinned = await post({ image, provider: "blaxel" });
+    expect(blaxelPinned.status).toBe(422);
+    expect((await blaxelPinned.json()).error).toMatchObject({
+      code: "image_unsupported",
+      details: { image, providers: ["boxd", "daytona"] },
     });
 
     const accepted = await post(
@@ -241,11 +248,7 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
       code: "image_unsupported",
       details: { image },
     });
-    expect([...error.details.providers].sort()).toEqual([
-      "blaxel",
-      "boxd",
-      "daytona",
-    ]);
+    expect([...error.details.providers].sort()).toEqual(["boxd", "daytona"]);
   });
 
   it("enforces the worst-case daily budget when renewing a shared-key image Session", async () => {
