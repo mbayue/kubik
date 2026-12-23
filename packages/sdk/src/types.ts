@@ -62,6 +62,12 @@ export type SizeUnsupportedDetails = {
   providers: ProviderSupportedSizes[];
 };
 
+/** Error details payload returned on 422 image_unsupported; providers lists the oci Providers. */
+export type ImageUnsupportedDetails = {
+  image: string;
+  providers: ProviderId[];
+};
+
 /** Supported cloud sandbox provider identifiers. */
 export type ProviderId = "daytona" | "blaxel" | "instabox" | "boxd" | "luxor";
 

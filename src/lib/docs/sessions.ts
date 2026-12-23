@@ -25,6 +25,18 @@ export function getSessionsDocPage(_base: string): DocPage {
                 label: "Sandbox Size",
                 text: "sessions.create() accepts an optional size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). A size is a minimum and is fixed for the Session's whole life. Session responses include the requested size and the resources actually given; if no Provider fits, create fails with 422 size_unsupported.",
               },
+              {
+                label: "Custom Image",
+                text: "sessions.create() accepts an optional image: a public OCI reference pinned to an explicit tag other than latest, or to an @sha256 digest. Custom Images need a sessions-scoped API key or BYOK credentials; demo Sessions can't use them. Only Providers with image kind oci (Daytona, Blaxel and Boxd) can serve one, and InstaBox and Luxor are skipped. Like size, the image is fixed for the Session's whole life and returned on the Session. If no Provider takes images, create fails with 422 image_unsupported.",
+              },
+              {
+                label: "Create deadline",
+                text: "Pulling an image can be slow, so a Custom Image Session gets a 5 minute create deadline on every candidate Provider and no quick fallback. Only an infra failure fails over to the next oci Provider.",
+              },
+              {
+                label: "Required tools",
+                text: "Right after boot, Kubik checks that the image has bash, setsid, tar, base64, stat and dd. If any is missing, the sandbox is torn down and the Session fails as a setup error (provider_setup_error) without failing over, because another Provider would boot the same image.",
+              },
             ],
           },
           {

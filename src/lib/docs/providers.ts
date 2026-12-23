@@ -73,6 +73,10 @@ export function getProvidersDocPage(): DocPage {
           },
           {
             kind: "paragraph",
+            text: "imageKind says how a Provider boots images. Daytona, Blaxel and Boxd are oci: they boot any public OCI image, so they serve Custom Image Sessions (the image option on POST /v1/sessions). InstaBox and Luxor are provider-template: they boot only their own templates and are skipped for Custom Images. A Custom Image Session routes only to oci Providers, combined with any size filter, and returns 422 image_unsupported when none is available.",
+          },
+          {
+            kind: "paragraph",
             text: "A Luxor workspace that has never purchased credits can only reach common developer services, so commands that download from other hosts fail there.",
           },
         ],

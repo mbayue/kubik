@@ -31,6 +31,8 @@ import type {
 import { withAfterSeq, type KubikTransport } from "./transport.js";
 
 const SESSION_CREATE_TIMEOUT_FLOOR_MS = 90_000;
+/** Above the 5 minute server create deadline for Custom Image Sessions. */
+const SESSION_IMAGE_CREATE_TIMEOUT_FLOOR_MS = 330_000;
 const SESSION_EXEC_TIMEOUT_FLOOR_MS = 315_000;
 const SESSION_EXEC_OVERHEAD_SECONDS = 15;
 
@@ -441,12 +443,15 @@ export function createSessionsNamespace(
           signal: opts.signal,
           timeoutMs: Math.max(
             transport.defaultRequestTimeoutMs,
-            SESSION_CREATE_TIMEOUT_FLOOR_MS,
+            opts.image !== undefined
+              ? SESSION_IMAGE_CREATE_TIMEOUT_FLOOR_MS
+              : SESSION_CREATE_TIMEOUT_FLOOR_MS,
           ),
           body: {
             provider: opts.provider,
             policy: opts.policy,
             ...(opts.size !== undefined ? { size: opts.size } : {}),
+            ...(opts.image !== undefined ? { image: opts.image } : {}),
             ttlSeconds: opts.ttlSeconds,
             visibility: opts.visibility,
           },

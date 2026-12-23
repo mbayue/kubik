@@ -100,6 +100,7 @@ async function createSessionWithOptionalDeadline(
   creds?: ProviderCredentials,
   onTimeoutKill?: (promise: Promise<void>) => void,
   onKillFallback?: (sandboxRef: string) => Promise<void>,
+  deadlineLabel?: string,
 ): Promise<SessionSandboxHandle> {
   if (typeof adapter.createSessionSandbox !== "function") {
     throw new ProviderAdapterError(
@@ -117,6 +118,7 @@ async function createSessionWithOptionalDeadline(
     spec,
     quickFallbackMs,
     timeoutLabel: "Session boot",
+    ...(deadlineLabel ? { deadlineLabel } : {}),
     create: (specWithSignal) => createFn(specWithSignal, creds),
     onTimeoutKill,
     onKillFallback,
@@ -329,6 +331,7 @@ async function executeBootSession(
               );
             }
           },
+          initialSession?.image ? "create deadline" : undefined,
         );
 
         if (initialSession?.image) {

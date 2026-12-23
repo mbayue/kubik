@@ -50,6 +50,7 @@ import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
   type ProviderSupportedSizes,
+  type ImageUnsupportedDetails,
   type RoutingPolicyConfig,
   type SizeUnsupportedDetails,
 } from "../routing/engine.js";
@@ -229,6 +230,7 @@ export {
   type SessionCreateSpec,
   type ProviderSessionExecOptions,
   type SessionSandboxHandle,
+  type ImageUnsupportedDetails,
   type SizeTableEntry,
   type SizeUnsupportedDetails,
 };

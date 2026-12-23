@@ -136,6 +136,10 @@ export function getApiDocPage(base: string): DocPage {
             kind: "paragraph",
             text: "POST /v1/route-preview, POST /v1/runs, POST /v1/races and POST /v1/sessions accept an optional size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). A size is a minimum. Responses include the requested size and resources: { vcpu, memoryGb } actually given. Providers that cannot meet the size are skipped; if none fits, the request returns 422 size_unsupported with details: { size, providers: [{ id, sizes }] }. Reusing an Idempotency-Key with a different size returns 409 idempotency_conflict.",
           },
+          {
+            kind: "paragraph",
+            text: "POST /v1/sessions also accepts an optional image: a pinned public OCI reference with an explicit tag other than latest, or an @sha256 digest (at most 512 characters). It needs a sessions-scoped key or BYOK headers, and only Providers with image kind oci (Daytona, Blaxel and Boxd) can serve it. A malformed or unpinned image returns 400 bad_request; if no configured Provider takes images, or the pinned Provider does not, the request returns 422 image_unsupported with details: { image, providers } listing the oci Providers. Size and image filters combine. Reusing an Idempotency-Key with a different image returns 409 idempotency_conflict. The Session response includes image.",
+          },
         ],
       },
       {
@@ -150,9 +154,9 @@ export function getApiDocPage(base: string): DocPage {
                 path: "/v1/sessions",
                 scope: "sessions (or sessions:demo + BYOK)",
                 summary:
-                  "Provision and wait for a stateful Session sandbox, tracking TTL lease and initial state. An optional size is fixed for the Session's whole life.",
+                  "Provision and wait for a stateful Session sandbox, tracking TTL lease and initial state. An optional size and an optional Custom Image (image) are fixed for the Session's whole life.",
                 notes:
-                  "Header: Idempotency-Key? · Body: { provider?, policy?, size?, ttlSeconds?, visibility? }",
+                  "Header: Idempotency-Key? · Body: { provider?, policy?, size?, image?, ttlSeconds?, visibility? }",
               },
               {
                 method: "GET",
@@ -311,7 +315,7 @@ export function getApiDocPage(base: string): DocPage {
                 "409",
                 "idempotency_conflict",
                 "false",
-                "Idempotency key reused with a different size",
+                "Idempotency key reused with a different size or image",
               ],
               [
                 "413",
@@ -330,6 +334,12 @@ export function getApiDocPage(base: string): DocPage {
                 "size_unsupported",
                 "false",
                 "No provider can meet the requested size; details lists { size, providers: [{ id, sizes }] }",
+              ],
+              [
+                "422",
+                "image_unsupported",
+                "false",
+                "No configured provider takes custom images, or the pinned Provider does not; details lists { image, providers } with the oci Providers",
               ],
               [
                 "429",

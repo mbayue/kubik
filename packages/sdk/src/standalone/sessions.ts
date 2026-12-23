@@ -22,8 +22,15 @@ import { assertSafeSandboxPath } from "../providers/archive.js";
 import { raceCreateWithDeadline } from "../providers/deadline.js";
 import {
   computeRoutePreview,
+  findImageUnsupported,
   findSizeUnsupported,
+  IMAGE_SESSION_CREATE_DEADLINE_MS,
+  isProviderImageSupported,
+  parseCustomImageRef,
+  REQUIRED_SESSION_TOOLS,
+  REQUIRED_SESSION_TOOLS_CHECK_COMMAND,
   resolveProviderSizeEntry,
+  sameImage,
   sameSize,
   toResources,
 } from "../routing/engine.js";
@@ -54,6 +61,7 @@ import type {
 import type { SandboxLeaseInfo } from "../types.js";
 import {
   assertValidSandboxSize,
+  imageUnsupportedError,
   isTerminalSessionStatus,
   MAX_STORED_LOGS,
   sizeUnsupportedError,
@@ -125,6 +133,50 @@ async function toUint8Array(
     return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
   }
   return new Uint8Array(await data.arrayBuffer());
+}
+
+/**
+ * Checks a freshly booted Custom Image sandbox for the tools Session features
+ * need. A missing tool (or a failed check) tears the sandbox down and throws a
+ * `setup` error, so the Session fails without failing over.
+ */
+async function assertImageHasRequiredTools(
+  sandbox: SessionSandboxHandle,
+  providerId: ProviderId,
+): Promise<void> {
+  let missing: string[] = [];
+  let checkFailure: string | null = null;
+  try {
+    const result = await sandbox.exec(REQUIRED_SESSION_TOOLS_CHECK_COMMAND, {
+      timeoutSeconds: 30,
+    });
+    const reported = result.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    missing = REQUIRED_SESSION_TOOLS.filter((tool) => reported.includes(tool));
+    if (result.exitCode !== 0 && missing.length === 0) {
+      checkFailure = `the tool check exited with code ${result.exitCode}`;
+    }
+  } catch (error) {
+    checkFailure =
+      error instanceof Error
+        ? `the tool check failed (${error.message})`
+        : "the tool check failed";
+  }
+  if (missing.length === 0 && checkFailure === null) {
+    return;
+  }
+
+  await sandbox.kill().catch(() => {});
+  await sandbox.dispose?.().catch(() => {});
+  throw new ProviderAdapterError(
+    providerId,
+    "setup",
+    missing.length > 0
+      ? `Custom image is missing required tools: ${missing.join(", ")}. Add them to the image or use another image.`
+      : `Custom image could not be verified: ${checkFailure}`,
+  );
 }
 
 function toKubikError(
@@ -1041,6 +1093,12 @@ export function createStandaloneSessionsNamespace(
     async create(opts: SessionCreateOptions = {}): Promise<SessionHandle> {
       throwIfAborted(opts.signal);
       assertValidSandboxSize(opts.size);
+      if (opts.image !== undefined) {
+        const parsedImage = parseCustomImageRef(opts.image);
+        if (!parsedImage.ok) {
+          throw new KubikError(400, "bad_request", parsedImage.message, false);
+        }
+      }
       const trimmedKey = opts.idempotencyKey?.trim();
       if (trimmedKey) {
         const existingId = state.idempotency.get(`session:${trimmedKey}`);
@@ -1053,6 +1111,14 @@ export function createStandaloneSessionsNamespace(
               409,
               "idempotency_conflict",
               `Idempotency key "${trimmedKey}" was already used with a different size`,
+              false,
+            );
+          }
+          if (!sameImage(existing.info.image, opts.image)) {
+            throw new KubikError(
+              409,
+              "idempotency_conflict",
+              `Idempotency key "${trimmedKey}" was already used with a different image`,
               false,
             );
           }
@@ -1084,14 +1150,39 @@ export function createStandaloneSessionsNamespace(
             .filter((p) => unlockedSet.has(p.providerId))
         : state.routingSnapshots();
 
-      const sizeUnsupported = findSizeUnsupported({
+      const imageUnsupported = findImageUnsupported({
         pool: routingSnapshots,
+        image: opts.image,
+        byokProviders: unlocked,
+        pinned: opts.provider ?? null,
+        detailsPool: state.routingSnapshots(),
+      });
+      if (imageUnsupported) {
+        throw imageUnsupportedError(imageUnsupported);
+      }
+
+      // Image and size filters combine, so the size check runs over the Providers that take images.
+      const sizePool = opts.image
+        ? routingSnapshots.filter((p) =>
+            isProviderImageSupported(p, opts.image),
+          )
+        : routingSnapshots;
+      const sizeUnsupported = findSizeUnsupported({
+        pool: sizePool,
         size: opts.size,
         byokProviders: unlocked,
         pinned: opts.provider ?? null,
+        detailsPool: routingSnapshots,
       });
       if (sizeUnsupported) {
-        throw sizeUnsupportedError(sizeUnsupported);
+        throw sizeUnsupportedError(
+          opts.image
+            ? {
+                ...sizeUnsupported,
+                message: `${sizeUnsupported.message} among providers that support custom images`,
+              }
+            : sizeUnsupported,
+        );
       }
 
       const preview = computeRoutePreview({
@@ -1103,6 +1194,7 @@ export function createStandaloneSessionsNamespace(
         },
         pinnedProvider: opts.provider ?? null,
         size: opts.size,
+        image: opts.image,
         byokProviders: hasSessionByok ? unlocked : undefined,
       });
 
@@ -1130,6 +1222,7 @@ export function createStandaloneSessionsNamespace(
           source: "sdk",
           ...(opts.visibility ? { visibility: opts.visibility } : {}),
           ...(opts.size ? { size: opts.size } : {}),
+          ...(opts.image ? { image: opts.image } : {}),
           status: "booting",
           policyUsed: opts.provider
             ? `pinned:${opts.provider}`
@@ -1206,11 +1299,19 @@ export function createStandaloneSessionsNamespace(
                 maxTtlSeconds: HARD_SESSION_MAX_TTL_SECONDS,
                 attemptNumber,
                 ...(requestedSizeEntry ? { size: requestedSizeEntry } : {}),
+                ...(opts.image ? { image: opts.image } : {}),
                 faultMode: fault.faultMode,
                 faultSlowBootMs: fault.faultSlowBootMs,
               },
-              quickFallbackMs: hasMore ? preview.quickFallbackMs : null,
+              // Image boots get a longer create deadline on every candidate and
+              // no quick fallback; only an `infra` failure fails over.
+              quickFallbackMs: opts.image
+                ? IMAGE_SESSION_CREATE_DEADLINE_MS
+                : hasMore
+                  ? preview.quickFallbackMs
+                  : null,
               timeoutLabel: "Session boot",
+              ...(opts.image ? { deadlineLabel: "create deadline" } : {}),
               cancelSignal: bootController.signal,
               create: (specWithSignal) =>
                 createFn(specWithSignal, sessionCreds),
@@ -1222,6 +1323,10 @@ export function createStandaloneSessionsNamespace(
             if (bootController.signal.aborted || opts.signal?.aborted) {
               pendingTimeoutKills.push(sandbox.kill().catch(() => {}));
               throw createAbortError();
+            }
+
+            if (opts.image) {
+              await assertImageHasRequiredTools(sandbox, providerId);
             }
 
             const readyAt = Date.now();

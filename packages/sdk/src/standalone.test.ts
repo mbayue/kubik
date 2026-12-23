@@ -2145,4 +2145,371 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       vi.useRealTimers();
     }
   });
+
+  describe("Custom Image Sessions", () => {
+    const IMAGE = "node:22.11.0-bookworm";
+
+    function makeImageHandle(
+      nativeId: string,
+      opts: {
+        checkStdout?: string;
+        checkExitCode?: number;
+        onKill?: () => void;
+        onExec?: (command: string) => void;
+      } = {},
+    ): SessionSandboxHandle {
+      return {
+        nativeId,
+        async exec(command) {
+          opts.onExec?.(command);
+          return {
+            exitCode: opts.checkExitCode ?? 0,
+            stdout: opts.checkStdout ?? "",
+            stderr: "",
+            durationMs: 3,
+          };
+        },
+        async startDetached() {
+          return { remoteCommandRef: "ref_img" };
+        },
+        async pollDetached() {
+          return {
+            status: "exited",
+            exitCode: 0,
+            stdoutChunk: "",
+            stderrChunk: "",
+            nextStdoutOffset: 0,
+            nextStderrOffset: 0,
+          };
+        },
+        async killDetached() {},
+        async writeFile() {},
+        async readFile() {
+          return new Uint8Array(0);
+        },
+        async uploadArchive() {},
+        async downloadArchive() {
+          return new Uint8Array(0);
+        },
+        async renewTtl() {
+          return { providerRenewed: true };
+        },
+        async kill() {
+          opts.onKill?.();
+        },
+      };
+    }
+
+    it("validates the image reference with 400 bad_request", async () => {
+      const { adapters } = makeMockRegistry({
+        daytona: {
+          configured: true,
+          createSessionSandbox: async (spec) =>
+            makeImageHandle(`dt_${spec.sessionId}`),
+        },
+      });
+      const kubik = createKubikClient({ adapters });
+
+      for (const image of [
+        "node",
+        "node:latest",
+        "node:22@bad",
+        "https://example.com/node:22",
+        "",
+      ]) {
+        const err = await captureKubikError(() =>
+          kubik.sessions.create({ image }),
+        );
+        expect(err.status).toBe(400);
+        expect(err.code).toBe("bad_request");
+      }
+    });
+
+    it("routes only to oci Providers, stores image on the Session, and passes it to the adapter", async () => {
+      const seen: Array<{ providerId: ProviderId; image?: string }> = [];
+      const { adapters } = makeMockRegistry({
+        instabox: {
+          configured: true,
+          createSessionSandbox: async (spec) => {
+            seen.push({ providerId: "instabox", image: spec.image });
+            return makeImageHandle(`ib_${spec.sessionId}`);
+          },
+        },
+        daytona: {
+          configured: true,
+          createSessionSandbox: async (spec) => {
+            seen.push({ providerId: "daytona", image: spec.image });
+            return makeImageHandle(`dt_${spec.sessionId}`);
+          },
+        },
+      });
+      const kubik = createKubikClient({
+        adapters,
+        policy: { strategy: "failover_chain", chain: ["instabox", "daytona"] },
+      });
+
+      const session = await kubik.sessions.create({ image: IMAGE });
+      expect(session.info.selectedProvider).toBe("daytona");
+      expect(session.info.image).toBe(IMAGE);
+      expect(seen).toEqual([{ providerId: "daytona", image: IMAGE }]);
+      await session.close();
+
+      const plain = await kubik.sessions.create();
+      expect(plain.info.image).toBeUndefined();
+      await plain.close();
+    });
+
+    it("combines size and image filters", async () => {
+      const seen: ProviderId[] = [];
+      const { adapters } = makeMockRegistry({
+        blaxel: {
+          configured: true,
+          createSessionSandbox: async (spec) => {
+            seen.push("blaxel");
+            return makeImageHandle(`bl_${spec.sessionId}`);
+          },
+        },
+        boxd: {
+          configured: true,
+          createSessionSandbox: async (spec) => {
+            seen.push("boxd");
+            return makeImageHandle(`bx_${spec.sessionId}`);
+          },
+        },
+        instabox: {
+          configured: true,
+          createSessionSandbox: async (spec) => {
+            seen.push("instabox");
+            return makeImageHandle(`ib_${spec.sessionId}`);
+          },
+        },
+      });
+      const kubik = createKubikClient({ adapters });
+
+      // xlarge fits only boxd among oci Providers (instabox lacks image support).
+      const session = await kubik.sessions.create({
+        image: IMAGE,
+        size: "xlarge",
+      });
+      expect(session.info.selectedProvider).toBe("boxd");
+      expect(session.info.size).toBe("xlarge");
+      expect(seen).toEqual(["boxd"]);
+      await session.close();
+    });
+
+    it("returns 422 image_unsupported with all oci Providers in details", async () => {
+      const { adapters } = makeMockRegistry({
+        instabox: { configured: true },
+        luxor: { configured: true },
+        daytona: { configured: false },
+      });
+      const kubik = createKubikClient({ adapters });
+      const unpinned = await captureKubikError(() =>
+        kubik.sessions.create({ image: IMAGE }),
+      );
+      expect(unpinned.status).toBe(422);
+      expect(unpinned.code).toBe("image_unsupported");
+      expect(unpinned.retryable).toBe(false);
+      expect(unpinned.details).toEqual({
+        image: IMAGE,
+        providers: ["daytona", "blaxel", "boxd"],
+      });
+
+      const full = makeMockRegistry({
+        daytona: { configured: true },
+        blaxel: { configured: true },
+        boxd: { configured: true },
+        instabox: { configured: true },
+      });
+      const fullClient = createKubikClient({ adapters: full.adapters });
+      const pinned = await captureKubikError(() =>
+        fullClient.sessions.create({ provider: "instabox", image: IMAGE }),
+      );
+      expect(pinned.status).toBe(422);
+      expect(pinned.code).toBe("image_unsupported");
+      expect(pinned.details).toEqual({
+        image: IMAGE,
+        providers: ["daytona", "blaxel", "boxd"],
+      });
+    });
+
+    it("returns 409 idempotency_conflict when the same key is reused with a different image", async () => {
+      const { adapters } = makeMockRegistry({
+        daytona: {
+          configured: true,
+          createSessionSandbox: async (spec) =>
+            makeImageHandle(`dt_${spec.sessionId}`),
+        },
+      });
+      const kubik = createKubikClient({ adapters });
+      const first = await kubik.sessions.create({
+        image: IMAGE,
+        idempotencyKey: "img-idem",
+      });
+      const same = await kubik.sessions.create({
+        image: IMAGE,
+        idempotencyKey: "img-idem",
+      });
+      expect(same.id).toBe(first.id);
+
+      for (const image of ["node:20.18.0-bookworm", undefined]) {
+        const err = await captureKubikError(() =>
+          kubik.sessions.create({ image, idempotencyKey: "img-idem" }),
+        );
+        expect(err.status).toBe(409);
+        expect(err.code).toBe("idempotency_conflict");
+      }
+      await first.close();
+    });
+
+    it("uses a 5 minute create deadline named create deadline, with no quick fallback", async () => {
+      vi.useFakeTimers();
+      let blaxelCalls = 0;
+      const { adapters } = makeMockRegistry({
+        daytona: {
+          configured: true,
+          createSessionSandbox: async (spec) =>
+            await new Promise<SessionSandboxHandle>((_resolve, reject) => {
+              spec.signal?.addEventListener(
+                "abort",
+                () => reject(new Error("aborted")),
+                { once: true },
+              );
+            }),
+        },
+        blaxel: {
+          configured: true,
+          createSessionSandbox: async (spec) => {
+            blaxelCalls += 1;
+            return makeImageHandle(`bl_${spec.sessionId}`);
+          },
+        },
+      });
+      const kubik = createKubikClient({
+        adapters,
+        policy: {
+          strategy: "failover_chain",
+          chain: ["daytona", "blaxel"],
+          quickFallbackMs: 1000,
+        },
+      });
+
+      const pending = kubik.sessions.create({ image: IMAGE });
+      // Without an image the 1s quick fallback would already have failed over.
+      await vi.advanceTimersByTimeAsync(299_000);
+      expect(blaxelCalls).toBe(0);
+      await vi.advanceTimersByTimeAsync(1_000);
+      const session = await pending;
+      expect(blaxelCalls).toBe(1);
+      expect(session.info.selectedProvider).toBe("blaxel");
+      const daytona = (await kubik.providers()).find(
+        (p) => p.providerId === "daytona",
+      )!;
+      expect(daytona.consecutiveInfraFailures).toBe(1);
+      await session.close();
+    });
+
+    it("names the create deadline in the timeout error when every Provider times out", async () => {
+      vi.useFakeTimers();
+      const { adapters } = makeMockRegistry({
+        daytona: {
+          configured: true,
+          createSessionSandbox: async (spec) =>
+            await new Promise<SessionSandboxHandle>((_resolve, reject) => {
+              spec.signal?.addEventListener(
+                "abort",
+                () => reject(new Error("aborted")),
+                { once: true },
+              );
+            }),
+        },
+      });
+      const kubik = createKubikClient({ adapters });
+      const failure = captureKubikError(() =>
+        kubik.sessions.create({ image: IMAGE }),
+      );
+      await vi.advanceTimersByTimeAsync(300_000);
+      const err = await failure;
+      expect(err.message).toContain("create deadline (300000ms)");
+      expect(err.message).not.toContain("quickFallbackMs");
+    });
+
+    it("fails as setup with teardown and no failover when a required tool is missing", async () => {
+      let daytonaKilled = 0;
+      let blaxelCalls = 0;
+      let checkCommand = "";
+      const { adapters } = makeMockRegistry({
+        daytona: {
+          configured: true,
+          createSessionSandbox: async (spec) =>
+            makeImageHandle(`dt_${spec.sessionId}`, {
+              checkStdout: "setsid\ndd\n",
+              onKill: () => {
+                daytonaKilled += 1;
+              },
+              onExec: (command) => {
+                checkCommand = command;
+              },
+            }),
+        },
+        blaxel: {
+          configured: true,
+          createSessionSandbox: async (spec) => {
+            blaxelCalls += 1;
+            return makeImageHandle(`bl_${spec.sessionId}`);
+          },
+        },
+      });
+      const kubik = createKubikClient({
+        adapters,
+        policy: { strategy: "failover_chain", chain: ["daytona", "blaxel"] },
+      });
+
+      const err = await captureKubikError(() =>
+        kubik.sessions.create({ image: IMAGE }),
+      );
+      expect(err.code).toBe("provider_setup_error");
+      expect(err.message).toContain("setsid, dd");
+      expect(checkCommand).toContain("command -v");
+      expect(daytonaKilled).toBe(1);
+      expect(blaxelCalls).toBe(0);
+    });
+
+    it("skips the tool check for plain Sessions and still fails over on infra errors with an image", async () => {
+      const execCommands: string[] = [];
+      const { adapters } = makeMockRegistry({
+        daytona: {
+          configured: true,
+          createSessionSandbox: async () => {
+            throw new ProviderAdapterError(
+              "daytona",
+              "infra",
+              "image pull failed",
+              503,
+            );
+          },
+        },
+        blaxel: {
+          configured: true,
+          createSessionSandbox: async (spec) =>
+            makeImageHandle(`bl_${spec.sessionId}`, {
+              onExec: (command) => execCommands.push(command),
+            }),
+        },
+      });
+      const kubik = createKubikClient({
+        adapters,
+        policy: { strategy: "failover_chain", chain: ["daytona", "blaxel"] },
+      });
+
+      const plain = await kubik.sessions.create();
+      expect(execCommands).toEqual([]);
+      await plain.close();
+
+      const withImage = await kubik.sessions.create({ image: IMAGE });
+      expect(withImage.info.selectedProvider).toBe("blaxel");
+      expect(execCommands).toHaveLength(1);
+      await withImage.close();
+    });
+  });
 });

@@ -2,6 +2,17 @@
 
 All notable changes to `@kubik-dev/sdk` are documented in this file.
 
+## 0.5.0 - 2026-12-23
+
+### Added
+
+- **Custom Images:** Added `image?: string` to `SessionCreateOptions` and `SessionInfo`. `kubik.sessions.create({ image })` boots a Session from a pinned public OCI reference (an explicit non-`latest` tag or an `@sha256` digest) on the `oci` Providers (Daytona, Blaxel and Boxd). Remote mode sends `image` in the `POST /v1/sessions` body and raises the client HTTP timeout floor to `330000`ms for these Sessions; Standalone mode applies the same validation (`400 bad_request`), `422 image_unsupported`, `409 idempotency_conflict`, size and image filter combination, 5 minute create deadline, and required-tools check (a missing tool fails as `provider_setup_error` without failover).
+- **Exports:** `ImageUnsupportedDetails` from `@kubik-dev/sdk`, `@kubik-dev/sdk/remote`, and `@kubik-dev/sdk/standalone`, plus `IMAGE_SESSION_CREATE_DEADLINE_MS`, `REQUIRED_SESSION_TOOLS`, `parseCustomImageRef`, and `isValidCustomImageRef` from `@kubik-dev/sdk`.
+
+### Changed
+
+- Image Session create timeouts now read `Session boot exceeded create deadline (300000ms)` instead of naming `quickFallbackMs`.
+
 ## 0.4.0 - 2026-12-22
 
 ### Added

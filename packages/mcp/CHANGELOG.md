@@ -2,6 +2,12 @@
 
 All notable changes to `@kubik-dev/mcp` (`kubik-mcp-server`) are documented in this file.
 
+## 0.3.0 - 2026-12-23
+
+### Added
+
+- **Custom Images:** Added optional `image` (a pinned public OCI reference: explicit non-`latest` tag or `@sha256` digest) to `kubik_create_session`; the `sessions` scope or BYOK is required and only `oci` Providers can serve it. Session detail and list output show `image` when set, `kubik_list_providers` shows each Provider's image kind, and `image_unsupported` errors list the `oci` Providers and point to `kubik_list_providers`. Depends on `@kubik-dev/sdk@^0.5.0`.
+
 ## 0.2.0 - 2026-12-22
 
 ### Added

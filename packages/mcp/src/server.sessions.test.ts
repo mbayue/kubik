@@ -9,6 +9,7 @@ import { CHARACTER_LIMIT, MAX_INLINE_FILE_WRITE_BYTES } from "./constants.js";
 import {
   connectTestClient,
   makeMockKubikClient,
+  makeProviderInfo,
   makeRunDetail,
   makeSessionDetail,
   makeSessionInfo,
@@ -436,6 +437,96 @@ describe("kubik-mcp server (sessions, commands, files)", () => {
       ac.abort();
       await expect(pendingCall).rejects.toThrow();
       expect(seenAbortSignalAborted).toBe(true);
+    } finally {
+      await close();
+    }
+  });
+
+  it("passes image to kubik_create_session, shows it in Session output, lists Provider image kinds, and formats image_unsupported", async () => {
+    const seenCreates: SessionCreateOptions[] = [];
+    const image = "node:22.11.0-bookworm";
+    const mock = makeMockKubikClient({
+      providers: async () => [
+        makeProviderInfo({ providerId: "daytona" }),
+        makeProviderInfo({ providerId: "instabox" }),
+      ],
+      sessionCreate: async (opts) => {
+        seenCreates.push(opts ?? {});
+        if (opts?.provider === "instabox") {
+          throw new SdkKubikError(
+            422,
+            "image_unsupported",
+            'Pinned provider "InstaBox" does not support custom images',
+            false,
+            { image, providers: ["daytona", "blaxel", "boxd"] },
+          );
+        }
+        return makeSessionDetail({
+          session: makeSessionInfo({
+            ...(opts?.image ? { image: opts.image } : {}),
+          }),
+        });
+      },
+      sessionList: async () => [
+        makeSessionInfo({ _id: "sess_img_1", image }),
+        makeSessionInfo({ _id: "sess_plain_1" }),
+      ],
+    });
+    const { client, close } = await connectTestClient({
+      client: mock,
+      mode: "remote",
+    });
+
+    try {
+      const created = await client.callTool({
+        name: "kubik_create_session",
+        arguments: { image },
+      });
+      expect(created.isError).not.toBe(true);
+      expect(seenCreates[0].image).toBe(image);
+      const createdText = (created.content[0] as { text: string }).text;
+      expect(createdText).toContain(`- Custom Image: \`${image}\``);
+
+      const plain = await client.callTool({
+        name: "kubik_create_session",
+        arguments: { response_format: "json" },
+      });
+      expect(plain.isError).not.toBe(true);
+      expect("image" in seenCreates[1]).toBe(false);
+
+      const empty = await client.callTool({
+        name: "kubik_create_session",
+        arguments: { image: "" },
+      });
+      expect(empty.isError).toBe(true);
+
+      const unsupported = await client.callTool({
+        name: "kubik_create_session",
+        arguments: { provider: "instabox", image },
+      });
+      expect(unsupported.isError).toBe(true);
+      const errText = (unsupported.content[0] as { text: string }).text;
+      expect(errText).toContain("Custom Image unsupported");
+      expect(errText).toContain("(oci Providers: daytona, blaxel, boxd)");
+      expect(errText).toContain("kubik_list_providers");
+
+      const listed = await client.callTool({
+        name: "kubik_list_sessions",
+        arguments: {},
+      });
+      const listText = (listed.content[0] as { text: string }).text;
+      expect(listText).toContain("| Image |");
+      expect(listText).toContain(`\`${image}\``);
+      expect(listText).toContain("default");
+
+      const providers = await client.callTool({
+        name: "kubik_list_providers",
+        arguments: {},
+      });
+      const providersText = (providers.content[0] as { text: string }).text;
+      expect(providersText).toContain("| Image |");
+      expect(providersText).toMatch(/\| oci \|/);
+      expect(providersText).toMatch(/\| provider-template \|/);
     } finally {
       await close();
     }
