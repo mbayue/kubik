@@ -31,11 +31,15 @@ export function getSessionsDocPage(_base: string): DocPage {
               },
               {
                 label: "Create deadline",
-                text: "Pulling an image can be slow, so a Custom Image Session gets a 5 minute create deadline on every candidate Provider and no quick fallback. Only an infra failure fails over to the next oci Provider.",
+                text: "Pulling an image can be slow, so a Custom Image Session gets one shared 5 minute create deadline across candidate Providers and no quick fallback. Only an infra failure fails over to the next oci Provider.",
               },
               {
                 label: "Required tools",
-                text: "Right after boot, Kubik checks that the image has bash, setsid, tar, base64, stat and dd. If any is missing, the sandbox is torn down and the Session fails as a setup error (provider_setup_error) without failing over, because another Provider would boot the same image.",
+                text: "Right after boot, Kubik checks that the image has bash, setsid, tar, base64, stat and dd. If any is missing, the sandbox is torn down and the Session fails as a setup error (422 provider_setup_error) without failing over, because another Provider would boot the same image.",
+              },
+              {
+                label: "Compatible base images",
+                text: "Debian and Ubuntu images such as node:22.11.0-bookworm, python:3.12-slim or oven/bun:1.2.21-debian work out of the box. Minimal images such as Alpine, distroless or scratch lack bash, and BusyBox setsid and dd differ from the GNU flags, so they fail the tool check out of the box. To use Alpine, build and push a public image under an explicit tag (not latest) or an @sha256 digest, with RUN apk add --no-cache bash coreutils util-linux tar in its Dockerfile.",
               },
             ],
           },

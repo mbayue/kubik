@@ -102,8 +102,17 @@ await using session = await kubik.sessions.create({
 
 - **Providers:** Only Providers with `imageKind: "oci"` (Daytona and Boxd) can boot one. Blaxel, InstaBox and Luxor use Provider-managed templates (`imageKind: "provider-template"`) and are skipped. Size and image filters combine.
 - **Access:** On Hosted Kubik the key needs the `sessions` scope, or you pass BYOK credentials. Demo Sessions can't use images.
-- **Required tools:** The image must include `bash`, `setsid`, `tar`, `base64`, `stat` and `dd`. Right after boot Kubik checks for them. A missing tool fails the create with `provider_setup_error` and does not fail over, because another Provider would boot the same image.
-- **Create deadline:** Every candidate gets a 5 minute create deadline (`IMAGE_SESSION_CREATE_DEADLINE_MS`) and no quick fallback; only `infra` failures fail over. A timeout reads `Session boot exceeded create deadline (300000ms)`. In Remote mode the client raises its create timeout to `330000` ms when `image` is set (`90000` ms otherwise).
+- **Required tools:** The image must include `bash`, `setsid`, `tar`, `base64`, `stat` and `dd`. Right after boot Kubik checks for them. A missing tool fails the create with `422 provider_setup_error` and does not fail over, because another Provider would boot the same image.
+- **Compatible base images:** Debian and Ubuntu images such as `node:22.11.0-bookworm`, `python:3.12-slim` or `oven/bun:1.2.21-debian` work out of the box. Minimal images such as Alpine, distroless or scratch lack `bash`, and BusyBox `setsid` and `dd` differ from the GNU flags, so they fail the tool check. To use Alpine, install the tools in your `Dockerfile`:
+
+  ```dockerfile
+  FROM alpine:3.21
+  RUN apk add --no-cache bash coreutils util-linux tar
+  ```
+
+  Then push the built image to a public registry under an explicit tag (not `latest`) or an `@sha256` digest.
+
+- **Create deadline:** Candidate Providers share one 5 minute create deadline (`IMAGE_SESSION_CREATE_DEADLINE_MS`) with no quick fallback; only `infra` failures fail over. A timeout reads `Session boot exceeded create deadline (300000ms)`. In Remote mode the client raises its create timeout to `330000` ms when `image` is set (`90000` ms otherwise).
 - **Errors:** A malformed or unpinned reference rejects with `bad_request` (`400`). If no configured Provider takes images, or the pinned Provider does not, the call rejects with `KubikError` code `image_unsupported` (status `422`, `details: { image, providers }`, where `providers` lists the `oci` Providers; typed as `ImageUnsupportedDetails`). Reusing an idempotency key with a different image rejects with `idempotency_conflict` (`409`).
 - **Standalone parity:** Standalone mode applies the same rules, including the validation, `image_unsupported`, idempotency check, deadline and required tools check. `parseCustomImageRef`, `isValidCustomImageRef` and `REQUIRED_SESSION_TOOLS` are exported for pre-checking.
 
