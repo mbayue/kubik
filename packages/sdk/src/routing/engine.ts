@@ -1,5 +1,7 @@
 import {
+  IMAGE_SESSION_CREATE_DEADLINE_MS,
   SANDBOX_SIZES,
+  type ImageKind,
   type ProviderId,
   type ProviderKind,
   type ProviderSizeTable,
@@ -32,6 +34,7 @@ export interface RoutingProviderSnapshot {
   inCooldown: boolean;
   cooldownUntil: number | null;
   sizeTable?: ProviderSizeTable;
+  imageKind?: ImageKind;
 }
 
 export interface RoutingPolicyConfig {
@@ -45,6 +48,7 @@ export interface RoutingInput {
   policy: RoutingPolicyConfig;
   pinnedProvider?: ProviderId | null;
   size?: SandboxSize;
+  image?: string;
   expectedSeconds?: number;
   byokProviders?: ProviderId[];
   budgetExhaustedForReal?: boolean;
@@ -264,6 +268,204 @@ export function findSizeUnsupported(
   return null;
 }
 
+/** Tools a Session needs from its sandbox image. */
+export const REQUIRED_SESSION_TOOLS = [
+  "bash",
+  "setsid",
+  "tar",
+  "base64",
+  "stat",
+  "dd",
+] as const;
+
+export { IMAGE_SESSION_CREATE_DEADLINE_MS };
+
+/** Prints the name of each required tool the sandbox image lacks, one per line. */
+export const REQUIRED_SESSION_TOOLS_CHECK_COMMAND = `for t in ${REQUIRED_SESSION_TOOLS.join(" ")}; do command -v "$t" >/dev/null 2>&1 || printf '%s\n' "$t"; done`;
+
+const MAX_IMAGE_REF_LENGTH = 512;
+const IMAGE_DIGEST_PATTERN = /^(.+)@sha256:[0-9a-f]{64}$/;
+const IMAGE_TAG_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
+const IMAGE_PATH_SEGMENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const IMAGE_HOST_SEGMENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*(?::\d{1,5})?$/;
+
+export type CustomImageParseResult =
+  { ok: true; image: string } | { ok: false; message: string };
+
+function invalidImage(message: string): CustomImageParseResult {
+  return { ok: false, message };
+}
+
+/**
+ * Validates a Custom Image reference: a public OCI reference with a digest or
+ * an explicit tag other than `latest`, so the same image boots every time.
+ */
+export function parseCustomImageRef(raw: unknown): CustomImageParseResult {
+  if (typeof raw !== "string" || raw.length === 0) {
+    return invalidImage("image must be a non-empty string");
+  }
+  if (raw.length > MAX_IMAGE_REF_LENGTH) {
+    return invalidImage(
+      `image must be at most ${MAX_IMAGE_REF_LENGTH} characters`,
+    );
+  }
+  // eslint-disable-next-line no-control-regex
+  if (/[\s\u0000-\u001f\u007f]/.test(raw)) {
+    return invalidImage(
+      "image must not contain whitespace or control characters",
+    );
+  }
+  if (raw.includes("://")) {
+    return invalidImage("image must not include a URL scheme");
+  }
+
+  let name = raw;
+  const atIndex = raw.indexOf("@");
+  let hasDigest = false;
+  if (atIndex !== -1) {
+    const digestMatch = IMAGE_DIGEST_PATTERN.exec(raw);
+    if (!digestMatch || digestMatch[1].includes("@")) {
+      return invalidImage(
+        "image must not include credentials; a digest must look like @sha256:<64 hex>",
+      );
+    }
+    name = digestMatch[1];
+    hasDigest = true;
+  }
+
+  const segments = name.split("/");
+  const last = segments[segments.length - 1];
+  const colonIndex = last.indexOf(":");
+  let repoLast = last;
+  if (colonIndex !== -1) {
+    repoLast = last.slice(0, colonIndex);
+    const tag = last.slice(colonIndex + 1);
+    if (!IMAGE_TAG_PATTERN.test(tag)) {
+      return invalidImage("image tag is not valid");
+    }
+    if (tag.toLowerCase() === "latest") {
+      return invalidImage(
+        'image must not use the "latest" tag; pin a version tag or a digest',
+      );
+    }
+  } else if (!hasDigest) {
+    return invalidImage(
+      "image needs an explicit tag (not latest) or a @sha256 digest",
+    );
+  }
+
+  const repoSegments = [...segments.slice(0, -1), repoLast];
+  const valid = repoSegments.every((segment, index) =>
+    index === 0 && repoSegments.length > 1
+      ? IMAGE_HOST_SEGMENT_PATTERN.test(segment)
+      : IMAGE_PATH_SEGMENT_PATTERN.test(segment),
+  );
+  if (!valid) {
+    return invalidImage("image is not a valid OCI reference");
+  }
+  return { ok: true, image: raw };
+}
+
+export function isValidCustomImageRef(raw: string): boolean {
+  return parseCustomImageRef(raw).ok;
+}
+
+/** Whether two requests ask for the same image; a missing image equals no image. */
+export function sameImage(a?: string | null, b?: string | null): boolean {
+  return (a ?? undefined) === (b ?? undefined);
+}
+
+export type ImageUnsupportedDetails = {
+  image: string;
+  providers: ProviderId[];
+};
+
+export function resolveProviderImageKind(
+  provider: Pick<RoutingProviderSnapshot, "providerId" | "imageKind">,
+): ImageKind | undefined {
+  return (
+    provider.imageKind ??
+    PROVIDER_CATALOG_BY_ID.get(provider.providerId)?.imageKind
+  );
+}
+
+export function isProviderImageSupported(
+  provider: Pick<RoutingProviderSnapshot, "providerId" | "imageKind">,
+  image?: string,
+): boolean {
+  if (!image) {
+    return true;
+  }
+  return resolveProviderImageKind(provider) === "oci";
+}
+
+export interface ImageUnsupportedCheck {
+  /** Providers the request may route to. */
+  pool: RoutingProviderSnapshot[];
+  image?: string;
+  byokProviders?: ProviderId[];
+  pinned?: ProviderId | null;
+  budgetExhaustedForReal?: boolean;
+  /** Providers listed in the details; defaults to `pool`. */
+  detailsPool?: RoutingProviderSnapshot[];
+}
+
+export interface ImageUnsupported {
+  message: string;
+  details: ImageUnsupportedDetails;
+}
+
+/**
+ * Finds why an image request can't be served: a pinned Provider without
+ * `oci` image support, or no configured Provider in the pool with it. Returns
+ * null when the image isn't the problem.
+ */
+export function findImageUnsupported(
+  check: ImageUnsupportedCheck,
+): ImageUnsupported | null {
+  const { pool, image } = check;
+  if (!image) {
+    return null;
+  }
+  const byokSet = new Set<ProviderId>(check.byokProviders ?? []);
+  const ociProviders = (check.detailsPool ?? pool)
+    .filter((provider) => resolveProviderImageKind(provider) === "oci")
+    .map((provider) => provider.providerId);
+  const withDetails = (message: string): ImageUnsupported => ({
+    message,
+    details: { image, providers: ociProviders },
+  });
+
+  if (check.pinned) {
+    const target = pool.find(
+      (provider) => provider.providerId === check.pinned,
+    );
+    if (
+      target &&
+      isProviderConfigured(target, byokSet) &&
+      !isProviderImageSupported(target, image)
+    ) {
+      return withDetails(
+        `Pinned provider "${target.name}" does not support custom images`,
+      );
+    }
+  }
+
+  const budgetExhaustedForReal = Boolean(check.budgetExhaustedForReal);
+  const usable = pool.filter(
+    (provider) =>
+      isProviderConfigured(provider, byokSet) &&
+      isProviderBudgetAllowed(provider, byokSet, budgetExhaustedForReal),
+  );
+  if (
+    usable.length > 0 &&
+    !usable.some((provider) => isProviderImageSupported(provider, image))
+  ) {
+    return withDetails("No configured providers support custom images");
+  }
+  return null;
+}
+
 function toCandidateDecision(
   provider: RoutingProviderSnapshot,
   expectedSeconds: number,
@@ -305,7 +507,8 @@ export function selectCandidates(input: RoutingInput): CandidateDecision[] {
       !pinned ||
       !isProviderConfigured(pinned, byokSet) ||
       !isProviderBudgetAllowed(pinned, byokSet, budgetExhaustedForReal) ||
-      !isProviderSizeSupported(pinned, input.size)
+      !isProviderSizeSupported(pinned, input.size) ||
+      !isProviderImageSupported(pinned, input.image)
     ) {
       return [];
     }
@@ -317,6 +520,7 @@ export function selectCandidates(input: RoutingInput): CandidateDecision[] {
       isProviderConfigured(provider, byokSet) &&
       isProviderBudgetAllowed(provider, byokSet, budgetExhaustedForReal) &&
       isProviderSizeSupported(provider, input.size) &&
+      isProviderImageSupported(provider, input.image) &&
       !isProviderInCooldown(provider),
   );
 
@@ -405,6 +609,9 @@ function buildEmptyReason(input: RoutingInput): string {
     if (input.size && !isProviderSizeSupported(pinned, input.size)) {
       return `Pinned provider "${pinned.name}" does not support size "${input.size}"`;
     }
+    if (input.image && !isProviderImageSupported(pinned, input.image)) {
+      return `Pinned provider "${pinned.name}" does not support custom images`;
+    }
     return `Pinned provider "${pinned.name}" is unavailable`;
   }
 
@@ -435,13 +642,28 @@ function buildEmptyReason(input: RoutingInput): string {
     return `No configured providers support size "${input.size}"`;
   }
 
-  const active = sizeMatched.filter(
+  const imageMatched = input.image
+    ? sizeMatched.filter((provider) =>
+        isProviderImageSupported(provider, input.image),
+      )
+    : sizeMatched;
+  if (input.image && imageMatched.length === 0) {
+    return input.size
+      ? `No configured providers support both size "${input.size}" and custom images`
+      : "No configured providers support custom images";
+  }
+
+  const active = imageMatched.filter(
     (provider) => !isProviderInCooldown(provider),
   );
   if (active.length === 0) {
-    return input.size
-      ? `All configured providers supporting size "${input.size}" are currently in cooldown`
-      : "All configured providers are currently in cooldown";
+    if (input.image) {
+      return "All configured providers that fit the request are currently in cooldown";
+    }
+    if (input.size) {
+      return `All configured providers supporting size "${input.size}" are currently in cooldown`;
+    }
+    return "All configured providers are currently in cooldown";
   }
 
   return "No eligible providers match the active failover chain";

@@ -86,7 +86,7 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
       (item: { providerId: string }) => item.providerId === "daytona",
     );
     expect(daytonaProvider).toMatchObject({
-      imageKind: "none",
+      imageKind: "oci",
       sizeTable: {
         default: { vcpu: 1, memoryGb: 1, hourlyUsd: 0.0666 },
         sizes: {

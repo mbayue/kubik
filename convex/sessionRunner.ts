@@ -29,7 +29,12 @@ import { getNodeProviderAdapter } from "./providers/nodeRegistry";
 import { PROVIDER_CATALOG } from "./providers/registry";
 import { reportBackendError } from "./providers/sentry";
 import { storeRelayBlob } from "./relayStorage";
-import { resolveProviderSizeEntry } from "./routing/engine";
+import {
+  IMAGE_SESSION_CREATE_DEADLINE_MS,
+  REQUIRED_SESSION_TOOLS,
+  REQUIRED_SESSION_TOOLS_CHECK_COMMAND,
+  resolveProviderSizeEntry,
+} from "./routing/engine";
 import {
   failureClassValidator,
   providerCredentialsArgValidator,
@@ -119,6 +124,54 @@ async function createSessionWithOptionalDeadline(
 }
 
 type SessionDoc = Doc<"sessions">;
+
+/**
+ * Checks a freshly booted Custom Image sandbox for the tools Session features
+ * need. A missing tool (or a failed check) tears the sandbox down and throws a
+ * `setup` error, so the Session fails without failing over.
+ */
+async function assertImageHasRequiredTools(
+  handle: SessionSandboxHandle,
+  providerId: ProviderId,
+  onKillFallback: () => Promise<void>,
+): Promise<void> {
+  let missing: string[] = [];
+  let checkFailure: string | null = null;
+  try {
+    const result = await handle.exec(REQUIRED_SESSION_TOOLS_CHECK_COMMAND, {
+      timeoutSeconds: 30,
+    });
+    const reported = result.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    missing = REQUIRED_SESSION_TOOLS.filter((tool) => reported.includes(tool));
+    if (result.exitCode !== 0 && missing.length === 0) {
+      checkFailure = `the tool check exited with code ${result.exitCode}`;
+    }
+  } catch (error) {
+    checkFailure =
+      error instanceof Error
+        ? `the tool check failed (${error.message})`
+        : "the tool check failed";
+  }
+  if (missing.length === 0 && checkFailure === null) {
+    return;
+  }
+
+  try {
+    await handle.kill();
+  } catch {
+    await onKillFallback().catch(() => {});
+  }
+  throw new ProviderAdapterError(
+    providerId,
+    "setup",
+    missing.length > 0
+      ? `Custom image is missing required tools: ${missing.join(", ")}. Add them to the image or use another image.`
+      : `Custom image could not be verified: ${checkFailure}`,
+  );
+}
 
 type BootSessionResult = {
   status: SessionDoc["status"];
@@ -250,10 +303,17 @@ async function executeBootSession(
             maxTtlSeconds: args.maxTtlSeconds,
             attemptNumber,
             ...(sizeEntry ? { size: sizeEntry } : {}),
+            ...(initialSession?.image ? { image: initialSession.image } : {}),
             faultMode: faultDoc.faultMode,
             faultSlowBootMs: faultDoc.faultSlowBootMs,
           },
-          hasMoreCandidates ? args.quickFallbackMs : null,
+          // Image boots get a longer create deadline on every candidate and
+          // no quick fallback; only an `infra` failure fails over.
+          initialSession?.image
+            ? IMAGE_SESSION_CREATE_DEADLINE_MS
+            : hasMoreCandidates
+              ? args.quickFallbackMs
+              : null,
           creds,
           (killPromise) => {
             pendingTimeoutKills.push(killPromise);
@@ -270,6 +330,18 @@ async function executeBootSession(
             }
           },
         );
+
+        if (initialSession?.image) {
+          const bootedRef = handle.nativeId;
+          await assertImageHasRequiredTools(handle, providerId, async () => {
+            if (!creds?.byokOnly) {
+              await ctx.runMutation(
+                internal.sessions.internalEnqueueKillRetry,
+                { providerId, sandboxRef: bootedRef },
+              );
+            }
+          });
+        }
 
         const bootMs = Math.max(1, Date.now() - bootStartedAt);
 

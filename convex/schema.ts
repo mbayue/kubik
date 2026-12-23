@@ -199,6 +199,7 @@ export default defineSchema({
     apiKeyId: v.optional(v.id("apiKeys")),
     visibility: v.optional(resourceVisibilityValidator),
     size: v.optional(sandboxSizeValidator),
+    image: v.optional(v.string()),
     resources: v.optional(sandboxResourcesValidator),
     status: sessionStatusValidator,
     policyUsed: v.string(),

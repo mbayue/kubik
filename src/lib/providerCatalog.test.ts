@@ -62,10 +62,10 @@ describe("Provider catalog check", () => {
       PROVIDER_CATALOG.map((provider) => [provider.id, provider.imageKind]),
     );
     expect(imageKinds).toEqual({
-      daytona: "none",
-      blaxel: "none",
+      daytona: "oci",
+      blaxel: "oci",
       instabox: "provider-template",
-      boxd: "none",
+      boxd: "oci",
       luxor: "provider-template",
     });
     for (const provider of PROVIDER_CATALOG) {

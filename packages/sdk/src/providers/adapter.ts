@@ -8,6 +8,9 @@ import {
   type SizeTableEntry,
 } from "../types.js";
 
+/** Create deadline for a Session booted from a Custom Image (5 minutes). */
+export const IMAGE_SESSION_CREATE_DEADLINE_MS = 300_000;
+
 export type ProviderId = "daytona" | "blaxel" | "instabox" | "boxd" | "luxor";
 export type ProviderKind = "real";
 export type Capability =
@@ -74,6 +77,8 @@ export interface SessionCreateSpec {
   maxTtlSeconds: number;
   attemptNumber: number;
   size?: SizeTableEntry;
+  /** Public pinned OCI reference to boot instead of the Provider's default image. */
+  image?: string;
   faultMode?: "none" | "forceBootError" | "forceSlowBoot";
   faultSlowBootMs?: number;
   signal?: AbortSignal;
@@ -200,6 +205,10 @@ export class ProviderAdapterError extends Error {
 const SIZE_REJECTION_MESSAGE =
   /\b(?:quota|quota_exceeded|capacity|v?cpus?|memory|resources?\s+exhausted|spec_not_allowed|(?:size|spec)s?\s+(?:is\s+|are\s+)?not\s+(?:offered|allowed|available|supported))\b/i;
 
+/** Wording a Provider uses for a bad, missing or unpullable image; these stay setup. */
+const IMAGE_REJECTION_MESSAGE =
+  /\b(?:image|manifest|registry|repository|pull(?:ing)?|unauthorized to pull)\b/i;
+
 /** Auth and missing-resource statuses stay `setup` even when the message mentions a size. */
 const NEVER_RECLASSIFIED_STATUSES = new Set([401, 403, 404]);
 
@@ -207,9 +216,11 @@ export function reclassifySizeRejection(
   providerId: ProviderId,
   error: ProviderAdapterError,
   size?: SizeTableEntry,
+  image?: string,
 ): ProviderAdapterError {
   if (
     !size ||
+    (image !== undefined && IMAGE_REJECTION_MESSAGE.test(error.message)) ||
     error.providerId !== providerId ||
     error.failureClass === "infra" ||
     (error.status !== undefined &&

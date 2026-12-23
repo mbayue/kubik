@@ -579,3 +579,123 @@ describe("Daytona adapter (Ticket 05)", () => {
     expect(setTtlMock).toHaveBeenCalledWith(120);
   });
 });
+
+describe("Daytona Custom Image Sessions", () => {
+  const sandbox: DaytonaSandboxLike = {
+    id: "dt-image",
+    process: {
+      executeCommand: async () => ({ exitCode: 0, result: "" }),
+    },
+    fs: { downloadFile: async () => "" },
+    delete: async () => {},
+  };
+  const image = "oven/bun:1.2.21-debian";
+  const creds = { daytonaApiKey: "dt_test" };
+  const spec = {
+    sessionId: "sess_image",
+    ttlSeconds: 3600,
+    maxTtlSeconds: 14400,
+    attemptNumber: 1,
+    image,
+  };
+
+  it("passes the image with resources and a 300 s timeout, and omits snapshot", async () => {
+    const createMock = vi.fn(
+      async (_params?: unknown, _options?: { timeout?: number }) => sandbox,
+    );
+    const adapter = createDaytonaAdapter(async () => ({
+      create: createMock,
+      get: vi.fn(),
+      list: async function* () {},
+    }));
+
+    await adapter.createSessionSandbox!(
+      {
+        ...spec,
+        size: {
+          vcpu: 2,
+          memoryGb: 4,
+          hourlyUsd: 0.1656,
+          probedAt: "2026-12-21",
+        },
+      },
+      creds,
+    );
+
+    const [params, options] = createMock.mock.calls.at(-1)!;
+    expect(params).toMatchObject({
+      image,
+      resources: { cpu: 2, memory: 4 },
+      autoStopInterval: 0,
+      autoDeleteInterval: 1,
+      ttlMinutes: 60,
+      ephemeral: true,
+    });
+    expect(params).not.toHaveProperty("snapshot");
+    expect(options).toEqual({ timeout: 300 });
+  });
+
+  it("passes the image without resources or snapshot when no size is requested", async () => {
+    const createMock = vi.fn(
+      async (_params?: unknown, _options?: { timeout?: number }) => sandbox,
+    );
+    const adapter = createDaytonaAdapter(async () => ({
+      create: createMock,
+      get: vi.fn(),
+      list: async function* () {},
+    }));
+
+    await adapter.createSessionSandbox!(spec, creds);
+
+    const [params, options] = createMock.mock.calls.at(-1)!;
+    expect(params).toMatchObject({ image });
+    expect(params).not.toHaveProperty("snapshot");
+    expect(params).not.toHaveProperty("resources");
+    expect(options).toEqual({ timeout: 300 });
+  });
+
+  it("keeps the snapshot create unchanged when no image is requested", async () => {
+    const createMock = vi.fn(
+      async (_params?: unknown, _options?: { timeout?: number }) => sandbox,
+    );
+    const adapter = createDaytonaAdapter(async () => ({
+      create: createMock,
+      get: vi.fn(),
+      list: async function* () {},
+    }));
+
+    await adapter.createSessionSandbox!({ ...spec, image: undefined }, creds);
+
+    const [params, options] = createMock.mock.calls.at(-1)!;
+    expect(params).not.toHaveProperty("image");
+    expect(options).toBeUndefined();
+  });
+
+  it("keeps a bad image create error as setup and a capacity error as infra", async () => {
+    const size = {
+      vcpu: 2,
+      memoryGb: 4,
+      hourlyUsd: 0.1656,
+      probedAt: "2026-12-21",
+    };
+    const failing = (message: string, statusCode: number) =>
+      createDaytonaAdapter(async () => ({
+        create: vi.fn(async () => {
+          throw Object.assign(new Error(message), { statusCode });
+        }),
+        get: vi.fn(),
+        list: async function* () {},
+      }));
+
+    await expect(
+      failing("Failed to pull image: manifest unknown (memory)", 400)
+        .createSessionSandbox!({ ...spec, size }, creds),
+    ).rejects.toMatchObject({ failureClass: "setup", status: 400 });
+    await expect(
+      failing("no capacity available for this size", 503).createSessionSandbox!(
+        { ...spec, size },
+        creds,
+      ),
+    ).rejects.toMatchObject({ failureClass: "infra", status: 503 });
+  });
+});

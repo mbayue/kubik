@@ -1888,7 +1888,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     const providers = await kubik.providers();
     const boxdInfo = providers.find((p) => p.providerId === "boxd")!;
     const instaboxInfo = providers.find((p) => p.providerId === "instabox")!;
-    expect(boxdInfo.imageKind).toBe("none");
+    expect(boxdInfo.imageKind).toBe("oci");
     expect(boxdInfo.sizeTable.sizes.xlarge).toMatchObject({
       vcpu: 8,
       memoryGb: 32,

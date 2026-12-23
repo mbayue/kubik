@@ -1,4 +1,5 @@
 // Run with: bun --env-file=.env.convex scripts/probe-sizes.ts <provider> [size...]
+// Image probe: bun --env-file=.env.convex scripts/probe-sizes.ts <provider> --image <ref>
 import { Daytona, type DaytonaConfig } from "@daytonaio/sdk";
 import { createBlaxelAdapter } from "../convex/providers/blaxel";
 import { createBoxdAdapter } from "../convex/providers/boxd";
@@ -14,6 +15,11 @@ import { createDaytonaAdapter } from "../convex/providers/daytona";
 import { createInstaboxAdapter } from "../convex/providers/instabox";
 import { createLuxorAdapter } from "../convex/providers/luxor";
 import { PROVIDER_CATALOG } from "../packages/sdk/src/providers/catalog.js";
+import {
+  parseCustomImageRef,
+  REQUIRED_SESSION_TOOLS,
+  REQUIRED_SESSION_TOOLS_CHECK_COMMAND,
+} from "../packages/sdk/src/routing/engine.js";
 
 const PROVIDERS: ProviderId[] = [
   "daytona",
@@ -672,7 +678,107 @@ async function probeAdapter(
   return { attempts, samples };
 }
 
+async function probeImage(
+  providerId: ProviderId,
+  image: string,
+): Promise<boolean> {
+  const adapter = ADAPTERS[providerId];
+  const probedAt = today();
+  console.log(`\n${providerId} live image probe (${probedAt})`);
+  console.log(`Image: ${image}`);
+  const parsed = parseCustomImageRef(image);
+  if (!parsed.ok) {
+    console.log(`Result: FAIL (invalid image reference: ${parsed.message})`);
+    return false;
+  }
+  const credentialsConfigured =
+    providerId === "daytona" ? daytonaConfig() !== null : adapter.configured();
+  if (!credentialsConfigured) {
+    console.log(
+      `Result: SKIPPED (credentials missing: ${requiredCredentials(providerId).join(", ")})`,
+    );
+    return false;
+  }
+  if (!adapter.createSessionSandbox) {
+    console.log("Result: FAIL (adapter has no Session create)");
+    return false;
+  }
+
+  const startedAt = Date.now();
+  let handle:
+    | Awaited<
+        ReturnType<NonNullable<SandboxProviderAdapter["createSessionSandbox"]>>
+      >
+    | undefined;
+  let passed = false;
+  try {
+    handle = await adapter.createSessionSandbox({
+      sessionId: `probe-image-${providerId}-${Date.now()}`,
+      ttlSeconds: 600,
+      maxTtlSeconds: 600,
+      attemptNumber: 1,
+      image,
+    });
+    const bootSeconds = (Date.now() - startedAt) / 1000;
+    const result = await handle.exec(REQUIRED_SESSION_TOOLS_CHECK_COMMAND, {
+      timeoutSeconds: 30,
+    });
+    const missing = result.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const found = REQUIRED_SESSION_TOOLS.filter(
+      (tool) => !missing.includes(tool),
+    );
+    passed = result.exitCode === 0 && missing.length === 0;
+    console.log(`Boot seconds: ${bootSeconds.toFixed(1)}`);
+    if (bootSeconds > 90) console.log("Note: boot took longer than 90 s");
+    console.log(`Tool check exit code: ${result.exitCode}`);
+    console.log(`Tools found: ${found.join(", ") || "none"}`);
+    console.log(`Tools missing: ${missing.join(", ") || "none"}`);
+    console.log(`Result: ${passed ? "PASS" : "FAIL"}`);
+  } catch (error) {
+    const elapsed = (Date.now() - startedAt) / 1000;
+    console.log(`Elapsed seconds: ${elapsed.toFixed(1)}`);
+    console.log(`Result: FAIL (${errorLabel(error)})`);
+  } finally {
+    if (handle) {
+      try {
+        if (adapter.killByRef) await adapter.killByRef(handle.nativeId);
+        else await handle.kill();
+        console.log("Teardown: killed by exact ref");
+      } catch (cleanupError) {
+        console.error(
+          `[probe-sizes] Cleanup failed for ${providerId} (${errorLabel(cleanupError)}).`,
+        );
+      }
+      await handle.dispose?.().catch(() => {});
+    }
+  }
+  return passed;
+}
+
 async function main(): Promise<void> {
+  const rawArgs = process.argv.slice(2);
+  const imageFlag = rawArgs.indexOf("--image");
+  if (imageFlag !== -1) {
+    const providerArg = rawArgs[0];
+    const image = rawArgs[imageFlag + 1];
+    if (
+      !providerArg ||
+      !PROVIDERS.includes(providerArg as ProviderId) ||
+      !image
+    ) {
+      console.error(
+        `Usage: bun --env-file=.env.convex scripts/probe-sizes.ts <${PROVIDERS.join("|")}> --image <ref>`,
+      );
+      process.exitCode = 1;
+      return;
+    }
+    const passed = await probeImage(providerArg as ProviderId, image);
+    if (!passed) process.exitCode = 1;
+    return;
+  }
   const [providerArg, ...sizeArgs] = process.argv.slice(2);
   if (!providerArg || !PROVIDERS.includes(providerArg as ProviderId)) {
     console.error(

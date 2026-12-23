@@ -1846,3 +1846,457 @@ describe("Delayed Session cost re-settle after Provider metering catches up", ()
     expect(after?.settledCostUsd).toBe(0.000685);
   });
 });
+
+describe("Custom Image Sessions (Ticket 09)", () => {
+  const image = "oven/bun:1.2.21-debian";
+  const basePlan = {
+    source: "sdk",
+    ttlSeconds: 3600,
+    isByok: false,
+    demoOnly: false,
+  } as const;
+
+  /** Makes a mock Provider report the given missing tools for the post-boot tool check. */
+  function reportMissingTools(
+    mock: ReturnType<typeof createMockProviderAdapter>,
+    missing: string[],
+  ) {
+    const original = mock.adapter.createSessionSandbox!.bind(mock.adapter);
+    mock.adapter.createSessionSandbox = async (spec, creds) => {
+      const handle = await original(spec, creds);
+      handle.exec = vi.fn(async (command: string) => ({
+        exitCode: 0,
+        stdout: command.includes("command -v")
+          ? missing.map((tool) => `${tool}\n`).join("")
+          : "",
+        stderr: "",
+        durationMs: 1,
+      }));
+      return handle;
+    };
+  }
+
+  beforeEach(() => {
+    setProviderRegistryForTests(createTestRegistry());
+  });
+
+  afterEach(() => {
+    resetProviderRegistryForTests();
+    vi.useRealTimers();
+  });
+
+  it("stores the image, routes only to oci Providers without a quick fallback, and passes the image to the adapter", async () => {
+    const daytona = createMockProviderAdapter("daytona");
+    const create = vi.spyOn(daytona.adapter, "createSessionSandbox");
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["daytona", "instabox", "luxor"],
+        adapters: { daytona: daytona.adapter },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    const plan = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      { ...basePlan, policyOverride: "failover_chain", image },
+    );
+    expect(plan.candidateProviders).toEqual(["daytona"]);
+    expect(plan.quickFallbackMs).toBeNull();
+    expect(plan.image).toBe(image);
+    const stored = await t.query(internal.sessions.internalGetSession, {
+      sessionId: plan.sessionId,
+    });
+    expect(stored?.image).toBe(image);
+
+    const noImage = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      { ...basePlan, policyOverride: "failover_chain" },
+    );
+    expect(noImage.quickFallbackMs).toBe(2000);
+    expect(noImage.image).toBeUndefined();
+
+    const boot = await t.action(internal.sessionRunner.bootSession, {
+      sessionId: plan.sessionId,
+      candidateProviders: plan.candidateProviders,
+      quickFallbackMs: plan.quickFallbackMs,
+      ttlSeconds: plan.ttlSeconds,
+      maxTtlSeconds: 14400,
+      skipReaper: true,
+    });
+    expect(boot.status).toBe("ready");
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({ image }),
+      undefined,
+    );
+  });
+
+  it("rejects untagged, latest and malformed image references as bad_request", async () => {
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    for (const bad of [
+      "",
+      "ubuntu",
+      "oven/bun",
+      "ubuntu:latest",
+      "ubuntu:LATEST",
+      "https://docker.io/library/ubuntu:22.04",
+      "user:pass@ghcr.io/org/app:1.0",
+      "ubuntu :22.04",
+    ]) {
+      await expect(
+        t.mutation(internal.sessions.internalPlanAndCreateSession, {
+          ...basePlan,
+          image: bad,
+        }),
+      ).rejects.toMatchObject({ data: { code: "bad_request" } });
+    }
+    expect(await t.run((ctx) => ctx.db.query("sessions").take(1))).toEqual([]);
+  });
+
+  it("refuses images for website demo Sessions and for demo-scoped keys without BYOK", async () => {
+    setProviderRegistryForTests(
+      createMockProviderRegistry({ configured: ["daytona", "boxd"] }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    await expect(
+      t.mutation(internal.sessions.internalPlanAndCreateSession, {
+        ...basePlan,
+        source: "ui",
+        image,
+      }),
+    ).rejects.toMatchObject({ data: { code: "forbidden" } });
+    await expect(
+      t.mutation(internal.sessions.internalPlanAndCreateSession, {
+        ...basePlan,
+        demoOnly: true,
+        image,
+      }),
+    ).rejects.toMatchObject({ data: { code: "forbidden" } });
+    // BYOK callers may use images, even with a demo-scoped key.
+    await expect(
+      t.mutation(internal.sessions.internalPlanAndCreateSession, {
+        ...basePlan,
+        demoOnly: true,
+        isByok: true,
+        byokProviders: ["daytona"],
+        image,
+      }),
+    ).resolves.toMatchObject({ candidateProviders: ["daytona"], image });
+    expect(
+      await t.run((ctx) => ctx.db.query("sessions").collect()),
+    ).toHaveLength(1);
+  });
+
+  it("returns image_unsupported listing the oci Providers when none of the configured ones fits", async () => {
+    setProviderRegistryForTests(
+      createMockProviderRegistry({ configured: ["instabox", "luxor"] }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    const expected = {
+      code: "image_unsupported",
+      details: {
+        image,
+        providers: expect.arrayContaining(["daytona", "blaxel", "boxd"]),
+      },
+    };
+    await expect(
+      t.mutation(internal.sessions.internalPlanAndCreateSession, {
+        ...basePlan,
+        image,
+      }),
+    ).rejects.toMatchObject({ data: expected });
+    await expect(
+      t.mutation(internal.sessions.internalPlanAndCreateSession, {
+        ...basePlan,
+        image,
+        providerId: "instabox",
+      }),
+    ).rejects.toMatchObject({ data: expected });
+    expect(await t.run((ctx) => ctx.db.query("sessions").take(1))).toEqual([]);
+  });
+
+  it("combines image and size filters and fails with a clear 422 when the intersection is empty", async () => {
+    setProviderRegistryForTests(
+      createMockProviderRegistry({ configured: ["daytona", "luxor", "boxd"] }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    // Luxor has xlarge but no images; Boxd has both.
+    await expect(
+      t.mutation(internal.sessions.internalPlanAndCreateSession, {
+        ...basePlan,
+        policyOverride: "cheapest",
+        image,
+        size: "xlarge",
+        byokProviders: ["boxd"],
+        isByok: true,
+      }),
+    ).resolves.toMatchObject({
+      candidateProviders: ["boxd"],
+      size: "xlarge",
+      image,
+    });
+
+    setProviderRegistryForTests(
+      createMockProviderRegistry({ configured: ["daytona", "luxor"] }),
+    );
+    await expect(
+      t.mutation(internal.sessions.internalPlanAndCreateSession, {
+        ...basePlan,
+        image,
+        size: "xlarge",
+        byokProviders: ["daytona", "luxor"],
+        isByok: true,
+      }),
+    ).rejects.toMatchObject({
+      data: {
+        code: "size_unsupported",
+        message: expect.stringContaining("custom images"),
+        details: { size: "xlarge" },
+      },
+    });
+  });
+
+  it("returns idempotency_conflict when a retry changes the image", async () => {
+    setProviderRegistryForTests(
+      createMockProviderRegistry({ configured: ["daytona", "boxd"] }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { apiKeyId } = await t.mutation(
+      internal.apiKeys.internalCreateApiKey,
+      { name: "image-idempotency" },
+    );
+    const plan = (imageArg?: string) =>
+      t.mutation(internal.sessions.internalPlanAndCreateSession, {
+        ...basePlan,
+        apiKeyId,
+        idempotencyKey: "image-key",
+        ...(imageArg ? { image: imageArg } : {}),
+      });
+
+    const first = await plan(image);
+    const retry = await plan(image);
+    expect(retry).toMatchObject({
+      deduplicated: true,
+      sessionId: first.sessionId,
+      image,
+    });
+    for (const other of ["oven/bun:1.2.20-debian", undefined]) {
+      await expect(plan(other)).rejects.toMatchObject({
+        data: { code: "idempotency_conflict" },
+      });
+    }
+  });
+
+  it("checks the worst-case budget over the image-eligible candidates", async () => {
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["daytona", "instabox", "boxd"],
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    await t.run((ctx) =>
+      recordRealSessionSpend(ctx, { costUsd: 4.9, now: Date.now() }),
+    );
+
+    // Boxd at large costs ~$0.41 for an hour, more than the $0.10 left.
+    await expect(
+      t.mutation(internal.sessions.internalPlanAndCreateSession, {
+        ...basePlan,
+        image,
+        size: "large",
+      }),
+    ).rejects.toMatchObject({
+      data: { code: "budget_exceeded", retryAfterMs: expect.any(Number) },
+    });
+    expect(await t.run((ctx) => ctx.db.query("sessions").take(1))).toEqual([]);
+    // BYOK skips the shared budget.
+    await expect(
+      t.mutation(internal.sessions.internalPlanAndCreateSession, {
+        ...basePlan,
+        image,
+        size: "large",
+        isByok: true,
+        byokProviders: ["boxd"],
+      }),
+    ).resolves.toMatchObject({ candidateProviders: ["boxd"] });
+  });
+
+  it("fails a Session as setup with the missing tools, kills the sandbox and does not fail over", async () => {
+    const daytona = createMockProviderAdapter("daytona");
+    const boxd = createMockProviderAdapter("boxd");
+    reportMissingTools(daytona, ["setsid", "dd"]);
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["daytona", "boxd"],
+        adapters: { daytona: daytona.adapter, boxd: boxd.adapter },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const plan = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      { ...basePlan, policyOverride: "failover_chain", image },
+    );
+    expect(plan.candidateProviders).toEqual(["daytona", "boxd"]);
+
+    const boot = await t.action(internal.sessionRunner.bootSession, {
+      sessionId: plan.sessionId,
+      candidateProviders: plan.candidateProviders,
+      quickFallbackMs: plan.quickFallbackMs,
+      ttlSeconds: plan.ttlSeconds,
+      maxTtlSeconds: 14400,
+      skipReaper: true,
+    });
+
+    expect(boot.status).toBe("failed");
+    expect(boot.failureClass).toBe("setup");
+    expect(boot.errorMessage).toContain("setsid, dd");
+    expect(daytona.sessionCreateCalls).toBe(1);
+    expect(boxd.sessionCreateCalls).toBe(0);
+    expect(daytona.handleKillCalls).toHaveLength(1);
+    const session = await t.query(internal.sessions.internalGetSession, {
+      sessionId: plan.sessionId,
+    });
+    expect(session).toMatchObject({
+      status: "failed",
+      failureClass: "setup",
+      selectedProvider: "daytona",
+    });
+  });
+
+  it("still fails over on infra errors and verifies the image on the next candidate", async () => {
+    const boxd = createMockProviderAdapter("boxd");
+    const boxdCreate = vi.spyOn(boxd.adapter, "createSessionSandbox");
+    const daytonaDescriptor = PROVIDER_CATALOG.find((p) => p.id === "daytona")!;
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["daytona", "boxd"],
+        adapters: {
+          boxd: boxd.adapter,
+          daytona: {
+            descriptor: daytonaDescriptor,
+            configured: () => true,
+            create: vi.fn(),
+            killByRef: vi.fn(async () => {}),
+            createSessionSandbox: async () => {
+              throw new ProviderAdapterError(
+                "daytona",
+                "infra",
+                "Daytona image pull capacity exhausted",
+                503,
+              );
+            },
+          },
+        },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const plan = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      { ...basePlan, policyOverride: "failover_chain", image },
+    );
+
+    const boot = await t.action(internal.sessionRunner.bootSession, {
+      sessionId: plan.sessionId,
+      candidateProviders: ["daytona", "boxd"],
+      quickFallbackMs: plan.quickFallbackMs,
+      ttlSeconds: plan.ttlSeconds,
+      maxTtlSeconds: 14400,
+      skipReaper: true,
+    });
+
+    expect(boot).toMatchObject({ status: "ready", selectedProvider: "boxd" });
+    expect(boxdCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ image, attemptNumber: 2 }),
+      undefined,
+    );
+  });
+
+  it("does not run the tool check for Sessions without an image", async () => {
+    const daytona = createMockProviderAdapter("daytona");
+    const exec = vi.fn(async () => ({
+      exitCode: 0,
+      stdout: "",
+      stderr: "",
+      durationMs: 1,
+    }));
+    const original = daytona.adapter.createSessionSandbox!.bind(
+      daytona.adapter,
+    );
+    daytona.adapter.createSessionSandbox = async (spec, creds) => {
+      const handle = await original(spec, creds);
+      handle.exec = exec;
+      return handle;
+    };
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["daytona"],
+        adapters: { daytona: daytona.adapter },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const plan = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      { ...basePlan, providerId: "daytona" },
+    );
+    const boot = await t.action(internal.sessionRunner.bootSession, {
+      sessionId: plan.sessionId,
+      candidateProviders: ["daytona"],
+      quickFallbackMs: null,
+      ttlSeconds: plan.ttlSeconds,
+      maxTtlSeconds: 14400,
+      skipReaper: true,
+    });
+    expect(boot.status).toBe("ready");
+    expect(exec).not.toHaveBeenCalled();
+  });
+
+  it("gives image boots a 5 minute deadline and ignores the quick fallback", async () => {
+    const boxd = createMockProviderAdapter("boxd");
+    const daytona = createMockProviderAdapter("daytona", { bootDelayMs: 300 });
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["daytona", "boxd"],
+        adapters: { daytona: daytona.adapter, boxd: boxd.adapter },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const plan = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      { ...basePlan, policyOverride: "failover_chain", image },
+    );
+    const timers = vi.spyOn(globalThis, "setTimeout");
+
+    const boot = await t.action(internal.sessionRunner.bootSession, {
+      sessionId: plan.sessionId,
+      candidateProviders: ["daytona", "boxd"],
+      // A caller-supplied quick fallback must not apply to image boots.
+      quickFallbackMs: 50,
+      ttlSeconds: plan.ttlSeconds,
+      maxTtlSeconds: 14400,
+      skipReaper: true,
+    });
+
+    expect(boot).toMatchObject({
+      status: "ready",
+      selectedProvider: "daytona",
+    });
+    expect(boxd.sessionCreateCalls).toBe(0);
+    const delays = timers.mock.calls.map((call) => call[1]);
+    expect(delays).toContain(300_000);
+    expect(delays).not.toContain(50);
+    timers.mockRestore();
+  });
+});

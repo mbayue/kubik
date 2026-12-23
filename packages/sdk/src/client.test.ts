@@ -81,7 +81,7 @@ describe("@kubik-dev/sdk createKubikClient", () => {
     const providers = await client.providers();
     expect(providers).toHaveLength(1);
     expect(providers[0].providerId).toBe("blaxel");
-    expect(providers[0].imageKind).toBe("none");
+    expect(providers[0].imageKind).toBe("oci");
     expect(providers[0].sizeTable.sizes.medium).toMatchObject({
       vcpu: 2,
       memoryGb: 4,

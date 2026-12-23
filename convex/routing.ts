@@ -24,6 +24,7 @@ import {
   requiresByokOnWebsite,
   type RoutingPolicyConfig,
   type RoutingProviderSnapshot,
+  type ImageUnsupported,
   type SizeUnsupported,
 } from "./routing/engine";
 import {
@@ -95,6 +96,15 @@ export function assertWebsiteSizeAllowed<
 export function sizeUnsupportedError(found: SizeUnsupported) {
   return new ConvexError({
     code: "size_unsupported",
+    message: found.message,
+    details: found.details,
+  });
+}
+
+/** Wraps an image check failure in the 422 `image_unsupported` error. */
+export function imageUnsupportedError(found: ImageUnsupported) {
+  return new ConvexError({
+    code: "image_unsupported",
     message: found.message,
     details: found.details,
   });
