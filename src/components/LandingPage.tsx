@@ -380,6 +380,7 @@ const result = await kubik.run({
     const trimmed = command.trim();
     if (!trimmed) {
       setRunError("Enter a command before starting a run.");
+      commandInputRef.current?.focus();
       return;
     }
 
@@ -651,7 +652,7 @@ const result = await kubik.run({
                     if (runError) setRunError(null);
                   }}
                   onKeyDown={submitFormOnModEnter}
-                  placeholder="uname -a && python3 --version && node -v"
+                  placeholder="uname -a && python3 --version && node -v…"
                   className="core-prompt-input"
                 />
                 <button
@@ -1271,7 +1272,7 @@ const result = await kubik.run({
             </h2>
             <p className="text-[15px] leading-relaxed text-[var(--core-mute)]">
               Dispatch identical commands across Daytona, Blaxel, InstaBox,
-              Boxd, and Luxor concurrently, up to four per race. Compare stacked
+              Boxd, and Luxor concurrently, up to 4 per race. Compare stacked
               boot and execution latency bars alongside cost, then promote the
               winner straight into your routing policy.
             </p>

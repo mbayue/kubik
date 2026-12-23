@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { Doc } from "../../convex/_generated/dataModel";
 import { SandboxSizeSelect } from "@/components/SandboxSizeSelect";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -76,6 +76,7 @@ export function QuickRunBar({
     COMMAND_PRESETS[0].runtime,
   );
   const [submitting, setSubmitting] = useState(false);
+  const commandInputRef = useRef<HTMLInputElement | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const selectItems: Array<{
@@ -122,6 +123,7 @@ export function QuickRunBar({
     const trimmed = command.trim();
     if (!trimmed) {
       setErrorMessage("Enter a command before starting a run.");
+      commandInputRef.current?.focus();
       return;
     }
 
@@ -279,6 +281,7 @@ export function QuickRunBar({
           <input
             type="text"
             name="command"
+            ref={commandInputRef}
             autoComplete="off"
             spellCheck={false}
             aria-label="Sandbox command"
@@ -288,7 +291,7 @@ export function QuickRunBar({
               if (errorMessage) setErrorMessage(null);
             }}
             onKeyDown={submitFormOnModEnter}
-            placeholder="uname -a && python3 --version"
+            placeholder="uname -a && python3 --version…"
             className="core-prompt-input"
           />
           <button

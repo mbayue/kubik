@@ -42,6 +42,20 @@ bun --env-file=.env.convex scripts/probe-sizes.ts <provider> [size...]
 
 The probe creates a sandbox at each size, reads the CPU count and total memory from inside it, tears the sandbox down in `finally`, and prints the measured table with the date. It never prints keys and never uses `list()` to clean up. Copy the printed entries into the catalog and use the printed date for `probedAt`.
 
+### Probing custom images
+
+A Provider that boots public OCI images is marked `imageKind: "oci"`, and only after a live image probe passes. The probe imports adapters from `packages/sdk/src/providers/<id>.ts` (live source, never a built `dist`) and prints the image's `/etc/os-release` (and `bun --version` for bun images), so a silent fallback to a default image shows up. Run it with a pinned public image (an explicit non-`latest` tag or an `@sha256` digest):
+
+```bash
+bun --env-file=.env.convex scripts/probe-sizes.ts <provider> --image <ref>
+```
+
+The probe validates the reference, boots a Session sandbox from the image through the adapter, runs the required tools check (`bash`, `setsid`, `tar`, `base64`, `stat` and `dd`, the same check Sessions run right after boot), tears the sandbox down in `finally`, and prints `PASS` or `FAIL`. Set `imageKind: "oci"` in the catalog only when it prints `PASS`. If it fails, leave `provider-template` or `none`; routing then never sends Custom Image Sessions there.
+
+Custom Image Sessions share one 5 minute total create deadline (`IMAGE_SESSION_CREATE_DEADLINE_MS`) across all candidates and have no quick fallback. Each candidate gets the remaining budget as `createTimeoutMs` on `SessionCreateSpec`, and failover stops once the budget is spent. The adapter must honor the `image` field and `createTimeoutMs`. `raceCreateWithDeadline` aborts and kills late creates, and adapters that poll after create (such as Boxd) check `spec.signal?.aborted` before waiting.
+
+A create-time bad, unknown or unpullable image error (400, 404 or 422) is a `setup` failure and does not fail over. Only infrastructure errors (5xx, 429, capacity, quota, timeout) are `infra` and fail over to the next `oci` Provider. A missing required tool is a `setup` failure and does not fail over; a transient `infra` error during the post-boot tool check tears the sandbox down and fails over.
+
 The catalog check test (`src/lib/providerCatalog.test.ts`) fails when a Provider's table is missing, below a size's minimum, unpriced or unprobed, or its image kind is not declared.
 
 ## SDK (`packages/sdk/`)

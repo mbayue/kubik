@@ -27,7 +27,11 @@ import type { DocSlug } from "@/lib/docsRoutes";
 import { isPlainLeftClick } from "@/lib/navigation";
 import { formatMs } from "@/lib/numberFormat";
 import { useOwnerSecret } from "@/lib/owner";
-import { getConvexHttpBaseUrl, isByokTarget } from "@/lib/runDisplay";
+import {
+  formatUsd,
+  getConvexHttpBaseUrl,
+  isByokTarget,
+} from "@/lib/runDisplay";
 import { useUrlTab } from "@/lib/urlHistory";
 import { parseSdkTabSearch, sdkTabSearchUpdates } from "@/lib/urlState";
 import { useConfirmWindow } from "@/lib/useConfirmWindow";
@@ -194,6 +198,7 @@ console.log("Exit:", done.command.exitCode);`;
     const trimmed = keyName.trim();
     if (!trimmed) {
       setKeyError("Enter a label before generating an API key.");
+      keyNameInputRef.current?.focus();
       return;
     }
 
@@ -319,7 +324,7 @@ console.log("Exit:", done.command.exitCode);`;
                         </div>
 
                         <div className="tabular-nums flex flex-wrap items-center gap-3 font-mono text-[12px] text-[var(--core-mute)]">
-                          <span>~${candidate.estimatedCostUsd.toFixed(6)}</span>
+                          <span>~{formatUsd(candidate.estimatedCostUsd)}</span>
                           <span>·</span>
                           <span>
                             ~{formatMs(candidate.expectedBootMs)} boot

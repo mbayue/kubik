@@ -18,6 +18,7 @@ import {
 import { withCatalogDescriptor } from "./providers/registry";
 import { collectServerSecrets } from "./providers/sentry";
 import { storeRelayBlob } from "./relayStorage";
+import { parseCustomImageRef } from "./routing/engine";
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -196,6 +197,8 @@ function mapConvexErrorToResponse(err: unknown): Response {
       return errorResponse(422, code, message, false);
     case "size_unsupported":
       return errorResponse(422, code, message, false, details);
+    case "image_unsupported":
+      return errorResponse(422, code, message, false, details);
     case "concurrency_limit":
       return errorResponse(
         429,
@@ -221,7 +224,7 @@ function mapConvexErrorToResponse(err: unknown): Response {
         retryAfterMs !== undefined ? { retryAfterMs } : undefined,
       );
     case "provider_setup_error":
-      return errorResponse(502, code, message, false);
+      return errorResponse(422, code, message, false);
     case "all_providers_failed":
       return errorResponse(503, code, message, true);
     case "timeout":
@@ -535,6 +538,22 @@ function parseOptionalSize(
     };
   }
   return { ok: true, value: value as SandboxSize };
+}
+
+function parseOptionalImage(
+  value: unknown,
+): { ok: true; value?: string } | { ok: false; response: Response } {
+  if (value === undefined || value === null) {
+    return { ok: true };
+  }
+  const parsed = parseCustomImageRef(value);
+  if (!parsed.ok) {
+    return {
+      ok: false,
+      response: errorResponse(400, "bad_request", parsed.message, false),
+    };
+  }
+  return { ok: true, value: parsed.image };
 }
 
 function sanitizeHttpDoc<T extends Record<string, unknown>>(
@@ -1193,6 +1212,9 @@ http.route({
       const sizeRes = parseOptionalSize(body.size);
       if (!sizeRes.ok) return sizeRes.response;
 
+      const imageRes = parseOptionalImage(body.image);
+      if (!imageRes.ok) return imageRes.response;
+
       const byok = extractByokHeaders(request);
       if (byok.hasAnyHeader && byok.byokProviders.length === 0) {
         return errorResponse(
@@ -1207,6 +1229,15 @@ http.route({
         request.headers.get("idempotency-key")?.trim() || undefined;
       const demoOnly = !hasScope(auth, "sessions");
       const useByok = byok.byokProviders.length > 0;
+
+      if (imageRes.value !== undefined && demoOnly && !useByok) {
+        return errorResponse(
+          403,
+          "forbidden",
+          "Custom images need an API key with the sessions scope or BYOK credentials.",
+          false,
+        );
+      }
 
       if (demoOnly && !useByok) {
         return errorResponse(
@@ -1228,6 +1259,7 @@ http.route({
           providerId: pinnedProvider,
           policyOverride,
           size: sizeRes.value,
+          ...(imageRes.value !== undefined ? { image: imageRes.value } : {}),
           ttlSeconds,
           byokProviders: useByok ? byok.byokProviders : undefined,
           isByok: useByok,
@@ -1283,7 +1315,7 @@ http.route({
         bootResult.failureClass === "setup"
           ? "provider_setup_error"
           : "all_providers_failed";
-      const status = bootResult.failureClass === "setup" ? 502 : 503;
+      const status = bootResult.failureClass === "setup" ? 422 : 503;
       return errorResponse(
         status,
         errCode,

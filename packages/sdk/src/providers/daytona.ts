@@ -1,5 +1,6 @@
 import {
   assertRemoteByteCountWithinLimit,
+  IMAGE_SESSION_CREATE_DEADLINE_MS,
   ProviderAdapterError,
   reclassifySizeRejection,
   type DetachedPollOptions,
@@ -93,14 +94,19 @@ export interface DaytonaSandboxLike {
 }
 
 export interface DaytonaClientLike {
-  create(params?: {
-    labels?: Record<string, string>;
-    snapshot?: string;
-    autoStopInterval?: number;
-    autoDeleteInterval?: number;
-    ttlMinutes?: number;
-    ephemeral?: boolean;
-  }): Promise<DaytonaSandboxLike>;
+  create(
+    params?: {
+      labels?: Record<string, string>;
+      snapshot?: string;
+      image?: string;
+      resources?: { cpu: number; memory: number };
+      autoStopInterval?: number;
+      autoDeleteInterval?: number;
+      ttlMinutes?: number;
+      ephemeral?: boolean;
+    },
+    options?: { timeout?: number },
+  ): Promise<DaytonaSandboxLike>;
   get(sandboxIdOrName: string): Promise<DaytonaSandboxLike>;
   list(query?: {
     labels?: Record<string, string>;
@@ -913,31 +919,61 @@ export function createDaytonaAdapter(
         isByok: resolved.isByok,
       });
       const createTag = globalThis.crypto.randomUUID();
-      const snapshot = resolveDaytonaSizeSnapshot(spec.size);
+      // `snapshot` and `image` are mutually exclusive in the Daytona SDK, so an
+      // image create sizes through resources instead of a named snapshot.
+      const snapshot = spec.image
+        ? undefined
+        : resolveDaytonaSizeSnapshot(spec.size);
       let sandbox: DaytonaSandboxLike;
 
       try {
-        sandbox = await client.create({
+        const params = {
           labels: {
             "kubik-create": createTag,
             "kubik-session": spec.sessionId,
             "kubik-attempt": String(spec.attemptNumber),
           },
-          ...(snapshot ? { snapshot } : {}),
+          ...(spec.image
+            ? {
+                image: spec.image,
+                ...(spec.size
+                  ? {
+                      resources: {
+                        cpu: spec.size.vcpu,
+                        memory: spec.size.memoryGb,
+                      },
+                    }
+                  : {}),
+              }
+            : snapshot
+              ? { snapshot }
+              : {}),
           autoStopInterval: 0,
           autoDeleteInterval: 1,
           ttlMinutes: Math.max(1, Math.ceil(spec.ttlSeconds / 60)),
           ephemeral: true,
-        });
+        };
+        sandbox = spec.image
+          ? await client.create(params, {
+              // +5s so the "create deadline" race error wins over the SDK timeout.
+              timeout: Math.max(
+                1,
+                Math.ceil(
+                  (spec.createTimeoutMs ?? IMAGE_SESSION_CREATE_DEADLINE_MS) /
+                    1000,
+                ) + 5,
+              ),
+            })
+          : await client.create(params);
       } catch (error) {
         await discardTaggedSandboxes(client, createTag);
         throw reclassifySizeRejection(
           "daytona",
           classifyDaytonaError(error),
           spec.size,
+          spec.image,
         );
       }
-
       return buildDaytonaSessionHandle(sandbox);
     },
 

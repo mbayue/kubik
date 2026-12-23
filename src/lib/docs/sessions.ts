@@ -25,6 +25,22 @@ export function getSessionsDocPage(_base: string): DocPage {
                 label: "Sandbox Size",
                 text: "sessions.create() accepts an optional size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). A size is a minimum and is fixed for the Session's whole life. Session responses include the requested size and the resources actually given; if no Provider fits, create fails with 422 size_unsupported.",
               },
+              {
+                label: "Custom Image",
+                text: "sessions.create() accepts an optional image: a public OCI reference pinned to an explicit tag other than latest, or to an @sha256 digest. Custom Images need a sessions-scoped API key or BYOK credentials; demo Sessions can't use them. Only Providers with image kind oci (Daytona and Boxd) can serve one, and Blaxel, InstaBox and Luxor are skipped. Like size, the image is fixed for the Session's whole life and returned on the Session. If no Provider takes images, create fails with 422 image_unsupported.",
+              },
+              {
+                label: "Create deadline",
+                text: "Pulling an image can be slow, so a Custom Image Session gets one shared 5 minute create deadline across candidate Providers and no quick fallback. Only an infra failure fails over to the next oci Provider.",
+              },
+              {
+                label: "Required tools",
+                text: "Right after boot, Kubik checks that the image has bash, setsid, tar, base64, stat and dd. If any is missing, the sandbox is torn down and the Session fails as a setup error (422 provider_setup_error) without failing over, because another Provider would boot the same image.",
+              },
+              {
+                label: "Compatible base images",
+                text: "Debian and Ubuntu images such as node:22.11.0-bookworm, python:3.12-slim or oven/bun:1.2.21-debian work out of the box. Minimal images such as Alpine, distroless or scratch lack bash, and BusyBox setsid and dd differ from the GNU flags, so they fail the tool check out of the box. To use Alpine, build and push a public image under an explicit tag (not latest) or an @sha256 digest, with RUN apk add --no-cache bash coreutils util-linux tar in its Dockerfile.",
+              },
             ],
           },
           {

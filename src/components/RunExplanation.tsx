@@ -5,7 +5,7 @@ import type { FunctionReturnType } from "convex/server";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
 import { Skeleton } from "@/components/ui/skeleton";
-import { formatMs } from "@/lib/numberFormat";
+import { NBSP, formatMs, formatNumber } from "@/lib/numberFormat";
 import {
   explainButtonLabel,
   formatExplanationRequestError,
@@ -276,7 +276,7 @@ function ExplanationCardContent({
         </span>
         {streaming && (
           <StreamingElapsed
-            label={waiting ? "Waiting for first token" : "Streaming"}
+            label={waiting ? "Waiting for first token…" : "Streaming…"}
             startedAt={explanation.startedAt}
             active={streaming}
           />
@@ -438,7 +438,12 @@ function FixBlock({ fix }: { fix: string }) {
         <>
           <div className="flex min-w-0 items-center gap-2 rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3.5 py-1.5">
             <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto font-mono text-[13px] text-[var(--core-fg)]">
-              <span className="font-bold text-[var(--core-accent)]">$</span>
+              <span
+                className="font-bold text-[var(--core-accent)]"
+                aria-hidden="true"
+              >
+                $
+              </span>
               <span className="whitespace-nowrap">{fix}</span>
             </div>
             <button
@@ -515,9 +520,15 @@ function NebiusBadge({
       <span aria-hidden="true">·</span>
       <span>{formatMs(ttftMs)} first token</span>
       <span aria-hidden="true">·</span>
-      <span>{tokensPerSecond} tok/s</span>
+      <span>
+        {formatNumber(tokensPerSecond)}
+        {NBSP}tok/s
+      </span>
       <span aria-hidden="true">·</span>
-      <span>{completionTokens} tokens</span>
+      <span>
+        {formatNumber(completionTokens)}
+        {NBSP}tokens
+      </span>
     </span>
   );
 }

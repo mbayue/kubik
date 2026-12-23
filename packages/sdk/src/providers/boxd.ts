@@ -1,5 +1,6 @@
 import {
   assertRemoteByteCountWithinLimit,
+  IMAGE_SESSION_CREATE_DEADLINE_MS,
   ProviderAdapterError,
   reclassifySizeRejection,
   type DetachedPollOptions,
@@ -73,6 +74,7 @@ export interface BoxdClientLike {
   machines: {
     create(params: {
       name?: string;
+      image?: string;
       config?: {
         vcpu?: number;
         memory?: string;
@@ -1055,6 +1057,7 @@ export function createBoxdAdapter(
       try {
         machine = await client.machines.create({
           name: buildMachineName(spec.sessionId, spec.attemptNumber),
+          ...(spec.image ? { image: spec.image } : {}),
           config: {
             vcpu: size.vcpu,
             memory: `${size.memoryGb}G`,
@@ -1073,12 +1076,26 @@ export function createBoxdAdapter(
           "boxd",
           classifyBoxdError(error),
           spec.size,
+          spec.image,
+        );
+      }
+
+      if (spec.signal?.aborted) {
+        await client.machines.delete(machine.id).catch(() => {});
+        await client.close?.().catch(() => {});
+        throw new ProviderAdapterError(
+          "boxd",
+          "infra",
+          "Session boot cancelled on Boxd",
+          499,
         );
       }
 
       try {
         await client.machines.waitUntilReady(machine.id, {
-          timeout: Math.min(90_000, Math.max(30_000, spec.ttlSeconds * 1000)),
+          timeout: spec.image
+            ? (spec.createTimeoutMs ?? IMAGE_SESSION_CREATE_DEADLINE_MS)
+            : Math.min(90_000, Math.max(30_000, spec.ttlSeconds * 1000)),
         });
       } catch (error) {
         await client.machines.delete(machine.id).catch(() => {});

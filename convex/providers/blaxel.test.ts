@@ -600,3 +600,93 @@ describe("Blaxel adapter (Ticket 06)", () => {
     );
   });
 });
+
+describe("Blaxel Custom Image Sessions", () => {
+  const makeSdk = () => {
+    const fakeSandbox = {
+      metadata: { name: "kubik-bx-image" },
+      process: {
+        exec: vi.fn(async () => ({ status: "completed", exitCode: 0 })),
+        wait: vi.fn(),
+      },
+      delete: vi.fn(async () => ({})),
+    };
+    const createMock = vi.fn(
+      async (
+        _config: Parameters<BlaxelSdkLike["SandboxInstance"]["create"]>[0],
+      ) => fakeSandbox,
+    );
+    const sdk: BlaxelSdkLike = {
+      initialize: vi.fn(),
+      SandboxInstance: {
+        create: createMock,
+        delete: vi.fn(async () => ({})),
+      },
+    };
+    return { createMock, sdk };
+  };
+  const creds = { blaxelApiKey: "bl_test", blaxelWorkspace: "ws-test" };
+  const spec = {
+    sessionId: "sess_image",
+    ttlSeconds: 3600,
+    maxTtlSeconds: 14400,
+    attemptNumber: 1,
+  };
+
+  it("passes the requested image to SandboxInstance.create", async () => {
+    const { createMock, sdk } = makeSdk();
+    const adapter = createBlaxelAdapter(async () => sdk);
+
+    await adapter.createSessionSandbox!(
+      { ...spec, image: "oven/bun:1.2.21-debian" },
+      creds,
+    );
+
+    expect(createMock.mock.calls.at(-1)?.[0].image).toBe(
+      "oven/bun:1.2.21-debian",
+    );
+  });
+
+  it("keeps the base image when no image is requested", async () => {
+    const { createMock, sdk } = makeSdk();
+    const adapter = createBlaxelAdapter(async () => sdk);
+
+    await adapter.createSessionSandbox!(spec, creds);
+
+    expect(createMock.mock.calls.at(-1)?.[0].image).toBe(
+      "blaxel/base-image:latest",
+    );
+  });
+
+  it("keeps a bad image error as setup when a size is requested", async () => {
+    const sdk: BlaxelSdkLike = {
+      initialize: vi.fn(),
+      SandboxInstance: {
+        create: vi.fn(async () => {
+          throw Object.assign(
+            new Error("image manifest not found (memory 4096)"),
+            { status: 400 },
+          );
+        }),
+        delete: vi.fn(async () => ({})),
+      },
+    };
+    const adapter = createBlaxelAdapter(async () => sdk);
+
+    await expect(
+      adapter.createSessionSandbox!(
+        {
+          ...spec,
+          image: "oven/bun:nope",
+          size: {
+            vcpu: 2,
+            memoryGb: 4,
+            hourlyUsd: 0.1656,
+            probedAt: "2026-12-21",
+          },
+        },
+        creds,
+      ),
+    ).rejects.toMatchObject({ failureClass: "setup", status: 400 });
+  });
+});

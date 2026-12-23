@@ -59,6 +59,17 @@ export function formatToolError(
       const supportedSuffix =
         providers.length > 0 ? ` (supported: ${providers.join("; ")})` : "";
       message = `Sandbox Size unsupported: ${base}${supportedSuffix}. Call kubik_list_providers to inspect sizes and prices.`;
+    } else if (error.code === "image_unsupported") {
+      const providers = Array.isArray(error.details?.providers)
+        ? (error.details.providers as unknown[]).filter(
+            (item): item is string => typeof item === "string",
+          )
+        : [];
+      const supportedSuffix =
+        providers.length > 0
+          ? ` (oci Providers: ${providers.join(", ")})`
+          : " (no oci Providers are configured)";
+      message = `Custom Image unsupported: ${base}${supportedSuffix}. Only oci Providers can boot a custom image; call kubik_list_providers to see each Provider's image kind.`;
     } else if (
       error.code === "no_eligible_provider" ||
       error.code === "no_provider" ||

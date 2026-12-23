@@ -90,6 +90,7 @@ function raceStatusColor(status: RaceStatus): string {
 
 export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
   const providerLimitHintId = useId();
+  const commandInputRef = useRef<HTMLInputElement | null>(null);
   const recentRacesStripRef = useRef<HTMLDivElement | null>(null);
   const [recentStripScroll, setRecentStripScroll] = useState({
     canLeft: false,
@@ -265,6 +266,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
     const cleanCommand = command.trim();
     if (!cleanCommand) {
       setErrorMessage("Enter a command before launching a race.");
+      commandInputRef.current?.focus();
       return;
     }
     if (
@@ -602,6 +604,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
             <input
               type="text"
               name="raceCommand"
+              ref={commandInputRef}
               autoComplete="off"
               spellCheck={false}
               aria-label="Race command"
@@ -618,7 +621,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                 if (errorMessage) setErrorMessage(null);
               }}
               onKeyDown={submitFormOnModEnter}
-              placeholder="uname -a && python3 --version && node -v"
+              placeholder="uname -a && python3 --version && node -v…"
               className="core-prompt-input"
             />
 
@@ -783,8 +786,13 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                 <InlineRefreshingHint active={detailRefreshing} />
               </div>
 
-              <div className="truncate rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3 py-1.5 font-mono text-[12px] text-[var(--core-fg)]">
-                <span className="font-bold text-[var(--core-accent)]">$</span>{" "}
+              <div className="min-w-0 truncate rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3 py-1.5 font-mono text-[12px] text-[var(--core-fg)]">
+                <span
+                  className="font-bold text-[var(--core-accent)]"
+                  aria-hidden="true"
+                >
+                  $
+                </span>{" "}
                 {detail.race.command}
               </div>
             </div>
@@ -905,13 +913,19 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                           <div className="flex h-5 flex-nowrap items-center gap-1.5">
                             {isFastest && (
                               <Badge variant="secondary">
-                                <TrophyIcon data-icon="inline-start" />
+                                <TrophyIcon
+                                  data-icon="inline-start"
+                                  aria-hidden="true"
+                                />
                                 Fastest
                               </Badge>
                             )}
                             {isCheapest && (
                               <Badge variant="outline">
-                                <CoinsIcon data-icon="inline-start" />
+                                <CoinsIcon
+                                  data-icon="inline-start"
+                                  aria-hidden="true"
+                                />
                                 Cheapest
                               </Badge>
                             )}

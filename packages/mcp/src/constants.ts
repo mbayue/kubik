@@ -4,7 +4,7 @@ export { SANDBOX_SIZES } from "@kubik-dev/sdk/remote";
 export const SERVER_NAME = "kubik-mcp-server";
 
 /** Current `@kubik-dev/mcp` server version. */
-export const SERVER_VERSION = "0.2.0";
+export const SERVER_VERSION = "0.3.0";
 
 /** Default Kubik Remote API origin (official hosted SaaS). */
 export const DEFAULT_KUBIK_HTTP_URL = "https://api.kubik.my.id";

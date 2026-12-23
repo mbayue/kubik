@@ -29,7 +29,11 @@ import { getNodeProviderAdapter } from "./providers/nodeRegistry";
 import { PROVIDER_CATALOG } from "./providers/registry";
 import { reportBackendError } from "./providers/sentry";
 import { storeRelayBlob } from "./relayStorage";
-import { resolveProviderSizeEntry } from "./routing/engine";
+import {
+  IMAGE_SESSION_CREATE_DEADLINE_MS,
+  resolveProviderSizeEntry,
+  verifyImageSessionTools,
+} from "./routing/engine";
 import {
   failureClassValidator,
   providerCredentialsArgValidator,
@@ -95,6 +99,7 @@ async function createSessionWithOptionalDeadline(
   creds?: ProviderCredentials,
   onTimeoutKill?: (promise: Promise<void>) => void,
   onKillFallback?: (sandboxRef: string) => Promise<void>,
+  deadlineLabel?: string,
 ): Promise<SessionSandboxHandle> {
   if (typeof adapter.createSessionSandbox !== "function") {
     throw new ProviderAdapterError(
@@ -112,6 +117,7 @@ async function createSessionWithOptionalDeadline(
     spec,
     quickFallbackMs,
     timeoutLabel: "Session boot",
+    ...(deadlineLabel ? { deadlineLabel } : {}),
     create: (specWithSignal) => createFn(specWithSignal, creds),
     onTimeoutKill,
     onKillFallback,
@@ -186,6 +192,12 @@ async function executeBootSession(
     initialSession?.ownerId ?? null,
   );
   const pendingTimeoutKills: Array<Promise<void>> = [];
+  let lastAttemptProviderId: ProviderId | null = null;
+  let lastAttemptBootMs = 1;
+  // One total create budget shared by every candidate of an image boot.
+  const imageBootDeadlineAt = initialSession?.image
+    ? Date.now() + IMAGE_SESSION_CREATE_DEADLINE_MS
+    : null;
 
   try {
     for (let index = 0; index < args.candidateProviders.length; index++) {
@@ -195,6 +207,29 @@ async function executeBootSession(
       const nextProviderId = hasMoreCandidates
         ? args.candidateProviders[index + 1]
         : undefined;
+
+      if (
+        imageBootDeadlineAt !== null &&
+        imageBootDeadlineAt - Date.now() <= 0
+      ) {
+        // Budget spent before this candidate started: finalize against the
+        // candidate that actually ran so the untried one is never touched.
+        await ctx.runMutation(
+          internal.sessions.internalRecordSessionBootFailure,
+          {
+            sessionId: args.sessionId,
+            providerId: lastAttemptProviderId ?? providerId,
+            bootMs: lastAttemptProviderId ? lastAttemptBootMs : 1,
+            failureClass: lastFailureClass ?? "infra",
+            errorMessage:
+              lastErrorMessage ??
+              `Session boot exceeded create deadline (${IMAGE_SESSION_CREATE_DEADLINE_MS}ms)`,
+            finalize: true,
+            skipOutcomeRecording: lastAttemptProviderId !== null,
+          },
+        );
+        break;
+      }
 
       const bootCheck = await ctx.runMutation(
         internal.sessions.internalMarkSessionBooting,
@@ -229,6 +264,10 @@ async function executeBootSession(
       );
       const adapter = getNodeProviderAdapter(providerId);
       const bootStartedAt = Date.now();
+      const remainingMs =
+        imageBootDeadlineAt === null
+          ? null
+          : Math.max(1, imageBootDeadlineAt - bootStartedAt);
       let handle: SessionSandboxHandle | null = null;
 
       try {
@@ -250,10 +289,18 @@ async function executeBootSession(
             maxTtlSeconds: args.maxTtlSeconds,
             attemptNumber,
             ...(sizeEntry ? { size: sizeEntry } : {}),
+            ...(initialSession?.image ? { image: initialSession.image } : {}),
+            ...(remainingMs !== null ? { createTimeoutMs: remainingMs } : {}),
             faultMode: faultDoc.faultMode,
             faultSlowBootMs: faultDoc.faultSlowBootMs,
           },
-          hasMoreCandidates ? args.quickFallbackMs : null,
+          // Image boots share one shared create deadline across candidates and
+          // no quick fallback; only an `infra` failure fails over.
+          remainingMs !== null
+            ? remainingMs
+            : hasMoreCandidates
+              ? args.quickFallbackMs
+              : null,
           creds,
           (killPromise) => {
             pendingTimeoutKills.push(killPromise);
@@ -269,7 +316,27 @@ async function executeBootSession(
               );
             }
           },
+          initialSession?.image ? "create deadline" : undefined,
         );
+
+        if (initialSession?.image) {
+          const bootedRef = handle.nativeId;
+          const verifyHandle = handle;
+          handle = null;
+          await verifyImageSessionTools({
+            handle: verifyHandle,
+            providerId,
+            onKillFallback: async () => {
+              if (!creds?.byokOnly) {
+                await ctx.runMutation(
+                  internal.sessions.internalEnqueueKillRetry,
+                  { providerId, sandboxRef: bootedRef },
+                );
+              }
+            },
+          });
+          handle = verifyHandle;
+        }
 
         const bootMs = Math.max(1, Date.now() - bootStartedAt);
 
@@ -324,7 +391,17 @@ async function executeBootSession(
           error instanceof Error ? error.message : "Session boot failed",
         );
         const bootMs = Math.max(1, Date.now() - bootStartedAt);
-        const shouldFailover = failureClass === "infra" && hasMoreCandidates;
+        const remainingAfterFailure =
+          imageBootDeadlineAt === null
+            ? null
+            : imageBootDeadlineAt - Date.now();
+        const shouldFailover =
+          failureClass === "infra" &&
+          hasMoreCandidates &&
+          (remainingAfterFailure === null || remainingAfterFailure > 0);
+
+        lastAttemptProviderId = providerId;
+        lastAttemptBootMs = bootMs;
 
         lastFailureClass = failureClass;
         lastErrorMessage = message;

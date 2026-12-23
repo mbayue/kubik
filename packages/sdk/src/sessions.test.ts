@@ -819,6 +819,92 @@ describe("@kubik-dev/sdk sessions", () => {
     expect(session.info.visibility).toBe("public");
   });
 
+  it("sends the Custom Image in the create body and raises the request timeout floor to 330s only when image is set", async () => {
+    const { fetchMock, requests } = makeFetchMock(() =>
+      jsonRes(
+        {
+          session: makeSessionInfo({
+            _id: "sess_img",
+            image: "node:22.11.0-bookworm",
+          }),
+          commands: [],
+          logs: [],
+          leases: [],
+          nextAfterSeq: 0,
+        },
+        201,
+      ),
+    );
+    const kubik = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_img",
+      fetch: fetchMock,
+    });
+
+    const timeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    try {
+      const withImage = await kubik.sessions.create({
+        provider: "daytona",
+        image: "node:22.11.0-bookworm",
+      });
+      expect(withImage.info.image).toBe("node:22.11.0-bookworm");
+      expect(requests[0].body).toMatchObject({
+        provider: "daytona",
+        image: "node:22.11.0-bookworm",
+      });
+      const imageDelays = timeoutSpy.mock.calls.map((call) => call[1]);
+      expect(imageDelays).toContain(330_000);
+      expect(imageDelays).not.toContain(90_000);
+
+      timeoutSpy.mockClear();
+      await kubik.sessions.create({ provider: "daytona" });
+      expect(requests[1].body).not.toHaveProperty("image");
+      const plainDelays = timeoutSpy.mock.calls.map((call) => call[1]);
+      expect(plainDelays).toContain(90_000);
+      expect(plainDelays).not.toContain(330_000);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+
+  it("surfaces image_unsupported with the oci Provider details as a KubikError", async () => {
+    const { fetchMock } = makeFetchMock(() =>
+      jsonRes(
+        {
+          error: {
+            code: "image_unsupported",
+            message: 'Pinned provider "Luxor" does not support custom images',
+            retryable: false,
+            details: {
+              image: "node:22.11.0-bookworm",
+              providers: ["daytona", "blaxel", "boxd"],
+            },
+          },
+        },
+        422,
+      ),
+    );
+    const kubik = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_img_err",
+      fetch: fetchMock,
+    });
+
+    const error = await captureKubikError(() =>
+      kubik.sessions.create({
+        provider: "luxor",
+        image: "node:22.11.0-bookworm",
+      }),
+    );
+    expect(error.status).toBe(422);
+    expect(error.code).toBe("image_unsupported");
+    expect(error.retryable).toBe(false);
+    expect(error.details).toEqual({
+      image: "node:22.11.0-bookworm",
+      providers: ["daytona", "blaxel", "boxd"],
+    });
+  });
+
   it("recovers cmd.wait() from transient poll errors, cancels cmd.wait({ signal }) without killing command, and implements remote closeAll() + await using", async () => {
     let pollStep = 0;
     const cmdKillCalls: string[] = [];
