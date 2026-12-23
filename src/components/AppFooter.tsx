@@ -33,10 +33,10 @@ export function AppFooter({
               event.preventDefault();
               onNavigate("landing");
             }}
-            className="inline-flex min-h-11 items-center gap-2 font-display text-[20px] font-[680] tracking-[-1px] text-[var(--core-fg)] transition-opacity duration-150 hover:opacity-80 sm:min-h-10"
+            className="inline-flex min-h-11 items-center gap-2 font-display text-[20px] font-[680] tracking-[-1px] text-[var(--core-fg)] transition-colors duration-150 hover:text-[var(--core-accent)] sm:min-h-10"
           >
             <KubikLogo className="h-5 w-5 text-[var(--core-accent)]" />
-            <span>Kubik</span>
+            <span translate="no">Kubik</span>
           </a>
           <span className="text-[13px]">
             Sandbox Router, Race Playground, and Mission Control.

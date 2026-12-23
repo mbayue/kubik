@@ -1,0 +1,52 @@
+import { describe, expect, it } from "vitest";
+import { BYOK_FIELDS, isByokDraftDirty } from "./byok";
+
+describe("BYOK_FIELDS", () => {
+  it("lists every SessionByokCredentials field once", () => {
+    expect([...BYOK_FIELDS].sort()).toEqual([
+      "blaxelApiKey",
+      "blaxelWorkspace",
+      "boxdApiKey",
+      "boxdRegion",
+      "daytonaApiKey",
+      "instaboxApiKey",
+      "luxorApiKey",
+    ]);
+  });
+});
+
+describe("isByokDraftDirty", () => {
+  it("is clean when nothing was typed and nothing is saved", () => {
+    expect(isByokDraftDirty({}, {})).toBe(false);
+    expect(isByokDraftDirty({ daytonaApiKey: "", boxdRegion: "   " }, {})).toBe(
+      false,
+    );
+  });
+
+  it("is clean when the draft matches the saved keys apart from whitespace", () => {
+    const saved = { daytonaApiKey: "dtn_1", blaxelWorkspace: "ws" };
+    expect(isByokDraftDirty({ ...saved }, saved)).toBe(false);
+    expect(
+      isByokDraftDirty(
+        { daytonaApiKey: " dtn_1 ", blaxelWorkspace: "ws\n" },
+        saved,
+      ),
+    ).toBe(false);
+  });
+
+  it("is dirty when a key was typed, changed or removed", () => {
+    expect(isByokDraftDirty({ luxorApiKey: "lx_1" }, {})).toBe(true);
+    expect(
+      isByokDraftDirty({ daytonaApiKey: "dtn_2" }, { daytonaApiKey: "dtn_1" }),
+    ).toBe(true);
+    expect(
+      isByokDraftDirty({ daytonaApiKey: "" }, { daytonaApiKey: "dtn_1" }),
+    ).toBe(true);
+  });
+
+  it("checks every BYOK field, including the Blaxel workspace and Boxd region", () => {
+    for (const field of BYOK_FIELDS) {
+      expect(isByokDraftDirty({ [field]: "x" }, {}), field).toBe(true);
+    }
+  });
+});

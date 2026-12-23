@@ -152,7 +152,6 @@ export function QuickRunBar({
 
         <div
           role="status"
-          aria-label="Live route preview"
           aria-live="polite"
           className="tabular-nums flex flex-wrap items-center gap-2 font-mono text-[12px] text-[var(--core-mute)]"
         >

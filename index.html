@@ -26,6 +26,17 @@
       .kubik-boot-header {
         border-bottom: 1px solid rgba(23, 29, 39, 0.22);
       }
+      .kubik-boot-sr {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        margin: -1px;
+        padding: 0;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+        border: 0;
+      }
       html[data-theme="dark"] .kubik-boot-header,
       html.dark .kubik-boot-header {
         border-bottom-color: rgba(214, 224, 255, 0.2);
@@ -93,8 +104,9 @@
   </head>
   <body>
     <div id="root">
-      <div class="kubik-boot-shell" aria-busy="true" aria-label="Loading Kubik">
-        <header class="kubik-boot-header">
+      <div class="kubik-boot-shell" role="status" aria-busy="true">
+        <span class="kubik-boot-sr">Loading Kubik…</span>
+        <header class="kubik-boot-header" aria-hidden="true">
           <div class="kubik-boot-wrap kubik-boot-bar">
             <span class="kubik-boot-brand">Kubik</span>
             <div
@@ -103,7 +115,7 @@
             ></div>
           </div>
         </header>
-        <main class="kubik-boot-wrap kubik-boot-main">
+        <main class="kubik-boot-wrap kubik-boot-main" aria-hidden="true">
           <div
             class="kubik-boot-block"
             style="width: 240px; height: 20px; margin-bottom: 18px"

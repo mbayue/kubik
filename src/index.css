@@ -178,6 +178,24 @@
     outline: 2px solid var(--ring);
     outline-offset: 2px;
   }
+  /* Tap feedback is a faint accent wash instead of the default gray box; manipulation drops the double-tap zoom delay. */
+  html {
+    -webkit-tap-highlight-color: color-mix(
+      in srgb,
+      var(--core-accent) 14%,
+      transparent
+    );
+  }
+  a,
+  button,
+  input,
+  select,
+  textarea,
+  label,
+  summary,
+  [role="button"] {
+    touch-action: manipulation;
+  }
 }
 
 .font-display {
@@ -204,6 +222,11 @@
   letter-spacing: -1.7px;
   line-height: 1;
   color: var(--core-fg);
+  transition: color 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.core-brand:hover {
+  color: var(--core-accent);
 }
 
 .core-brand svg {
@@ -382,8 +405,8 @@
     color 0.18s;
 }
 
-.core-segment button:hover {
-  opacity: 0.8;
+.core-segment button:hover:not([aria-pressed="true"]) {
+  border-color: var(--core-fg);
 }
 
 .core-segment button:active {
@@ -499,7 +522,7 @@
   letter-spacing: 0.005em;
 }
 
-.core-result svg {
+.core-result > svg {
   color: var(--core-accent);
   flex-shrink: 0;
 }
@@ -954,13 +977,38 @@
 }
 
 .core-btn-secondary:hover:not(:disabled) {
-  opacity: 0.78;
+  border-color: var(--core-fg);
+  background-color: color-mix(in srgb, var(--core-fg) 6%, transparent);
 }
 
 .core-btn-secondary[data-tone="attention"] {
   color: var(--core-accent);
   border-color: var(--core-segment-active-border);
   background: var(--core-segment-active-bg);
+}
+
+.core-btn-secondary[data-tone="attention"]:hover:not(:disabled) {
+  border-color: var(--core-accent);
+}
+
+/* Destructive actions (Kill, Discard, Clear all keys). Hover and an armed two-step confirm (`data-state="armed"`) fill with the error color. */
+.core-btn-secondary[data-tone="danger"] {
+  color: var(--status-err);
+  border-color: var(--status-err);
+  background: var(--core-paper);
+  font-weight: 600;
+  transition:
+    opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.core-btn-secondary[data-tone="danger"]:hover:not(:disabled),
+.core-btn-secondary[data-tone="danger"][data-state="armed"] {
+  color: var(--core-paper);
+  border-color: var(--status-err);
+  background: var(--status-err);
 }
 
 .core-btn-secondary:disabled {
@@ -995,8 +1043,13 @@
     color 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.core-chip-btn:hover:not(:disabled, [aria-disabled="true"]) {
-  opacity: 0.82;
+.core-chip-btn:hover:not(
+    :disabled,
+    [aria-disabled="true"],
+    [aria-pressed="true"],
+    [aria-checked="true"]
+  ) {
+  border-color: var(--core-fg);
 }
 
 /* Compact chips for tight rows (the 3 fault chips in a 5-across fleet card). Height stays 36px (44px on mobile). */
