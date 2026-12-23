@@ -14,6 +14,8 @@ export async function raceCreateWithDeadline<
   spec: TSpec;
   quickFallbackMs: number | null;
   timeoutLabel: string;
+  /** Names the deadline in timeout errors; defaults to quickFallbackMs. */
+  deadlineLabel?: string;
   cancelSignal?: AbortSignal;
   create: (specWithSignal: TSpec) => Promise<THandle>;
   onTimeoutKill?: (promise: Promise<void>) => void;
@@ -25,6 +27,7 @@ export async function raceCreateWithDeadline<
     spec,
     quickFallbackMs,
     timeoutLabel,
+    deadlineLabel = "quickFallbackMs",
     cancelSignal,
     create,
     onTimeoutKill,
@@ -73,7 +76,7 @@ export async function raceCreateWithDeadline<
           throw new ProviderAdapterError(
             providerId,
             "infra",
-            `${timeoutLabel} exceeded quickFallbackMs (${quickFallbackMs}ms)`,
+            `${timeoutLabel} exceeded ${deadlineLabel} (${quickFallbackMs}ms)`,
             504,
           );
         }
@@ -169,7 +172,7 @@ export async function raceCreateWithDeadline<
         new ProviderAdapterError(
           providerId,
           "infra",
-          `${timeoutLabel} exceeded quickFallbackMs (${quickFallbackMs}ms)`,
+          `${timeoutLabel} exceeded ${deadlineLabel} (${quickFallbackMs}ms)`,
           504,
         ),
       );

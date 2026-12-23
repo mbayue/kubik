@@ -100,6 +100,14 @@ Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portabl
         size: SandboxSizeSchema.optional().describe(
           "Optional minimum Sandbox Size ('small' 1 vCPU / 2 GB, 'medium' 2 / 4, 'large' 4 / 8, 'xlarge' 8 / 16; omit for Provider default)",
         ),
+        image: z
+          .string()
+          .min(1)
+          .max(512)
+          .optional()
+          .describe(
+            "Optional Custom Image: a pinned public OCI reference with an explicit non-'latest' tag or an '@sha256:<digest>' (for example 'node:22.11.0-bookworm'). Only 'oci' Providers (see kubik_list_providers) can boot it, and it needs a sessions-scoped API key or BYOK credentials. The image must include bash, setsid, tar, base64, stat and dd. Boot can take up to 5 minutes.",
+          ),
         ttl_seconds: z
           .number()
           .int()
@@ -128,6 +136,7 @@ Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portabl
           ...(args.provider !== undefined ? { provider: args.provider } : {}),
           ...(args.policy !== undefined ? { policy: args.policy } : {}),
           ...(args.size !== undefined ? { size: args.size } : {}),
+          ...(args.image !== undefined ? { image: args.image } : {}),
           ...(args.ttl_seconds !== undefined
             ? { ttlSeconds: args.ttl_seconds }
             : {}),

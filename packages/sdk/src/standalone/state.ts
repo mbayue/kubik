@@ -12,6 +12,7 @@ import { getDefaultProcessEnv, type ProviderEnv } from "../providers/env.js";
 import type {
   RoutingPolicyConfig,
   RoutingProviderSnapshot,
+  ImageUnsupported,
   SizeUnsupported,
 } from "../routing/engine.js";
 import type {
@@ -62,6 +63,17 @@ export function sizeUnsupportedError(found: SizeUnsupported): KubikError {
   return new KubikError(
     422,
     "size_unsupported",
+    found.message,
+    false,
+    found.details,
+  );
+}
+
+/** Wraps a custom image check failure in the 422 `image_unsupported` error. */
+export function imageUnsupportedError(found: ImageUnsupported): KubikError {
+  return new KubikError(
+    422,
+    "image_unsupported",
     found.message,
     false,
     found.details,

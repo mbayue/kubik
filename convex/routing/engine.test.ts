@@ -6,8 +6,15 @@ import {
   buildSizeUnsupportedDetails,
   computeRoutePreview,
   estimateCostForSeconds,
+  findImageUnsupported,
   findSizeUnsupported,
+  isProviderImageSupported,
+  isValidCustomImageRef,
+  parseCustomImageRef,
+  REQUIRED_SESSION_TOOLS,
+  IMAGE_SESSION_CREATE_DEADLINE_MS,
   requiresByokOnWebsite,
+  sameImage,
   selectCandidates,
   type RoutingPolicyConfig,
   type RoutingProviderSnapshot,
@@ -833,5 +840,201 @@ describe("Sandbox Size filtering, pricing, resources, and empty reasons", () => 
     expect(requiresByokOnWebsite(undefined)).toBe(false);
     expect(requiresByokOnWebsite("large")).toBe(false);
     expect(requiresByokOnWebsite("xlarge")).toBe(true);
+  });
+});
+
+describe("Custom Image references", () => {
+  const digest = `@sha256:${"a".repeat(64)}`;
+
+  it.each([
+    "oven/bun:1.2.21-debian",
+    "ghcr.io/org/app:v1.2.3",
+    "registry.example.com:5000/repo:1.0",
+    `ubuntu@sha256:${"0123456789abcdef".repeat(4)}`,
+    `oven/bun:1.2.21${digest}`,
+    `registry.example.com:5000/repo${digest}`,
+    `oven/bun:latest${digest}`,
+    `ubuntu:LATEST${digest}`,
+  ])("accepts %s", (ref) => {
+    expect(parseCustomImageRef(ref)).toEqual({ ok: true, image: ref });
+    expect(isValidCustomImageRef(ref)).toBe(true);
+  });
+
+  it.each([
+    "",
+    "ubuntu",
+    "oven/bun",
+    "ghcr.io/org/app",
+    "registry.example.com:5000/repo",
+    "oven/bun:latest",
+    "ubuntu:latest",
+    "ubuntu:LATEST",
+    "ubuntu:",
+    "ubuntu :22.04",
+    "ubuntu:22.04\n",
+    "https://docker.io/library/ubuntu:22.04",
+    "user:pass@docker.io/library/ubuntu:22.04",
+    "ubuntu@sha256:abc",
+    `ubuntu@sha512:${"a".repeat(64)}`,
+    `${"a".repeat(513)}:1.0`,
+  ])("rejects %j", (ref) => {
+    expect(parseCustomImageRef(ref).ok).toBe(false);
+    expect(isValidCustomImageRef(ref)).toBe(false);
+  });
+
+  it("rejects non-string values", () => {
+    expect(parseCustomImageRef(undefined).ok).toBe(false);
+    expect(parseCustomImageRef(42).ok).toBe(false);
+  });
+
+  it("treats a missing image as equal to no image", () => {
+    expect(sameImage(undefined, null)).toBe(true);
+    expect(sameImage("a:1", "a:1")).toBe(true);
+    expect(sameImage("a:1", "a:2")).toBe(false);
+    expect(sameImage("a:1", undefined)).toBe(false);
+  });
+
+  it("exports the required tools and create deadline", () => {
+    expect(REQUIRED_SESSION_TOOLS).toEqual([
+      "bash",
+      "setsid",
+      "tar",
+      "base64",
+      "stat",
+      "dd",
+    ]);
+    expect(IMAGE_SESSION_CREATE_DEADLINE_MS).toBe(300_000);
+  });
+});
+
+describe("image filtering and empty reasons", () => {
+  const image = "oven/bun:1.2.21-debian";
+
+  it("keeps only oci Providers for an image request", () => {
+    const providers = [
+      makeProvider({ providerId: "daytona" }),
+      makeProvider({ providerId: "instabox" }),
+      makeProvider({ providerId: "luxor" }),
+      makeProvider({ providerId: "boxd" }),
+    ];
+    const ids = selectCandidates({
+      providers,
+      policy: makePolicy({ strategy: "fastest" }),
+      image,
+    }).map((candidate) => candidate.providerId);
+    expect(ids.sort()).toEqual(["boxd", "daytona"]);
+  });
+
+  it("uses the snapshot imageKind over the catalog", () => {
+    const providers = [
+      makeProvider({ providerId: "daytona", imageKind: "none" }),
+      makeProvider({ providerId: "luxor", imageKind: "oci" }),
+    ];
+    expect(isProviderImageSupported(providers[0], image)).toBe(false);
+    expect(isProviderImageSupported(providers[1], image)).toBe(true);
+    expect(isProviderImageSupported(providers[0])).toBe(true);
+    expect(
+      selectCandidates({
+        providers,
+        policy: makePolicy({ strategy: "fastest" }),
+        image,
+      }).map((candidate) => candidate.providerId),
+    ).toEqual(["luxor"]);
+  });
+
+  it("combines image and size filters", () => {
+    const providers = [
+      makeProvider({ providerId: "daytona" }),
+      makeProvider({ providerId: "blaxel" }),
+      makeProvider({ providerId: "boxd" }),
+      makeProvider({ providerId: "instabox" }),
+    ];
+    const ids = selectCandidates({
+      providers,
+      policy: makePolicy({ strategy: "fastest" }),
+      image,
+      size: "xlarge",
+    }).map((candidate) => candidate.providerId);
+    // Only Boxd offers xlarge among the Providers that also take images.
+    expect(ids).toEqual(["boxd"]);
+    expect(
+      selectCandidates({
+        providers,
+        policy: makePolicy({ strategy: "fastest" }),
+        image,
+        size: "large",
+      })
+        .map((candidate) => candidate.providerId)
+        .sort(),
+    ).toEqual(["boxd", "daytona"]);
+    expect(
+      computeRoutePreview({
+        providers: [
+          makeProvider({ providerId: "daytona" }),
+          makeProvider({ providerId: "luxor" }),
+        ],
+        policy: makePolicy(),
+        image,
+        size: "xlarge",
+      }).reason,
+    ).toBe(
+      'No configured providers support both size "xlarge" and custom images',
+    );
+  });
+
+  it("returns no candidates for a pinned non-oci Provider", () => {
+    expect(
+      selectCandidates({
+        providers: [makeProvider({ providerId: "luxor" })],
+        policy: makePolicy(),
+        pinnedProvider: "luxor",
+        image,
+      }),
+    ).toEqual([]);
+  });
+
+  it("explains an empty image result", () => {
+    const providers = [makeProvider({ providerId: "luxor" })];
+    expect(
+      computeRoutePreview({ providers, policy: makePolicy(), image }).reason,
+    ).toBe("No configured providers support custom images");
+    expect(
+      computeRoutePreview({
+        providers,
+        policy: makePolicy(),
+        pinnedProvider: "luxor",
+        image,
+      }).reason,
+    ).toBe('Pinned provider "Luxor" does not support custom images');
+  });
+
+  it("findImageUnsupported lists the oci Providers", () => {
+    const providers = [
+      makeProvider({ providerId: "daytona" }),
+      makeProvider({ providerId: "luxor" }),
+      makeProvider({ providerId: "boxd", status: "unconfigured" }),
+    ];
+    expect(findImageUnsupported({ pool: providers })).toBeNull();
+    expect(findImageUnsupported({ pool: providers, image })).toBeNull();
+
+    const luxorOnly = [providers[1]];
+    expect(
+      findImageUnsupported({
+        pool: luxorOnly,
+        image,
+        detailsPool: providers,
+      }),
+    ).toEqual({
+      message: "No configured providers support custom images",
+      details: { image, providers: ["daytona", "boxd"] },
+    });
+    expect(
+      findImageUnsupported({
+        pool: providers,
+        image,
+        pinned: "luxor",
+        detailsPool: providers,
+      })?.message,
+    ).toBe('Pinned provider "Luxor" does not support custom images');
   });
 });

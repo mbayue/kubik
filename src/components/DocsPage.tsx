@@ -108,8 +108,8 @@ function DocsNavPanel({
       {matches.length === 0 ? (
         <div className="border-t border-[var(--core-line)] pt-3 text-[13px] text-[var(--core-mute)]">
           <p>
-            No docs match &quot;{searchQuery.trim()}&quot;. Clear the filter to
-            see all {pages.length} guides.
+            No docs match “{searchQuery.trim()}”. Clear the filter to see all{" "}
+            {pages.length} guides.
           </p>
           <button
             type="button"
@@ -457,7 +457,7 @@ export function DocsPage({
               <span className="core-panel-title">{block.caption}</span>
             </div>
             <div className="overflow-x-auto overscroll-x-contain">
-              <table className="w-full min-w-[520px] border-collapse text-left text-[13px]">
+              <table className="w-full min-w-[520px] tabular-nums border-collapse text-left text-[13px]">
                 <thead>
                   <tr className="border-b border-[var(--core-line)] bg-[var(--core-paper)]">
                     {block.columns.map((col) => (
@@ -622,9 +622,8 @@ export function DocsPage({
       {notFoundSlug !== null && (
         <Alert>
           <AlertDescription>
-            Documentation page &quot;/docs/{notFoundSlug}&quot; does not exist.
-            Showing Quickstart instead, or pick any guide from the navigation
-            menu.
+            Documentation page “/docs/{notFoundSlug}” does not exist. Showing
+            Quickstart instead, or pick any guide from the navigation menu.
           </AlertDescription>
         </Alert>
       )}
@@ -687,7 +686,7 @@ export function DocsPage({
             >
               <h2
                 id={`heading-${section.id}`}
-                className="font-display text-[22px] font-[620] tracking-[-0.025em] text-[var(--core-fg)]"
+                className="font-display text-[22px] font-[620] tracking-[-0.025em] text-balance text-[var(--core-fg)]"
               >
                 {section.title}
               </h2>

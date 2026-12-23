@@ -595,3 +595,123 @@ describe("Boxd adapter (Phase 2 Ticket 01)", () => {
     expect(fsReadSpy).not.toHaveBeenCalled();
   });
 });
+
+describe("Boxd Custom Image Sessions", () => {
+  const makeClient = () => {
+    const createCalls: Array<
+      Parameters<BoxdClientLike["machines"]["create"]>[0]
+    > = [];
+    const waitMock = vi.fn(
+      async (_id: string, _params?: { timeout?: number }) => ({}),
+    );
+    const client: BoxdClientLike = {
+      machines: {
+        create: vi.fn(async (params) => {
+          createCalls.push(params);
+          return { id: "vm_boxd_image" };
+        }),
+        waitUntilReady: waitMock,
+        exec: vi.fn(),
+        delete: vi.fn(async () => {}),
+      },
+      close: vi.fn(async () => {}),
+    };
+    return { client, createCalls, waitMock };
+  };
+  const creds = { boxdApiKey: "bxd_test" };
+  const spec = {
+    sessionId: "sess_image",
+    ttlSeconds: 3600,
+    maxTtlSeconds: 14400,
+    attemptNumber: 1,
+  };
+
+  it("passes the image and waits up to 5 minutes for readiness", async () => {
+    const { client, createCalls, waitMock } = makeClient();
+    const adapter = createBoxdAdapter(async () => client);
+
+    await adapter.createSessionSandbox!(
+      { ...spec, image: "oven/bun:1.2.21-debian" },
+      creds,
+    );
+
+    expect(createCalls.at(-1)?.image).toBe("oven/bun:1.2.21-debian");
+    expect(waitMock.mock.calls.at(-1)?.[1]).toMatchObject({ timeout: 300_000 });
+  });
+
+  it("uses the remaining create budget as the readiness timeout", async () => {
+    const { client, waitMock } = makeClient();
+    const adapter = createBoxdAdapter(async () => client);
+
+    await adapter.createSessionSandbox!(
+      { ...spec, image: "oven/bun:1.2.21-debian", createTimeoutMs: 120_000 },
+      creds,
+    );
+
+    expect(waitMock.mock.calls.at(-1)?.[1]).toMatchObject({ timeout: 120_000 });
+  });
+
+  it("deletes the machine and skips waitUntilReady when the boot was aborted during create", async () => {
+    const { client, waitMock } = makeClient();
+    const controller = new AbortController();
+    const deleteMock = vi.fn(async () => {});
+    const closeMock = vi.fn(async () => {});
+    client.machines.delete = deleteMock;
+    client.close = closeMock;
+    client.machines.create = vi.fn(async () => {
+      controller.abort();
+      return { id: "vm_boxd_image" };
+    });
+    const adapter = createBoxdAdapter(async () => client);
+
+    await expect(
+      adapter.createSessionSandbox!(
+        { ...spec, image: "oven/bun:1.2.21-debian", signal: controller.signal },
+        creds,
+      ),
+    ).rejects.toMatchObject({
+      failureClass: "infra",
+      status: 499,
+      message: "Session boot cancelled on Boxd",
+    });
+
+    expect(waitMock).not.toHaveBeenCalled();
+    expect(deleteMock).toHaveBeenCalledWith("vm_boxd_image");
+    expect(closeMock).toHaveBeenCalled();
+  });
+  it("omits the image and keeps the 90 s readiness cap when no image is requested", async () => {
+    const { client, createCalls, waitMock } = makeClient();
+    const adapter = createBoxdAdapter(async () => client);
+
+    await adapter.createSessionSandbox!(spec, creds);
+
+    expect(createCalls.at(-1)).not.toHaveProperty("image");
+    expect(waitMock.mock.calls.at(-1)?.[1]).toMatchObject({ timeout: 90_000 });
+  });
+
+  it("keeps a bad image error as setup when a size is requested", async () => {
+    const { client } = makeClient();
+    client.machines.create = vi.fn(async () => {
+      throw Object.assign(new Error("image pull failed: no such memory"), {
+        httpStatus: 400,
+      });
+    });
+    const adapter = createBoxdAdapter(async () => client);
+
+    await expect(
+      adapter.createSessionSandbox!(
+        {
+          ...spec,
+          image: "oven/bun:nope",
+          size: {
+            vcpu: 2,
+            memoryGb: 8,
+            hourlyUsd: 0.206,
+            probedAt: "2026-12-21",
+          },
+        },
+        creds,
+      ),
+    ).rejects.toMatchObject({ failureClass: "setup", status: 400 });
+  });
+});

@@ -110,6 +110,193 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
     expect(boxd.sessionCreateCalls).toBe(1);
   });
 
+  it("accepts Custom Images on Sessions: validation, scope refusal, image_unsupported, idempotency and response", async () => {
+    const daytona = createMockProviderAdapter("daytona");
+    const create = vi.spyOn(daytona.adapter, "createSessionSandbox");
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["daytona", "blaxel", "instabox"],
+        adapters: { daytona: daytona.adapter },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "image-session-client",
+    });
+    const image = "oven/bun:1.2.21-debian";
+    const post = (
+      body: Record<string, unknown>,
+      headers: Record<string, string> = {},
+      key = rawKey,
+    ) =>
+      t.fetch("/v1/sessions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${key}`,
+          "Content-Type": "application/json",
+          ...headers,
+        },
+        body: JSON.stringify({ ttlSeconds: 600, ...body }),
+      });
+
+    for (const bad of [
+      "ubuntu",
+      "oven/bun",
+      "ubuntu:latest",
+      "ubuntu:LATEST",
+      "",
+      42,
+      "https://docker.io/library/ubuntu:22.04",
+    ]) {
+      const res = await post({ image: bad });
+      expect(res.status).toBe(400);
+      expect((await res.json()).error.code).toBe("bad_request");
+    }
+    expect(daytona.sessionCreateCalls).toBe(0);
+
+    const unsupported = await post({ image, provider: "instabox" });
+    expect(unsupported.status).toBe(422);
+    expect((await unsupported.json()).error).toMatchObject({
+      code: "image_unsupported",
+      retryable: false,
+      details: {
+        image,
+        providers: ["boxd", "daytona"],
+      },
+    });
+
+    const blaxelPinned = await post({ image, provider: "blaxel" });
+    expect(blaxelPinned.status).toBe(422);
+    expect((await blaxelPinned.json()).error).toMatchObject({
+      code: "image_unsupported",
+      details: { image, providers: ["boxd", "daytona"] },
+    });
+
+    const accepted = await post(
+      { image, provider: "daytona" },
+      { "Idempotency-Key": "image-session" },
+    );
+    expect(accepted.status).toBe(201);
+    const { session } = await accepted.json();
+    expect(session).toMatchObject({
+      image,
+      selectedProvider: "daytona",
+      status: "ready",
+    });
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({ image }),
+      undefined,
+    );
+
+    const retry = await post(
+      { image, provider: "daytona" },
+      { "Idempotency-Key": "image-session" },
+    );
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toMatchObject({
+      deduplicated: true,
+      session: { _id: session._id, image },
+    });
+    for (const other of ["oven/bun:1.2.20-debian", undefined]) {
+      const conflict = await post(
+        { image: other, provider: "daytona" },
+        { "Idempotency-Key": "image-session" },
+      );
+      expect(conflict.status).toBe(409);
+      expect((await conflict.json()).error.code).toBe("idempotency_conflict");
+    }
+    expect(daytona.sessionCreateCalls).toBe(1);
+
+    // A demo-scoped key needs BYOK for an image; with BYOK it is accepted.
+    const demo = await t.mutation(api.apiKeys.createApiKey, {
+      name: "image-demo",
+      ownerSecret: "sessions-http-image-owner-secret",
+    });
+    const refused = await post({ image, provider: "daytona" }, {}, demo.rawKey);
+    expect(refused.status).toBe(403);
+    expect((await refused.json()).error.code).toBe("forbidden");
+    const byok = await post(
+      { image, provider: "daytona" },
+      { "X-Kubik-Daytona-Key": "dt-request-test-key" },
+      demo.rawKey,
+    );
+    expect(byok.status).toBe(201);
+    expect((await byok.json()).session).toMatchObject({ image, isByok: true });
+  });
+
+  it("returns 422 image_unsupported listing every oci Provider for a BYOK caller with only an instabox key", async () => {
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "image-byok-instabox",
+    });
+    const image = "oven/bun:1.2.21-debian";
+    const res = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${rawKey}`,
+        "Content-Type": "application/json",
+        "X-Kubik-Instabox-Key": "instabox-request-test-key",
+      },
+      body: JSON.stringify({ image, ttlSeconds: 600 }),
+    });
+
+    expect(res.status).toBe(422);
+    const { error } = await res.json();
+    expect(error).toMatchObject({
+      code: "image_unsupported",
+      details: { image },
+    });
+    expect([...error.details.providers].sort()).toEqual(["boxd", "daytona"]);
+  });
+
+  it("enforces the worst-case daily budget when renewing a shared-key image Session", async () => {
+    vi.useFakeTimers();
+    const boxd = createMockProviderAdapter("boxd");
+    const connect = vi.spyOn(boxd.adapter, "connectSessionSandbox");
+    setProviderRegistryForTests(createHttpTestRegistry({ boxd: boxd.adapter }));
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "image-session-renewal",
+    });
+    const headers = {
+      Authorization: `Bearer ${rawKey}`,
+      "Content-Type": "application/json",
+    };
+    const original = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        provider: "boxd",
+        size: "large",
+        image: "oven/bun:1.2.21-debian",
+        ttlSeconds: 600,
+      }),
+    });
+    expect(original.status).toBe(201);
+    const { session } = await original.json();
+    expect(session.image).toBe("oven/bun:1.2.21-debian");
+    await t.run((ctx) =>
+      recordRealSessionSpend(ctx, { costUsd: 4.9, now: Date.now() }),
+    );
+    const renew = (ttlSeconds: number) =>
+      t.fetch(`/v1/sessions/${session._id}/renew`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ ttlSeconds }),
+      });
+
+    expect((await renew(1200)).status).toBe(200);
+    const rejected = await renew(2400);
+    expect(rejected.status).toBe(429);
+    expect((await rejected.json()).error).toMatchObject({
+      code: "budget_exceeded",
+      details: { retryAfterMs: expect.any(Number) },
+    });
+    expect(connect).toHaveBeenCalledTimes(1);
+  });
   it("checks only the added TTL at the actual size price before provider renewal and exempts BYOK", async () => {
     vi.useFakeTimers();
     const boxd = createMockProviderAdapter("boxd");

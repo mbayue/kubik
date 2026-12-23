@@ -22,10 +22,16 @@ import { assertSafeSandboxPath } from "../providers/archive.js";
 import { raceCreateWithDeadline } from "../providers/deadline.js";
 import {
   computeRoutePreview,
+  findImageUnsupported,
   findSizeUnsupported,
+  IMAGE_SESSION_CREATE_DEADLINE_MS,
+  isProviderImageSupported,
+  parseCustomImageRef,
   resolveProviderSizeEntry,
+  sameImage,
   sameSize,
   toResources,
+  verifyImageSessionTools,
 } from "../routing/engine.js";
 import type {
   SessionAttachOptions,
@@ -54,6 +60,7 @@ import type {
 import type { SandboxLeaseInfo } from "../types.js";
 import {
   assertValidSandboxSize,
+  imageUnsupportedError,
   isTerminalSessionStatus,
   MAX_STORED_LOGS,
   sizeUnsupportedError,
@@ -1041,6 +1048,12 @@ export function createStandaloneSessionsNamespace(
     async create(opts: SessionCreateOptions = {}): Promise<SessionHandle> {
       throwIfAborted(opts.signal);
       assertValidSandboxSize(opts.size);
+      if (opts.image !== undefined) {
+        const parsedImage = parseCustomImageRef(opts.image);
+        if (!parsedImage.ok) {
+          throw new KubikError(400, "bad_request", parsedImage.message, false);
+        }
+      }
       const trimmedKey = opts.idempotencyKey?.trim();
       if (trimmedKey) {
         const existingId = state.idempotency.get(`session:${trimmedKey}`);
@@ -1053,6 +1066,14 @@ export function createStandaloneSessionsNamespace(
               409,
               "idempotency_conflict",
               `Idempotency key "${trimmedKey}" was already used with a different size`,
+              false,
+            );
+          }
+          if (!sameImage(existing.info.image, opts.image)) {
+            throw new KubikError(
+              409,
+              "idempotency_conflict",
+              `Idempotency key "${trimmedKey}" was already used with a different image`,
               false,
             );
           }
@@ -1084,14 +1105,39 @@ export function createStandaloneSessionsNamespace(
             .filter((p) => unlockedSet.has(p.providerId))
         : state.routingSnapshots();
 
-      const sizeUnsupported = findSizeUnsupported({
+      const imageUnsupported = findImageUnsupported({
         pool: routingSnapshots,
+        image: opts.image,
+        byokProviders: unlocked,
+        pinned: opts.provider ?? null,
+        detailsPool: state.routingSnapshots(),
+      });
+      if (imageUnsupported) {
+        throw imageUnsupportedError(imageUnsupported);
+      }
+
+      // Image and size filters combine, so the size check runs over the Providers that take images.
+      const sizePool = opts.image
+        ? routingSnapshots.filter((p) =>
+            isProviderImageSupported(p, opts.image),
+          )
+        : routingSnapshots;
+      const sizeUnsupported = findSizeUnsupported({
+        pool: sizePool,
         size: opts.size,
         byokProviders: unlocked,
         pinned: opts.provider ?? null,
+        detailsPool: routingSnapshots,
       });
       if (sizeUnsupported) {
-        throw sizeUnsupportedError(sizeUnsupported);
+        throw sizeUnsupportedError(
+          opts.image
+            ? {
+                ...sizeUnsupported,
+                message: `${sizeUnsupported.message} among providers that support custom images`,
+              }
+            : sizeUnsupported,
+        );
       }
 
       const preview = computeRoutePreview({
@@ -1103,6 +1149,7 @@ export function createStandaloneSessionsNamespace(
         },
         pinnedProvider: opts.provider ?? null,
         size: opts.size,
+        image: opts.image,
         byokProviders: hasSessionByok ? unlocked : undefined,
       });
 
@@ -1130,6 +1177,7 @@ export function createStandaloneSessionsNamespace(
           source: "sdk",
           ...(opts.visibility ? { visibility: opts.visibility } : {}),
           ...(opts.size ? { size: opts.size } : {}),
+          ...(opts.image ? { image: opts.image } : {}),
           status: "booting",
           policyUsed: opts.provider
             ? `pinned:${opts.provider}`
@@ -1164,6 +1212,10 @@ export function createStandaloneSessionsNamespace(
       };
 
       let lastFailure: KubikError | null = null;
+      // One total create budget shared by every candidate of an image boot.
+      const imageBootDeadlineAt = opts.image
+        ? Date.now() + IMAGE_SESSION_CREATE_DEADLINE_MS
+        : null;
       try {
         for (let idx = 0; idx < candidates.length; idx++) {
           if (bootController.signal.aborted || opts.signal?.aborted) {
@@ -1185,6 +1237,21 @@ export function createStandaloneSessionsNamespace(
           }
 
           const bootStartedAt = Date.now();
+          const remainingMs =
+            imageBootDeadlineAt === null
+              ? null
+              : imageBootDeadlineAt - bootStartedAt;
+          if (remainingMs !== null && remainingMs <= 0) {
+            throw (
+              lastFailure ??
+              new KubikError(
+                504,
+                "provider_infra_error",
+                `Session boot exceeded create deadline (${IMAGE_SESSION_CREATE_DEADLINE_MS}ms)`,
+                true,
+              )
+            );
+          }
           const createFn = adapter.createSessionSandbox.bind(adapter);
           const resolvedEntry = resolveProviderSizeEntry(
             { providerId, sizeTable: adapter.descriptor.sizeTable },
@@ -1206,11 +1273,23 @@ export function createStandaloneSessionsNamespace(
                 maxTtlSeconds: HARD_SESSION_MAX_TTL_SECONDS,
                 attemptNumber,
                 ...(requestedSizeEntry ? { size: requestedSizeEntry } : {}),
+                ...(opts.image ? { image: opts.image } : {}),
+                ...(remainingMs !== null
+                  ? { createTimeoutMs: remainingMs }
+                  : {}),
                 faultMode: fault.faultMode,
                 faultSlowBootMs: fault.faultSlowBootMs,
               },
-              quickFallbackMs: hasMore ? preview.quickFallbackMs : null,
+              // Image boots get a longer create deadline on every candidate and
+              // no quick fallback; only an `infra` failure fails over.
+              quickFallbackMs:
+                remainingMs !== null
+                  ? remainingMs
+                  : hasMore
+                    ? preview.quickFallbackMs
+                    : null,
               timeoutLabel: "Session boot",
+              ...(opts.image ? { deadlineLabel: "create deadline" } : {}),
               cancelSignal: bootController.signal,
               create: (specWithSignal) =>
                 createFn(specWithSignal, sessionCreds),
@@ -1222,6 +1301,10 @@ export function createStandaloneSessionsNamespace(
             if (bootController.signal.aborted || opts.signal?.aborted) {
               pendingTimeoutKills.push(sandbox.kill().catch(() => {}));
               throw createAbortError();
+            }
+
+            if (opts.image) {
+              await verifyImageSessionTools({ handle: sandbox, providerId });
             }
 
             const readyAt = Date.now();

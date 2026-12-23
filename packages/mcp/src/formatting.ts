@@ -415,8 +415,8 @@ export function formatProvidersMarkdown(providers: ProviderInfo[]): string {
   const lines = [
     `# Kubik Providers (${providers.length})`,
     "",
-    "| Provider | Status | Default (Rate/hr) | Sandbox Sizes (vCPU/GB @ $/hr) | Billing | Median Boot | Median Exec | Active Sandbox Leases | Cooldown | Capabilities |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    "| Provider | Status | Default (Rate/hr) | Sandbox Sizes (vCPU/GB @ $/hr) | Image | Billing | Median Boot | Median Exec | Active Sandbox Leases | Cooldown | Capabilities |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
   ];
   for (const p of providers) {
     const cooldown = p.inCooldown
@@ -433,7 +433,7 @@ export function formatProvidersMarkdown(providers: ProviderInfo[]): string {
         ? `${defVcpu}/${defMem} @ $${defRate.toFixed(4)}/hr`
         : `$${defRate.toFixed(4)}/hr`;
     lines.push(
-      `| ${p.name} (\`${p.providerId}\`) | ${p.status} | ${defaultSummary} | ${formatProviderSizesCell(p)} | ${p.billingModel} | ${p.medianBootMs}ms | ${p.medianExecMs}ms | ${p.activeLeases} | ${cooldown} | ${capabilities} |`,
+      `| ${p.name} (\`${p.providerId}\`) | ${p.status} | ${defaultSummary} | ${formatProviderSizesCell(p)} | ${p.imageKind ?? "n/a"} | ${p.billingModel} | ${p.medianBootMs}ms | ${p.medianExecMs}ms | ${p.activeLeases} | ${cooldown} | ${capabilities} |`,
     );
   }
   return lines.join("\n");
@@ -651,11 +651,11 @@ export function formatSessionListMarkdown(
   const lines = [
     `# Kubik Sessions (showing ${sessions.length}, offset=${offset})`,
     "",
-    "| Session ID | Status | Provider | BYOK | Boot | Cost | TTL Deadline |",
-    "| --- | --- | --- | --- | --- | --- | --- |",
+    "| Session ID | Status | Provider | Image | BYOK | Boot | Cost | TTL Deadline |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- |",
     ...sessions.map(
       (s) =>
-        `| \`${s._id}\` | \`${s.status}\` | ${s.selectedProvider ? `\`${s.selectedProvider}\`` : "pending"} | ${s.isByok ? "yes" : "no"} | ${s.bootMs}ms | ${formatUsd(s.settledCostUsd ?? s.costUsd)} | ${formatTs(s.ttlDeadlineAt)} |`,
+        `| \`${s._id}\` | \`${s.status}\` | ${s.selectedProvider ? `\`${s.selectedProvider}\`` : "pending"} | ${s.image ? `\`${s.image}\`` : "default"} | ${s.isByok ? "yes" : "no"} | ${s.bootMs}ms | ${formatUsd(s.settledCostUsd ?? s.costUsd)} | ${formatTs(s.ttlDeadlineAt)} |`,
     ),
   ];
   if (hasMore && nextOffset !== undefined) {
@@ -689,6 +689,7 @@ export function formatSessionDetailResult(
       `- Status: \`${s.status}\``,
       `- Provider: ${s.selectedProvider ? `\`${s.selectedProvider}\`` : "pending"} (policy: \`${s.policyUsed}\`, BYOK: ${s.isByok})`,
       ...(s.size ? [`- Sandbox Size: \`${s.size}\``] : []),
+      ...(s.image ? [`- Custom Image: \`${s.image}\``] : []),
       ...(s.resources
         ? [`- Resources: ${s.resources.vcpu} vCPU / ${s.resources.memoryGb} GB`]
         : []),

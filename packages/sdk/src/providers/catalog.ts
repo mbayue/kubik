@@ -36,7 +36,7 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     name: "Daytona",
     kind: "real",
     capabilities: ["ports", "pause", "background"],
-    imageKind: "none",
+    imageKind: "oci",
     sizeTable: {
       default: {
         vcpu: 1,
@@ -78,7 +78,7 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     name: "Blaxel",
     kind: "real",
     capabilities: ["ports", "background"],
-    imageKind: "none",
+    imageKind: "provider-template",
     sizeTable: {
       default: {
         vcpu: 1,
@@ -156,7 +156,7 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     name: "Boxd",
     kind: "real",
     capabilities: ["ports", "pause", "background"],
-    imageKind: "none",
+    imageKind: "oci",
     sizeTable: {
       default: {
         vcpu: 2,

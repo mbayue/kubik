@@ -23,7 +23,7 @@ import {
   getActiveByokProviders,
   type SessionByokCredentials,
 } from "@/lib/byok";
-import { formatMs } from "@/lib/numberFormat";
+import { formatMs, formatSeconds } from "@/lib/numberFormat";
 import { useOwnerSecret } from "@/lib/owner";
 import {
   formatPolicyLabel,
@@ -474,8 +474,8 @@ export function MissionControl({
                     : "var(--core-fg)",
                 }}
               >
-                ${budgetStatus.spentUsd.toFixed(4)} / $
-                {budgetStatus.capUsd.toFixed(2)}
+                {formatUsd(budgetStatus.spentUsd, 4)} /{" "}
+                {formatUsd(budgetStatus.capUsd, 2)}
               </span>
             </div>
           ) : (
@@ -737,7 +737,7 @@ export function MissionControl({
                         }`}
                       >
                         <div className="flex w-full items-center justify-between gap-2 text-xs">
-                          <span className="flex flex-wrap items-center gap-1.5 font-medium text-[var(--core-fg)]">
+                          <span className="flex min-w-0 flex-wrap items-center gap-1.5 font-medium text-[var(--core-fg)]">
                             <span
                               className={
                                 selected
@@ -882,7 +882,10 @@ export function MissionControl({
                   </div>
 
                   <div className="flex items-center gap-2 overflow-x-auto rounded-[6px] bg-[var(--core-paper)] px-3.5 py-2.5 font-mono text-[13px] text-[var(--core-fg)]">
-                    <span className="font-bold text-[var(--core-accent)]">
+                    <span
+                      className="font-bold text-[var(--core-accent)]"
+                      aria-hidden="true"
+                    >
                       $
                     </span>
                     <span>{runDetail.run.command}</span>
@@ -1069,7 +1072,7 @@ export function MissionControl({
                         }`}
                       >
                         <div className="flex w-full items-center justify-between gap-2 text-xs">
-                          <span className="flex flex-wrap items-center gap-1.5 font-medium text-[var(--core-fg)]">
+                          <span className="flex min-w-0 flex-wrap items-center gap-1.5 font-medium text-[var(--core-fg)]">
                             <span
                               className={
                                 selected
@@ -1288,7 +1291,7 @@ export function MissionControl({
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] bg-[var(--core-paper)] px-3.5 py-2.5 font-mono text-[12px] text-[var(--core-mute)]">
-                    <span className="truncate">
+                    <span className="min-w-0 truncate">
                       Sandbox:{" "}
                       <strong className="text-[var(--core-fg)]">
                         {formatSessionSandboxRef(
@@ -1342,7 +1345,7 @@ export function MissionControl({
                                 {cmd.mode === "detached" &&
                                 (cmd.status === "running" ||
                                   cmd.status === "queued")
-                                  ? `poll ${(cmd.pollIntervalMs / 1000).toFixed(0)}s · `
+                                  ? `poll ${formatSeconds(cmd.pollIntervalMs, { trimZero: true })} · `
                                   : ""}
                                 Exit {cmd.exitCode ?? "pending"}
                               </span>

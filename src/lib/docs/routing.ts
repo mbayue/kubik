@@ -83,7 +83,7 @@ export function getRoutingDocPage(): DocPage {
         blocks: [
           {
             kind: "paragraph",
-            text: "Provider adapters normalize raw SDK errors into three failure classes. Only infra failures trigger automatic multi-provider failover during boot; setup errors (such as auth or invalid spec) fail immediately with provider_setup_error (HTTP 502), and once user code runs inside a sandbox, non-zero exit codes or command timeouts never re-run blindly on another provider.",
+            text: "Provider adapters normalize raw SDK errors into three failure classes. Only infra failures trigger automatic multi-provider failover during boot; setup errors (such as auth or invalid spec) fail immediately with provider_setup_error (HTTP 422), and once user code runs inside a sandbox, non-zero exit codes or command timeouts never re-run blindly on another provider.",
           },
           {
             kind: "table",
@@ -104,7 +104,7 @@ export function getRoutingDocPage(): DocPage {
               [
                 "setup",
                 "Auth error (401/403), bad spec (400/422 validation), missing key, path error",
-                "No (fails immediately with provider_setup_error / 502)",
+                "No (fails immediately with provider_setup_error / 422)",
                 "No (bad config does not quarantine shared fleet)",
               ],
               [

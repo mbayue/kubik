@@ -56,6 +56,8 @@ export interface SessionInfo {
   source: RunSource;
   visibility?: ResourceVisibility;
   size?: SandboxSize;
+  /** Custom Image the Session booted from, when one was requested. */
+  image?: string;
   resources?: SandboxResources;
   status: SessionStatus;
   policyUsed: string;
@@ -196,6 +198,8 @@ export interface SessionCreateOptions {
   provider?: ProviderId;
   policy?: RoutingStrategy;
   size?: SandboxSize;
+  /** Pinned public OCI reference (explicit non-latest tag or @sha256 digest). */
+  image?: string;
   ttlSeconds?: number;
   visibility?: ResourceVisibility;
   idempotencyKey?: string;

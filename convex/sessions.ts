@@ -41,6 +41,7 @@ import type { ProviderId, SandboxSize } from "./providers/adapter";
 import { withCatalogDescriptor } from "./providers/registry";
 import {
   assertWebsiteSizeAllowed,
+  imageUnsupportedError,
   loadWorkspacePolicy,
   normalizePolicyChain,
   sizeUnsupportedError,
@@ -48,8 +49,12 @@ import {
 import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
+  findImageUnsupported,
   findSizeUnsupported,
+  isProviderImageSupported,
+  parseCustomImageRef,
   resolveProviderSizeEntry,
+  sameImage,
   sameSize,
   selectCandidates,
   toResources,
@@ -274,6 +279,7 @@ async function planAndCreateSessionInternal(
     idempotencyKey?: string;
     providerId: ProviderId | null;
     size?: SandboxSize;
+    image?: string;
     policyOverride?: "fastest" | "cheapest" | "failover_chain";
     ttlSeconds?: number;
     byokProviders?: ProviderId[];
@@ -283,6 +289,23 @@ async function planAndCreateSessionInternal(
 ) {
   const now = Date.now();
   const trimmedKey = args.idempotencyKey?.trim();
+
+  if (args.image !== undefined) {
+    const parsedImage = parseCustomImageRef(args.image);
+    if (!parsedImage.ok) {
+      throw new ConvexError({
+        code: "bad_request",
+        message: parsedImage.message,
+      });
+    }
+    if (args.source === "ui" || (args.demoOnly && !args.isByok)) {
+      throw new ConvexError({
+        code: "forbidden",
+        message:
+          "Custom images need an API key with the sessions scope or BYOK credentials. Demo Sessions can't use them.",
+      });
+    }
+  }
 
   if (trimmedKey && args.apiKeyId) {
     const existingRecord = await ctx.db
@@ -310,6 +333,12 @@ async function planAndCreateSessionInternal(
             message: `Idempotency key "${trimmedKey}" was already used with a different size`,
           });
         }
+        if (!sameImage(existingSession.image, args.image)) {
+          throw new ConvexError({
+            code: "idempotency_conflict",
+            message: `Idempotency key "${trimmedKey}" was already used with a different image`,
+          });
+        }
         return {
           sessionId: existingSessionId,
           deduplicated: true,
@@ -319,6 +348,7 @@ async function planAndCreateSessionInternal(
           ttlSeconds: existingSession.ttlSeconds,
           ttlDeadlineAt: existingSession.ttlDeadlineAt,
           size: existingSession.size,
+          ...(existingSession.image ? { image: existingSession.image } : {}),
           resources: existingSession.resources,
         };
       }
@@ -386,14 +416,37 @@ async function planAndCreateSessionInternal(
     }
   }
 
-  const sizeUnsupported = findSizeUnsupported({
+  const imageUnsupported = findImageUnsupported({
     pool: eligiblePool,
+    image: args.image,
+    byokProviders: args.byokProviders,
+    pinned: args.providerId,
+    detailsPool: providers,
+  });
+  if (imageUnsupported) {
+    throw imageUnsupportedError(imageUnsupported);
+  }
+
+  // Image and size filters combine, so the size check runs over the Providers that take images.
+  const sizePool = args.image
+    ? eligiblePool.filter((p) => isProviderImageSupported(p, args.image))
+    : eligiblePool;
+  const sizeUnsupported = findSizeUnsupported({
+    pool: sizePool,
     size: args.size,
     byokProviders: args.byokProviders,
     pinned: args.providerId,
+    detailsPool: eligiblePool,
   });
   if (sizeUnsupported) {
-    throw sizeUnsupportedError(sizeUnsupported);
+    throw sizeUnsupportedError(
+      args.image
+        ? {
+            ...sizeUnsupported,
+            message: `${sizeUnsupported.message} among providers that support custom images`,
+          }
+        : sizeUnsupported,
+    );
   }
 
   const effectivePolicy: RoutingPolicyConfig = {
@@ -409,6 +462,7 @@ async function planAndCreateSessionInternal(
     policy: effectivePolicy,
     pinnedProvider: args.providerId,
     size: args.size,
+    image: args.image,
     expectedSeconds: ttlSeconds,
     byokProviders: args.byokProviders,
   });
@@ -450,8 +504,11 @@ async function planAndCreateSessionInternal(
   const policyUsed = args.providerId
     ? `pinned:${args.providerId}`
     : effectivePolicy.strategy;
+  // No quick fallback while an image boots; failover happens only on `infra`.
   const quickFallbackMs =
-    !args.providerId && effectivePolicy.strategy === "failover_chain"
+    !args.image &&
+    !args.providerId &&
+    effectivePolicy.strategy === "failover_chain"
       ? effectivePolicy.quickFallbackMs
       : null;
   const ttlDeadlineAt = now + ttlSeconds * 1000;
@@ -462,6 +519,7 @@ async function planAndCreateSessionInternal(
     apiKeyId: args.apiKeyId,
     visibility: args.visibility,
     ...(args.size ? { size: args.size } : {}),
+    ...(args.image ? { image: args.image } : {}),
     resources: primary.resources,
     status: "queued",
     policyUsed,
@@ -512,6 +570,7 @@ async function planAndCreateSessionInternal(
     ttlSeconds,
     ttlDeadlineAt,
     size: args.size,
+    ...(args.image ? { image: args.image } : {}),
     resources: primary.resources,
   };
 }
@@ -525,6 +584,7 @@ export const internalPlanAndCreateSession = internalMutation({
     idempotencyKey: v.optional(v.string()),
     providerId: v.optional(v.union(providerIdValidator, v.null())),
     size: v.optional(sandboxSizeValidator),
+    image: v.optional(v.string()),
     policyOverride: v.optional(routingStrategyValidator),
     ttlSeconds: v.optional(v.number()),
     byokProviders: v.optional(v.array(providerIdValidator)),
@@ -540,6 +600,7 @@ export const internalPlanAndCreateSession = internalMutation({
     ttlSeconds: v.number(),
     ttlDeadlineAt: v.number(),
     size: v.optional(sandboxSizeValidator),
+    image: v.optional(v.string()),
     resources: v.optional(sandboxResourcesValidator),
   }),
   handler: async (ctx, args) => {
@@ -551,6 +612,7 @@ export const internalPlanAndCreateSession = internalMutation({
       idempotencyKey: args.idempotencyKey,
       providerId: args.providerId ?? null,
       size: args.size,
+      image: args.image,
       policyOverride: args.policyOverride,
       ttlSeconds: args.ttlSeconds,
       byokProviders: args.byokProviders,
@@ -774,6 +836,7 @@ export const internalRecordSessionBootFailure = internalMutation({
     finalize: v.boolean(),
     failoverTargetProvider: v.optional(providerIdValidator),
     faultInjected: v.optional(v.boolean()),
+    skipOutcomeRecording: v.optional(v.boolean()),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
@@ -788,16 +851,18 @@ export const internalRecordSessionBootFailure = internalMutation({
       return null;
     }
 
-    await recordProviderAttemptOutcome(ctx, {
-      providerId: args.providerId,
-      succeeded: false,
-      failureClass: args.failureClass,
-      bootMs: args.bootMs,
-      execMs: 0,
-      now,
-      isByok: session.isByok,
-      faultInjected: Boolean(args.faultInjected),
-    });
+    if (!args.skipOutcomeRecording) {
+      await recordProviderAttemptOutcome(ctx, {
+        providerId: args.providerId,
+        succeeded: false,
+        failureClass: args.failureClass,
+        bootMs: args.bootMs,
+        execMs: 0,
+        now,
+        isByok: session.isByok,
+        faultInjected: Boolean(args.faultInjected),
+      });
+    }
 
     if (args.finalize) {
       await ctx.db.patch("sessions", args.sessionId, {

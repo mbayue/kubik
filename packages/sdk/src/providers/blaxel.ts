@@ -963,7 +963,7 @@ export function createBlaxelAdapter(
         sandbox = await withBlaxelCredentials(sdk, resolved, env, () =>
           sdk.SandboxInstance.create({
             name: requestedName,
-            image: "blaxel/base-image:latest",
+            image: spec.image ?? "blaxel/base-image:latest",
             memory: Math.round(memoryGb * 1024),
             region: env.BL_REGION?.trim() || "us-pdx-1",
             ttl: initialTtl,
@@ -979,6 +979,7 @@ export function createBlaxelAdapter(
           "blaxel",
           classifyBlaxelError(error),
           spec.size,
+          spec.image,
         );
       }
 
