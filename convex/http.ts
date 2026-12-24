@@ -51,7 +51,7 @@ function safeDecodePathSegment(raw: string): string | null {
 const MAX_DESCRIBED_VALUE_LENGTH = 64;
 const DESCRIBE_BEARER_PATTERN = /Bearer\s+[A-Za-z0-9._~+/=-]+/gi;
 const DESCRIBE_KEY_PREFIX_PATTERN =
-  /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,})/g;
+  /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,})/g;
 // eslint-disable-next-line no-control-regex
 const DESCRIBE_CONTROL_PATTERN = /[\u0000-\u001f\u007f-\u009f]/g;
 
@@ -108,15 +108,23 @@ function redactHttpErrorMessage(text: string): string {
     "Bearer [REDACTED]",
   );
   scrubbed = scrubbed.replace(
-    /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,})/g,
+    /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,})/g,
     "[REDACTED]",
   );
   scrubbed = scrubbed.replace(
-    /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|ownerSecret|apiKey|authorization|token|secret)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
+    /(x-[a-z0-9-]*-preview-token\s*[:=]\s*)([^\s,;"'}]+)/gi,
+    "$1[REDACTED]",
+  );
+  scrubbed = scrubbed.replace(
+    /((?:bl_preview_token|_token)=)([^&#\s"']+)/gi,
+    "$1[REDACTED]",
+  );
+  scrubbed = scrubbed.replace(
+    /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|ownerSecret|apiKey|authorization|token|secret|bl_preview_token|_token|x-[a-z0-9-]*-preview-token)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
     "$1[REDACTED]$3",
   );
   scrubbed = scrubbed.replace(
-    /((?:api[-_]?key|token|secret|authorization|ownerSecret)=)([^&\s]+)/gi,
+    /((?:api[-_]?key|token|secret|authorization|ownerSecret)=)([^&\s"']+)/gi,
     "$1[REDACTED]",
   );
   return scrubbed;

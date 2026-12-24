@@ -218,6 +218,37 @@ describe("Backend redacted Sentry reporter", () => {
     });
   });
 
+  it("scrubs preview tokens from query strings, headers, JSON and records", () => {
+    const raw =
+      'GET https://p.example/app?bl_preview_token=preview_secret_1&x=1 X-Daytona-Preview-Token: header_secret_2 X-Blaxel-Preview-Token: header_secret_3 {"_token":"json_secret_4","x-blaxel-preview-token":"json_header_secret_5"}';
+    const scrubbed = redactBackendText(raw);
+    expect(scrubbed).not.toContain("preview_secret_1");
+    expect(scrubbed).not.toContain("header_secret_2");
+    expect(scrubbed).not.toContain("header_secret_3");
+    expect(scrubbed).not.toContain("json_secret_4");
+    expect(scrubbed).not.toContain("json_header_secret_5");
+    expect(scrubbed).toContain("bl_preview_token=[REDACTED]");
+    expect(scrubbed).toContain("X-Daytona-Preview-Token: [REDACTED]");
+    expect(scrubbed).toContain('"_token":"[REDACTED]"');
+    expect(scrubbed).toContain('"x-blaxel-preview-token":"[REDACTED]"');
+
+    expect(
+      redactBackendRecord({
+        "X-Daytona-Preview-Token": "record_secret_1",
+        "X-Blaxel-Preview-Token": "record_secret_2",
+        bl_preview_token: "record_secret_3",
+        _token: "record_secret_4",
+        safe: "visible",
+      }),
+    ).toEqual({
+      "X-Daytona-Preview-Token": "[REDACTED]",
+      "X-Blaxel-Preview-Token": "[REDACTED]",
+      bl_preview_token: "[REDACTED]",
+      _token: "[REDACTED]",
+      safe: "visible",
+    });
+  });
+
   it("redacts the shared Nebius key by exact value from text and Sentry envelopes", async () => {
     const nebiusKey = "nebius-sentry-fake-key-445566ddeeff";
     const originalNebiusKey = mutableEnv.NEBIUS_API_KEY;

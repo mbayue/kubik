@@ -715,3 +715,183 @@ describe("Boxd Custom Image Sessions", () => {
     ).rejects.toMatchObject({ failureClass: "setup", status: 400 });
   });
 });
+
+describe("Boxd preview URLs", () => {
+  const creds = { boxdApiKey: "bxd_test" };
+
+  interface ProxyFixture {
+    name: string | null;
+    machineId: string;
+    machineName: string;
+    domain: string;
+    port: number;
+    portMode: "locked" | "auto";
+    isDefault: boolean;
+    auth: boolean;
+    authSetting: "on" | "off" | "inherit";
+  }
+
+  const makeHandle = async (initial: ProxyFixture[] = []) => {
+    const proxies: ProxyFixture[] = initial.map((proxy) => ({ ...proxy }));
+    const list = vi.fn(async () => proxies.map((proxy) => ({ ...proxy })));
+    const create = vi.fn(
+      async (machine: string, name: string, port: number) => {
+        proxies.push({
+          name,
+          machineId: machine,
+          machineName: machine,
+          domain: `${name}.vm.boxd.sh`,
+          port,
+          portMode: "locked",
+          isDefault: false,
+          auth: false,
+          authSetting: "off",
+        });
+        return {
+          name,
+          port,
+          auth: false,
+          authSetting: "off" as const,
+        };
+      },
+    );
+    const setPort = vi.fn(
+      async (_machine: string, port: number, params?: { name?: string }) => {
+        const target = proxies.find((proxy) => proxy.name === params?.name);
+        if (target) {
+          target.port = port;
+          target.portMode = "locked";
+        }
+      },
+    );
+    const setAuth = vi.fn(
+      async (
+        _machine: string,
+        auth: "on" | "off" | "inherit",
+        params?: { name?: string },
+      ) => {
+        const target = proxies.find((proxy) => proxy.name === params?.name);
+        if (target) {
+          target.authSetting = auth;
+          target.auth = auth === "on";
+        }
+      },
+    );
+    const client: BoxdClientLike = {
+      machines: {
+        create: vi.fn(async () => ({ id: "vm_boxd_preview" })),
+        waitUntilReady: vi.fn(async () => ({})),
+        exec: vi.fn(async () => ({
+          stdout: "",
+          stderr: "",
+          exitCode: 0,
+          success: true,
+        })),
+        delete: vi.fn(async () => {}),
+        proxies: { create, list, setPort, setAuth },
+      },
+      close: vi.fn(async () => {}),
+    };
+    const adapter = createBoxdAdapter(async () => client);
+    const handle = await adapter.connectSessionSandbox!(
+      "vm_boxd_preview",
+      creds,
+    );
+    return { handle, list, create, setPort, setAuth };
+  };
+
+  it("auto and public create an auth-off named proxy and resolve its domain", async () => {
+    const { handle, list, create } = await makeHandle();
+    const auto = await handle.getPreviewUrl!(8787);
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(create).toHaveBeenCalledWith(
+      "vm_boxd_preview",
+      "kubik-p-8787",
+      8787,
+      { auth: "off" },
+    );
+    expect(auto).toEqual({
+      url: "https://kubik-p-8787.vm.boxd.sh",
+      expiresAt: null,
+      access: "public",
+      port: 8787,
+    });
+
+    await handle.getPreviewUrl!(8787, { access: "public", ttlSeconds: 9999 });
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it("reuses an existing proxy and updates its port and auth setting", async () => {
+    const { handle, create, setPort, setAuth } = await makeHandle([
+      {
+        name: "kubik-p-8787",
+        machineId: "vm_boxd_preview",
+        machineName: "vm_boxd_preview",
+        domain: "kubik-p-8787.vm.boxd.sh",
+        port: 3000,
+        portMode: "auto",
+        isDefault: false,
+        auth: true,
+        authSetting: "inherit",
+      },
+    ]);
+    const result = await handle.getPreviewUrl!(8787);
+    expect(create).not.toHaveBeenCalled();
+    expect(setPort).toHaveBeenCalledWith("vm_boxd_preview", 8787, {
+      name: "kubik-p-8787",
+    });
+    expect(setAuth).toHaveBeenCalledWith("vm_boxd_preview", "off", {
+      name: "kubik-p-8787",
+    });
+    expect(result.url).toBe("https://kubik-p-8787.vm.boxd.sh");
+  });
+
+  it("treats an already-existing proxy conflict on create as idempotent", async () => {
+    const { handle, create } = await makeHandle();
+    const originalCreate = create.getMockImplementation();
+    create.mockImplementationOnce(async (machine, name, port) => {
+      await originalCreate!(machine, name, port);
+      throw Object.assign(new Error("proxy already exists"), { grpcCode: 6 });
+    });
+    const result = await handle.getPreviewUrl!(8787);
+    expect(result.url).toBe("https://kubik-p-8787.vm.boxd.sh");
+  });
+
+  it("fails closed for signed access and reports preview_unsupported without proxies", async () => {
+    const { handle, create } = await makeHandle();
+    await expect(
+      handle.getPreviewUrl!(8787, { access: "signed" }),
+    ).rejects.toMatchObject({
+      providerId: "boxd",
+      status: 422,
+      code: "preview_unsupported",
+    });
+    expect(create).not.toHaveBeenCalled();
+    await expect(handle.getPreviewUrl!(0)).rejects.toMatchObject({
+      providerId: "boxd",
+      status: 400,
+    });
+
+    const noProxyClient: BoxdClientLike = {
+      machines: {
+        create: vi.fn(async () => ({ id: "vm_boxd_no_proxy" })),
+        waitUntilReady: vi.fn(async () => ({})),
+        exec: vi.fn(async () => ({
+          stdout: "",
+          stderr: "",
+          exitCode: 0,
+          success: true,
+        })),
+        delete: vi.fn(async () => {}),
+      },
+      close: vi.fn(async () => {}),
+    };
+    const noProxyHandle = await createBoxdAdapter(async () => noProxyClient)
+      .connectSessionSandbox!("vm_boxd_no_proxy", creds);
+    await expect(noProxyHandle.getPreviewUrl!(8787)).rejects.toMatchObject({
+      providerId: "boxd",
+      status: 422,
+      code: "preview_unsupported",
+    });
+  });
+});

@@ -13,9 +13,86 @@ import {
 /** Create deadline for a Session booted from a Custom Image (5 minutes). */
 export const IMAGE_SESSION_CREATE_DEADLINE_MS = 300_000;
 
+/** Default lifetime of a signed preview URL (15 minutes). */
+export const PREVIEW_DEFAULT_TTL_SECONDS = 900;
+export const PREVIEW_MIN_TTL_SECONDS = 60;
+export const PREVIEW_MAX_TTL_SECONDS = 3600;
+
 export type ProviderId = "daytona" | "blaxel" | "instabox" | "boxd" | "luxor";
 export type ProviderKind = "real";
 export type FailureClass = "command" | "setup" | "infra";
+
+export type PreviewAccess = "public" | "signed";
+export type PreviewAccessRequest = "auto" | PreviewAccess;
+export type ProviderAdapterErrorCode = "preview_unsupported";
+
+export interface PreviewUrlOptions {
+  access?: PreviewAccessRequest;
+  ttlSeconds?: number;
+}
+
+export interface PreviewUrl {
+  url: string;
+  /** Epoch ms, or null when the Provider has no native preview TTL. */
+  expiresAt: number | null;
+  access: PreviewAccess;
+  port: number;
+}
+
+/** Strictly parses an integer port in 1..65535; returns null for anything else. */
+export function parsePreviewPort(value: unknown): number | null {
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value < 1 ||
+    value > 65535
+  ) {
+    return null;
+  }
+  return value;
+}
+
+/**
+ * Clamps a preview TTL to 60..3600 seconds and never past the Session's
+ * remaining lifetime when that is known.
+ */
+export function clampPreviewTtlSeconds(
+  ttlSeconds?: number,
+  remainingSessionSeconds?: number,
+): number {
+  const requested =
+    typeof ttlSeconds === "number" && Number.isFinite(ttlSeconds)
+      ? Math.floor(ttlSeconds)
+      : PREVIEW_DEFAULT_TTL_SECONDS;
+  let clamped = Math.min(
+    PREVIEW_MAX_TTL_SECONDS,
+    Math.max(PREVIEW_MIN_TTL_SECONDS, requested),
+  );
+  if (
+    typeof remainingSessionSeconds === "number" &&
+    Number.isFinite(remainingSessionSeconds)
+  ) {
+    const remaining = Math.floor(remainingSessionSeconds);
+    if (remaining > 0) {
+      clamped = Math.min(clamped, remaining);
+    }
+  }
+  return clamped;
+}
+
+/** Builds a 422 preview_unsupported adapter error. */
+export function previewUnsupportedError(
+  providerId: ProviderId,
+  message: string,
+): ProviderAdapterError {
+  return new ProviderAdapterError(
+    providerId,
+    "setup",
+    message,
+    422,
+    "preview_unsupported",
+  );
+}
 
 export {
   CAPABILITIES,
@@ -159,6 +236,7 @@ export interface SessionSandboxHandle extends SandboxHandle {
     ttlSeconds: number,
     sessionCreatedAtMs?: number,
   ): Promise<{ providerRenewed: boolean; note?: string }>;
+  getPreviewUrl?(port: number, opts?: PreviewUrlOptions): Promise<PreviewUrl>;
   getUsageSummary?(): Promise<ProviderUsageSummary | null>;
   dispose?(): Promise<void>;
 }
@@ -189,18 +267,23 @@ export class ProviderAdapterError extends Error {
   readonly providerId: ProviderId;
   readonly failureClass: FailureClass;
   readonly status?: number;
+  readonly code?: ProviderAdapterErrorCode;
 
   constructor(
     providerId: ProviderId,
     failureClass: FailureClass,
     message: string,
     status?: number,
+    code?: ProviderAdapterErrorCode,
   ) {
     super(message);
     this.name = "ProviderAdapterError";
     this.providerId = providerId;
     this.failureClass = failureClass;
     this.status = status;
+    if (code !== undefined) {
+      this.code = code;
+    }
     Object.setPrototypeOf(this, new.target.prototype);
   }
 }

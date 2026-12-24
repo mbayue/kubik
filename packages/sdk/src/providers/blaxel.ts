@@ -1,5 +1,8 @@
 import {
   assertRemoteByteCountWithinLimit,
+  clampPreviewTtlSeconds,
+  parsePreviewPort,
+  previewUnsupportedError,
   ProviderAdapterError,
   reclassifySizeRejection,
   type DetachedPollOptions,
@@ -7,6 +10,8 @@ import {
   type DetachedStartResult,
   type ExecOptions,
   type ExecResult,
+  type PreviewUrl,
+  type PreviewUrlOptions,
   type ProviderCredentials,
   type ProviderDescriptor,
   type SandboxCreateSpec,
@@ -47,6 +52,26 @@ export interface BlaxelProcessResponseLike {
   stderr?: string | null;
 }
 
+export interface BlaxelPreviewTokenLike {
+  readonly value: string;
+  readonly expiresAt?: Date | string | number;
+}
+
+export interface BlaxelPreviewLike {
+  readonly url: string;
+  readonly tokens: {
+    create(expiresAt: Date): Promise<BlaxelPreviewTokenLike>;
+  };
+}
+
+export interface BlaxelPreviewsLike {
+  createIfNotExists(preview: {
+    port: number;
+    name?: string;
+    public?: boolean;
+  }): Promise<BlaxelPreviewLike>;
+}
+
 export interface BlaxelSandboxLike {
   metadata?: { name?: string };
   process: {
@@ -75,6 +100,7 @@ export interface BlaxelSandboxLike {
     writeBinary(path: string, content: Uint8Array): Promise<unknown>;
     readBinary(path: string): Promise<Blob | Uint8Array | ArrayBuffer>;
   };
+  previews?: BlaxelPreviewsLike;
   delete(): Promise<unknown>;
 }
 
@@ -754,6 +780,78 @@ function buildBlaxelSessionHandle(
           providerRenewed: true,
           note: `Blaxel max-age TTL updated to ${ttlSpec}`,
         };
+      } catch (error) {
+        throw classifyBlaxelError(error);
+      }
+    },
+
+    async getPreviewUrl(
+      port: number,
+      opts?: PreviewUrlOptions,
+    ): Promise<PreviewUrl> {
+      const validPort = parsePreviewPort(port);
+      if (validPort === null) {
+        throw new ProviderAdapterError(
+          "blaxel",
+          "setup",
+          `Invalid preview port: ${String(port)}`,
+          400,
+        );
+      }
+      const previews = sandbox.previews;
+      if (!previews || typeof previews.createIfNotExists !== "function") {
+        throw previewUnsupportedError(
+          "blaxel",
+          "Blaxel SDK preview API is unavailable",
+        );
+      }
+      const access = opts?.access ?? "auto";
+      const ttlSeconds = clampPreviewTtlSeconds(opts?.ttlSeconds);
+      try {
+        return await withBlaxelCredentials(sdk, resolved, env, async () => {
+          if (access === "public") {
+            const preview = await previews.createIfNotExists({
+              port: validPort,
+              name: `kubik-pub-${validPort}`,
+              public: true,
+            });
+            return {
+              url: preview.url,
+              expiresAt: null,
+              access: "public",
+              port: validPort,
+            };
+          }
+          const preview = await previews.createIfNotExists({
+            port: validPort,
+            name: `kubik-p-${validPort}`,
+            public: false,
+          });
+          const requestedExpiryMs = Date.now() + ttlSeconds * 1000;
+          const token = await preview.tokens.create(
+            new Date(requestedExpiryMs),
+          );
+          let tokenExpiry: number | undefined;
+          if (token.expiresAt instanceof Date) {
+            tokenExpiry = token.expiresAt.getTime();
+          } else if (typeof token.expiresAt === "string") {
+            tokenExpiry = Date.parse(token.expiresAt);
+          } else if (typeof token.expiresAt === "number") {
+            tokenExpiry = token.expiresAt;
+          }
+          const expiresAt =
+            typeof tokenExpiry === "number" && Number.isFinite(tokenExpiry)
+              ? tokenExpiry
+              : requestedExpiryMs;
+          const url = new URL(preview.url);
+          url.searchParams.set("bl_preview_token", token.value);
+          return {
+            url: url.toString(),
+            expiresAt,
+            access: "signed",
+            port: validPort,
+          };
+        });
       } catch (error) {
         throw classifyBlaxelError(error);
       }

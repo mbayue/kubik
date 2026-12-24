@@ -6,6 +6,8 @@ import {
   classifyBlaxelError,
   computeBlaxelMemoryGb,
   createBlaxelAdapter,
+  type BlaxelSandboxLike,
+  type BlaxelPreviewLike,
   type BlaxelSdkLike,
 } from "./blaxel";
 
@@ -688,5 +690,134 @@ describe("Blaxel Custom Image Sessions", () => {
         creds,
       ),
     ).rejects.toMatchObject({ failureClass: "setup", status: 400 });
+  });
+});
+
+describe("Blaxel preview URLs", () => {
+  const creds = { blaxelApiKey: "bl_key", blaxelWorkspace: "ws_1" };
+
+  const makeHandle = async () => {
+    const tokenCreate = vi.fn(async (_expiresAt: Date) => ({
+      value: "bl_preview_token_value",
+      expiresAt: new Date("2026-12-24T12:15:00.000Z"),
+    }));
+    const signedPreview: BlaxelPreviewLike = {
+      url: "https://kubik-p-8787.bl.run/app",
+      tokens: { create: tokenCreate },
+    };
+    const publicPreview: BlaxelPreviewLike = {
+      url: "https://kubik-pub-8787.bl.run/app",
+      tokens: {
+        create: vi.fn(async () => {
+          throw new Error("public previews have no tokens");
+        }),
+      },
+    };
+    const createIfNotExists = vi.fn(async (preview: { public?: boolean }) =>
+      preview.public ? publicPreview : signedPreview,
+    );
+    const fakeSandbox = {
+      metadata: { name: "kubik-bx-preview-1" },
+      process: {
+        exec: vi.fn(async () => ({ status: "completed", exitCode: 0 })),
+        wait: vi.fn(),
+      },
+      previews: { createIfNotExists },
+      delete: vi.fn(async () => ({})),
+    } satisfies BlaxelSandboxLike;
+    const sdk: BlaxelSdkLike = {
+      initialize: vi.fn(),
+      SandboxInstance: {
+        create: vi.fn(async () => fakeSandbox),
+        get: vi.fn(async () => fakeSandbox),
+        delete: vi.fn(async () => ({})),
+      },
+    };
+    const adapter = createBlaxelAdapter(async () => sdk);
+    const handle = await adapter.connectSessionSandbox!(
+      "kubik-bx-preview-1",
+      creds,
+    );
+    return { handle, createIfNotExists, tokenCreate };
+  };
+
+  it("auto and signed create a private named preview and append bl_preview_token with the exact expiry", async () => {
+    const { handle, createIfNotExists, tokenCreate } = await makeHandle();
+    const before = Date.now();
+    const result = await handle.getPreviewUrl!(8787);
+    expect(createIfNotExists).toHaveBeenCalledWith({
+      port: 8787,
+      name: "kubik-p-8787",
+      public: false,
+    });
+    const requestedExpiry = tokenCreate.mock.calls[0]?.[0];
+    expect(requestedExpiry).toBeInstanceOf(Date);
+    expect(requestedExpiry.getTime()).toBeGreaterThanOrEqual(before + 900_000);
+    expect(requestedExpiry.getTime()).toBeLessThanOrEqual(Date.now() + 900_000);
+    expect(result).toEqual({
+      url: "https://kubik-p-8787.bl.run/app?bl_preview_token=bl_preview_token_value",
+      expiresAt: new Date("2026-12-24T12:15:00.000Z").getTime(),
+      access: "signed",
+      port: 8787,
+    });
+
+    await handle.getPreviewUrl!(8787, { access: "signed", ttlSeconds: 5 });
+    expect(tokenCreate.mock.calls[1]?.[0].getTime()).toBeGreaterThanOrEqual(
+      before + 60_000,
+    );
+    await handle.getPreviewUrl!(8787, { access: "signed", ttlSeconds: 9000 });
+    expect(tokenCreate.mock.calls[2]?.[0].getTime()).toBeGreaterThanOrEqual(
+      before + 3_600_000,
+    );
+  });
+
+  it("public creates a distinct public preview with no expiry", async () => {
+    const { handle, createIfNotExists, tokenCreate } = await makeHandle();
+    const result = await handle.getPreviewUrl!(8787, {
+      access: "public",
+      ttlSeconds: 9000,
+    });
+    expect(createIfNotExists).toHaveBeenCalledWith({
+      port: 8787,
+      name: "kubik-pub-8787",
+      public: true,
+    });
+    expect(tokenCreate).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      url: "https://kubik-pub-8787.bl.run/app",
+      expiresAt: null,
+      access: "public",
+      port: 8787,
+    });
+  });
+
+  it("reports preview_unsupported when the SDK preview API is unavailable", async () => {
+    const fakeSandbox: BlaxelSandboxLike = {
+      metadata: { name: "kubik-bx-no-preview" },
+      process: {
+        exec: vi.fn(async () => ({ status: "completed", exitCode: 0 })),
+        wait: vi.fn(),
+      },
+      delete: vi.fn(async () => ({})),
+    };
+    const sdk: BlaxelSdkLike = {
+      initialize: vi.fn(),
+      SandboxInstance: {
+        create: vi.fn(async () => fakeSandbox),
+        get: vi.fn(async () => fakeSandbox),
+        delete: vi.fn(async () => ({})),
+      },
+    };
+    const handle = await createBlaxelAdapter(async () => sdk)
+      .connectSessionSandbox!("kubik-bx-no-preview", creds);
+    await expect(handle.getPreviewUrl!(8787)).rejects.toMatchObject({
+      providerId: "blaxel",
+      status: 422,
+      code: "preview_unsupported",
+    });
+    await expect(handle.getPreviewUrl!(70000)).rejects.toMatchObject({
+      providerId: "blaxel",
+      status: 400,
+    });
   });
 });

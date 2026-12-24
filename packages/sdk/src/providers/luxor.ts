@@ -1,5 +1,8 @@
 import {
   assertRemoteByteCountWithinLimit,
+  clampPreviewTtlSeconds,
+  parsePreviewPort,
+  previewUnsupportedError,
   ProviderAdapterError,
   reclassifySizeRejection,
   type DetachedPollOptions,
@@ -7,6 +10,8 @@ import {
   type DetachedStartResult,
   type ExecOptions,
   type ExecResult,
+  type PreviewUrl,
+  type PreviewUrlOptions,
   type ProviderCredentials,
   type ProviderDescriptor,
   type ProviderUsageSummary,
@@ -115,6 +120,12 @@ export interface LuxorExecResultLike {
   durationMs: number;
 }
 
+export interface LuxorExposedPortLike {
+  port: number;
+  previewUrl: string;
+  expiresAt?: Date;
+}
+
 export interface LuxorSessionLike {
   readonly id: string;
   /** Luxor's own deadline; `extend` moves it on the handle, `refresh` re-reads it. */
@@ -123,6 +134,10 @@ export interface LuxorSessionLike {
     command: string,
     options?: LuxorExecOptionsLike,
   ): Promise<LuxorExecResultLike>;
+  exposePort?(
+    port: number,
+    options?: { ttlMs?: number },
+  ): Promise<LuxorExposedPortLike>;
   writeFile(
     path: string,
     data: Uint8Array,
@@ -734,6 +749,63 @@ function buildLuxorSessionHandle(
       }
     },
 
+    async getPreviewUrl(
+      port: number,
+      opts?: PreviewUrlOptions,
+    ): Promise<PreviewUrl> {
+      const validPort = parsePreviewPort(port);
+      if (validPort === null) {
+        throw new ProviderAdapterError(
+          "luxor",
+          "setup",
+          `Invalid preview port: ${String(port)}`,
+          400,
+        );
+      }
+      const access = opts?.access ?? "auto";
+      if (access === "signed") {
+        throw previewUnsupportedError(
+          "luxor",
+          "Luxor preview URLs are public-only; signed access is unsupported",
+        );
+      }
+      if (typeof session.exposePort !== "function") {
+        throw previewUnsupportedError(
+          "luxor",
+          "Luxor SDK exposePort API is unavailable",
+        );
+      }
+      const ttlSeconds = clampPreviewTtlSeconds(opts?.ttlSeconds);
+      try {
+        const exposed = await session.exposePort(validPort, {
+          ttlMs: ttlSeconds * 1000,
+        });
+        const exposedExpiry = exposed.expiresAt?.getTime();
+        const expiresAt =
+          typeof exposedExpiry === "number" && Number.isFinite(exposedExpiry)
+            ? exposedExpiry
+            : Date.now() + ttlSeconds * 1000;
+        return {
+          url: exposed.previewUrl,
+          expiresAt,
+          access: "public",
+          port: validPort,
+        };
+      } catch (error) {
+        if (luxorErrorName(error) === "InboundDisabledError") {
+          throw previewUnsupportedError(
+            "luxor",
+            "Luxor Session was created with inbound access disabled; preview URLs need allowInbound",
+          );
+        }
+        const classified = classifyLuxorError(error);
+        if (classified.status === 422 || classified.status === 501) {
+          throw previewUnsupportedError("luxor", classified.message);
+        }
+        throw classified;
+      }
+    },
+
     async kill(): Promise<void> {
       try {
         await closeLuxorSession(session);
@@ -838,7 +910,7 @@ export function createLuxorAdapter(
           name: buildSessionName(spec.sessionId, spec.attemptNumber),
           cpuCores: size.vcpu,
           memoryMb: size.memoryGb * 1024,
-          allowInbound: false,
+          allowInbound: true,
           maxDurationMs: maxDurationMsFor(
             spec.ttlSeconds,
             SESSION_DURATION_MARGIN_SECONDS,
