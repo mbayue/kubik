@@ -120,6 +120,22 @@ export const resourceVisibilityValidator = v.union(
   v.literal("public"),
   v.literal("private"),
 );
+export const previewAccessValidator = v.union(
+  v.literal("public"),
+  v.literal("signed"),
+);
+
+export const previewAccessRequestValidator = v.union(
+  v.literal("auto"),
+  previewAccessValidator,
+);
+
+export const previewUrlResultValidator = v.object({
+  url: v.string(),
+  expiresAt: v.union(v.number(), v.null()),
+  access: previewAccessValidator,
+  port: v.number(),
+});
 
 export const apiKeyScopeValidator = v.union(
   v.literal("runs"),

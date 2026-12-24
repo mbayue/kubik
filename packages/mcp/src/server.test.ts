@@ -18,7 +18,7 @@ import {
 } from "./testHelpers.js";
 
 describe("kubik-mcp server (tools, runs, races)", () => {
-  it("registers all 19 tools with annotations, validates strict schemas, and serves Providers & Route Preview", async () => {
+  it("registers all 20 tools with annotations, validates strict schemas, and serves Providers & Route Preview", async () => {
     const seenPreviews: RoutePreviewOptions[] = [];
     const mock = makeMockKubikClient({
       providers: async () => [
@@ -80,6 +80,7 @@ describe("kubik-mcp server (tools, runs, races)", () => {
         "kubik_get_run",
         "kubik_get_session",
         "kubik_get_session_command",
+        "kubik_get_session_preview",
         "kubik_kill_run",
         "kubik_kill_session_command",
         "kubik_list_providers",

@@ -212,7 +212,7 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
               providers: [
                 {
                   providerId: "daytona",
-                  name: `Daytona ${headers.get("authorization")}`,
+                  name: `Daytona ${headers.get("authorization")} https://p.example/?bl_preview_token=worker_preview_secret`,
                   kind: "cloud",
                   status: "healthy",
                   hourlyUsd: 0.08,
@@ -388,7 +388,10 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
     const listJson = (await parseMcpResponse(listRoot)) as {
       result?: { tools?: Array<{ name: string }> };
     };
-    expect(listJson.result?.tools).toHaveLength(19);
+    expect(listJson.result?.tools).toHaveLength(20);
+    expect(listJson.result?.tools).toContainEqual(
+      expect.objectContaining({ name: "kubik_get_session_preview" }),
+    );
 
     // Call kubik_list_providers on `/` - verifies Bearer forwarded & secret scrubbed
     const providersCall = await callWorker(
@@ -407,6 +410,8 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
     expect(providersCall.status).toBe(200);
     const providersBody = await providersCall.text();
     expect(providersBody).not.toContain("kbk_worker_caller_a");
+    expect(providersBody).not.toContain("worker_preview_secret");
+    expect(providersBody).toContain("bl_preview_token=[REDACTED]");
     expect(providersBody).toContain("[REDACTED]");
 
     // Caller B sends BYOK header; ensure caller A earlier had null BYOK

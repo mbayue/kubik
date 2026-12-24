@@ -8,6 +8,7 @@ import {
 import type {
   SessionAttachOptions,
   SessionByokCredentials,
+  PreviewUrl,
   SessionCloseResult,
   SessionCommandDetail,
   SessionCommandHandle,
@@ -363,6 +364,24 @@ function createSessionHandle(
       commandOps.killCommandById(commandId, opts),
 
     files: createSessionFilesClient(transport, encodedId, byokHeaders),
+
+    getPreviewUrl(port, opts) {
+      return transport.requestJson<PreviewUrl>(
+        "POST",
+        `/v1/sessions/${encodedId}/preview`,
+        {
+          headers: byokHeaders,
+          signal: opts?.signal,
+          body: {
+            port,
+            ...(opts?.access !== undefined ? { access: opts.access } : {}),
+            ...(opts?.ttlSeconds !== undefined
+              ? { ttlSeconds: opts.ttlSeconds }
+              : {}),
+          },
+        },
+      );
+    },
 
     async renewTtl(
       ttlSeconds: number,

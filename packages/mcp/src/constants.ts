@@ -45,3 +45,6 @@ export const RUNTIMES = ["bash", "python", "node"] as const;
 
 /** Supported visibility scopes for Kubik Runs, Races, and Sessions. */
 export const VISIBILITIES = ["public", "private"] as const;
+
+/** Supported access requests for a Session preview URL. */
+export const PREVIEW_ACCESS_REQUESTS = ["auto", "public", "signed"] as const;

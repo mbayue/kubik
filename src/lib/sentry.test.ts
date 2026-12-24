@@ -7,6 +7,7 @@ import {
   scrubSentryBreadcrumb,
   scrubSentryEvent,
   scrubSentryString,
+  scrubSentryValue,
 } from "./sentry";
 
 describe("Frontend Sentry BYOK & API key scrubbing", () => {
@@ -112,6 +113,42 @@ describe("Frontend Sentry BYOK & API key scrubbing", () => {
     expect(cleaned.extra?.route).toBe("/console");
     expect(cleaned.request?.headers?.["content-type"]).toBe("application/json");
     expect(cleaned.breadcrumbs?.[0]?.data?.status).toBe(401);
+  });
+
+  it("scrubs preview tokens from URLs, headers and payload objects", () => {
+    const raw =
+      'https://8787-yp5whgshhzlabiew.daytonaproxy01.net https://8787-agrkpzjoy4l5ri4eycvvcvz2iy.instabox.tech?_token=secret123 GET https://p.example/app?bl_preview_token=preview_secret_1&x=1 X-Daytona-Preview-Token: header_secret_2 X-Blaxel-Preview-Token: header_secret_3 {"_token":"json_secret_4","x-blaxel-preview-token":"json_header_secret_5"}';
+    const scrubbed = scrubSentryString(raw);
+    expect(scrubbed).not.toContain("preview_secret_1");
+    expect(scrubbed).not.toContain("header_secret_2");
+    expect(scrubbed).not.toContain("header_secret_3");
+    expect(scrubbed).not.toContain("json_secret_4");
+    expect(scrubbed).not.toContain("json_header_secret_5");
+    expect(scrubbed).toContain("bl_preview_token=[REDACTED]");
+    expect(scrubbed).toContain("https://8787-[REDACTED].daytonaproxy01.net");
+    expect(scrubbed).toContain(
+      "https://8787-[REDACTED].instabox.tech?_token=[REDACTED]",
+    );
+    expect(scrubbed).not.toMatch(
+      /yp5whgshhzlabiew|agrkpzjoy4l5ri4eycvvcvz2iy|secret123/,
+    );
+    expect(scrubbed).toContain("X-Daytona-Preview-Token: [REDACTED]");
+    expect(scrubbed).toContain('"_token":"[REDACTED]"');
+
+    const value = scrubSentryValue({
+      "X-Daytona-Preview-Token": "record_secret_1",
+      "X-Blaxel-Preview-Token": "record_secret_2",
+      bl_preview_token: "record_secret_3",
+      _token: "record_secret_4",
+      safe: "visible",
+    }) as Record<string, unknown>;
+    expect(value).toEqual({
+      "X-Daytona-Preview-Token": "[REDACTED]",
+      "X-Blaxel-Preview-Token": "[REDACTED]",
+      bl_preview_token: "[REDACTED]",
+      _token: "[REDACTED]",
+      safe: "visible",
+    });
   });
 
   it("scrubs breadcrumbs and handles cyclic objects cleanly", () => {

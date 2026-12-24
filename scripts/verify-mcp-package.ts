@@ -234,8 +234,13 @@ console.log("Clean-room MCP ESM OK");
   );
   assert.equal(
     toolsFrame?.result?.tools?.length,
-    19,
-    "Expected 19 MCP tools from installed bin",
+    20,
+    "Expected 20 MCP tools from installed bin",
+  );
+  assert.ok(
+    toolsFrame?.result?.tools?.some(
+      ({ name }) => name === "kubik_get_session_preview",
+    ),
   );
 
   const tsConsumer = `
@@ -313,7 +318,7 @@ export function verifyMcpConsumerTypes(): McpRuntimeConfig {
   );
 
   console.log(
-    `verify-mcp-package OK: ${mcpTarball}, ${esmOut}, 19 stdio JSON-RPC tools, tsc --skipLibCheck false (NodeNext + Bundler) passed.`,
+    `verify-mcp-package OK: ${mcpTarball}, ${esmOut}, 20 stdio JSON-RPC tools, tsc --skipLibCheck false (NodeNext + Bundler) passed.`,
   );
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });

@@ -169,7 +169,7 @@ npx -y -p @kubik-dev/mcp -p @daytonaio/sdk kubik-mcp-server
 
 ---
 
-## Tools (19)
+## Tools (20)
 
 All tools accept `response_format`: `"markdown"` (default) or `"json"` (returns `structuredContent` + matching JSON text) and stay within `CHARACTER_LIMIT = 25,000`.
 
@@ -196,13 +196,14 @@ All tools accept `response_format`: `"markdown"` (default) or `"json"` (returns 
 - `kubik_create_race`: Run the same command simultaneously across 2-4 distinct **Providers** (`wait=true` by default until lanes settle). Accepts an optional `size` for every lane.
 - `kubik_get_race`: Inspect **Race** fastest/cheapest winners, lane statuses, sizes given, and outputs.
 
-### Stateful Sessions, Session Commands & Files (11)
+### Stateful Sessions, Session Commands & Files (12)
 
 > **Path portability:** Write files and working directories under `/tmp/...` (e.g. `/tmp/app`), because Providers such as InstaBox run sandboxes as non-root `uid=1000(user)`.
 
 - `kubik_create_session`: Provision a long-lived stateful **Session** (60s-86,400s TTL; default 3,600s, default maximum 14,400s, hard ceiling 86,400s). Accepts an optional `size` and an optional `image` (Custom Image), both fixed for the Session's whole life.
 - `kubik_list_sessions`: Paginated (`limit`, `offset`) list of **Sessions**.
 - `kubik_get_session`: Inspect **Session** state, TTL, size, resources, **Session Commands**, **Sandbox Leases**, and incremental logs (`after_seq`).
+- `kubik_get_session_preview`: Get an HTTPS Preview URL for a listening port on a ready **Session**. Pass `sessionId`, `port` (1 to 65535), optional `access` (`auto`, `signed`, or `public`), and optional `ttlSeconds`. Auto prefers signed access and uses public access on Boxd and Luxor. Explicit signed access on those Providers returns `422 preview_unsupported`. Explicit public access on Daytona makes the whole sandbox public. InstaBox rotates the port token on every signed request with `rotateToken: true`, invalidating previous signed links for that port, and the redirect requires a retained cookie. HTTP `200` preview responses send `Cache-Control: no-store`. Boxd proxy DNS can take about 18 seconds to resolve. Treat signed URLs as credentials.
 - `kubik_renew_session_ttl`: Extend an active **Session** TTL up to the default 14,400s maximum (`SESSION_MAX_TTL_SECONDS`) and the 24h hard ceiling.
 - `kubik_close_session`: Tear down a **Session** and settle cost (`force=true` skips settlement via `kill`).
 - `kubik_exec_session`: Execute a bounded foreground command (`<= 300s`) inside a ready **Session**.

@@ -40,7 +40,7 @@ describe("Luxor registration", () => {
       id: "luxor",
       name: "Luxor",
       kind: "real",
-      capabilities: ["pause", "background"],
+      capabilities: ["ports", "pause", "background"],
       imageKind: "provider-template",
       sizeTable: {
         default: {
@@ -730,7 +730,7 @@ describe("Luxor Sessions", () => {
     expect(fake.createCalls[0]).toMatchObject({
       cpuCores: 1,
       memoryMb: 1024,
-      allowInbound: false,
+      allowInbound: true,
       maxDurationMs: 3_720_000,
       tags: ["kubik", "kubik-session"],
       metadata: { "kubik-session": "sess_luxor_1", "kubik-attempt": "1" },
@@ -1253,5 +1253,110 @@ describe("Luxor Sessions", () => {
       createLuxorAdapter(noKey.factory).getUsageByRef!("lx_session_1"),
     ).resolves.toBeNull();
     expect(noKey.factoryCalls).toHaveLength(0);
+  });
+});
+
+describe("Luxor preview URLs", () => {
+  const sessionSpec = (ttlSeconds: number) => ({
+    sessionId: "sess_luxor_preview",
+    ttlSeconds,
+    maxTtlSeconds: 86_400,
+    attemptNumber: 1,
+  });
+
+  const openWithExpose = async (exposePort: LuxorSessionLike["exposePort"]) => {
+    const fake = makeFakeLuxor();
+    fake.session.exposePort = exposePort;
+    const adapter = createLuxorAdapter(fake.factory);
+    const handle = await adapter.createSessionSandbox!(sessionSpec(3600), {
+      luxorApiKey: "lx_user",
+    });
+    return { handle, fake };
+  };
+
+  it("auto and public expose the port publicly with the clamped TTL and exact expiry", async () => {
+    const exposePort = vi.fn(
+      async (port: number, _options?: { ttlMs?: number }) => ({
+        port,
+        previewUrl: "https://kubik-lx.preview.app/",
+        expiresAt: new Date("2026-12-24T12:15:00.000Z"),
+      }),
+    );
+    const { handle } = await openWithExpose(exposePort);
+
+    const auto = await handle.getPreviewUrl!(8787);
+    expect(exposePort).toHaveBeenLastCalledWith(8787, { ttlMs: 900_000 });
+    expect(auto).toEqual({
+      url: "https://kubik-lx.preview.app/",
+      expiresAt: new Date("2026-12-24T12:15:00.000Z").getTime(),
+      access: "public",
+      port: 8787,
+    });
+
+    await handle.getPreviewUrl!(8787, { access: "public", ttlSeconds: 10 });
+    expect(exposePort).toHaveBeenLastCalledWith(8787, { ttlMs: 60_000 });
+    await handle.getPreviewUrl!(8787, { access: "public", ttlSeconds: 9000 });
+    expect(exposePort).toHaveBeenLastCalledWith(8787, { ttlMs: 3_600_000 });
+  });
+
+  it("falls back to the requested TTL when Luxor omits expiresAt", async () => {
+    const exposePort = vi.fn(async (port: number) => ({
+      port,
+      previewUrl: "https://kubik-lx.preview.app/",
+    }));
+    const { handle } = await openWithExpose(exposePort);
+    const before = Date.now();
+    const result = await handle.getPreviewUrl!(8787, { ttlSeconds: 300 });
+    expect(result.expiresAt).not.toBeNull();
+    expect(result.expiresAt!).toBeGreaterThanOrEqual(before + 300_000);
+    expect(result.expiresAt!).toBeLessThanOrEqual(Date.now() + 300_000);
+  });
+
+  it("fails closed with preview_unsupported for explicit signed access", async () => {
+    const exposePort = vi.fn();
+    const { handle } = await openWithExpose(exposePort);
+    await expect(
+      handle.getPreviewUrl!(8787, { access: "signed" }),
+    ).rejects.toMatchObject({
+      providerId: "luxor",
+      status: 422,
+      code: "preview_unsupported",
+    });
+    expect(exposePort).not.toHaveBeenCalled();
+  });
+
+  it("reports preview_unsupported when exposePort is unavailable or refused", async () => {
+    const { handle: missingHandle } = await openWithExpose(undefined);
+    await expect(missingHandle.getPreviewUrl!(8787)).rejects.toMatchObject({
+      providerId: "luxor",
+      status: 422,
+      code: "preview_unsupported",
+    });
+
+    const { handle: refusedHandle } = await openWithExpose(async () => {
+      throw namedError("CapabilityUnavailableError");
+    });
+    await expect(refusedHandle.getPreviewUrl!(8787)).rejects.toMatchObject({
+      providerId: "luxor",
+      status: 422,
+      code: "preview_unsupported",
+    });
+
+    const { handle: inboundDisabledHandle } = await openWithExpose(async () => {
+      throw namedError("InboundDisabledError");
+    });
+    await expect(
+      inboundDisabledHandle.getPreviewUrl!(8787),
+    ).rejects.toMatchObject({
+      providerId: "luxor",
+      status: 422,
+      code: "preview_unsupported",
+    });
+
+    const { handle } = await openWithExpose(vi.fn());
+    await expect(handle.getPreviewUrl!(70000)).rejects.toMatchObject({
+      providerId: "luxor",
+      status: 400,
+    });
   });
 });

@@ -13,9 +13,188 @@ import {
 /** Create deadline for a Session booted from a Custom Image (5 minutes). */
 export const IMAGE_SESSION_CREATE_DEADLINE_MS = 300_000;
 
+/** Default lifetime of a signed preview URL (15 minutes). */
+export const PREVIEW_DEFAULT_TTL_SECONDS = 900;
+export const PREVIEW_MIN_TTL_SECONDS = 60;
+export const PREVIEW_MAX_TTL_SECONDS = 3600;
+
 export type ProviderId = "daytona" | "blaxel" | "instabox" | "boxd" | "luxor";
 export type ProviderKind = "real";
 export type FailureClass = "command" | "setup" | "infra";
+
+export type PreviewAccess = "public" | "signed";
+export type PreviewAccessRequest = "auto" | PreviewAccess;
+export type ProviderAdapterErrorCode =
+  "preview_unsupported" | "session_expired";
+
+export interface PreviewUrlOptions {
+  access?: PreviewAccessRequest;
+  ttlSeconds?: number;
+  signal?: AbortSignal;
+}
+
+/** Preview options used by Provider adapters. */
+export interface AdapterPreviewUrlOptions extends PreviewUrlOptions {
+  /** Session deadline in epoch milliseconds, when known by the caller. */
+  sessionExpiresAt?: number;
+}
+
+export interface PreviewUrl {
+  url: string;
+  /** Epoch ms, or null when the Provider has no native preview TTL. */
+  expiresAt: number | null;
+  access: PreviewAccess;
+  port: number;
+}
+
+export function isPreviewAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
+
+export function throwIfPreviewAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new DOMException("Preview URL request aborted", "AbortError");
+  }
+}
+
+/** Scrubs Provider diagnostics before they become public preview errors. */
+export function redactPreviewErrorText(text: string): string {
+  return text
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
+    .replace(
+      /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,})/g,
+      "[REDACTED]",
+    )
+    .replace(
+      /(x-[a-z0-9-]*-preview-token\s*[:=]\s*)([^\s,;"'}]+)/gi,
+      "$1[REDACTED]",
+    )
+    .replace(/((?:bl_preview_token|_token)=)([^&#\s"']+)/gi, "$1[REDACTED]")
+    .replace(
+      /("(?:bl_preview_token|_token|x-[a-z0-9-]*-preview-token)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
+      "$1[REDACTED]$3",
+    )
+    .replace(
+      /(\b\d+-)[A-Za-z0-9_-]{8,}(\.(?:daytonaproxy\d+\.net|instabox\.tech)\b)/gi,
+      "$1[REDACTED]$2",
+    );
+}
+
+/** Strictly parses an integer port in 1..65535; returns null for anything else. */
+export function parsePreviewPort(value: unknown): number | null {
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value < 1 ||
+    value > 65535
+  ) {
+    return null;
+  }
+  return value;
+}
+
+/** Validates a Provider preview port and reports invalid input as a setup error. */
+export function assertPreviewPort(
+  providerId: ProviderId,
+  port: number,
+): number {
+  const validPort = parsePreviewPort(port);
+  if (validPort === null) {
+    throw new ProviderAdapterError(
+      providerId,
+      "setup",
+      `Invalid preview port: ${String(port)}`,
+      400,
+    );
+  }
+  return validPort;
+}
+
+/** Validates a Preview URL while preserving the Provider's original string. */
+export function assertHttpsPreviewUrl(
+  providerId: ProviderId,
+  rawUrl: string,
+): string {
+  let parsed: URL | undefined;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    // Use a Provider error that does not include the raw URL.
+  }
+  if (parsed?.protocol !== "https:") {
+    throw new ProviderAdapterError(
+      providerId,
+      "infra",
+      `Provider "${providerId}" did not return a valid HTTPS preview URL`,
+      502,
+    );
+  }
+  return rawUrl;
+}
+
+/**
+ * Clamps a preview TTL to 60..3600 seconds and never past the Session's
+ * remaining lifetime when that is known.
+ */
+export function clampPreviewTtlSeconds(
+  ttlSeconds?: number,
+  remainingSessionSeconds?: number,
+): number {
+  const requested =
+    typeof ttlSeconds === "number" && Number.isFinite(ttlSeconds)
+      ? Math.floor(ttlSeconds)
+      : PREVIEW_DEFAULT_TTL_SECONDS;
+  let clamped = Math.min(
+    PREVIEW_MAX_TTL_SECONDS,
+    Math.max(PREVIEW_MIN_TTL_SECONDS, requested),
+  );
+  if (
+    typeof remainingSessionSeconds === "number" &&
+    Number.isFinite(remainingSessionSeconds)
+  ) {
+    const remaining = Math.floor(remainingSessionSeconds);
+    if (remaining > 0) {
+      clamped = Math.min(clamped, remaining);
+    }
+  }
+  return clamped;
+}
+
+/** Builds a 422 preview_unsupported adapter error. */
+export function previewUnsupportedError(
+  providerId: ProviderId,
+  message: string,
+): ProviderAdapterError {
+  return new ProviderAdapterError(
+    providerId,
+    "setup",
+    message,
+    422,
+    "preview_unsupported",
+  );
+}
+
+/** Recheck the Session deadline immediately before requesting a preview TTL. */
+export function resolveSessionPreviewTtlSeconds(
+  providerId: ProviderId,
+  options?: AdapterPreviewUrlOptions,
+  now = Date.now(),
+): number {
+  const remainingSeconds =
+    options?.sessionExpiresAt === undefined
+      ? undefined
+      : Math.floor((options.sessionExpiresAt - now) / 1000);
+  if (remainingSeconds !== undefined && remainingSeconds < 1) {
+    throw new ProviderAdapterError(
+      providerId,
+      "setup",
+      "Session expires too soon to request a preview URL",
+      409,
+      "session_expired",
+    );
+  }
+  return clampPreviewTtlSeconds(options?.ttlSeconds, remainingSeconds);
+}
 
 export {
   CAPABILITIES,
@@ -159,6 +338,10 @@ export interface SessionSandboxHandle extends SandboxHandle {
     ttlSeconds: number,
     sessionCreatedAtMs?: number,
   ): Promise<{ providerRenewed: boolean; note?: string }>;
+  getPreviewUrl?(
+    port: number,
+    opts?: AdapterPreviewUrlOptions,
+  ): Promise<PreviewUrl>;
   getUsageSummary?(): Promise<ProviderUsageSummary | null>;
   dispose?(): Promise<void>;
 }
@@ -189,18 +372,23 @@ export class ProviderAdapterError extends Error {
   readonly providerId: ProviderId;
   readonly failureClass: FailureClass;
   readonly status?: number;
+  readonly code?: ProviderAdapterErrorCode;
 
   constructor(
     providerId: ProviderId,
     failureClass: FailureClass,
     message: string,
     status?: number,
+    code?: ProviderAdapterErrorCode,
   ) {
     super(message);
     this.name = "ProviderAdapterError";
     this.providerId = providerId;
     this.failureClass = failureClass;
     this.status = status;
+    if (code !== undefined) {
+      this.code = code;
+    }
     Object.setPrototypeOf(this, new.target.prototype);
   }
 }

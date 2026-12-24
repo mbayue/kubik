@@ -1,13 +1,21 @@
 import {
+  assertHttpsPreviewUrl,
+  assertPreviewPort,
+  isPreviewAbortError,
+  throwIfPreviewAborted,
   assertRemoteByteCountWithinLimit,
+  resolveSessionPreviewTtlSeconds,
   IMAGE_SESSION_CREATE_DEADLINE_MS,
+  previewUnsupportedError,
   ProviderAdapterError,
   reclassifySizeRejection,
+  type AdapterPreviewUrlOptions,
   type DetachedPollOptions,
   type DetachedPollResult,
   type DetachedStartResult,
   type ExecOptions,
   type ExecResult,
+  type PreviewUrl,
   type ProviderCredentials,
   type ProviderDescriptor,
   type SandboxCreateSpec,
@@ -90,6 +98,12 @@ export interface DaytonaSandboxLike {
   fs: DaytonaFsLike;
   setTtl?(ttlMinutes: number): Promise<void>;
   refreshActivity?(): Promise<void>;
+  setPublic?(isPublic: boolean): Promise<void>;
+  getPreviewLink?(port: number): Promise<{ url: string; token?: string }>;
+  getSignedPreviewUrl?(
+    port: number,
+    expiresInSeconds?: number,
+  ): Promise<{ url: string; token?: string }>;
   delete(timeout?: number, wait?: boolean): Promise<void>;
 }
 
@@ -635,6 +649,70 @@ function buildDaytonaSessionHandle(
           note: `Daytona TTL renewed to ${ttlMinutes}m`,
         };
       } catch (error) {
+        throw classifyDaytonaError(error);
+      }
+    },
+
+    async getPreviewUrl(
+      port: number,
+      opts?: AdapterPreviewUrlOptions,
+    ): Promise<PreviewUrl> {
+      const validPort = assertPreviewPort("daytona", port);
+      const access = opts?.access ?? "auto";
+      try {
+        const now = Date.now();
+        const ttlSeconds = resolveSessionPreviewTtlSeconds(
+          "daytona",
+          opts,
+          now,
+        );
+        if (access === "public") {
+          if (
+            typeof sandbox.setPublic !== "function" ||
+            typeof sandbox.getPreviewLink !== "function"
+          ) {
+            throw previewUnsupportedError(
+              "daytona",
+              "Daytona SDK public preview API is unavailable",
+            );
+          }
+          throwIfPreviewAborted(opts?.signal);
+          await sandbox.setPublic(true);
+          throwIfPreviewAborted(opts?.signal);
+          const link = await sandbox.getPreviewLink(validPort);
+          return {
+            url: assertHttpsPreviewUrl("daytona", link.url),
+            expiresAt: null,
+            access: "public",
+            port: validPort,
+          };
+        }
+        if (typeof sandbox.getSignedPreviewUrl !== "function") {
+          throw previewUnsupportedError(
+            "daytona",
+            "Daytona SDK signed preview API is unavailable",
+          );
+        }
+        throwIfPreviewAborted(opts?.signal);
+        const signed = await sandbox.getSignedPreviewUrl(validPort, ttlSeconds);
+        return {
+          url: assertHttpsPreviewUrl("daytona", signed.url),
+          expiresAt: now + ttlSeconds * 1000,
+          access: "signed",
+          port: validPort,
+        };
+      } catch (error) {
+        if (isPreviewAbortError(error)) throw error;
+        const status = extractHttpStatus(error);
+        if (
+          !(error instanceof ProviderAdapterError) &&
+          (status === 422 || status === 501)
+        ) {
+          throw previewUnsupportedError(
+            "daytona",
+            "Daytona refused preview access",
+          );
+        }
         throw classifyDaytonaError(error);
       }
     },

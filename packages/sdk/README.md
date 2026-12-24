@@ -180,6 +180,22 @@ console.log(
 );
 ```
 
+## Session Preview URLs
+
+Once a server is listening inside a ready Session, request its HTTPS Preview URL in Remote or Standalone mode.
+
+```ts
+const preview = await session.getPreviewUrl(3000, {
+  access: "signed",
+  ttlSeconds: 300,
+});
+// Open preview.url in a browser. Treat signed URLs as credentials.
+```
+
+The result is `{ url, port, access, expiresAt }`. Expiry is epoch milliseconds or `null` for Session-lifetime links. For links with native expiry, TTL defaults to 900 seconds, is clamped to 60 to 3600 seconds, and is capped at the remaining Session lifetime. HTTP `200` preview responses send `Cache-Control: no-store`.
+
+Auto prefers signed links on Daytona, Blaxel and InstaBox and uses public links on Luxor and Boxd. Explicit signed access fails with `422 preview_unsupported` when unsupported. Explicit public access on Daytona makes the whole sandbox public. Each InstaBox signed request rotates the port token with `rotateToken: true`, invalidating previous signed links for that port. The 303 redirect requires clients to retain the cookie. Boxd proxy DNS can take about 18 seconds to resolve.
+
 ## Retries, Cancellation & Client Teardown
 
 - **Automatic transient HTTP retries (Remote mode):** Safe `GET` requests, `PUT` file/archive transfers, explicitly idempotent endpoints (`routePreview`, `kill`, `close`, `renewTtl`), and `POST` calls with `idempotencyKey` automatically retry `408`/`429`/`5xx` and network errors with jittered exponential delay (default `maxRetries: 2`, `retryBaseDelayMs: 250`, `retryMaxDelayMs: 5000`), honoring `Retry-After` headers. Non-idempotent `POST /v1/runs`, `POST /v1/races`, `POST /v1/sessions` without `idempotencyKey`, and `session.exec()` never retry automatically.

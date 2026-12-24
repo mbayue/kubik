@@ -83,6 +83,24 @@ export function getSessionsDocPage(_base: string): DocPage {
         ],
       },
       {
+        id: "preview-urls",
+        title: "Preview URLs for listening ports",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "Start a server inside a ready Session and request its listening port with session.getPreviewUrl(port), POST /v1/sessions/:id/preview, or kubik_get_session_preview. In Mission Control, the Session owner can get, open and copy the link. For BYOK Sessions, load the matching Provider credentials. The console clears the link when you switch Sessions or the Session leaves ready.",
+          },
+          {
+            kind: "paragraph",
+            text: "Auto returns signed access on Daytona, Blaxel and InstaBox, and public access on Luxor and Boxd. Anyone with a signed link can use it while valid. Public links require no token. Explicit signed access fails with 422 preview_unsupported on public-only Providers. Explicit public access on Daytona makes the whole sandbox public.",
+          },
+          {
+            kind: "paragraph",
+            text: "For links with native expiry, ttlSeconds defaults to 900, is clamped to 60 to 3600, and is capped by the time left on the Session, even when fewer than 60 seconds remain. expiresAt is epoch milliseconds or null for a Session-lifetime link. Closing or killing the Session removes its previews. HTTP 200 preview responses send Cache-Control: no-store. InstaBox signed requests rotate the port token with rotateToken: true, invalidating earlier signed links for that port. The 303 redirect requires clients to retain the cookie. Boxd proxy DNS can take about 18 seconds to resolve.",
+          },
+        ],
+      },
+      {
         id: "detached-polling",
         title: "Adaptive detached command polling",
         blocks: [

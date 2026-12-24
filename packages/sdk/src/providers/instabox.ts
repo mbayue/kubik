@@ -1,10 +1,17 @@
 import {
+  assertHttpsPreviewUrl,
+  assertPreviewPort,
+  isPreviewAbortError,
+  throwIfPreviewAborted,
+  previewUnsupportedError,
+  type AdapterPreviewUrlOptions,
   ProviderAdapterError,
   type DetachedPollOptions,
   type DetachedPollResult,
   type DetachedStartResult,
   type ExecOptions,
   type ExecResult,
+  type PreviewUrl,
   type ProviderCredentials,
   type ProviderDescriptor,
   type ProviderUsageSummary,
@@ -37,6 +44,9 @@ const DEFAULT_INSTABOX_API_URL = "https://api.instabox.sh";
 const MAX_EXEC_TIMEOUT_MS = 600_000;
 const CREATE_OP_TIMEOUT_MS = 90_000;
 const REQUEST_TIMEOUT_MS = 30_000;
+
+/** InstaBox reserves the desktop port and Orca's control port from publication. */
+const INSTABOX_RESERVED_PREVIEW_PORTS = new Set([5901, 6768]);
 
 const SETUP_CODES = new Set([
   "spec_not_allowed",
@@ -94,8 +104,28 @@ export interface InstaboxSandboxUsageLike {
   gpuUSD?: number;
 }
 
+export interface InstaboxPublishedPortLike {
+  port: number;
+  url: string;
+  access: "public" | "private";
+  token?: string;
+  tokenUrl?: string;
+}
+
+export interface InstaboxPortsLike {
+  publish(
+    port: number,
+    opts?: {
+      name?: string;
+      access?: "public" | "private";
+      rotateToken?: boolean;
+    },
+  ): Promise<InstaboxPublishedPortLike>;
+}
+
 export interface InstaboxSandboxLike {
   readonly sandboxId: string;
+  ports?: InstaboxPortsLike;
   commands: {
     run(
       command: string,
@@ -960,6 +990,78 @@ function buildInstaboxSessionHandle(
         runningSeconds: usage.runningSeconds,
         currency: "usd",
       };
+    },
+
+    async getPreviewUrl(
+      port: number,
+      opts?: AdapterPreviewUrlOptions,
+    ): Promise<PreviewUrl> {
+      const validPort = assertPreviewPort("instabox", port);
+      if (validPort < 1024 || INSTABOX_RESERVED_PREVIEW_PORTS.has(validPort)) {
+        throw previewUnsupportedError(
+          "instabox",
+          `InstaBox cannot publish port ${validPort}: use a port from 1024 to 65535 that is not reserved for the desktop or Orca`,
+        );
+      }
+      if (!sandbox.ports || typeof sandbox.ports.publish !== "function") {
+        throw previewUnsupportedError(
+          "instabox",
+          "InstaBox SDK ports API is unavailable",
+        );
+      }
+      const access = opts?.access ?? "auto";
+      try {
+        if (access === "public") {
+          throwIfPreviewAborted(opts?.signal);
+          const published = await sandbox.ports.publish(validPort, {
+            access: "public",
+          });
+          return {
+            url: assertHttpsPreviewUrl("instabox", published.url),
+            expiresAt: null,
+            access: "public",
+            port: validPort,
+          };
+        }
+        throwIfPreviewAborted(opts?.signal);
+        const published = await sandbox.ports.publish(validPort, {
+          access: "private",
+          rotateToken: true,
+        });
+        const token = published.token?.trim();
+        let url = assertHttpsPreviewUrl("instabox", published.url);
+        const tokenUrl =
+          published.tokenUrl === undefined
+            ? undefined
+            : assertHttpsPreviewUrl("instabox", published.tokenUrl);
+        if (token) {
+          const parsed = new URL(url);
+          parsed.searchParams.set("_token", token);
+          url = parsed.toString();
+        } else if (tokenUrl) {
+          url = tokenUrl;
+        } else if (!/[?&]_token=/.test(url)) {
+          throw new ProviderAdapterError(
+            "instabox",
+            "infra",
+            "InstaBox private preview did not include a token",
+            502,
+          );
+        }
+        return {
+          url,
+          expiresAt: null,
+          access: "signed",
+          port: validPort,
+        };
+      } catch (error) {
+        if (isPreviewAbortError(error)) throw error;
+        const classified = classifyInstaboxError(error);
+        if (classified.status === 422 || /reserved/i.test(classified.message)) {
+          throw previewUnsupportedError("instabox", classified.message);
+        }
+        throw classified;
+      }
     },
 
     async kill(): Promise<void> {

@@ -571,3 +571,152 @@ describe("InstaBox adapter (Phase 2 Ticket 01)", () => {
     });
   });
 });
+
+describe("InstaBox preview URLs", () => {
+  const creds = { instaboxApiKey: "ibk_test" };
+
+  const makeHandle = async (ports?: InstaboxSandboxLike["ports"]) => {
+    const sandbox: InstaboxSandboxLike = {
+      sandboxId: "m_ib_preview",
+      ...(ports ? { ports } : {}),
+      commands: {
+        run: vi.fn(async () => ({
+          stdout: "",
+          stderr: "",
+          exitCode: 0,
+          timedOut: false,
+        })),
+      },
+      kill: vi.fn(async () => true),
+    };
+    const client: InstaboxClientLike = {
+      createMachine: vi.fn(),
+      getOperation: vi.fn(),
+      connectSandbox: vi.fn(async () => sandbox),
+      createSandboxFallback: vi.fn(),
+      killById: vi.fn(async () => true),
+    };
+    const adapter = createInstaboxAdapter(async () => client);
+    return {
+      handle: await adapter.connectSessionSandbox!("m_ib_preview", creds),
+    };
+  };
+
+  const makePublish = () =>
+    vi.fn(async (port: number, opts?: { access?: "public" | "private" }) =>
+      opts?.access === "private"
+        ? {
+            port,
+            url: `https://${port}-m.instabox.tech`,
+            access: "private" as const,
+            token: "ibp_secret_token",
+            tokenUrl: `https://${port}-m.instabox.tech?_token=ibp_secret_token`,
+          }
+        : {
+            port,
+            url: `https://${port}-m.instabox.tech`,
+            access: "public" as const,
+          },
+    );
+
+  it("auto and signed publish a private port and embed the token for headerless access", async () => {
+    const publish = makePublish();
+    const { handle } = await makeHandle({ publish });
+    const auto = await handle.getPreviewUrl!(8787);
+    expect(publish).toHaveBeenLastCalledWith(8787, {
+      access: "private",
+      rotateToken: true,
+    });
+    expect(auto).toEqual({
+      url: "https://8787-m.instabox.tech/?_token=ibp_secret_token",
+      expiresAt: null,
+      access: "signed",
+      port: 8787,
+    });
+
+    const signed = await handle.getPreviewUrl!(8787, {
+      access: "signed",
+      ttlSeconds: 9999,
+    });
+    expect(signed).toEqual(auto);
+    expect(publish).toHaveBeenCalledTimes(2);
+  });
+
+  it("public publishes a public port with no token and no expiry", async () => {
+    const publish = makePublish();
+    const { handle } = await makeHandle({ publish });
+    const result = await handle.getPreviewUrl!(8787, {
+      access: "public",
+      ttlSeconds: 10,
+    });
+    expect(publish).toHaveBeenCalledWith(8787, { access: "public" });
+    expect(result).toEqual({
+      url: "https://8787-m.instabox.tech",
+      expiresAt: null,
+      access: "public",
+      port: 8787,
+    });
+  });
+
+  it("uses the returned tokenUrl when the token value is absent", async () => {
+    const publish = vi.fn(async (port: number) => ({
+      port,
+      url: `https://${port}-m.instabox.tech`,
+      access: "private" as const,
+      tokenUrl: `https://${port}-m.instabox.tech?_token=server_token`,
+    }));
+    const { handle } = await makeHandle({ publish });
+    const result = await handle.getPreviewUrl!(8787);
+    expect(result.url).toBe("https://8787-m.instabox.tech?_token=server_token");
+    expect(result.access).toBe("signed");
+  });
+
+  it.each([
+    { url: "relative/path", token: "preview-fixture" },
+    { url: "http://preview.example.test", token: "preview-fixture" },
+    {
+      url: "https://preview.example.test",
+      tokenUrl: "javascript:void(0)",
+    },
+  ])("rejects invalid signed preview response %#", async (response) => {
+    const publish = vi.fn(async (port: number) => ({
+      port,
+      access: "private" as const,
+      ...response,
+    }));
+    const { handle } = await makeHandle({ publish });
+    await expect(handle.getPreviewUrl!(8787)).rejects.toMatchObject({
+      name: "ProviderAdapterError",
+      providerId: "instabox",
+      status: 502,
+      failureClass: "infra",
+      message: 'Provider "instabox" did not return a valid HTTPS preview URL',
+    });
+  });
+
+  it("rejects privileged and reserved ports with preview_unsupported", async () => {
+    const publish = makePublish();
+    const { handle } = await makeHandle({ publish });
+    for (const port of [80, 1023, 5901, 6768]) {
+      await expect(handle.getPreviewUrl!(port)).rejects.toMatchObject({
+        providerId: "instabox",
+        status: 422,
+        code: "preview_unsupported",
+      });
+    }
+    expect(publish).not.toHaveBeenCalled();
+    await expect(handle.getPreviewUrl!(0)).rejects.toMatchObject({
+      providerId: "instabox",
+      status: 400,
+    });
+  });
+
+  it("reports preview_unsupported when the SDK ports API is unavailable", async () => {
+    const { handle } = await makeHandle();
+    await expect(handle.getPreviewUrl!(8787)).rejects.toMatchObject({
+      providerId: "instabox",
+      status: 422,
+      code: "preview_unsupported",
+    });
+  });
+});

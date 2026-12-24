@@ -8,6 +8,11 @@ import type {
   ProviderRegistry,
   SessionSandboxHandle,
 } from "./providers/adapter";
+import {
+  previewUnsupportedError,
+  ProviderAdapterError,
+} from "./providers/adapter";
+import type { Id } from "./_generated/dataModel";
 import { createTarGz, extractTarGz } from "./providers/archive";
 import {
   resetProviderRegistryForTests,
@@ -18,6 +23,44 @@ import {
   createMockProviderAdapter,
   createMockProviderRegistry,
 } from "./test.setup";
+
+async function insertPreviewSession(
+  t: ReturnType<typeof createKubikConvexTest>,
+  args: {
+    apiKeyId: Id<"apiKeys">;
+    isByok?: boolean;
+    status?: "ready" | "booting";
+    provider?: "boxd" | "daytona";
+  },
+) {
+  const now = Date.now();
+  return await t.run((ctx) =>
+    ctx.db.insert("sessions", {
+      source: "sdk",
+      ownerId: "operator",
+      apiKeyId: args.apiKeyId,
+      visibility: "private",
+      status: args.status ?? "ready",
+      policyUsed: "pinned",
+      pinnedProvider: args.provider ?? "boxd",
+      selectedProvider: args.provider ?? "boxd",
+      isByok: args.isByok ?? false,
+      sandboxRef: "preview-session-ref",
+      bootMs: 1,
+      costUsd: 0,
+      settledCostUsd: null,
+      costSettled: false,
+      failureClass: null,
+      errorMessage: null,
+      cancelRequestedAt: null,
+      ttlSeconds: 3600,
+      ttlDeadlineAt: now + 3_600_000,
+      createdAt: now,
+      readyAt: now,
+      closedAt: null,
+    }),
+  );
+}
 
 function createHttpTestRegistry(
   overrides: Partial<ProviderRegistry> = {},
@@ -969,6 +1012,379 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
     }));
     expect(postSweep.storage).toBeNull();
     expect(postSweep.relays).toHaveLength(0);
+  });
+
+  it("limits preview requests per API key before connecting to the Provider", async () => {
+    vi.useFakeTimers();
+    const now = Date.parse("2026-12-24T12:00:15.000Z");
+    vi.setSystemTime(now);
+
+    const boxd = createMockProviderAdapter("boxd");
+    const connectSandbox = boxd.adapter.connectSessionSandbox!.bind(
+      boxd.adapter,
+    );
+    const getPreviewUrl = vi.fn(async (port: number) => ({
+      url: "https://preview.example.test",
+      expiresAt: null,
+      access: "public" as const,
+      port,
+    }));
+    const connect = vi.fn(async (ref: string) => ({
+      ...(await connectSandbox(ref)),
+      getPreviewUrl,
+    }));
+    boxd.adapter.connectSessionSandbox = connect;
+    setProviderRegistryForTests(createHttpTestRegistry({ boxd: boxd.adapter }));
+
+    const t = createKubikConvexTest();
+    const firstKey = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "first-preview-caller",
+    });
+    const otherKey = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "other-preview-caller",
+    });
+    const firstSession = await insertPreviewSession(t, firstKey);
+    const secondSession = await insertPreviewSession(t, firstKey);
+    const otherSession = await insertPreviewSession(t, otherKey);
+    const request = (sessionId: Id<"sessions">, key: string) =>
+      t.fetch(`/v1/sessions/${sessionId}/preview`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${key}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ port: 8787 }),
+      });
+
+    for (let i = 0; i < 20; i++) {
+      expect((await request(firstSession, firstKey.rawKey)).status).toBe(200);
+    }
+    const limited = await request(secondSession, firstKey.rawKey);
+    expect(limited.status).toBe(429);
+    const limitedBody = await limited.json();
+    expect(limitedBody).toMatchObject({
+      error: {
+        code: "rate_limited",
+        message: "Preview URL rate limit exceeded. Try again shortly.",
+        retryable: true,
+        details: { retryAfterMs: expect.any(Number) },
+      },
+    });
+    expect(limitedBody.error.details.retryAfterMs).toBeGreaterThan(44_000);
+    expect(limitedBody.error.details.retryAfterMs).toBeLessThanOrEqual(45_000);
+    expect(connect).toHaveBeenCalledTimes(20);
+    expect(getPreviewUrl).toHaveBeenCalledTimes(20);
+    expect((await request(otherSession, otherKey.rawKey)).status).toBe(200);
+
+    vi.setSystemTime(now + 45_000);
+    expect((await request(secondSession, firstKey.rawKey)).status).toBe(200);
+  });
+
+  it.each([
+    [502, 502, "provider_infra_error", true],
+    [503, 503, "provider_infra_error", true],
+    [undefined, 503, "provider_infra_error", true],
+    [503.5, 503, "provider_infra_error", true],
+    [404, 404, "not_found", false],
+  ] as const)(
+    "maps upstream preview error status %s to HTTP %s",
+    async (upstreamStatus, status, code, retryable) => {
+      const daytona = createMockProviderAdapter("daytona");
+      const connect = daytona.adapter.connectSessionSandbox!.bind(
+        daytona.adapter,
+      );
+      daytona.adapter.connectSessionSandbox = async (ref, credentials) => {
+        const handle = await connect(ref, credentials);
+        handle.getPreviewUrl = async () => {
+          throw new ProviderAdapterError(
+            "daytona",
+            "infra",
+            "Provider failed for https://8787-yp5whgshhzlabiew.daytonaproxy01.net",
+            upstreamStatus,
+          );
+        };
+        return handle;
+      };
+      setProviderRegistryForTests(
+        createHttpTestRegistry({ daytona: daytona.adapter }),
+      );
+      const t = createKubikConvexTest();
+      const key = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+        name: "preview-owner",
+      });
+      const sessionId = await insertPreviewSession(t, {
+        apiKeyId: key.apiKeyId,
+        provider: "daytona",
+      });
+      const response = await t.fetch(`/v1/sessions/${sessionId}/preview`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${key.rawKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ port: 8787 }),
+      });
+      expect(response.status).toBe(status);
+      expect((await response.json()).error).toEqual({
+        code,
+        message:
+          "Provider failed for https://8787-[REDACTED].daytonaproxy01.net",
+        retryable,
+      });
+    },
+  );
+
+  it("returns ephemeral preview URLs over HTTP with owner, BYOK, validation, TTL and error enforcement", async () => {
+    vi.useFakeTimers();
+    const now = Date.parse("2026-12-24T12:00:00.000Z");
+    vi.setSystemTime(now);
+
+    const boxd = createMockProviderAdapter("boxd");
+    const previewCall = vi.fn(async (port: number) => ({
+      url: `https://preview.example.test:${port}/?_token=preview-token-fixture-42`,
+      expiresAt: null,
+      access: "signed" as const,
+      port,
+    }));
+    const dispose = vi.fn(async () => {});
+    const credentialsSeen: Array<{ boxdApiKey?: string }> = [];
+    boxd.adapter.connectSessionSandbox = async (ref, credentials) => {
+      credentialsSeen.push({ boxdApiKey: credentials?.boxdApiKey });
+      const handle = await createMockProviderAdapter("boxd").adapter
+        .connectSessionSandbox!(ref, credentials);
+      handle.getPreviewUrl = previewCall;
+      handle.dispose = dispose;
+      return handle;
+    };
+    setProviderRegistryForTests(createHttpTestRegistry({ boxd: boxd.adapter }));
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const firstKey = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "preview-owner",
+    });
+    const otherKey = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "preview-other",
+    });
+    const sharedSessionId = await insertPreviewSession(t, {
+      apiKeyId: firstKey.apiKeyId,
+    });
+    const byokSessionId = await insertPreviewSession(t, {
+      apiKeyId: firstKey.apiKeyId,
+      isByok: true,
+    });
+    const bootingSessionId = await insertPreviewSession(t, {
+      apiKeyId: firstKey.apiKeyId,
+      status: "booting",
+    });
+    await t.run(async (ctx) => {
+      await ctx.db.patch("sessions", sharedSessionId, {
+        ttlDeadlineAt: now + 90_000,
+      });
+    });
+    await t.run(async (ctx) => {
+      await ctx.db.patch("sessions", byokSessionId, {
+        ttlDeadlineAt: now + 7_200_000,
+      });
+    });
+
+    const request = (
+      sessionId: string,
+      body: unknown,
+      key = firstKey.rawKey,
+      extraHeaders: Record<string, string> = {},
+    ) =>
+      t.fetch(`/v1/sessions/${sessionId}/preview`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${key}`,
+          "Content-Type": "application/json",
+          ...extraHeaders,
+        },
+        body: JSON.stringify(body),
+      });
+
+    const preview = await request(sharedSessionId, {
+      port: 8787,
+      ttlSeconds: 3600,
+    });
+    expect(preview.status).toBe(200);
+    expect(preview.headers.get("Cache-Control")).toBe("no-store");
+    const previewBody = await preview.json();
+    expect(previewBody).toEqual({
+      url: "https://preview.example.test:8787/?_token=preview-token-fixture-42",
+      expiresAt: null,
+      access: "signed",
+      port: 8787,
+    });
+    expect(previewCall).toHaveBeenLastCalledWith(
+      8787,
+      expect.objectContaining({ ttlSeconds: 90 }),
+    );
+    expect(dispose).toHaveBeenCalledTimes(1);
+
+    const crossKey = await request(
+      sharedSessionId,
+      { port: 8787 },
+      otherKey.rawKey,
+    );
+    expect(crossKey.status).toBe(403);
+    expect((await crossKey.json()).error.code).toBe("forbidden");
+
+    const unknownSession = await request("not-a-session-id", { port: 8787 });
+    expect(unknownSession.status).toBe(404);
+    expect((await unknownSession.json()).error.code).toBe("not_found");
+
+    const nonReady = await request(bootingSessionId, { port: 8787 });
+    expect(nonReady.status).toBe(409);
+    expect((await nonReady.json()).error.code).toBe("conflict");
+
+    const unauthenticated = await t.fetch(
+      `/v1/sessions/${sharedSessionId}/preview`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ port: 8787 }),
+      },
+    );
+    expect(unauthenticated.status).toBe(401);
+    expect((await unauthenticated.json()).error.code).toBe("unauthorized");
+
+    const missingByok = await request(byokSessionId, { port: 8787 });
+    expect(missingByok.status).toBe(403);
+    expect((await missingByok.json()).error.code).toBe("forbidden");
+    const byok = await request(byokSessionId, { port: 8787 }, firstKey.rawKey, {
+      "X-Kubik-Boxd-Key": "fixture-boxd-byok-key",
+    });
+    expect(byok.status).toBe(200);
+    expect(credentialsSeen.at(-1)?.boxdApiKey).toBe("fixture-boxd-byok-key");
+    expect(previewCall).toHaveBeenLastCalledWith(
+      8787,
+      expect.objectContaining({ ttlSeconds: 900 }),
+    );
+
+    const maxTtl = await request(
+      byokSessionId,
+      { port: 8787, ttlSeconds: 9000 },
+      firstKey.rawKey,
+      { "X-Kubik-Boxd-Key": "fixture-boxd-byok-key" },
+    );
+    expect(maxTtl.status).toBe(200);
+    expect(previewCall).toHaveBeenLastCalledWith(
+      8787,
+      expect.objectContaining({ ttlSeconds: 3600 }),
+    );
+
+    const minTtl = await request(sharedSessionId, {
+      port: 8787,
+      ttlSeconds: 10,
+    });
+    expect(minTtl.status).toBe(200);
+    expect(previewCall).toHaveBeenLastCalledWith(
+      8787,
+      expect.objectContaining({ ttlSeconds: 60 }),
+    );
+
+    for (const body of [
+      { port: 0 },
+      { port: 1.5 },
+      { port: 65536 },
+      { port: "8787" },
+      { port: 8787, access: "invalid" },
+      { port: 8787, access: "" },
+      { port: 8787, access: null },
+      { port: 8787, ttlSeconds: 0 },
+      { port: 8787, ttlSeconds: -2 },
+      { port: 8787, ttlSeconds: null },
+    ]) {
+      const invalid = await request(sharedSessionId, body);
+      expect(invalid.status).toBe(400);
+      expect((await invalid.json()).error.code).toBe("bad_request");
+    }
+
+    const nonFiniteTtl = await t.fetch(
+      `/v1/sessions/${sharedSessionId}/preview`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${firstKey.rawKey}`,
+          "Content-Type": "application/json",
+        },
+        body: '{"port":8787,"ttlSeconds":1e400}',
+      },
+    );
+    expect(nonFiniteTtl.status).toBe(400);
+    expect((await nonFiniteTtl.json()).error.code).toBe("bad_request");
+
+    const preflight = await t.fetch(`/v1/sessions/${sharedSessionId}/preview`, {
+      method: "OPTIONS",
+    });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("Access-Control-Allow-Methods")).toContain(
+      "POST",
+    );
+    expect(preflight.headers.get("Access-Control-Allow-Headers")).toContain(
+      "Authorization",
+    );
+    expect(preflight.headers.get("Access-Control-Allow-Headers")).toContain(
+      "X-Kubik-Boxd-Key",
+    );
+
+    const snapshot = await t.run(async (ctx) => ({
+      sessions: await ctx.db.query("sessions").collect(),
+      sessionLogs: await ctx.db.query("sessionLogs").collect(),
+    }));
+    const serialized = JSON.stringify(snapshot);
+    expect(serialized).not.toContain("preview.example.test");
+    expect(serialized).not.toContain("preview-token-fixture-42");
+    expect(serialized).not.toContain("fixture-boxd-byok-key");
+
+    boxd.adapter.connectSessionSandbox = async (ref, credentials) => {
+      const handle = await createMockProviderAdapter("boxd").adapter
+        .connectSessionSandbox!(ref, credentials);
+      handle.getPreviewUrl = vi.fn(async () => {
+        const unsupported = previewUnsupportedError(
+          "boxd",
+          "Preview failed for fixture-boxd-byok-key with bl_preview_token=fixture-preview-token-99",
+        );
+        Object.assign(unsupported, {
+          details: {
+            providerId: "boxd",
+            access: "signed",
+            url: "https://preview.example.test/?_token=fixture-preview-token-99",
+          },
+        });
+        throw unsupported;
+      });
+      handle.dispose = dispose;
+      return handle;
+    };
+    const unsupported = await request(
+      byokSessionId,
+      { port: 8787, access: "signed" },
+      firstKey.rawKey,
+      { "X-Kubik-Boxd-Key": "fixture-boxd-byok-key" },
+    );
+    expect(unsupported.status).toBe(422);
+    const unsupportedBody = await unsupported.json();
+    expect(unsupportedBody.error).toMatchObject({
+      code: "preview_unsupported",
+      details: { providerId: "boxd", access: "signed" },
+    });
+    expect(unsupportedBody.error.message).not.toContain(
+      "fixture-boxd-byok-key",
+    );
+    expect(unsupportedBody.error.message).not.toContain(
+      "fixture-preview-token-99",
+    );
+    expect(unsupportedBody.error.details.url).toContain("_token=[REDACTED]");
+    expect(dispose).toHaveBeenCalledTimes(5);
+
+    vi.setSystemTime(now + 90_000);
+    const expired = await request(sharedSessionId, { port: 8787 });
+    expect(expired.status).toBe(409);
+    expect((await expired.json()).error.code).toBe("conflict");
+    expect(dispose).toHaveBeenCalledTimes(5);
   });
 
   it("validates `require` on Sessions, returns 422 capabilities_unsupported with structured details, and routes only to qualifying Providers", async () => {

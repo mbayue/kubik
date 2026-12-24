@@ -673,6 +673,7 @@ describe("repoGuardrails", () => {
       "convex/providers/sentry.ts",
       "src/lib/sentry.ts",
       "packages/mcp/src/redact.ts",
+      "packages/sdk/src/providers/adapter.ts",
     ].map((relPath) => {
       const literal = keyPrefixLiteral.exec(readRepoFile(relPath))?.[0];
       expect(
@@ -690,6 +691,33 @@ describe("repoGuardrails", () => {
       ).toBe(reference.literal);
     }
   });
+  it("keeps Preview token redaction patterns in every telemetry and HTTP helper", () => {
+    const sources = [
+      "convex/providers/sentry.ts",
+      "convex/http.ts",
+      "src/lib/sentry.ts",
+      "packages/mcp/src/redact.ts",
+      "packages/sdk/src/providers/adapter.ts",
+    ];
+    const requiredPatterns = [
+      String.raw`/((?:bl_preview_token|_token)=)([^&#\s"']+)/gi`,
+      String.raw`/(x-[a-z0-9-]*-preview-token\s*[:=]\s*)([^\s,;"'}]+)/gi`,
+      String.raw`/(\b\d+-)[A-Za-z0-9_-]{8,}(\.(?:daytonaproxy\d+\.net|instabox\.tech)\b)/gi`,
+    ];
+
+    for (const relPath of sources) {
+      const source = readRepoFile(relPath);
+      for (const pattern of requiredPatterns) {
+        expect(source, relPath).toContain(pattern);
+      }
+    }
+    const worker = readRepoFile("workers/mcp/src/handler.ts");
+    expect(worker).toMatch(
+      /import\s*\{[^}]*\bredactSensitiveText\b[^}]*\}\s*from\s*"@kubik-dev\/mcp\/server"/,
+    );
+    expect(worker).toContain("redactSensitiveText(");
+  });
+
   it("preserves modifier/middle clicks on SPA navigation links via isPlainLeftClick", () => {
     expect(
       isPlainLeftClick({
@@ -990,6 +1018,12 @@ describe("repoGuardrails", () => {
           "#/components/schemas/SessionCommandStarted",
         );
       }
+      const planOk = doc.paths["/v1/plan"].post.responses["200"];
+      expect(planOk, "POST /v1/plan must document 200").toBeDefined();
+      expect(JSON.stringify(planOk)).toContain("#/components/schemas/Plan");
+      expect(doc.components.schemas.Plan.properties?.ok).toEqual({
+        type: "boolean",
+      });
       expect(doc.components.schemas.SessionCommandStarted.required).toEqual([
         "commandId",
         "commandNumber",
@@ -1028,6 +1062,7 @@ describe("repoGuardrails", () => {
         ).not.toContain("429");
       }
       const throttled: Array<[string, string]> = [
+        ["/v1/sessions/{id}/preview", "post"],
         ["/v1/runs", "post"],
         ["/v1/races", "post"],
         ["/v1/sessions", "post"],
@@ -1102,6 +1137,25 @@ describe("repoGuardrails", () => {
       for (const slug of guideSlugs) {
         expect(docsMarkdownRule.test(`/docs/${slug}.md`)).toBe(true);
       }
+      // Every guide on disk must be anchored in the header rule, and the rule
+      // must not list slugs that have no file.
+      const onDiskGuides = fs
+        .readdirSync(path.join(REPO_ROOT, "public/docs"))
+        .filter((name) => name.endsWith(".md"))
+        .map((name) => name.slice(0, -".md".length))
+        .sort();
+      const anchoredGuides = [
+        ...(docsMarkdownSource?.match(/\(([^)]+)\)/)?.[1].split("|") ?? []),
+      ].sort();
+      expect(onDiskGuides).toEqual(anchoredGuides);
+      // Only the anchored alternation may own a markdown path; wildcard
+      // markdown rules such as `(.+)\\.md` or `*\\.md` are banned.
+      const markdownRuleSources = vercelConfig.headers
+        .map((rule) => rule.source)
+        .filter((source) => /\.md/.test(source));
+      expect(markdownRuleSources).toEqual([docsMarkdownSource]);
+      expect(markdownRuleSources.join("\n")).not.toMatch(/\(\.\+\)\\\.md/);
+      expect(markdownRuleSources.join("\n")).not.toMatch(/\*\\\.md/);
       for (const other of [
         "/docs/unknown.md",
         "/docs/api/extra.md",
@@ -1124,6 +1178,36 @@ describe("repoGuardrails", () => {
             ),
           ).toBe(false);
         }
+      }
+    });
+
+    it("masks host-embedded preview subdomain tokens in docs and generated public files", () => {
+      const unmaskedHostPattern =
+        /\b\d+-[a-z0-9]{8,}\.(?:daytonaproxy\d+\.net|instabox\.tech)\b/i;
+      const roots = [
+        path.join(REPO_ROOT, "docs"),
+        path.join(REPO_ROOT, "public"),
+      ];
+      const files: string[] = [];
+      const walk = (dir: string) => {
+        if (!fs.existsSync(dir)) return;
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) {
+            walk(full);
+          } else if (/\.(?:md|txt|json)$/i.test(entry.name)) {
+            files.push(full);
+          }
+        }
+      };
+      for (const root of roots) walk(root);
+      expect(files.length).toBeGreaterThan(0);
+
+      for (const file of files) {
+        const text = fs.readFileSync(file, "utf8");
+        expect(text, path.relative(REPO_ROOT, file)).not.toMatch(
+          unmaskedHostPattern,
+        );
       }
     });
   });

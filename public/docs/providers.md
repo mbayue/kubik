@@ -16,7 +16,7 @@ Kubik ships zero simulators in production code: every run and session executes o
 | blaxel | @blaxel/core | small to medium | $0.0830/hr (allocated) | ports, background |
 | instabox | @insforge/instabox-sdk | small to large | $0.0340/hr (allocated) | ports, pause, background, gpu |
 | boxd | @boxd-sh/sdk | small to xlarge | $0.2060/hr (active-cpu) | ports, pause, background |
-| luxor | @luxorai/sandbox | small to xlarge | $0.0666/hr (allocated) | pause, background |
+| luxor | @luxorai/sandbox | small to xlarge | $0.0666/hr (allocated) | ports, pause, background |
 
 Every Run, Race and Session can request a minimum Sandbox Size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). Each Provider's size table lists the vCPU, memory and hourly price it gives at each size, and routing uses only Providers that meet the request. Without a size, a Provider uses its default entry. GET /v1/providers returns each Provider's sizeTable and imageKind (oci, provider-template or none).
 
@@ -53,7 +53,17 @@ Pass stateless BYOK headers on HTTP API requests directly or via the byok option
 - **Blaxel:** Resets SDK credential state on dispose and wraps credential mutations inside try/finally.
 - **InstaBox:** Runs machines as uid=1000(user) with home /data/home and world-writable /tmp. Prefer /tmp/... over /workspace/... for portable scripts.
 - **Boxd:** Uses machines.fs binary transfers and POSIX-safe base64 shell piping for archive packing, checking remote file sizes prior to transfer.
-- **Luxor:** Uses @luxorai/sandbox with an explicit key and baseUrl, sizes from small to xlarge with inbound disabled, user tenki for /tmp file access, and session.close() on every end path. Shared key LUXOR_API_KEY; per-request key X-Kubik-Luxor-Key.
+- **Luxor:** Uses @luxorai/sandbox with an explicit key and baseUrl, sizes from small to xlarge, user tenki for /tmp file access, and session.close() on every end path. Sessions enable inbound traffic for public Preview URLs. Runs keep inbound disabled. Existing Sessions with inbound disabled return 422 preview_unsupported. Shared key LUXOR_API_KEY; per-request key X-Kubik-Luxor-Key.
+
+## Provider behavior for Preview URLs
+
+The Kubik HTTP API sends Cache-Control: no-store on 200 preview responses.
+
+- **Daytona:** Auto uses signed access. Explicit public access enables public access across the entire sandbox.
+- **Blaxel:** Auto uses signed access. Private and public ports use distinct Preview URLs. The signed expiry comes from the Provider.
+- **InstaBox:** Auto uses signed access and rotates the port token with rotateToken: true, invalidating earlier signed links for that port. A signed link returns a 303 redirect with a cookie. Browsers handle it automatically. Programmatic clients must retain the cookie across the redirect. Ports below 1024 and reserved desktop or Orca control ports return 422 preview_unsupported.
+- **Boxd:** Preview URLs are public. After creation, proxy DNS can take about 18 seconds to resolve.
+- **Luxor:** Preview URLs are public and have native expiry. The ports capability is available on newly created Sessions.
 
 ## Run Explanations
 

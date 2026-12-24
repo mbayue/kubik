@@ -254,6 +254,29 @@ console.log("Completed status:", finished.command.status);`,
         ],
       },
       {
+        id: "session-preview-urls",
+        title: "Get a Session Preview URL",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "On a ready Session, session.getPreviewUrl(port, options?) exposes a listening port in both Remote and Standalone mode. It returns a PreviewUrl with url, access, port and expiresAt (epoch milliseconds or null for the Session lifetime). Remote mode sends the owning API key and the Session handle's BYOK credentials when applicable.",
+          },
+          {
+            kind: "code",
+            title: "Request signed access for a server listening on port 3000",
+            code: `const preview = await session.getPreviewUrl(3000, {
+  access: "signed",
+  ttlSeconds: 300,
+});
+// Open preview.url in a browser. Treat signed URLs as credentials.`,
+          },
+          {
+            kind: "paragraph",
+            text: "Auto prefers signed access and uses public access on Boxd and Luxor. Use explicit signed access to require a token; unsupported access or ports return KubikError with code preview_unsupported (422). Explicit public access on Daytona makes the entire sandbox public. InstaBox signed links need cookies across the 303 redirect, and Boxd proxy DNS can take about 18 seconds to resolve.",
+          },
+        ],
+      },
+      {
         id: "typed-error-handling",
         title: "Retries, AbortSignal & KubikError",
         blocks: [
