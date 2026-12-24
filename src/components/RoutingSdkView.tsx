@@ -462,20 +462,7 @@ console.log("Exit:", done.command.exitCode);`;
 
             <div className="border-t border-[var(--core-line)] pt-4">
               {apiKeysLoading || apiKeys === undefined ? (
-                <div className="divide-y divide-[var(--core-line)] overflow-hidden rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)]">
-                  {[0, 1].map((slot) => (
-                    <div
-                      key={slot}
-                      className="flex items-center justify-between gap-3 px-4 py-3"
-                    >
-                      <div className="flex flex-col gap-1.5">
-                        <Skeleton className="h-4 w-44" />
-                        <Skeleton className="h-3.5 w-56" />
-                      </div>
-                      <Skeleton className="h-8 w-16 rounded-[5px]" />
-                    </div>
-                  ))}
-                </div>
+                <Skeleton className="h-[123px] w-full rounded-[6px]" />
               ) : apiKeys.length === 0 ? (
                 <EmptyState
                   title="No API keys created yet"

@@ -478,14 +478,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
             </div>
 
             {providers === undefined ? (
-              <div className="flex flex-wrap items-center gap-2">
-                {["w-20", "w-18", "w-22", "w-16"].map((wClass, slot) => (
-                  <Skeleton
-                    key={slot}
-                    className={`h-11 ${wClass} rounded-[5px] sm:h-9`}
-                  />
-                ))}
-              </div>
+              <Skeleton className="h-11 w-full rounded-[5px] sm:h-9" />
             ) : providers.length === 0 ? (
               <div className="text-xs text-[var(--core-mute)]">
                 No Providers are set up on this deployment. Add your own

@@ -829,9 +829,7 @@ const result = await kubik.run({
                       className="mt-3 flex flex-col gap-3 rounded-[8px] border border-[var(--core-line)] bg-[var(--core-surface)] p-3.5"
                     >
                       <span className="sr-only">Loading run options…</span>
-                      <Skeleton className="h-14 w-full" />
-                      <Skeleton className="h-14 w-full" />
-                      <Skeleton className="h-5 w-2/3" />
+                      <Skeleton className="h-[156px] w-full" />
                     </div>
                   }
                 >
@@ -982,10 +980,7 @@ const result = await kubik.run({
                     className="min-h-28 max-h-48 overflow-y-auto overscroll-contain px-3.5 py-2.5 font-mono text-[12px] leading-relaxed"
                     empty={
                       runs === undefined ? (
-                        <div className="flex flex-col gap-2">
-                          <Skeleton className="h-3.5 w-3/4 bg-white/15" />
-                          <Skeleton className="h-3.5 w-1/2 bg-white/15" />
-                        </div>
+                        <Skeleton className="h-9 w-full bg-white/15" />
                       ) : !activeRunId ? (
                         <div style={{ color: "var(--terminal-muted)" }}>
                           Ready to execute. Press Run above to stream live
@@ -1151,16 +1146,8 @@ const result = await kubik.run({
             </div>
 
             {providers === undefined ? (
-              <div className="divide-y divide-[var(--core-line)]">
-                {[0, 1, 2, 3].map((slot) => (
-                  <div
-                    key={slot}
-                    className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 px-4 py-3"
-                  >
-                    <Skeleton className="h-5 w-36" />
-                    <Skeleton className="h-4 w-48" />
-                  </div>
-                ))}
+              <div className="p-4">
+                <Skeleton className="h-[147px] w-full rounded-[6px]" />
               </div>
             ) : providers.length === 0 ? (
               <EmptyState

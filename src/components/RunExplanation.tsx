@@ -481,18 +481,8 @@ function FixBlock({ fix }: { fix: string }) {
 }
 
 function AnswerSkeleton({ lines = 3 }: { lines?: number }) {
-  return (
-    <div className="flex flex-col gap-2" aria-hidden="true">
-      {Array.from({ length: lines }, (_, index) => (
-        <Skeleton
-          key={index}
-          className={`h-3 rounded-[3px] ${
-            index === lines - 1 ? "w-3/5" : "w-full"
-          }`}
-        />
-      ))}
-    </div>
-  );
+  // Reserves the height of `lines` 12px text rows with 8px gaps as one block.
+  return <Skeleton className="w-full" style={{ height: lines * 20 - 8 }} />;
 }
 
 function NebiusBadge({
