@@ -40,6 +40,7 @@
     "@blaxel/core": "^0.3.47",
     "@boxd-sh/sdk": "^0.3.9",
     "@convex-dev/action-retrier": "0.3.2",
+    "@convex-dev/cascade-delete": "0.1.0",
     "@convex-dev/rate-limiter": "0.5.0",
     "@convex-dev/sharded-counter": "0.2.4",
     "@daytonaio/sdk": "^0.241.0",

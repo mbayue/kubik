@@ -10,4 +10,11 @@ crons.interval(
   {},
 );
 
+crons.daily(
+  "prune expired history",
+  { hourUTC: 3, minuteUTC: 30 },
+  internal.retention.internalPruneExpiredHistory,
+  {},
+);
+
 export default crons;

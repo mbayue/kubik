@@ -316,5 +316,7 @@ export default defineSchema({
     idempotencyKey: v.string(),
     resourceId: v.string(),
     createdAt: v.number(),
-  }).index("by_scope", ["apiKeyId", "endpoint", "idempotencyKey"]),
+  })
+    .index("by_scope", ["apiKeyId", "endpoint", "idempotencyKey"])
+    .index("by_createdAt", ["createdAt"]),
 });
