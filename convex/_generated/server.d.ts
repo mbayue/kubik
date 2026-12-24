@@ -44,6 +44,7 @@ type Env = {
   readonly NEBIUS_API_KEY: string | undefined;
   readonly NEBIUS_FALLBACK_MODEL_ID: string | undefined;
   readonly NEBIUS_MODEL_ID: string | undefined;
+  readonly RETENTION_DAYS: string | undefined;
   readonly SENTRY_DSN: string | undefined;
   readonly SENTRY_ENVIRONMENT: string | undefined;
   readonly SESSION_DAILY_BUDGET_CAP_USD: string | undefined;

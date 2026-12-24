@@ -1,6 +1,7 @@
 import { defineApp } from "convex/server";
 import { v } from "convex/values";
 import actionRetrier from "@convex-dev/action-retrier/convex.config.js";
+import cascadeDelete from "@convex-dev/cascade-delete/convex.config.js";
 import rateLimiter from "@convex-dev/rate-limiter/convex.config.js";
 import shardedCounter from "@convex-dev/sharded-counter/convex.config.js";
 
@@ -24,9 +25,11 @@ const app = defineApp({
     NEBIUS_MODEL_ID: v.optional(v.string()),
     NEBIUS_FALLBACK_MODEL_ID: v.optional(v.string()),
     EXPLANATION_DAILY_BUDGET_CAP_USD: v.optional(v.string()),
+    RETENTION_DAYS: v.optional(v.string()),
   },
 });
 app.use(actionRetrier);
+app.use(cascadeDelete);
 app.use(rateLimiter);
 app.use(shardedCounter);
 
