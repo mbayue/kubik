@@ -277,7 +277,11 @@ export function InlineRefreshingHint({
 /** One height-reserved block inside the real Provider fleet panel shell. */
 export function ProviderFleetSkeleton() {
   return (
-    <section aria-label="Provider fleet loading" className="core-panel">
+    <section
+      aria-busy="true"
+      aria-label="Provider fleet loading"
+      className="core-panel"
+    >
       <div className="core-panel-head">
         <h2 className="core-panel-title">Provider fleet</h2>
       </div>
@@ -291,7 +295,11 @@ export function ProviderFleetSkeleton() {
 /** One height-reserved block inside the real Routing policy panel shell. */
 export function RoutingPolicySkeleton() {
   return (
-    <section aria-label="Routing policy loading" className="core-panel">
+    <section
+      aria-busy="true"
+      aria-label="Routing policy loading"
+      className="core-panel"
+    >
       <div className="core-panel-head">
         <h2 className="core-panel-title">Routing policy</h2>
       </div>
@@ -307,6 +315,7 @@ export function RoutePreviewSkeleton() {
   return (
     <div
       role="status"
+      aria-busy="true"
       aria-label="Route preview loading"
       className="core-panel"
     >
@@ -325,7 +334,12 @@ export function FeedListSkeleton({ rows = 6 }: { rows?: number }) {
   // 87px per row (86px content + 1px divider), capped at the hydrated list's 580px max height, minus the 32px wrapper padding.
   const blockHeight = Math.min(580, rows * 87 - 1) - 32;
   return (
-    <div className="p-4">
+    <div
+      role="status"
+      aria-busy="true"
+      aria-label="Activity feed loading"
+      className="p-4"
+    >
       <Skeleton
         className="w-full rounded-[6px]"
         style={{ height: blockHeight }}
@@ -337,7 +351,12 @@ export function FeedListSkeleton({ rows = 6 }: { rows?: number }) {
 /** One block reserving the Terminal / Session inspector height. */
 export function InspectorPanelSkeleton() {
   return (
-    <div className="p-4">
+    <div
+      role="status"
+      aria-busy="true"
+      aria-label="Inspector loading"
+      className="p-4"
+    >
       <Skeleton className="h-[450px] w-full rounded-[6px]" />
     </div>
   );
@@ -346,7 +365,11 @@ export function InspectorPanelSkeleton() {
 /** One block reserving the Recent races strip height ahead of live race hydration. */
 export function RecentRacesSkeleton() {
   return (
-    <section aria-label="Recent races loading" className="core-panel">
+    <section
+      aria-busy="true"
+      aria-label="Recent races loading"
+      className="core-panel"
+    >
       <div className="core-panel-head">
         <h2 className="core-panel-title">Recent races</h2>
       </div>
@@ -360,7 +383,11 @@ export function RecentRacesSkeleton() {
 /** One block for the lane toolbar plus one block per Race lane, matching the parallel lanes grid. */
 export function RaceLanesSkeleton() {
   return (
-    <section aria-label="Race lanes loading" className="flex flex-col gap-5">
+    <section
+      aria-busy="true"
+      aria-label="Race lanes loading"
+      className="flex flex-col gap-5"
+    >
       <Skeleton className="h-[58px] w-full rounded-[8px]" />
       <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-4">
         {[0, 1, 2, 3].map((slot) => (
@@ -563,18 +590,10 @@ export function ByokDrawerSkeleton({ onClose }: { onClose: () => void }) {
         className="relative z-10 flex h-full w-full max-w-lg flex-col border-l border-[var(--core-line)] bg-[var(--core-surface)] text-[var(--core-fg)] shadow-2xl"
       >
         <div className="core-panel-head border-b border-[var(--core-line)] px-5 py-4">
-          <Skeleton className="h-6 w-40" />
-          <Skeleton className="h-9 w-20 rounded-[6px]" />
+          <h2 className="core-panel-title">Provider keys (BYOK)</h2>
         </div>
-        <div className="flex flex-1 flex-col gap-4 p-5">
-          <Skeleton className="h-20 w-full rounded-[8px]" />
-          <Skeleton className="h-6 w-48" />
-          {[0, 1, 2, 3].map((idx) => (
-            <div key={idx} className="flex flex-col gap-2">
-              <Skeleton className="h-4 w-32" />
-              <Skeleton className="h-11 w-full rounded-[6px]" />
-            </div>
-          ))}
+        <div className="flex-1 p-5">
+          <Skeleton className="h-[380px] w-full rounded-[6px]" />
         </div>
       </div>
     </div>

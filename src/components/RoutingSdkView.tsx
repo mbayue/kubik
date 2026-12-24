@@ -358,8 +358,8 @@ console.log("Exit:", done.command.exitCode);`;
 
           <div className="flex flex-col gap-4 p-4">
             <p className="text-[13px] text-[var(--core-mute)]">
-              Keys are private to this browser workspace. SDK and BYOK sandboxes
-              default to private (pass{" "}
+              Keys are stored as SHA-256 hashes and stay private to this browser
+              workspace. SDK and BYOK sandboxes default to private (pass{" "}
               <code className="font-mono">visibility: &quot;public&quot;</code>{" "}
               to share on the read-only demo feed).
             </p>
@@ -459,7 +459,13 @@ console.log("Exit:", done.command.exitCode);`;
 
             <div className="border-t border-[var(--core-line)] pt-4">
               {apiKeysLoading || apiKeys === undefined ? (
-                <Skeleton className="h-[123px] w-full rounded-[6px]" />
+                <div
+                  role="status"
+                  aria-busy="true"
+                  aria-label="API keys loading"
+                >
+                  <Skeleton className="h-[123px] w-full rounded-[6px]" />
+                </div>
               ) : apiKeys.length === 0 ? (
                 <EmptyState
                   title="No API keys created yet"

@@ -437,7 +437,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
             </div>
 
             <p className="min-h-5 text-[13px] text-[var(--core-mute)]">
-              {activePreset?.description}
+              {activePreset?.description ?? "Custom command"}
             </p>
           </div>
 
@@ -476,7 +476,13 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
             </div>
 
             {providers === undefined ? (
-              <Skeleton className="h-11 w-full rounded-[5px] sm:h-9" />
+              <div
+                role="status"
+                aria-busy="true"
+                aria-label="Providers loading"
+              >
+                <Skeleton className="h-11 w-full rounded-[5px] sm:h-9" />
+              </div>
             ) : providers.length === 0 ? (
               <div className="text-xs text-[var(--core-mute)]">
                 No Providers are set up on this deployment. Add your own
