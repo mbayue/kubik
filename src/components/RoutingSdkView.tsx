@@ -250,8 +250,8 @@ console.log("Exit:", done.command.exitCode);`;
           <div className="core-kicker mb-2">03 / Routing &amp; SDK</div>
           <h1 className="core-workspace-h1">Routing &amp; SDK</h1>
           <p className="mt-1.5 text-[15px] leading-relaxed text-[var(--core-mute)]">
-            Set the Routing Policy, check the Route Preview, create API keys,
-            and connect Bun or Node agents.
+            Set the Routing Policy, create API keys, and connect Bun or Node
+            agents.
           </p>
         </div>
 
@@ -354,16 +354,12 @@ console.log("Exit:", done.command.exitCode);`;
               <h2 className="core-panel-title">API keys</h2>
               <InlineRefreshingHint active={apiKeysRefreshing} />
             </div>
-            <span className="font-mono text-[12px] text-[var(--core-mute)]">
-              SHA-256 hashed Bearer tokens
-            </span>
           </div>
 
           <div className="flex flex-col gap-4 p-4">
             <p className="text-[13px] text-[var(--core-mute)]">
-              Issue Bearer tokens private to this browser workspace. Keys are
-              hashed with SHA-256 before storage, and SDK/BYOK sandboxes default
-              to private (pass{" "}
+              Keys are private to this browser workspace. SDK and BYOK sandboxes
+              default to private (pass{" "}
               <code className="font-mono">visibility: &quot;public&quot;</code>{" "}
               to share on the read-only demo feed).
             </p>
@@ -639,9 +635,6 @@ console.log("Exit:", done.command.exitCode);`;
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <span className="text-[13px] text-[var(--core-mute)]">
-              Streams live into Mission Control with an SDK badge
-            </span>
             {onOpenDocs &&
               (() => {
                 const targetSlug: DocSlug =

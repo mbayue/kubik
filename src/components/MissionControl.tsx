@@ -657,8 +657,7 @@ export function MissionControl({
           <div className="core-kicker mb-2">01 / Mission control</div>
           <h1 className="core-workspace-h1">Mission Control</h1>
           <p className="mt-1.5 text-[15px] leading-relaxed text-[var(--core-mute)]">
-            Start Runs and Sessions, set the Routing Policy, and watch each
-            Attempt and Sandbox Lease.
+            Start Runs and Sessions, then watch each Attempt and Sandbox Lease.
           </p>
         </div>
 

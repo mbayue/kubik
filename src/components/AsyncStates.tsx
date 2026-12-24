@@ -428,8 +428,8 @@ export function WorkspacePageSkeleton({ view }: { view: RouteView }) {
             <div className="core-kicker mb-2">03 / Routing &amp; SDK</div>
             <h1 className="core-workspace-h1">Routing &amp; SDK</h1>
             <p className="mt-1.5 text-[15px] leading-relaxed text-[var(--core-mute)]">
-              Set the Routing Policy, check the Route Preview, create API keys,
-              and connect Bun or Node agents.
+              Set the Routing Policy, create API keys, and connect Bun or Node
+              agents.
             </p>
           </div>
           <div className="core-panel flex flex-col gap-0.5 px-3.5 py-2.5 font-mono text-[12px] lg:shrink-0">
@@ -463,8 +463,8 @@ export function WorkspacePageSkeleton({ view }: { view: RouteView }) {
             <div className="core-kicker mb-2">02 / Race playground</div>
             <h1 className="core-workspace-h1">Race Playground</h1>
             <p className="mt-1.5 text-[15px] leading-relaxed text-[var(--core-mute)]">
-              Run one command on 2 to 4 Providers at once, compare boot time,
-              run time and cost, then promote the winner.
+              Run one command on 2 to 4 Providers at once and compare boot time,
+              run time and cost.
             </p>
           </div>
         </div>
@@ -494,8 +494,7 @@ export function WorkspacePageSkeleton({ view }: { view: RouteView }) {
           <div className="core-kicker mb-2">01 / Mission control</div>
           <h1 className="core-workspace-h1">Mission Control</h1>
           <p className="mt-1.5 text-[15px] leading-relaxed text-[var(--core-mute)]">
-            Start Runs and Sessions, set the Routing Policy, and watch each
-            Attempt and Sandbox Lease.
+            Start Runs and Sessions, then watch each Attempt and Sandbox Lease.
           </p>
         </div>
         <Skeleton className="h-[82px] w-full rounded-[8px] sm:h-[42px] sm:w-[26rem] lg:shrink-0" />

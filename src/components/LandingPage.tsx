@@ -1083,10 +1083,9 @@ const result = await kubik.run({
               Every Provider and Sandbox Lease, live
             </h2>
             <p className="text-[15px] leading-relaxed text-[var(--core-mute)]">
-              See health, active Runs, and Sandbox Leases for each Provider. Two
-              infrastructure failures in a row put a Provider into Cooldown for
-              60 seconds, and routing skips it. Shared keys have a daily spend
-              cap.
+              Two infrastructure failures in a row put a Provider into Cooldown
+              for 60 seconds, and routing skips it. Shared keys have a daily
+              spend cap.
             </p>
             <div className="flex flex-wrap gap-3 pt-1">
               <a
@@ -1258,10 +1257,9 @@ const result = await kubik.run({
               Compare cold boots side by side
             </h2>
             <p className="text-[15px] leading-relaxed text-[var(--core-mute)]">
-              Dispatch identical commands across Daytona, Blaxel, InstaBox,
-              Boxd, and Luxor concurrently, up to 4 per race. Compare stacked
-              boot and execution latency bars alongside cost, then promote the
-              winner straight into your routing policy.
+              Run one command on 2 to 4 Providers at once. Compare boot time,
+              run time and cost, then promote the winner into your Routing
+              Policy.
             </p>
             <div className="pt-1">
               <a
@@ -1370,8 +1368,8 @@ const result = await kubik.run({
               Send Runs from your agents with the TypeScript SDK
             </h2>
             <p className="text-[15px] leading-relaxed text-[var(--core-mute)]">
-              Create an API key and send Runs from your agents over HTTPS. They
-              follow your Routing Policy and show up in Mission Control.
+              Create an API key. Runs follow your Routing Policy and show up in
+              Mission Control.
             </p>
 
             <div className="border-t border-[var(--core-line)] pt-2">

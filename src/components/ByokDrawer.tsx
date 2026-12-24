@@ -261,17 +261,12 @@ function ByokDrawerPanel({
         <div className="flex items-center justify-between gap-3 border-b border-[var(--core-line)] px-5 py-4">
           <div>
             <div className="core-kicker mb-1.5">Session credentials</div>
-            <div className="flex items-center gap-2.5">
-              <h2
-                id="byok-drawer-title"
-                className="font-display text-2xl font-[550] leading-none tracking-[-0.03em] text-[var(--core-fg)]"
-              >
-                Provider keys (BYOK)
-              </h2>
-              <span className="font-mono text-xs text-[var(--core-mute)]">
-                Session only
-              </span>
-            </div>
+            <h2
+              id="byok-drawer-title"
+              className="font-display text-2xl font-[550] leading-none tracking-[-0.03em] text-[var(--core-fg)]"
+            >
+              Provider keys (BYOK)
+            </h2>
           </div>
 
           <button
