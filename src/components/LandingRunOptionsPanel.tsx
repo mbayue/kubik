@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { KeyRoundIcon } from "lucide-react";
 import type { Doc } from "../../convex/_generated/dataModel";
 import type { ProviderSelection } from "@/components/QuickRunBar";
@@ -83,6 +84,8 @@ export function LandingRunOptionsPanel({
   onOpenByok,
   onPrefetchByok,
 }: LandingRunOptionsPanelProps) {
+  const presetsLabelId = useId();
+  const providerPinLabelId = useId();
   const sizeItems = buildRunSizeItems(hasByok);
   const previewSize = routePreview ? describePreviewSize(routePreview) : null;
   return (
@@ -93,10 +96,17 @@ export function LandingRunOptionsPanel({
       className="mt-3 flex flex-col gap-3 rounded-[8px] border border-[var(--core-line)] bg-[var(--core-surface)] p-3.5 text-[13px]"
     >
       <div className="flex flex-col gap-1.5">
-        <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">
+        <span
+          id={presetsLabelId}
+          className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase"
+        >
           Command presets
         </span>
-        <div className="flex flex-wrap gap-1.5">
+        <div
+          role="group"
+          aria-labelledby={presetsLabelId}
+          className="flex flex-wrap gap-1.5"
+        >
           {COMMAND_PRESETS.map((preset) => {
             const active = command === preset.command;
             return (
@@ -131,7 +141,10 @@ export function LandingRunOptionsPanel({
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">
+          <span
+            id={providerPinLabelId}
+            className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase"
+          >
             Provider pin
           </span>
           <Select
@@ -145,7 +158,7 @@ export function LandingRunOptionsPanel({
             disabled={!providersReady}
           >
             <SelectTrigger
-              aria-label="Select sandbox routing target"
+              aria-labelledby={providerPinLabelId}
               className="min-h-11 w-full rounded-[6px] border-[var(--core-line)] bg-background text-[13px] sm:min-h-9"
             >
               <SelectValue />

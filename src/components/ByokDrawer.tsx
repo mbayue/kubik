@@ -538,7 +538,7 @@ function ByokDrawerPanel({
             </div>
           </div>
 
-          <div className="mt-6 flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--core-line)] pt-4">
+          <div className="mt-6 flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--core-line)] pt-4 pb-[env(safe-area-inset-bottom)]">
             {clearConfirm.isArmed("clear") ? (
               <div className="flex flex-wrap items-center gap-2">
                 <button

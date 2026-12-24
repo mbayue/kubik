@@ -230,6 +230,7 @@ export function LandingPage({
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [outputOpen, setOutputOpen] = useState(false);
   const optionsPanelId = useId();
+  const runErrorId = useId();
   const outputPanelId = useId();
 
   const [copiedSdk, setCopiedSdk] = useState(false);
@@ -646,6 +647,8 @@ const result = await kubik.run({
                   autoComplete="off"
                   spellCheck={false}
                   aria-label="Sandbox command"
+                  aria-invalid={Boolean(runError)}
+                  aria-describedby={runError ? runErrorId : undefined}
                   value={command}
                   onChange={(event) => {
                     setCommand(event.target.value);
@@ -682,9 +685,19 @@ const result = await kubik.run({
 
               {runError && (
                 <div className="mt-3">
-                  <Alert variant="destructive">
+                  <Alert id={runErrorId} variant="destructive">
                     <AlertDescription className="text-[13px]">
                       {runError}
+                    </AlertDescription>
+                  </Alert>
+                </div>
+              )}
+
+              {killError && (
+                <div className="mt-3">
+                  <Alert variant="destructive">
+                    <AlertDescription className="text-[13px]">
+                      {killError}
                     </AlertDescription>
                   </Alert>
                 </div>
@@ -957,16 +970,6 @@ const result = await kubik.run({
                       </a>
                     </div>
                   </div>
-
-                  {killError && (
-                    <div
-                      role="alert"
-                      className="border-b border-white/10 px-3.5 py-2 text-[12px]"
-                      style={{ color: "var(--terminal-err)" }}
-                    >
-                      {killError}
-                    </div>
-                  )}
 
                   <LogPane
                     key={activeRunId ?? "none"}
@@ -1440,6 +1443,9 @@ const result = await kubik.run({
                 )}
                 <span>{copiedSdk ? "Copied" : "Copy snippet"}</span>
               </button>
+              <span role="status" className="sr-only">
+                {copiedSdk ? "Copied snippet to clipboard." : ""}
+              </span>
             </div>
 
             {copyError && (

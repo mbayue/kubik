@@ -461,6 +461,9 @@ function FixBlock({ fix }: { fix: string }) {
               )}
               <span>{copied ? "Copied" : "Copy"}</span>
             </button>
+            <span role="status" className="sr-only">
+              {copied ? "Copied fix command to clipboard." : ""}
+            </span>
           </div>
           <p className="text-[12px] text-[var(--core-mute)]">
             Suggested from the logs. Check it before running.

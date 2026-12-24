@@ -5,7 +5,7 @@ import {
   type ErrorInfo,
   type ReactNode,
 } from "react";
-import { RefreshCwIcon, WifiOffIcon } from "lucide-react";
+import { RefreshCwIcon, WifiOffIcon, XIcon } from "lucide-react";
 import { SentryErrorFallback } from "@/components/SentryErrorFallback";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { RouteView } from "@/lib/navigation";
@@ -19,6 +19,8 @@ export interface SectionErrorBoundaryProps {
   title?: string;
   description?: string;
   compact?: boolean;
+  /** Wrap the fallback in `<main id="main-content">` for route-level boundaries. */
+  asMain?: boolean;
 }
 
 interface SectionErrorBoundaryState {
@@ -70,7 +72,7 @@ export class SectionErrorBoundary extends Component<
       this.props.description ??
       "A runtime error interrupted this section. Navigation and unaffected panels stay interactive.";
 
-    return (
+    const panel = (
       <section
         role="alert"
         className={`core-panel ${this.props.compact ? "p-4" : "p-6"}`}
@@ -118,6 +120,16 @@ export class SectionErrorBoundary extends Component<
         </div>
       </section>
     );
+
+    if (this.props.asMain) {
+      return (
+        <main id="main-content" tabIndex={-1} className="core-wrap py-10">
+          {panel}
+        </main>
+      );
+    }
+
+    return panel;
   }
 }
 
@@ -552,6 +564,7 @@ export function WorkspacePageSkeleton({ view }: { view: RouteView }) {
 /** Layout-matched slide-over drawer placeholder rendered while BYOK chunk loads. */
 export function ByokDrawerSkeleton({ onClose }: { onClose: () => void }) {
   const onCloseRef = useRef(onClose);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -560,11 +573,17 @@ export function ByokDrawerSkeleton({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
+    closeButtonRef.current?.focus();
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         event.preventDefault();
         onCloseRef.current();
+        return;
+      }
+      if (event.key === "Tab") {
+        event.preventDefault();
+        closeButtonRef.current?.focus();
       }
     }
 
@@ -587,12 +606,21 @@ export function ByokDrawerSkeleton({ onClose }: { onClose: () => void }) {
         aria-modal="true"
         aria-busy="true"
         aria-label="Loading Provider keys (BYOK) drawer"
-        className="relative z-10 flex h-full w-full max-w-lg flex-col border-l border-[var(--core-line)] bg-[var(--core-surface)] text-[var(--core-fg)] shadow-2xl"
+        className="relative z-10 flex h-full w-full max-w-lg flex-col overscroll-contain border-l border-[var(--core-line)] bg-[var(--core-surface)] text-[var(--core-fg)] shadow-2xl"
       >
         <div className="core-panel-head border-b border-[var(--core-line)] px-5 py-4">
           <h2 className="core-panel-title">Provider keys (BYOK)</h2>
+          <button
+            ref={closeButtonRef}
+            type="button"
+            onClick={onClose}
+            aria-label="Close Provider keys drawer"
+            className="inline-flex h-11 w-11 items-center justify-center rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] text-[var(--core-fg)] transition-colors hover:bg-[var(--core-surface-2)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring sm:h-9 sm:w-9"
+          >
+            <XIcon className="h-4 w-4" aria-hidden="true" />
+          </button>
         </div>
-        <div className="flex-1 p-5">
+        <div className="flex-1 overflow-y-auto overscroll-contain p-5">
           <Skeleton className="h-[380px] w-full rounded-[6px]" />
         </div>
       </div>

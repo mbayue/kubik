@@ -787,6 +787,9 @@ export function DocsPage({
           </ul>
         </aside>
       </div>
+      <span role="status" className="sr-only">
+        {copiedKey ? "Copied code block to clipboard." : ""}
+      </span>
     </main>
   );
 }

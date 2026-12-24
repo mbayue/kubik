@@ -730,6 +730,9 @@ console.log("Exit:", done.command.exitCode);`;
           </div>
         </div>
       </section>
+      <span role="status" className="sr-only">
+        {copiedTarget ? "Copied to clipboard." : ""}
+      </span>
     </main>
   );
 }

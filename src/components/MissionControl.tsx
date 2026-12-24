@@ -154,6 +154,9 @@ function PreviewUrlResult({ preview }: { preview: SessionPreview }) {
       >
         {copiedKey ? "Copied" : "Copy URL"}
       </button>
+      <span role="status" className="sr-only">
+        {copiedKey ? "Copied preview URL to clipboard." : ""}
+      </span>
       {copyError && (
         <p role="status" className="basis-full text-sm">
           {copyError}
@@ -242,7 +245,9 @@ function SessionPreviewControl({
           Port
           <Input
             className="h-11 sm:h-9"
+            name="previewPort"
             type="number"
+            autoComplete="off"
             min={1}
             max={65535}
             step={1}
@@ -259,7 +264,8 @@ function SessionPreviewControl({
         <label className="grid gap-1 text-[13px] font-medium">
           Access
           <select
-            className="h-11 rounded-[6px] border border-[var(--core-line)] bg-[var(--core-surface)] px-2.5 text-sm focus-visible:outline-2 focus-visible:outline-ring sm:h-9"
+            name="previewAccess"
+            className="h-11 rounded-[6px] border border-[var(--core-line)] bg-[var(--core-surface)] px-2.5 text-sm text-[var(--core-fg)] focus-visible:outline-2 focus-visible:outline-ring sm:h-9"
             value={access}
             disabled={pending}
             onChange={(event) => {

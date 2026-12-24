@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import type { Doc } from "../../convex/_generated/dataModel";
 import { SandboxSizeSelect } from "@/components/SandboxSizeSelect";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -77,6 +77,7 @@ export function QuickRunBar({
   );
   const [submitting, setSubmitting] = useState(false);
   const commandInputRef = useRef<HTMLInputElement | null>(null);
+  const errorId = useId();
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const selectItems: Array<{
@@ -285,6 +286,8 @@ export function QuickRunBar({
             autoComplete="off"
             spellCheck={false}
             aria-label="Sandbox command"
+            aria-invalid={Boolean(errorMessage)}
+            aria-describedby={errorMessage ? errorId : undefined}
             value={command}
             onChange={(event) => {
               setCommand(event.target.value);
@@ -319,7 +322,7 @@ export function QuickRunBar({
         </form>
 
         {errorMessage && (
-          <Alert variant="destructive">
+          <Alert id={errorId} variant="destructive">
             <AlertDescription>{errorMessage}</AlertDescription>
           </Alert>
         )}
