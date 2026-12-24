@@ -50,6 +50,7 @@ interface RunSeed {
   createdAt?: number;
   completedAt?: number | null;
   apiKeyId?: Id<"apiKeys">;
+  raceId?: string | null;
 }
 
 async function insertRun(t: TestConvex, seed: RunSeed = {}) {
@@ -65,7 +66,7 @@ async function insertRun(t: TestConvex, seed: RunSeed = {}) {
         policyUsed: "balanced",
         pinnedProvider: null,
         selectedProvider: "daytona",
-        raceId: null,
+        raceId: seed.raceId ?? null,
         status,
         bootMs: 1,
         execMs: 1,
@@ -317,7 +318,11 @@ async function count(t: TestConvex, table: TableNames): Promise<number> {
 
 async function prune(
   t: TestConvex,
-  args: { batchSize?: number; nowMs?: number } = {},
+  args: {
+    batchSize?: number;
+    nowMs?: number;
+    stage?: "races" | "runs" | "sessions" | "idempotencyRecords";
+  } = {},
 ) {
   return await t.mutation(internal.retention.internalPruneExpiredHistory, {
     nowMs: NOW,
@@ -362,7 +367,6 @@ describe("retention: Runs", () => {
 
     expect(result).toMatchObject({
       disabled: false,
-      deletedRuns: 1,
       cutoffMs: NOW - 30 * DAY,
     });
     expect(await exists(t, "runs", oldRun)).toBe(false);
@@ -389,10 +393,9 @@ describe("retention: Runs", () => {
       await insertRun(t, { status: "running" }),
     ];
 
-    const result = await prune(t);
+    await prune(t);
+    await drain(t);
 
-    expect(result.deletedRuns).toBe(0);
-    expect(result.scheduledMore).toBe(false);
     for (const id of ids) expect(await exists(t, "runs", id)).toBe(true);
   });
 
@@ -400,9 +403,9 @@ describe("retention: Runs", () => {
     const t = createKubikConvexTest();
     const run = await insertRun(t, { completedAt: RECENT });
 
-    const result = await prune(t);
+    await prune(t);
+    await drain(t);
 
-    expect(result.deletedRuns).toBe(0);
     expect(await exists(t, "runs", run)).toBe(true);
   });
 
@@ -411,9 +414,9 @@ describe("retention: Runs", () => {
     const run = await insertRun(t);
     const children = await insertRunChildren(t, run, "active");
 
-    const result = await prune(t);
+    await prune(t);
+    await drain(t);
 
-    expect(result.deletedRuns).toBe(0);
     expect(await exists(t, "runs", run)).toBe(true);
     expect(await exists(t, "sandboxLeases", children.leaseId)).toBe(true);
   });
@@ -427,10 +430,9 @@ describe("retention: Sessions", () => {
     const newSession = await insertSession(t, { createdAt: RECENT });
     const newChildren = await insertSessionChildren(t, newSession);
 
-    const result = await prune(t);
+    await prune(t);
     await drain(t);
 
-    expect(result.deletedSessions).toBe(1);
     expect(await exists(t, "sessions", oldSession)).toBe(false);
     expect(await exists(t, "sessionCommands", oldChildren.commandId)).toBe(
       false,
@@ -460,10 +462,9 @@ describe("retention: Sessions", () => {
       await insertSession(t, { status: "closing" }),
     ];
 
-    const result = await prune(t);
+    await prune(t);
+    await drain(t);
 
-    expect(result.deletedSessions).toBe(0);
-    expect(result.scheduledMore).toBe(false);
     for (const id of ids) expect(await exists(t, "sessions", id)).toBe(true);
   });
 
@@ -471,7 +472,9 @@ describe("retention: Sessions", () => {
     const t = createKubikConvexTest();
     const session = await insertSession(t, { closedAt: RECENT });
 
-    expect((await prune(t)).deletedSessions).toBe(0);
+    await prune(t);
+    await drain(t);
+
     expect(await exists(t, "sessions", session)).toBe(true);
   });
 
@@ -480,7 +483,9 @@ describe("retention: Sessions", () => {
     const session = await insertSession(t);
     const children = await insertSessionChildren(t, session, "active");
 
-    expect((await prune(t)).deletedSessions).toBe(0);
+    await prune(t);
+    await drain(t);
+
     expect(await exists(t, "sessions", session)).toBe(true);
     expect(await exists(t, "sandboxLeases", children.leaseId)).toBe(true);
   });
@@ -534,7 +539,7 @@ describe("retention: Races and idempotency records", () => {
     const oldRecord = await insertIdempotency(t, key, "old", OLD);
     const newRecord = await insertIdempotency(t, key, "new", RECENT);
 
-    const result = await prune(t);
+    const result = await prune(t, { stage: "idempotencyRecords" });
 
     expect(result.deletedIdempotencyRecords).toBe(1);
     expect(await exists(t, "idempotencyRecords", oldRecord)).toBe(false);
@@ -553,16 +558,11 @@ describe("retention: apiKeys restrict", () => {
       if (kind === "session") await insertSession(t, { apiKeyId: key });
       if (kind === "idempotency") await insertIdempotency(t, key, "k", OLD);
 
-      const restricted = await t.run(async (ctx) => {
-        try {
+      await expect(
+        t.run(async (ctx) => {
           await cascade.delete(ctx as unknown as MutationCtx, "apiKeys", key);
-          return false;
-        } catch (err) {
-          return isRestrictedError(err);
-        }
-      });
-
-      expect(restricted).toBe(true);
+        }),
+      ).rejects.toSatisfy(isRestrictedError);
       expect(await exists(t, "apiKeys", key)).toBe(true);
     },
   );
@@ -584,6 +584,7 @@ describe("retention: RETENTION_DAYS", () => {
       deletedRaces: 0,
       deletedSessions: 0,
       deletedIdempotencyRecords: 0,
+      retriedJobs: 0,
       scheduledMore: false,
     });
     expect(await exists(t, "runs", run)).toBe(true);
@@ -631,7 +632,6 @@ describe("retention: batching", () => {
 
     const first = await prune(t, { batchSize: 3 });
     expect(first.scheduledMore).toBe(true);
-    expect(first.deletedRuns).toBe(3);
 
     await drain(t);
 
@@ -665,7 +665,7 @@ describe("retention: batching", () => {
 
     const result = await t.mutation(
       internal.retention.internalPruneExpiredHistory,
-      { nowMs: NOW, batchSize: 1, remainingBatches: 0 },
+      { nowMs: NOW, batchSize: 1, remainingBatches: 0, stage: "runs" },
     );
 
     expect(result.scheduledMore).toBe(false);
@@ -717,10 +717,10 @@ describe("retention: ledgers and config are preserved", () => {
       explanationBudget: await count(t, "explanationBudgetLedger"),
     };
 
-    const result = await prune(t);
+    await prune(t);
     await drain(t);
 
-    expect(result.deletedRuns).toBe(1);
+    expect(await exists(t, "runs", run)).toBe(false);
     expect({
       providers: await count(t, "providers"),
       apiKeys: await count(t, "apiKeys"),
@@ -736,5 +736,158 @@ describe("retention: ledgers and config are preserved", () => {
       expect(await shardedCounter.count(ctx, leaseGlobalKey("killed"))).toBe(2);
       expect(await shardedCounter.count(ctx, leaseGlobalKey("reaped"))).toBe(1);
     });
+  });
+});
+
+describe("retention: staged execution", () => {
+  async function insertLinkedRace(
+    t: TestConvex,
+    lanes: { status?: RunStatus; completedAt?: number | null }[],
+  ) {
+    const runIds: Id<"runs">[] = [];
+    for (const lane of lanes) runIds.push(await insertRun(t, lane));
+    const race = await insertRace(t, runIds);
+    await t.run(async (ctx) => {
+      for (const id of runIds) await ctx.db.patch("runs", id, { raceId: race });
+    });
+    return { race, runIds };
+  }
+
+  it("keeps the Race and its expired sibling Run while another lane is running", async () => {
+    const t = createKubikConvexTest();
+    const { race, runIds } = await insertLinkedRace(t, [
+      {},
+      { status: "running" },
+    ]);
+
+    await prune(t);
+    await drain(t);
+
+    expect(await exists(t, "races", race)).toBe(true);
+    for (const id of runIds) expect(await exists(t, "runs", id)).toBe(true);
+  });
+
+  it("keeps the Race and its Runs while a lane completed inside the window", async () => {
+    const t = createKubikConvexTest();
+    const { race, runIds } = await insertLinkedRace(t, [
+      {},
+      { completedAt: RECENT },
+    ]);
+
+    await prune(t);
+    await drain(t);
+
+    expect(await exists(t, "races", race)).toBe(true);
+    for (const id of runIds) expect(await exists(t, "runs", id)).toBe(true);
+  });
+
+  it("keeps the Race and Run when an expired lane still has an active Sandbox Lease", async () => {
+    const t = createKubikConvexTest();
+    const { race, runIds } = await insertLinkedRace(t, [{}]);
+    const children = await insertRunChildren(t, runIds[0], "active");
+
+    await prune(t);
+    await drain(t);
+
+    expect(await exists(t, "races", race)).toBe(true);
+    expect(await exists(t, "runs", runIds[0])).toBe(true);
+    expect(await exists(t, "sandboxLeases", children.leaseId)).toBe(true);
+  });
+
+  it("deletes a Race and all its expired lanes together", async () => {
+    const t = createKubikConvexTest();
+    const { race, runIds } = await insertLinkedRace(t, [
+      {},
+      { status: "failed" },
+    ]);
+
+    await prune(t);
+    await drain(t);
+
+    expect(await exists(t, "races", race)).toBe(false);
+    for (const id of runIds) expect(await exists(t, "runs", id)).toBe(false);
+  });
+
+  it("deletes at most 3 cascade roots per transaction despite a larger batchSize", async () => {
+    const t = createKubikConvexTest();
+    const ids: Id<"runs">[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      ids.push(await insertRun(t, { createdAt: OLD + i }));
+    }
+
+    const first = await prune(t, { batchSize: 50, stage: "runs" });
+
+    expect(first.deletedRuns).toBe(3);
+    expect(first.scheduledMore).toBe(true);
+    await drain(t);
+    for (const id of ids) expect(await exists(t, "runs", id)).toBe(false);
+  });
+
+  it("deletes at most 3 Sessions per transaction despite a larger batchSize", async () => {
+    const t = createKubikConvexTest();
+    for (let i = 0; i < 5; i += 1) {
+      await insertSession(t, { createdAt: OLD + i });
+    }
+
+    const first = await prune(t, { batchSize: 50, stage: "sessions" });
+
+    expect(first.deletedSessions).toBe(3);
+    expect(first.scheduledMore).toBe(true);
+    await drain(t);
+    expect(await count(t, "sessions")).toBe(0);
+  });
+
+  it("walks stages in order and stops after idempotency records", async () => {
+    const t = createKubikConvexTest();
+    const last = await prune(t, { stage: "idempotencyRecords" });
+    expect(last.scheduledMore).toBe(false);
+    const first = await prune(t);
+    expect(first.scheduledMore).toBe(true);
+  });
+});
+
+describe("retention: failed cascade job retry", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function fakeJob(jobId: string, state: "failed" | "blocked") {
+    return { jobId, state } as Awaited<ReturnType<typeof cascade.list>>[number];
+  }
+
+  it("retries failed jobs on the initial batch and leaves blocked jobs alone", async () => {
+    const t = createKubikConvexTest();
+    const list = vi
+      .spyOn(cascade, "list")
+      .mockImplementation(async (_ctx, opts) =>
+        opts?.state === "failed"
+          ? [fakeJob("failed-1", "failed"), fakeJob("failed-2", "failed")]
+          : [fakeJob("blocked-1", "blocked")],
+      );
+    const retry = vi.spyOn(cascade, "retry").mockResolvedValue(undefined);
+
+    const result = await prune(t);
+
+    expect(result.retriedJobs).toBe(2);
+    expect(list).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ state: "failed", limit: 10 }),
+    );
+    expect(retry.mock.calls.map((call) => call[1])).toEqual([
+      "failed-1",
+      "failed-2",
+    ]);
+  });
+
+  it("does not retry jobs on follow-up batches", async () => {
+    const t = createKubikConvexTest();
+    const list = vi.spyOn(cascade, "list").mockResolvedValue([]);
+    const retry = vi.spyOn(cascade, "retry").mockResolvedValue(undefined);
+
+    const result = await prune(t, { stage: "runs" });
+
+    expect(result.retriedJobs).toBe(0);
+    expect(list).not.toHaveBeenCalled();
+    expect(retry).not.toHaveBeenCalled();
   });
 });
