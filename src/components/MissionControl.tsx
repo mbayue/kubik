@@ -92,6 +92,10 @@ type SessionPreview = FunctionReturnType<
 >;
 type PreviewAccessMode = "auto" | SessionPreview["access"];
 
+function joinMeta(parts: ReadonlyArray<string | false | null | undefined>) {
+  return parts.filter(Boolean).join(" · ");
+}
+
 function PreviewUrlResult({ preview }: { preview: SessionPreview }) {
   const nowMs = useSyncExternalStore(subscribeSecondTick, getSecondTickNow);
   const expired = preview.expiresAt !== null && nowMs >= preview.expiresAt;
@@ -117,7 +121,13 @@ function PreviewUrlResult({ preview }: { preview: SessionPreview }) {
           Open preview on port {preview.port}
         </a>
       )}
-      <Badge variant="outline">{preview.access}</Badge>
+      {preview.access === "public" ? (
+        <Badge variant="outline">Public</Badge>
+      ) : (
+        <span className="font-mono text-xs text-[var(--core-mute)]">
+          {preview.access}
+        </span>
+      )}
       <span className="text-[13px] text-[var(--core-mute)]">
         {preview.expiresAt === null ? (
           "Session lifetime"
@@ -144,6 +154,9 @@ function PreviewUrlResult({ preview }: { preview: SessionPreview }) {
       >
         {copiedKey ? "Copied" : "Copy URL"}
       </button>
+      <span role="status" className="sr-only">
+        {copiedKey ? "Copied preview URL to clipboard." : ""}
+      </span>
       {copyError && (
         <p role="status" className="basis-full text-sm">
           {copyError}
@@ -232,7 +245,9 @@ function SessionPreviewControl({
           Port
           <Input
             className="h-11 sm:h-9"
+            name="previewPort"
             type="number"
+            autoComplete="off"
             min={1}
             max={65535}
             step={1}
@@ -249,7 +264,8 @@ function SessionPreviewControl({
         <label className="grid gap-1 text-[13px] font-medium">
           Access
           <select
-            className="h-11 rounded-[6px] border border-[var(--core-line)] bg-[var(--core-surface)] px-2.5 text-sm focus-visible:outline-2 focus-visible:outline-ring sm:h-9"
+            name="previewAccess"
+            className="h-11 rounded-[6px] border border-[var(--core-line)] bg-[var(--core-surface)] px-2.5 text-sm text-[var(--core-fg)] focus-visible:outline-2 focus-visible:outline-ring sm:h-9"
             value={access}
             disabled={pending}
             onChange={(event) => {
@@ -647,8 +663,7 @@ export function MissionControl({
           <div className="core-kicker mb-2">01 / Mission control</div>
           <h1 className="core-workspace-h1">Mission Control</h1>
           <p className="mt-1.5 text-[15px] leading-relaxed text-[var(--core-mute)]">
-            Start Runs and Sessions, set the Routing Policy, and watch each
-            Attempt and Sandbox Lease.
+            Start Runs and Sessions, then watch each Attempt and Sandbox Lease.
           </p>
         </div>
 
@@ -969,17 +984,14 @@ export function MissionControl({
                                 run.selectedProvider ?? run.pinnedProvider,
                               )}
                             </span>
-                            {run.source === "sdk" && (
-                              <Badge variant="secondary">SDK</Badge>
-                            )}
-                            {run.isByok && (
-                              <Badge variant="outline">BYOK</Badge>
-                            )}
-                            {run.visibility === "private" && (
-                              <Badge variant="outline">Private</Badge>
-                            )}
                             <span className="font-mono text-[11px] text-[var(--core-mute)]">
-                              · {formatPolicyLabel(run.policyUsed)}
+                              ·{" "}
+                              {joinMeta([
+                                run.source === "sdk" && "SDK",
+                                run.isByok && "BYOK",
+                                run.visibility === "private" && "Private",
+                                formatPolicyLabel(run.policyUsed),
+                              ])}
                             </span>
                             <span className="tabular-nums font-mono text-[11px] text-[var(--core-mute)]">
                               · <StartedAt at={run.createdAt} />
@@ -1082,15 +1094,13 @@ export function MissionControl({
                     >
                       {runDetail.run.status.replace("_", " ")}
                     </span>
-                    <Badge variant="outline">
-                      {formatPolicyLabel(runDetail.run.policyUsed)}
-                    </Badge>
-                    {runDetail.run.source === "sdk" && (
-                      <Badge variant="secondary">SDK</Badge>
-                    )}
-                    {runDetail.run.isByok && (
-                      <Badge variant="outline">BYOK</Badge>
-                    )}
+                    <span className="font-mono text-xs text-[var(--core-mute)]">
+                      {joinMeta([
+                        formatPolicyLabel(runDetail.run.policyUsed),
+                        runDetail.run.source === "sdk" && "SDK",
+                        runDetail.run.isByok && "BYOK",
+                      ])}
+                    </span>
                     {runDetail.run.failureClass && (
                       <Badge variant="destructive">
                         {formatFailureClassLabel(runDetail.run.failureClass)}
@@ -1304,17 +1314,14 @@ export function MissionControl({
                                 sess.selectedProvider ?? sess.pinnedProvider,
                               )}
                             </span>
-                            {sess.source === "sdk" && (
-                              <Badge variant="secondary">SDK</Badge>
-                            )}
-                            {sess.isByok && (
-                              <Badge variant="outline">BYOK</Badge>
-                            )}
-                            {sess.visibility === "private" && (
-                              <Badge variant="outline">Private</Badge>
-                            )}
                             <span className="font-mono text-[11px] text-[var(--core-mute)]">
-                              · {formatPolicyLabel(sess.policyUsed)}
+                              ·{" "}
+                              {joinMeta([
+                                sess.source === "sdk" && "SDK",
+                                sess.isByok && "BYOK",
+                                sess.visibility === "private" && "Private",
+                                formatPolicyLabel(sess.policyUsed),
+                              ])}
                             </span>
                             <span className="tabular-nums font-mono text-[11px] text-[var(--core-mute)]">
                               · <StartedAt at={sess.createdAt} />
@@ -1472,15 +1479,13 @@ export function MissionControl({
                           sessionDetail.session.failureClass,
                         )}
                       </span>
-                      <Badge variant="outline">
-                        {formatPolicyLabel(sessionDetail.session.policyUsed)}
-                      </Badge>
-                      {sessionDetail.session.source === "sdk" && (
-                        <Badge variant="secondary">SDK</Badge>
-                      )}
-                      {sessionDetail.session.isByok && (
-                        <Badge variant="outline">BYOK</Badge>
-                      )}
+                      <span className="font-mono text-xs text-[var(--core-mute)]">
+                        {joinMeta([
+                          formatPolicyLabel(sessionDetail.session.policyUsed),
+                          sessionDetail.session.source === "sdk" && "SDK",
+                          sessionDetail.session.isByok && "BYOK",
+                        ])}
+                      </span>
                       {sessionDetail.session.failureClass && (
                         <Badge variant="destructive">
                           {formatFailureClassLabel(
@@ -1562,7 +1567,9 @@ export function MissionControl({
                                 <strong className="text-[var(--core-fg)]">
                                   #{cmd.commandNumber}
                                 </strong>
-                                <Badge variant="outline">{cmd.mode}</Badge>
+                                <span className="text-[var(--core-mute)]">
+                                  {cmd.mode}
+                                </span>
                                 <span
                                   className="font-semibold capitalize"
                                   style={{
