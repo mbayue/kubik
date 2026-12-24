@@ -2,7 +2,7 @@
 
 All notable changes to `@kubik-dev/sdk` are documented in this file.
 
-## Unreleased
+## 0.6.0 - 2026-12-24
 
 ### Added
 
