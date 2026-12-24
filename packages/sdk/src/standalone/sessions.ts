@@ -12,7 +12,9 @@ import {
 } from "../polling.js";
 import {
   estimateRunCostUsd,
+  parsePreviewPort,
   ProviderAdapterError,
+  resolveSessionPreviewTtlSeconds,
   type FailureClass,
   type ProviderCredentials,
   type ProviderId,
@@ -964,6 +966,78 @@ export function createStandaloneSessionsNamespace(
       },
 
       files,
+
+      async getPreviewUrl(port, opts) {
+        const parsedPort = parsePreviewPort(port);
+        if (parsedPort === null) {
+          throw new KubikError(
+            400,
+            "bad_request",
+            "port must be an integer from 1 to 65535",
+            false,
+          );
+        }
+        const { access, ttlSeconds } = opts ?? {};
+        if (
+          access !== undefined &&
+          access !== "auto" &&
+          access !== "public" &&
+          access !== "signed"
+        ) {
+          throw new KubikError(
+            400,
+            "bad_request",
+            'access must be "auto", "public" or "signed"',
+            false,
+          );
+        }
+        if (
+          ttlSeconds !== undefined &&
+          (!Number.isFinite(ttlSeconds) || ttlSeconds <= 0)
+        ) {
+          throw new KubikError(
+            400,
+            "bad_request",
+            "ttlSeconds must be a positive finite number",
+            false,
+          );
+        }
+
+        const { sandbox, providerId } = requireReadySession(stored);
+        const options = {
+          access: access ?? "auto",
+          ttlSeconds,
+          sessionExpiresAt: stored.info.ttlDeadlineAt,
+        } as const;
+        try {
+          const previewTtlSeconds = resolveSessionPreviewTtlSeconds(
+            providerId,
+            options,
+          );
+          if (!sandbox.getPreviewUrl) {
+            throw new KubikError(
+              422,
+              "preview_unsupported",
+              `Provider "${providerId}" does not support preview URLs`,
+              false,
+            );
+          }
+          return await sandbox.getPreviewUrl(parsedPort, {
+            ...options,
+            ttlSeconds: previewTtlSeconds,
+          });
+        } catch (error) {
+          if (error instanceof ProviderAdapterError) {
+            if (error.code === "preview_unsupported") {
+              throw new KubikError(422, error.code, error.message, false);
+            }
+            if (error.code === "session_expired") {
+              throw new KubikError(409, "conflict", error.message, false);
+            }
+          }
+          throw toKubikError(error);
+        }
+      },
 
       async renewTtl(
         ttlSeconds: number,

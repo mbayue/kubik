@@ -20,6 +20,7 @@ const EXPECTED_TOOLS = [
   "kubik_get_run",
   "kubik_get_session",
   "kubik_get_session_command",
+  "kubik_get_session_preview",
   "kubik_kill_run",
   "kubik_kill_session_command",
   "kubik_list_providers",
@@ -87,6 +88,21 @@ try {
     arguments: { command: "echo hi", providers: ["daytona", "daytona"] },
   });
   assert.equal(invalid.isError, true, "duplicate race providers must fail");
+
+  const sessionPreview = await client.callTool({
+    name: "kubik_get_session_preview",
+    arguments: {
+      sessionId: "missing",
+      port: 8787,
+      access: "signed",
+      ttlSeconds: 90,
+    },
+  });
+  assert.equal(sessionPreview.isError, true);
+  assert.match(
+    JSON.stringify(sessionPreview.content),
+    /Not found: Session not found/,
+  );
 
   const { resources } = await client.listResources();
   assert.equal(

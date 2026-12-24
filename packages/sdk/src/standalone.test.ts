@@ -2,8 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createKubikClient,
   isAbortError,
+  KubikError,
   PROVIDER_CATALOG,
   ProviderAdapterError,
+  type PreviewUrlOptions,
   type DetachedPollOptions,
   type DetachedPollResult,
   type ExecOptions,
@@ -143,6 +145,149 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
+
+  it("validates standalone preview input before reaching the Provider", async () => {
+    const getPreviewUrl = vi.fn();
+    const { adapters } = makeMockRegistry({
+      blaxel: {
+        createSessionSandbox: async () => ({
+          ...makeNoopSessionSandbox(),
+          getPreviewUrl,
+        }),
+      },
+    });
+    const kubik = createKubikClient({ adapters });
+    const session = await kubik.sessions.create({ provider: "blaxel" });
+    try {
+      const invalid: Array<[number, PreviewUrlOptions?]> = [
+        [0],
+        [65536],
+        [8.5],
+        ["8787" as unknown as number],
+        [8787, { access: "" as PreviewUrlOptions["access"] }],
+        [8787, { access: "private" as PreviewUrlOptions["access"] }],
+        [8787, { ttlSeconds: 0 }],
+        [8787, { ttlSeconds: -1 }],
+        [8787, { ttlSeconds: Infinity }],
+        [8787, { ttlSeconds: NaN }],
+      ];
+      for (const [port, opts] of invalid) {
+        const result = session.getPreviewUrl(port, opts);
+        await expect(result).rejects.toThrow(KubikError);
+        await expect(result).rejects.toMatchObject({
+          status: 400,
+          code: "bad_request",
+        });
+      }
+      expect(getPreviewUrl).not.toHaveBeenCalled();
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("clamps standalone preview TTLs and rejects expired or closed Sessions", async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const preview = {
+      url: "https://preview.example/",
+      access: "public" as const,
+      port: 8787,
+      expiresAt: null,
+    };
+    const getPreviewUrl = vi.fn().mockResolvedValue(preview);
+    const { adapters } = makeMockRegistry({
+      blaxel: {
+        createSessionSandbox: async () => ({
+          ...makeNoopSessionSandbox(),
+          getPreviewUrl,
+        }),
+      },
+    });
+    const kubik = createKubikClient({ adapters });
+    const session = await kubik.sessions.create({
+      provider: "blaxel",
+      ttlSeconds: 7200,
+    });
+    const deadline = session.info.ttlDeadlineAt;
+    try {
+      await expect(session.getPreviewUrl(8787)).resolves.toEqual(preview);
+      expect(getPreviewUrl).toHaveBeenLastCalledWith(8787, {
+        access: "auto",
+        ttlSeconds: 900,
+        sessionExpiresAt: deadline,
+      });
+      await session.getPreviewUrl(8787, { access: "public", ttlSeconds: 1 });
+      expect(getPreviewUrl).toHaveBeenLastCalledWith(8787, {
+        access: "public",
+        ttlSeconds: 60,
+        sessionExpiresAt: deadline,
+      });
+      await session.getPreviewUrl(8787, { ttlSeconds: 9999 });
+      expect(getPreviewUrl).toHaveBeenLastCalledWith(
+        8787,
+        expect.objectContaining({ ttlSeconds: 3600 }),
+      );
+      vi.setSystemTime(deadline - 37_500);
+      await session.getPreviewUrl(8787);
+      expect(getPreviewUrl).toHaveBeenLastCalledWith(
+        8787,
+        expect.objectContaining({ ttlSeconds: 37 }),
+      );
+      vi.setSystemTime(deadline - 500);
+      await expect(session.getPreviewUrl(8787)).rejects.toMatchObject({
+        status: 409,
+        code: "conflict",
+      });
+      vi.setSystemTime(deadline + 1000);
+      await expect(session.getPreviewUrl(8787)).rejects.toMatchObject({
+        status: 409,
+        code: "conflict",
+      });
+    } finally {
+      vi.setSystemTime(now);
+      await session.close();
+    }
+    await expect(session.getPreviewUrl(8787)).rejects.toMatchObject({
+      status: 409,
+      code: "conflict",
+      message: 'Session is "closed", must be "ready"',
+    });
+    expect(getPreviewUrl).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([false, true])(
+    "maps unsupported standalone previews to 422 (adapter method present: %s)",
+    async (supportsPreview) => {
+      const sandbox = makeNoopSessionSandbox();
+      if (supportsPreview) {
+        sandbox.getPreviewUrl = async () => {
+          throw new ProviderAdapterError(
+            "boxd",
+            "setup",
+            "Boxd supports public previews only",
+            422,
+            "preview_unsupported",
+          );
+        };
+      }
+      const { adapters } = makeMockRegistry({
+        boxd: { createSessionSandbox: async () => sandbox },
+      });
+      const kubik = createKubikClient({ adapters });
+      const session = await kubik.sessions.create({ provider: "boxd" });
+      try {
+        const result = session.getPreviewUrl(8787, { access: "signed" });
+        await expect(result).rejects.toThrow(KubikError);
+        await expect(result).rejects.toMatchObject({
+          status: 422,
+          code: "preview_unsupported",
+          retryable: false,
+        });
+      } finally {
+        await session.close();
+      }
+    },
+  );
 
   it("enters standalone mode when baseUrl/apiKey are omitted and still validates partial remote options", async () => {
     const standalone = createKubikClient({ env: {} });

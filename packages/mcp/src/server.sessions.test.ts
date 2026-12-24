@@ -2,6 +2,7 @@
 import {
   createAbortError,
   KubikError as SdkKubikError,
+  type PreviewUrl,
   type SessionCreateOptions,
 } from "@kubik-dev/sdk";
 import { describe, expect, it } from "vitest";
@@ -16,6 +17,145 @@ import {
 } from "./testHelpers.js";
 
 describe("kubik-mcp server (sessions, commands, files)", () => {
+  it("returns signed and public preview URLs intact in tool results", async () => {
+    const ttlDeadlineAt = Date.now() + 3600_000;
+    const mock = makeMockKubikClient({
+      sessionGet: async (sessionId) =>
+        makeSessionDetail({
+          session: makeSessionInfo({
+            _id: sessionId,
+            selectedProvider: sessionId === "sandbox" ? "blaxel" : "boxd",
+            ttlDeadlineAt,
+          }),
+        }),
+    });
+    const { client, close } = await connectTestClient({
+      client: mock,
+      mode: "remote",
+    });
+    try {
+      const signedUrl =
+        "https://sandbox.preview.example/8787?_token=preview-fixture";
+      const before = Date.now();
+      const signed = await client.callTool({
+        name: "kubik_get_session_preview",
+        arguments: {
+          sessionId: "sandbox",
+          port: 8787,
+          access: "signed",
+          ttlSeconds: 120,
+          response_format: "json",
+        },
+      });
+      expect(signed.isError).toBeFalsy();
+      const signedPreview = signed.structuredContent as PreviewUrl;
+      expect(signedPreview).toMatchObject({
+        url: signedUrl,
+        access: "signed",
+        port: 8787,
+      });
+      expect(signedPreview.expiresAt).toBeGreaterThanOrEqual(before + 120_000);
+      expect(signedPreview.expiresAt).toBeLessThanOrEqual(Date.now() + 120_000);
+      expect(signed.content).toEqual([
+        {
+          type: "text",
+          text: JSON.stringify(signedPreview, null, 2),
+        },
+      ]);
+
+      const signedMarkdown = await client.callTool({
+        name: "kubik_get_session_preview",
+        arguments: { sessionId: "sandbox", port: 8787 },
+      });
+      expect(signedMarkdown.isError).toBeFalsy();
+      expect(signedMarkdown.content).toEqual([
+        { type: "text", text: expect.stringContaining(signedUrl) },
+      ]);
+
+      const publicUrl = "https://public-sandbox.preview.example/3000";
+      const publicPreview = await client.callTool({
+        name: "kubik_get_session_preview",
+        arguments: {
+          sessionId: "public-sandbox",
+          port: 3000,
+          access: "public",
+          response_format: "json",
+        },
+      });
+      expect(publicPreview.isError).toBeFalsy();
+      expect(publicPreview.structuredContent).toEqual({
+        url: publicUrl,
+        access: "public",
+        port: 3000,
+        expiresAt: null,
+      });
+
+      const publicMarkdown = await client.callTool({
+        name: "kubik_get_session_preview",
+        arguments: { sessionId: "public-sandbox", port: 3000 },
+      });
+      expect(publicMarkdown.isError).toBeFalsy();
+      expect(publicMarkdown.content).toEqual([
+        {
+          type: "text",
+          text: expect.stringContaining(
+            `- Access: public\n- Port: 3000\n- URL: ${publicUrl}\n- Expires: Session lifetime (no preview expiry)`,
+          ),
+        },
+      ]);
+    } finally {
+      await close();
+    }
+  });
+
+  it("formats unsupported previews and scrubs preview tokens outside successful preview responses", async () => {
+    const url = "https://preview.example/?bl_preview_token=preview-fixture";
+    const mock = makeMockKubikClient({
+      sessionGet: async () =>
+        makeSessionDetail({
+          session: makeSessionInfo({
+            ttlDeadlineAt: Date.now() + 3600_000,
+            errorMessage: url,
+          }),
+        }),
+      sessionPreview: async () => {
+        throw new SdkKubikError(
+          422,
+          "preview_unsupported",
+          `Provider refused ${url}`,
+          false,
+        );
+      },
+    });
+    const { client, close } = await connectTestClient({
+      client: mock,
+      mode: "remote",
+    });
+    try {
+      const error = await client.callTool({
+        name: "kubik_get_session_preview",
+        arguments: { sessionId: "sess_1", port: 8787, access: "signed" },
+      });
+      expect(error.isError).toBe(true);
+      expect(error.content).toEqual([
+        {
+          type: "text",
+          text: "Session preview unsupported: Provider refused https://preview.example/?bl_preview_token=[REDACTED]",
+        },
+      ]);
+
+      const session = await client.callTool({
+        name: "kubik_get_session",
+        arguments: { session_id: "sess_1", response_format: "json" },
+      });
+      expect(session.isError).toBeFalsy();
+      expect(JSON.stringify(session)).toContain("bl_preview_token=[REDACTED]");
+      expect(JSON.stringify(session)).not.toContain("preview-fixture");
+    } finally {
+      await close();
+    }
+  });
+
   it("handles full Session lifecycle, pagination, detached Session Commands, inline files, scrubbing, and cancellation", async () => {
     let seenCreateByok: unknown;
     const seenSessionCreates: SessionCreateOptions[] = [];

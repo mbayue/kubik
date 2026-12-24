@@ -16,6 +16,91 @@ import {
 } from "./testHelpers.js";
 
 describe("@kubik-dev/sdk sessions", () => {
+  it("requests a preview with optional settings and attached BYOK credentials", async () => {
+    const sessionId = "session/preview";
+    const preview = {
+      url: "https://preview.example/?_token=preview-fixture",
+      expiresAt: null,
+      access: "signed",
+      port: 8787,
+    };
+    const { fetchMock, requests } = makeFetchMock((req) =>
+      req.method === "GET"
+        ? jsonRes({
+            session: makeSessionInfo({ _id: sessionId, isByok: true }),
+          })
+        : jsonRes(preview),
+    );
+    const kubik = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "test-api-key",
+      fetch: fetchMock,
+    });
+    const session = await kubik.sessions.attach(sessionId, {
+      byok: { instaboxApiKey: "test-provider-key" },
+    });
+
+    await expect(session.getPreviewUrl(8787)).resolves.toEqual(preview);
+    await expect(
+      session.getPreviewUrl(8787, { access: "signed", ttlSeconds: 120 }),
+    ).resolves.toEqual(preview);
+    expect(requests.slice(1)).toMatchObject([
+      {
+        method: "POST",
+        url: "https://kubik.example/v1/sessions/session%2Fpreview/preview",
+        headers: { "x-kubik-instabox-key": "test-provider-key" },
+        body: { port: 8787 },
+      },
+      {
+        method: "POST",
+        body: { port: 8787, access: "signed", ttlSeconds: 120 },
+      },
+    ]);
+    expect(requests[1].body).toEqual({ port: 8787 });
+  });
+
+  it.each([
+    [400, "bad_request"],
+    [403, "forbidden"],
+    [404, "not_found"],
+    [409, "conflict"],
+    [422, "preview_unsupported"],
+  ])(
+    "surfaces preview HTTP %i as a structured KubikError",
+    async (status, code) => {
+      const details = { provider: "boxd", port: 8787 };
+      const { fetchMock } = makeFetchMock((req) =>
+        req.method === "GET"
+          ? jsonRes({ session: makeSessionInfo() })
+          : jsonRes(
+              {
+                error: {
+                  code,
+                  message: "Preview request failed",
+                  retryable: false,
+                  details,
+                },
+              },
+              status,
+            ),
+      );
+      const kubik = createKubikClient({
+        baseUrl: "https://kubik.example",
+        apiKey: "test-api-key",
+        fetch: fetchMock,
+      });
+      const session = await kubik.sessions.attach("sess_1");
+      const result = session.getPreviewUrl(8787, { access: "signed" });
+      await expect(result).rejects.toThrow(KubikError);
+      await expect(result).rejects.toMatchObject({
+        status,
+        code,
+        details,
+        retryable: false,
+      });
+    },
+  );
+
   it("supports kubik.sessions lifecycle, await using auto-close, 404/409 dispose safety, and rethrows unexpected dispose errors", async () => {
     const baseSession = makeSessionInfo({
       _id: "sess_sdk_1",
