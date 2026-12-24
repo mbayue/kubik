@@ -990,6 +990,12 @@ describe("repoGuardrails", () => {
           "#/components/schemas/SessionCommandStarted",
         );
       }
+      const planOk = doc.paths["/v1/plan"].post.responses["200"];
+      expect(planOk, "POST /v1/plan must document 200").toBeDefined();
+      expect(JSON.stringify(planOk)).toContain("#/components/schemas/Plan");
+      expect(doc.components.schemas.Plan.properties?.ok).toEqual({
+        type: "boolean",
+      });
       expect(doc.components.schemas.SessionCommandStarted.required).toEqual([
         "commandId",
         "commandNumber",
@@ -1102,6 +1108,25 @@ describe("repoGuardrails", () => {
       for (const slug of guideSlugs) {
         expect(docsMarkdownRule.test(`/docs/${slug}.md`)).toBe(true);
       }
+      // Every guide on disk must be anchored in the header rule, and the rule
+      // must not list slugs that have no file.
+      const onDiskGuides = fs
+        .readdirSync(path.join(REPO_ROOT, "public/docs"))
+        .filter((name) => name.endsWith(".md"))
+        .map((name) => name.slice(0, -".md".length))
+        .sort();
+      const anchoredGuides = [
+        ...(docsMarkdownSource?.match(/\(([^)]+)\)/)?.[1].split("|") ?? []),
+      ].sort();
+      expect(onDiskGuides).toEqual(anchoredGuides);
+      // Only the anchored alternation may own a markdown path; wildcard
+      // markdown rules such as `(.+)\\.md` or `*\\.md` are banned.
+      const markdownRuleSources = vercelConfig.headers
+        .map((rule) => rule.source)
+        .filter((source) => /\.md/.test(source));
+      expect(markdownRuleSources).toEqual([docsMarkdownSource]);
+      expect(markdownRuleSources.join("\n")).not.toMatch(/\(\.\+\)\\\.md/);
+      expect(markdownRuleSources.join("\n")).not.toMatch(/\*\\\.md/);
       for (const other of [
         "/docs/unknown.md",
         "/docs/api/extra.md",

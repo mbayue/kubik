@@ -11,11 +11,14 @@ import {
   type ProviderCredentials,
   type ProviderId,
   type ProviderRegistry,
+  type RaceCreated,
+  type RunSubmitted,
   type SandboxCreateSpec,
   type SandboxHandle,
   type SandboxProviderAdapter,
   type SandboxSize,
   type SessionCreateSpec,
+  type SessionHandle,
   type SessionSandboxHandle,
   type SizeTableEntry,
 } from "./index.js";
@@ -531,6 +534,128 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     expect(conflictingSession.status).toBe(409);
     expect(conflictingSession.code).toBe("idempotency_conflict");
     await session.close();
+  });
+
+  it.each([
+    { surface: "run" as const, idempotencyKey: "matrix-run" },
+    { surface: "race" as const, idempotencyKey: "matrix-race" },
+    { surface: "session" as const, idempotencyKey: "matrix-session" },
+  ])(
+    "standalone $surface: same require dedupes (reordered, duplicated), changed require returns 409",
+    async ({ surface, idempotencyKey }) => {
+      const { adapters } = makeMockRegistry({
+        blaxel: {
+          configured: true,
+          createSessionSandbox: async () => makeNoopSessionSandbox(),
+        },
+        instabox: { configured: true },
+      });
+      const kubik = createKubikClient({ adapters });
+      const submit = (require: Array<"ports" | "background">) => {
+        if (surface === "run") {
+          return kubik.run({
+            command: "echo 1",
+            idempotencyKey,
+            require,
+            wait: false,
+          });
+        }
+        if (surface === "race") {
+          return kubik.race({
+            command: "echo 1",
+            providers: ["blaxel", "instabox"],
+            idempotencyKey,
+            require,
+          });
+        }
+        return kubik.sessions.create({
+          provider: "blaxel",
+          idempotencyKey,
+          require,
+        });
+      };
+
+      const first = await submit(["ports"]);
+      const replay = await submit(["ports", "ports"]);
+      if (surface === "session") {
+        expect((replay as SessionHandle).id).toBe((first as SessionHandle).id);
+        await (first as SessionHandle).close();
+      } else if (surface === "race") {
+        expect((replay as RaceCreated).raceId).toBe(
+          (first as RaceCreated).raceId,
+        );
+        expect((replay as RaceCreated).deduplicated).toBe(true);
+      } else {
+        expect((replay as RunSubmitted).runId).toBe(
+          (first as RunSubmitted).runId,
+        );
+        expect((replay as RunSubmitted).deduplicated).toBe(true);
+      }
+      await expect(submit(["ports", "background"])).rejects.toMatchObject({
+        status: 409,
+        code: "idempotency_conflict",
+      });
+    },
+  );
+
+  it("shares plan() validation, combined filters and BYOK rules with POST /v1/plan", async () => {
+    const { adapters } = makeMockRegistry({
+      daytona: { configured: (creds) => Boolean(creds?.daytonaApiKey) },
+      instabox: { configured: true },
+      luxor: { configured: true },
+      blaxel: { configured: true },
+    });
+    const kubik = createKubikClient({ adapters });
+
+    for (const opts of [
+      { kind: "cluster" },
+      { provider: "nope" },
+      { size: "giant" },
+      { require: ["teleport"] },
+      { kind: "race", providers: ["blaxel"] },
+      { kind: "run", image: "oven/bun:1.2.21-debian" },
+      { kind: "session", ttlSeconds: 0 },
+    ]) {
+      await expect(
+        kubik.plan(opts as Parameters<typeof kubik.plan>[0]),
+      ).rejects.toMatchObject({ status: 400, code: "bad_request" });
+    }
+
+    await expect(
+      kubik.plan({ size: "xlarge", require: ["gpu"] }),
+    ).resolves.toMatchObject({
+      ok: false,
+      reason: "capabilities_unsupported",
+    });
+
+    await expect(
+      kubik.plan({
+        kind: "session",
+        byok: { daytonaApiKey: "dt-parity-key" },
+      }),
+    ).resolves.toMatchObject({
+      ok: true,
+      placement: { providerId: "daytona" },
+    });
+    const runWithByok = await kubik.plan({
+      kind: "run",
+      byok: { daytonaApiKey: "dt-parity-key" },
+    });
+    expect(runWithByok.ok).toBe(true);
+    expect(runWithByok.walk).not.toContainEqual(
+      expect.objectContaining({ reason: "byok_required" }),
+    );
+
+    const blaxelHourly = PROVIDER_CATALOG.find((p) => p.id === "blaxel")!
+      .sizeTable.default.hourlyUsd;
+    const session = await kubik.plan({ kind: "session", provider: "blaxel" });
+    expect(session.estimatedCostUsd).toBeCloseTo(blaxelHourly, 5);
+    const shortSession = await kubik.plan({
+      kind: "session",
+      provider: "blaxel",
+      ttlSeconds: 30,
+    });
+    expect(shortSession.estimatedCostUsd).toBeCloseTo(blaxelHourly / 60, 5);
   });
 
   it("returns 422 capabilities_unsupported (not no_eligible_provider) for combined size, image and capability filters", async () => {
