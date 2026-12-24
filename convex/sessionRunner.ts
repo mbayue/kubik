@@ -1,18 +1,25 @@
 "use node";
 
-import { ConvexError, v } from "convex/values";
+import { isProviderConfiguredWithEnv } from "@kubik-dev/sdk/providers/catalog";
+import { ConvexError, v, type Value } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internalAction, type ActionCtx } from "./_generated/server";
-import { resolveWorkspaceKey } from "./ownership";
+import { action, internalAction, type ActionCtx } from "./_generated/server";
+import { resolveOwnerId, resolveWorkspaceKey } from "./ownership";
 import {
   clampSessionTtlSeconds,
   MAX_FOREGROUND_EXEC_SECONDS,
   MAX_SESSION_TRANSFER_BYTES,
 } from "./guardrails";
 import {
+  assertHttpsPreviewUrl,
   estimateRunCostUsd,
+  parsePreviewPort,
+  previewUnsupportedError,
+  resolveSessionPreviewTtlSeconds,
+  type PreviewUrlOptions,
   ProviderAdapterError,
+  type PreviewUrl,
   type ProviderCredentials,
   type ProviderId,
   type SandboxProviderAdapter,
@@ -27,7 +34,11 @@ import {
 } from "./providers/executor";
 import { getNodeProviderAdapter } from "./providers/nodeRegistry";
 import { PROVIDER_CATALOG } from "./providers/registry";
-import { reportBackendError } from "./providers/sentry";
+import {
+  redactBackendRecord,
+  redactBackendText,
+  reportBackendError,
+} from "./providers/sentry";
 import { storeRelayBlob } from "./relayStorage";
 import {
   IMAGE_SESSION_CREATE_DEADLINE_MS,
@@ -36,6 +47,8 @@ import {
 } from "./routing/engine";
 import {
   failureClassValidator,
+  previewAccessRequestValidator,
+  previewUrlResultValidator,
   providerCredentialsArgValidator,
   providerIdValidator,
   runtimeValidator,
@@ -56,6 +69,192 @@ const MAX_CONSECUTIVE_POLL_FAILURES = 6;
 const COST_RESETTLE_DELAYS_MS = [90_000, 180_000, 360_000] as const;
 const textEncoder = new TextEncoder();
 
+function previewErrorDetails(
+  error: unknown,
+): Record<string, unknown> | undefined {
+  if (!error || typeof error !== "object" || !("details" in error)) {
+    return undefined;
+  }
+  const details = error.details;
+  if (!details || typeof details !== "object" || Array.isArray(details)) {
+    return undefined;
+  }
+  return Object.fromEntries(Object.entries(details));
+}
+
+async function runSessionPreviewUrlAction(
+  ctx: ActionCtx,
+  args: {
+    sessionId: Id<"sessions">;
+    apiKeyId?: Id<"apiKeys">;
+    ownerId?: string;
+    port: number;
+    access?: PreviewUrlOptions["access"];
+    ttlSeconds?: number;
+    credentials?: ProviderCredentials;
+  },
+): Promise<PreviewUrl> {
+  const port = parsePreviewPort(args.port);
+  if (port === null) {
+    throw new ConvexError({
+      code: "bad_request",
+      message: "port must be an integer from 1 to 65535",
+    });
+  }
+  if (
+    args.ttlSeconds !== undefined &&
+    (!Number.isFinite(args.ttlSeconds) || args.ttlSeconds <= 0)
+  ) {
+    throw new ConvexError({
+      code: "bad_request",
+      message: "ttlSeconds must be a positive finite number",
+    });
+  }
+
+  const session = await ctx.runQuery(
+    internal.sessions.internalAuthorizeSessionPreview,
+    {
+      sessionId: args.sessionId,
+      ...(args.apiKeyId ? { apiKeyId: args.apiKeyId } : {}),
+      ...(args.ownerId ? { ownerId: args.ownerId } : {}),
+    },
+  );
+  const credentials = session.isByok
+    ? { ...toProviderCredentials(args.credentials), byokOnly: true }
+    : undefined;
+  if (
+    session.isByok &&
+    !isProviderConfiguredWithEnv(session.selectedProvider, credentials, {})
+  ) {
+    throw new ConvexError({
+      code: "forbidden",
+      message: `Credentials for "${session.selectedProvider}" are required for this BYOK Session`,
+    });
+  }
+
+  const options = {
+    access: args.access ?? "auto",
+    ttlSeconds: args.ttlSeconds,
+    sessionExpiresAt: session.expiresAt,
+  } satisfies PreviewUrlOptions & { sessionExpiresAt: number };
+  const adapter = getNodeProviderAdapter(session.selectedProvider);
+  if (typeof adapter.connectSessionSandbox !== "function") {
+    throw new ConvexError({
+      code: "preview_unsupported",
+      message: `Provider "${session.selectedProvider}" does not support preview URLs`,
+    });
+  }
+
+  let handle: SessionSandboxHandle | null = null;
+  const scopeKey = args.apiKeyId
+    ? `sdk:${args.apiKeyId}`
+    : (args.ownerId ?? "shared:ui");
+  await ctx.runMutation(
+    internal.guardrails.internalConsumeSessionPreviewRateLimit,
+    { scopeKey },
+  );
+  try {
+    resolveSessionPreviewTtlSeconds(session.selectedProvider, options);
+    handle = await adapter.connectSessionSandbox(
+      session.providerRef,
+      credentials,
+    );
+    if (typeof handle.getPreviewUrl !== "function") {
+      throw previewUnsupportedError(
+        session.selectedProvider,
+        `Provider "${session.selectedProvider}" does not support preview URLs`,
+      );
+    }
+    const adapterOptions = {
+      access: options.access,
+      ttlSeconds: resolveSessionPreviewTtlSeconds(
+        session.selectedProvider,
+        options,
+      ),
+      sessionExpiresAt: options.sessionExpiresAt,
+    } satisfies Parameters<NonNullable<typeof handle.getPreviewUrl>>[1];
+    const preview = await handle.getPreviewUrl(port, adapterOptions);
+    assertHttpsPreviewUrl(session.selectedProvider, preview.url);
+    return preview;
+  } catch (error) {
+    if (!(error instanceof ProviderAdapterError)) {
+      throw new ConvexError({
+        code: "internal_error",
+        message: "Failed to create preview URL on Provider",
+      });
+    }
+    const message = redactBackendText(error.message, credentials);
+    if (error.code === "session_expired") {
+      throw new ConvexError({ code: "conflict", message });
+    }
+    if (error.code === "preview_unsupported") {
+      const details = previewErrorDetails(error);
+      throw new ConvexError({
+        code: "preview_unsupported",
+        message,
+        ...(details
+          ? { details: redactBackendRecord(details, credentials) as Value }
+          : {}),
+      });
+    }
+    if (error.status === 404) {
+      throw new ConvexError({ code: "not_found", message });
+    }
+    if (error.failureClass === "setup") {
+      throw new ConvexError({ code: "provider_setup_error", message });
+    }
+    throw new ConvexError({
+      code: "provider_infra_error",
+      message,
+      ...(error.status !== undefined ? { status: error.status } : {}),
+    });
+  } finally {
+    try {
+      await handle?.dispose?.();
+    } catch {
+      // Cleanup errors must not replace the result or expose Provider data.
+    }
+  }
+}
+
+export const internalGetSessionPreviewUrl = internalAction({
+  args: {
+    sessionId: v.id("sessions"),
+    apiKeyId: v.optional(v.id("apiKeys")),
+    ownerId: v.optional(v.string()),
+    port: v.number(),
+    access: v.optional(previewAccessRequestValidator),
+    ttlSeconds: v.optional(v.number()),
+    credentials: v.optional(providerCredentialsArgValidator),
+  },
+  returns: previewUrlResultValidator,
+  handler: async (ctx, args) => {
+    return await runSessionPreviewUrlAction(ctx, args);
+  },
+});
+
+export const getSessionPreviewUrl = action({
+  args: {
+    sessionId: v.id("sessions"),
+    port: v.number(),
+    access: v.optional(previewAccessRequestValidator),
+    ttlSeconds: v.optional(v.number()),
+    ownerSecret: v.optional(v.string()),
+    credentials: v.optional(providerCredentialsArgValidator),
+  },
+  returns: previewUrlResultValidator,
+  handler: async (ctx, args): Promise<PreviewUrl> => {
+    const ownerId = await resolveOwnerId(ctx, args.ownerSecret);
+    return await runSessionPreviewUrlAction(ctx, {
+      sessionId: args.sessionId,
+      port: args.port,
+      access: args.access,
+      ttlSeconds: args.ttlSeconds,
+      ownerId: ownerId ?? undefined,
+      credentials: args.credentials,
+    });
+  },
+});
 export function nextAdaptivePollIntervalMs(
   previousIntervalMs: number,
   hadOutput: boolean,

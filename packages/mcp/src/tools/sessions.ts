@@ -21,12 +21,14 @@ import {
   formatSessionDetailResult,
   formatSessionExecResult,
   formatSessionListMarkdown,
+  formatSessionPreviewResult,
   formatSessionRenewMarkdown,
   paginateAndBoundList,
 } from "../formatting.js";
 import { createProgressReporter } from "../progress.js";
 import {
   IdempotencyKeySchema,
+  PreviewAccessRequestSchema,
   ProviderIdSchema,
   ResponseFormatSchema,
   RoutingPolicySchema,
@@ -77,7 +79,7 @@ async function attachSession(
 }
 
 /**
- * Register all 11 Session lifecycle, foreground `exec`, detached `Session Command`,
+ * Register all 12 Session lifecycle, preview, foreground `exec`, detached `Session Command`,
  * and inline file tools on an McpServer instance.
  */
 export function registerSessionTools(
@@ -275,6 +277,44 @@ Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portabl
           response_format,
           deps.knownSecrets,
         );
+      }),
+  );
+
+  server.registerTool(
+    "kubik_get_session_preview",
+    {
+      title: "Get Kubik Session Preview URL",
+      description:
+        "Get a headerless HTTPS URL for a listening port on a ready Session. Auto prefers signed access when supported and otherwise uses public access. Anyone with a signed URL can use it while valid. Public access on Daytona makes the whole sandbox public.",
+      inputSchema: z.strictObject({
+        sessionId: z.string().min(1).describe("Active ready Session ID"),
+        port: z.number().int().min(1).max(65535).describe("Listening port"),
+        access: PreviewAccessRequestSchema.optional(),
+        ttlSeconds: z
+          .number()
+          .positive()
+          .optional()
+          .describe(
+            "Requested preview TTL in seconds where supported (default 900, capped by the remaining Session lifetime)",
+          ),
+        response_format: ResponseFormatSchema,
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    async ({ sessionId, port, access, ttlSeconds, response_format }, ctx) =>
+      executeTool(deps.knownSecrets, async () => {
+        const session = await attachSession(deps, sessionId, ctx.mcpReq.signal);
+        const preview = await session.getPreviewUrl(port, {
+          ...(access !== undefined ? { access } : {}),
+          ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
+          signal: ctx.mcpReq.signal,
+        });
+        return formatSessionPreviewResult(preview, response_format);
       }),
   );
 

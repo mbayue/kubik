@@ -4,6 +4,7 @@ import type {
   RaceCreated,
   RaceDetail,
   Plan,
+  PreviewUrl,
   RoutePreview,
   RunDetail,
   RunLogEntry,
@@ -770,6 +771,31 @@ export function formatSessionRenewMarkdown(res: SessionRenewResult): string {
     `- Provider TTL extended: ${res.providerRenewed}`,
     ...(res.note ? [`- Note: ${res.note}`] : []),
   ].join("\n");
+}
+
+/** Return the preview URL intact only in the dedicated preview tool response. */
+export function formatSessionPreviewResult(
+  { url, access, port, expiresAt }: PreviewUrl,
+  format: ResponseFormat,
+): FormattedToolResult {
+  const payload = { url, access, port, expiresAt };
+  const text =
+    format === "json"
+      ? JSON.stringify(payload, null, 2)
+      : [
+          "## Session preview URL",
+          `- Access: ${access}`,
+          `- Port: ${port}`,
+          `- URL: ${url}`,
+          `- Expires: ${expiresAt === null ? "Session lifetime (no preview expiry)" : new Date(expiresAt).toISOString()}`,
+        ].join("\n");
+  if (text.length > CHARACTER_LIMIT) {
+    throw new Error("Session preview URL exceeds the tool response limit.");
+  }
+  return {
+    content: [{ type: "text", text }],
+    ...(format === "json" ? { structuredContent: payload } : {}),
+  };
 }
 
 /** Format Session close or kill result as Markdown. */

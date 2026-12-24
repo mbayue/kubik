@@ -236,7 +236,7 @@ Kubik ships zero simulators in production code: every run and session executes o
 | blaxel | @blaxel/core | small to medium | $0.0830/hr (allocated) | ports, background |
 | instabox | @insforge/instabox-sdk | small to large | $0.0340/hr (allocated) | ports, pause, background, gpu |
 | boxd | @boxd-sh/sdk | small to xlarge | $0.2060/hr (active-cpu) | ports, pause, background |
-| luxor | @luxorai/sandbox | small to xlarge | $0.0666/hr (allocated) | pause, background |
+| luxor | @luxorai/sandbox | small to xlarge | $0.0666/hr (allocated) | ports, pause, background |
 
 Every Run, Race and Session can request a minimum Sandbox Size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). Each Provider's size table lists the vCPU, memory and hourly price it gives at each size, and routing uses only Providers that meet the request. Without a size, a Provider uses its default entry. GET /v1/providers returns each Provider's sizeTable and imageKind (oci, provider-template or none).
 
@@ -273,7 +273,17 @@ Pass stateless BYOK headers on HTTP API requests directly or via the byok option
 - **Blaxel:** Resets SDK credential state on dispose and wraps credential mutations inside try/finally.
 - **InstaBox:** Runs machines as uid=1000(user) with home /data/home and world-writable /tmp. Prefer /tmp/... over /workspace/... for portable scripts.
 - **Boxd:** Uses machines.fs binary transfers and POSIX-safe base64 shell piping for archive packing, checking remote file sizes prior to transfer.
-- **Luxor:** Uses @luxorai/sandbox with an explicit key and baseUrl, sizes from small to xlarge with inbound disabled, user tenki for /tmp file access, and session.close() on every end path. Shared key LUXOR_API_KEY; per-request key X-Kubik-Luxor-Key.
+- **Luxor:** Uses @luxorai/sandbox with an explicit key and baseUrl, sizes from small to xlarge, user tenki for /tmp file access, and session.close() on every end path. Sessions enable inbound traffic for public Preview URLs. Runs keep inbound disabled. Existing Sessions with inbound disabled return 422 preview_unsupported. Shared key LUXOR_API_KEY; per-request key X-Kubik-Luxor-Key.
+
+## Provider behavior for Preview URLs
+
+The Kubik HTTP API sends Cache-Control: no-store on 200 preview responses.
+
+- **Daytona:** Auto uses signed access. Explicit public access enables public access across the entire sandbox.
+- **Blaxel:** Auto uses signed access. Private and public ports use distinct Preview URLs. The signed expiry comes from the Provider.
+- **InstaBox:** Auto uses signed access and rotates the port token with rotateToken: true, invalidating earlier signed links for that port. A signed link returns a 303 redirect with a cookie. Browsers handle it automatically. Programmatic clients must retain the cookie across the redirect. Ports below 1024 and reserved desktop or Orca control ports return 422 preview_unsupported.
+- **Boxd:** Preview URLs are public. After creation, proxy DNS can take about 18 seconds to resolve.
+- **Luxor:** Preview URLs are public and have native expiry. The ports capability is available on newly created Sessions.
 
 ## Run Explanations
 
@@ -308,6 +318,14 @@ Sessions follow queued -> booting -> ready -> closing -> closed | killed | timed
 | Foreground exec cap | 300s (MAX_FOREGROUND_EXEC_SECONDS) | Use detached startCommand for longer Session Commands |
 | Concurrent detached commands | 4 active commands per Session | 5th concurrent start returns 429 concurrency_limit |
 
+## Preview URLs for listening ports
+
+Start a server inside a ready Session and request its listening port with session.getPreviewUrl(port), POST /v1/sessions/:id/preview, or kubik_get_session_preview. In Mission Control, the Session owner can get, open and copy the link. For BYOK Sessions, load the matching Provider credentials. The console clears the link when you switch Sessions or the Session leaves ready.
+
+Auto returns signed access on Daytona, Blaxel and InstaBox, and public access on Luxor and Boxd. Anyone with a signed link can use it while valid. Public links require no token. Explicit signed access fails with 422 preview_unsupported on public-only Providers. Explicit public access on Daytona makes the whole sandbox public.
+
+For links with native expiry, ttlSeconds defaults to 900, is clamped to 60 to 3600, and is capped by the time left on the Session, even when fewer than 60 seconds remain. expiresAt is epoch milliseconds or null for a Session-lifetime link. Closing or killing the Session removes its previews. HTTP 200 preview responses send Cache-Control: no-store. InstaBox signed requests rotate the port token with rotateToken: true, invalidating earlier signed links for that port. The 303 redirect requires clients to retain the cookie. Boxd proxy DNS can take about 18 seconds to resolve.
+
 ## Adaptive detached command polling
 
 Convex Node actions have a 25-minute runtime ceiling and burn action compute per second, so 1h+ dev servers, test suites, or model builds should not block in one action. Instead, POST /v1/sessions/:id/commands launches the process detached inside the provider sandbox and schedules short adaptive poll ticks (2s while output flows, stepping back to 5s and 10s while idle) that stream incremental stdout/stderr into sessionLogs and pack oversized output chunks safely.
@@ -332,7 +350,7 @@ POST /v1/sessions/:id/renew updates both remote provider TTLs (where supported, 
 
 # HTTP API reference
 
-Complete reference for all 22 /v1/* HTTP endpoints, Bearer key scopes, ownership enforcement, and KubikError JSON envelopes.
+Complete reference for all 23 /v1/* HTTP endpoints, Bearer key scopes, ownership enforcement, and KubikError JSON envelopes.
 
 Guide 05 (Core platform). Canonical page: https://kubik.my.id/docs/api
 
@@ -383,6 +401,7 @@ POST /v1/plan takes the same inputs as a create and answers without creating any
 | POST | `/v1/sessions` | sessions (or sessions:demo + BYOK) | Provision and wait for a stateful Session sandbox, tracking TTL lease and initial state. An optional size and an optional Custom Image (image) are fixed for the Session's whole life, and an optional require lists capabilities every routed Provider must offer. | Header: Idempotency-Key? · Body: { provider?, policy?, size?, image?, require?, ttlSeconds?, visibility? } |
 | GET | `/v1/sessions` | sessions \| sessions:demo | List Sessions belonging to the authenticated apiKeyId (supports ?limit=N, default 25, max 100). |  |
 | GET | `/v1/sessions/:id` | sessions \| sessions:demo | Get Session detail, active commands, Leases, and ordered logs (?afterSeq=N). |  |
+| POST | `/v1/sessions/:id/preview` | sessions \| sessions:demo | Return 200 with { url, expiresAt, access, port } for a listening port on a ready Session. Requires the owning API key and matching BYOK headers for BYOK Sessions. Sends Cache-Control: no-store. | Body: { port, access?, ttlSeconds? }. Port must be an integer from 1 to 65535. Auto prefers signed access and uses public access on Luxor and Boxd. Explicit signed access fails with 422 preview_unsupported when unavailable. The limit is 20 preview requests per minute per API key. HTTP 429 rate_limited includes details.retryAfterMs. |
 | POST | `/v1/sessions/:id/renew` | sessions \| sessions:demo | Extend TTL from now up to HARD_SESSION_MAX_TTL_SECONDS (86400s from createdAt). | Body: { ttlSeconds } |
 | POST | `/v1/sessions/:id/close` | sessions \| sessions:demo | Gracefully tear down the sandbox, settle final USD usage, and release the Sandbox Lease. |  |
 | POST | `/v1/sessions/:id/kill` | sessions \| sessions:demo | Force-kill the sandbox and cancel active leases (guarded against close-during-boot races). |  |
@@ -406,7 +425,7 @@ These guides are also published as plain files so coding agents can read them wi
 | /llms.txt | Short index of every guide and the core endpoints |
 | /llms-full.txt | All guides concatenated as Markdown |
 | /docs/<slug>.md | One guide as Markdown (quickstart, routing, providers, sessions, api, sdk, mcp, security) |
-| /openapi.json | OpenAPI 3.1 description of every /v1/* route, including POST /v1/plan and require, Bearer auth, the X-Kubik-<Id>-Key BYOK headers and Idempotency-Key |
+| /openapi.json | OpenAPI 3.1 description of all 23 /v1/* routes, including Plan and Session Preview URLs, Bearer auth, the X-Kubik-<Id>-Key BYOK headers and Idempotency-Key |
 
 ## Uniform error envelope & status codes
 
@@ -440,6 +459,7 @@ These guides are also published as plain files so coding agents can read them wi
 | 422 | size_unsupported | false | No provider can meet the requested size; details lists { size, providers: [{ id, sizes }] } |
 | 422 | image_unsupported | false | No configured provider takes custom images, or the pinned Provider does not; details lists { image, providers } with the oci Providers |
 | 422 | capabilities_unsupported | false | No configured provider offers every capability in require, or the pinned Provider does not; details lists { require, providers: [{ id, capabilities }] } |
+| 422 | preview_unsupported | false | The Provider cannot expose the requested port or access mode, or its policy refuses exposure |
 | 429 | rate_limited / concurrency_limit / budget_exceeded | true / false | Quota, concurrency, or budget limit hit; budget_exceeded also covers a shared-key Session's worst-case cost; inspect retryAfterMs |
 | 422 | provider_setup_error | false | Upstream provider rejected setup/auth configuration, or a Custom Image is missing required tools or failed verification |
 | 503 | all_providers_failed | true | All candidate providers failed during failover |
@@ -612,6 +632,22 @@ const finished = await cmd.wait({
 });
 console.log("Completed status:", finished.command.status);
 ```
+
+## Get a Session Preview URL
+
+On a ready Session, session.getPreviewUrl(port, options?) exposes a listening port in both Remote and Standalone mode. It returns a PreviewUrl with url, access, port and expiresAt (epoch milliseconds or null for the Session lifetime). Remote mode sends the owning API key and the Session handle's BYOK credentials when applicable.
+
+**Request signed access for a server listening on port 3000**
+
+```
+const preview = await session.getPreviewUrl(3000, {
+  access: "signed",
+  ttlSeconds: 300,
+});
+// Open preview.url in a browser. Treat signed URLs as credentials.
+```
+
+Auto prefers signed access and uses public access on Boxd and Luxor. Use explicit signed access to require a token; unsupported access or ports return KubikError with code preview_unsupported (422). Explicit public access on Daytona makes the entire sandbox public. InstaBox signed links need cookies across the 303 redirect, and Boxd proxy DNS can take about 18 seconds to resolve.
 
 ## Retries, AbortSignal & KubikError
 
@@ -825,18 +861,19 @@ npx cf deploy
 
 ## Tools, Resources, and Prompts
 
-**19 MCP tools exposed by kubik-mcp-server**
+**20 MCP tools exposed by kubik-mcp-server**
 
 | Category | Tools | Highlights |
 | --- | --- | --- |
 | Providers & Routing (3) | kubik_list_providers, kubik_route_preview, kubik_plan | Inspect health, default and per-Sandbox-Size pricing, size tables, Cooldown state, compute a read-only Route Preview for an optional size, and plan whether a Run, Race or Session can be placed (with require, size, image and TTL) without creating anything |
 | Ephemeral Runs (3) | kubik_create_run, kubik_get_run, kubik_kill_run | Routed single-command Runs with optional size, progress streaming, after_seq log pagination, and kill |
 | Parallel Races (2) | kubik_create_race, kubik_get_race | Simultaneous 2-to-4 Provider Races with optional size for every lane, comparing boot, command time, and USD cost |
-| Sessions & Commands (9) | kubik_create_session, kubik_list_sessions, kubik_get_session, kubik_renew_session_ttl, kubik_close_session, kubik_exec_session, kubik_start_session_command, kubik_get_session_command, kubik_kill_session_command | Stateful Sessions with optional size, <= 300s foreground exec, detached Session Commands, TTL renewal (default max 14400s, hard ceiling 86400s), and settlement |
+| Sessions & Commands (10) | kubik_create_session, kubik_list_sessions, kubik_get_session, kubik_get_session_preview, kubik_renew_session_ttl, kubik_close_session, kubik_exec_session, kubik_start_session_command, kubik_get_session_command, kubik_kill_session_command | Stateful Sessions with optional size, Preview URLs, <= 300s foreground exec, detached Session Commands, TTL renewal (default max 14400s, hard ceiling 86400s), and settlement |
 | Inline Files (2) | kubik_write_session_file, kubik_read_session_file | Inline UTF-8 or base64 single-file read/write under /tmp/... (<= 1 MiB decoded write limit) |
 
 - **Sandbox Size:** kubik_create_run, kubik_create_race, kubik_create_session and kubik_route_preview accept an optional size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). A size is a minimum; results include the size and resources given, and kubik_list_providers shows each Provider's sizes and prices.
 - **Required capabilities:** kubik_create_run, kubik_create_race, kubik_create_session and kubik_plan accept an optional require array of capabilities (ports, pause, background, gpu, fault-injection, custom-image). Providers missing any are skipped; if none qualify the tool reports Capabilities unsupported with the capabilities each Provider offers. Call kubik_plan first to see why each Provider was eligible or skipped.
+- **Preview URLs:** kubik_get_session_preview takes sessionId, port (1 to 65535), optional access and optional ttlSeconds. Auto prefers signed links and uses public links on Luxor and Boxd. Explicit signed access on those Providers returns 422 preview_unsupported. The tool returns the HTTPS URL, access mode and expiry (or Session lifetime). Treat signed URLs as credentials. InstaBox signed links need cookies across the redirect. Boxd proxy DNS can take about 18 seconds to resolve.
 - **4 read-only JSON Resources:** Read kubik://providers, kubik://runs/{runId}, kubik://races/{raceId}, and kubik://sessions/{sessionId} with automatic secret scrubbing.
 - **2 workflow Prompts:** Use kubik_race_and_recommend (with runtime autocompletion) to compare Providers and recommend a Routing Policy, or kubik_debug_in_session (with Provider autocompletion) to iterate under /tmp/... and close cleanly.
 

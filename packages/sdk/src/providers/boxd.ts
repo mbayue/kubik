@@ -1,6 +1,12 @@
 import {
+  assertHttpsPreviewUrl,
   assertRemoteByteCountWithinLimit,
   IMAGE_SESSION_CREATE_DEADLINE_MS,
+  assertPreviewPort,
+  isPreviewAbortError,
+  throwIfPreviewAborted,
+  previewUnsupportedError,
+  type AdapterPreviewUrlOptions,
   ProviderAdapterError,
   reclassifySizeRejection,
   type DetachedPollOptions,
@@ -8,6 +14,7 @@ import {
   type DetachedStartResult,
   type ExecOptions,
   type ExecResult,
+  type PreviewUrl,
   type ProviderCredentials,
   type ProviderDescriptor,
   type ProviderUsageSummary,
@@ -70,8 +77,50 @@ export interface BoxdExecStreamLike {
   close(): void;
 }
 
+export type BoxdProxyAuthSetting = "on" | "off" | "inherit";
+
+export interface BoxdCreatedProxyLike {
+  name: string;
+  port: number;
+  auth: boolean;
+  authSetting: BoxdProxyAuthSetting;
+}
+
+export interface BoxdProxyLike {
+  name: string | null;
+  machineId: string;
+  machineName: string;
+  domain: string;
+  port: number;
+  portMode: "locked" | "auto";
+  isDefault: boolean;
+  auth: boolean;
+  authSetting: BoxdProxyAuthSetting;
+}
+
+export interface BoxdProxiesLike {
+  create(
+    machine: string,
+    name: string,
+    port: number,
+    opts?: { auth?: BoxdProxyAuthSetting },
+  ): Promise<BoxdCreatedProxyLike>;
+  list(machine: string): Promise<BoxdProxyLike[]>;
+  setPort?(
+    machine: string,
+    port: number,
+    params?: { name?: string },
+  ): Promise<void>;
+  setAuth?(
+    machine: string,
+    auth: BoxdProxyAuthSetting,
+    params?: { name?: string },
+  ): Promise<unknown>;
+}
+
 export interface BoxdClientLike {
   machines: {
+    proxies?: BoxdProxiesLike;
     create(params: {
       name?: string;
       image?: string;
@@ -235,7 +284,20 @@ function isBoxdNotFound(err: unknown): boolean {
   );
 }
 
+function isBoxdConflict(err: unknown): boolean {
+  const { name, grpcCode, httpStatus, reason } = extractBoxdErrorFields(err);
+  return (
+    name === "ConflictError" ||
+    name === "AlreadyExistsError" ||
+    grpcCode === 6 ||
+    httpStatus === 409 ||
+    reason === "already_exists" ||
+    reason === "conflict"
+  );
+}
+
 export function classifyBoxdError(err: unknown): ProviderAdapterError {
+  if (isPreviewAbortError(err)) throw err;
   if (err instanceof ProviderAdapterError) {
     return err;
   }
@@ -896,6 +958,94 @@ function buildBoxdSessionHandle(
         runningSeconds: report.seconds?.running,
         currency: report.currency,
       };
+    },
+
+    async getPreviewUrl(
+      port: number,
+      opts?: AdapterPreviewUrlOptions,
+    ): Promise<PreviewUrl> {
+      throwIfPreviewAborted(opts?.signal);
+      const validPort = assertPreviewPort("boxd", port);
+      const access = opts?.access ?? "auto";
+      if (access === "signed") {
+        throw previewUnsupportedError(
+          "boxd",
+          "Boxd preview URLs are public-only; signed access is unsupported",
+        );
+      }
+      const proxies = client.machines.proxies;
+      if (!proxies) {
+        throw previewUnsupportedError(
+          "boxd",
+          "Boxd SDK proxies API is unavailable",
+        );
+      }
+      const name = `kubik-p-${validPort}`;
+      try {
+        const proxiesOnMachine = await proxies.list(machineId);
+        throwIfPreviewAborted(opts?.signal);
+        const existing = proxiesOnMachine.find((proxy) => proxy.name === name);
+        if (existing) {
+          if (existing.port !== validPort || existing.portMode !== "locked") {
+            if (typeof proxies.setPort !== "function") {
+              throw previewUnsupportedError(
+                "boxd",
+                "Boxd proxy setPort API is unavailable",
+              );
+            }
+            throwIfPreviewAborted(opts?.signal);
+            await proxies.setPort(machineId, validPort, { name });
+          }
+          if (existing.authSetting !== "off") {
+            if (typeof proxies.setAuth !== "function") {
+              throw previewUnsupportedError(
+                "boxd",
+                "Boxd proxy setAuth API is unavailable",
+              );
+            }
+            throwIfPreviewAborted(opts?.signal);
+            await proxies.setAuth(machineId, "off", { name });
+          }
+        } else {
+          try {
+            throwIfPreviewAborted(opts?.signal);
+            await proxies.create(machineId, name, validPort, { auth: "off" });
+          } catch (error) {
+            if (!isBoxdConflict(error)) throw error;
+          }
+        }
+        throwIfPreviewAborted(opts?.signal);
+        const listed = await proxies.list(machineId);
+        const resolved = listed.find((proxy) => proxy.name === name);
+        const domain = resolved?.domain?.trim();
+        if (!resolved || !domain) {
+          throw new ProviderAdapterError(
+            "boxd",
+            "infra",
+            "Boxd proxy domain is unavailable",
+            502,
+          );
+        }
+        const isBareHost = /^(?:[^\s:/?#\\@]+|\[[^\]]+\])(?::\d+)?$/.test(
+          domain,
+        );
+        const url = assertHttpsPreviewUrl(
+          "boxd",
+          isBareHost ? `https://${domain}` : domain,
+        );
+        return {
+          url,
+          expiresAt: null,
+          access: "public",
+          port: validPort,
+        };
+      } catch (error) {
+        const classified = classifyBoxdError(error);
+        if (classified.status === 422 || classified.status === 501) {
+          throw previewUnsupportedError("boxd", classified.message);
+        }
+        throw classified;
+      }
     },
 
     async kill(): Promise<void> {

@@ -1,6 +1,7 @@
 import * as z from "zod/v4";
 import {
   CAPABILITIES,
+  PREVIEW_ACCESS_REQUESTS,
   PROVIDER_IDS,
   ROUTING_POLICIES,
   RUNTIMES,
@@ -57,6 +58,13 @@ export const VisibilitySchema = z
   .enum(VISIBILITIES)
   .describe(
     "Resource visibility: 'private' (caller only) or 'public' (read-only showcase)",
+  );
+
+/** Requested access for a Session preview URL. */
+export const PreviewAccessRequestSchema = z
+  .enum(PREVIEW_ACCESS_REQUESTS)
+  .describe(
+    "Preview access: auto (default), public, or signed. Explicit signed access requires Provider support.",
   );
 
 /** Tool response format schema. */

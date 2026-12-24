@@ -11,8 +11,13 @@ import {
   type PollConfig,
 } from "../polling.js";
 import {
+  assertHttpsPreviewUrl,
   estimateRunCostUsd,
+  isPreviewAbortError,
+  parsePreviewPort,
   ProviderAdapterError,
+  redactPreviewErrorText,
+  resolveSessionPreviewTtlSeconds,
   type FailureClass,
   type ProviderCredentials,
   type ProviderId,
@@ -86,22 +91,19 @@ async function raceWithAbort<T>(
   promise: Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
-  throwIfAborted(signal);
   if (!signal) {
     return await promise;
   }
-  promise.catch(() => {});
   let onAbort: (() => void) | undefined;
   const abortPromise = new Promise<never>((_resolve, reject) => {
     onAbort = () => reject(createAbortError());
     signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort();
   });
   try {
     return await Promise.race([promise, abortPromise]);
   } finally {
-    if (onAbort) {
-      signal.removeEventListener("abort", onAbort);
-    }
+    if (onAbort) signal.removeEventListener("abort", onAbort);
   }
 }
 
@@ -964,6 +966,109 @@ export function createStandaloneSessionsNamespace(
       },
 
       files,
+
+      async getPreviewUrl(port, opts) {
+        throwIfAborted(opts?.signal);
+        const parsedPort = parsePreviewPort(port);
+        if (parsedPort === null) {
+          throw new KubikError(
+            400,
+            "bad_request",
+            "port must be an integer from 1 to 65535",
+            false,
+          );
+        }
+        const { access, ttlSeconds } = opts ?? {};
+        if (
+          access !== undefined &&
+          access !== "auto" &&
+          access !== "public" &&
+          access !== "signed"
+        ) {
+          throw new KubikError(
+            400,
+            "bad_request",
+            'access must be "auto", "public" or "signed"',
+            false,
+          );
+        }
+        if (
+          ttlSeconds !== undefined &&
+          (!Number.isFinite(ttlSeconds) || ttlSeconds <= 0)
+        ) {
+          throw new KubikError(
+            400,
+            "bad_request",
+            "ttlSeconds must be a positive finite number",
+            false,
+          );
+        }
+
+        const { sandbox, providerId } = requireReadySession(stored);
+        const options = {
+          access: access ?? "auto",
+          ttlSeconds,
+          sessionExpiresAt: stored.info.ttlDeadlineAt,
+        } as const;
+        try {
+          const previewTtlSeconds = resolveSessionPreviewTtlSeconds(
+            providerId,
+            options,
+          );
+          if (!sandbox.getPreviewUrl) {
+            throw new KubikError(
+              422,
+              "preview_unsupported",
+              `Provider "${providerId}" does not support preview URLs`,
+              false,
+            );
+          }
+          const preview = await raceWithAbort(
+            sandbox.getPreviewUrl(parsedPort, {
+              ...options,
+              ttlSeconds: previewTtlSeconds,
+              ...(opts?.signal ? { signal: opts.signal } : {}),
+            }),
+            opts?.signal,
+          );
+          assertHttpsPreviewUrl(providerId, preview.url);
+          return preview;
+        } catch (error) {
+          if (
+            opts?.signal?.aborted ||
+            isAbortError(error) ||
+            isPreviewAbortError(error)
+          ) {
+            throw createAbortError();
+          }
+          if (error instanceof ProviderAdapterError) {
+            if (error.code === "preview_unsupported") {
+              throw new KubikError(
+                422,
+                error.code,
+                redactPreviewErrorText(error.message),
+              );
+            }
+            if (error.code === "session_expired") {
+              throw new KubikError(
+                409,
+                "conflict",
+                redactPreviewErrorText(error.message),
+              );
+            }
+          }
+          const failure = toKubikError(error);
+          const message = redactPreviewErrorText(failure.message);
+          if (message === failure.message) throw failure;
+          throw new KubikError(
+            failure.status,
+            failure.code,
+            message,
+            failure.retryable,
+            failure.details,
+          );
+        }
+      },
 
       async renewTtl(
         ttlSeconds: number,

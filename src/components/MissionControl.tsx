@@ -7,6 +7,8 @@ import {
 } from "react";
 import { PlayIcon } from "lucide-react";
 import { useAction, useConvex, useMutation, useQuery } from "convex/react";
+import { ConvexError } from "convex/values";
+import type { FunctionReturnType } from "convex/server";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import {
@@ -18,8 +20,10 @@ import {
 } from "@/components/AsyncStates";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
+  type ByokProviderId,
   getActiveByokProviders,
   type SessionByokCredentials,
 } from "@/lib/byok";
@@ -67,6 +71,7 @@ import {
   parseConsoleSearch,
   resolveSelection,
 } from "@/lib/urlState";
+import { useCopyFeedback } from "@/lib/useCopyFeedback";
 import { useIdLookup } from "@/lib/useIdLookup";
 import { useStableQuery } from "@/lib/useStableQuery";
 import { KillButton } from "./KillButton";
@@ -82,9 +87,224 @@ export interface MissionControlProps {
   onOpenByok: () => void;
 }
 
+type SessionPreview = FunctionReturnType<
+  typeof api.sessionRunner.getSessionPreviewUrl
+>;
+type PreviewAccessMode = "auto" | SessionPreview["access"];
+
+function PreviewUrlResult({ preview }: { preview: SessionPreview }) {
+  const nowMs = useSyncExternalStore(subscribeSecondTick, getSecondTickNow);
+  const expired = preview.expiresAt !== null && nowMs >= preview.expiresAt;
+  const { copy, copiedKey, copyError } = useCopyFeedback({
+    errorMessage:
+      "Clipboard access unavailable. Copy the address from the preview link's menu.",
+  });
+  const expiryText =
+    preview.expiresAt === null ? null : formatExactTime(preview.expiresAt);
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+      {expired ? (
+        <span role="status" className="text-sm text-[var(--core-mute)]">
+          Preview URL expired
+        </span>
+      ) : (
+        <a
+          className="inline-flex min-h-11 min-w-0 items-center break-all text-sm font-medium text-[var(--core-accent)] underline underline-offset-4 sm:min-h-9"
+          href={preview.url}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          Open preview on port {preview.port}
+        </a>
+      )}
+      <Badge variant="outline">{preview.access}</Badge>
+      <span className="text-[13px] text-[var(--core-mute)]">
+        {preview.expiresAt === null ? (
+          "Session lifetime"
+        ) : expired ? (
+          `Expired ${expiryText}`
+        ) : (
+          <>
+            <span className="sr-only">Preview URL expires at {expiryText}</span>
+            <time
+              aria-hidden="true"
+              dateTime={new Date(preview.expiresAt).toISOString()}
+            >
+              Expires {expiryText}
+            </time>
+          </>
+        )}
+      </span>
+      <button
+        className="core-btn-secondary"
+        data-size="sm"
+        type="button"
+        disabled={expired}
+        onClick={() => void copy("preview", preview.url)}
+      >
+        {copiedKey ? "Copied" : "Copy URL"}
+      </button>
+      {copyError && (
+        <p role="status" className="basis-full text-sm">
+          {copyError}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function SessionPreviewControl({
+  sessionId,
+  provider,
+  ownerSecret,
+  credentials,
+}: {
+  sessionId: Id<"sessions">;
+  provider: ByokProviderId;
+  ownerSecret: string;
+  credentials?: SessionByokCredentials;
+}) {
+  const getPreview = useAction(api.sessionRunner.getSessionPreviewUrl);
+  const [port, setPort] = useState("3000");
+  const [access, setAccess] = useState<PreviewAccessMode>("auto");
+  const [pending, setPending] = useState(false);
+  const [preview, setPreview] = useState<SessionPreview | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const missingByok =
+    credentials !== undefined &&
+    !getActiveByokProviders(credentials).includes(provider);
+
+  async function requestPreview() {
+    const portNumber = Number(port);
+    if (
+      pending ||
+      missingByok ||
+      !Number.isInteger(portNumber) ||
+      portNumber < 1 ||
+      portNumber > 65535
+    )
+      return;
+    setPending(true);
+    setPreview(null);
+    setError(null);
+    try {
+      const result = await getPreview({
+        sessionId,
+        ownerSecret,
+        port: portNumber,
+        access,
+        ...(credentials ? { credentials } : {}),
+      });
+      if (
+        !URL.canParse(result.url) ||
+        new URL(result.url).protocol !== "https:"
+      ) {
+        setError("The Provider did not return an HTTPS preview URL.");
+        return;
+      }
+      setPreview(result);
+    } catch (error) {
+      const data: unknown = error instanceof ConvexError ? error.data : null;
+      setError(
+        typeof data === "object" &&
+          data !== null &&
+          "message" in data &&
+          typeof data.message === "string"
+          ? data.message
+          : "Could not get a preview URL.",
+      );
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <section className="flex min-w-0 flex-col gap-2 border-t border-[var(--core-line)] pt-3">
+      <h3 className="text-sm font-semibold">Preview URL</h3>
+      <form
+        className="flex flex-wrap items-end gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void requestPreview();
+        }}
+      >
+        <label className="grid w-24 gap-1 text-[13px] font-medium">
+          Port
+          <Input
+            className="h-11 sm:h-9"
+            type="number"
+            min={1}
+            max={65535}
+            step={1}
+            required
+            value={port}
+            disabled={pending}
+            onChange={(event) => {
+              setPort(event.currentTarget.value);
+              setPreview(null);
+              setError(null);
+            }}
+          />
+        </label>
+        <label className="grid gap-1 text-[13px] font-medium">
+          Access
+          <select
+            className="h-11 rounded-[6px] border border-[var(--core-line)] bg-[var(--core-surface)] px-2.5 text-sm focus-visible:outline-2 focus-visible:outline-ring sm:h-9"
+            value={access}
+            disabled={pending}
+            onChange={(event) => {
+              setAccess(event.currentTarget.value as PreviewAccessMode);
+              setPreview(null);
+              setError(null);
+            }}
+          >
+            <option value="auto">Auto</option>
+            <option value="signed">Signed</option>
+            <option value="public">Public</option>
+          </select>
+        </label>
+        <button
+          className="core-btn-secondary"
+          data-size="sm"
+          type="submit"
+          disabled={pending || missingByok}
+        >
+          {pending ? "Getting preview URL…" : "Get preview URL"}
+        </button>
+      </form>
+      {missingByok && (
+        <p className="text-[13px] text-[var(--core-mute)]">
+          Load your {formatProviderName(provider)} credentials in BYOK to get a
+          preview URL.
+        </p>
+      )}
+      {access === "public" && provider === "daytona" && (
+        <p className="text-[13px] text-[var(--core-mute)]">
+          Public access makes the entire Daytona sandbox public.
+        </p>
+      )}
+      {access === "auto" && (provider === "boxd" || provider === "luxor") && (
+        <p className="text-[13px] text-[var(--core-mute)]">
+          Auto uses public access on {formatProviderName(provider)}.
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="text-sm text-[var(--status-err)]">
+          {error}
+        </p>
+      )}
+      {preview && <PreviewUrlResult preview={preview} />}
+    </section>
+  );
+}
+
 const secondTickListeners = new Set<() => void>();
 let secondTickTimer: number | null = null;
 let secondTickNow = Date.now();
+
+function getSecondTickNow(): number {
+  return secondTickNow;
+}
 
 function subscribeSecondTick(listener: () => void): () => void {
   secondTickListeners.add(listener);
@@ -1304,6 +1524,23 @@ export function MissionControl({
                       {formatSessionTtlLabel(sessionDetail.session.ttlSeconds)}
                     </span>
                   </div>
+
+                  {sessionDetail.session._id === activeSessionId &&
+                    sessionDetail.session.isOwner &&
+                    sessionDetail.session.status === "ready" &&
+                    sessionDetail.session.selectedProvider && (
+                      <SessionPreviewControl
+                        key={activeSessionId}
+                        sessionId={activeSessionId}
+                        provider={sessionDetail.session.selectedProvider}
+                        ownerSecret={ownerSecret}
+                        credentials={
+                          sessionDetail.session.isByok
+                            ? byokCredentials
+                            : undefined
+                        }
+                      />
+                    )}
 
                   <div className="flex flex-col gap-2">
                     <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">

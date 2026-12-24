@@ -1,13 +1,17 @@
 import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import {
+  clampPreviewTtlSeconds,
   KubikError,
+  parsePreviewPort,
   PROVIDER_CATALOG,
   type CloseAllResult,
   type KillRunResult,
   type KubikClient,
   type Plan,
   type PlanOptions,
+  type PreviewUrl,
+  type PreviewUrlOptions,
   type ProviderInfo,
   type RaceCreated,
   type RaceDetail,
@@ -251,6 +255,11 @@ export interface MockKubikOverrides {
     ttlSeconds: number,
     opts?: { signal?: AbortSignal },
   ) => Promise<SessionRenewResult>;
+  sessionPreview?: (
+    sessionId: string,
+    port: number,
+    opts?: PreviewUrlOptions,
+  ) => Promise<PreviewUrl>;
   sessionExec?: (
     sessionId: string,
     command: string,
@@ -492,6 +501,54 @@ export function makeMockKubikClient(
           byteLength: 0,
         }),
         downloadArchive: async () => new Uint8Array(0),
+      },
+      getPreviewUrl: async (port, opts) => {
+        const now = Date.now();
+        const remainingSeconds = Math.floor(
+          (currentInfo.ttlDeadlineAt - now) / 1000,
+        );
+        if (currentInfo.status !== "ready" || remainingSeconds < 1) {
+          throw new KubikError(
+            409,
+            "conflict",
+            "Session must be ready with time remaining",
+            false,
+          );
+        }
+        if (parsePreviewPort(port) === null) {
+          throw new KubikError(
+            400,
+            "bad_request",
+            "port must be an integer from 1 to 65535",
+            false,
+          );
+        }
+        if (overrides.sessionPreview) {
+          return await overrides.sessionPreview(id, port, opts);
+        }
+        const provider = currentInfo.selectedProvider;
+        const publicOnly = provider === "boxd" || provider === "luxor";
+        if (opts?.access === "signed" && publicOnly) {
+          throw new KubikError(
+            422,
+            "preview_unsupported",
+            `Provider "${provider}" supports public previews only`,
+            false,
+          );
+        }
+        const access =
+          opts?.access === "public" || publicOnly ? "public" : "signed";
+        return {
+          access,
+          port,
+          url: `https://${id}.preview.example/${port}${access === "signed" ? "?_token=preview-fixture" : ""}`,
+          expiresAt:
+            provider === "instabox" || provider === "boxd"
+              ? null
+              : now +
+                clampPreviewTtlSeconds(opts?.ttlSeconds, remainingSeconds) *
+                  1000,
+        };
       },
       renewTtl: async (ttlSeconds, opts) => {
         const res = overrides.sessionRenew

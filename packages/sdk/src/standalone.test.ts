@@ -2,8 +2,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createKubikClient,
   isAbortError,
+  KubikError,
   PROVIDER_CATALOG,
   ProviderAdapterError,
+  type PreviewUrl,
+  type PreviewUrlOptions,
   type DetachedPollOptions,
   type DetachedPollResult,
   type ExecOptions,
@@ -11,11 +14,14 @@ import {
   type ProviderCredentials,
   type ProviderId,
   type ProviderRegistry,
+  type RaceCreated,
+  type RunSubmitted,
   type SandboxCreateSpec,
   type SandboxHandle,
   type SandboxProviderAdapter,
   type SandboxSize,
   type SessionCreateSpec,
+  type SessionHandle,
   type SessionSandboxHandle,
   type SizeTableEntry,
 } from "./index.js";
@@ -140,6 +146,239 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
+
+  it("validates standalone preview input before reaching the Provider", async () => {
+    const getPreviewUrl = vi.fn();
+    const { adapters } = makeMockRegistry({
+      blaxel: {
+        createSessionSandbox: async () => ({
+          ...makeNoopSessionSandbox(),
+          getPreviewUrl,
+        }),
+      },
+    });
+    const kubik = createKubikClient({ adapters });
+    const session = await kubik.sessions.create({ provider: "blaxel" });
+    try {
+      const invalid: Array<[number, PreviewUrlOptions?]> = [
+        [0],
+        [65536],
+        [8.5],
+        ["8787" as unknown as number],
+        [8787, { access: "" as PreviewUrlOptions["access"] }],
+        [8787, { access: "private" as PreviewUrlOptions["access"] }],
+        [8787, { ttlSeconds: 0 }],
+        [8787, { ttlSeconds: -1 }],
+        [8787, { ttlSeconds: Infinity }],
+        [8787, { ttlSeconds: NaN }],
+      ];
+      for (const [port, opts] of invalid) {
+        const result = session.getPreviewUrl(port, opts);
+        await expect(result).rejects.toThrow(KubikError);
+        await expect(result).rejects.toMatchObject({
+          status: 400,
+          code: "bad_request",
+        });
+      }
+      expect(getPreviewUrl).not.toHaveBeenCalled();
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("clamps standalone preview TTLs and rejects expired or closed Sessions", async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const preview = {
+      url: "https://preview.example/",
+      access: "public" as const,
+      port: 8787,
+      expiresAt: null,
+    };
+    const getPreviewUrl = vi.fn().mockResolvedValue(preview);
+    const { adapters } = makeMockRegistry({
+      blaxel: {
+        createSessionSandbox: async () => ({
+          ...makeNoopSessionSandbox(),
+          getPreviewUrl,
+        }),
+      },
+    });
+    const kubik = createKubikClient({ adapters });
+    const session = await kubik.sessions.create({
+      provider: "blaxel",
+      ttlSeconds: 7200,
+    });
+    const deadline = session.info.ttlDeadlineAt;
+    try {
+      await expect(session.getPreviewUrl(8787)).resolves.toEqual(preview);
+      expect(getPreviewUrl).toHaveBeenLastCalledWith(8787, {
+        access: "auto",
+        ttlSeconds: 900,
+        sessionExpiresAt: deadline,
+      });
+      await session.getPreviewUrl(8787, { access: "public", ttlSeconds: 1 });
+      expect(getPreviewUrl).toHaveBeenLastCalledWith(8787, {
+        access: "public",
+        ttlSeconds: 60,
+        sessionExpiresAt: deadline,
+      });
+      await session.getPreviewUrl(8787, { ttlSeconds: 9999 });
+      expect(getPreviewUrl).toHaveBeenLastCalledWith(
+        8787,
+        expect.objectContaining({ ttlSeconds: 3600 }),
+      );
+      vi.setSystemTime(deadline - 37_500);
+      await session.getPreviewUrl(8787);
+      expect(getPreviewUrl).toHaveBeenLastCalledWith(
+        8787,
+        expect.objectContaining({ ttlSeconds: 37 }),
+      );
+      vi.setSystemTime(deadline - 500);
+      await expect(session.getPreviewUrl(8787)).rejects.toMatchObject({
+        status: 409,
+        code: "conflict",
+      });
+      vi.setSystemTime(deadline + 1000);
+      await expect(session.getPreviewUrl(8787)).rejects.toMatchObject({
+        status: 409,
+        code: "conflict",
+      });
+    } finally {
+      vi.setSystemTime(now);
+      await session.close();
+    }
+    await expect(session.getPreviewUrl(8787)).rejects.toMatchObject({
+      status: 409,
+      code: "conflict",
+      message: 'Session is "closed", must be "ready"',
+    });
+    expect(getPreviewUrl).toHaveBeenCalledTimes(4);
+  });
+
+  it("passes an AbortSignal to the provider preview request and stops waiting when aborted", async () => {
+    let resolvePreview!: (preview: PreviewUrl) => void;
+    const previewResult = new Promise<PreviewUrl>((resolve) => {
+      resolvePreview = resolve;
+    });
+    const getPreviewUrl = vi.fn(() => previewResult);
+    const { adapters } = makeMockRegistry({
+      blaxel: {
+        createSessionSandbox: async () => ({
+          ...makeNoopSessionSandbox(),
+          getPreviewUrl,
+        }),
+      },
+    });
+    const session = await createKubikClient({ adapters }).sessions.create({
+      provider: "blaxel",
+    });
+    const controller = new AbortController();
+    try {
+      const pending = session.getPreviewUrl(8787, {
+        signal: controller.signal,
+      });
+      expect(getPreviewUrl).toHaveBeenCalledWith(
+        8787,
+        expect.objectContaining({ signal: controller.signal }),
+      );
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({
+        status: 499,
+        code: "aborted",
+      });
+      await expect(
+        session.getPreviewUrl(8787, { signal: controller.signal }),
+      ).rejects.toMatchObject({ status: 499, code: "aborted" });
+      expect(getPreviewUrl).toHaveBeenCalledTimes(1);
+    } finally {
+      resolvePreview({
+        url: "https://preview.example/",
+        access: "public",
+        port: 8787,
+        expiresAt: null,
+      });
+      await session.close();
+    }
+  });
+
+  it.each([
+    { status: 503, code: "provider_infra_error", retryable: true },
+    { status: 422, code: "preview_unsupported", retryable: false },
+  ])(
+    "scrubs credentials from standalone $code preview errors",
+    async ({ status, code, retryable }) => {
+      const sandbox = makeNoopSessionSandbox();
+      sandbox.getPreviewUrl = async () => {
+        throw new ProviderAdapterError(
+          "daytona",
+          retryable ? "infra" : "setup",
+          "https://8787-yp5whgshhzlabiew.daytonaproxy01.net " +
+            "https://8787-agrkpzjoy4l5ri4eycvvcvz2iy.instabox.tech?_token=secret123 " +
+            "bl_preview_token=fixture-query X-Daytona-Preview-Token: fixture-header " +
+            'Bearer fixture-bearer dtn_fixture-key {"x-blaxel-preview-token":"fixture-json"}',
+          status,
+          retryable ? undefined : "preview_unsupported",
+        );
+      };
+      const { adapters } = makeMockRegistry({
+        daytona: { createSessionSandbox: async () => sandbox },
+      });
+      const session = await createKubikClient({ adapters }).sessions.create({
+        provider: "daytona",
+      });
+      try {
+        const result = session.getPreviewUrl(8787);
+        await expect(result).rejects.toThrow(KubikError);
+        await expect(result).rejects.toMatchObject({
+          status,
+          code,
+          retryable,
+          message:
+            "https://8787-[REDACTED].daytonaproxy01.net " +
+            "https://8787-[REDACTED].instabox.tech?_token=[REDACTED] " +
+            "bl_preview_token=[REDACTED] X-Daytona-Preview-Token: [REDACTED] " +
+            'Bearer [REDACTED] [REDACTED] {"x-blaxel-preview-token":"[REDACTED]"}',
+        });
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "maps unsupported standalone previews to 422 (adapter method present: %s)",
+    async (supportsPreview) => {
+      const sandbox = makeNoopSessionSandbox();
+      if (supportsPreview) {
+        sandbox.getPreviewUrl = async () => {
+          throw new ProviderAdapterError(
+            "boxd",
+            "setup",
+            "Boxd supports public previews only",
+            422,
+            "preview_unsupported",
+          );
+        };
+      }
+      const { adapters } = makeMockRegistry({
+        boxd: { createSessionSandbox: async () => sandbox },
+      });
+      const kubik = createKubikClient({ adapters });
+      const session = await kubik.sessions.create({ provider: "boxd" });
+      try {
+        const result = session.getPreviewUrl(8787, { access: "signed" });
+        await expect(result).rejects.toThrow(KubikError);
+        await expect(result).rejects.toMatchObject({
+          status: 422,
+          code: "preview_unsupported",
+          retryable: false,
+        });
+      } finally {
+        await session.close();
+      }
+    },
+  );
 
   it("enters standalone mode when baseUrl/apiKey are omitted and still validates partial remote options", async () => {
     const standalone = createKubikClient({ env: {} });
@@ -531,6 +770,169 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     expect(conflictingSession.status).toBe(409);
     expect(conflictingSession.code).toBe("idempotency_conflict");
     await session.close();
+  });
+
+  it.each([
+    { surface: "run" as const, idempotencyKey: "matrix-run" },
+    { surface: "race" as const, idempotencyKey: "matrix-race" },
+    { surface: "session" as const, idempotencyKey: "matrix-session" },
+  ])(
+    "standalone $surface: same require dedupes (reordered, duplicated), changed require returns 409",
+    async ({ surface, idempotencyKey }) => {
+      const { adapters } = makeMockRegistry({
+        blaxel: {
+          configured: true,
+          createSessionSandbox: async () => makeNoopSessionSandbox(),
+        },
+        instabox: { configured: true },
+      });
+      const kubik = createKubikClient({ adapters });
+      const submit = (require: Array<"ports" | "background">) => {
+        if (surface === "run") {
+          return kubik.run({
+            command: "echo 1",
+            idempotencyKey,
+            require,
+            wait: false,
+          });
+        }
+        if (surface === "race") {
+          return kubik.race({
+            command: "echo 1",
+            providers: ["blaxel", "instabox"],
+            idempotencyKey,
+            require,
+          });
+        }
+        return kubik.sessions.create({
+          provider: "blaxel",
+          idempotencyKey,
+          require,
+        });
+      };
+
+      const first = await submit(["ports"]);
+      const replay = await submit(["ports", "ports"]);
+      if (surface === "session") {
+        expect((replay as SessionHandle).id).toBe((first as SessionHandle).id);
+        await (first as SessionHandle).close();
+      } else if (surface === "race") {
+        expect((replay as RaceCreated).raceId).toBe(
+          (first as RaceCreated).raceId,
+        );
+        expect((replay as RaceCreated).deduplicated).toBe(true);
+      } else {
+        expect((replay as RunSubmitted).runId).toBe(
+          (first as RunSubmitted).runId,
+        );
+        expect((replay as RunSubmitted).deduplicated).toBe(true);
+      }
+      await expect(submit(["ports", "background"])).rejects.toMatchObject({
+        status: 409,
+        code: "idempotency_conflict",
+      });
+    },
+  );
+
+  it("skips a Provider in Cooldown for unpinned standalone Plans but allows pinning it", async () => {
+    vi.useFakeTimers();
+    try {
+      const { adapters } = makeMockRegistry({
+        daytona: {
+          configured: true,
+          create: async () => {
+            throw new ProviderAdapterError("daytona", "infra", "failure", 503);
+          },
+        },
+        blaxel: { configured: true },
+      });
+      const kubik = createKubikClient({
+        adapters,
+        policy: { strategy: "failover_chain", chain: ["daytona", "blaxel"] },
+      });
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const run = await kubik.run({ command: `fail ${attempt}` });
+        expect(run.attempts[0]).toMatchObject({
+          providerId: "daytona",
+          failureClass: "infra",
+        });
+      }
+
+      const cooled = await kubik.plan();
+      expect(cooled.walk).toContainEqual(
+        expect.objectContaining({
+          providerId: "daytona",
+          verdict: "skipped",
+          reason: "cooldown",
+        }),
+      );
+      await expect(kubik.plan({ provider: "daytona" })).resolves.toMatchObject({
+        ok: true,
+        placement: { providerId: "daytona" },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shares plan() validation, combined filters and BYOK rules with POST /v1/plan", async () => {
+    const { adapters } = makeMockRegistry({
+      daytona: { configured: (creds) => Boolean(creds?.daytonaApiKey) },
+      instabox: { configured: true },
+      luxor: { configured: true },
+      blaxel: { configured: true },
+    });
+    const kubik = createKubikClient({ adapters });
+
+    for (const opts of [
+      { kind: "cluster" },
+      { provider: "nope" },
+      { size: "giant" },
+      { require: ["teleport"] },
+      { kind: "race", providers: ["blaxel"] },
+      { kind: "run", image: "oven/bun:1.2.21-debian" },
+      { kind: "session", ttlSeconds: 0 },
+    ]) {
+      await expect(
+        kubik.plan(opts as Parameters<typeof kubik.plan>[0]),
+      ).rejects.toMatchObject({ status: 400, code: "bad_request" });
+    }
+
+    await expect(
+      kubik.plan({ size: "xlarge", require: ["gpu"] }),
+    ).resolves.toMatchObject({
+      ok: false,
+      reason: "capabilities_unsupported",
+    });
+
+    await expect(
+      kubik.plan({
+        kind: "session",
+        byok: { daytonaApiKey: "dt-parity-key" },
+      }),
+    ).resolves.toMatchObject({
+      ok: true,
+      placement: { providerId: "daytona" },
+    });
+    const runWithByok = await kubik.plan({
+      kind: "run",
+      byok: { daytonaApiKey: "dt-parity-key" },
+    });
+    expect(runWithByok.ok).toBe(true);
+    expect(runWithByok.walk).not.toContainEqual(
+      expect.objectContaining({ reason: "byok_required" }),
+    );
+
+    const blaxelHourly = PROVIDER_CATALOG.find((p) => p.id === "blaxel")!
+      .sizeTable.default.hourlyUsd;
+    const session = await kubik.plan({ kind: "session", provider: "blaxel" });
+    expect(session.estimatedCostUsd).toBeCloseTo(blaxelHourly, 5);
+    const shortSession = await kubik.plan({
+      kind: "session",
+      provider: "blaxel",
+      ttlSeconds: 30,
+    });
+    expect(shortSession.estimatedCostUsd).toBeCloseTo(blaxelHourly / 60, 5);
   });
 
   it("returns 422 capabilities_unsupported (not no_eligible_provider) for combined size, image and capability filters", async () => {
@@ -2364,6 +2766,15 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     );
     expect(runIdemConflict.status).toBe(409);
     expect(runIdemConflict.code).toBe("idempotency_conflict");
+    const runWithoutSizeConflict = await captureKubikError(() =>
+      kubik.run({
+        command: "echo large",
+        idempotencyKey: "run-sz-idem",
+        wait: false,
+      }),
+    );
+    expect(runWithoutSizeConflict.status).toBe(409);
+    expect(runWithoutSizeConflict.code).toBe("idempotency_conflict");
 
     // Invalid size string rejected with 400 bad_request
     const badSizeErr = await captureKubikError(() =>
@@ -2476,6 +2887,16 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       expect(raceIdemConflict.status).toBe(409);
       expect(raceIdemConflict.code).toBe("idempotency_conflict");
     }
+    const raceSmallConflict = await captureKubikError(() =>
+      raceClient.race({
+        command: "uname -a",
+        providers: ["boxd", "luxor"],
+        size: "small",
+        idempotencyKey: "race-sz-idem",
+      }),
+    );
+    expect(raceSmallConflict.status).toBe(409);
+    expect(raceSmallConflict.code).toBe("idempotency_conflict");
     expect(
       raceDetail.lanes.map((lane) => [
         lane.run.selectedProvider,
@@ -2515,6 +2936,12 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       );
       expect(sessIdemConflict.status).toBe(409);
       expect(sessIdemConflict.code).toBe("idempotency_conflict");
+
+      const sessWithoutSizeConflict = await captureKubikError(() =>
+        kubik.sessions.create({ idempotencyKey: "sess-sz-idem" }),
+      );
+      expect(sessWithoutSizeConflict.status).toBe(409);
+      expect(sessWithoutSizeConflict.code).toBe("idempotency_conflict");
 
       const sessPinnedUnsupported = await captureKubikError(() =>
         kubik.sessions.create({
@@ -2718,6 +3145,12 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       expect(unpinned.details).toEqual({
         image: IMAGE,
         providers: ["daytona", "boxd"],
+      });
+
+      const imagePlan = await kubik.plan({ kind: "session", image: IMAGE });
+      expect(imagePlan).toMatchObject({
+        ok: false,
+        reason: "image_unsupported",
       });
 
       const full = makeMockRegistry({

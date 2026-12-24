@@ -203,7 +203,7 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     id: "luxor",
     name: "Luxor",
     kind: "real",
-    capabilities: ["pause", "background"],
+    capabilities: ["ports", "pause", "background"],
     imageKind: "provider-template",
     sizeTable: {
       default: {

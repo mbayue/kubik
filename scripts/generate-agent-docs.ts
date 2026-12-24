@@ -128,6 +128,7 @@ function renderLlmsTxt(pages: DocPage[]): string {
     `- \`POST ${API_ORIGIN}/v1/runs\`: submit an ephemeral Run`,
     `- \`POST ${API_ORIGIN}/v1/races\`: race 2 to 4 Providers side by side`,
     `- \`POST ${API_ORIGIN}/v1/sessions\`: create a stateful Session`,
+    `- \`POST ${API_ORIGIN}/v1/sessions/:id/preview\`: get a Preview URL for a listening port (SDK: \`session.getPreviewUrl()\`, MCP: \`kubik_get_session_preview\`)`,
     "",
     "## Optional",
     "",
@@ -211,6 +212,11 @@ function buildSchemas(): Json {
     },
     Runtime: { type: "string", enum: ["bash", "python", "node"] },
     Visibility: { type: "string", enum: ["private", "public"] },
+    PreviewAccess: { type: "string", enum: ["public", "signed"] },
+    PreviewAccessRequest: {
+      type: "string",
+      enum: ["auto", "public", "signed"],
+    },
     Require: {
       type: "array",
       items: ref("Capability"),
@@ -574,6 +580,34 @@ function buildSchemas(): Json {
       required: ["ttlSeconds"],
       properties: { ttlSeconds: { type: "number", exclusiveMinimum: 0 } },
     },
+    PreviewRequest: {
+      type: "object",
+      required: ["port"],
+      properties: {
+        port: { type: "integer", minimum: 1, maximum: 65535 },
+        access: ref("PreviewAccessRequest"),
+        ttlSeconds: {
+          type: "number",
+          exclusiveMinimum: 0,
+          description:
+            "For links with native expiry, defaults to 900 seconds and is clamped to 60 to 3600 seconds, then capped by the remaining Session lifetime.",
+        },
+      },
+    },
+    PreviewUrl: {
+      type: "object",
+      required: ["url", "expiresAt", "access", "port"],
+      properties: {
+        url: { type: "string", format: "uri" },
+        expiresAt: {
+          description:
+            "Expiry in epoch milliseconds, or null for a Session-lifetime link.",
+          oneOf: [{ type: "number" }, { type: "null" }],
+        },
+        access: ref("PreviewAccess"),
+        port: { type: "integer", minimum: 1, maximum: 65535 },
+      },
+    },
     RenewResult: looseObject("The renewed TTL and deadline."),
     ExecRequest: {
       type: "object",
@@ -660,6 +694,15 @@ const ERROR_RESPONSES: Record<string, { status: string; description: string }> =
       status: "422",
       description:
         "no_provider, size_unsupported, image_unsupported, capabilities_unsupported or provider_setup_error.",
+    },
+    PreviewUnprocessable: {
+      status: "422",
+      description:
+        "preview_unsupported if the Provider cannot expose the requested port or access mode, or provider_setup_error if Provider setup fails.",
+    },
+    InternalError: {
+      status: "500",
+      description: "Unexpected failure (internal_error).",
     },
     RateLimited: {
       status: "429",
@@ -922,6 +965,50 @@ function buildOperations(): OperationSpec[] {
     },
     {
       method: "post",
+      path: "/v1/sessions/{id}/preview",
+      operationId: "getSessionPreviewUrl",
+      summary: "Get a Session Preview URL",
+      description:
+        "Get an ephemeral HTTPS URL for a listening port on a ready Session. Auto prefers signed access where supported and uses public access otherwise. Explicit signed access fails if unsupported. Explicit public access on Daytona makes the entire sandbox public. InstaBox rotates the port token on each signed request with rotateToken: true, invalidating previous signed links for that port. Successful HTTP 200 preview responses send Cache-Control: no-store. Requires the owning API key and matching Provider headers for BYOK Sessions. Preview requests are limited to 20 per minute per API key.",
+      tag: "Sessions",
+      byok: "sessions",
+      pathParams: [sessionId],
+      requestBody: { schema: ref("PreviewRequest"), required: true },
+      responses: {
+        "200": {
+          description: "The ephemeral Preview URL and its access mode.",
+          headers: {
+            "Cache-Control": {
+              required: true,
+              schema: { type: "string", const: "no-store" },
+            },
+          },
+          content: jsonContent(ref("PreviewUrl")),
+        },
+        "502": {
+          description:
+            "Provider preview request failed (provider_infra_error, retryable).",
+          content: jsonContent(ref("Error")),
+        },
+        "503": {
+          description:
+            "Provider preview service is unavailable (provider_infra_error, retryable).",
+          content: jsonContent(ref("Error")),
+        },
+      },
+      errors: [
+        "BadRequest",
+        "Unauthorized",
+        "Forbidden",
+        "NotFound",
+        "Conflict",
+        "PreviewUnprocessable",
+        "RateLimited",
+        "InternalError",
+      ],
+    },
+    {
+      method: "post",
       path: "/v1/sessions/{id}/renew",
       operationId: "renewSession",
       summary: "Renew a Session TTL",
@@ -1148,7 +1235,6 @@ function buildOperations(): OperationSpec[] {
       ];
     }),
   ];
-  // Only writes are throttled. Reads, Route Preview and Plan never answer 429.
   const unthrottledPosts = new Set(["/v1/route-preview", "/v1/plan"]);
   return operations.map((operation) => {
     const throttled =

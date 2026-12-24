@@ -1,3 +1,4 @@
+import type { PreviewUrl, PreviewUrlOptions } from "./providers/adapter.js";
 import type {
   Capability,
   FailureClass,
@@ -11,6 +12,13 @@ import type {
   SandboxResources,
   SandboxSize,
 } from "./types.js";
+
+export type {
+  PreviewAccess,
+  PreviewAccessRequest,
+  PreviewUrl,
+  PreviewUrlOptions,
+} from "./providers/adapter.js";
 
 /** Granted API key scopes. */
 export type ApiKeyScope = "runs" | "sessions:demo" | "sessions";
@@ -304,6 +312,8 @@ export interface SessionHandle {
     opts?: { signal?: AbortSignal },
   ): Promise<SessionCommandKillResult>;
   readonly files: SessionFilesClient;
+  /** Request a headerless HTTPS preview for a port on a ready Session. */
+  getPreviewUrl(port: number, opts?: PreviewUrlOptions): Promise<PreviewUrl>;
   renewTtl(
     ttlSeconds: number,
     opts?: { signal?: AbortSignal },

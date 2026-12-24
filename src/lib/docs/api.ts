@@ -8,7 +8,7 @@ export function getApiDocPage(base: string): DocPage {
     title: "HTTP API reference",
     group: "Core platform",
     summary:
-      "Complete reference for all 22 /v1/* HTTP endpoints, Bearer key scopes, ownership enforcement, and KubikError JSON envelopes.",
+      "Complete reference for all 23 /v1/* HTTP endpoints, Bearer key scopes, ownership enforcement, and KubikError JSON envelopes.",
     sections: [
       {
         id: "auth-and-scopes",
@@ -191,6 +191,15 @@ export function getApiDocPage(base: string): DocPage {
               },
               {
                 method: "POST",
+                path: "/v1/sessions/:id/preview",
+                scope: "sessions | sessions:demo",
+                summary:
+                  "Return 200 with { url, expiresAt, access, port } for a listening port on a ready Session. Requires the owning API key and matching BYOK headers for BYOK Sessions. Sends Cache-Control: no-store.",
+                notes:
+                  "Body: { port, access?, ttlSeconds? }. Port must be an integer from 1 to 65535. Auto prefers signed access and uses public access on Luxor and Boxd. Explicit signed access fails with 422 preview_unsupported when unavailable. The limit is 20 preview requests per minute per API key. HTTP 429 rate_limited includes details.retryAfterMs.",
+              },
+              {
+                method: "POST",
                 path: "/v1/sessions/:id/renew",
                 scope: "sessions | sessions:demo",
                 summary:
@@ -298,7 +307,7 @@ export function getApiDocPage(base: string): DocPage {
               ],
               [
                 "/openapi.json",
-                "OpenAPI 3.1 description of every /v1/* route, including POST /v1/plan and require, Bearer auth, the X-Kubik-<Id>-Key BYOK headers and Idempotency-Key",
+                "OpenAPI 3.1 description of all 23 /v1/* routes, including Plan and Session Preview URLs, Bearer auth, the X-Kubik-<Id>-Key BYOK headers and Idempotency-Key",
               ],
             ],
           },
@@ -393,6 +402,12 @@ export function getApiDocPage(base: string): DocPage {
                 "capabilities_unsupported",
                 "false",
                 "No configured provider offers every capability in require, or the pinned Provider does not; details lists { require, providers: [{ id, capabilities }] }",
+              ],
+              [
+                "422",
+                "preview_unsupported",
+                "false",
+                "The Provider cannot expose the requested port or access mode, or its policy refuses exposure",
               ],
               [
                 "429",

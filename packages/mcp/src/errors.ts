@@ -101,6 +101,8 @@ export function formatToolError(
       const offeredSuffix =
         providers.length > 0 ? ` (offered: ${providers.join("; ")})` : "";
       message = `Capabilities unsupported: ${base}${requiredSuffix}${offeredSuffix}. Remove a required capability, or call kubik_plan or kubik_list_providers to see which Providers offer it.`;
+    } else if (error.code === "preview_unsupported") {
+      message = `Session preview unsupported: ${base}`;
     } else if (
       error.code === "no_eligible_provider" ||
       error.code === "no_provider" ||

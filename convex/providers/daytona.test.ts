@@ -716,3 +716,148 @@ describe("Daytona Custom Image Sessions", () => {
     ).rejects.toMatchObject({ failureClass: "infra", status: 503 });
   });
 });
+
+describe("Daytona preview URLs", () => {
+  const makeHandle = async (overrides: Partial<DaytonaSandboxLike> = {}) => {
+    const signed = vi.fn(async (_port: number, _ttlSeconds?: number) => ({
+      url: "https://8787-dt.daytona.work/?token=signed_preview_token",
+      token: "signed_preview_token",
+    }));
+    const setPublic = vi.fn(async (_isPublic: boolean) => {});
+    const getPreviewLink = vi.fn(async (_port: number) => ({
+      url: "https://8787-dt.daytona.work/",
+      token: "link_preview_token",
+    }));
+    const sandbox: DaytonaSandboxLike = {
+      id: "dt-preview-1",
+      process: { executeCommand: async () => ({ exitCode: 0, result: "" }) },
+      fs: { downloadFile: async () => "" },
+      delete: async () => {},
+      getSignedPreviewUrl: signed,
+      setPublic,
+      getPreviewLink,
+      ...overrides,
+    };
+    const adapter = createDaytonaAdapter(async () => ({
+      create: vi.fn(async () => sandbox),
+      get: vi.fn(async () => sandbox),
+      list: async function* () {},
+    }));
+    const handle = await adapter.connectSessionSandbox!("dt-preview-1", {
+      daytonaApiKey: "dt_test",
+    });
+    return { handle, signed, setPublic, getPreviewLink };
+  };
+  it("auto and signed return a signed preview URL with the clamped TTL", async () => {
+    const { handle, signed, setPublic, getPreviewLink } = await makeHandle();
+    const before = Date.now();
+    const auto = await handle.getPreviewUrl!(8787);
+    expect(signed).toHaveBeenLastCalledWith(8787, 900);
+    expect(auto).toMatchObject({
+      url: "https://8787-dt.daytona.work/?token=signed_preview_token",
+      access: "signed",
+      port: 8787,
+    });
+    expect(auto.expiresAt).not.toBeNull();
+    expect(auto.expiresAt!).toBeGreaterThanOrEqual(before + 900_000);
+    expect(auto.expiresAt!).toBeLessThanOrEqual(Date.now() + 900_000);
+
+    await handle.getPreviewUrl!(8787, { access: "signed", ttlSeconds: 10 });
+    expect(signed).toHaveBeenLastCalledWith(8787, 60);
+    await handle.getPreviewUrl!(8787, { access: "signed", ttlSeconds: 9000 });
+    expect(signed).toHaveBeenLastCalledWith(8787, 3600);
+    expect(setPublic).not.toHaveBeenCalled();
+    expect(getPreviewLink).not.toHaveBeenCalled();
+  });
+  it("checks Session expiry before enabling public Daytona previews", async () => {
+    const { handle, setPublic, getPreviewLink } = await makeHandle();
+
+    await expect(
+      handle.getPreviewUrl!(8787, {
+        access: "public",
+        sessionExpiresAt: Date.now() - 1,
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "session_expired" });
+    expect(setPublic).not.toHaveBeenCalled();
+    expect(getPreviewLink).not.toHaveBeenCalled();
+  });
+
+  it.each([422, 501])(
+    "maps upstream HTTP %i preview policy refusals to preview_unsupported",
+    async (status) => {
+      const refuse = async () => {
+        throw Object.assign(new Error("Preview policy refused"), { status });
+      };
+      const { handle } = await makeHandle({
+        getSignedPreviewUrl: refuse,
+        setPublic: refuse,
+      });
+      for (const access of ["signed", "public"] as const) {
+        await expect(
+          handle.getPreviewUrl!(8787, { access }),
+        ).rejects.toMatchObject({
+          status: 422,
+          code: "preview_unsupported",
+        });
+      }
+    },
+  );
+  it("caps native TTL below 60 seconds as the Session approaches expiry", async () => {
+    const { handle, signed } = await makeHandle();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    try {
+      const sessionExpiresAt = Date.now() + 30_500;
+      const result = await handle.getPreviewUrl!(8787, {
+        ttlSeconds: 60,
+        sessionExpiresAt,
+      });
+      expect(signed).toHaveBeenCalledWith(8787, 30);
+      expect(result.expiresAt).toBe(sessionExpiresAt - 500);
+      clock.mockReturnValue(sessionExpiresAt);
+      await expect(
+        handle.getPreviewUrl!(8787, { sessionExpiresAt }),
+      ).rejects.toMatchObject({ code: "session_expired" });
+      expect(signed).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("public makes the sandbox public and returns the unsigned preview link", async () => {
+    const { handle, signed, setPublic, getPreviewLink } = await makeHandle();
+    const result = await handle.getPreviewUrl!(8787, { access: "public" });
+    expect(setPublic).toHaveBeenCalledWith(true);
+    expect(getPreviewLink).toHaveBeenCalledWith(8787);
+    expect(signed).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      url: "https://8787-dt.daytona.work/",
+      expiresAt: null,
+      access: "public",
+      port: 8787,
+    });
+  });
+
+  it("reports preview_unsupported when the SDK preview API is unavailable", async () => {
+    const { handle } = await makeHandle({
+      getSignedPreviewUrl: undefined,
+      setPublic: undefined,
+      getPreviewLink: undefined,
+    });
+    await expect(handle.getPreviewUrl!(8787)).rejects.toMatchObject({
+      providerId: "daytona",
+      status: 422,
+      code: "preview_unsupported",
+    });
+    await expect(
+      handle.getPreviewUrl!(8787, { access: "public" }),
+    ).rejects.toMatchObject({
+      providerId: "daytona",
+      status: 422,
+      code: "preview_unsupported",
+    });
+    await expect(handle.getPreviewUrl!(0)).rejects.toMatchObject({
+      providerId: "daytona",
+      status: 400,
+    });
+  });
+});

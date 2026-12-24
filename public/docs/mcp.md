@@ -180,18 +180,19 @@ npx cf deploy
 
 ## Tools, Resources, and Prompts
 
-**19 MCP tools exposed by kubik-mcp-server**
+**20 MCP tools exposed by kubik-mcp-server**
 
 | Category | Tools | Highlights |
 | --- | --- | --- |
 | Providers & Routing (3) | kubik_list_providers, kubik_route_preview, kubik_plan | Inspect health, default and per-Sandbox-Size pricing, size tables, Cooldown state, compute a read-only Route Preview for an optional size, and plan whether a Run, Race or Session can be placed (with require, size, image and TTL) without creating anything |
 | Ephemeral Runs (3) | kubik_create_run, kubik_get_run, kubik_kill_run | Routed single-command Runs with optional size, progress streaming, after_seq log pagination, and kill |
 | Parallel Races (2) | kubik_create_race, kubik_get_race | Simultaneous 2-to-4 Provider Races with optional size for every lane, comparing boot, command time, and USD cost |
-| Sessions & Commands (9) | kubik_create_session, kubik_list_sessions, kubik_get_session, kubik_renew_session_ttl, kubik_close_session, kubik_exec_session, kubik_start_session_command, kubik_get_session_command, kubik_kill_session_command | Stateful Sessions with optional size, <= 300s foreground exec, detached Session Commands, TTL renewal (default max 14400s, hard ceiling 86400s), and settlement |
+| Sessions & Commands (10) | kubik_create_session, kubik_list_sessions, kubik_get_session, kubik_get_session_preview, kubik_renew_session_ttl, kubik_close_session, kubik_exec_session, kubik_start_session_command, kubik_get_session_command, kubik_kill_session_command | Stateful Sessions with optional size, Preview URLs, <= 300s foreground exec, detached Session Commands, TTL renewal (default max 14400s, hard ceiling 86400s), and settlement |
 | Inline Files (2) | kubik_write_session_file, kubik_read_session_file | Inline UTF-8 or base64 single-file read/write under /tmp/... (<= 1 MiB decoded write limit) |
 
 - **Sandbox Size:** kubik_create_run, kubik_create_race, kubik_create_session and kubik_route_preview accept an optional size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). A size is a minimum; results include the size and resources given, and kubik_list_providers shows each Provider's sizes and prices.
 - **Required capabilities:** kubik_create_run, kubik_create_race, kubik_create_session and kubik_plan accept an optional require array of capabilities (ports, pause, background, gpu, fault-injection, custom-image). Providers missing any are skipped; if none qualify the tool reports Capabilities unsupported with the capabilities each Provider offers. Call kubik_plan first to see why each Provider was eligible or skipped.
+- **Preview URLs:** kubik_get_session_preview takes sessionId, port (1 to 65535), optional access and optional ttlSeconds. Auto prefers signed links and uses public links on Luxor and Boxd. Explicit signed access on those Providers returns 422 preview_unsupported. The tool returns the HTTPS URL, access mode and expiry (or Session lifetime). Treat signed URLs as credentials. InstaBox signed links need cookies across the redirect. Boxd proxy DNS can take about 18 seconds to resolve.
 - **4 read-only JSON Resources:** Read kubik://providers, kubik://runs/{runId}, kubik://races/{raceId}, and kubik://sessions/{sessionId} with automatic secret scrubbing.
 - **2 workflow Prompts:** Use kubik_race_and_recommend (with runtime autocompletion) to compare Providers and recommend a Routing Policy, or kubik_debug_in_session (with Provider autocompletion) to iterate under /tmp/... and close cleanly.
 

@@ -648,6 +648,123 @@
         }
       }
     },
+    "/v1/sessions/{id}/preview": {
+      "post": {
+        "operationId": "getSessionPreviewUrl",
+        "summary": "Get a Session Preview URL",
+        "description": "Get an ephemeral HTTPS URL for a listening port on a ready Session. Auto prefers signed access where supported and uses public access otherwise. Explicit signed access fails if unsupported. Explicit public access on Daytona makes the entire sandbox public. InstaBox rotates the port token on each signed request with rotateToken: true, invalidating previous signed links for that port. Successful HTTP 200 preview responses send Cache-Control: no-store. Requires the owning API key and matching Provider headers for BYOK Sessions. Preview requests are limited to 20 per minute per API key.",
+        "tags": [
+          "Sessions"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Session ID.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/XKubikDaytonaKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikInstaboxKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikLuxorKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdRegion"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The ephemeral Preview URL and its access mode.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewUrl"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/PreviewUnprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "502": {
+            "description": "Provider preview request failed (provider_infra_error, retryable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Provider preview service is unavailable (provider_infra_error, retryable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/sessions/{id}/renew": {
       "post": {
         "operationId": "renewSession",
@@ -1704,6 +1821,26 @@
           }
         }
       },
+      "PreviewUnprocessable": {
+        "description": "preview_unsupported if the Provider cannot expose the requested port or access mode, or provider_setup_error if Provider setup fails.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "InternalError": {
+        "description": "Unexpected failure (internal_error).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
       "RateLimited": {
         "description": "rate_limited, concurrency_limit or budget_exceeded; inspect details.retryAfterMs.",
         "content": {
@@ -1789,6 +1926,21 @@
         "enum": [
           "private",
           "public"
+        ]
+      },
+      "PreviewAccess": {
+        "type": "string",
+        "enum": [
+          "public",
+          "signed"
+        ]
+      },
+      "PreviewAccessRequest": {
+        "type": "string",
+        "enum": [
+          "auto",
+          "public",
+          "signed"
         ]
       },
       "Require": {
@@ -2553,6 +2705,61 @@
           "ttlSeconds": {
             "type": "number",
             "exclusiveMinimum": 0
+          }
+        }
+      },
+      "PreviewRequest": {
+        "type": "object",
+        "required": [
+          "port"
+        ],
+        "properties": {
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "access": {
+            "$ref": "#/components/schemas/PreviewAccessRequest"
+          },
+          "ttlSeconds": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "For links with native expiry, defaults to 900 seconds and is clamped to 60 to 3600 seconds, then capped by the remaining Session lifetime."
+          }
+        }
+      },
+      "PreviewUrl": {
+        "type": "object",
+        "required": [
+          "url",
+          "expiresAt",
+          "access",
+          "port"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "expiresAt": {
+            "description": "Expiry in epoch milliseconds, or null for a Session-lifetime link.",
+            "oneOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "access": {
+            "$ref": "#/components/schemas/PreviewAccess"
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
           }
         }
       },

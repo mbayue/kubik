@@ -63,7 +63,7 @@ export function getProvidersDocPage(): DocPage {
                 "@luxorai/sandbox",
                 "small to xlarge",
                 "$0.0666/hr (allocated)",
-                "pause, background",
+                "ports, pause, background",
               ],
             ],
           },
@@ -174,7 +174,42 @@ export function getProvidersDocPage(): DocPage {
               },
               {
                 label: "Luxor",
-                text: "Uses @luxorai/sandbox with an explicit key and baseUrl, sizes from small to xlarge with inbound disabled, user tenki for /tmp file access, and session.close() on every end path. Shared key LUXOR_API_KEY; per-request key X-Kubik-Luxor-Key.",
+                text: "Uses @luxorai/sandbox with an explicit key and baseUrl, sizes from small to xlarge, user tenki for /tmp file access, and session.close() on every end path. Sessions enable inbound traffic for public Preview URLs. Runs keep inbound disabled. Existing Sessions with inbound disabled return 422 preview_unsupported. Shared key LUXOR_API_KEY; per-request key X-Kubik-Luxor-Key.",
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "provider-preview-urls",
+        title: "Provider behavior for Preview URLs",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "The Kubik HTTP API sends Cache-Control: no-store on 200 preview responses.",
+          },
+          {
+            kind: "bullets",
+            items: [
+              {
+                label: "Daytona",
+                text: "Auto uses signed access. Explicit public access enables public access across the entire sandbox.",
+              },
+              {
+                label: "Blaxel",
+                text: "Auto uses signed access. Private and public ports use distinct Preview URLs. The signed expiry comes from the Provider.",
+              },
+              {
+                label: "InstaBox",
+                text: "Auto uses signed access and rotates the port token with rotateToken: true, invalidating earlier signed links for that port. A signed link returns a 303 redirect with a cookie. Browsers handle it automatically. Programmatic clients must retain the cookie across the redirect. Ports below 1024 and reserved desktop or Orca control ports return 422 preview_unsupported.",
+              },
+              {
+                label: "Boxd",
+                text: "Preview URLs are public. After creation, proxy DNS can take about 18 seconds to resolve.",
+              },
+              {
+                label: "Luxor",
+                text: "Preview URLs are public and have native expiry. The ports capability is available on newly created Sessions.",
               },
             ],
           },

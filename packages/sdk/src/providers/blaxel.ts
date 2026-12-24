@@ -1,12 +1,20 @@
 import {
+  assertHttpsPreviewUrl,
+  assertPreviewPort,
+  isPreviewAbortError,
+  throwIfPreviewAborted,
   assertRemoteByteCountWithinLimit,
+  resolveSessionPreviewTtlSeconds,
+  previewUnsupportedError,
   ProviderAdapterError,
   reclassifySizeRejection,
+  type AdapterPreviewUrlOptions,
   type DetachedPollOptions,
   type DetachedPollResult,
   type DetachedStartResult,
   type ExecOptions,
   type ExecResult,
+  type PreviewUrl,
   type ProviderCredentials,
   type ProviderDescriptor,
   type SandboxCreateSpec,
@@ -47,6 +55,27 @@ export interface BlaxelProcessResponseLike {
   stderr?: string | null;
 }
 
+export interface BlaxelPreviewTokenLike {
+  readonly value: string;
+  readonly expiresAt?: Date | string | number;
+}
+
+export interface BlaxelPreviewLike {
+  readonly url: string;
+  readonly spec?: { readonly port?: number; readonly public?: boolean };
+  readonly tokens: {
+    create(expiresAt: Date): Promise<BlaxelPreviewTokenLike>;
+  };
+}
+
+export interface BlaxelPreviewsLike {
+  createIfNotExists(preview: {
+    port: number;
+    name?: string;
+    public?: boolean;
+  }): Promise<BlaxelPreviewLike>;
+}
+
 export interface BlaxelSandboxLike {
   metadata?: { name?: string };
   process: {
@@ -75,6 +104,7 @@ export interface BlaxelSandboxLike {
     writeBinary(path: string, content: Uint8Array): Promise<unknown>;
     readBinary(path: string): Promise<Blob | Uint8Array | ArrayBuffer>;
   };
+  previews?: BlaxelPreviewsLike;
   delete(): Promise<unknown>;
 }
 
@@ -756,6 +786,95 @@ function buildBlaxelSessionHandle(
         };
       } catch (error) {
         throw classifyBlaxelError(error);
+      }
+    },
+
+    async getPreviewUrl(
+      port: number,
+      opts?: AdapterPreviewUrlOptions,
+    ): Promise<PreviewUrl> {
+      const validPort = assertPreviewPort("blaxel", port);
+      const previews = sandbox.previews;
+      if (!previews || typeof previews.createIfNotExists !== "function") {
+        throw previewUnsupportedError(
+          "blaxel",
+          "Blaxel SDK preview API is unavailable",
+        );
+      }
+      const access = opts?.access ?? "auto";
+      try {
+        return await withBlaxelCredentials(sdk, resolved, env, async () => {
+          resolveSessionPreviewTtlSeconds("blaxel", opts);
+          const wantPublic = access === "public";
+          throwIfPreviewAborted(opts?.signal);
+          const preview = await previews.createIfNotExists({
+            port: validPort,
+            name: wantPublic
+              ? `kubik-pub-${validPort}`
+              : `kubik-p-${validPort}`,
+            public: wantPublic,
+          });
+          if (
+            (preview.spec?.port !== undefined &&
+              preview.spec.port !== validPort) ||
+            (preview.spec?.public !== undefined &&
+              Boolean(preview.spec.public) !== wantPublic)
+          ) {
+            throw previewUnsupportedError(
+              "blaxel",
+              "Existing Blaxel preview does not match the requested port or access",
+            );
+          }
+          if (wantPublic) {
+            return {
+              url: assertHttpsPreviewUrl("blaxel", preview.url),
+              expiresAt: null,
+              access: "public",
+              port: validPort,
+            };
+          }
+          const url = new URL(assertHttpsPreviewUrl("blaxel", preview.url));
+          const now = Date.now();
+          const ttlSeconds = resolveSessionPreviewTtlSeconds(
+            "blaxel",
+            opts,
+            now,
+          );
+          const requestedExpiryMs = now + ttlSeconds * 1000;
+          throwIfPreviewAborted(opts?.signal);
+          const token = await preview.tokens.create(
+            new Date(requestedExpiryMs),
+          );
+          let tokenExpiry: number | undefined;
+          if (token.expiresAt instanceof Date) {
+            tokenExpiry = token.expiresAt.getTime();
+          } else if (typeof token.expiresAt === "string") {
+            tokenExpiry = Date.parse(token.expiresAt);
+          } else if (typeof token.expiresAt === "number") {
+            tokenExpiry = token.expiresAt;
+          }
+          const expiresAt =
+            typeof tokenExpiry === "number" && Number.isFinite(tokenExpiry)
+              ? tokenExpiry
+              : requestedExpiryMs;
+          url.searchParams.set("bl_preview_token", token.value);
+          return {
+            url: url.toString(),
+            expiresAt,
+            access: "signed",
+            port: validPort,
+          };
+        });
+      } catch (error) {
+        if (isPreviewAbortError(error)) throw error;
+        const classified = classifyBlaxelError(error);
+        if (classified.status === 422 || classified.status === 501) {
+          throw previewUnsupportedError(
+            "blaxel",
+            "Blaxel refused preview access",
+          );
+        }
+        throw classified;
       }
     },
 

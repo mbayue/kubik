@@ -18,6 +18,7 @@ export interface RecordedRequest {
   body: unknown;
   rawBody?: string | Uint8Array;
   redirect?: RequestRedirect;
+  signal?: AbortSignal | null;
 }
 
 export function jsonRes(
@@ -73,6 +74,7 @@ export function makeFetchMock(
       body,
       rawBody,
       redirect: init?.redirect,
+      ...(init?.signal ? { signal: init.signal } : {}),
     };
     requests.push(recorded);
     return await handler(recorded);

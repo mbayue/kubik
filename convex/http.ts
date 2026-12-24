@@ -11,7 +11,9 @@ import {
 } from "./guardrails";
 import {
   SANDBOX_SIZES,
+  parsePreviewPort,
   type Capability,
+  type PreviewAccessRequest,
   type ProviderCredentials,
   type ProviderId,
   type SandboxSize,
@@ -51,7 +53,7 @@ function safeDecodePathSegment(raw: string): string | null {
 const MAX_DESCRIBED_VALUE_LENGTH = 64;
 const DESCRIBE_BEARER_PATTERN = /Bearer\s+[A-Za-z0-9._~+/=-]+/gi;
 const DESCRIBE_KEY_PREFIX_PATTERN =
-  /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,})/g;
+  /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,})/g;
 // eslint-disable-next-line no-control-regex
 const DESCRIBE_CONTROL_PATTERN = /[\u0000-\u001f\u007f-\u009f]/g;
 
@@ -68,12 +70,17 @@ function describeInvalid(value: unknown): string {
     : scrubbed;
 }
 
-function jsonResponse(body: unknown, status = 200): Response {
+function jsonResponse(
+  body: unknown,
+  status = 200,
+  headers?: Record<string, string>,
+): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       "Content-Type": "application/json",
       ...CORS_HEADERS,
+      ...headers,
     },
   });
 }
@@ -108,15 +115,27 @@ function redactHttpErrorMessage(text: string): string {
     "Bearer [REDACTED]",
   );
   scrubbed = scrubbed.replace(
-    /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,})/g,
+    /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,})/g,
     "[REDACTED]",
   );
   scrubbed = scrubbed.replace(
-    /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|ownerSecret|apiKey|authorization|token|secret)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
+    /(x-[a-z0-9-]*-preview-token\s*[:=]\s*)([^\s,;"'}]+)/gi,
+    "$1[REDACTED]",
+  );
+  scrubbed = scrubbed.replace(
+    /((?:bl_preview_token|_token)=)([^&#\s"']+)/gi,
+    "$1[REDACTED]",
+  );
+  scrubbed = scrubbed.replace(
+    /(\b\d+-)[A-Za-z0-9_-]{8,}(\.(?:daytonaproxy\d+\.net|instabox\.tech)\b)/gi,
+    "$1[REDACTED]$2",
+  );
+  scrubbed = scrubbed.replace(
+    /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|ownerSecret|apiKey|authorization|token|secret|bl_preview_token|_token|x-[a-z0-9-]*-preview-token)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
     "$1[REDACTED]$3",
   );
   scrubbed = scrubbed.replace(
-    /((?:api[-_]?key|token|secret|authorization|ownerSecret)=)([^&\s]+)/gi,
+    /((?:api[-_]?key|token|secret|authorization|ownerSecret)=)([^&\s"']+)/gi,
     "$1[REDACTED]",
   );
   return scrubbed;
@@ -220,6 +239,8 @@ function mapConvexErrorToResponse(err: unknown): Response {
       return errorResponse(422, code, message, false, details);
     case "capabilities_unsupported":
       return errorResponse(422, code, message, false, details);
+    case "preview_unsupported":
+      return errorResponse(422, code, message, false, details);
     case "concurrency_limit":
       return errorResponse(
         429,
@@ -246,6 +267,15 @@ function mapConvexErrorToResponse(err: unknown): Response {
       );
     case "provider_setup_error":
       return errorResponse(422, code, message, false);
+    case "provider_infra_error": {
+      const status = payload?.status;
+      const validStatus =
+        typeof status === "number" &&
+        Number.isInteger(status) &&
+        status >= 400 &&
+        status <= 599;
+      return errorResponse(validStatus ? status : 503, code, message, true);
+    }
     case "all_providers_failed":
       return errorResponse(503, code, message, true);
     case "timeout":
@@ -2046,7 +2076,7 @@ http.route({
       }
 
       const actionMatch =
-        /^\/v1\/sessions\/([^/]+)\/(renew|close|kill|exec|commands)$/.exec(
+        /^\/v1\/sessions\/([^/]+)\/(renew|close|kill|exec|commands|preview)$/.exec(
           pathname,
         );
       if (!actionMatch) {
@@ -2078,6 +2108,66 @@ http.route({
       }
       const accessErr = assertSessionOperationAccess(auth, session, byok);
       if (accessErr) return accessErr;
+
+      if (actionName === "preview") {
+        const bodyRes = await parseJsonObject(request);
+        if (!bodyRes.ok) return bodyRes.response;
+        const body = bodyRes.data;
+        const port = parsePreviewPort(body.port);
+        if (port === null) {
+          return errorResponse(
+            400,
+            "bad_request",
+            "port must be an integer from 1 to 65535",
+            false,
+          );
+        }
+        let access: PreviewAccessRequest | undefined;
+        if (body.access !== undefined) {
+          if (
+            body.access !== "auto" &&
+            body.access !== "public" &&
+            body.access !== "signed"
+          ) {
+            return errorResponse(
+              400,
+              "bad_request",
+              'access must be "auto", "public" or "signed"',
+              false,
+            );
+          }
+          access = body.access;
+        }
+        if (
+          body.ttlSeconds !== undefined &&
+          (typeof body.ttlSeconds !== "number" ||
+            !Number.isFinite(body.ttlSeconds) ||
+            body.ttlSeconds <= 0)
+        ) {
+          return errorResponse(
+            400,
+            "bad_request",
+            "ttlSeconds must be a positive finite number",
+            false,
+          );
+        }
+        const preview = await ctx.runAction(
+          internal.sessionRunner.internalGetSessionPreviewUrl,
+          {
+            sessionId: session._id,
+            apiKeyId: auth.apiKeyId,
+            port,
+            ...(access !== undefined ? { access } : {}),
+            ...(typeof body.ttlSeconds === "number"
+              ? { ttlSeconds: body.ttlSeconds }
+              : {}),
+            ...(session.isByok && byok.credentials
+              ? { credentials: byok.credentials }
+              : {}),
+          },
+        );
+        return jsonResponse(preview, 200, { "Cache-Control": "no-store" });
+      }
 
       if (actionName === "close" || actionName === "kill") {
         const result = await ctx.runAction(
