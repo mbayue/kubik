@@ -14,6 +14,12 @@ export type {
   KubikRetryEvent,
   LeaseStatus,
   LogStream,
+  Plan,
+  PlanKind,
+  PlanOptions,
+  PlanReason,
+  PlanSkipReason,
+  PlanWalkEntry,
   ProviderId,
   ProviderInfo,
   ProviderKind,
@@ -93,6 +99,7 @@ export {
 } from "./transport.js";
 
 export {
+  CAPABILITIES,
   ProviderAdapterError,
   SANDBOX_SIZE_MINIMUMS,
   SANDBOX_SIZES,
@@ -129,10 +136,14 @@ export {
   IMAGE_SESSION_CREATE_DEADLINE_MS,
   isValidCustomImageRef,
   parseCustomImageRef,
+  parseRequiredCapabilities,
   REQUIRED_SESSION_TOOLS,
   requiresByokOnWebsite,
   SHARED_KEY_MAX_SIZE,
+  VALID_CAPABILITIES,
+  type CapabilitiesUnsupportedDetails,
   type ImageUnsupportedDetails,
+  type ProviderCapabilities,
   type ProviderSupportedSizes,
   type SizeUnsupportedDetails,
 } from "./routing/engine.js";

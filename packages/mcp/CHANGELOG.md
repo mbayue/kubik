@@ -2,6 +2,14 @@
 
 All notable changes to `@kubik-dev/mcp` (`kubik-mcp-server`) are documented in this file.
 
+## Unreleased
+
+### Added
+
+- **`kubik_plan`:** Plans whether a Run, Race or Session can be placed (with `require`, `size`, `image` and `ttl_seconds`) without creating anything, returning `ok`, a typed `reason`, the placement, fallbacks, estimated cost and a per-Provider walk. The server now exposes 19 tools.
+- **Required capabilities:** `kubik_create_run`, `kubik_create_race`, `kubik_create_session` and `kubik_plan` accept an optional `require` array (`ports`, `pause`, `background`, `gpu`, `fault-injection`, `custom-image`). `capabilities_unsupported` errors list each Provider's capabilities and point to `kubik_plan`.
+- **`kubik_plan` `byok_required`:** A Session plan from a `sessions:demo` key without BYOK credentials returns `ok: false` with reason `byok_required`, and Providers outside the BYOK set are skipped with the same reason.
+
 ## 0.3.0 - 2026-12-23
 
 ### Added

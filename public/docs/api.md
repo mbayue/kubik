@@ -1,0 +1,116 @@
+# HTTP API reference
+
+Complete reference for all 22 /v1/* HTTP endpoints, Bearer key scopes, ownership enforcement, and KubikError JSON envelopes.
+
+Guide 05 (Core platform). Canonical page: https://kubik.my.id/docs/api
+
+## Authentication, scopes & ownership
+
+Every HTTP request targets https://api.kubik.my.id and authenticates with Authorization: Bearer kbk_... (verified by SHA-256 hash against apiKeys). API routes strictly enforce doc.apiKeyId === auth.apiKeyId across runs, races, and sessions, returning 403 forbidden on cross-key resource access.
+
+**API key scopes and issuance paths**
+
+| Scope | Issued via | Allowed capabilities |
+| --- | --- | --- |
+| runs | UI (/routing) & CLI | Submit POST /v1/runs and POST /v1/races (provider reads, route preview, and owner-checked Run/Race inspection/kill accept any valid kbk_ key) |
+| sessions:demo | UI (/routing) default | Create/manage Sessions only when valid X-Kubik-* BYOK headers are provided (stateless caller billing) |
+| sessions | Operator CLI (internalCreateApiKey) | Create/manage Sessions using shared deployment provider keys (hidden from public UI lists) |
+
+In Remote mode, BYOK covers Sessions only; Runs and Races always use Kubik's shared keys and limits (see Security & self-hosting).
+
+Related: [Open Security & self-hosting](https://kubik.my.id/docs/security.md)
+
+- **Idempotency-Key:** HTTP endpoints read only the Idempotency-Key request header on POST /v1/runs, POST /v1/races, POST /v1/sessions, and POST /v1/sessions/:id/commands (@kubik-dev/sdk sets that header automatically from its idempotencyKey option).
+- **visibility flag:** SDK and HTTP resources default to "private". Pass "visibility": "public" in JSON bodies to make a Run, Race, or Session inspectable read-only in Mission Control.
+
+## Runs, Races & Routing endpoints
+
+| Method | Path | Scope | Summary | Notes |
+| --- | --- | --- | --- | --- |
+| GET | `/v1/providers` | any valid kbk_ key | List all 5 configured cloud providers, default and per-Sandbox-Size pricing, size tables, image kind, median latencies, and cooldown state. |  |
+| POST | `/v1/route-preview` | any valid kbk_ key | Compute ordered candidate providers and cost/boot estimates for an optional Sandbox Size without provisioning a sandbox. | Body: { provider?, policy?, size?, expectedSeconds? } · Response includes the requested size and the resources given. |
+| POST | `/v1/plan` | any valid kbk_ key | Plan where a Run, Race or Session would be placed without creating anything. Always returns HTTP 200 with { ok, reason, message, kind, strategy, placement, fallbacks, estimatedCostUsd, quickFallbackMs, walk }, even when nothing can be placed. | Body: { kind? (run, race or session), provider?, providers? (race), policy?, size?, require?, image? (session), ttlSeconds? (session), expectedSeconds? } · BYOK headers (X-Kubik-<Id>-Key) apply only when kind is session · Malformed input returns 400 bad_request |
+| POST | `/v1/runs` | runs | Submit an ephemeral Run. With wait: true (default), polls up to 45s and returns 200 if terminal, or HTTP 202 with { runId, status } if still running. | Header: Idempotency-Key? · Body: { command, runtime?, provider?, policy?, size?, require?, timeoutSeconds?, visibility?, wait? } |
+| GET | `/v1/runs/:id` | any valid kbk_ key (owner-checked) | Fetch Run detail, Attempts, Leases, and ordered logs with optional ?afterSeq=N cursor. |  |
+| POST | `/v1/runs/:id/kill` | any valid kbk_ key (owner-checked) | Idempotent kill switch terminating an in-flight Run and tearing down its Sandbox Lease. |  |
+| POST | `/v1/races` | runs | Launch a parallel 2-to-4 provider Race running the same command across distinct providers. Every lane must support the requested Sandbox Size. | Header: Idempotency-Key? · Body: { command, runtime?, providers[], size?, require?, presetId?, timeoutSeconds?, visibility? } |
+| GET | `/v1/races/:id` | any valid kbk_ key (owner-checked) | Read Race progress, Fastest and Cheapest winners, per-provider telemetry, and the size each lane got. |  |
+
+POST /v1/route-preview, POST /v1/runs, POST /v1/races and POST /v1/sessions accept an optional size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). A size is a minimum. Responses include the requested size and resources: { vcpu, memoryGb } actually given. Providers that cannot meet the size are skipped; if none fits, the request returns 422 size_unsupported with details: { size, providers: [{ id, sizes }] }. Reusing an Idempotency-Key with a different size returns 409 idempotency_conflict.
+
+POST /v1/sessions also accepts an optional image: a pinned public OCI reference with an explicit tag other than latest, or an @sha256 digest (at most 512 characters). It needs a sessions-scoped key or BYOK headers, and only Providers with image kind oci (Daytona and Boxd) can serve it. A malformed or unpinned image returns 400 bad_request; if no configured Provider takes images, or the pinned Provider does not, the request returns 422 image_unsupported with details: { image, providers } listing the oci Providers. Size and image filters combine. Reusing an Idempotency-Key with a different image returns 409 idempotency_conflict. The Session response includes image.
+
+POST /v1/runs, POST /v1/races and POST /v1/sessions also accept an optional require: an array of capabilities (ports, pause, background, gpu, fault-injection, custom-image) that every routed Provider must offer. Providers missing any are skipped, including pinned Providers and every Race lane. An unknown capability or a non-array value returns 400 bad_request. If no Provider qualifies, the request returns 422 capabilities_unsupported with details: { require, providers: [{ id, capabilities }] }. custom-image is offered by Providers with image kind oci. Route Preview ignores require; use POST /v1/plan to check it.
+
+POST /v1/plan takes the same inputs as a create and answers without creating anything. ok is true when the request can be placed. reason is ok, no_provider, budget_exceeded, size_unsupported, image_unsupported, capabilities_unsupported, ttl_unsupported (ttlSeconds above the Session maximum, where POST /v1/sessions clamps instead), byok_required (a Session request that needs BYOK headers, for example from a sessions:demo key) or all_in_cooldown, so a plan that fails reports the same reason the matching create would return as a 422 where one exists. A runs-only key planning a Session gets 403 forbidden, like POST /v1/sessions. placement is the Provider that would take the request, fallbacks are the next candidates in order, and walk lists every Provider with verdict eligible or skipped plus the skip reason (unconfigured, budget_exceeded, byok_required, size_unsupported, image_unsupported, capabilities_unsupported, cooldown, not_pinned, not_in_race, not_in_chain). For kind race, pass providers (2 to 4 distinct IDs); the plan is placeable only when every lane is.
+
+## Stateful Sessions endpoints
+
+| Method | Path | Scope | Summary | Notes |
+| --- | --- | --- | --- | --- |
+| POST | `/v1/sessions` | sessions (or sessions:demo + BYOK) | Provision and wait for a stateful Session sandbox, tracking TTL lease and initial state. An optional size and an optional Custom Image (image) are fixed for the Session's whole life, and an optional require lists capabilities every routed Provider must offer. | Header: Idempotency-Key? · Body: { provider?, policy?, size?, image?, require?, ttlSeconds?, visibility? } |
+| GET | `/v1/sessions` | sessions \| sessions:demo | List Sessions belonging to the authenticated apiKeyId (supports ?limit=N, default 25, max 100). |  |
+| GET | `/v1/sessions/:id` | sessions \| sessions:demo | Get Session detail, active commands, Leases, and ordered logs (?afterSeq=N). |  |
+| POST | `/v1/sessions/:id/renew` | sessions \| sessions:demo | Extend TTL from now up to HARD_SESSION_MAX_TTL_SECONDS (86400s from createdAt). | Body: { ttlSeconds } |
+| POST | `/v1/sessions/:id/close` | sessions \| sessions:demo | Gracefully tear down the sandbox, settle final USD usage, and release the Sandbox Lease. |  |
+| POST | `/v1/sessions/:id/kill` | sessions \| sessions:demo | Force-kill the sandbox and cancel active leases (guarded against close-during-boot races). |  |
+| POST | `/v1/sessions/:id/exec` | sessions \| sessions:demo | Run a synchronous foreground command bounded to <= 300s inside the Session. | Body: { command, runtime?, cwd?, timeoutSeconds? } |
+| POST | `/v1/sessions/:id/commands` | sessions \| sessions:demo | Start a detached Session Command (max 4 concurrent active commands per Session). | Header: Idempotency-Key? · Body: { command, runtime?, cwd? } |
+| GET | `/v1/sessions/:id/commands/:commandId` | sessions \| sessions:demo | Poll detached command status, exit code, and incremental stdout/stderr (?afterSeq=N). |  |
+| POST | `/v1/sessions/:id/commands/:commandId/kill` | sessions \| sessions:demo | Terminate a running detached process inside the Session. |  |
+| PUT | `/v1/sessions/:id/files?path=...` | sessions \| sessions:demo | Stream raw file bytes (<= 25 MiB) into the Session sandbox via ephemeral File Storage. |  |
+| GET | `/v1/sessions/:id/files?path=...` | sessions \| sessions:demo | Download raw file bytes (<= 25 MiB) with Cache-Control: no-store and nosniff headers. |  |
+| PUT | `/v1/sessions/:id/archive?dir=...` | sessions \| sessions:demo | Upload and safely unpack a sanitized .tar.gz directory archive (<= 25 MiB compressed). |  |
+| GET | `/v1/sessions/:id/archive?dir=...` | sessions \| sessions:demo | Pack a sandbox directory on remote host and stream back the .tar.gz archive (<= 25 MiB). |  |
+
+## Agent-readable docs & OpenAPI
+
+These guides are also published as plain files so coding agents can read them without a browser. They are generated from the same content as this site by bun run docs:generate.
+
+**Agent-readable documentation endpoints on kubik.my.id**
+
+| Path | Content |
+| --- | --- |
+| /llms.txt | Short index of every guide and the core endpoints |
+| /llms-full.txt | All guides concatenated as Markdown |
+| /docs/<slug>.md | One guide as Markdown (quickstart, routing, providers, sessions, api, sdk, mcp, security) |
+| /openapi.json | OpenAPI 3.1 description of every /v1/* route, including POST /v1/plan and require, Bearer auth, the X-Kubik-<Id>-Key BYOK headers and Idempotency-Key |
+
+## Uniform error envelope & status codes
+
+**JSON error payload format**
+
+```
+{
+  "error": {
+    "code": "rate_limited",
+    "message": "Shared real-session per-minute rate limit reached.",
+    "retryable": true,
+    "details": {
+      "retryAfterMs": 12000
+    }
+  }
+}
+```
+
+**HTTP status mappings returned by mapConvexErrorToResponse**
+
+| Status | Error code | Retryable | Meaning |
+| --- | --- | --- | --- |
+| 400 | bad_request | false | Invalid arguments, malformed JSON, unknown size, or path error |
+| 401 | unauthorized | false | Missing or invalid Bearer kbk_ API key |
+| 403 | forbidden | false | Missing scope, cross-key access, or missing BYOK headers |
+| 404 | not_found | false | Unknown endpoint, runId, sessionId, or remote file |
+| 409 | conflict | false | Session not ready or hard 24h TTL ceiling exhausted |
+| 409 | idempotency_conflict | false | Idempotency key reused with a different size or image |
+| 413 | payload_too_large | false | Upload or remote file/archive exceeds 25 MiB |
+| 422 | no_provider | false | No configured healthy non-cooldown provider matched |
+| 422 | size_unsupported | false | No provider can meet the requested size; details lists { size, providers: [{ id, sizes }] } |
+| 422 | image_unsupported | false | No configured provider takes custom images, or the pinned Provider does not; details lists { image, providers } with the oci Providers |
+| 422 | capabilities_unsupported | false | No configured provider offers every capability in require, or the pinned Provider does not; details lists { require, providers: [{ id, capabilities }] } |
+| 429 | rate_limited / concurrency_limit / budget_exceeded | true / false | Quota, concurrency, or budget limit hit; budget_exceeded also covers a shared-key Session's worst-case cost; inspect retryAfterMs |
+| 422 | provider_setup_error | false | Upstream provider rejected setup/auth configuration, or a Custom Image is missing required tools or failed verification |
+| 503 | all_providers_failed | true | All candidate providers failed during failover |
+| 504 | timeout | true | Upstream Convex action or provider request exceeded deadline (POST /v1/runs returns 202 when the 45s sync wait expires) |
+
+/v1 API keys can request every size. 403 size_requires_byok applies only to website requests on kubik.my.id: any xlarge Race, or an xlarge Run or Session without a BYOK key for a Provider that offers xlarge.

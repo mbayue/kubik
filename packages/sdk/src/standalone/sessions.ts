@@ -22,13 +22,16 @@ import { assertSafeSandboxPath } from "../providers/archive.js";
 import { raceCreateWithDeadline } from "../providers/deadline.js";
 import {
   computeRoutePreview,
+  findCapabilitiesUnsupported,
   findImageUnsupported,
   findSizeUnsupported,
   IMAGE_SESSION_CREATE_DEADLINE_MS,
-  isProviderImageSupported,
+  narrowPoolBySizeAndImage,
+  normalizeRequire,
   parseCustomImageRef,
   resolveProviderSizeEntry,
   sameImage,
+  sameRequire,
   sameSize,
   toResources,
   verifyImageSessionTools,
@@ -59,7 +62,9 @@ import type {
 } from "../sessionTypes.js";
 import type { SandboxLeaseInfo } from "../types.js";
 import {
+  assertValidCapabilities,
   assertValidSandboxSize,
+  capabilitiesUnsupportedError,
   imageUnsupportedError,
   isTerminalSessionStatus,
   MAX_STORED_LOGS,
@@ -70,7 +75,8 @@ import {
 
 const SESSION_DEFAULT_TTL_SECONDS = 3600;
 const SESSION_MIN_TTL_SECONDS = 60;
-const HARD_SESSION_MAX_TTL_SECONDS = 86_400;
+/** Longest Session TTL a standalone client allows. */
+export const HARD_SESSION_MAX_TTL_SECONDS = 86_400;
 const MAX_FOREGROUND_EXEC_SECONDS = 300;
 const MAX_SESSION_TRANSFER_BYTES = 25 * 1024 * 1024;
 const MAX_CONCURRENT_SESSION_COMMANDS = 4;
@@ -196,7 +202,7 @@ function appendSessionLog(
   }
 }
 
-function hasExplicitByokInput(byok?: SessionByokCredentials): boolean {
+export function hasExplicitByokInput(byok?: SessionByokCredentials): boolean {
   if (byok === undefined) return false;
   return (
     Object.keys(byok).length === 0 ||
@@ -1048,6 +1054,7 @@ export function createStandaloneSessionsNamespace(
     async create(opts: SessionCreateOptions = {}): Promise<SessionHandle> {
       throwIfAborted(opts.signal);
       assertValidSandboxSize(opts.size);
+      const require = assertValidCapabilities(opts.require);
       if (opts.image !== undefined) {
         const parsedImage = parseCustomImageRef(opts.image);
         if (!parsedImage.ok) {
@@ -1074,6 +1081,14 @@ export function createStandaloneSessionsNamespace(
               409,
               "idempotency_conflict",
               `Idempotency key "${trimmedKey}" was already used with a different image`,
+              false,
+            );
+          }
+          if (!sameRequire(existing.info.require, require)) {
+            throw new KubikError(
+              409,
+              "idempotency_conflict",
+              `Idempotency key "${trimmedKey}" was already used with different required capabilities`,
               false,
             );
           }
@@ -1105,8 +1120,21 @@ export function createStandaloneSessionsNamespace(
             .filter((p) => unlockedSet.has(p.providerId))
         : state.routingSnapshots();
 
-      const imageUnsupported = findImageUnsupported({
+      // Size, image and capability filters combine: each check runs over the
+      // Providers the earlier filters left, so the error names the filter that
+      // empties the pool.
+      const sizeUnsupported = findSizeUnsupported({
         pool: routingSnapshots,
+        size: opts.size,
+        byokProviders: unlocked,
+        pinned: opts.provider ?? null,
+      });
+      if (sizeUnsupported) {
+        throw sizeUnsupportedError(sizeUnsupported);
+      }
+
+      const imageUnsupported = findImageUnsupported({
+        pool: narrowPoolBySizeAndImage(routingSnapshots, { size: opts.size }),
         image: opts.image,
         byokProviders: unlocked,
         pinned: opts.provider ?? null,
@@ -1116,28 +1144,18 @@ export function createStandaloneSessionsNamespace(
         throw imageUnsupportedError(imageUnsupported);
       }
 
-      // Image and size filters combine, so the size check runs over the Providers that take images.
-      const sizePool = opts.image
-        ? routingSnapshots.filter((p) =>
-            isProviderImageSupported(p, opts.image),
-          )
-        : routingSnapshots;
-      const sizeUnsupported = findSizeUnsupported({
-        pool: sizePool,
-        size: opts.size,
+      const capabilitiesUnsupported = findCapabilitiesUnsupported({
+        pool: narrowPoolBySizeAndImage(routingSnapshots, {
+          size: opts.size,
+          image: opts.image,
+        }),
+        require,
         byokProviders: unlocked,
         pinned: opts.provider ?? null,
-        detailsPool: routingSnapshots,
+        detailsPool: state.routingSnapshots(),
       });
-      if (sizeUnsupported) {
-        throw sizeUnsupportedError(
-          opts.image
-            ? {
-                ...sizeUnsupported,
-                message: `${sizeUnsupported.message} among providers that support custom images`,
-              }
-            : sizeUnsupported,
-        );
+      if (capabilitiesUnsupported) {
+        throw capabilitiesUnsupportedError(capabilitiesUnsupported);
       }
 
       const preview = computeRoutePreview({
@@ -1150,6 +1168,7 @@ export function createStandaloneSessionsNamespace(
         pinnedProvider: opts.provider ?? null,
         size: opts.size,
         image: opts.image,
+        require,
         byokProviders: hasSessionByok ? unlocked : undefined,
       });
 
@@ -1177,6 +1196,9 @@ export function createStandaloneSessionsNamespace(
           source: "sdk",
           ...(opts.visibility ? { visibility: opts.visibility } : {}),
           ...(opts.size ? { size: opts.size } : {}),
+          ...(normalizeRequire(require)
+            ? { require: normalizeRequire(require) }
+            : {}),
           ...(opts.image ? { image: opts.image } : {}),
           status: "booting",
           policyUsed: opts.provider

@@ -40,6 +40,7 @@ import {
 import { recordProviderAttemptOutcome } from "./providers";
 import {
   estimateRunCostUsd,
+  type Capability,
   type ProviderId,
   type SandboxSize,
 } from "./providers/adapter";
@@ -49,12 +50,17 @@ import {
   loadWorkspacePolicy,
   normalizePolicyChain,
   sizeUnsupportedError,
+  capabilitiesUnsupportedError,
 } from "./routing";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
+  findCapabilitiesUnsupported,
   findSizeUnsupported,
+  narrowPoolBySizeAndImage,
+  normalizeRequire,
   resolveProviderSizeEntry,
+  sameRequire,
   sameSize,
   selectCandidates,
   toResources,
@@ -73,6 +79,7 @@ import {
   runStatusValidator,
   runtimeValidator,
   sandboxLeaseDocValidator,
+  requireValidator,
   sandboxSizeValidator,
 } from "./validators";
 
@@ -129,6 +136,7 @@ async function planAndCreateRun(
     command: string;
     runtime: "bash" | "python" | "node";
     size?: SandboxSize;
+    require?: Capability[];
     pinnedProvider: ProviderId | null;
     policyOverride?: "fastest" | "cheapest" | "failover_chain";
     timeoutSeconds?: number;
@@ -225,6 +233,19 @@ async function planAndCreateRun(
     throw sizeUnsupportedError(sizeUnsupported);
   }
 
+  // Size and capability filters combine, so capabilities are checked over the Providers that take the size.
+  const capabilitiesUnsupported = findCapabilitiesUnsupported({
+    pool: narrowPoolBySizeAndImage(eligiblePool, { size: args.size }),
+    require: args.require,
+    byokProviders: args.byokProviders,
+    pinned: args.pinnedProvider,
+    budgetExhaustedForReal,
+    detailsPool: eligiblePool,
+  });
+  if (capabilitiesUnsupported) {
+    throw capabilitiesUnsupportedError(capabilitiesUnsupported);
+  }
+
   const effectivePolicy: RoutingPolicyConfig = {
     strategy: args.policyOverride ?? storedPolicy?.strategy ?? "failover_chain",
     chain: storedPolicy
@@ -238,6 +259,7 @@ async function planAndCreateRun(
     policy: effectivePolicy,
     pinnedProvider: args.pinnedProvider,
     size: args.size,
+    require: args.require,
     expectedSeconds: Math.min(timeoutSeconds, 30),
     byokProviders: args.byokProviders,
     budgetExhaustedForReal,
@@ -282,6 +304,9 @@ async function planAndCreateRun(
     command,
     runtime: args.runtime,
     ...(args.size ? { size: args.size } : {}),
+    ...(normalizeRequire(args.require)
+      ? { require: normalizeRequire(args.require) }
+      : {}),
     policyUsed,
     pinnedProvider: args.pinnedProvider,
     selectedProvider: primary.providerId,
@@ -563,6 +588,7 @@ export const internalSubmitSdkRun = internalMutation({
     providerId: v.optional(v.union(providerIdValidator, v.null())),
     policyOverride: v.optional(routingStrategyValidator),
     size: v.optional(sandboxSizeValidator),
+    require: v.optional(requireValidator),
     timeoutSeconds: v.optional(v.number()),
   },
   returns: v.object({
@@ -597,6 +623,12 @@ export const internalSubmitSdkRun = internalMutation({
               message: `Idempotency key "${trimmedKey}" was already used with a different size`,
             });
           }
+          if (!sameRequire(existingRun.require, args.require)) {
+            throw new ConvexError({
+              code: "idempotency_conflict",
+              message: `Idempotency key "${trimmedKey}" was already used with different required capabilities`,
+            });
+          }
           return {
             runId: existingRunId,
             deduplicated: true,
@@ -614,6 +646,7 @@ export const internalSubmitSdkRun = internalMutation({
       command: args.command,
       runtime: args.runtime,
       size: args.size,
+      require: args.require,
       pinnedProvider: args.providerId ?? null,
       policyOverride: args.policyOverride,
       timeoutSeconds: args.timeoutSeconds,

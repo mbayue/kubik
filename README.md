@@ -138,9 +138,10 @@ bun --env-file=.env.convex run scripts/smoke-sessions.ts
 
 ## HTTP API & `@kubik-dev/sdk`
 
-All 21 `/v1/*` routes on `https://api.kubik.my.id` (backed by the stateless `kubik-api-proxy` Cloudflare Worker in front of your Convex HTTP Actions origin) authenticate via SHA-256-hashed `Authorization: Bearer kbk_...` keys and enforce `doc.apiKeyId === auth.apiKeyId` (`403 forbidden` on cross-key reads/writes), with `/health` returning service status metadata. `@kubik-dev/sdk` works either **Standalone** (`@kubik-dev/sdk/standalone`, or omit `baseUrl`/`apiKey` to route directly against installed Provider SDKs) or **Remote** (`baseUrl` + `apiKey`, with tree-shakable `@kubik-dev/sdk/remote`), requiring `https:` outside loopback hosts (`localhost`, `127.0.0.1`, `::1`) and sending `redirect: "error"` on every request.
+All 22 `/v1/*` routes on `https://api.kubik.my.id` (backed by the stateless `kubik-api-proxy` Cloudflare Worker in front of your Convex HTTP Actions origin) authenticate via SHA-256-hashed `Authorization: Bearer kbk_...` keys and enforce `doc.apiKeyId === auth.apiKeyId` (`403 forbidden` on cross-key reads/writes), with `/health` returning service status metadata. `@kubik-dev/sdk` works either **Standalone** (`@kubik-dev/sdk/standalone`, or omit `baseUrl`/`apiKey` to route directly against installed Provider SDKs) or **Remote** (`baseUrl` + `apiKey`, with tree-shakable `@kubik-dev/sdk/remote`), requiring `https:` outside loopback hosts (`localhost`, `127.0.0.1`, `::1`) and sending `redirect: "error"` on every request.
 
-- **Runs, Races & Routing (7 routes):** `GET /v1/providers`, `POST /v1/route-preview`, `POST /v1/runs` (`runs` scope; polls up to 45s on `wait: true` and returns HTTP `202` with `{ runId, status }` if still running), `GET /v1/runs/:id`, `POST /v1/runs/:id/kill`, `POST /v1/races` (`runs` scope), `GET /v1/races/:id`. Runs, Races, Sessions and Route Preview accept an optional `size`, and responses include `size` and `resources`.
+- **Runs, Races & Routing (8 routes):** `GET /v1/providers`, `POST /v1/route-preview`, `POST /v1/plan` (answers whether a Run, Race or Session can be placed, with a per-Provider `walk`, without creating anything; always `200` unless the input is malformed), `POST /v1/runs` (`runs` scope; polls up to 45s on `wait: true` and returns HTTP `202` with `{ runId, status }` if still running), `GET /v1/runs/:id`, `POST /v1/runs/:id/kill`, `POST /v1/races` (`runs` scope), `GET /v1/races/:id`. Runs, Races, Sessions and Route Preview accept an optional `size`, and responses include `size` and `resources`. Runs, Races, Sessions and Plan also accept `require`, an array of capabilities (`ports`, `pause`, `background`, `gpu`, `fault-injection`, `custom-image`) every routed Provider must offer; if none qualify the request returns `422 capabilities_unsupported`. In the SDK, `kubik.plan()` returns the typed Plan.
+- **Agent-readable docs:** `https://kubik.my.id/llms.txt` (index), `/llms-full.txt` (all guides), `/docs/<slug>.md` (one guide as Markdown) and `/openapi.json` (OpenAPI 3.1 for every `/v1/*` route). Regenerate them with `bun run docs:generate` after editing `src/lib/docs/`.
 - **Stateful 1h+ Sessions (14 routes):** `POST /v1/sessions`, `GET /v1/sessions` (`?limit=N`, default `25`, max `100`), `GET /v1/sessions/:id`, `POST /v1/sessions/:id/renew`, `POST /v1/sessions/:id/close`, `POST /v1/sessions/:id/kill`, `POST /v1/sessions/:id/exec`, `POST /v1/sessions/:id/commands` (max 4 concurrent active commands per Session), `GET /v1/sessions/:id/commands/:commandId`, `POST /v1/sessions/:id/commands/:commandId/kill`, `PUT|GET /v1/sessions/:id/files?path=...`, `PUT|GET /v1/sessions/:id/archive?dir=...`.
 - **API key scopes:** Self-serve keys created in `/routing` carry `["runs", "sessions:demo"]` and require stateless `X-Kubik-*` BYOK headers to create real Sessions. HTTP retries read only the `Idempotency-Key` request header (`@kubik-dev/sdk` sets it from `idempotencyKey`). Mint an operator CLI key with shared Session access via:
 
@@ -191,7 +192,7 @@ console.log(done.command.status, done.command.exitCode);
 
 ### MCP Server (`@kubik-dev/mcp`)
 
-Connect remotely to hosted **`https://mcp.kubik.my.id`** (`Authorization: Bearer kbk_...`) or run locally via `stdio` / self-hosted Streamable HTTP (`TRANSPORT=http`) to expose all **Providers**, **Route Preview**, **Runs**, **Races**, **Sessions**, detached **Session Commands**, and inline `/tmp/...` file operations. Create tools and Route Preview accept an optional `size`, and `kubik_list_providers` shows each Provider's sizes and prices:
+Connect remotely to hosted **`https://mcp.kubik.my.id`** (`Authorization: Bearer kbk_...`) or run locally via `stdio` / self-hosted Streamable HTTP (`TRANSPORT=http`) to expose all **Providers**, **Route Preview**, **Runs**, **Races**, **Sessions**, detached **Session Commands**, and inline `/tmp/...` file operations. Create tools and Route Preview accept an optional `size`, create tools and `kubik_plan` accept `require`, and `kubik_list_providers` shows each Provider's sizes and prices:
 
 ```json
 {
@@ -214,7 +215,7 @@ KUBIK_API_KEY=kbk_... npx -y @kubik-dev/mcp
 DAYTONA_API_KEY=dtn_... INSTABOX_API_KEY=ibk_... npx -y -p @kubik-dev/mcp -p @daytonaio/sdk -p @insforge/instabox-sdk kubik-mcp-server
 ```
 
-See [`packages/mcp/README.md`](packages/mcp/README.md) for client configs, multi-tenant HTTP auth, 18 tool specs, Resources, Prompts, and security boundaries.
+See [`packages/mcp/README.md`](packages/mcp/README.md) for client configs, multi-tenant HTTP auth, 19 tool specs, Resources, Prompts, and security boundaries.
 
 ## Configuration
 

@@ -32,6 +32,7 @@ import {
   RoutingPolicySchema,
   RuntimeSchema,
   SandboxPathSchema,
+  RequireSchema,
   SandboxSizeSchema,
   VisibilitySchema,
 } from "../schemas.js";
@@ -108,6 +109,7 @@ Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portabl
           .describe(
             "Optional Custom Image: a pinned public OCI reference with an explicit non-'latest' tag or an '@sha256:<digest>' (for example 'node:22.11.0-bookworm'). Only 'oci' Providers (see kubik_list_providers) can boot it, and it needs a sessions-scoped API key or BYOK credentials. The image must include bash, setsid, tar, base64, stat and dd. Boot can take up to 5 minutes.",
           ),
+        require: RequireSchema.optional(),
         ttl_seconds: z
           .number()
           .int()
@@ -137,6 +139,7 @@ Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portabl
           ...(args.policy !== undefined ? { policy: args.policy } : {}),
           ...(args.size !== undefined ? { size: args.size } : {}),
           ...(args.image !== undefined ? { image: args.image } : {}),
+          ...(args.require !== undefined ? { require: args.require } : {}),
           ...(args.ttl_seconds !== undefined
             ? { ttlSeconds: args.ttl_seconds }
             : {}),

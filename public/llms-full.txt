@@ -1,0 +1,945 @@
+# Kubik documentation (full)
+
+Every Kubik guide in one file. Index: https://kubik.my.id/llms.txt. OpenAPI: https://kubik.my.id/openapi.json.
+
+# Quickstart
+
+Route ephemeral Runs and Sessions across Daytona, Blaxel, InstaBox, Boxd, and Luxor.
+
+Guide 01 (Getting started). Canonical page: https://kubik.my.id/docs/quickstart
+
+## What Kubik routes
+
+Runs get a fresh sandbox per Attempt and tear it down afterwards. Sessions keep one sandbox across commands and file transfers until closed or the TTL ends.
+
+- **Runs & Races:** Use ephemeral Runs for stateless script grading, untrusted code execution, and side-by-side latency/cost races across 2 to 4 providers.
+- **Stateful Sessions:** Use kubik.sessions when multiple commands, builds, dev servers, or browser test suites share a filesystem across minutes or hours.
+- **Sandbox Sizes:** Runs, Races and Sessions take an optional Sandbox Size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). A size is a minimum; Kubik routes only to Providers that meet it and returns the size and resources actually given. On kubik.my.id, shared keys can use up to large; xlarge needs BYOK keys.
+- **Tracked Sandbox Leases:** Every Attempt and Session owns a Sandbox Lease. Kubik reaps the sandbox when its TTL ends and retries failed cleanup.
+
+## Try the live workspace without signup
+
+Kubik requires no account or login: each browser stores a local workspace token (kubik_owner_secret) hashed via SHA-256 on Convex so your private BYOK runs, routing policies, fault toggles, and API keys stay isolated while public UI demos remain inspectable read-only.
+
+## Generate an API key
+
+Create a hashed kbk_ Bearer token from Routing & SDK (self-serve workspace keys carry ["runs", "sessions:demo"] scopes and require stateless X-Kubik-* BYOK headers to launch real Sessions) or mint an operator key with full deployment-credential session access via Convex CLI.
+
+**Mint an operator key (Convex CLI)**
+
+```
+npx convex run apiKeys:internalCreateApiKey '{"name":"prod-agent","scopes":["runs","sessions"]}'
+```
+
+## First ephemeral run
+
+Execute a single command through the active workspace Routing Policy using the zero-dependency @kubik-dev/sdk package or plain curl.
+
+**Run an ephemeral command**
+
+*TypeScript SDK*
+
+```
+import { createKubikClient } from "@kubik-dev/sdk";
+
+const kubik = createKubikClient({
+  baseUrl: "https://api.kubik.my.id",
+  apiKey: process.env.KUBIK_API_KEY!,
+});
+
+const result = await kubik.run({
+  command: "python3 -c 'print(sum(range(1000)))'",
+  runtime: "python",
+  size: "large",
+  idempotencyKey: "quickstart-run-001",
+  onStdout: (chunk) => process.stdout.write(chunk),
+  onStderr: (chunk) => process.stderr.write(chunk),
+});
+
+console.log(result.run.status, result.run.selectedProvider, result.run.size, result.run.resources, result.run.costUsd);
+```
+
+*curl*
+
+```
+curl -X POST "https://api.kubik.my.id/v1/runs" \
+  -H "Authorization: Bearer $KUBIK_API_KEY" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: quickstart-run-001" \
+  -d '{"command":"python3 -c '\''print(sum(range(1000)))'\''","runtime":"python","size":"large","wait":true}'
+```
+
+## First Session
+
+Create a persistent Session handle with automatic disposal (await using), upload files to portable /tmp paths, run commands, and stream detached Session Commands.
+
+> **Note: Portable /tmp workspace convention**
+> Built-in Kubik demos and multi-provider examples write under /tmp (for example /tmp/hello.txt) because providers such as InstaBox run machines as non-root uid=1000(user) with root-owned / and no default /workspace directory.
+
+> **Note: Provider keys and BYOK headers**
+> Shared deployment keys live in Convex env vars (DAYTONA_API_KEY, BL_API_KEY + BL_WORKSPACE, INSTABOX_API_KEY, BOXD_API_KEY, LUXOR_API_KEY). Per-request BYOK uses X-Kubik-Daytona-Key, X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace, X-Kubik-Instabox-Key, X-Kubik-Boxd-Key, or X-Kubik-Luxor-Key. Standalone mode installs the matching SDK package, including @luxorai/sandbox for Luxor.
+
+**Run a stateful session with file relay and detached command**
+
+*TypeScript SDK*
+
+```
+import { createKubikClient } from "@kubik-dev/sdk";
+
+const kubik = createKubikClient({
+  baseUrl: "https://api.kubik.my.id",
+  apiKey: process.env.KUBIK_API_KEY!,
+});
+
+// Omit byok when using an operator sessions-scoped key
+await using session = await kubik.sessions.create({
+  provider: "instabox",
+  size: "large",
+  ttlSeconds: 3600,
+  byok: { instaboxApiKey: process.env.INSTABOX_API_KEY! },
+});
+
+await session.files.write("/tmp/hello.txt", "kubik-ok\n");
+const text = await session.files.readText("/tmp/hello.txt");
+console.log("File contents:", text.trim());
+
+const cmd = await session.startCommand("cat /tmp/hello.txt && uname -a");
+const finished = await cmd.wait({
+  onStdout: (chunk) => process.stdout.write(chunk),
+  onStderr: (chunk) => process.stderr.write(chunk),
+});
+
+console.log("Exit code:", finished.command.exitCode);
+```
+
+*curl*
+
+```
+# Omit X-Kubik-* header when using an operator sessions-scoped key
+SESSION_ID=$(curl -sS -X POST "https://api.kubik.my.id/v1/sessions" \
+  -H "Authorization: Bearer $KUBIK_API_KEY" \
+  -H "X-Kubik-Instabox-Key: $INSTABOX_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"provider":"instabox","size":"large","ttlSeconds":3600}' | jq -r '.session._id')
+
+curl -sS -X PUT "https://api.kubik.my.id/v1/sessions/$SESSION_ID/files?path=%2Ftmp%2Fhello.txt" \
+  -H "Authorization: Bearer $KUBIK_API_KEY" \
+  --data-binary $'kubik-ok\n'
+
+curl -sS -X POST "https://api.kubik.my.id/v1/sessions/$SESSION_ID/exec" \
+  -H "Authorization: Bearer $KUBIK_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"command":"cat /tmp/hello.txt","runtime":"bash"}'
+
+curl -sS -X POST "https://api.kubik.my.id/v1/sessions/$SESSION_ID/close" \
+  -H "Authorization: Bearer $KUBIK_API_KEY" \
+  -H "Content-Type: application/json" -d '{}'
+```
+
+---
+
+# Routing & failover
+
+How Kubik picks a Provider, fails over on stalls and infrastructure errors, applies Cooldown, and promotes Race winners.
+
+Guide 02 (Getting started). Canonical page: https://kubik.my.id/docs/routing
+
+## Routing Policies
+
+Unpinned Runs and Sessions try Providers in the order your Routing Policy sets. Route Preview updates live.
+
+Candidates include luxor (@luxorai/sandbox), appended last to the default failover chain. Stored chains that omit luxor gain it at the end, and fastest or cheapest policies can select it when it ranks first. Shared credentials come from Convex env vars such as LUXOR_API_KEY; per-request BYOK uses X-Kubik-* headers including X-Kubik-Luxor-Key.
+
+**Routing Policies evaluated in convex/routing/engine.ts**
+
+| Routing Policy | Ranking criterion | Tie-breaker & behavior |
+| --- | --- | --- |
+| fastest | Lowest expected total duration (medianBootMs + medianExecMs) | Tries fastest configured non-cooldown provider that fits the requested Sandbox Size first; falls back across remaining fitting candidates on infra errors. |
+| cheapest | Lowest estimated hourlyUsd at the requested Sandbox Size for expected duration | 10% price tie-breaker (PRICE_TIE_RATIO = 0.1): candidates within 10% of minimum cost sort by lower total latency. |
+| failover_chain | Explicit ordered chain (default: daytona, blaxel, instabox, boxd, luxor) | Boots the first candidate that fits the requested Sandbox Size with a quickFallbackMs timer (clamped 1500ms to 30000ms, default 2000ms). Late creates abort and clean up. |
+
+## Sandbox Sizes & routing
+
+Runs, Races and Sessions can request a minimum Sandbox Size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). Before a Routing Policy ranks candidates, Providers without an entry for the requested size are dropped, including pinned Providers. cheapest compares each candidate's hourly price at that size; fastest and failover_chain order only the Providers that fit. Without a size, each Provider uses its default entry.
+
+- **Route Preview:** Accepts the same size and returns the size it would give, the vCPU and memory resources, and the estimated cost at that size.
+- **Refusals:** If no Provider can meet the size, the request fails with 422 size_unsupported and details { size, providers: [{ id, sizes }] }. Website visitors without BYOK keys can request up to large; xlarge returns 403 size_requires_byok. Reusing an idempotency key with a different size returns 409 idempotency_conflict.
+- **Failover:** A Provider that rejects the size at create time (quota, capacity, size not offered) is classified as infra, so failover moves to the next fitting Provider and never to a smaller size.
+
+## Required capabilities & Plan
+
+Runs, Races and Sessions can list capabilities in require: ports, pause, background, gpu, fault-injection or custom-image. Providers that lack any of them are dropped before a Routing Policy ranks candidates, including pinned Providers and every Race lane. custom-image matches Providers with image kind oci. If none qualify, the request fails with 422 capabilities_unsupported and details { require, providers: [{ id, capabilities }] }; an unknown capability returns 400 bad_request.
+
+A Plan answers whether a request can be placed before you create it. POST /v1/plan, kubik.plan() and the kubik_plan MCP tool take the same inputs as a create (kind, provider, policy, size, require, and image or ttlSeconds for Sessions) and never create anything. The result carries ok, a typed reason that matches the 422 error code a create would return, the placement and ordered fallbacks, the estimated cost, and a walk of every Provider with its verdict and skip reason. Route Preview is unchanged and stays the live forecast for the active Routing Policy.
+
+A Plan follows the key that asks. A runs-only key cannot plan a Session (403 forbidden). A self-serve sessions:demo key plans a Session only with BYOK headers (X-Kubik-<Provider>-Key); without them the Plan returns 200 with ok false and reason byok_required, and every Provider outside your BYOK set is skipped as byok_required. An operator sessions-scoped key plans against the shared fleet and its daily Session budget. A Plan warns with ok false and reason ttl_unsupported when ttlSeconds is above the maximum, while POST /v1/sessions clamps the TTL to that maximum. A pinned Provider and every Race lane stay eligible during Cooldown, as a create runs them anyway.
+
+**Plan a GPU Session before creating it**
+
+```
+curl -s https://api.kubik.my.id/v1/plan \
+  -H "Authorization: Bearer $KUBIK_API_KEY" \
+  -H "X-Kubik-Instabox-Key: $INSTABOX_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{ "kind": "session", "size": "large", "require": ["gpu"], "ttlSeconds": 3600 }'
+```
+
+Self-serve sessions:demo keys need the BYOK header to plan a Session. An operator sessions-scoped key can drop it and plan against shared fleet credits.
+
+## Error classification & failover boundaries
+
+Provider adapters normalize raw SDK errors into three failure classes. Only infra failures trigger automatic multi-provider failover during boot; setup errors (such as auth or invalid spec) fail immediately with provider_setup_error (HTTP 422), and once user code runs inside a sandbox, non-zero exit codes or command timeouts never re-run blindly on another provider.
+
+**Failure classes across adapters and execution loops**
+
+| Failure class | Typical cause | Fails over? | Counts toward cooldown? |
+| --- | --- | --- | --- |
+| command | Non-zero script exit or guest command timeout | No (command executed) | No |
+| setup | Auth error (401/403), bad spec (400/422 validation), missing key, path error | No (fails immediately with provider_setup_error / 422) | No (bad config does not quarantine shared fleet) |
+| infra | Boot timeout / stall, 429 rate limit, 5xx upstream outage, quickFallbackMs exceed, Provider rejecting the requested Sandbox Size at create time | Yes (next healthy candidate that fits the requested size) | Yes (only on shared non-BYOK non-fault attempts) |
+
+## quickFallbackMs & late-creation cleanup
+
+When failover_chain races against quickFallbackMs (minimum 1500ms), raceCreateWithDeadline passes an AbortSignal to adapter.create or adapter.createSessionSandbox and tracks the slow promise synchronously. If a slow create settles after fallback triggers, Kubik immediately kills the superseded remote sandbox before returning (and enqueues @convex-dev/action-retrier if immediate teardown throws).
+
+> **Warning: Session failover stops after boot**
+> Once a stateful Session marks ready, Kubik never fails over mid-session to a second provider because filesystem state on the original VM cannot be transparently cloned after commands begin.
+
+## Cooldown isolation & test failover (no sandbox cost)
+
+- **2-failure 60s quarantine:** Two consecutive shared-key infra failures place a provider into cooldown for 60s with a scheduled idempotent internalClearCooldown recovery.
+- **BYOK & fault isolation:** recordProviderAttemptOutcome ignores BYOK requests and fault-injected chaos attempts so external callers cannot poison global public routing.
+- **Operator-only cooldown reset:** Manual cooldown clearing is restricted to internalResetProviderCooldown via Convex CLI; public browsers display live remaining cooldown countdowns only.
+- **Test failover (no sandbox cost):** Per-workspace providerFaults (forceBootError, forceSlowBoot 3500ms) fire before any remote SDK billable call so failover can be rehearsed locally at zero cost.
+
+## Side-by-side Races
+
+The /race workspace and POST /v1/races execute the same runtime and command simultaneously across 2 to 4 selected providers, comparing boot ms vs execution ms stacked bars, live stdout/stderr lanes, Fastest and Cheapest badges, and 1-click workspace policy promotion. Races do not route: every selected Provider must support the requested Sandbox Size or the Race fails with size_unsupported, and each lane shows the size it got.
+
+---
+
+# Providers & BYOK
+
+Five real cloud sandbox Providers behind SandboxProviderAdapter plus zero-persistence sessionStorage BYOK and HTTP header passthrough.
+
+Guide 03 (Getting started). Canonical page: https://kubik.my.id/docs/providers
+
+## Supported cloud providers
+
+Kubik ships zero simulators in production code: every run and session executes on real cloud infrastructure from Daytona, Blaxel, InstaBox, Boxd, or Luxor.
+
+**Verified provider size tables from packages/sdk/src/providers/catalog.ts**
+
+| Provider ID | SDK package | Sandbox Sizes | Default rate & billing model | Capabilities |
+| --- | --- | --- | --- | --- |
+| daytona | @daytonaio/sdk | small to large | $0.0666/hr (allocated) | ports, pause, background |
+| blaxel | @blaxel/core | small to medium | $0.0830/hr (allocated) | ports, background |
+| instabox | @insforge/instabox-sdk | small to large | $0.0340/hr (allocated) | ports, pause, background, gpu |
+| boxd | @boxd-sh/sdk | small to xlarge | $0.2060/hr (active-cpu) | ports, pause, background |
+| luxor | @luxorai/sandbox | small to xlarge | $0.0666/hr (allocated) | pause, background |
+
+Every Run, Race and Session can request a minimum Sandbox Size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). Each Provider's size table lists the vCPU, memory and hourly price it gives at each size, and routing uses only Providers that meet the request. Without a size, a Provider uses its default entry. GET /v1/providers returns each Provider's sizeTable and imageKind (oci, provider-template or none).
+
+imageKind says how a Provider boots images. Daytona and Boxd are oci: they boot public pinned OCI images, so they serve Custom Image Sessions (the image option on POST /v1/sessions). Blaxel, InstaBox and Luxor are provider-template: they use Provider-managed templates and are skipped for Custom Images. Blaxel cannot run a generic public image without a template built from its sandbox base image. A Custom Image Session routes only to oci Providers, combined with any size filter, and returns 422 image_unsupported when none is available.
+
+A Luxor workspace that has never purchased credits can only reach common developer services, so commands that download from other hosts fail there.
+
+## Provider keys (BYOK)
+
+When deployment-level shared budgets are exhausted or you want isolated billing, enter your own credentials in the header BYOK drawer. Keys remain strictly in browser sessionStorage and travel per request directly into Convex Node actions with byokOnly: true (never written to Convex tables, run logs, or scheduled action arguments).
+
+- **Strict byokOnly barrier:** When BYOK credentials are active for a request, adapters refuse to fall back to shared server environment variables.
+- **Visibility default:** BYOK runs and sessions default to visibility: "private" under workspace owner isolation so other visitors cannot read logs or touch your sandboxes.
+
+## BYOK HTTP headers
+
+Pass stateless BYOK headers on HTTP API requests directly or via the byok option in @kubik-dev/sdk. Self-serve keys with sessions:demo scope require at least one complete provider credential set via X-Kubik-* headers to create real-provider Sessions.
+
+**Allowed CORS BYOK headers parsed by convex/http.ts**
+
+| Header name | Provider | Required pair / notes |
+| --- | --- | --- |
+| X-Kubik-Daytona-Key | daytona | Single API key |
+| X-Kubik-Blaxel-Key | blaxel | Must be paired with X-Kubik-Blaxel-Workspace |
+| X-Kubik-Blaxel-Workspace | blaxel | Workspace slug matching Blaxel key |
+| X-Kubik-Instabox-Key | instabox | Single API key |
+| X-Kubik-Boxd-Key | boxd | Single API key |
+| X-Kubik-Boxd-Region | boxd | Optional region override alongside Boxd key |
+| X-Kubik-Luxor-Key | luxor | Single API key |
+
+## Non-root sandbox & adapter notes
+
+- **Daytona:** Explicitly passes apiUrl and otelEnabled: false; pre-creates parent directories on uploadFile and checks remote byte counts before download.
+- **Blaxel:** Resets SDK credential state on dispose and wraps credential mutations inside try/finally.
+- **InstaBox:** Runs machines as uid=1000(user) with home /data/home and world-writable /tmp. Prefer /tmp/... over /workspace/... for portable scripts.
+- **Boxd:** Uses machines.fs binary transfers and POSIX-safe base64 shell piping for archive packing, checking remote file sizes prior to transfer.
+- **Luxor:** Uses @luxorai/sandbox with an explicit key and baseUrl, sizes from small to xlarge with inbound disabled, user tenki for /tmp file access, and session.close() on every end path. Shared key LUXOR_API_KEY; per-request key X-Kubik-Luxor-Key.
+
+## Run Explanations
+
+Finished Runs in Mission Control and the landing page Quick Run result can request a Run Explanation written by Nebius Token Factory using the model from NEBIUS_MODEL_ID. If that model does not start answering, the call is retried once on NEBIUS_FALLBACK_MODEL_ID when set, and the badge names the model that answered. The answer is saved once per Run and reused for every viewer; failed calls are not saved and can be retried. Limits are 10 per hour and 30 per day per owner, 2,000 per day globally, and a daily USD cap set by EXPLANATION_DAILY_BUDGET_CAP_USD (default 2.00). The Explain control is hidden when NEBIUS_API_KEY or NEBIUS_MODEL_ID is missing.
+
+---
+
+# Sessions
+
+Persistent sandboxes, 2s to 10s adaptive detached polling, <= 25 MiB Convex File Storage relays, 24h max TTL renewals, and exact lease settlement.
+
+Guide 04 (Core platform). Canonical page: https://kubik.my.id/docs/sessions
+
+## Session lifecycle & boot guards
+
+Sessions follow queued -> booting -> ready -> closing -> closed | killed | timed_out | failed (while their underlying Sandbox Lease transitions through active -> released | reaped | killed). During boot, cancelRequestedAt guards prevent close or kill requests issued mid-provision from transitioning a dying session into ready or leaving dangling active leases.
+
+- **Sandbox Size:** sessions.create() accepts an optional size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). A size is a minimum and is fixed for the Session's whole life. Session responses include the requested size and the resources actually given; if no Provider fits, create fails with 422 size_unsupported.
+- **Custom Image:** sessions.create() accepts an optional image: a public OCI reference pinned to an explicit tag other than latest, or to an @sha256 digest. Custom Images need a sessions-scoped API key or BYOK credentials; demo Sessions can't use them. Only Providers with image kind oci (Daytona and Boxd) can serve one, and Blaxel, InstaBox and Luxor are skipped. Like size, the image is fixed for the Session's whole life and returned on the Session. If no Provider takes images, create fails with 422 image_unsupported.
+- **Create deadline:** Pulling an image can be slow, so a Custom Image Session gets one shared 5 minute create deadline across candidate Providers and no quick fallback. Only an infra failure fails over to the next oci Provider.
+- **Required tools:** Right after boot, Kubik checks that the image has bash, setsid, tar, base64, stat and dd. If any is missing, the sandbox is torn down and the Session fails as a setup error (422 provider_setup_error) without failing over, because another Provider would boot the same image.
+- **Compatible base images:** Debian and Ubuntu images such as node:22.11.0-bookworm, python:3.12-slim or oven/bun:1.2.21-debian work out of the box. Minimal images such as Alpine, distroless or scratch lack bash, and BusyBox setsid and dd differ from the GNU flags, so they fail the tool check out of the box. To use Alpine, build and push a public image under an explicit tag (not latest) or an @sha256 digest, with RUN apk add --no-cache bash coreutils util-linux tar in its Dockerfile.
+
+**Session lifetime limits from convex/guardrails.ts**
+
+| Parameter | Value / range | Enforcement |
+| --- | --- | --- |
+| Default TTL (SESSION_DEFAULT_TTL_SECONDS) | 3600s (1 hour) | Applied when ttlSeconds is omitted |
+| Minimum TTL (SESSION_MIN_TTL_SECONDS) | 60s | Lower clamp bound |
+| Configurable Max TTL (SESSION_MAX_TTL_SECONDS) | 14400s default (4h) | Environment override capped by hard limit |
+| Hard TTL Ceiling (HARD_SESSION_MAX_TTL_SECONDS) | 86400s (24 hours) | renewTtl rejects remainingSeconds <= 0 with 409 conflict |
+| Foreground exec cap | 300s (MAX_FOREGROUND_EXEC_SECONDS) | Use detached startCommand for longer Session Commands |
+| Concurrent detached commands | 4 active commands per Session | 5th concurrent start returns 429 concurrency_limit |
+
+## Adaptive detached command polling
+
+Convex Node actions have a 25-minute runtime ceiling and burn action compute per second, so 1h+ dev servers, test suites, or model builds should not block in one action. Instead, POST /v1/sessions/:id/commands launches the process detached inside the provider sandbox and schedules short adaptive poll ticks (2s while output flows, stepping back to 5s and 10s while idle) that stream incremental stdout/stderr into sessionLogs and pack oversized output chunks safely.
+
+- **UTF-8 split safety:** Multi-byte characters split across poll boundaries are buffered cleanly in convex/providers/utf8.ts so logs never emit corrupted replacement glyphs.
+- **Incremental cursors:** GET /v1/sessions/:id and GET /v1/sessions/:id/commands/:commandId accept ?afterSeq=N and return nextAfterSeq for O(new lines) tailing.
+
+## File & archive relay (<= 25 MiB)
+
+To bypass Convex's 5 MiB Node action argument limit without buffering unbounded HTTP bodies, file and .tar.gz archive transfers stream through ephemeral Convex File Storage (ctx.storage) with a strict 25 MiB limit (MAX_SESSION_TRANSFER_BYTES = 26,214,400 bytes).
+
+- **Streaming upload guard:** readBoundedRequestBlob cancels the ReadableStream as soon as cumulative bytes cross 25 MiB, returning 413 payload_too_large.
+- **Pre-download size check:** Adapters run remote wc -c checks (assertRemoteByteCountWithinLimit) prior to downloading archives or files.
+- **Tar sanitization & MIME safety:** extractTarGz rejects symlinks, hardlinks, PAX headers, absolute paths, and '..' traversal. Stored relay blobs explicitly specify application/gzip or application/octet-stream so Convex's Node storage client sends valid Content-Type headers.
+- **Zero-leak blob cleanup:** Staged blobs are deleted in HTTP finally blocks and tracked in stagedRelayBlobs with a 10-minute cleanup cron in convex/crons.ts (internalSweepExpiredRelayBlobs).
+
+## Live TTL renewal & post-delete settlement
+
+POST /v1/sessions/:id/renew updates both remote provider TTLs (where supported, such as Daytona setTtl and Blaxel metadata renewal) and Convex lease expirations guarded by expectedExpiresAt so stale reapers never kill a renewed session. When a session closes, expires, or is killed, Convex queries provider usage summaries where available or settles elapsed wall-clock cost into sessionBudgetLedger.
+
+---
+
+# HTTP API reference
+
+Complete reference for all 22 /v1/* HTTP endpoints, Bearer key scopes, ownership enforcement, and KubikError JSON envelopes.
+
+Guide 05 (Core platform). Canonical page: https://kubik.my.id/docs/api
+
+## Authentication, scopes & ownership
+
+Every HTTP request targets https://api.kubik.my.id and authenticates with Authorization: Bearer kbk_... (verified by SHA-256 hash against apiKeys). API routes strictly enforce doc.apiKeyId === auth.apiKeyId across runs, races, and sessions, returning 403 forbidden on cross-key resource access.
+
+**API key scopes and issuance paths**
+
+| Scope | Issued via | Allowed capabilities |
+| --- | --- | --- |
+| runs | UI (/routing) & CLI | Submit POST /v1/runs and POST /v1/races (provider reads, route preview, and owner-checked Run/Race inspection/kill accept any valid kbk_ key) |
+| sessions:demo | UI (/routing) default | Create/manage Sessions only when valid X-Kubik-* BYOK headers are provided (stateless caller billing) |
+| sessions | Operator CLI (internalCreateApiKey) | Create/manage Sessions using shared deployment provider keys (hidden from public UI lists) |
+
+In Remote mode, BYOK covers Sessions only; Runs and Races always use Kubik's shared keys and limits (see Security & self-hosting).
+
+Related: [Open Security & self-hosting](https://kubik.my.id/docs/security.md)
+
+- **Idempotency-Key:** HTTP endpoints read only the Idempotency-Key request header on POST /v1/runs, POST /v1/races, POST /v1/sessions, and POST /v1/sessions/:id/commands (@kubik-dev/sdk sets that header automatically from its idempotencyKey option).
+- **visibility flag:** SDK and HTTP resources default to "private". Pass "visibility": "public" in JSON bodies to make a Run, Race, or Session inspectable read-only in Mission Control.
+
+## Runs, Races & Routing endpoints
+
+| Method | Path | Scope | Summary | Notes |
+| --- | --- | --- | --- | --- |
+| GET | `/v1/providers` | any valid kbk_ key | List all 5 configured cloud providers, default and per-Sandbox-Size pricing, size tables, image kind, median latencies, and cooldown state. |  |
+| POST | `/v1/route-preview` | any valid kbk_ key | Compute ordered candidate providers and cost/boot estimates for an optional Sandbox Size without provisioning a sandbox. | Body: { provider?, policy?, size?, expectedSeconds? } · Response includes the requested size and the resources given. |
+| POST | `/v1/plan` | any valid kbk_ key | Plan where a Run, Race or Session would be placed without creating anything. Always returns HTTP 200 with { ok, reason, message, kind, strategy, placement, fallbacks, estimatedCostUsd, quickFallbackMs, walk }, even when nothing can be placed. | Body: { kind? (run, race or session), provider?, providers? (race), policy?, size?, require?, image? (session), ttlSeconds? (session), expectedSeconds? } · BYOK headers (X-Kubik-<Id>-Key) apply only when kind is session · Malformed input returns 400 bad_request |
+| POST | `/v1/runs` | runs | Submit an ephemeral Run. With wait: true (default), polls up to 45s and returns 200 if terminal, or HTTP 202 with { runId, status } if still running. | Header: Idempotency-Key? · Body: { command, runtime?, provider?, policy?, size?, require?, timeoutSeconds?, visibility?, wait? } |
+| GET | `/v1/runs/:id` | any valid kbk_ key (owner-checked) | Fetch Run detail, Attempts, Leases, and ordered logs with optional ?afterSeq=N cursor. |  |
+| POST | `/v1/runs/:id/kill` | any valid kbk_ key (owner-checked) | Idempotent kill switch terminating an in-flight Run and tearing down its Sandbox Lease. |  |
+| POST | `/v1/races` | runs | Launch a parallel 2-to-4 provider Race running the same command across distinct providers. Every lane must support the requested Sandbox Size. | Header: Idempotency-Key? · Body: { command, runtime?, providers[], size?, require?, presetId?, timeoutSeconds?, visibility? } |
+| GET | `/v1/races/:id` | any valid kbk_ key (owner-checked) | Read Race progress, Fastest and Cheapest winners, per-provider telemetry, and the size each lane got. |  |
+
+POST /v1/route-preview, POST /v1/runs, POST /v1/races and POST /v1/sessions accept an optional size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). A size is a minimum. Responses include the requested size and resources: { vcpu, memoryGb } actually given. Providers that cannot meet the size are skipped; if none fits, the request returns 422 size_unsupported with details: { size, providers: [{ id, sizes }] }. Reusing an Idempotency-Key with a different size returns 409 idempotency_conflict.
+
+POST /v1/sessions also accepts an optional image: a pinned public OCI reference with an explicit tag other than latest, or an @sha256 digest (at most 512 characters). It needs a sessions-scoped key or BYOK headers, and only Providers with image kind oci (Daytona and Boxd) can serve it. A malformed or unpinned image returns 400 bad_request; if no configured Provider takes images, or the pinned Provider does not, the request returns 422 image_unsupported with details: { image, providers } listing the oci Providers. Size and image filters combine. Reusing an Idempotency-Key with a different image returns 409 idempotency_conflict. The Session response includes image.
+
+POST /v1/runs, POST /v1/races and POST /v1/sessions also accept an optional require: an array of capabilities (ports, pause, background, gpu, fault-injection, custom-image) that every routed Provider must offer. Providers missing any are skipped, including pinned Providers and every Race lane. An unknown capability or a non-array value returns 400 bad_request. If no Provider qualifies, the request returns 422 capabilities_unsupported with details: { require, providers: [{ id, capabilities }] }. custom-image is offered by Providers with image kind oci. Route Preview ignores require; use POST /v1/plan to check it.
+
+POST /v1/plan takes the same inputs as a create and answers without creating anything. ok is true when the request can be placed. reason is ok, no_provider, budget_exceeded, size_unsupported, image_unsupported, capabilities_unsupported, ttl_unsupported (ttlSeconds above the Session maximum, where POST /v1/sessions clamps instead), byok_required (a Session request that needs BYOK headers, for example from a sessions:demo key) or all_in_cooldown, so a plan that fails reports the same reason the matching create would return as a 422 where one exists. A runs-only key planning a Session gets 403 forbidden, like POST /v1/sessions. placement is the Provider that would take the request, fallbacks are the next candidates in order, and walk lists every Provider with verdict eligible or skipped plus the skip reason (unconfigured, budget_exceeded, byok_required, size_unsupported, image_unsupported, capabilities_unsupported, cooldown, not_pinned, not_in_race, not_in_chain). For kind race, pass providers (2 to 4 distinct IDs); the plan is placeable only when every lane is.
+
+## Stateful Sessions endpoints
+
+| Method | Path | Scope | Summary | Notes |
+| --- | --- | --- | --- | --- |
+| POST | `/v1/sessions` | sessions (or sessions:demo + BYOK) | Provision and wait for a stateful Session sandbox, tracking TTL lease and initial state. An optional size and an optional Custom Image (image) are fixed for the Session's whole life, and an optional require lists capabilities every routed Provider must offer. | Header: Idempotency-Key? · Body: { provider?, policy?, size?, image?, require?, ttlSeconds?, visibility? } |
+| GET | `/v1/sessions` | sessions \| sessions:demo | List Sessions belonging to the authenticated apiKeyId (supports ?limit=N, default 25, max 100). |  |
+| GET | `/v1/sessions/:id` | sessions \| sessions:demo | Get Session detail, active commands, Leases, and ordered logs (?afterSeq=N). |  |
+| POST | `/v1/sessions/:id/renew` | sessions \| sessions:demo | Extend TTL from now up to HARD_SESSION_MAX_TTL_SECONDS (86400s from createdAt). | Body: { ttlSeconds } |
+| POST | `/v1/sessions/:id/close` | sessions \| sessions:demo | Gracefully tear down the sandbox, settle final USD usage, and release the Sandbox Lease. |  |
+| POST | `/v1/sessions/:id/kill` | sessions \| sessions:demo | Force-kill the sandbox and cancel active leases (guarded against close-during-boot races). |  |
+| POST | `/v1/sessions/:id/exec` | sessions \| sessions:demo | Run a synchronous foreground command bounded to <= 300s inside the Session. | Body: { command, runtime?, cwd?, timeoutSeconds? } |
+| POST | `/v1/sessions/:id/commands` | sessions \| sessions:demo | Start a detached Session Command (max 4 concurrent active commands per Session). | Header: Idempotency-Key? · Body: { command, runtime?, cwd? } |
+| GET | `/v1/sessions/:id/commands/:commandId` | sessions \| sessions:demo | Poll detached command status, exit code, and incremental stdout/stderr (?afterSeq=N). |  |
+| POST | `/v1/sessions/:id/commands/:commandId/kill` | sessions \| sessions:demo | Terminate a running detached process inside the Session. |  |
+| PUT | `/v1/sessions/:id/files?path=...` | sessions \| sessions:demo | Stream raw file bytes (<= 25 MiB) into the Session sandbox via ephemeral File Storage. |  |
+| GET | `/v1/sessions/:id/files?path=...` | sessions \| sessions:demo | Download raw file bytes (<= 25 MiB) with Cache-Control: no-store and nosniff headers. |  |
+| PUT | `/v1/sessions/:id/archive?dir=...` | sessions \| sessions:demo | Upload and safely unpack a sanitized .tar.gz directory archive (<= 25 MiB compressed). |  |
+| GET | `/v1/sessions/:id/archive?dir=...` | sessions \| sessions:demo | Pack a sandbox directory on remote host and stream back the .tar.gz archive (<= 25 MiB). |  |
+
+## Agent-readable docs & OpenAPI
+
+These guides are also published as plain files so coding agents can read them without a browser. They are generated from the same content as this site by bun run docs:generate.
+
+**Agent-readable documentation endpoints on kubik.my.id**
+
+| Path | Content |
+| --- | --- |
+| /llms.txt | Short index of every guide and the core endpoints |
+| /llms-full.txt | All guides concatenated as Markdown |
+| /docs/<slug>.md | One guide as Markdown (quickstart, routing, providers, sessions, api, sdk, mcp, security) |
+| /openapi.json | OpenAPI 3.1 description of every /v1/* route, including POST /v1/plan and require, Bearer auth, the X-Kubik-<Id>-Key BYOK headers and Idempotency-Key |
+
+## Uniform error envelope & status codes
+
+**JSON error payload format**
+
+```
+{
+  "error": {
+    "code": "rate_limited",
+    "message": "Shared real-session per-minute rate limit reached.",
+    "retryable": true,
+    "details": {
+      "retryAfterMs": 12000
+    }
+  }
+}
+```
+
+**HTTP status mappings returned by mapConvexErrorToResponse**
+
+| Status | Error code | Retryable | Meaning |
+| --- | --- | --- | --- |
+| 400 | bad_request | false | Invalid arguments, malformed JSON, unknown size, or path error |
+| 401 | unauthorized | false | Missing or invalid Bearer kbk_ API key |
+| 403 | forbidden | false | Missing scope, cross-key access, or missing BYOK headers |
+| 404 | not_found | false | Unknown endpoint, runId, sessionId, or remote file |
+| 409 | conflict | false | Session not ready or hard 24h TTL ceiling exhausted |
+| 409 | idempotency_conflict | false | Idempotency key reused with a different size or image |
+| 413 | payload_too_large | false | Upload or remote file/archive exceeds 25 MiB |
+| 422 | no_provider | false | No configured healthy non-cooldown provider matched |
+| 422 | size_unsupported | false | No provider can meet the requested size; details lists { size, providers: [{ id, sizes }] } |
+| 422 | image_unsupported | false | No configured provider takes custom images, or the pinned Provider does not; details lists { image, providers } with the oci Providers |
+| 422 | capabilities_unsupported | false | No configured provider offers every capability in require, or the pinned Provider does not; details lists { require, providers: [{ id, capabilities }] } |
+| 429 | rate_limited / concurrency_limit / budget_exceeded | true / false | Quota, concurrency, or budget limit hit; budget_exceeded also covers a shared-key Session's worst-case cost; inspect retryAfterMs |
+| 422 | provider_setup_error | false | Upstream provider rejected setup/auth configuration, or a Custom Image is missing required tools or failed verification |
+| 503 | all_providers_failed | true | All candidate providers failed during failover |
+| 504 | timeout | true | Upstream Convex action or provider request exceeded deadline (POST /v1/runs returns 202 when the 45s sync wait expires) |
+
+/v1 API keys can request every size. 403 size_requires_byok applies only to website requests on kubik.my.id: any xlarge Race, or an xlarge Run or Session without a BYOK key for a Provider that offers xlarge.
+
+---
+
+# TypeScript SDK
+
+Unified @kubik-dev/sdk package supporting both Remote Convex control-plane execution (@kubik-dev/sdk/remote) and direct in-process Standalone execution, with retries, AbortSignal, and Symbol.asyncDispose cleanup.
+
+Guide 06 (Core platform). Canonical page: https://kubik.my.id/docs/sdk
+
+## Client configuration & transport security
+
+@kubik-dev/sdk exports createKubikClient across Bun, Node 20+, and edge runtimes. Public entrypoints are @kubik-dev/sdk, @kubik-dev/sdk/remote, @kubik-dev/sdk/standalone, and @kubik-dev/sdk/routing (provider-specific subpaths @kubik-dev/sdk/providers/* are internal adapter bindings). Pass baseUrl and apiKey for Remote mode against Kubik's Convex HTTP Actions, or omit both to run Standalone in-process directly against installed Provider SDKs. Standalone adapters load optional peer packages @daytonaio/sdk, @blaxel/core, @insforge/instabox-sdk, @boxd-sh/sdk, and @luxorai/sandbox (Luxor requires Node 22+ or Bun); shared credentials come from env vars such as LUXOR_API_KEY and per-request sessions accept X-Kubik-Luxor-Key. Outside loopback hosts (localhost, 127.0.0.1, ::1), Remote mode requires https: base URLs and sets redirect: "error" on every fetch call so Authorization Bearer and X-Kubik-* BYOK headers cannot leak across plaintext HTTP or redirects.
+
+In Remote mode, BYOK covers Sessions only; Runs and Races always use Kubik's shared keys and limits (see Security & self-hosting).
+
+Related: [Open Security & self-hosting](https://kubik.my.id/docs/security.md)
+
+**KubikClientOptions fields**
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| baseUrl | Optional (remote mode) | Kubik HTTP API origin (for example https://api.kubik.my.id or your self-hosted Convex site URL); omit with apiKey for Standalone mode |
+| apiKey | Optional (remote mode) | Bearer kbk_ token; omit with baseUrl for Standalone mode |
+| credentials | process.env | Standalone mode provider credentials (daytonaApiKey, blaxelApiKey, blaxelWorkspace, instaboxApiKey, boxdApiKey, boxdRegion, luxorApiKey) |
+| policy | fastest | Standalone mode Routing Policy ({ strategy, chain, quickFallbackMs }) |
+| fetch | globalThis.fetch | Custom fetch implementation for Remote mode tests or proxies |
+| defaultTimeoutMs | 90000 | Client-side wait ceiling for awaited runs (90s); detached cmd.wait() defaults to 4h (14400000ms) |
+| pollIntervalMs | 200 | Polling interval while waiting for run or command completion |
+| requestTimeoutMs | 30000 | Per-HTTP request AbortController timeout |
+| maxRetries | 2 | Maximum transient HTTP retries for GET, PUT, idempotent control routes, or requests with idempotencyKey |
+| retryBaseDelayMs | 250 | Initial exponential retry delay ceiling before equal jitter |
+| retryMaxDelayMs | 5000 | Maximum delay cap in ms for retry sleeps and parsed Retry-After headers |
+| onRetry | Optional | Telemetry callback receiving sanitized KubikRetryEvent details before each retry sleep |
+
+**Remote mode vs. Standalone mode initialization**
+
+*Remote mode (Convex)*
+
+```
+import { createKubikClient } from "@kubik-dev/sdk/remote";
+
+const kubik = createKubikClient({
+  baseUrl: "https://api.kubik.my.id",
+  apiKey: process.env.KUBIK_API_KEY!,
+});
+```
+
+*Standalone mode (no Convex)*
+
+```
+import { createKubikClient } from "@kubik-dev/sdk/standalone";
+
+const kubik = createKubikClient({
+  policy: { strategy: "fastest" },
+  credentials: {
+    daytonaApiKey: process.env.DAYTONA_API_KEY,
+    instaboxApiKey: process.env.INSTABOX_API_KEY,
+  },
+});
+```
+
+## Sandbox Sizes
+
+Pass an optional size to kubik.run(), kubik.race(), kubik.sessions.create() or kubik.routePreview(), typed as SandboxSize: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). A size is a minimum; omit it for each Provider's default size. Run, Attempt, Session and Route Preview responses include the requested size and the resources actually given. If no Provider fits, the SDK throws KubikError with code size_unsupported (422) and details listing the requested size and each Provider's supported sizes. Reusing an idempotency key with a different size throws idempotency_conflict (409). ProviderInfo exposes each Provider's sizeTable and imageKind.
+
+**Request a Sandbox Size**
+
+```
+const preview = await kubik.routePreview({ size: "large" });
+console.log(preview.size, preview.resources, preview.estimatedCostUsd);
+
+const run = await kubik.run({
+  command: "bun test",
+  runtime: "bash",
+  size: "large",
+});
+console.log(run.run.size, run.run.resources);
+```
+
+## Required capabilities & kubik.plan()
+
+Pass require to kubik.run(), kubik.race() or kubik.sessions.create() to route only to Providers that offer every listed Capability: ports, pause, background, gpu, fault-injection or custom-image. If none qualify, the SDK throws KubikError with code capabilities_unsupported (422) and details listing the required capabilities and what each Provider offers; an unknown capability throws bad_request (400). Standalone mode enforces the same rules.
+
+kubik.plan() returns a typed Plan instead of throwing: ok, a reason that matches the error code a create would return, placement, fallbacks, estimatedCostUsd, quickFallbackMs and a per-Provider walk. Set kind to run (default), race (with providers) or session (with image, ttlSeconds and optional byok). BYOK credentials are sent only for kind session.
+
+**Check a request, then create it**
+
+```
+const plan = await kubik.plan({ require: ["gpu"], size: "large" });
+if (plan.ok) {
+  console.log(plan.placement?.providerId, plan.estimatedCostUsd);
+} else {
+  console.log(plan.reason, plan.message);
+  for (const entry of plan.walk) console.log(entry.providerId, entry.verdict, entry.reason);
+}
+
+const run = await kubik.run({ command: "nvidia-smi", require: ["gpu"] });
+```
+
+## Ephemeral Runs & Races
+
+**Runs, status polling, kill switches, and parallel Races**
+
+```
+import { createKubikClient } from "@kubik-dev/sdk";
+
+const kubik = createKubikClient({
+  baseUrl: "https://api.kubik.my.id",
+  apiKey: process.env.KUBIK_API_KEY!,
+});
+
+// 1. Async fire-and-poll or immediate kill
+const submitted = await kubik.run({
+  command: "node -e 'setTimeout(() => console.log(\"done\"), 5000)'",
+  runtime: "node",
+  wait: false,
+});
+const detail = await kubik.getRun(submitted.runId);
+if (detail.run.status === "running") {
+  await kubik.kill(submitted.runId);
+}
+
+// 2. Compare 2 to 4 providers side-by-side
+const race = await kubik.race({
+  command: "python3 -c 'print(2 ** 64)'",
+  runtime: "python",
+  providers: ["daytona", "blaxel", "instabox", "luxor"],
+});
+const raceResult = await kubik.getRace(race.raceId);
+console.log("Fastest:", raceResult.fastestProviderId, "Cheapest:", raceResult.cheapestProviderId);
+```
+
+## SessionHandle, files & detached commands
+
+kubik.sessions exposes create(), attach(), get(), list(), close(), and kill(). Remote mode persists Leases in Convex for cross-process sessions.attach(), while Standalone sessions.attach() resolves sessions created in the same process. SessionHandle and the KubikClient itself implement [Symbol.asyncDispose] (plus kubik.closeAll()) so active sandboxes close cleanly even when an intermediate operation throws or AbortSignal cancels waiting.
+
+**File sync, TTL renewal, cancellation, and detached polling**
+
+```
+await using kubik = createKubikClient({ baseUrl: "https://api.kubik.my.id", apiKey: process.env.KUBIK_API_KEY! });
+// Omit byok when using an operator sessions-scoped key
+await using session = await kubik.sessions.create({
+  policy: "cheapest",
+  ttlSeconds: 3600,
+  visibility: "private",
+  byok: { instaboxApiKey: process.env.INSTABOX_API_KEY! },
+});
+
+// Upload & read files under /tmp
+await session.files.write("/tmp/app/input.json", JSON.stringify({ hello: "kubik" }));
+const bytes = await session.files.read("/tmp/app/input.json");
+console.log("Bytes read:", bytes.byteLength);
+
+// Extend lease up to the 24h ceiling
+await session.renewTtl(7200);
+
+// Detach long command and stream incrementally with optional AbortSignal
+const controller = new AbortController();
+const cmd = await session.startCommand("python3 -u -c 'import time; print(1); time.sleep(2); print(2)'");
+const finished = await cmd.wait({
+  signal: controller.signal,
+  onStdout: (chunk) => process.stdout.write(chunk),
+  timeoutMs: 120_000,
+});
+console.log("Completed status:", finished.command.status);
+```
+
+## Retries, AbortSignal & KubikError
+
+Remote transport automatically retries GET, PUT, and idempotent POST requests on 408/429/5xx or network drops while respecting Retry-After headers, and poll loops tolerate up to 10 consecutive transient poll errors. Caller AbortSignal cancellation rejects with KubikError(499, "aborted", ..., false), matching isAbortError(error).
+
+**Catch typed KubikError responses**
+
+```
+import { isAbortError, KubikError } from "@kubik-dev/sdk";
+
+try {
+  await kubik.run({ command: "echo ok", timeoutSeconds: 30 });
+} catch (error) {
+  if (isAbortError(error)) {
+    console.log("Aborted by caller signal");
+  } else if (error instanceof KubikError) {
+    console.error({
+      status: error.status,
+      code: error.code,
+      retryable: error.retryable,
+      retryAfterMs: error.retryAfterMs,
+      message: error.message,
+    });
+  }
+}
+```
+
+Related: [Open MCP server guide](https://kubik.my.id/docs/mcp.md)
+
+---
+
+# MCP server
+
+Connect MCP-compatible coding agents to Kubik via hosted https://mcp.kubik.my.id, local stdio (npx -y @kubik-dev/mcp), self-hosted HTTP, or standalone direct Provider execution.
+
+Guide 07 (Core platform). Canonical page: https://kubik.my.id/docs/mcp
+
+## Hosted remote endpoint
+
+Connect Streamable HTTP MCP clients directly to https://mcp.kubik.my.id using a Kubik kbk_ API key in Authorization: Bearer. GET /health returns service status.
+
+**Hosted MCP client config (https://mcp.kubik.my.id)**
+
+*MCP JSON*
+
+```
+{
+  "mcpServers": {
+    "kubik": {
+      "url": "https://mcp.kubik.my.id",
+      "headers": {
+        "Authorization": "Bearer kbk_your_api_key"
+      }
+    }
+  }
+}
+```
+
+*curl probe*
+
+```
+curl -sS https://mcp.kubik.my.id/health
+
+curl -sS -X POST https://mcp.kubik.my.id \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "MCP-Protocol-Version: 2025-11-25" \
+  -H "Authorization: Bearer kbk_your_api_key" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+```
+
+> **Note: Optional per-request BYOK headers**
+> Self-serve API keys with sessions:demo scope can pass X-Kubik-Daytona-Key, X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace, X-Kubik-Instabox-Key, X-Kubik-Boxd-Key (+ optional X-Kubik-Boxd-Region), or X-Kubik-Luxor-Key headers to provision real-provider Sessions without persisting keys on the server. In Remote mode, BYOK covers Sessions only; Runs and Races always use Kubik's shared keys and limits (see Security & self-hosting).
+
+Related: [Review Sessions guide](https://kubik.my.id/docs/sessions.md) | [Open Security & self-hosting](https://kubik.my.id/docs/security.md)
+
+## Local stdio with npx
+
+Run kubik-mcp-server locally over standard input/output via npx -y @kubik-dev/mcp. Auto-detection targets Hosted Kubik (https://api.kubik.my.id) or a self-hosted server when KUBIK_API_KEY is present, and falls back to Standalone in-process Provider execution otherwise.
+
+**Local stdio MCP configs across Hosted Kubik, Self-hosted, and Standalone**
+
+*Hosted Kubik*
+
+```
+{
+  "mcpServers": {
+    "kubik": {
+      "command": "npx",
+      "args": ["-y", "@kubik-dev/mcp"],
+      "env": {
+        "KUBIK_API_KEY": "kbk_your_api_key"
+      }
+    }
+  }
+}
+```
+
+*Self-hosted*
+
+```
+{
+  "mcpServers": {
+    "kubik": {
+      "command": "npx",
+      "args": ["-y", "@kubik-dev/mcp"],
+      "env": {
+        "KUBIK_BASE_URL": "https://kubik.internal.company.com",
+        "KUBIK_API_KEY": "kbk_your_self_hosted_key"
+      }
+    }
+  }
+}
+```
+
+*Standalone*
+
+```
+{
+  "mcpServers": {
+    "kubik": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "-p",
+        "@kubik-dev/mcp",
+        "-p",
+        "@daytonaio/sdk",
+        "-p",
+        "@insforge/instabox-sdk",
+        "kubik-mcp-server"
+      ],
+      "env": {
+        "KUBIK_MODE": "standalone",
+        "KUBIK_ROUTING_POLICY": "cheapest",
+        "DAYTONA_API_KEY": "dtn_...",
+        "INSTABOX_API_KEY": "ibk_..."
+      }
+    }
+  }
+}
+```
+
+> **Note: Optional peer Provider packages**
+> Remote modes install zero cloud Provider SDKs. Only Standalone mode loads @daytonaio/sdk, @blaxel/core, @insforge/instabox-sdk, @boxd-sh/sdk, or @luxorai/sandbox for the Providers you enable. Shared credentials use env vars such as LUXOR_API_KEY; per-request BYOK uses X-Kubik-Luxor-Key.
+
+## Self-hosted Streamable HTTP & Cloudflare Worker
+
+Run your own HTTP MCP server either via Node Express (TRANSPORT=http) or deploy the edge Cloudflare Worker from workers/mcp/ in front of your self-hosted or Convex deployment.
+
+**Self-hosted Streamable HTTP & Cloudflare Worker deployment**
+
+*Node HTTP (TRANSPORT=http)*
+
+```
+# Multi-tenant Remote HTTP server (/ + GET /health)
+TRANSPORT=http \
+HOST=0.0.0.0 \
+PORT=3000 \
+ALLOWED_HOSTS=mcp.company.internal \
+ALLOWED_ORIGINS=mcp.company.internal,app.company.internal \
+KUBIK_BASE_URL=https://api.company.internal \
+npx -y @kubik-dev/mcp
+
+# Single-key Standalone HTTP server behind MCP_AUTH_TOKEN
+TRANSPORT=http \
+HOST=0.0.0.0 \
+PORT=3000 \
+ALLOWED_HOSTS=mcp.company.internal \
+KUBIK_MODE=standalone \
+MCP_AUTH_TOKEN=replace_with_long_random_secret \
+DAYTONA_API_KEY=dtn_... \
+npx -y -p @kubik-dev/mcp -p @daytonaio/sdk kubik-mcp-server
+```
+
+*Cloudflare Worker*
+
+```
+# Build workspace packages first, then deploy workers/mcp/ with Node (npm + cf)
+bun run sdk:build && bun run mcp:build
+cd workers/mcp
+npm install
+npx cf deploy
+
+# Example bindings in workers/mcp/cloudflare.config.ts:
+# KUBIK_API_ORIGIN = "https://<your-deployment>.convex.site"
+# ALLOWED_HOSTS    = "mcp.company.internal"
+# ALLOWED_ORIGINS  = "mcp.company.internal,app.company.internal"
+```
+
+## Configuration & environment variables
+
+**@kubik-dev/mcp runtime configuration and defaults**
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| KUBIK_MODE | Auto | Force remote or standalone mode (auto-selects remote when KUBIK_API_KEY is set or on unconfigured HTTP) |
+| KUBIK_API_KEY | Unset | Kubik kbk_ API key (required in remote stdio; optional on HTTP when callers pass Bearer tokens) |
+| KUBIK_BASE_URL / KUBIK_HTTP_URL | https://api.kubik.my.id | Remote Kubik HTTP origin (non-loopback targets require https://; KUBIK_BASE_URL takes precedence) |
+| TRANSPORT | stdio | stdio or http (mounts Streamable HTTP on / plus GET /health) |
+| HOST / PORT | 127.0.0.1 / 3000 | HTTP listen host and TCP port when TRANSPORT=http |
+| ALLOWED_HOSTS | Loopback only | Required comma-separated Host allowlist when binding HTTP beyond loopback |
+| ALLOWED_ORIGINS | ALLOWED_HOSTS | Optional comma-separated bare Origin hostnames (e.g. mcp.company.internal,app.company.internal) for browser/extension CSRF checks on non-loopback HTTP binds |
+| MCP_AUTH_TOKEN | Unset | Static Bearer token required when exposing Standalone mode on non-loopback HTTP, and also gates shared-key Remote HTTP when paired with KUBIK_API_KEY |
+| KUBIK_CLOSE_ON_EXIT | true (Standalone) / false (Remote) | Call closeAll() on exit signals/stdin close so Standalone Sandbox Leases close cleanly while Remote Sessions persist |
+| KUBIK_ROUTING_POLICY | fastest | Standalone Routing Policy (fastest, cheapest, or failover_chain) |
+| KUBIK_ROUTING_CHAIN | daytona,blaxel,instabox,boxd,luxor | Comma-separated Standalone Provider failover order |
+| KUBIK_QUICK_FALLBACK_MS | 2000 | Standalone failover_chain stall deadline in milliseconds |
+| KUBIK_BYOK_* | Unset | Explicit Remote BYOK secrets (KUBIK_BYOK_DAYTONA_API_KEY, KUBIK_BYOK_BL_API_KEY, KUBIK_BYOK_BL_WORKSPACE, KUBIK_BYOK_INSTABOX_API_KEY, KUBIK_BYOK_BOXD_API_KEY, KUBIK_BYOK_BOXD_REGION, KUBIK_BYOK_LUXOR_API_KEY) |
+| KUBIK_REMOTE_BYOK | false | Set true to opt into forwarding ambient shell Provider keys as Remote BYOK headers |
+
+## Tools, Resources, and Prompts
+
+**19 MCP tools exposed by kubik-mcp-server**
+
+| Category | Tools | Highlights |
+| --- | --- | --- |
+| Providers & Routing (3) | kubik_list_providers, kubik_route_preview, kubik_plan | Inspect health, default and per-Sandbox-Size pricing, size tables, Cooldown state, compute a read-only Route Preview for an optional size, and plan whether a Run, Race or Session can be placed (with require, size, image and TTL) without creating anything |
+| Ephemeral Runs (3) | kubik_create_run, kubik_get_run, kubik_kill_run | Routed single-command Runs with optional size, progress streaming, after_seq log pagination, and kill |
+| Parallel Races (2) | kubik_create_race, kubik_get_race | Simultaneous 2-to-4 Provider Races with optional size for every lane, comparing boot, command time, and USD cost |
+| Sessions & Commands (9) | kubik_create_session, kubik_list_sessions, kubik_get_session, kubik_renew_session_ttl, kubik_close_session, kubik_exec_session, kubik_start_session_command, kubik_get_session_command, kubik_kill_session_command | Stateful Sessions with optional size, <= 300s foreground exec, detached Session Commands, TTL renewal (default max 14400s, hard ceiling 86400s), and settlement |
+| Inline Files (2) | kubik_write_session_file, kubik_read_session_file | Inline UTF-8 or base64 single-file read/write under /tmp/... (<= 1 MiB decoded write limit) |
+
+- **Sandbox Size:** kubik_create_run, kubik_create_race, kubik_create_session and kubik_route_preview accept an optional size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). A size is a minimum; results include the size and resources given, and kubik_list_providers shows each Provider's sizes and prices.
+- **Required capabilities:** kubik_create_run, kubik_create_race, kubik_create_session and kubik_plan accept an optional require array of capabilities (ports, pause, background, gpu, fault-injection, custom-image). Providers missing any are skipped; if none qualify the tool reports Capabilities unsupported with the capabilities each Provider offers. Call kubik_plan first to see why each Provider was eligible or skipped.
+- **4 read-only JSON Resources:** Read kubik://providers, kubik://runs/{runId}, kubik://races/{raceId}, and kubik://sessions/{sessionId} with automatic secret scrubbing.
+- **2 workflow Prompts:** Use kubik_race_and_recommend (with runtime autocompletion) to compare Providers and recommend a Routing Policy, or kubik_debug_in_session (with Provider autocompletion) to iterate under /tmp/... and close cleanly.
+
+> **Warning: Portable paths and Session teardown**
+> Write files under /tmp/... (for example /tmp/work/main.py) because Providers such as InstaBox run sandboxes as non-root uid=1000, keep inline file writes within 1 MiB, and call kubik_close_session when finished to settle cost and release the Sandbox Lease.
+
+## Security boundaries & exit teardown
+
+- **Multi-tenant Bearer isolation:** HTTP deployments construct a fresh KubikClient and McpServer per request from the caller's Authorization Bearer header and never inject server KUBIK_BYOK_* keys onto external tenant requests.
+- **Fail-closed HTTP & Origin checks:** Non-loopback HTTP binds reject startup without ALLOWED_HOSTS (and MCP_AUTH_TOKEN in Standalone mode) and enforce Origin validation against ALLOWED_ORIGINS / ALLOWED_HOSTS.
+- **25,000-character budget & redaction:** All tool and Resource payloads stay within 25,000 characters (CHARACTER_LIMIT = 25000) with clean log, list, and file truncation while scrubbing kbk_*, dtn_*, bl_*, ibk_*, bxd_*, lx_*, tk_*, Bearer tokens, and configured secrets from tools, Resources, progress notifications, and server error logs.
+- **Exit teardown (KUBIK_CLOSE_ON_EXIT):** Standalone stdio processes call closeAll() on exit signals or stdin close so zero Sandbox Leases leak, while Remote servers keep durable Sessions alive across agent reconnects under Convex TTL reaping.
+- **Host filesystem isolation:** Inline file tools never read local host paths and reject .. traversal segments and NUL bytes.
+
+Related: [Open Security & self-hosting](https://kubik.my.id/docs/security.md)
+
+---
+
+# Security & self-hosting
+
+Workspace owner isolation, budget & rate-limit tables, BYOK/Sentry scrubbing, environment variables, and local/production deployment workflow.
+
+Guide 08 (Operations). Canonical page: https://kubik.my.id/docs/security
+
+## Ownership & visibility
+
+Ownership routes through resolveOwnerId() in convex/ownership.ts (checking ctx.auth.getUserIdentity() tokenIdentifier with subject fallback first, then falling back to anon:<sha256(ownerSecret)>).
+
+- **Public demos vs private workloads:** UI Quick Runs, Races, and 2m demo sessions default to visibility: "public" (readable by visitors with isOwner: false). BYOK, SDK, and operator CLI sessions default to visibility: "private".
+- **Owner-locked writes:** killRun, killSession, revokeApiKey, updateRoutingPolicy, promoteRacePolicy, toggleProviderFault, and launchDemoSession enforce requireOwnerId and cross-owner 403 checks. Operator keys (ownerId: "operator") stay invisible to browser queries.
+- **HTTP key scoping:** GET /v1/sessions filters strictly by auth.apiKeyId, and all /v1/* item endpoints verify doc.apiKeyId === auth.apiKeyId.
+
+## Rate limits & daily spend caps
+
+**Enforced limits in convex/guardrails.ts and convex/apiKeys.ts**
+
+| Guardrail | Default limit | Scope & behavior |
+| --- | --- | --- |
+| Daily Runs USD cap | $2.00 / UTC day | Trips shared real Runs until UTC midnight; only website (browser) BYOK Runs and Standalone mode bypass it, never Remote HTTP/SDK/MCP Runs or Races |
+| Daily Sessions USD cap | $5.00 / UTC day | Tracks real session spend independently of Runs |
+| Session worst-case budget check | Today's spend + worst case <= cap | Shared-key Sessions, including demo Sessions, check before boot that today's Session spend plus price at the requested Sandbox Size times TTL (the most expensive fitting Provider) fits the daily Sessions cap or demo sub-cap; TTL renewal checks the added seconds the same way. BYOK skips the check |
+| UI Demo Session sub-cap | $2.00 / UTC day | Part of the Sessions cap and never above it; up to 3 active UI demos, never in the last real session slot |
+| Website Sandbox Size limit | Up to large on shared keys | Browser Runs and Sessions can request small to large on shared keys; xlarge needs BYOK keys and returns 403 size_requires_byok otherwise. Website Races always use shared keys, so they stop at large. API keys with runs, sessions or sessions:demo scope can use every size |
+| Shared Runs rate limits | Website: 5/min & 30/day per visitor; API keys: 10/min & 200/day per key; 60/min & 2,000/day global | Visitor is the workspace owner, falling back to "shared:ui" with no owner; via @convex-dev/rate-limiter; bypassed only by website (browser) BYOK Runs and Standalone mode, never by Remote HTTP/SDK/MCP Runs or Races |
+| UI Demo Session rate limits | 2/min & 3/day per visitor; 100/day global | Keyed per workspace owner, falling back to "shared:ui:demo"; demos also use the 3/min per-scope and 6/min global Sessions buckets, but not the 60/day one |
+| Shared Sessions rate limits | 3/min per scope; 6/min & 60/day global | Protects deployment provider concurrency |
+| Active shared real sessions | 6 concurrent default (cap 50) | Checked before session provisioning; 1 slot reserved for operator and API-key Sessions |
+| Daily Run Explanations USD cap | $2.00 / UTC day | Set by EXPLANATION_DAILY_BUDGET_CAP_USD; pauses Explain until UTC midnight |
+| Run Explanation rate limits | 10/hr & 30/day per owner; 2,000/day global | Saved explanations are free and never count; retrying a failed one does |
+| API key creation quota | Max 25 active keys per owner, then 10/hr per owner & 200/hr global | Key cap checked prior to rate-limit consumption |
+| Run timeout clamp | 5s to 60s (default 30s) | Normalized server-side across UI and HTTP callers |
+
+In Remote mode (HTTP API, SDK remote, MCP), stateless BYOK covers Sessions only. Runs and Races always use Kubik's shared deployment keys: each real-provider Run Attempt, and each real-provider Race lane, counts against 10/min and 200/day per API key, the global 60/min and 2,000/day rate limits, and the $2.00/day Runs budget cap.
+
+## Telemetry redaction & bundle security
+
+- **Sentry BYOK & ownerSecret scrubbing:** Frontend beforeSend/beforeBreadcrumb (src/lib/sentry.ts) and Convex server Envelopes (convex/providers/sentry.ts) strip kbk_*, dtn_*, bl_*, ibk_*, bxd_*, lx_*, tk_*, Authorization: Bearer headers, BYOK keys, and ownerSecret values while preserving safe metadata tags.
+- **HTTP & CSP headers:** vercel.json sets frozen-lockfile installs, Strict-Transport-Security, X-Content-Type-Options: nosniff, Referrer-Policy, and Content-Security-Policy, whose frame-ancestors allows embedding only from https://app.merryshipmas.com. The same origin is allowed in script-src and connect-src for the Merry Shipmas user counter (u.js), which reads only its own ms_uid_v1 storage key (localStorage, falling back to sessionStorage, then memory) and sends the random visitor id stored there, the project slug kubik, channel web, tester_tag when the page URL has ?tester_tag=, and role when the tag sets data-role. It sends with navigator.sendBeacon, falling back to a POST fetch with credentials: include; the browser adds its usual User-Agent and Origin headers, and Merry Shipmas's server sees the request's source IP. Because u.js runs on the kubik.my.id origin it could read kubik_owner_secret and session BYOK keys; that risk is accepted in ADR 0006.
+
+## Environment variables
+
+**Frontend (.env.local / Vercel) and Convex (.env.convex / Convex env) configuration**
+
+| Variable | Scope | Required | Purpose |
+| --- | --- | --- | --- |
+| VITE_CONVEX_URL | Frontend | Yes | Convex deployment API / WebSocket URL |
+| VITE_CONVEX_SITE_URL | Frontend | Optional | Convex HTTP Actions origin for /v1/* docs and SDK snippets |
+| VITE_SENTRY_DSN | Frontend | Optional | Enables redacted @sentry/react error boundary capture |
+| VITE_SENTRY_ENVIRONMENT | Frontend | Optional | Frontend Sentry environment label |
+| DAYTONA_API_KEY | Convex env | Optional | Shared server credential for Daytona |
+| BL_API_KEY / BL_WORKSPACE / BL_REGION | Convex env | Optional | Shared Blaxel credentials (region optional) |
+| INSTABOX_API_KEY | Convex env | Optional | Shared server credential for InstaBox |
+| BOXD_API_KEY / BOXD_REGION | Convex env | Optional | Shared Boxd credentials (region optional) |
+| LUXOR_API_KEY | Convex env | Optional | Shared server credential for Luxor (@luxorai/sandbox); per-request BYOK uses X-Kubik-Luxor-Key |
+| DAILY_BUDGET_CAP_USD | Convex env | Optional | Overrides shared Runs USD cap (default 2.00) |
+| SESSION_DAILY_BUDGET_CAP_USD | Convex env | Optional | Overrides shared Sessions USD cap (default 5.00) |
+| SESSION_MAX_TTL_SECONDS | Convex env | Optional | Max session TTL clamp (default 14400, max 86400) |
+| MAX_ACTIVE_REAL_SESSIONS | Convex env | Optional | Concurrent shared real sessions limit (default 6, max 50; 1 slot reserved for operator and API-key Sessions) |
+| SENTRY_DSN / SENTRY_ENVIRONMENT | Convex env | Optional | Enables scrubbed Node action Envelope error reports |
+| NEBIUS_API_KEY / NEBIUS_MODEL_ID | Convex env | Optional | Run Explanations on Nebius Token Factory; Explain is hidden unless both are set. The key is redacted by exact value |
+| NEBIUS_FALLBACK_MODEL_ID | Convex env | Optional | Model for the one retry after a first-token stall (default: the same model) |
+| EXPLANATION_DAILY_BUDGET_CAP_USD | Convex env | Optional | Overrides the shared Run Explanations USD cap (default 2.00) |
+| RETENTION_DAYS | Convex env | Optional | Days to keep finished Runs, Races, Sessions and idempotency records (default 30, max 3650). 0 disables the daily prune |
+
+## Local development & deployment
+
+**Local dev, verification suite, and production deploy**
+
+```
+# Local development (anonymous or linked Convex + Vite)
+bun install
+cp .env.example .env.local
+bun run dev
+bun run seed
+
+# Verification gate
+bun run codegen
+bun run check
+
+# Production deployment (Convex + Vercel)
+bunx convex deploy
+bunx convex run providers:seedProviders --prod
+bun run env:sync:prod
+bun run deploy:preview
+bun run deploy
+```

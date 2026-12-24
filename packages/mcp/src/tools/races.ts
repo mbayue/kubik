@@ -22,6 +22,7 @@ import {
   ProviderIdSchema,
   ResponseFormatSchema,
   RuntimeSchema,
+  RequireSchema,
   SandboxSizeSchema,
   VisibilitySchema,
 } from "../schemas.js";
@@ -87,6 +88,7 @@ Examples:
         size: SandboxSizeSchema.optional().describe(
           "Optional minimum Sandbox Size required for every Race lane ('small', 'medium', 'large', or 'xlarge')",
         ),
+        require: RequireSchema.optional(),
         timeout_seconds: z
           .number()
           .int()
@@ -127,6 +129,7 @@ Examples:
           providers: args.providers,
           ...(args.runtime !== undefined ? { runtime: args.runtime } : {}),
           ...(args.size !== undefined ? { size: args.size } : {}),
+          ...(args.require !== undefined ? { require: args.require } : {}),
           ...(args.timeout_seconds !== undefined
             ? { timeoutSeconds: args.timeout_seconds }
             : {}),

@@ -751,4 +751,253 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
       memoryGb: 16,
     });
   });
+
+  it("supports POST /v1/plan and `require` on Runs and Races: validation, structured 422 capabilities_unsupported, and an unchanged Route Preview", async () => {
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(api.apiKeys.createApiKey, {
+      name: "plan-http-client",
+      ownerSecret: TEST_OWNER_SECRET,
+    });
+    const authHeaders = {
+      Authorization: `Bearer ${rawKey}`,
+      "Content-Type": "application/json",
+    };
+    const post = (
+      path: string,
+      body: unknown,
+      headers: Record<string, string> = authHeaders,
+    ) =>
+      t.fetch(path, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      });
+
+    const preflight = await t.fetch("/v1/plan", { method: "OPTIONS" });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("Access-Control-Allow-Origin")).toBe("*");
+
+    const unauth = await t.fetch("/v1/plan", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    expect(unauth.status).toBe(401);
+
+    // Placeable plan: instabox is the only configured Provider with a gpu.
+    const gpuPlanRes = await post("/v1/plan", { require: ["gpu"] });
+    expect(gpuPlanRes.status).toBe(200);
+    const gpuPlan = await gpuPlanRes.json();
+    expect(gpuPlan).toMatchObject({
+      ok: true,
+      reason: "ok",
+      kind: "run",
+      placement: { providerId: "instabox" },
+      fallbacks: [],
+    });
+    expect(gpuPlan.walk).toContainEqual(
+      expect.objectContaining({
+        providerId: "blaxel",
+        verdict: "skipped",
+        reason: "capabilities_unsupported",
+      }),
+    );
+    expect(gpuPlan.walk).toContainEqual(
+      expect.objectContaining({
+        providerId: "daytona",
+        verdict: "skipped",
+        reason: "unconfigured",
+      }),
+    );
+
+    // Unplaceable plans return 200 with ok:false and structured details.
+    const noPausePlanRes = await post("/v1/plan", {
+      provider: "blaxel",
+      require: ["pause"],
+    });
+    expect(noPausePlanRes.status).toBe(200);
+    expect(await noPausePlanRes.json()).toMatchObject({
+      ok: false,
+      reason: "capabilities_unsupported",
+      strategy: "pinned",
+      placement: null,
+      details: { require: ["pause"] },
+    });
+
+    const sizePlan = await (await post("/v1/plan", { size: "xlarge" })).json();
+    expect(sizePlan).toMatchObject({ ok: false, reason: "size_unsupported" });
+
+    const racePlan = await (
+      await post("/v1/plan", {
+        kind: "race",
+        providers: ["blaxel", "instabox"],
+        require: ["background"],
+      })
+    ).json();
+    expect(racePlan).toMatchObject({ ok: true, strategy: "race" });
+
+    // An operator sessions-scoped key plans against the shared fleet.
+    const operator = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "plan-operator",
+    });
+    const ttlPlan = await (
+      await post(
+        "/v1/plan",
+        { kind: "session", ttlSeconds: 86_000 },
+        {
+          Authorization: `Bearer ${operator.rawKey}`,
+          "Content-Type": "application/json",
+        },
+      )
+    ).json();
+    expect(ttlPlan).toMatchObject({ ok: false, reason: "ttl_unsupported" });
+
+    // Malformed input is a 400.
+    for (const bad of [
+      { kind: "cluster" },
+      { require: ["teleport"] },
+      { require: "gpu" },
+      { provider: "nope" },
+      { policy: "random" },
+      { size: "giant" },
+      { kind: "race", providers: "blaxel" },
+      { kind: "race", providers: ["blaxel"] },
+      { kind: "race", providers: ["blaxel", "blaxel"] },
+      {
+        kind: "race",
+        providers: ["blaxel", "instabox", "daytona", "boxd", "luxor"],
+      },
+      { ttlSeconds: 0 },
+      { kind: "run", image: "oven/bun:1.2.21-debian" },
+      { kind: "session", ttlSeconds: -1 },
+    ]) {
+      const res = await post("/v1/plan", bad);
+      expect(res.status, JSON.stringify(bad)).toBe(400);
+      expect((await res.json()).error.code).toBe("bad_request");
+    }
+
+    // BYOK headers are honored only for sessions.
+    const byokHeaders = {
+      ...authHeaders,
+      "X-Kubik-Daytona-Key": "dt-plan-test-key",
+    };
+    const runIgnoresByok = await (
+      await post("/v1/plan", { provider: "daytona" }, byokHeaders)
+    ).json();
+    expect(runIgnoresByok).toMatchObject({
+      ok: false,
+      reason: "no_provider",
+    });
+    const sessionUsesByok = await (
+      await post(
+        "/v1/plan",
+        { kind: "session", provider: "daytona", require: ["custom-image"] },
+        byokHeaders,
+      )
+    ).json();
+    expect(sessionUsesByok).toMatchObject({
+      ok: true,
+      placement: { providerId: "daytona" },
+    });
+    const incompleteByok = await post(
+      "/v1/plan",
+      { kind: "session" },
+      { ...authHeaders, "X-Kubik-Blaxel-Key": "bl-only" },
+    );
+    expect(incompleteByok.status).toBe(400);
+
+    // Route Preview stays backwards compatible: same shape, ignores `require`.
+    const preview = await (
+      await post("/v1/route-preview", { policy: "fastest" })
+    ).json();
+    expect(Object.keys(preview).sort()).toEqual(
+      [
+        "candidates",
+        "estimatedCostUsd",
+        "expectedBootMs",
+        "expectedTotalMs",
+        "providerId",
+        "providerName",
+        "quickFallbackMs",
+        "reason",
+        "resources",
+        "strategy",
+      ].sort(),
+    );
+
+    // Runs: 400 on invalid `require`, 422 capabilities_unsupported otherwise.
+    for (const bad of [["teleport"], "gpu", [7]]) {
+      const res = await post("/v1/runs", {
+        command: "echo hi",
+        require: bad,
+        wait: false,
+      });
+      expect(res.status).toBe(400);
+      expect((await res.json()).error.code).toBe("bad_request");
+    }
+    const unsupportedRun = await post("/v1/runs", {
+      command: "echo hi",
+      provider: "blaxel",
+      require: ["gpu"],
+      wait: false,
+    });
+    expect(unsupportedRun.status).toBe(422);
+    const unsupportedBody = await unsupportedRun.json();
+    expect(unsupportedBody.error).toMatchObject({
+      code: "capabilities_unsupported",
+      retryable: false,
+      details: { require: ["gpu"] },
+    });
+    expect(unsupportedBody.error.details.providers).toContainEqual({
+      id: "blaxel",
+      capabilities: ["ports", "background"],
+    });
+    const unpinnedUnsupported = await post("/v1/runs", {
+      command: "echo hi",
+      require: ["fault-injection"],
+      wait: false,
+    });
+    expect(unpinnedUnsupported.status).toBe(422);
+    expect((await unpinnedUnsupported.json()).error.code).toBe(
+      "capabilities_unsupported",
+    );
+
+    const acceptedRun = await post("/v1/runs", {
+      command: "echo hi",
+      require: ["gpu"],
+      wait: false,
+    });
+    expect(acceptedRun.status).toBe(202);
+    const acceptedRunId = (await acceptedRun.json()).runId;
+    const acceptedRunRow = await t.run(async (ctx) => {
+      const id = ctx.db.normalizeId("runs", acceptedRunId);
+      return id ? await ctx.db.get("runs", id) : null;
+    });
+    expect(acceptedRunRow?.selectedProvider).toBe("instabox");
+
+    // Races: every lane must offer the capabilities.
+    const badRace = await post("/v1/races", {
+      command: "echo hi",
+      providers: ["blaxel", "instabox"],
+      require: ["teleport"],
+    });
+    expect(badRace.status).toBe(400);
+    const unsupportedRace = await post("/v1/races", {
+      command: "echo hi",
+      providers: ["blaxel", "instabox"],
+      require: ["gpu"],
+    });
+    expect(unsupportedRace.status).toBe(422);
+    expect((await unsupportedRace.json()).error).toMatchObject({
+      code: "capabilities_unsupported",
+      details: { require: ["gpu"] },
+    });
+    const acceptedRace = await post("/v1/races", {
+      command: "echo hi",
+      providers: ["blaxel", "instabox"],
+      require: ["ports"],
+    });
+    expect(acceptedRace.status).toBe(202);
+  });
 });

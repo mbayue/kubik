@@ -3,6 +3,7 @@ import type {
   ProviderInfo,
   RaceCreated,
   RaceDetail,
+  Plan,
   RoutePreview,
   RunDetail,
   RunLogEntry,
@@ -466,6 +467,47 @@ export function formatRoutePreviewMarkdown(preview: RoutePreview): string {
       ...preview.candidates.map(
         (c, idx) =>
           `${idx + 1}. ${c.providerName} (\`${c.providerId}\`): est ${formatUsd(c.estimatedCostUsd)}, boot ${c.expectedBootMs}ms, total ${c.expectedTotalMs}ms`,
+      ),
+    );
+  }
+  return lines.join("\n");
+}
+
+/** Format a Plan (`kubik_plan`) as Markdown, including the per-Provider walk. */
+export function formatPlanMarkdown(plan: Plan): string {
+  const lines = [
+    "# Plan",
+    `- Result: ${plan.ok ? "placeable" : "not placeable"} (\`${plan.reason}\`)`,
+    `- Kind: \`${plan.kind}\``,
+    `- Routing Policy: \`${plan.strategy}\``,
+    `- Message: ${plan.message}`,
+    ...(plan.placement
+      ? [
+          `- Placement: ${plan.placement.providerName} (\`${plan.placement.providerId}\`)`,
+          `- Estimated cost: ${formatUsd(plan.estimatedCostUsd)}`,
+        ]
+      : []),
+    ...(plan.quickFallbackMs !== null
+      ? [`- Quick fallback deadline: ${plan.quickFallbackMs}ms`]
+      : []),
+  ];
+  if (plan.fallbacks.length > 0) {
+    lines.push(
+      "",
+      "## Fallbacks",
+      ...plan.fallbacks.map(
+        (c, idx) =>
+          `${idx + 1}. ${c.providerName} (\`${c.providerId}\`): est ${formatUsd(c.estimatedCostUsd)}, boot ${c.expectedBootMs}ms`,
+      ),
+    );
+  }
+  if (plan.walk.length > 0) {
+    lines.push(
+      "",
+      "## Provider walk",
+      ...plan.walk.map(
+        (entry) =>
+          `- \`${entry.providerId}\`: ${entry.verdict === "eligible" ? "eligible" : `skipped (${entry.reason ?? "unknown"})`}`,
       ),
     );
   }

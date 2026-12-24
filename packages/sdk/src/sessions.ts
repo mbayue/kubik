@@ -54,7 +54,7 @@ const BYOK_HEADERS: ReadonlyArray<
   ["luxorApiKey", "X-Kubik-Luxor-Key"],
 ];
 
-function buildByokHeaders(
+export function buildByokHeaders(
   byok?: SessionByokCredentials,
 ): Record<string, string> {
   if (!byok) {
@@ -452,6 +452,7 @@ export function createSessionsNamespace(
             policy: opts.policy,
             ...(opts.size !== undefined ? { size: opts.size } : {}),
             ...(opts.image !== undefined ? { image: opts.image } : {}),
+            ...(opts.require !== undefined ? { require: opts.require } : {}),
             ttlSeconds: opts.ttlSeconds,
             visibility: opts.visibility,
           },
