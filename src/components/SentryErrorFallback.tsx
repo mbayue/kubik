@@ -5,7 +5,11 @@ export interface SentryErrorFallbackProps {
 /** Core Print-Lab error boundary recovery screen rendered on unexpected UI crashes. */
 export function SentryErrorFallback({ onReset }: SentryErrorFallbackProps) {
   return (
-    <div className="flex min-h-dvh items-center justify-center bg-background px-4 py-12 text-foreground">
+    <main
+      id="main-content"
+      tabIndex={-1}
+      className="flex min-h-dvh items-center justify-center bg-background px-4 py-12 text-foreground"
+    >
       <div className="core-wrap max-w-xl">
         <section
           role="alert"
@@ -50,6 +54,6 @@ export function SentryErrorFallback({ onReset }: SentryErrorFallbackProps) {
           </div>
         </section>
       </div>
-    </div>
+    </main>
   );
 }

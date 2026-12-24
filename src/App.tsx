@@ -184,6 +184,7 @@ export default function App() {
       <div className="flex-1">
         {activeView === "landing" ? (
           <SectionErrorBoundary
+            asMain
             resetKey={pathname}
             title="Landing overview failed to load"
           >
@@ -201,6 +202,7 @@ export default function App() {
           </SectionErrorBoundary>
         ) : (
           <SectionErrorBoundary
+            asMain
             resetKey={pathname}
             title="Workspace failed to load"
           >

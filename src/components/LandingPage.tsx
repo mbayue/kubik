@@ -230,6 +230,7 @@ export function LandingPage({
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [outputOpen, setOutputOpen] = useState(false);
   const optionsPanelId = useId();
+  const runErrorId = useId();
   const outputPanelId = useId();
 
   const [copiedSdk, setCopiedSdk] = useState(false);
@@ -646,6 +647,8 @@ const result = await kubik.run({
                   autoComplete="off"
                   spellCheck={false}
                   aria-label="Sandbox command"
+                  aria-invalid={Boolean(runError)}
+                  aria-describedby={runError ? runErrorId : undefined}
                   value={command}
                   onChange={(event) => {
                     setCommand(event.target.value);
@@ -682,9 +685,19 @@ const result = await kubik.run({
 
               {runError && (
                 <div className="mt-3">
-                  <Alert variant="destructive">
+                  <Alert id={runErrorId} variant="destructive">
                     <AlertDescription className="text-[13px]">
                       {runError}
+                    </AlertDescription>
+                  </Alert>
+                </div>
+              )}
+
+              {killError && (
+                <div className="mt-3">
+                  <Alert variant="destructive">
+                    <AlertDescription className="text-[13px]">
+                      {killError}
                     </AlertDescription>
                   </Alert>
                 </div>
@@ -829,9 +842,7 @@ const result = await kubik.run({
                       className="mt-3 flex flex-col gap-3 rounded-[8px] border border-[var(--core-line)] bg-[var(--core-surface)] p-3.5"
                     >
                       <span className="sr-only">Loading run options…</span>
-                      <Skeleton className="h-14 w-full" />
-                      <Skeleton className="h-14 w-full" />
-                      <Skeleton className="h-5 w-2/3" />
+                      <Skeleton className="h-[156px] w-full" />
                     </div>
                   }
                 >
@@ -960,16 +971,6 @@ const result = await kubik.run({
                     </div>
                   </div>
 
-                  {killError && (
-                    <div
-                      role="alert"
-                      className="border-b border-white/10 px-3.5 py-2 text-[12px]"
-                      style={{ color: "var(--terminal-err)" }}
-                    >
-                      {killError}
-                    </div>
-                  )}
-
                   <LogPane
                     key={activeRunId ?? "none"}
                     logs={
@@ -982,10 +983,7 @@ const result = await kubik.run({
                     className="min-h-28 max-h-48 overflow-y-auto overscroll-contain px-3.5 py-2.5 font-mono text-[12px] leading-relaxed"
                     empty={
                       runs === undefined ? (
-                        <div className="flex flex-col gap-2">
-                          <Skeleton className="h-3.5 w-3/4 bg-white/15" />
-                          <Skeleton className="h-3.5 w-1/2 bg-white/15" />
-                        </div>
+                        <Skeleton className="h-9 w-full bg-white/15" />
                       ) : !activeRunId ? (
                         <div style={{ color: "var(--terminal-muted)" }}>
                           Ready to execute. Press Run above to stream live
@@ -1088,10 +1086,9 @@ const result = await kubik.run({
               Every Provider and Sandbox Lease, live
             </h2>
             <p className="text-[15px] leading-relaxed text-[var(--core-mute)]">
-              See health, active Runs, and Sandbox Leases for each Provider. Two
-              infrastructure failures in a row put a Provider into Cooldown for
-              60 seconds, and routing skips it. Shared keys have a daily spend
-              cap.
+              Two infrastructure failures in a row put a Provider into Cooldown
+              for 60 seconds, and routing skips it. Shared keys have a daily
+              spend cap.
             </p>
             <div className="flex flex-wrap gap-3 pt-1">
               <a
@@ -1151,16 +1148,8 @@ const result = await kubik.run({
             </div>
 
             {providers === undefined ? (
-              <div className="divide-y divide-[var(--core-line)]">
-                {[0, 1, 2, 3].map((slot) => (
-                  <div
-                    key={slot}
-                    className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 px-4 py-3"
-                  >
-                    <Skeleton className="h-5 w-36" />
-                    <Skeleton className="h-4 w-48" />
-                  </div>
-                ))}
+              <div className="p-4">
+                <Skeleton className="h-[147px] w-full rounded-[6px]" />
               </div>
             ) : providers.length === 0 ? (
               <EmptyState
@@ -1271,10 +1260,9 @@ const result = await kubik.run({
               Compare cold boots side by side
             </h2>
             <p className="text-[15px] leading-relaxed text-[var(--core-mute)]">
-              Dispatch identical commands across Daytona, Blaxel, InstaBox,
-              Boxd, and Luxor concurrently, up to 4 per race. Compare stacked
-              boot and execution latency bars alongside cost, then promote the
-              winner straight into your routing policy.
+              Run one command on 2 to 4 Providers at once. Compare boot time,
+              run time and cost, then promote the winner into your Routing
+              Policy.
             </p>
             <div className="pt-1">
               <a
@@ -1383,8 +1371,8 @@ const result = await kubik.run({
               Send Runs from your agents with the TypeScript SDK
             </h2>
             <p className="text-[15px] leading-relaxed text-[var(--core-mute)]">
-              Create an API key and send Runs from your agents over HTTPS. They
-              follow your Routing Policy and show up in Mission Control.
+              Create an API key. Runs follow your Routing Policy and show up in
+              Mission Control.
             </p>
 
             <div className="border-t border-[var(--core-line)] pt-2">
@@ -1455,6 +1443,9 @@ const result = await kubik.run({
                 )}
                 <span>{copiedSdk ? "Copied" : "Copy snippet"}</span>
               </button>
+              <span role="status" className="sr-only">
+                {copiedSdk ? "Copied snippet to clipboard." : ""}
+              </span>
             </div>
 
             {copyError && (

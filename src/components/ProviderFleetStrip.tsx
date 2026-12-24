@@ -188,9 +188,6 @@ export function ProviderFleetStrip({
       <section aria-label="Provider fleet" className="core-panel">
         <div className="core-panel-head">
           <h2 className="core-panel-title">Provider fleet</h2>
-          <span className="font-mono text-[12px] text-[var(--core-mute)]">
-            0 providers ready
-          </span>
         </div>
         <EmptyState
           title="No Providers are set up on this deployment"

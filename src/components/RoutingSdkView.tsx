@@ -250,8 +250,8 @@ console.log("Exit:", done.command.exitCode);`;
           <div className="core-kicker mb-2">03 / Routing &amp; SDK</div>
           <h1 className="core-workspace-h1">Routing &amp; SDK</h1>
           <p className="mt-1.5 text-[15px] leading-relaxed text-[var(--core-mute)]">
-            Set the Routing Policy, check the Route Preview, create API keys,
-            and connect Bun or Node agents.
+            Set the Routing Policy, create API keys, and connect Bun or Node
+            agents.
           </p>
         </div>
 
@@ -317,10 +317,13 @@ console.log("Exit:", done.command.exitCode);`;
                           <span className="text-[14px] font-semibold text-[var(--core-fg)]">
                             {candidate.providerName}
                           </span>
-                          {isPrimary && (
-                            <Badge variant="secondary">Primary</Badge>
+                          {(isPrimary || isByok) && (
+                            <span className="font-mono text-xs text-[var(--core-mute)]">
+                              {[isPrimary && "Primary", isByok && "BYOK"]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </span>
                           )}
-                          {isByok && <Badge variant="outline">BYOK</Badge>}
                         </div>
 
                         <div className="tabular-nums flex flex-wrap items-center gap-3 font-mono text-[12px] text-[var(--core-mute)]">
@@ -351,16 +354,12 @@ console.log("Exit:", done.command.exitCode);`;
               <h2 className="core-panel-title">API keys</h2>
               <InlineRefreshingHint active={apiKeysRefreshing} />
             </div>
-            <span className="font-mono text-[12px] text-[var(--core-mute)]">
-              SHA-256 hashed Bearer tokens
-            </span>
           </div>
 
           <div className="flex flex-col gap-4 p-4">
             <p className="text-[13px] text-[var(--core-mute)]">
-              Issue Bearer tokens private to this browser workspace. Keys are
-              hashed with SHA-256 before storage, and SDK/BYOK sandboxes default
-              to private (pass{" "}
+              Keys are stored as SHA-256 hashes and stay private to this browser
+              workspace. SDK and BYOK sandboxes default to private (pass{" "}
               <code className="font-mono">visibility: &quot;public&quot;</code>{" "}
               to share on the read-only demo feed).
             </p>
@@ -425,11 +424,9 @@ console.log("Exit:", done.command.exitCode);`;
                       {createdKey.name}
                     </span>
                     <Badge variant="secondary">New key</Badge>
-                    {createdKey.scopes.map((scope) => (
-                      <Badge key={scope} variant="outline">
-                        {scope}
-                      </Badge>
-                    ))}
+                    <span className="font-mono text-xs text-[var(--core-mute)]">
+                      {createdKey.scopes.join(" · ")}
+                    </span>
                   </div>
                   <button
                     type="button"
@@ -462,19 +459,12 @@ console.log("Exit:", done.command.exitCode);`;
 
             <div className="border-t border-[var(--core-line)] pt-4">
               {apiKeysLoading || apiKeys === undefined ? (
-                <div className="divide-y divide-[var(--core-line)] overflow-hidden rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)]">
-                  {[0, 1].map((slot) => (
-                    <div
-                      key={slot}
-                      className="flex items-center justify-between gap-3 px-4 py-3"
-                    >
-                      <div className="flex flex-col gap-1.5">
-                        <Skeleton className="h-4 w-44" />
-                        <Skeleton className="h-3.5 w-56" />
-                      </div>
-                      <Skeleton className="h-8 w-16 rounded-[5px]" />
-                    </div>
-                  ))}
+                <div
+                  role="status"
+                  aria-busy="true"
+                  aria-label="API keys loading"
+                >
+                  <Skeleton className="h-[123px] w-full rounded-[6px]" />
                 </div>
               ) : apiKeys.length === 0 ? (
                 <EmptyState
@@ -514,11 +504,9 @@ console.log("Exit:", done.command.exitCode);`;
                             >
                               {isRevoked ? "Revoked" : "Active"}
                             </span>
-                            {apiKey.scopes.map((scope) => (
-                              <Badge key={scope} variant="outline">
-                                {scope}
-                              </Badge>
-                            ))}
+                            <span className="font-mono text-xs text-[var(--core-mute)]">
+                              {apiKey.scopes.join(" · ")}
+                            </span>
                           </div>
 
                           <div className="tabular-nums flex flex-wrap items-center gap-2 font-mono text-[12px] text-[var(--core-mute)]">
@@ -653,9 +641,6 @@ console.log("Exit:", done.command.exitCode);`;
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <span className="text-[13px] text-[var(--core-mute)]">
-              Streams live into Mission Control with an SDK badge
-            </span>
             {onOpenDocs &&
               (() => {
                 const targetSlug: DocSlug =
@@ -745,6 +730,9 @@ console.log("Exit:", done.command.exitCode);`;
           </div>
         </div>
       </section>
+      <span role="status" className="sr-only">
+        {copiedTarget ? "Copied to clipboard." : ""}
+      </span>
     </main>
   );
 }

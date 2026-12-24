@@ -11,7 +11,6 @@ import {
   XIcon,
 } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import {
   DOC_GROUPS,
@@ -516,11 +515,11 @@ export function DocsPage({
                       {endpoint.path}
                     </code>
                   </div>
-                  <Badge variant="outline">
+                  <span className="font-mono text-xs text-[var(--core-mute)]">
                     {endpoint.scope.startsWith("any ")
                       ? endpoint.scope
                       : `scope: ${endpoint.scope}`}
-                  </Badge>
+                  </span>
                 </div>
                 <p className="text-[14px] leading-[1.55] text-[var(--core-fg)]">
                   {endpoint.summary}
@@ -788,6 +787,9 @@ export function DocsPage({
           </ul>
         </aside>
       </div>
+      <span role="status" className="sr-only">
+        {copiedKey ? "Copied code block to clipboard." : ""}
+      </span>
     </main>
   );
 }

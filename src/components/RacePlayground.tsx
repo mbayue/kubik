@@ -400,8 +400,8 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
           <div className="core-kicker mb-2">02 / Race playground</div>
           <h1 className="core-workspace-h1">Race Playground</h1>
           <p className="mt-1.5 text-[15px] leading-relaxed text-[var(--core-mute)]">
-            Run one command on 2 to 4 Providers at once, compare boot time, run
-            time and cost, then promote the winner.
+            Run one command on 2 to 4 Providers at once and compare boot time,
+            run time and cost.
           </p>
         </div>
       </div>
@@ -437,9 +437,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
             </div>
 
             <p className="min-h-5 text-[13px] text-[var(--core-mute)]">
-              {activePreset
-                ? activePreset.description
-                : "Custom command workload"}
+              {activePreset?.description ?? "Custom command"}
             </p>
           </div>
 
@@ -461,7 +459,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                 />
               </div>
               <p className="text-[13px] text-[var(--core-mute)]">
-                Every lane runs at this size. Providers without it are disabled.
+                Providers without this size are disabled.
               </p>
             </div>
           </div>
@@ -478,13 +476,12 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
             </div>
 
             {providers === undefined ? (
-              <div className="flex flex-wrap items-center gap-2">
-                {["w-20", "w-18", "w-22", "w-16"].map((wClass, slot) => (
-                  <Skeleton
-                    key={slot}
-                    className={`h-11 ${wClass} rounded-[5px] sm:h-9`}
-                  />
-                ))}
+              <div
+                role="status"
+                aria-busy="true"
+                aria-label="Providers loading"
+              >
+                <Skeleton className="h-11 w-full rounded-[5px] sm:h-9" />
               </div>
             ) : providers.length === 0 ? (
               <div className="text-xs text-[var(--core-mute)]">
