@@ -7,9 +7,19 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { ConvexError } from "convex/values";
 import { api, internal } from "./_generated/api";
+import { env } from "./_generated/server";
+import {
+  leaseGlobalKey,
+  leaseProviderKey,
+  runBudgetCountKey,
+  runBudgetSpendKey,
+  shardedCounter,
+} from "./counters";
 import {
   GLOBAL_REAL_RUNS_PER_DAY,
+  enforceSharedRealGuardrails,
   getUtcDayKey,
   rateLimiter,
   recordRealProviderSpend,
@@ -98,7 +108,7 @@ describe("Core OCC hardening", () => {
   });
 
   describe("sharded global rate limits", () => {
-    it("refunds the global per-minute tokens when the global daily bucket blocks a failover", async () => {
+    it("never touches the global per-minute bucket when the global daily bucket blocks a failover", async () => {
       onTestFinished(pinRateLimiterShards());
       const t = createKubikConvexTest();
       await t.mutation(internal.providers.seedProviders, {});
@@ -151,9 +161,11 @@ describe("Core OCC hardening", () => {
 
       const credit = vi.spyOn(rateLimiter, "credit");
       const check = vi.spyOn(rateLimiter, "check");
+      const limit = vi.spyOn(rateLimiter, "limit");
       onTestFinished(() => {
         credit.mockRestore();
         check.mockRestore();
+        limit.mockRestore();
       });
 
       const attemptId = await t.mutation(internal.runs.internalBeginAttempt, {
@@ -166,10 +178,13 @@ describe("Core OCC hardening", () => {
         (await t.query(internal.runs.internalGetRun, { runId }))?.status,
       ).toBe("failed");
 
-      // The consumed global per-minute tokens are credited back, and sharded
-      // global buckets are never `check`ed (that would sample extra shards).
-      expect(credit).toHaveBeenCalledTimes(1);
-      expect(credit.mock.calls[0][1]).toBe("globalRealRunsPerMinute");
+      // The daily bucket is consumed first, so the minute shards are never
+      // touched and nothing needs a (sharded, lossy) credit. Sharded global
+      // buckets are never `check`ed (that would sample extra shards).
+      expect(credit).not.toHaveBeenCalled();
+      expect(limit.mock.calls.map((call) => call[1])).toEqual([
+        "globalRealRunsPerDay",
+      ]);
       expect(check.mock.calls.map((call) => call[1])).toEqual([
         "visitorRealRunsPerMinute",
         "visitorRealRunsPerDay",
@@ -178,6 +193,80 @@ describe("Core OCC hardening", () => {
       const after = await readTokens();
       expect(after.visitor).toBeCloseTo(before.visitor, 1);
       expect(after.visitorDay).toBeCloseTo(before.visitorDay, 1);
+    });
+    async function drain(
+      t: KubikTest,
+      name: "globalRealRunsPerDay" | "globalRealRunsPerMinute",
+    ) {
+      await t.run(async (ctx) => {
+        while ((await rateLimiter.limit(ctx, name, { key: "global" })).ok) {
+          /* drain */
+        }
+      });
+    }
+
+    async function enforceFourRuns(t: KubikTest) {
+      return await t.run(async (ctx) => {
+        try {
+          await enforceSharedRealGuardrails(ctx, {
+            source: "ui",
+            scopeKey: "occ-four-provider-race",
+            realRunCount: 4,
+            now: NOW,
+          });
+          return null;
+        } catch (error) {
+          return error instanceof ConvexError
+            ? (error.data as { code: string })
+            : { code: String(error) };
+        }
+      });
+    }
+
+    it("leaves the minute bucket untouched when the daily bucket rejects a 4-Provider race", async () => {
+      onTestFinished(pinRateLimiterShards());
+      const t = createKubikConvexTest();
+      await drain(t, "globalRealRunsPerDay");
+
+      const credit = vi.spyOn(rateLimiter, "credit");
+      const limit = vi.spyOn(rateLimiter, "limit");
+      onTestFinished(() => {
+        credit.mockRestore();
+        limit.mockRestore();
+      });
+
+      const error = await enforceFourRuns(t);
+      expect(error).toEqual(expect.objectContaining({ code: "rate_limited" }));
+      expect(limit.mock.calls.map((call) => call[1])).toEqual([
+        "globalRealRunsPerDay",
+      ]);
+      expect(credit).not.toHaveBeenCalled();
+    });
+
+    it("refunds the daily tokens when the minute bucket rejects after the daily bucket passed", async () => {
+      onTestFinished(pinRateLimiterShards());
+      const t = createKubikConvexTest();
+      await drain(t, "globalRealRunsPerMinute");
+
+      const credit = vi.spyOn(rateLimiter, "credit");
+      const limit = vi.spyOn(rateLimiter, "limit");
+      onTestFinished(() => {
+        credit.mockRestore();
+        limit.mockRestore();
+      });
+
+      const error = await enforceFourRuns(t);
+      expect(error).toEqual(expect.objectContaining({ code: "rate_limited" }));
+      expect(limit.mock.calls.map((call) => call[1])).toEqual([
+        "globalRealRunsPerDay",
+        "globalRealRunsPerMinute",
+      ]);
+      expect(credit).toHaveBeenCalledTimes(1);
+      expect(credit.mock.calls[0][1]).toBe("globalRealRunsPerDay");
+      expect(credit.mock.calls[0][2]).toMatchObject({
+        key: "global",
+        count: 4,
+      });
     });
   });
 
@@ -343,6 +432,75 @@ describe("Core OCC hardening", () => {
       expect(slow.row.medianBootMs).toBeGreaterThan(start.medianBootMs);
     });
 
+    async function setMedians(t: KubikTest, bootMs: number, execMs: number) {
+      await t.run(async (ctx) => {
+        const row = (await ctx.db.query("providers").collect()).find(
+          (p) => p.providerId === "blaxel",
+        )!;
+        await ctx.db.patch("providers", row._id, {
+          medianBootMs: bootMs,
+          medianExecMs: execMs,
+        });
+      });
+    }
+
+    it("compares the raw sample at the exact 10% boundary (write at 10%, skip below)", async () => {
+      const t = createKubikConvexTest();
+      await t.mutation(internal.providers.seedProviders, {});
+      await setMedians(t, 1_000, 2_000);
+
+      const below = await outcome(t, { bootMs: 1_099 });
+      expect(below.providerPatches).toBe(0);
+      expect(below.row.medianBootMs).toBe(1_000);
+
+      const exact = await outcome(t, { bootMs: 1_100 });
+      expect(exact.providerPatches).toBe(1);
+      expect(exact.row.medianBootMs).toBe(1_025);
+    });
+
+    it("compares the raw sample at the exact 150ms boundary (write at 150ms, skip below)", async () => {
+      const t = createKubikConvexTest();
+      await t.mutation(internal.providers.seedProviders, {});
+      await setMedians(t, 10_000, 20_000);
+
+      const below = await outcome(t, { bootMs: 10_149 });
+      expect(below.providerPatches).toBe(0);
+
+      const exact = await outcome(t, { bootMs: 10_150 });
+      expect(exact.providerPatches).toBe(1);
+    });
+
+    it("keeps writing for a sustained shift the smoothed median would hide", async () => {
+      const t = createKubikConvexTest();
+      await t.mutation(internal.providers.seedProviders, {});
+      await setMedians(t, 1_000, 2_000);
+
+      // A 40% shift moves the smoothed median by only 10%, yet the raw sample
+      // is far outside the band.
+      const shifted = await outcome(t, { bootMs: 1_400 });
+      expect(shifted.providerPatches).toBe(1);
+    });
+
+    it("writes on a positive sample when the stored median is 0", async () => {
+      const t = createKubikConvexTest();
+      await t.mutation(internal.providers.seedProviders, {});
+      await setMedians(t, 0, 0);
+
+      const first = await outcome(t, { bootMs: 10 });
+      expect(first.providerPatches).toBe(1);
+      expect(first.row.medianBootMs).toBeGreaterThan(0);
+    });
+
+    it("skips the write for Sessions (execMs 0) with a small boot delta", async () => {
+      const t = createKubikConvexTest();
+      await t.mutation(internal.providers.seedProviders, {});
+      await setMedians(t, 1_000, 2_000);
+
+      const session = await outcome(t, { bootMs: 1_050, execMs: 0 });
+      expect(session.providerPatches).toBe(0);
+      expect(session.row.medianBootMs).toBe(1_000);
+      expect(session.row.medianExecMs).toBe(2_000);
+    });
     it("writes immediately for infra failures, Cooldown entry and recovery", async () => {
       const t = createKubikConvexTest();
       await t.mutation(internal.providers.seedProviders, {});
@@ -453,6 +611,121 @@ describe("Core OCC hardening", () => {
       expect(result).toMatchObject({ spentUsd: 2, tripped: true });
       expect((await readLedger(t))[0].tripped).toBe(true);
     });
+
+    describe("DAILY_BUDGET_CAP_USD changes mid-day", () => {
+      const mutableEnv = env as Record<string, string | undefined>;
+      const originalCap = mutableEnv.DAILY_BUDGET_CAP_USD;
+      afterEach(() => {
+        if (originalCap === undefined) delete mutableEnv.DAILY_BUDGET_CAP_USD;
+        else mutableEnv.DAILY_BUDGET_CAP_USD = originalCap;
+      });
+
+      it("untrips immediately when the cap is raised and re-syncs the ledger on the next spend", async () => {
+        setProviderRegistryForTests(
+          createMockProviderRegistry({
+            configured: ["blaxel", "instabox", "daytona"],
+          }),
+        );
+        const t = createKubikConvexTest();
+        await t.mutation(internal.providers.seedProviders, {});
+        await t.mutation(internal.guardrails.internalRecordSpend, {
+          costUsd: 2.05,
+          dayKey: DAY_KEY,
+        });
+        expect(
+          await t.query(api.guardrails.getBudgetStatus, { dayKey: DAY_KEY }),
+        ).toMatchObject({ tripped: true, capUsd: 2 });
+        expect((await readLedger(t))[0]).toMatchObject({
+          tripped: true,
+          capUsd: 2,
+        });
+        await expect(
+          t.mutation(api.runs.submitRun, {
+            command: "echo blocked",
+            providerId: "daytona",
+            runtime: "bash",
+            ownerSecret: "occ-cap-raise-owner-secret-0001",
+          }),
+        ).rejects.toMatchObject({ data: { code: "budget_exceeded" } });
+
+        mutableEnv.DAILY_BUDGET_CAP_USD = "5.00";
+
+        expect(
+          await t.query(api.guardrails.getBudgetStatus, { dayKey: DAY_KEY }),
+        ).toMatchObject({ tripped: false, capUsd: 5, spentUsd: 2.05 });
+        const preview = await t.query(api.routing.getRoutePreview, {
+          dayKey: DAY_KEY,
+        });
+        expect(preview.providerId).not.toBeNull();
+        await expect(
+          t.mutation(api.runs.submitRun, {
+            command: "echo allowed",
+            providerId: "daytona",
+            runtime: "bash",
+            ownerSecret: "occ-cap-raise-owner-secret-0002",
+          }),
+        ).resolves.toBeDefined();
+
+        await t.mutation(internal.guardrails.internalSyncRunBudgetCap, {
+          dayKey: DAY_KEY,
+          now: NOW,
+        });
+        expect((await readLedger(t))[0]).toMatchObject({
+          tripped: false,
+          capUsd: 5,
+        });
+      });
+
+      it("blocks immediately when the cap is lowered below stored spend", async () => {
+        const t = createKubikConvexTest();
+        await t.mutation(internal.providers.seedProviders, {});
+        mutableEnv.DAILY_BUDGET_CAP_USD = "5.00";
+        await t.mutation(internal.guardrails.internalRecordSpend, {
+          costUsd: 1,
+          dayKey: DAY_KEY,
+        });
+        await t.mutation(internal.guardrails.internalSyncRunBudgetCap, {
+          dayKey: DAY_KEY,
+          now: NOW,
+        });
+        expect((await readLedger(t))[0]).toMatchObject({
+          tripped: false,
+          capUsd: 5,
+        });
+
+        mutableEnv.DAILY_BUDGET_CAP_USD = "0.50";
+        expect(
+          await t.query(api.guardrails.getBudgetStatus, { dayKey: DAY_KEY }),
+        ).toMatchObject({ tripped: true, capUsd: 0.5 });
+        await t.mutation(internal.guardrails.internalSyncRunBudgetCap, {
+          dayKey: DAY_KEY,
+          now: NOW,
+        });
+        expect((await readLedger(t))[0]).toMatchObject({
+          tripped: true,
+          capUsd: 0.5,
+        });
+      });
+    });
+
+    it("skips the shard scan and the ledger write when already tripped at the same cap", async () => {
+      const t = createKubikConvexTest();
+      await t.mutation(internal.guardrails.internalRecordSpend, {
+        costUsd: 2.05,
+        dayKey: DAY_KEY,
+      });
+      const latched = (await readLedger(t))[0];
+      expect(latched.tripped).toBe(true);
+
+      const count = vi.spyOn(shardedCounter, "count");
+      onTestFinished(() => count.mockRestore());
+      await t.mutation(internal.guardrails.internalSyncRunBudgetCap, {
+        dayKey: DAY_KEY,
+        now: NOW + 5_000,
+      });
+      expect(count).not.toHaveBeenCalled();
+      expect((await readLedger(t))[0]).toEqual(latched);
+    });
   });
 
   describe("internalBackfillShardedCounters", () => {
@@ -460,11 +733,8 @@ describe("Core OCC hardening", () => {
       const t = createKubikConvexTest();
       await t.mutation(internal.providers.seedProviders, {});
       await t.run(async (ctx) => {
-        const legacy = await ctx.db
-          .query("leaseCounters")
-          .withIndex("by_key", (q) => q.eq("key", "global"))
-          .first();
-        await ctx.db.patch("leaseCounters", legacy!._id, {
+        await ctx.db.insert("leaseCounters", {
+          key: "global",
           active: 99,
           released: 3,
           killed: 2,
@@ -536,6 +806,99 @@ describe("Core OCC hardening", () => {
       );
       expect(second.skipped).toBe(true);
       expect(await snapshot()).toEqual(seeded);
+    });
+
+    it("reconciles post-deploy leases, negative drift and spend instead of double counting", async () => {
+      const t = createKubikConvexTest();
+      await t.mutation(internal.providers.seedProviders, {});
+      await t.run(async (ctx) => {
+        await ctx.db.insert("leaseCounters", {
+          key: "global",
+          active: 7,
+          released: 3,
+          killed: 2,
+          reaped: 1,
+        });
+        // Pre-deploy-visible active lease that also incremented the shards
+        // after the deploy.
+        await ctx.db.insert("sandboxLeases", {
+          ownerKind: "attempt",
+          providerId: "blaxel",
+          sandboxRef: "bx-live",
+          status: "active",
+          createdAt: NOW,
+          expiresAt: NOW + 60_000,
+          reapedAt: null,
+        });
+        await shardedCounter.add(ctx, leaseGlobalKey("active"), 1);
+        await shardedCounter.add(ctx, leaseProviderKey("blaxel"), 1);
+        // A pre-deploy lease on daytona released after the deploy: the shard
+        // went negative.
+        await shardedCounter.add(ctx, leaseGlobalKey("active"), -1);
+        await shardedCounter.add(ctx, leaseProviderKey("daytona"), -1);
+        // Post-deploy spend already in the shards, pre-deploy spend in the ledger.
+        await shardedCounter.add(ctx, runBudgetSpendKey(DAY_KEY), 500_000);
+        await shardedCounter.add(ctx, runBudgetCountKey(DAY_KEY), 1);
+        await ctx.db.insert("budgetLedger", {
+          dayKey: DAY_KEY,
+          spentUsd: 1.25,
+          capUsd: 5,
+          realRunsCount: 4,
+          tripped: false,
+          updatedAt: NOW,
+        });
+      });
+
+      const result = await t.mutation(
+        internal.counters.internalBackfillShardedCounters,
+        {},
+      );
+      expect(result).toMatchObject({
+        skipped: false,
+        active: 1,
+        budgetDayKey: DAY_KEY,
+        budgetSeeded: true,
+      });
+      expect(await t.query(api.runs.getLeaseSummary, {})).toEqual({
+        active: 1,
+        released: 3,
+        killed: 2,
+        reaped: 1,
+      });
+      expect(await listedActiveLeases(t, "blaxel")).toBe(1);
+      expect(await listedActiveLeases(t, "daytona")).toBe(0);
+      expect(
+        await t.query(api.guardrails.getBudgetStatus, { dayKey: DAY_KEY }),
+      ).toMatchObject({ spentUsd: 1.75, realRunsCount: 5 });
+    });
+
+    it("ignores yesterday's ledger when today has no row", async () => {
+      const t = createKubikConvexTest();
+      await t.mutation(internal.providers.seedProviders, {});
+      const yesterday = getUtcDayKey(NOW - 24 * 60 * 60 * 1000);
+      await t.run(async (ctx) => {
+        await ctx.db.insert("budgetLedger", {
+          dayKey: yesterday,
+          spentUsd: 1.5,
+          capUsd: 2,
+          realRunsCount: 2,
+          tripped: false,
+          updatedAt: NOW - 24 * 60 * 60 * 1000,
+        });
+      });
+
+      const result = await t.mutation(
+        internal.counters.internalBackfillShardedCounters,
+        {},
+      );
+      expect(result).toMatchObject({
+        skipped: false,
+        budgetDayKey: null,
+        budgetSeeded: false,
+      });
+      expect(
+        await t.query(api.guardrails.getBudgetStatus, { dayKey: yesterday }),
+      ).toMatchObject({ spentUsd: 0, realRunsCount: 0 });
     });
   });
 });

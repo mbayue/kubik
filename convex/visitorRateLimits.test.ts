@@ -112,24 +112,20 @@ describe("Per-visitor Run and Race rate limits", () => {
     await t.mutation(internal.providers.seedProviders, {});
 
     // The global bucket is sharded; pinned to two shards it holds half the cap.
-    const restoreShards = pinRateLimiterShards();
-    try {
-      const visitorsToFillGlobal =
-        GLOBAL_REAL_RUNS_PER_MINUTE / 2 / VISITOR_REAL_RUNS_PER_MINUTE;
-      for (let v = 0; v < visitorsToFillGlobal; v++) {
-        await submitRealRuns(
-          t,
-          VISITOR_REAL_RUNS_PER_MINUTE,
-          visitorSecret(`global-${v}`),
-        );
-      }
-
-      await expect(
-        submitRealRun(t, visitorSecret("fresh-after-global")),
-      ).rejects.toMatchObject(RATE_LIMITED);
-    } finally {
-      restoreShards();
+    onTestFinished(pinRateLimiterShards());
+    const visitorsToFillGlobal =
+      GLOBAL_REAL_RUNS_PER_MINUTE / 2 / VISITOR_REAL_RUNS_PER_MINUTE;
+    for (let v = 0; v < visitorsToFillGlobal; v++) {
+      await submitRealRuns(
+        t,
+        VISITOR_REAL_RUNS_PER_MINUTE,
+        visitorSecret(`global-${v}`),
+      );
     }
+
+    await expect(
+      submitRealRun(t, visitorSecret("fresh-after-global")),
+    ).rejects.toMatchObject(RATE_LIMITED);
   });
 
   it("leaves the visitor's Run tokens unspent when only the global cap blocks a failover", async () => {

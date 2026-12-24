@@ -2,7 +2,9 @@ import { ShardedCounter } from "@convex-dev/sharded-counter";
 import { v } from "convex/values";
 import { components } from "./_generated/api";
 import { internalMutation } from "./_generated/server";
+import { getUtcDayKey } from "./guardrails";
 import type { ProviderId } from "./providers/adapter";
+import { PROVIDER_CATALOG } from "./providers/registry";
 
 /**
  * Write-spread counters for hot totals (Sandbox Lease counts, per-Provider
@@ -98,50 +100,69 @@ export const internalBackfillShardedCounters = internalMutation({
       );
     }
 
+    // Active gauges are reconciled against the live sharded value: post-deploy
+    // leases may already have incremented it, and a pre-deploy lease releasing
+    // before this backfill may have driven it negative.
+    const gaugeTargets = new Map<string, number>([
+      [leaseGlobalKey("active"), activeLeases.length],
+    ]);
+    for (const descriptor of PROVIDER_CATALOG) {
+      gaugeTargets.set(
+        leaseProviderKey(descriptor.id),
+        activeByProvider.get(descriptor.id) ?? 0,
+      );
+    }
+    const gaugeEntries = [...gaugeTargets];
+    const gaugeCurrents = await Promise.all(
+      gaugeEntries.map(([key]) => shardedCounter.count(ctx, key)),
+    );
     const writes: Array<Promise<void>> = [];
-    const seed = (key: string, delta: number) => {
+    gaugeEntries.forEach(([key, target], i) => {
+      const delta = target - gaugeCurrents[i];
+      if (delta !== 0) writes.push(shardedCounter.add(ctx, key, delta));
+    });
+    // Cumulative totals: pre-deploy releases only wrote the legacy row and
+    // post-deploy ones only write the shards, so the two are disjoint.
+    const seedCumulative = (key: string, delta: number) => {
       if (delta > 0) writes.push(shardedCounter.add(ctx, key, delta));
     };
-    seed(leaseGlobalKey("active"), activeLeases.length);
-    seed(leaseGlobalKey("released"), released);
-    seed(leaseGlobalKey("killed"), killed);
-    seed(leaseGlobalKey("reaped"), reaped);
-    for (const [providerId, count] of activeByProvider) {
-      seed(leaseProviderKey(providerId), count);
-    }
+    seedCumulative(leaseGlobalKey("released"), released);
+    seedCumulative(leaseGlobalKey("killed"), killed);
+    seedCumulative(leaseGlobalKey("reaped"), reaped);
     await Promise.all(writes);
 
-    const ledger = args.dayKey
-      ? await ctx.db
-          .query("budgetLedger")
-          .withIndex("by_dayKey", (q) => q.eq("dayKey", args.dayKey!))
-          .first()
-      : await ctx.db
-          .query("budgetLedger")
-          .withIndex("by_dayKey")
-          .order("desc")
-          .first();
+    const budgetDayKey = args.dayKey ?? getUtcDayKey(Date.now());
+    const ledger = await ctx.db
+      .query("budgetLedger")
+      .withIndex("by_dayKey", (q) => q.eq("dayKey", budgetDayKey))
+      .first();
 
-    let budgetSeeded = false;
-    if (ledger && (ledger.spentUsd > 0 || ledger.realRunsCount > 0)) {
-      const spendKey = runBudgetSpendKey(ledger.dayKey);
-      const countKey = runBudgetCountKey(ledger.dayKey);
-      const [currentMicro, currentCount] = await Promise.all([
-        shardedCounter.count(ctx, spendKey),
-        shardedCounter.count(ctx, countKey),
-      ]);
+    // Pre-deploy spend lives only in `budgetLedger` and post-deploy spend only
+    // in the shards, so add the ledger totals on top of whatever is there.
+    let didAddMicro = false;
+    let didAddCount = false;
+    if (ledger) {
       const micro = usdToMicroUsd(ledger.spentUsd);
-      await Promise.all([
-        currentMicro === 0 && micro > 0
-          ? shardedCounter.add(ctx, spendKey, micro)
-          : Promise.resolve(),
-        currentCount === 0 && ledger.realRunsCount > 0
-          ? shardedCounter.add(ctx, countKey, ledger.realRunsCount)
-          : Promise.resolve(),
-      ]);
-      budgetSeeded = true;
+      const adds: Array<Promise<void>> = [];
+      if (micro > 0) {
+        didAddMicro = true;
+        adds.push(
+          shardedCounter.add(ctx, runBudgetSpendKey(ledger.dayKey), micro),
+        );
+      }
+      if (ledger.realRunsCount > 0) {
+        didAddCount = true;
+        adds.push(
+          shardedCounter.add(
+            ctx,
+            runBudgetCountKey(ledger.dayKey),
+            ledger.realRunsCount,
+          ),
+        );
+      }
+      await Promise.all(adds);
     }
-
+    const budgetSeeded = didAddMicro || didAddCount;
     await ctx.db.insert("leaseCounters", {
       key: BACKFILL_MARKER_KEY,
       active: activeLeases.length,

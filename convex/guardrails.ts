@@ -309,7 +309,23 @@ export async function readBudgetTrippedInQuery(
   ctx: QueryCtx,
   dayKey?: string,
 ): Promise<boolean> {
-  const doc = dayKey
+  const doc = await readBudgetLedgerDoc(ctx, dayKey);
+  const effectiveCap = getDailyBudgetCapUsd();
+  const resolvedDayKey = dayKey ?? doc?.dayKey;
+  if (!resolvedDayKey) return false;
+  const totalMicroUsd = await shardedCounter.count(
+    ctx,
+    runBudgetSpendKey(resolvedDayKey),
+  );
+  return (
+    microUsdToUsd(totalMicroUsd) >= effectiveCap ||
+    (doc?.tripped === true && doc.capUsd === effectiveCap)
+  );
+}
+
+/** The `budgetLedger` row for `dayKey`, or the latest row when omitted. */
+async function readBudgetLedgerDoc(ctx: QueryCtx, dayKey?: string) {
+  return dayKey
     ? await ctx.db
         .query("budgetLedger")
         .withIndex("by_dayKey", (q) => q.eq("dayKey", dayKey))
@@ -319,30 +335,19 @@ export async function readBudgetTrippedInQuery(
         .withIndex("by_dayKey")
         .order("desc")
         .first();
-
-  if (doc && (doc.tripped || doc.spentUsd >= doc.capUsd)) return true;
-
-  const resolvedDayKey = dayKey ?? doc?.dayKey;
-  if (!resolvedDayKey) return false;
-  const totalMicroUsd = await shardedCounter.count(
-    ctx,
-    runBudgetSpendKey(resolvedDayKey),
-  );
-  return (
-    microUsdToUsd(totalMicroUsd) >= (doc?.capUsd || getDailyBudgetCapUsd())
-  );
 }
+
 export async function readBudgetTrippedInMutation(
   ctx: MutationCtx,
   nowMs: number,
 ): Promise<boolean> {
-  const dayKey = getUtcDayKey(nowMs);
-  const doc = await ctx.db
-    .query("budgetLedger")
-    .withIndex("by_dayKey", (q) => q.eq("dayKey", dayKey))
-    .first();
+  const doc = await readBudgetLedgerDoc(ctx, getUtcDayKey(nowMs));
   if (!doc) return false;
-  return doc.tripped || doc.spentUsd >= doc.capUsd;
+  const capUsd = getDailyBudgetCapUsd();
+  // Same cap as when the row was written: trust the latch, no shard reads. A
+  // changed cap (env raised or lowered mid-day) is judged on stored spend.
+  if (doc.capUsd === capUsd) return doc.tripped || doc.spentUsd >= capUsd;
+  return doc.spentUsd >= capUsd;
 }
 
 export async function enforceSharedRealGuardrails(
@@ -393,27 +398,29 @@ export async function enforceSharedRealGuardrails(
     args.now,
   );
 
-  const globalMinute = await rateLimiter.limit(
-    ctx,
-    "globalRealRunsPerMinute",
-    globalArgs,
-  );
-  throwIfRealRunsRateLimited(
-    [checks[0], checks[1], globalMinute, okResult],
-    args.now,
-  );
-
+  // Daily first: once the cap is exhausted, minute shards are never touched,
+  // so a daily-blocked failover cannot hit a sharded `credit()` miss.
   const globalDay = await rateLimiter.limit(
     ctx,
     "globalRealRunsPerDay",
     globalArgs,
   );
-  if (!globalDay.ok) {
-    // Refund the minute tokens so a caller that catches this error (failover
+  throwIfRealRunsRateLimited(
+    [checks[0], checks[1], okResult, globalDay],
+    args.now,
+  );
+
+  const globalMinute = await rateLimiter.limit(
+    ctx,
+    "globalRealRunsPerMinute",
+    globalArgs,
+  );
+  if (!globalMinute.ok) {
+    // Refund the daily tokens so a caller that catches this error (failover
     // in runs.ts) never keeps tokens from a rejected request.
-    await rateLimiter.credit(ctx, "globalRealRunsPerMinute", globalArgs);
+    await rateLimiter.credit(ctx, "globalRealRunsPerDay", globalArgs);
     throwIfRealRunsRateLimited(
-      [checks[0], checks[1], okResult, globalDay],
+      [checks[0], checks[1], globalMinute, okResult],
       args.now,
     );
   }
@@ -525,17 +532,18 @@ export async function syncRunBudgetCap(
   args: { dayKey: string; now: number; capUsd?: number },
 ): Promise<RunBudgetState> {
   const capUsd = args.capUsd ?? getDailyBudgetCapUsd();
+  const existing = await readBudgetLedgerDoc(ctx, args.dayKey);
+  // Already latched at this cap: skip the shard scan.
+  if (existing && existing.tripped && existing.capUsd === capUsd) {
+    return { spentUsd: existing.spentUsd, capUsd, tripped: true };
+  }
+
   const [totalMicroUsd, realRunsCount] = await Promise.all([
     shardedCounter.count(ctx, runBudgetSpendKey(args.dayKey)),
     shardedCounter.count(ctx, runBudgetCountKey(args.dayKey)),
   ]);
   const spentUsd = microUsdToUsd(totalMicroUsd);
   const tripped = spentUsd >= capUsd;
-
-  const existing = await ctx.db
-    .query("budgetLedger")
-    .withIndex("by_dayKey", (q) => q.eq("dayKey", args.dayKey))
-    .first();
 
   if (!existing) {
     await ctx.db.insert("budgetLedger", {
@@ -546,20 +554,16 @@ export async function syncRunBudgetCap(
       tripped,
       updatedAt: args.now,
     });
-  } else if (!existing.tripped && tripped) {
+  } else if (existing.tripped !== tripped || existing.capUsd !== capUsd) {
     await ctx.db.patch("budgetLedger", existing._id, {
       spentUsd,
       capUsd,
       realRunsCount,
-      tripped: true,
+      tripped,
       updatedAt: args.now,
     });
   }
-  return {
-    spentUsd,
-    capUsd: existing?.capUsd ?? capUsd,
-    tripped: existing?.tripped === true || tripped,
-  };
+  return { spentUsd, capUsd, tripped };
 }
 
 export const internalSyncRunBudgetCap = internalMutation({
@@ -602,16 +606,7 @@ export const getBudgetStatus = query({
     const capUsd = getDailyBudgetCapUsd();
     // Never read the clock in a query: use the requested day or the latest
     // ledger row, which `syncRunBudgetCap` anchors once per UTC day.
-    const doc = args.dayKey
-      ? await ctx.db
-          .query("budgetLedger")
-          .withIndex("by_dayKey", (q) => q.eq("dayKey", args.dayKey!))
-          .first()
-      : await ctx.db
-          .query("budgetLedger")
-          .withIndex("by_dayKey")
-          .order("desc")
-          .first();
+    const doc = await readBudgetLedgerDoc(ctx, args.dayKey);
     const resolvedDayKey = args.dayKey ?? doc?.dayKey;
 
     if (!resolvedDayKey) {
@@ -630,14 +625,16 @@ export const getBudgetStatus = query({
       shardedCounter.count(ctx, runBudgetCountKey(resolvedDayKey)),
     ]);
     const spentUsd = microUsdToUsd(totalMicroUsd);
-    const effectiveCap = doc?.capUsd || capUsd;
+    const effectiveCap = capUsd;
     return {
       dayKey: resolvedDayKey,
       spentUsd,
       capUsd: effectiveCap,
       remainingUsd: Math.max(0, Number((effectiveCap - spentUsd).toFixed(6))),
       realRunsCount: Math.max(0, realRunsCount),
-      tripped: doc?.tripped === true || spentUsd >= effectiveCap,
+      tripped:
+        spentUsd >= effectiveCap ||
+        (doc?.tripped === true && doc.capUsd === effectiveCap),
     };
   },
 });

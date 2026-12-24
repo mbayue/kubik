@@ -115,20 +115,6 @@ export const seedProviders = internalMutation({
       }
     }
 
-    const existingCounters = await ctx.db
-      .query("leaseCounters")
-      .withIndex("by_key", (q) => q.eq("key", "global"))
-      .first();
-    if (!existingCounters) {
-      await ctx.db.insert("leaseCounters", {
-        key: "global",
-        active: 0,
-        released: 0,
-        killed: 0,
-        reaped: 0,
-      });
-    }
-
     return null;
   },
 });
@@ -351,10 +337,16 @@ export const internalClearCooldown = internalMutation({
   },
 });
 
-/** True when a median moved by under 150ms and under 10% of its value. */
-function isSmallMedianDelta(next: number, current: number): boolean {
-  const delta = Math.abs(next - current);
-  return delta < 150 && (current === 0 ? delta === 0 : delta / current < 0.1);
+/**
+ * True when a raw latency sample is within 150ms and 10% of the stored median.
+ * A non-positive sample leaves the median unchanged (Sessions pass `execMs: 0`).
+ * Comparing the raw sample, not the smoothed next median, keeps a sustained
+ * latency shift from being ignored forever.
+ */
+function isSmallSampleDelta(sample: number, current: number): boolean {
+  if (sample <= 0) return true;
+  const delta = Math.abs(sample - current);
+  return delta < 150 && (current === 0 ? false : delta / current < 0.1);
 }
 
 export async function recordProviderAttemptOutcome(
@@ -437,8 +429,8 @@ export async function recordProviderAttemptOutcome(
     provider.cooldownUntil === null;
   if (
     alreadyClean &&
-    isSmallMedianDelta(nextBootMs, provider.medianBootMs) &&
-    isSmallMedianDelta(nextExecMs, provider.medianExecMs)
+    isSmallSampleDelta(args.bootMs, provider.medianBootMs) &&
+    isSmallSampleDelta(args.execMs, provider.medianExecMs)
   ) {
     return { enteredCooldown: false, cooldownUntil: null };
   }
