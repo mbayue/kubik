@@ -47,6 +47,39 @@ export interface PreviewUrl {
   port: number;
 }
 
+export function isPreviewAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
+
+export function throwIfPreviewAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new DOMException("Preview URL request aborted", "AbortError");
+  }
+}
+
+/** Scrubs Provider diagnostics before they become public preview errors. */
+export function redactPreviewErrorText(text: string): string {
+  return text
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
+    .replace(
+      /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,})/g,
+      "[REDACTED]",
+    )
+    .replace(
+      /(x-[a-z0-9-]*-preview-token\s*[:=]\s*)([^\s,;"'}]+)/gi,
+      "$1[REDACTED]",
+    )
+    .replace(/((?:bl_preview_token|_token)=)([^&#\s"']+)/gi, "$1[REDACTED]")
+    .replace(
+      /("(?:bl_preview_token|_token|x-[a-z0-9-]*-preview-token)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
+      "$1[REDACTED]$3",
+    )
+    .replace(
+      /(\b\d+-)[A-Za-z0-9_-]{8,}(\.(?:daytonaproxy\d+\.net|instabox\.tech)\b)/gi,
+      "$1[REDACTED]$2",
+    );
+}
+
 /** Strictly parses an integer port in 1..65535; returns null for anything else. */
 export function parsePreviewPort(value: unknown): number | null {
   if (

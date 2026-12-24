@@ -127,6 +127,10 @@ function redactHttpErrorMessage(text: string): string {
     "$1[REDACTED]",
   );
   scrubbed = scrubbed.replace(
+    /(\b\d+-)[A-Za-z0-9_-]{8,}(\.(?:daytonaproxy\d+\.net|instabox\.tech)\b)/gi,
+    "$1[REDACTED]$2",
+  );
+  scrubbed = scrubbed.replace(
     /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|ownerSecret|apiKey|authorization|token|secret|bl_preview_token|_token|x-[a-z0-9-]*-preview-token)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
     "$1[REDACTED]$3",
   );
@@ -263,6 +267,15 @@ function mapConvexErrorToResponse(err: unknown): Response {
       );
     case "provider_setup_error":
       return errorResponse(422, code, message, false);
+    case "provider_infra_error": {
+      const status = payload?.status;
+      const validStatus =
+        typeof status === "number" &&
+        Number.isInteger(status) &&
+        status >= 400 &&
+        status <= 599;
+      return errorResponse(validStatus ? status : 503, code, message, true);
+    }
     case "all_providers_failed":
       return errorResponse(503, code, message, true);
     case "timeout":

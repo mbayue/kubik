@@ -985,6 +985,16 @@ function buildOperations(): OperationSpec[] {
           },
           content: jsonContent(ref("PreviewUrl")),
         },
+        "502": {
+          description:
+            "Provider preview request failed (provider_infra_error, retryable).",
+          content: jsonContent(ref("Error")),
+        },
+        "503": {
+          description:
+            "Provider preview service is unavailable (provider_infra_error, retryable).",
+          content: jsonContent(ref("Error")),
+        },
       },
       errors: [
         "BadRequest",

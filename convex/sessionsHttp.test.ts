@@ -8,7 +8,10 @@ import type {
   ProviderRegistry,
   SessionSandboxHandle,
 } from "./providers/adapter";
-import { previewUnsupportedError } from "./providers/adapter";
+import {
+  previewUnsupportedError,
+  ProviderAdapterError,
+} from "./providers/adapter";
 import type { Id } from "./_generated/dataModel";
 import { createTarGz, extractTarGz } from "./providers/archive";
 import {
@@ -27,6 +30,7 @@ async function insertPreviewSession(
     apiKeyId: Id<"apiKeys">;
     isByok?: boolean;
     status?: "ready" | "booting";
+    provider?: "boxd" | "daytona";
   },
 ) {
   const now = Date.now();
@@ -38,8 +42,8 @@ async function insertPreviewSession(
       visibility: "private",
       status: args.status ?? "ready",
       policyUsed: "pinned",
-      pinnedProvider: "boxd",
-      selectedProvider: "boxd",
+      pinnedProvider: args.provider ?? "boxd",
+      selectedProvider: args.provider ?? "boxd",
       isByok: args.isByok ?? false,
       sandboxRef: "preview-session-ref",
       bootMs: 1,
@@ -1076,6 +1080,60 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
     expect((await request(secondSession, firstKey.rawKey)).status).toBe(200);
   });
 
+  it.each([
+    [502, 502, "provider_infra_error", true],
+    [503, 503, "provider_infra_error", true],
+    [undefined, 503, "provider_infra_error", true],
+    [503.5, 503, "provider_infra_error", true],
+    [404, 404, "not_found", false],
+  ] as const)(
+    "maps upstream preview error status %s to HTTP %s",
+    async (upstreamStatus, status, code, retryable) => {
+      const daytona = createMockProviderAdapter("daytona");
+      const connect = daytona.adapter.connectSessionSandbox!.bind(
+        daytona.adapter,
+      );
+      daytona.adapter.connectSessionSandbox = async (ref, credentials) => {
+        const handle = await connect(ref, credentials);
+        handle.getPreviewUrl = async () => {
+          throw new ProviderAdapterError(
+            "daytona",
+            "infra",
+            "Provider failed for https://8787-yp5whgshhzlabiew.daytonaproxy01.net",
+            upstreamStatus,
+          );
+        };
+        return handle;
+      };
+      setProviderRegistryForTests(
+        createHttpTestRegistry({ daytona: daytona.adapter }),
+      );
+      const t = createKubikConvexTest();
+      const key = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+        name: "preview-owner",
+      });
+      const sessionId = await insertPreviewSession(t, {
+        apiKeyId: key.apiKeyId,
+        provider: "daytona",
+      });
+      const response = await t.fetch(`/v1/sessions/${sessionId}/preview`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${key.rawKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ port: 8787 }),
+      });
+      expect(response.status).toBe(status);
+      expect((await response.json()).error).toEqual({
+        code,
+        message:
+          "Provider failed for https://8787-[REDACTED].daytonaproxy01.net",
+        retryable,
+      });
+    },
+  );
+
   it("returns ephemeral preview URLs over HTTP with owner, BYOK, validation, TTL and error enforcement", async () => {
     vi.useFakeTimers();
     const now = Date.parse("2026-12-24T12:00:00.000Z");
@@ -1233,6 +1291,8 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
       { port: 65536 },
       { port: "8787" },
       { port: 8787, access: "invalid" },
+      { port: 8787, access: "" },
+      { port: 8787, access: null },
       { port: 8787, ttlSeconds: 0 },
       { port: 8787, ttlSeconds: -2 },
       { port: 8787, ttlSeconds: null },

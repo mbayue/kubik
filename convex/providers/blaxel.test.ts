@@ -743,6 +743,30 @@ describe("Blaxel preview URLs", () => {
     return { handle, createIfNotExists, tokenCreate };
   };
 
+  it.each([
+    { access: "signed", spec: { port: 8787, public: true } },
+    { access: "signed", spec: { port: 3000, public: false } },
+    { access: "public", spec: { port: 3000, public: true } },
+    { access: "public", spec: { port: 8787, public: false } },
+  ] as const)(
+    "rejects a reused $access preview with spec $spec",
+    async ({ access, spec }) => {
+      const { handle, createIfNotExists, tokenCreate } = await makeHandle();
+      createIfNotExists.mockResolvedValueOnce({
+        url: "https://kubik-p-8787.bl.run/app",
+        spec,
+        tokens: { create: tokenCreate },
+      });
+      await expect(
+        handle.getPreviewUrl!(8787, { access }),
+      ).rejects.toMatchObject({
+        code: "preview_unsupported",
+        status: 422,
+      });
+      expect(tokenCreate).not.toHaveBeenCalled();
+    },
+  );
+
   it("auto and signed create a private named preview and append bl_preview_token with the exact expiry", async () => {
     const { handle, createIfNotExists, tokenCreate } = await makeHandle();
     const before = Date.now();

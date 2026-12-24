@@ -800,6 +800,46 @@ describe("Boxd preview URLs", () => {
     return { handle, list, create, setPort, setAuth };
   };
 
+  it.each([false, true])(
+    "stops before writing when the first proxy list is aborted (proxy exists: %s)",
+    async (existing) => {
+      const { handle, list, create, setPort, setAuth } = await makeHandle();
+      let completeList!: (proxies: ProxyFixture[]) => void;
+      list.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            completeList = resolve;
+          }),
+      );
+      const controller = new AbortController();
+      const result = handle.getPreviewUrl!(8787, { signal: controller.signal });
+      expect(list).toHaveBeenCalledTimes(1);
+      controller.abort();
+      completeList(
+        existing
+          ? [
+              {
+                name: "kubik-p-8787",
+                machineId: "vm_boxd_preview",
+                machineName: "vm_boxd_preview",
+                domain: "kubik-p-8787.vm.boxd.sh",
+                port: 3000,
+                portMode: "auto",
+                isDefault: false,
+                auth: true,
+                authSetting: "on",
+              },
+            ]
+          : [],
+      );
+      await expect(result).rejects.toMatchObject({ name: "AbortError" });
+      expect(list).toHaveBeenCalledTimes(1);
+      expect(create).not.toHaveBeenCalled();
+      expect(setPort).not.toHaveBeenCalled();
+      expect(setAuth).not.toHaveBeenCalled();
+    },
+  );
+
   it("auto and public create an auth-off named proxy and resolve its domain", async () => {
     const { handle, list, create } = await makeHandle();
     const auto = await handle.getPreviewUrl!(8787);

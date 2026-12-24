@@ -673,6 +673,7 @@ describe("repoGuardrails", () => {
       "convex/providers/sentry.ts",
       "src/lib/sentry.ts",
       "packages/mcp/src/redact.ts",
+      "packages/sdk/src/providers/adapter.ts",
     ].map((relPath) => {
       const literal = keyPrefixLiteral.exec(readRepoFile(relPath))?.[0];
       expect(
@@ -696,10 +697,12 @@ describe("repoGuardrails", () => {
       "convex/http.ts",
       "src/lib/sentry.ts",
       "packages/mcp/src/redact.ts",
+      "packages/sdk/src/providers/adapter.ts",
     ];
     const requiredPatterns = [
-      "/((?:bl_preview_token|_token)=)",
-      String.raw`/(x-[a-z0-9-]*-preview-token\s*[:=]\s*)`,
+      String.raw`/((?:bl_preview_token|_token)=)([^&#\s"']+)/gi`,
+      String.raw`/(x-[a-z0-9-]*-preview-token\s*[:=]\s*)([^\s,;"'}]+)/gi`,
+      String.raw`/(\b\d+-)[A-Za-z0-9_-]{8,}(\.(?:daytonaproxy\d+\.net|instabox\.tech)\b)/gi`,
     ];
 
     for (const relPath of sources) {

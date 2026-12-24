@@ -13,6 +13,9 @@ const PREVIEW_TOKEN_HEADER_PATTERN =
 const PREVIEW_TOKEN_PARAM_PATTERN =
   /((?:bl_preview_token|_token)=)([^&#\s"']+)/gi;
 
+const PREVIEW_HOST_PATTERN =
+  /(\b\d+-)[A-Za-z0-9_-]{8,}(\.(?:daytonaproxy\d+\.net|instabox\.tech)\b)/gi;
+
 const BEARER_PATTERN = /Bearer\s+[A-Za-z0-9._~+/=-]+/gi;
 
 const KEY_PREFIX_PATTERN =
@@ -49,6 +52,7 @@ export function redactSensitiveText(
   scrubbed = scrubbed.replace(KEY_PREFIX_PATTERN, "[REDACTED]");
   scrubbed = scrubbed.replace(PREVIEW_TOKEN_HEADER_PATTERN, "$1[REDACTED]");
   scrubbed = scrubbed.replace(PREVIEW_TOKEN_PARAM_PATTERN, "$1[REDACTED]");
+  scrubbed = scrubbed.replace(PREVIEW_HOST_PATTERN, "$1[REDACTED]$2");
   scrubbed = scrubbed.replace(SENSITIVE_FIELD_PATTERN, "$1[REDACTED]$3");
   scrubbed = scrubbed.replace(SENSITIVE_PARAM_PATTERN, "$1[REDACTED]");
 

@@ -302,6 +302,50 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     }
   });
 
+  it.each([
+    { status: 503, code: "provider_infra_error", retryable: true },
+    { status: 422, code: "preview_unsupported", retryable: false },
+  ])(
+    "scrubs credentials from standalone $code preview errors",
+    async ({ status, code, retryable }) => {
+      const sandbox = makeNoopSessionSandbox();
+      sandbox.getPreviewUrl = async () => {
+        throw new ProviderAdapterError(
+          "daytona",
+          retryable ? "infra" : "setup",
+          "https://8787-yp5whgshhzlabiew.daytonaproxy01.net " +
+            "https://8787-agrkpzjoy4l5ri4eycvvcvz2iy.instabox.tech?_token=secret123 " +
+            "bl_preview_token=fixture-query X-Daytona-Preview-Token: fixture-header " +
+            'Bearer fixture-bearer dtn_fixture-key {"x-blaxel-preview-token":"fixture-json"}',
+          status,
+          retryable ? undefined : "preview_unsupported",
+        );
+      };
+      const { adapters } = makeMockRegistry({
+        daytona: { createSessionSandbox: async () => sandbox },
+      });
+      const session = await createKubikClient({ adapters }).sessions.create({
+        provider: "daytona",
+      });
+      try {
+        const result = session.getPreviewUrl(8787);
+        await expect(result).rejects.toThrow(KubikError);
+        await expect(result).rejects.toMatchObject({
+          status,
+          code,
+          retryable,
+          message:
+            "https://8787-[REDACTED].daytonaproxy01.net " +
+            "https://8787-[REDACTED].instabox.tech?_token=[REDACTED] " +
+            "bl_preview_token=[REDACTED] X-Daytona-Preview-Token: [REDACTED] " +
+            'Bearer [REDACTED] [REDACTED] {"x-blaxel-preview-token":"[REDACTED]"}',
+        });
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
   it.each([false, true])(
     "maps unsupported standalone previews to 422 (adapter method present: %s)",
     async (supportsPreview) => {

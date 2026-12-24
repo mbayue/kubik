@@ -1,6 +1,8 @@
 import {
   assertHttpsPreviewUrl,
   assertPreviewPort,
+  isPreviewAbortError,
+  throwIfPreviewAborted,
   previewUnsupportedError,
   type AdapterPreviewUrlOptions,
   ProviderAdapterError,
@@ -1010,6 +1012,7 @@ function buildInstaboxSessionHandle(
       const access = opts?.access ?? "auto";
       try {
         if (access === "public") {
+          throwIfPreviewAborted(opts?.signal);
           const published = await sandbox.ports.publish(validPort, {
             access: "public",
           });
@@ -1020,6 +1023,7 @@ function buildInstaboxSessionHandle(
             port: validPort,
           };
         }
+        throwIfPreviewAborted(opts?.signal);
         const published = await sandbox.ports.publish(validPort, {
           access: "private",
           rotateToken: true,
@@ -1051,6 +1055,7 @@ function buildInstaboxSessionHandle(
           port: validPort,
         };
       } catch (error) {
+        if (isPreviewAbortError(error)) throw error;
         const classified = classifyInstaboxError(error);
         if (classified.status === 422 || /reserved/i.test(classified.message)) {
           throw previewUnsupportedError("instabox", classified.message);

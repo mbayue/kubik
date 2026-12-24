@@ -1,6 +1,8 @@
 import {
   assertHttpsPreviewUrl,
   assertPreviewPort,
+  isPreviewAbortError,
+  throwIfPreviewAborted,
   assertRemoteByteCountWithinLimit,
   resolveSessionPreviewTtlSeconds,
   previewUnsupportedError,
@@ -60,6 +62,7 @@ export interface BlaxelPreviewTokenLike {
 
 export interface BlaxelPreviewLike {
   readonly url: string;
+  readonly spec?: { readonly port?: number; readonly public?: boolean };
   readonly tokens: {
     create(expiresAt: Date): Promise<BlaxelPreviewTokenLike>;
   };
@@ -802,12 +805,27 @@ function buildBlaxelSessionHandle(
       try {
         return await withBlaxelCredentials(sdk, resolved, env, async () => {
           resolveSessionPreviewTtlSeconds("blaxel", opts);
-          if (access === "public") {
-            const preview = await previews.createIfNotExists({
-              port: validPort,
-              name: `kubik-pub-${validPort}`,
-              public: true,
-            });
+          const wantPublic = access === "public";
+          throwIfPreviewAborted(opts?.signal);
+          const preview = await previews.createIfNotExists({
+            port: validPort,
+            name: wantPublic
+              ? `kubik-pub-${validPort}`
+              : `kubik-p-${validPort}`,
+            public: wantPublic,
+          });
+          if (
+            (preview.spec?.port !== undefined &&
+              preview.spec.port !== validPort) ||
+            (preview.spec?.public !== undefined &&
+              Boolean(preview.spec.public) !== wantPublic)
+          ) {
+            throw previewUnsupportedError(
+              "blaxel",
+              "Existing Blaxel preview does not match the requested port or access",
+            );
+          }
+          if (wantPublic) {
             return {
               url: assertHttpsPreviewUrl("blaxel", preview.url),
               expiresAt: null,
@@ -815,11 +833,6 @@ function buildBlaxelSessionHandle(
               port: validPort,
             };
           }
-          const preview = await previews.createIfNotExists({
-            port: validPort,
-            name: `kubik-p-${validPort}`,
-            public: false,
-          });
           const url = new URL(assertHttpsPreviewUrl("blaxel", preview.url));
           const now = Date.now();
           const ttlSeconds = resolveSessionPreviewTtlSeconds(
@@ -828,6 +841,7 @@ function buildBlaxelSessionHandle(
             now,
           );
           const requestedExpiryMs = now + ttlSeconds * 1000;
+          throwIfPreviewAborted(opts?.signal);
           const token = await preview.tokens.create(
             new Date(requestedExpiryMs),
           );
@@ -852,6 +866,7 @@ function buildBlaxelSessionHandle(
           };
         });
       } catch (error) {
+        if (isPreviewAbortError(error)) throw error;
         const classified = classifyBlaxelError(error);
         if (classified.status === 422 || classified.status === 501) {
           throw previewUnsupportedError(

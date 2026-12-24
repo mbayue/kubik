@@ -374,7 +374,7 @@ function createSessionHandle(
           signal: opts?.signal,
           body: {
             port,
-            ...(opts?.access ? { access: opts.access } : {}),
+            ...(opts?.access !== undefined ? { access: opts.access } : {}),
             ...(opts?.ttlSeconds !== undefined
               ? { ttlSeconds: opts.ttlSeconds }
               : {}),

@@ -56,6 +56,8 @@ describe("kubik-mcp server (sessions, commands, files)", () => {
 
   it("returns signed and public preview URLs intact in tool results", async () => {
     const ttlDeadlineAt = Date.now() + 3600_000;
+    const signedUrl =
+      "https://8787-agrkpzjoy4l5ri4eycvvcvz2iy.instabox.tech?_token=secret123";
     const mock = makeMockKubikClient({
       sessionGet: async (sessionId) =>
         makeSessionDetail({
@@ -65,14 +67,26 @@ describe("kubik-mcp server (sessions, commands, files)", () => {
             ttlDeadlineAt,
           }),
         }),
+      sessionPreview: async (sessionId, port, opts) =>
+        sessionId === "sandbox"
+          ? {
+              url: signedUrl,
+              access: "signed",
+              expiresAt: Date.now() + (opts?.ttlSeconds ?? 900) * 1000,
+              port,
+            }
+          : {
+              url: `https://${sessionId}.preview.example/${port}`,
+              access: "public",
+              expiresAt: null,
+              port,
+            },
     });
     const { client, close } = await connectTestClient({
       client: mock,
       mode: "remote",
     });
     try {
-      const signedUrl =
-        "https://sandbox.preview.example/8787?_token=preview-fixture";
       const before = Date.now();
       const signed = await client.callTool({
         name: "kubik_get_session_preview",

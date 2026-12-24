@@ -13,8 +13,10 @@ import {
 import {
   assertHttpsPreviewUrl,
   estimateRunCostUsd,
+  isPreviewAbortError,
   parsePreviewPort,
   ProviderAdapterError,
+  redactPreviewErrorText,
   resolveSessionPreviewTtlSeconds,
   type FailureClass,
   type ProviderCredentials,
@@ -1032,18 +1034,39 @@ export function createStandaloneSessionsNamespace(
           assertHttpsPreviewUrl(providerId, preview.url);
           return preview;
         } catch (error) {
-          if (opts?.signal?.aborted || isAbortError(error)) {
+          if (
+            opts?.signal?.aborted ||
+            isAbortError(error) ||
+            isPreviewAbortError(error)
+          ) {
             throw createAbortError();
           }
           if (error instanceof ProviderAdapterError) {
             if (error.code === "preview_unsupported") {
-              throw new KubikError(422, error.code, error.message, false);
+              throw new KubikError(
+                422,
+                error.code,
+                redactPreviewErrorText(error.message),
+              );
             }
             if (error.code === "session_expired") {
-              throw new KubikError(409, "conflict", error.message, false);
+              throw new KubikError(
+                409,
+                "conflict",
+                redactPreviewErrorText(error.message),
+              );
             }
           }
-          throw toKubikError(error);
+          const failure = toKubikError(error);
+          const message = redactPreviewErrorText(failure.message);
+          if (message === failure.message) throw failure;
+          throw new KubikError(
+            failure.status,
+            failure.code,
+            message,
+            failure.retryable,
+            failure.details,
+          );
         }
       },
 

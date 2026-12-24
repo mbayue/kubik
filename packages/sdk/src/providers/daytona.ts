@@ -1,6 +1,8 @@
 import {
   assertHttpsPreviewUrl,
   assertPreviewPort,
+  isPreviewAbortError,
+  throwIfPreviewAborted,
   assertRemoteByteCountWithinLimit,
   resolveSessionPreviewTtlSeconds,
   IMAGE_SESSION_CREATE_DEADLINE_MS,
@@ -674,7 +676,9 @@ function buildDaytonaSessionHandle(
               "Daytona SDK public preview API is unavailable",
             );
           }
+          throwIfPreviewAborted(opts?.signal);
           await sandbox.setPublic(true);
+          throwIfPreviewAborted(opts?.signal);
           const link = await sandbox.getPreviewLink(validPort);
           return {
             url: assertHttpsPreviewUrl("daytona", link.url),
@@ -689,6 +693,7 @@ function buildDaytonaSessionHandle(
             "Daytona SDK signed preview API is unavailable",
           );
         }
+        throwIfPreviewAborted(opts?.signal);
         const signed = await sandbox.getSignedPreviewUrl(validPort, ttlSeconds);
         return {
           url: assertHttpsPreviewUrl("daytona", signed.url),
@@ -697,6 +702,7 @@ function buildDaytonaSessionHandle(
           port: validPort,
         };
       } catch (error) {
+        if (isPreviewAbortError(error)) throw error;
         const status = extractHttpStatus(error);
         if (
           !(error instanceof ProviderAdapterError) &&

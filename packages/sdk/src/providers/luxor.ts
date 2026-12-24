@@ -2,6 +2,8 @@ import {
   assertHttpsPreviewUrl,
   assertRemoteByteCountWithinLimit,
   assertPreviewPort,
+  isPreviewAbortError,
+  throwIfPreviewAborted,
   resolveSessionPreviewTtlSeconds,
   type AdapterPreviewUrlOptions,
   previewUnsupportedError,
@@ -771,6 +773,7 @@ function buildLuxorSessionHandle(
       const now = Date.now();
       const ttlSeconds = resolveSessionPreviewTtlSeconds("luxor", opts, now);
       try {
+        throwIfPreviewAborted(opts?.signal);
         const exposed = await session.exposePort(validPort, {
           ttlMs: ttlSeconds * 1000,
         });
@@ -786,6 +789,7 @@ function buildLuxorSessionHandle(
           port: validPort,
         };
       } catch (error) {
+        if (isPreviewAbortError(error)) throw error;
         if (luxorErrorName(error) === "InboundDisabledError") {
           throw previewUnsupportedError(
             "luxor",

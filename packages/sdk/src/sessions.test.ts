@@ -59,6 +59,36 @@ describe("@kubik-dev/sdk sessions", () => {
     expect(requests[1].body).toEqual({ port: 8787 });
   });
 
+  it.each(["", null])(
+    "sends invalid preview access %j for server validation",
+    async (access) => {
+      const { fetchMock, requests } = makeFetchMock((req) =>
+        req.method === "GET"
+          ? jsonRes({ session: makeSessionInfo() })
+          : jsonRes(
+              {
+                error: {
+                  code: "bad_request",
+                  message: "Invalid preview access",
+                  retryable: false,
+                },
+              },
+              400,
+            ),
+      );
+      const kubik = createKubikClient({
+        baseUrl: "https://kubik.example",
+        apiKey: "test-api-key",
+        fetch: fetchMock,
+      });
+      const session = await kubik.sessions.attach("sess_1");
+      await expect(
+        session.getPreviewUrl(8787, { access: access as never }),
+      ).rejects.toMatchObject({ status: 400, code: "bad_request" });
+      expect(requests[1].body).toEqual({ port: 8787, access });
+    },
+  );
+
   it("aborts an in-flight remote preview request", async () => {
     const controller = new AbortController();
     const { fetchMock, requests } = makeFetchMock((req) => {

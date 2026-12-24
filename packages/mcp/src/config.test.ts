@@ -253,7 +253,7 @@ describe("kubik-mcp config & redaction", () => {
 
   it("redacts preview tokens in URLs, headers and deep objects", () => {
     const raw =
-      'GET https://p.example/app?bl_preview_token=preview_secret_1&x=1 X-Daytona-Preview-Token: header_secret_2 X-Blaxel-Preview-Token: header_secret_3 {"_token":"json_secret_4","x-blaxel-preview-token":"json_header_secret_5"}';
+      'https://8787-yp5whgshhzlabiew.daytonaproxy01.net https://8787-agrkpzjoy4l5ri4eycvvcvz2iy.instabox.tech?_token=secret123 GET https://p.example/app?bl_preview_token=preview_secret_1&x=1 X-Daytona-Preview-Token: header_secret_2 X-Blaxel-Preview-Token: header_secret_3 {"_token":"json_secret_4","x-blaxel-preview-token":"json_header_secret_5"}';
     const scrubbed = redactSensitiveText(raw);
     expect(scrubbed).not.toContain("preview_secret_1");
     expect(scrubbed).not.toContain("header_secret_2");
@@ -261,6 +261,13 @@ describe("kubik-mcp config & redaction", () => {
     expect(scrubbed).not.toContain("json_secret_4");
     expect(scrubbed).not.toContain("json_header_secret_5");
     expect(scrubbed).toContain("bl_preview_token=[REDACTED]");
+    expect(scrubbed).toContain("https://8787-[REDACTED].daytonaproxy01.net");
+    expect(scrubbed).toContain(
+      "https://8787-[REDACTED].instabox.tech?_token=[REDACTED]",
+    );
+    expect(scrubbed).not.toMatch(
+      /yp5whgshhzlabiew|agrkpzjoy4l5ri4eycvvcvz2iy|secret123/,
+    );
     expect(scrubbed).toContain("X-Daytona-Preview-Token: [REDACTED]");
     expect(scrubbed).toContain('"_token":"[REDACTED]"');
     expect(scrubbed).toContain('"x-blaxel-preview-token":"[REDACTED]"');

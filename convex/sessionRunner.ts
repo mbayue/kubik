@@ -197,12 +197,16 @@ async function runSessionPreviewUrlAction(
           : {}),
       });
     }
+    if (error.status === 404) {
+      throw new ConvexError({ code: "not_found", message });
+    }
+    if (error.failureClass === "setup") {
+      throw new ConvexError({ code: "provider_setup_error", message });
+    }
     throw new ConvexError({
-      code:
-        error.failureClass === "setup"
-          ? "provider_setup_error"
-          : "internal_error",
+      code: "provider_infra_error",
       message,
+      ...(error.status !== undefined ? { status: error.status } : {}),
     });
   } finally {
     try {
