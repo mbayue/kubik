@@ -88,7 +88,7 @@ export function getSessionsDocPage(_base: string): DocPage {
         blocks: [
           {
             kind: "paragraph",
-            text: "Convex Node actions have a 10-minute runtime ceiling, so 1h+ dev servers, test suites, or model builds cannot block in one action. Instead, POST /v1/sessions/:id/commands launches the process detached inside the provider sandbox and schedules short adaptive poll ticks (2s while output flows, stepping back to 5s and 10s while idle) that stream incremental stdout/stderr into sessionLogs and pack oversized output chunks safely.",
+            text: "Convex Node actions have a 25-minute runtime ceiling and burn action compute per second, so 1h+ dev servers, test suites, or model builds should not block in one action. Instead, POST /v1/sessions/:id/commands launches the process detached inside the provider sandbox and schedules short adaptive poll ticks (2s while output flows, stepping back to 5s and 10s while idle) that stream incremental stdout/stderr into sessionLogs and pack oversized output chunks safely.",
           },
           {
             kind: "bullets",
