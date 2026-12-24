@@ -696,10 +696,12 @@ describe("Blaxel Custom Image Sessions", () => {
 describe("Blaxel preview URLs", () => {
   const creds = { blaxelApiKey: "bl_key", blaxelWorkspace: "ws_1" };
 
-  const makeHandle = async () => {
+  const makeHandle = async (
+    expiry: Date | string | number = "2026-12-24T12:15:00.000Z",
+  ) => {
     const tokenCreate = vi.fn(async (_expiresAt: Date) => ({
       value: "bl_preview_token_value",
-      expiresAt: new Date("2026-12-24T12:15:00.000Z"),
+      expiresAt: expiry,
     }));
     const signedPreview: BlaxelPreviewLike = {
       url: "https://kubik-p-8787.bl.run/app",
@@ -769,6 +771,55 @@ describe("Blaxel preview URLs", () => {
     expect(tokenCreate.mock.calls[2]?.[0].getTime()).toBeGreaterThanOrEqual(
       before + 3_600_000,
     );
+  });
+
+  it("parses the ISO 8601 expiry returned by Blaxel preview tokens", async () => {
+    const { handle } = await makeHandle("2026-12-24T12:15:00.000Z");
+    const result = await handle.getPreviewUrl!(8787);
+
+    expect(result.expiresAt).toBe(Date.parse("2026-12-24T12:15:00.000Z"));
+  });
+
+  it.each([422, 501])(
+    "maps upstream HTTP %i preview policy refusals to preview_unsupported",
+    async (status) => {
+      const createIfNotExists = vi.fn(async () => {
+        throw Object.assign(new Error("Preview policy refused"), { status });
+      });
+      const fakeSandbox = {
+        metadata: { name: "kubik-bx-policy" },
+        process: {
+          exec: vi.fn(async () => ({ status: "completed", exitCode: 0 })),
+          wait: vi.fn(),
+        },
+        previews: { createIfNotExists },
+        delete: vi.fn(async () => ({})),
+      } satisfies BlaxelSandboxLike;
+      const sdk: BlaxelSdkLike = {
+        initialize: vi.fn(),
+        SandboxInstance: {
+          create: vi.fn(async () => fakeSandbox),
+          get: vi.fn(async () => fakeSandbox),
+          delete: vi.fn(async () => ({})),
+        },
+      };
+      const handle = await createBlaxelAdapter(async () => sdk)
+        .connectSessionSandbox!("kubik-bx-policy", creds);
+
+      await expect(handle.getPreviewUrl!(8787)).rejects.toMatchObject({
+        status: 422,
+        code: "preview_unsupported",
+      });
+    },
+  );
+
+  it("checks Session expiry before creating a Blaxel preview", async () => {
+    const { handle, createIfNotExists } = await makeHandle();
+
+    await expect(
+      handle.getPreviewUrl!(8787, { sessionExpiresAt: Date.now() - 1 }),
+    ).rejects.toMatchObject({ status: 409, code: "session_expired" });
+    expect(createIfNotExists).not.toHaveBeenCalled();
   });
 
   it("public creates a distinct public preview with no expiry", async () => {

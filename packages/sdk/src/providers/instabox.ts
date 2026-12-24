@@ -1,6 +1,8 @@
 import {
-  parsePreviewPort,
+  assertHttpsPreviewUrl,
+  assertPreviewPort,
   previewUnsupportedError,
+  type AdapterPreviewUrlOptions,
   ProviderAdapterError,
   type DetachedPollOptions,
   type DetachedPollResult,
@@ -8,7 +10,6 @@ import {
   type ExecOptions,
   type ExecResult,
   type PreviewUrl,
-  type PreviewUrlOptions,
   type ProviderCredentials,
   type ProviderDescriptor,
   type ProviderUsageSummary,
@@ -991,17 +992,9 @@ function buildInstaboxSessionHandle(
 
     async getPreviewUrl(
       port: number,
-      opts?: PreviewUrlOptions,
+      opts?: AdapterPreviewUrlOptions,
     ): Promise<PreviewUrl> {
-      const validPort = parsePreviewPort(port);
-      if (validPort === null) {
-        throw new ProviderAdapterError(
-          "instabox",
-          "setup",
-          `Invalid preview port: ${String(port)}`,
-          400,
-        );
-      }
+      const validPort = assertPreviewPort("instabox", port);
       if (validPort < 1024 || INSTABOX_RESERVED_PREVIEW_PORTS.has(validPort)) {
         throw previewUnsupportedError(
           "instabox",
@@ -1021,7 +1014,7 @@ function buildInstaboxSessionHandle(
             access: "public",
           });
           return {
-            url: published.url,
+            url: assertHttpsPreviewUrl("instabox", published.url),
             expiresAt: null,
             access: "public",
             port: validPort,
@@ -1032,18 +1025,17 @@ function buildInstaboxSessionHandle(
           rotateToken: true,
         });
         const token = published.token?.trim();
-        let url = published.url;
+        let url = assertHttpsPreviewUrl("instabox", published.url);
+        const tokenUrl =
+          published.tokenUrl === undefined
+            ? undefined
+            : assertHttpsPreviewUrl("instabox", published.tokenUrl);
         if (token) {
-          try {
-            const parsed = new URL(url);
-            parsed.searchParams.set("_token", token);
-            url = parsed.toString();
-          } catch {
-            const separator = url.includes("?") ? "&" : "?";
-            url = `${url}${separator}_token=${encodeURIComponent(token)}`;
-          }
-        } else if (published.tokenUrl) {
-          url = published.tokenUrl;
+          const parsed = new URL(url);
+          parsed.searchParams.set("_token", token);
+          url = parsed.toString();
+        } else if (tokenUrl) {
+          url = tokenUrl;
         } else if (!/[?&]_token=/.test(url)) {
           throw new ProviderAdapterError(
             "instabox",

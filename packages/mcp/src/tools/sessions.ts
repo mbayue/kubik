@@ -312,6 +312,7 @@ Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portabl
         const preview = await session.getPreviewUrl(port, {
           ...(access !== undefined ? { access } : {}),
           ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
+          signal: ctx.mcpReq.signal,
         });
         return formatSessionPreviewResult(preview, response_format);
       }),

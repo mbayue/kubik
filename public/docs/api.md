@@ -1,6 +1,6 @@
 # HTTP API reference
 
-Complete reference for all 22 /v1/* HTTP endpoints, Bearer key scopes, ownership enforcement, and KubikError JSON envelopes.
+Complete reference for all 23 /v1/* HTTP endpoints, Bearer key scopes, ownership enforcement, and KubikError JSON envelopes.
 
 Guide 05 (Core platform). Canonical page: https://kubik.my.id/docs/api
 
@@ -51,6 +51,7 @@ POST /v1/plan takes the same inputs as a create and answers without creating any
 | POST | `/v1/sessions` | sessions (or sessions:demo + BYOK) | Provision and wait for a stateful Session sandbox, tracking TTL lease and initial state. An optional size and an optional Custom Image (image) are fixed for the Session's whole life, and an optional require lists capabilities every routed Provider must offer. | Header: Idempotency-Key? · Body: { provider?, policy?, size?, image?, require?, ttlSeconds?, visibility? } |
 | GET | `/v1/sessions` | sessions \| sessions:demo | List Sessions belonging to the authenticated apiKeyId (supports ?limit=N, default 25, max 100). |  |
 | GET | `/v1/sessions/:id` | sessions \| sessions:demo | Get Session detail, active commands, Leases, and ordered logs (?afterSeq=N). |  |
+| POST | `/v1/sessions/:id/preview` | sessions \| sessions:demo | Return 200 with { url, expiresAt, access, port } for a listening port on a ready Session. Requires the owning API key and matching BYOK headers for BYOK Sessions. Sends Cache-Control: no-store. | Body: { port, access?, ttlSeconds? }. Port must be an integer from 1 to 65535. Auto prefers signed access and uses public access on Luxor and Boxd. Explicit signed access fails with 422 preview_unsupported when unavailable. The limit is 20 preview requests per minute per API key. HTTP 429 rate_limited includes details.retryAfterMs. |
 | POST | `/v1/sessions/:id/renew` | sessions \| sessions:demo | Extend TTL from now up to HARD_SESSION_MAX_TTL_SECONDS (86400s from createdAt). | Body: { ttlSeconds } |
 | POST | `/v1/sessions/:id/close` | sessions \| sessions:demo | Gracefully tear down the sandbox, settle final USD usage, and release the Sandbox Lease. |  |
 | POST | `/v1/sessions/:id/kill` | sessions \| sessions:demo | Force-kill the sandbox and cancel active leases (guarded against close-during-boot races). |  |
@@ -74,7 +75,7 @@ These guides are also published as plain files so coding agents can read them wi
 | /llms.txt | Short index of every guide and the core endpoints |
 | /llms-full.txt | All guides concatenated as Markdown |
 | /docs/<slug>.md | One guide as Markdown (quickstart, routing, providers, sessions, api, sdk, mcp, security) |
-| /openapi.json | OpenAPI 3.1 description of every /v1/* route, including POST /v1/plan and require, Bearer auth, the X-Kubik-<Id>-Key BYOK headers and Idempotency-Key |
+| /openapi.json | OpenAPI 3.1 description of all 23 /v1/* routes, including Plan and Session Preview URLs, Bearer auth, the X-Kubik-<Id>-Key BYOK headers and Idempotency-Key |
 
 ## Uniform error envelope & status codes
 
@@ -108,6 +109,7 @@ These guides are also published as plain files so coding agents can read them wi
 | 422 | size_unsupported | false | No provider can meet the requested size; details lists { size, providers: [{ id, sizes }] } |
 | 422 | image_unsupported | false | No configured provider takes custom images, or the pinned Provider does not; details lists { image, providers } with the oci Providers |
 | 422 | capabilities_unsupported | false | No configured provider offers every capability in require, or the pinned Provider does not; details lists { require, providers: [{ id, capabilities }] } |
+| 422 | preview_unsupported | false | The Provider cannot expose the requested port or access mode, or its policy refuses exposure |
 | 429 | rate_limited / concurrency_limit / budget_exceeded | true / false | Quota, concurrency, or budget limit hit; budget_exceeded also covers a shared-key Session's worst-case cost; inspect retryAfterMs |
 | 422 | provider_setup_error | false | Upstream provider rejected setup/auth configuration, or a Custom Image is missing required tools or failed verification |
 | 503 | all_providers_failed | true | All candidate providers failed during failover |

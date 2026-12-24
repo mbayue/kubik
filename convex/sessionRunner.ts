@@ -12,6 +12,7 @@ import {
   MAX_SESSION_TRANSFER_BYTES,
 } from "./guardrails";
 import {
+  assertHttpsPreviewUrl,
   estimateRunCostUsd,
   parsePreviewPort,
   previewUnsupportedError,
@@ -131,11 +132,11 @@ async function runSessionPreviewUrlAction(
     });
   }
 
-  const options: PreviewUrlOptions = {
+  const options = {
     access: args.access ?? "auto",
     ttlSeconds: args.ttlSeconds,
     sessionExpiresAt: session.expiresAt,
-  };
+  } satisfies PreviewUrlOptions & { sessionExpiresAt: number };
   const adapter = getNodeProviderAdapter(session.selectedProvider);
   if (typeof adapter.connectSessionSandbox !== "function") {
     throw new ConvexError({
@@ -145,6 +146,13 @@ async function runSessionPreviewUrlAction(
   }
 
   let handle: SessionSandboxHandle | null = null;
+  const scopeKey = args.apiKeyId
+    ? `sdk:${args.apiKeyId}`
+    : (args.ownerId ?? "shared:ui");
+  await ctx.runMutation(
+    internal.guardrails.internalConsumeSessionPreviewRateLimit,
+    { scopeKey },
+  );
   try {
     resolveSessionPreviewTtlSeconds(session.selectedProvider, options);
     handle = await adapter.connectSessionSandbox(
@@ -157,36 +165,41 @@ async function runSessionPreviewUrlAction(
         `Provider "${session.selectedProvider}" does not support preview URLs`,
       );
     }
-    return await handle.getPreviewUrl(port, {
-      ...options,
+    const adapterOptions = {
+      access: options.access,
       ttlSeconds: resolveSessionPreviewTtlSeconds(
         session.selectedProvider,
         options,
       ),
-    });
+      sessionExpiresAt: options.sessionExpiresAt,
+    } satisfies Parameters<NonNullable<typeof handle.getPreviewUrl>>[1];
+    const preview = await handle.getPreviewUrl(port, adapterOptions);
+    assertHttpsPreviewUrl(session.selectedProvider, preview.url);
+    return preview;
   } catch (error) {
-    const message = redactBackendText(
-      error instanceof Error ? error.message : "Could not create preview URL",
-      credentials,
-    );
-    if (error instanceof ProviderAdapterError) {
-      if (error.code === "session_expired") {
-        throw new ConvexError({ code: "conflict", message });
-      }
-      if (error.code === "preview_unsupported") {
-        const details = previewErrorDetails(error);
-        throw new ConvexError({
-          code: "preview_unsupported",
-          message,
-          ...(details
-            ? { details: redactBackendRecord(details, credentials) as Value }
-            : {}),
-        });
-      }
+    if (!(error instanceof ProviderAdapterError)) {
+      throw new ConvexError({
+        code: "internal_error",
+        message: "Failed to create preview URL on Provider",
+      });
+    }
+    const message = redactBackendText(error.message, credentials);
+    if (error.code === "session_expired") {
+      throw new ConvexError({ code: "conflict", message });
+    }
+    if (error.code === "preview_unsupported") {
+      const details = previewErrorDetails(error);
+      throw new ConvexError({
+        code: "preview_unsupported",
+        message,
+        ...(details
+          ? { details: redactBackendRecord(details, credentials) as Value }
+          : {}),
+      });
     }
     throw new ConvexError({
       code:
-        error instanceof ProviderAdapterError && error.failureClass === "setup"
+        error.failureClass === "setup"
           ? "provider_setup_error"
           : "internal_error",
       message,

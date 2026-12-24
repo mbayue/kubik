@@ -690,6 +690,31 @@ describe("repoGuardrails", () => {
       ).toBe(reference.literal);
     }
   });
+  it("keeps Preview token redaction patterns in every telemetry and HTTP helper", () => {
+    const sources = [
+      "convex/providers/sentry.ts",
+      "convex/http.ts",
+      "src/lib/sentry.ts",
+      "packages/mcp/src/redact.ts",
+    ];
+    const requiredPatterns = [
+      "/((?:bl_preview_token|_token)=)",
+      String.raw`/(x-[a-z0-9-]*-preview-token\s*[:=]\s*)`,
+    ];
+
+    for (const relPath of sources) {
+      const source = readRepoFile(relPath);
+      for (const pattern of requiredPatterns) {
+        expect(source, relPath).toContain(pattern);
+      }
+    }
+    const worker = readRepoFile("workers/mcp/src/handler.ts");
+    expect(worker).toMatch(
+      /import\s*\{[^}]*\bredactSensitiveText\b[^}]*\}\s*from\s*"@kubik-dev\/mcp\/server"/,
+    );
+    expect(worker).toContain("redactSensitiveText(");
+  });
+
   it("preserves modifier/middle clicks on SPA navigation links via isPlainLeftClick", () => {
     expect(
       isPlainLeftClick({
@@ -1021,7 +1046,6 @@ describe("repoGuardrails", () => {
         ["/v1/providers", "get"],
         ["/v1/route-preview", "post"],
         ["/v1/plan", "post"],
-        ["/v1/sessions/{id}/preview", "post"],
         ["/v1/runs/{id}", "get"],
         ["/v1/races/{id}", "get"],
         ["/v1/sessions", "get"],
@@ -1035,6 +1059,7 @@ describe("repoGuardrails", () => {
         ).not.toContain("429");
       }
       const throttled: Array<[string, string]> = [
+        ["/v1/sessions/{id}/preview", "post"],
         ["/v1/runs", "post"],
         ["/v1/races", "post"],
         ["/v1/sessions", "post"],
@@ -1150,6 +1175,36 @@ describe("repoGuardrails", () => {
             ),
           ).toBe(false);
         }
+      }
+    });
+
+    it("masks host-embedded preview subdomain tokens in docs and generated public files", () => {
+      const unmaskedHostPattern =
+        /\b\d+-[a-z0-9]{8,}\.(?:daytonaproxy\d+\.net|instabox\.tech)\b/i;
+      const roots = [
+        path.join(REPO_ROOT, "docs"),
+        path.join(REPO_ROOT, "public"),
+      ];
+      const files: string[] = [];
+      const walk = (dir: string) => {
+        if (!fs.existsSync(dir)) return;
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) {
+            walk(full);
+          } else if (/\.(?:md|txt|json)$/i.test(entry.name)) {
+            files.push(full);
+          }
+        }
+      };
+      for (const root of roots) walk(root);
+      expect(files.length).toBeGreaterThan(0);
+
+      for (const file of files) {
+        const text = fs.readFileSync(file, "utf8");
+        expect(text, path.relative(REPO_ROOT, file)).not.toMatch(
+          unmaskedHostPattern,
+        );
       }
     });
   });

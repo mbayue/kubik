@@ -8,8 +8,10 @@ All Convex components below are open-source and run on both Convex Cloud and sel
 
 - **`@convex-dev/action-retrier@0.3.2`** (`convex/convex.config.ts`, `convex/leases.ts` `killRetrier`): durable teardown retries for shared-key Sandbox Leases.
 - **`@convex-dev/rate-limiter@0.5.0`** (`convex/convex.config.ts`, `convex/guardrails.ts` `rateLimiter`): per-visitor, per-API-key, and global Run, Race, Session, API key, and Run Explanation rate limits.
+- **`@convex-dev/sharded-counter@0.2.4`** (`convex/convex.config.ts`): sharded Sandbox Lease counts and global Run budget totals.
+- **`@convex-dev/cascade-delete@0.1.0`** (`convex/convex.config.ts`): deletion of dependent records during bounded retention cleanup.
 
-## Phase A: Core OCC Hardening (Next PR)
+## Phase A: Core OCC Hardening (Shipped)
 
 Eliminates the four low-volume OCC retry hotspots observed in 72-hour production insights (`providers`, `budgetLedger`, `rateLimits`, and `leaseCounters`) for both the hosted platform and high-concurrency self-hosted workloads. Zero public API, SDK, or MCP breaking changes.
 
@@ -49,7 +51,7 @@ Eliminates the four low-volume OCC retry hotspots observed in 72-hour production
   - Drop unused legacy schema fields only in a later cleanup PR after verifying production parity.
 - **Verification:** `convex/visitorRateLimits.test.ts`, `convex/guardrailsAndByok.test.ts`, `convex/runs.test.ts`, `convex/sessions.test.ts`, `convex/killAndRouting.test.ts`, `npx convex dev --once`, and `bun run check:ci`.
 
-## Phase B: Bounded Storage and Retention (`@convex-dev/cascade-delete@0.1.0`)
+## Phase B: Bounded Storage and Retention (Shipped)
 
 Prevents unbounded database growth on both self-hosted installations and the free hosted platform.
 
@@ -73,7 +75,7 @@ Optional sign-in for the hosted platform (and opt-in self-hosted teams), disable
 ## Future Product Features (Prioritized)
 
 1. **Multi-Account Provider Pools and Rotation (Phase C):** 1:N saved encrypted Provider keys with per-account Cooldown, priority/round-robin failover, and shared-quota fallback.
-2. **Unified Session Preview URLs:** Expose `session.getPreviewUrl(port)` on `SessionSandboxHandle`, add `kubik_get_session_preview` to `@kubik-dev/mcp`, and show clickable HTTPS preview links in Mission Control for coding agents running web servers inside 1h+ Sessions.
+2. **Unified Session Preview URLs (Shipped):** Ready Sessions can expose HTTPS preview links through `POST /v1/sessions/:id/preview`, `session.getPreviewUrl(port)`, `kubik_get_session_preview`, and the owner-only Mission Control controls. See [ADR-0010](adr/0010-session-preview-urls.md).
 3. **One-Command Self-Hosting and Local Docker Provider Adapter:** Ship a `docker-compose.yml` running open-source self-hosted Convex + the Kubik frontend + optional `kubik-mcp`, add unlimited-budget mode (`DAILY_BUDGET_CAP_USD=0`) for private self-hosted deployments, and add a `docker` Provider adapter in Standalone and Self-Hosted mode for `$0` local development with automatic cloud failover.
 4. **Additional High-Demand Cloud Providers:** Add `E2B`, `Modal`, and `Cloudflare Sandboxes` behind `SandboxProviderAdapter` following `docs/agents/adding-a-provider.md`.
 5. **Private OCI Registry Credentials for Custom Images:** Reuse Phase C encrypted secret storage so Sessions can boot private GHCR, Docker Hub, or ECR images in addition to public images.

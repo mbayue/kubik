@@ -652,7 +652,7 @@
       "post": {
         "operationId": "getSessionPreviewUrl",
         "summary": "Get a Session Preview URL",
-        "description": "Returns a live, ephemeral URL for a port exposed by a ready Session. URLs and preview tokens are not stored. Needs the owning API key and, for BYOK Sessions, matching provider headers.",
+        "description": "Get an ephemeral HTTPS URL for a listening port on a ready Session. Auto prefers signed access where supported and uses public access otherwise. Explicit signed access fails if unsupported. Explicit public access on Daytona makes the entire sandbox public. InstaBox rotates the port token on each signed request with rotateToken: true, invalidating previous signed links for that port. Successful HTTP 200 preview responses send Cache-Control: no-store. Requires the owning API key and matching Provider headers for BYOK Sessions. Preview requests are limited to 20 per minute per API key.",
         "tags": [
           "Sessions"
         ],
@@ -701,6 +701,15 @@
         "responses": {
           "200": {
             "description": "The ephemeral Preview URL and its access mode.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -725,7 +734,13 @@
             "$ref": "#/components/responses/Conflict"
           },
           "422": {
-            "$ref": "#/components/responses/Unprocessable"
+            "$ref": "#/components/responses/PreviewUnprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           }
         }
       }
@@ -1777,7 +1792,27 @@
         }
       },
       "Unprocessable": {
-        "description": "no_provider, size_unsupported, image_unsupported, capabilities_unsupported, preview_unsupported or provider_setup_error.",
+        "description": "no_provider, size_unsupported, image_unsupported, capabilities_unsupported or provider_setup_error.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "PreviewUnprocessable": {
+        "description": "preview_unsupported if the Provider cannot expose the requested port or access mode, or provider_setup_error if Provider setup fails.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "InternalError": {
+        "description": "Unexpected failure (internal_error).",
         "content": {
           "application/json": {
             "schema": {
@@ -2669,7 +2704,8 @@
           },
           "ttlSeconds": {
             "type": "number",
-            "exclusiveMinimum": 0
+            "exclusiveMinimum": 0,
+            "description": "For links with native expiry, defaults to 900 seconds and is clamped to 60 to 3600 seconds, then capped by the remaining Session lifetime."
           }
         }
       },
@@ -2687,6 +2723,7 @@
             "format": "uri"
           },
           "expiresAt": {
+            "description": "Expiry in epoch milliseconds, or null for a Session-lifetime link.",
             "oneOf": [
               {
                 "type": "number"

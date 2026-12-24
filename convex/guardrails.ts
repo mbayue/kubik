@@ -188,6 +188,13 @@ export function isRealProvider(providerId: ProviderId): boolean {
 }
 
 export const rateLimiter = new RateLimiter(components.rateLimiter, {
+  // Session Preview URLs, keyed by SDK API key or UI owner.
+  sessionPreviewPerCallerPerMinute: {
+    kind: "fixed window",
+    rate: 20,
+    period: MINUTE,
+    start: 0,
+  },
   // SDK Runs and Races, keyed `sdk:<apiKeyId>`.
   realRunsPerMinute: {
     kind: "token bucket",
@@ -565,6 +572,26 @@ export async function syncRunBudgetCap(
   }
   return { spentUsd, capUsd, tripped };
 }
+
+export const internalConsumeSessionPreviewRateLimit = internalMutation({
+  args: { scopeKey: v.string() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const result = await rateLimiter.limit(
+      ctx,
+      "sessionPreviewPerCallerPerMinute",
+      { key: args.scopeKey, count: 1 },
+    );
+    if (!result.ok) {
+      throw new ConvexError({
+        code: "rate_limited",
+        message: "Preview URL rate limit exceeded. Try again shortly.",
+        retryAfterMs: result.retryAfter,
+      });
+    }
+    return null;
+  },
+});
 
 export const internalSyncRunBudgetCap = internalMutation({
   args: { dayKey: v.string(), now: v.number() },

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  assertHttpsPreviewUrl,
   clampPreviewTtlSeconds,
   parsePreviewPort,
   PREVIEW_DEFAULT_TTL_SECONDS,
@@ -10,6 +11,11 @@ import {
 } from "./adapter";
 
 describe("Preview URL contract helpers", () => {
+  it("preserves the original HTTPS URL string", () => {
+    const url = "https://preview.example.test?token=fixture%20value";
+    expect(assertHttpsPreviewUrl("daytona", url)).toBe(url);
+  });
+
   it("parses only strict integer ports from 1 to 65535", () => {
     expect(parsePreviewPort(1)).toBe(1);
     expect(parsePreviewPort(8787)).toBe(8787);

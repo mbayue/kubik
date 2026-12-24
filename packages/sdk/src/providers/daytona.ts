@@ -1,18 +1,19 @@
 import {
+  assertHttpsPreviewUrl,
+  assertPreviewPort,
   assertRemoteByteCountWithinLimit,
   resolveSessionPreviewTtlSeconds,
   IMAGE_SESSION_CREATE_DEADLINE_MS,
-  parsePreviewPort,
   previewUnsupportedError,
   ProviderAdapterError,
   reclassifySizeRejection,
+  type AdapterPreviewUrlOptions,
   type DetachedPollOptions,
   type DetachedPollResult,
   type DetachedStartResult,
   type ExecOptions,
   type ExecResult,
   type PreviewUrl,
-  type PreviewUrlOptions,
   type ProviderCredentials,
   type ProviderDescriptor,
   type SandboxCreateSpec,
@@ -652,19 +653,17 @@ function buildDaytonaSessionHandle(
 
     async getPreviewUrl(
       port: number,
-      opts?: PreviewUrlOptions,
+      opts?: AdapterPreviewUrlOptions,
     ): Promise<PreviewUrl> {
-      const validPort = parsePreviewPort(port);
-      if (validPort === null) {
-        throw new ProviderAdapterError(
-          "daytona",
-          "setup",
-          `Invalid preview port: ${String(port)}`,
-          400,
-        );
-      }
+      const validPort = assertPreviewPort("daytona", port);
       const access = opts?.access ?? "auto";
       try {
+        const now = Date.now();
+        const ttlSeconds = resolveSessionPreviewTtlSeconds(
+          "daytona",
+          opts,
+          now,
+        );
         if (access === "public") {
           if (
             typeof sandbox.setPublic !== "function" ||
@@ -678,7 +677,7 @@ function buildDaytonaSessionHandle(
           await sandbox.setPublic(true);
           const link = await sandbox.getPreviewLink(validPort);
           return {
-            url: link.url,
+            url: assertHttpsPreviewUrl("daytona", link.url),
             expiresAt: null,
             access: "public",
             port: validPort,
@@ -690,20 +689,24 @@ function buildDaytonaSessionHandle(
             "Daytona SDK signed preview API is unavailable",
           );
         }
-        const now = Date.now();
-        const ttlSeconds = resolveSessionPreviewTtlSeconds(
-          "daytona",
-          opts,
-          now,
-        );
         const signed = await sandbox.getSignedPreviewUrl(validPort, ttlSeconds);
         return {
-          url: signed.url,
+          url: assertHttpsPreviewUrl("daytona", signed.url),
           expiresAt: now + ttlSeconds * 1000,
           access: "signed",
           port: validPort,
         };
       } catch (error) {
+        const status = extractHttpStatus(error);
+        if (
+          !(error instanceof ProviderAdapterError) &&
+          (status === 422 || status === 501)
+        ) {
+          throw previewUnsupportedError(
+            "daytona",
+            "Daytona refused preview access",
+          );
+        }
         throw classifyDaytonaError(error);
       }
     },

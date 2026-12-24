@@ -290,7 +290,7 @@ npx cf deploy
         blocks: [
           {
             kind: "table",
-            caption: "19 MCP tools exposed by kubik-mcp-server",
+            caption: "20 MCP tools exposed by kubik-mcp-server",
             columns: ["Category", "Tools", "Highlights"],
             rows: [
               [
@@ -309,9 +309,9 @@ npx cf deploy
                 "Simultaneous 2-to-4 Provider Races with optional size for every lane, comparing boot, command time, and USD cost",
               ],
               [
-                "Sessions & Commands (9)",
-                "kubik_create_session, kubik_list_sessions, kubik_get_session, kubik_renew_session_ttl, kubik_close_session, kubik_exec_session, kubik_start_session_command, kubik_get_session_command, kubik_kill_session_command",
-                "Stateful Sessions with optional size, <= 300s foreground exec, detached Session Commands, TTL renewal (default max 14400s, hard ceiling 86400s), and settlement",
+                "Sessions & Commands (10)",
+                "kubik_create_session, kubik_list_sessions, kubik_get_session, kubik_get_session_preview, kubik_renew_session_ttl, kubik_close_session, kubik_exec_session, kubik_start_session_command, kubik_get_session_command, kubik_kill_session_command",
+                "Stateful Sessions with optional size, Preview URLs, <= 300s foreground exec, detached Session Commands, TTL renewal (default max 14400s, hard ceiling 86400s), and settlement",
               ],
               [
                 "Inline Files (2)",
@@ -330,6 +330,10 @@ npx cf deploy
               {
                 label: "Required capabilities",
                 text: "kubik_create_run, kubik_create_race, kubik_create_session and kubik_plan accept an optional require array of capabilities (ports, pause, background, gpu, fault-injection, custom-image). Providers missing any are skipped; if none qualify the tool reports Capabilities unsupported with the capabilities each Provider offers. Call kubik_plan first to see why each Provider was eligible or skipped.",
+              },
+              {
+                label: "Preview URLs",
+                text: "kubik_get_session_preview takes sessionId, port (1 to 65535), optional access and optional ttlSeconds. Auto prefers signed links and uses public links on Luxor and Boxd. Explicit signed access on those Providers returns 422 preview_unsupported. The tool returns the HTTPS URL, access mode and expiry (or Session lifetime). Treat signed URLs as credentials. InstaBox signed links need cookies across the redirect. Boxd proxy DNS can take about 18 seconds to resolve.",
               },
               {
                 label: "4 read-only JSON Resources",

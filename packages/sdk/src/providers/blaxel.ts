@@ -1,17 +1,18 @@
 import {
+  assertHttpsPreviewUrl,
+  assertPreviewPort,
   assertRemoteByteCountWithinLimit,
   resolveSessionPreviewTtlSeconds,
-  parsePreviewPort,
   previewUnsupportedError,
   ProviderAdapterError,
   reclassifySizeRejection,
+  type AdapterPreviewUrlOptions,
   type DetachedPollOptions,
   type DetachedPollResult,
   type DetachedStartResult,
   type ExecOptions,
   type ExecResult,
   type PreviewUrl,
-  type PreviewUrlOptions,
   type ProviderCredentials,
   type ProviderDescriptor,
   type SandboxCreateSpec,
@@ -787,17 +788,9 @@ function buildBlaxelSessionHandle(
 
     async getPreviewUrl(
       port: number,
-      opts?: PreviewUrlOptions,
+      opts?: AdapterPreviewUrlOptions,
     ): Promise<PreviewUrl> {
-      const validPort = parsePreviewPort(port);
-      if (validPort === null) {
-        throw new ProviderAdapterError(
-          "blaxel",
-          "setup",
-          `Invalid preview port: ${String(port)}`,
-          400,
-        );
-      }
+      const validPort = assertPreviewPort("blaxel", port);
       const previews = sandbox.previews;
       if (!previews || typeof previews.createIfNotExists !== "function") {
         throw previewUnsupportedError(
@@ -808,6 +801,7 @@ function buildBlaxelSessionHandle(
       const access = opts?.access ?? "auto";
       try {
         return await withBlaxelCredentials(sdk, resolved, env, async () => {
+          resolveSessionPreviewTtlSeconds("blaxel", opts);
           if (access === "public") {
             const preview = await previews.createIfNotExists({
               port: validPort,
@@ -815,7 +809,7 @@ function buildBlaxelSessionHandle(
               public: true,
             });
             return {
-              url: preview.url,
+              url: assertHttpsPreviewUrl("blaxel", preview.url),
               expiresAt: null,
               access: "public",
               port: validPort,
@@ -826,6 +820,7 @@ function buildBlaxelSessionHandle(
             name: `kubik-p-${validPort}`,
             public: false,
           });
+          const url = new URL(assertHttpsPreviewUrl("blaxel", preview.url));
           const now = Date.now();
           const ttlSeconds = resolveSessionPreviewTtlSeconds(
             "blaxel",
@@ -848,7 +843,6 @@ function buildBlaxelSessionHandle(
             typeof tokenExpiry === "number" && Number.isFinite(tokenExpiry)
               ? tokenExpiry
               : requestedExpiryMs;
-          const url = new URL(preview.url);
           url.searchParams.set("bl_preview_token", token.value);
           return {
             url: url.toString(),
@@ -858,7 +852,14 @@ function buildBlaxelSessionHandle(
           };
         });
       } catch (error) {
-        throw classifyBlaxelError(error);
+        const classified = classifyBlaxelError(error);
+        if (classified.status === 422 || classified.status === 501) {
+          throw previewUnsupportedError(
+            "blaxel",
+            "Blaxel refused preview access",
+          );
+        }
+        throw classified;
       }
     },
 

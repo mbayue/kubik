@@ -128,6 +128,7 @@ function renderLlmsTxt(pages: DocPage[]): string {
     `- \`POST ${API_ORIGIN}/v1/runs\`: submit an ephemeral Run`,
     `- \`POST ${API_ORIGIN}/v1/races\`: race 2 to 4 Providers side by side`,
     `- \`POST ${API_ORIGIN}/v1/sessions\`: create a stateful Session`,
+    `- \`POST ${API_ORIGIN}/v1/sessions/:id/preview\`: get a Preview URL for a listening port (SDK: \`session.getPreviewUrl()\`, MCP: \`kubik_get_session_preview\`)`,
     "",
     "## Optional",
     "",
@@ -585,7 +586,12 @@ function buildSchemas(): Json {
       properties: {
         port: { type: "integer", minimum: 1, maximum: 65535 },
         access: ref("PreviewAccessRequest"),
-        ttlSeconds: { type: "number", exclusiveMinimum: 0 },
+        ttlSeconds: {
+          type: "number",
+          exclusiveMinimum: 0,
+          description:
+            "For links with native expiry, defaults to 900 seconds and is clamped to 60 to 3600 seconds, then capped by the remaining Session lifetime.",
+        },
       },
     },
     PreviewUrl: {
@@ -593,7 +599,11 @@ function buildSchemas(): Json {
       required: ["url", "expiresAt", "access", "port"],
       properties: {
         url: { type: "string", format: "uri" },
-        expiresAt: { oneOf: [{ type: "number" }, { type: "null" }] },
+        expiresAt: {
+          description:
+            "Expiry in epoch milliseconds, or null for a Session-lifetime link.",
+          oneOf: [{ type: "number" }, { type: "null" }],
+        },
         access: ref("PreviewAccess"),
         port: { type: "integer", minimum: 1, maximum: 65535 },
       },
@@ -683,7 +693,16 @@ const ERROR_RESPONSES: Record<string, { status: string; description: string }> =
     Unprocessable: {
       status: "422",
       description:
-        "no_provider, size_unsupported, image_unsupported, capabilities_unsupported, preview_unsupported or provider_setup_error.",
+        "no_provider, size_unsupported, image_unsupported, capabilities_unsupported or provider_setup_error.",
+    },
+    PreviewUnprocessable: {
+      status: "422",
+      description:
+        "preview_unsupported if the Provider cannot expose the requested port or access mode, or provider_setup_error if Provider setup fails.",
+    },
+    InternalError: {
+      status: "500",
+      description: "Unexpected failure (internal_error).",
     },
     RateLimited: {
       status: "429",
@@ -950,7 +969,7 @@ function buildOperations(): OperationSpec[] {
       operationId: "getSessionPreviewUrl",
       summary: "Get a Session Preview URL",
       description:
-        "Returns a live, ephemeral URL for a port exposed by a ready Session. URLs and preview tokens are not stored. Needs the owning API key and, for BYOK Sessions, matching provider headers.",
+        "Get an ephemeral HTTPS URL for a listening port on a ready Session. Auto prefers signed access where supported and uses public access otherwise. Explicit signed access fails if unsupported. Explicit public access on Daytona makes the entire sandbox public. InstaBox rotates the port token on each signed request with rotateToken: true, invalidating previous signed links for that port. Successful HTTP 200 preview responses send Cache-Control: no-store. Requires the owning API key and matching Provider headers for BYOK Sessions. Preview requests are limited to 20 per minute per API key.",
       tag: "Sessions",
       byok: "sessions",
       pathParams: [sessionId],
@@ -958,6 +977,12 @@ function buildOperations(): OperationSpec[] {
       responses: {
         "200": {
           description: "The ephemeral Preview URL and its access mode.",
+          headers: {
+            "Cache-Control": {
+              required: true,
+              schema: { type: "string", const: "no-store" },
+            },
+          },
           content: jsonContent(ref("PreviewUrl")),
         },
       },
@@ -967,7 +992,9 @@ function buildOperations(): OperationSpec[] {
         "Forbidden",
         "NotFound",
         "Conflict",
-        "Unprocessable",
+        "PreviewUnprocessable",
+        "RateLimited",
+        "InternalError",
       ],
     },
     {
@@ -1198,12 +1225,7 @@ function buildOperations(): OperationSpec[] {
       ];
     }),
   ];
-  // Preview URL creation is read-only with respect to Kubik's database.
-  const unthrottledPosts = new Set([
-    "/v1/route-preview",
-    "/v1/plan",
-    "/v1/sessions/{id}/preview",
-  ]);
+  const unthrottledPosts = new Set(["/v1/route-preview", "/v1/plan"]);
   return operations.map((operation) => {
     const throttled =
       operation.method !== "get" && !unthrottledPosts.has(operation.path);

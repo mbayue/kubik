@@ -59,6 +59,28 @@ describe("@kubik-dev/sdk sessions", () => {
     expect(requests[1].body).toEqual({ port: 8787 });
   });
 
+  it("aborts an in-flight remote preview request", async () => {
+    const controller = new AbortController();
+    const { fetchMock, requests } = makeFetchMock((req) => {
+      if (req.method === "GET") {
+        return jsonRes({ session: makeSessionInfo() });
+      }
+      controller.abort();
+      return jsonRes({ url: "https://preview.example/" });
+    });
+    const kubik = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "test-api-key",
+      fetch: fetchMock,
+    });
+    const session = await kubik.sessions.attach("sess_1");
+
+    await expect(
+      session.getPreviewUrl(8787, { signal: controller.signal }),
+    ).rejects.toMatchObject({ status: 499, code: "aborted" });
+    expect(requests[1].signal?.aborted).toBe(true);
+  });
+
   it.each([
     [400, "bad_request"],
     [403, "forbidden"],

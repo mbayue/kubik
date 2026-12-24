@@ -821,6 +821,33 @@ describe("Boxd preview URLs", () => {
     expect(create).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    "http://preview.example.test",
+    "javascript:void(0)",
+    "https://[invalid",
+  ])("rejects invalid Preview URL domain %s", async (domain) => {
+    const { handle } = await makeHandle([
+      {
+        name: "kubik-p-8787",
+        machineId: "vm_boxd_preview",
+        machineName: "vm_boxd_preview",
+        domain,
+        port: 8787,
+        portMode: "locked",
+        isDefault: false,
+        auth: false,
+        authSetting: "off",
+      },
+    ]);
+    await expect(handle.getPreviewUrl!(8787)).rejects.toMatchObject({
+      name: "ProviderAdapterError",
+      providerId: "boxd",
+      status: 502,
+      failureClass: "infra",
+      message: 'Provider "boxd" did not return a valid HTTPS preview URL',
+    });
+  });
+
   it("reuses an existing proxy and updates its port and auth setting", async () => {
     const { handle, create, setPort, setAuth } = await makeHandle([
       {

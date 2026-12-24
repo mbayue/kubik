@@ -4,7 +4,7 @@ Judgement-call engineering conventions and review rules that complement TypeScri
 
 ## Vocabulary & Design Authority
 
-- **Domain terms:** Follow [`GLOSSARY.md`](GLOSSARY.md) across UI copy, API responses, docs, and new identifiers. Use `Provider`, `Run`, `Attempt`, `Race`, `Routing Policy`, `Route Preview`, `Cooldown`, `Sandbox Lease`, `Session`, and `Session Command` instead of banned synonyms.
+- **Domain terms:** Follow [`GLOSSARY.md`](GLOSSARY.md) across UI copy, API responses, docs, and new identifiers. Use `Provider`, `Run`, `Attempt`, `Race`, `Routing Policy`, `Route Preview`, `Plan`, `Cooldown`, `Sandbox Lease`, `Session`, `Session Command`, and `Preview URL` instead of banned synonyms.
 - **Visual, copy, & accessibility rules:** Follow [`DESIGN.md`](DESIGN.md) (sentence case for headings/buttons, `>= 13px` interactive text above the fold, `>= 44px` mobile tap targets, and no nested bordered cards inside `.core-panel`).
 - **Live regions & confirmations:** Keep high-volume terminal streams out of live announcements (`role="log"` requires `aria-live="off"`), keep ticking countdowns out of `role="status"` text (pair a static `sr-only` message with an `aria-hidden` visual timer), and restore keyboard focus when a confirmation closes, falling back to an enabled control when the trigger is disabled or removed.
 
@@ -29,7 +29,8 @@ Judgement-call engineering conventions and review rules that complement TypeScri
 - **Clock-free budget queries:** Queries (Route Preview, budget reads) never call `Date.now()`. Take the day from a `dayKey` argument or the latest ledger row, and let mutations latch the cap (see `readBudgetTrippedInQuery` in `convex/guardrails.ts`).
 - **Cascade-delete transaction caps:** Cascade roots (Runs, Races, Sessions) are capped per transaction at `MAX_CASCADE_BATCH_SIZE = 3`, and daily prune follow-ups at `MAX_FOLLOW_UP_BATCHES`, so each transaction stays under Convex read, scan, and write limits (see `convex/retention.ts`, pinned by `convex/retention.test.ts`).
 - **Measured outside-service timeouts:** A timeout or retry deadline for a third-party call (Provider, Nebius) cites a dated sample of at least 6 calls in `docs/research/` that includes the slowest observed call (for Nebius, `bun run probe:nebius`). A deadline shorter than that slowest call needs a retry or fallback path.
-- **SDK cancellation & teardown:** Keep timeouts and `AbortSignal` listeners bound through full response body reads, untrack client resources only after confirmed teardown (`2xx`/`404`/`409`), and reject promptly on caller abort while detaching late provider cleanups.
+- **Provider-calling actions & external URLs:** Every public Convex action or HTTP route that calls a third-party Provider API must enforce a `@convex-dev/rate-limiter` bucket before connecting, validate Provider-returned preview URLs strictly as `https:` before returning or attaching tokens (`assertHttpsPreviewUrl`), and mask host-embedded preview subdomain tokens in probe scripts and ADRs (regex scrubbing alone does not cover subdomain tokens).
+- **SDK cancellation & teardown:** Keep timeouts and `AbortSignal` listeners bound through full response body reads, wire `opts?.signal` through every `SessionHandle` network method, keep internal adapter plumbing (such as `sessionExpiresAt`) out of public SDK option types, untrack client resources only after confirmed teardown (`2xx`/`404`/`409`), and reject promptly on caller abort while detaching late provider cleanups.
 
 ## Tests & Runnable Docs
 

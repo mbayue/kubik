@@ -671,6 +671,29 @@ describe("InstaBox preview URLs", () => {
     expect(result.access).toBe("signed");
   });
 
+  it.each([
+    { url: "relative/path", token: "preview-fixture" },
+    { url: "http://preview.example.test", token: "preview-fixture" },
+    {
+      url: "https://preview.example.test",
+      tokenUrl: "javascript:void(0)",
+    },
+  ])("rejects invalid signed preview response %#", async (response) => {
+    const publish = vi.fn(async (port: number) => ({
+      port,
+      access: "private" as const,
+      ...response,
+    }));
+    const { handle } = await makeHandle({ publish });
+    await expect(handle.getPreviewUrl!(8787)).rejects.toMatchObject({
+      name: "ProviderAdapterError",
+      providerId: "instabox",
+      status: 502,
+      failureClass: "infra",
+      message: 'Provider "instabox" did not return a valid HTTPS preview URL',
+    });
+  });
+
   it("rejects privileged and reserved ports with preview_unsupported", async () => {
     const publish = makePublish();
     const { handle } = await makeHandle({ publish });

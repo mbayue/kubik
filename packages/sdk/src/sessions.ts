@@ -371,6 +371,7 @@ function createSessionHandle(
         `/v1/sessions/${encodedId}/preview`,
         {
           headers: byokHeaders,
+          signal: opts?.signal,
           body: {
             port,
             ...(opts?.access ? { access: opts.access } : {}),

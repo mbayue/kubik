@@ -32,6 +32,9 @@ const ADAPTERS: Record<ProviderId, SandboxProviderAdapter> = {
   luxor: createLuxorAdapter(),
 };
 
+const PREVIEW_TOKEN_HOST_PATTERN =
+  /(\b\d+-)[a-z0-9-]+(\.(?:daytonaproxy\d+\.net|instabox\.tech))\b/gi;
+
 function scrubText(text: string): string {
   return text
     .replace(/([?&](?:bl_preview_token|_token)=)[^&\s"']+/gi, "$1[REDACTED]")
@@ -48,7 +51,8 @@ function scrubText(text: string): string {
       /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,})/g,
       "[REDACTED]",
     )
-    .replace(/(https?:\/\/[^/\s?"']+)[^\s"']*/gi, "$1/[REDACTED]");
+    .replace(/https?:\/\/[^\s"']+/gi, "[REDACTED URL]")
+    .replace(PREVIEW_TOKEN_HOST_PATTERN, "$1[REDACTED]$2");
 }
 
 function errorSummary(error: unknown): string {
@@ -65,7 +69,11 @@ function errorSummary(error: unknown): string {
 function hostOnly(url: string): string {
   try {
     const parsed = new URL(url);
-    return `${parsed.protocol}//${parsed.host}`;
+    const hostname = parsed.hostname.replace(
+      PREVIEW_TOKEN_HOST_PATTERN,
+      "$1[REDACTED]$2",
+    );
+    return `${parsed.protocol}//${hostname}${parsed.port ? `:${parsed.port}` : ""}`;
   } catch {
     return "invalid-url";
   }

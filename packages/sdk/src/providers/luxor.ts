@@ -1,7 +1,9 @@
 import {
+  assertHttpsPreviewUrl,
   assertRemoteByteCountWithinLimit,
+  assertPreviewPort,
   resolveSessionPreviewTtlSeconds,
-  parsePreviewPort,
+  type AdapterPreviewUrlOptions,
   previewUnsupportedError,
   ProviderAdapterError,
   reclassifySizeRejection,
@@ -11,7 +13,6 @@ import {
   type ExecOptions,
   type ExecResult,
   type PreviewUrl,
-  type PreviewUrlOptions,
   type ProviderCredentials,
   type ProviderDescriptor,
   type ProviderUsageSummary,
@@ -751,17 +752,9 @@ function buildLuxorSessionHandle(
 
     async getPreviewUrl(
       port: number,
-      opts?: PreviewUrlOptions,
+      opts?: AdapterPreviewUrlOptions,
     ): Promise<PreviewUrl> {
-      const validPort = parsePreviewPort(port);
-      if (validPort === null) {
-        throw new ProviderAdapterError(
-          "luxor",
-          "setup",
-          `Invalid preview port: ${String(port)}`,
-          400,
-        );
-      }
+      const validPort = assertPreviewPort("luxor", port);
       const access = opts?.access ?? "auto";
       if (access === "signed") {
         throw previewUnsupportedError(
@@ -787,7 +780,7 @@ function buildLuxorSessionHandle(
             ? exposedExpiry
             : now + ttlSeconds * 1000;
         return {
-          url: exposed.previewUrl,
+          url: assertHttpsPreviewUrl("luxor", exposed.previewUrl),
           expiresAt,
           access: "public",
           port: validPort,

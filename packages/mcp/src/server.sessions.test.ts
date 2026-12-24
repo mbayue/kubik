@@ -17,6 +17,43 @@ import {
 } from "./testHelpers.js";
 
 describe("kubik-mcp server (sessions, commands, files)", () => {
+  it("forwards the MCP request signal to the Session preview request", async () => {
+    let signalReceived: AbortSignal | undefined;
+    const mock = makeMockKubikClient({
+      sessionGet: async (sessionId) =>
+        makeSessionDetail({
+          session: makeSessionInfo({
+            _id: sessionId,
+            selectedProvider: "blaxel",
+            ttlDeadlineAt: Date.now() + 3600_000,
+          }),
+        }),
+      sessionPreview: async (_sessionId, _port, opts) => {
+        signalReceived = opts?.signal;
+        return {
+          url: "https://preview.example/",
+          access: "signed",
+          expiresAt: null,
+          port: 8787,
+        };
+      },
+    });
+    const { client, close } = await connectTestClient({
+      client: mock,
+      mode: "remote",
+    });
+    try {
+      const result = await client.callTool({
+        name: "kubik_get_session_preview",
+        arguments: { sessionId: "sess_preview_signal", port: 8787 },
+      });
+      expect(result.isError).toBeFalsy();
+      expect(signalReceived).toBeInstanceOf(AbortSignal);
+    } finally {
+      await close();
+    }
+  });
+
   it("returns signed and public preview URLs intact in tool results", async () => {
     const ttlDeadlineAt = Date.now() + 3600_000;
     const mock = makeMockKubikClient({

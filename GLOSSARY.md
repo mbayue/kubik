@@ -40,6 +40,9 @@ _Avoid_: Container, instance, ledger row, orphan
 A long-lived stateful sandbox workspace backed by a single Sandbox Lease across multiple commands and file transfers until explicitly closed, killed, or reaped on TTL expiry.
 _Avoid_: Persistent run, workspace VM, long-lived container
 
+**Preview URL**:
+An ephemeral HTTPS link to a listening port on a ready Session. A signed link carries an access token and a public link needs no token. The Provider supplies the expiry when available. Otherwise the link lasts for the Session lifetime.
+
 **Sandbox Size**:
 A named minimum of vCPU and memory (`small` 1 vCPU / 2 GB, `medium` 2 / 4, `large` 4 / 8, `xlarge` 8 / 16) that a Run, Race or Session asks for. Only Providers that can meet it are routed to. The Provider may give more than the minimum, and Kubik records what it actually gave. Without one, each Provider uses its own default size.
 _Avoid_: Preset, tier, instance type, shape, plan

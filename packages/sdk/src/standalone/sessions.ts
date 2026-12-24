@@ -11,6 +11,7 @@ import {
   type PollConfig,
 } from "../polling.js";
 import {
+  assertHttpsPreviewUrl,
   estimateRunCostUsd,
   parsePreviewPort,
   ProviderAdapterError,
@@ -88,22 +89,19 @@ async function raceWithAbort<T>(
   promise: Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
-  throwIfAborted(signal);
   if (!signal) {
     return await promise;
   }
-  promise.catch(() => {});
   let onAbort: (() => void) | undefined;
   const abortPromise = new Promise<never>((_resolve, reject) => {
     onAbort = () => reject(createAbortError());
     signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort();
   });
   try {
     return await Promise.race([promise, abortPromise]);
   } finally {
-    if (onAbort) {
-      signal.removeEventListener("abort", onAbort);
-    }
+    if (onAbort) signal.removeEventListener("abort", onAbort);
   }
 }
 
@@ -968,6 +966,7 @@ export function createStandaloneSessionsNamespace(
       files,
 
       async getPreviewUrl(port, opts) {
+        throwIfAborted(opts?.signal);
         const parsedPort = parsePreviewPort(port);
         if (parsedPort === null) {
           throw new KubikError(
@@ -1022,11 +1021,20 @@ export function createStandaloneSessionsNamespace(
               false,
             );
           }
-          return await sandbox.getPreviewUrl(parsedPort, {
-            ...options,
-            ttlSeconds: previewTtlSeconds,
-          });
+          const preview = await raceWithAbort(
+            sandbox.getPreviewUrl(parsedPort, {
+              ...options,
+              ttlSeconds: previewTtlSeconds,
+              ...(opts?.signal ? { signal: opts.signal } : {}),
+            }),
+            opts?.signal,
+          );
+          assertHttpsPreviewUrl(providerId, preview.url);
+          return preview;
         } catch (error) {
+          if (opts?.signal?.aborted || isAbortError(error)) {
+            throw createAbortError();
+          }
           if (error instanceof ProviderAdapterError) {
             if (error.code === "preview_unsupported") {
               throw new KubikError(422, error.code, error.message, false);

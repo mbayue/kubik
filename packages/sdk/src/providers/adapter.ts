@@ -30,6 +30,11 @@ export type ProviderAdapterErrorCode =
 export interface PreviewUrlOptions {
   access?: PreviewAccessRequest;
   ttlSeconds?: number;
+  signal?: AbortSignal;
+}
+
+/** Preview options used by Provider adapters. */
+export interface AdapterPreviewUrlOptions extends PreviewUrlOptions {
   /** Session deadline in epoch milliseconds, when known by the caller. */
   sessionExpiresAt?: number;
 }
@@ -53,6 +58,45 @@ export function parsePreviewPort(value: unknown): number | null {
     return null;
   }
   return value;
+}
+
+/** Validates a Provider preview port and reports invalid input as a setup error. */
+export function assertPreviewPort(
+  providerId: ProviderId,
+  port: number,
+): number {
+  const validPort = parsePreviewPort(port);
+  if (validPort === null) {
+    throw new ProviderAdapterError(
+      providerId,
+      "setup",
+      `Invalid preview port: ${String(port)}`,
+      400,
+    );
+  }
+  return validPort;
+}
+
+/** Validates a Preview URL while preserving the Provider's original string. */
+export function assertHttpsPreviewUrl(
+  providerId: ProviderId,
+  rawUrl: string,
+): string {
+  let parsed: URL | undefined;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    // Use a Provider error that does not include the raw URL.
+  }
+  if (parsed?.protocol !== "https:") {
+    throw new ProviderAdapterError(
+      providerId,
+      "infra",
+      `Provider "${providerId}" did not return a valid HTTPS preview URL`,
+      502,
+    );
+  }
+  return rawUrl;
 }
 
 /**
@@ -100,7 +144,7 @@ export function previewUnsupportedError(
 /** Recheck the Session deadline immediately before requesting a preview TTL. */
 export function resolveSessionPreviewTtlSeconds(
   providerId: ProviderId,
-  options?: PreviewUrlOptions,
+  options?: AdapterPreviewUrlOptions,
   now = Date.now(),
 ): number {
   const remainingSeconds =
@@ -261,7 +305,10 @@ export interface SessionSandboxHandle extends SandboxHandle {
     ttlSeconds: number,
     sessionCreatedAtMs?: number,
   ): Promise<{ providerRenewed: boolean; note?: string }>;
-  getPreviewUrl?(port: number, opts?: PreviewUrlOptions): Promise<PreviewUrl>;
+  getPreviewUrl?(
+    port: number,
+    opts?: AdapterPreviewUrlOptions,
+  ): Promise<PreviewUrl>;
   getUsageSummary?(): Promise<ProviderUsageSummary | null>;
   dispose?(): Promise<void>;
 }

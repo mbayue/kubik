@@ -1010,6 +1010,72 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
     expect(postSweep.relays).toHaveLength(0);
   });
 
+  it("limits preview requests per API key before connecting to the Provider", async () => {
+    vi.useFakeTimers();
+    const now = Date.parse("2026-12-24T12:00:15.000Z");
+    vi.setSystemTime(now);
+
+    const boxd = createMockProviderAdapter("boxd");
+    const connectSandbox = boxd.adapter.connectSessionSandbox!.bind(
+      boxd.adapter,
+    );
+    const getPreviewUrl = vi.fn(async (port: number) => ({
+      url: "https://preview.example.test",
+      expiresAt: null,
+      access: "public" as const,
+      port,
+    }));
+    const connect = vi.fn(async (ref: string) => ({
+      ...(await connectSandbox(ref)),
+      getPreviewUrl,
+    }));
+    boxd.adapter.connectSessionSandbox = connect;
+    setProviderRegistryForTests(createHttpTestRegistry({ boxd: boxd.adapter }));
+
+    const t = createKubikConvexTest();
+    const firstKey = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "first-preview-caller",
+    });
+    const otherKey = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "other-preview-caller",
+    });
+    const firstSession = await insertPreviewSession(t, firstKey);
+    const secondSession = await insertPreviewSession(t, firstKey);
+    const otherSession = await insertPreviewSession(t, otherKey);
+    const request = (sessionId: Id<"sessions">, key: string) =>
+      t.fetch(`/v1/sessions/${sessionId}/preview`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${key}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ port: 8787 }),
+      });
+
+    for (let i = 0; i < 20; i++) {
+      expect((await request(firstSession, firstKey.rawKey)).status).toBe(200);
+    }
+    const limited = await request(secondSession, firstKey.rawKey);
+    expect(limited.status).toBe(429);
+    const limitedBody = await limited.json();
+    expect(limitedBody).toMatchObject({
+      error: {
+        code: "rate_limited",
+        message: "Preview URL rate limit exceeded. Try again shortly.",
+        retryable: true,
+        details: { retryAfterMs: expect.any(Number) },
+      },
+    });
+    expect(limitedBody.error.details.retryAfterMs).toBeGreaterThan(44_000);
+    expect(limitedBody.error.details.retryAfterMs).toBeLessThanOrEqual(45_000);
+    expect(connect).toHaveBeenCalledTimes(20);
+    expect(getPreviewUrl).toHaveBeenCalledTimes(20);
+    expect((await request(otherSession, otherKey.rawKey)).status).toBe(200);
+
+    vi.setSystemTime(now + 45_000);
+    expect((await request(secondSession, firstKey.rawKey)).status).toBe(200);
+  });
+
   it("returns ephemeral preview URLs over HTTP with owner, BYOK, validation, TTL and error enforcement", async () => {
     vi.useFakeTimers();
     const now = Date.parse("2026-12-24T12:00:00.000Z");

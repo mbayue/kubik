@@ -1,8 +1,10 @@
 import {
+  assertHttpsPreviewUrl,
   assertRemoteByteCountWithinLimit,
   IMAGE_SESSION_CREATE_DEADLINE_MS,
-  parsePreviewPort,
+  assertPreviewPort,
   previewUnsupportedError,
+  type AdapterPreviewUrlOptions,
   ProviderAdapterError,
   reclassifySizeRejection,
   type DetachedPollOptions,
@@ -11,7 +13,6 @@ import {
   type ExecOptions,
   type ExecResult,
   type PreviewUrl,
-  type PreviewUrlOptions,
   type ProviderCredentials,
   type ProviderDescriptor,
   type ProviderUsageSummary,
@@ -958,17 +959,9 @@ function buildBoxdSessionHandle(
 
     async getPreviewUrl(
       port: number,
-      opts?: PreviewUrlOptions,
+      opts?: AdapterPreviewUrlOptions,
     ): Promise<PreviewUrl> {
-      const validPort = parsePreviewPort(port);
-      if (validPort === null) {
-        throw new ProviderAdapterError(
-          "boxd",
-          "setup",
-          `Invalid preview port: ${String(port)}`,
-          400,
-        );
-      }
+      const validPort = assertPreviewPort("boxd", port);
       const access = opts?.access ?? "auto";
       if (access === "signed") {
         throw previewUnsupportedError(
@@ -1025,7 +1018,13 @@ function buildBoxdSessionHandle(
             502,
           );
         }
-        const url = /^https?:\/\//i.test(domain) ? domain : `https://${domain}`;
+        const isBareHost = /^(?:[^\s:/?#\\@]+|\[[^\]]+\])(?::\d+)?$/.test(
+          domain,
+        );
+        const url = assertHttpsPreviewUrl(
+          "boxd",
+          isBareHost ? `https://${domain}` : domain,
+        );
         return {
           url,
           expiresAt: null,
