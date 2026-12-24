@@ -151,6 +151,33 @@ console.log(run.run.size, run.run.resources);`,
         ],
       },
       {
+        id: "capabilities-and-plan",
+        title: "Required capabilities & kubik.plan()",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "Pass require to kubik.run(), kubik.race() or kubik.sessions.create() to route only to Providers that offer every listed Capability: ports, pause, background, gpu, fault-injection or custom-image. If none qualify, the SDK throws KubikError with code capabilities_unsupported (422) and details listing the required capabilities and what each Provider offers; an unknown capability throws bad_request (400). Standalone mode enforces the same rules.",
+          },
+          {
+            kind: "paragraph",
+            text: "kubik.plan() returns a typed Plan instead of throwing: ok, a reason that matches the error code a create would return, placement, fallbacks, estimatedCostUsd, quickFallbackMs and a per-Provider walk. Set kind to run (default), race (with providers) or session (with image, ttlSeconds and optional byok). BYOK credentials are sent only for kind session.",
+          },
+          {
+            kind: "code",
+            title: "Check a request, then create it",
+            code: `const plan = await kubik.plan({ require: ["gpu"], size: "large" });
+if (plan.ok) {
+  console.log(plan.placement?.providerId, plan.estimatedCostUsd);
+} else {
+  console.log(plan.reason, plan.message);
+  for (const entry of plan.walk) console.log(entry.providerId, entry.verdict, entry.reason);
+}
+
+const run = await kubik.run({ command: "nvidia-smi", require: ["gpu"] });`,
+          },
+        ],
+      },
+      {
         id: "ephemeral-runs-and-races",
         title: "Ephemeral Runs & Races",
         blocks: [

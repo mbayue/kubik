@@ -1,0 +1,46 @@
+# Sessions
+
+Persistent sandboxes, 2s to 10s adaptive detached polling, <= 25 MiB Convex File Storage relays, 24h max TTL renewals, and exact lease settlement.
+
+Guide 04 (Core platform). Canonical page: https://kubik.my.id/docs/sessions
+
+## Session lifecycle & boot guards
+
+Sessions follow queued -> booting -> ready -> closing -> closed | killed | timed_out | failed (while their underlying Sandbox Lease transitions through active -> released | reaped | killed). During boot, cancelRequestedAt guards prevent close or kill requests issued mid-provision from transitioning a dying session into ready or leaving dangling active leases.
+
+- **Sandbox Size:** sessions.create() accepts an optional size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). A size is a minimum and is fixed for the Session's whole life. Session responses include the requested size and the resources actually given; if no Provider fits, create fails with 422 size_unsupported.
+- **Custom Image:** sessions.create() accepts an optional image: a public OCI reference pinned to an explicit tag other than latest, or to an @sha256 digest. Custom Images need a sessions-scoped API key or BYOK credentials; demo Sessions can't use them. Only Providers with image kind oci (Daytona and Boxd) can serve one, and Blaxel, InstaBox and Luxor are skipped. Like size, the image is fixed for the Session's whole life and returned on the Session. If no Provider takes images, create fails with 422 image_unsupported.
+- **Create deadline:** Pulling an image can be slow, so a Custom Image Session gets one shared 5 minute create deadline across candidate Providers and no quick fallback. Only an infra failure fails over to the next oci Provider.
+- **Required tools:** Right after boot, Kubik checks that the image has bash, setsid, tar, base64, stat and dd. If any is missing, the sandbox is torn down and the Session fails as a setup error (422 provider_setup_error) without failing over, because another Provider would boot the same image.
+- **Compatible base images:** Debian and Ubuntu images such as node:22.11.0-bookworm, python:3.12-slim or oven/bun:1.2.21-debian work out of the box. Minimal images such as Alpine, distroless or scratch lack bash, and BusyBox setsid and dd differ from the GNU flags, so they fail the tool check out of the box. To use Alpine, build and push a public image under an explicit tag (not latest) or an @sha256 digest, with RUN apk add --no-cache bash coreutils util-linux tar in its Dockerfile.
+
+**Session lifetime limits from convex/guardrails.ts**
+
+| Parameter | Value / range | Enforcement |
+| --- | --- | --- |
+| Default TTL (SESSION_DEFAULT_TTL_SECONDS) | 3600s (1 hour) | Applied when ttlSeconds is omitted |
+| Minimum TTL (SESSION_MIN_TTL_SECONDS) | 60s | Lower clamp bound |
+| Configurable Max TTL (SESSION_MAX_TTL_SECONDS) | 14400s default (4h) | Environment override capped by hard limit |
+| Hard TTL Ceiling (HARD_SESSION_MAX_TTL_SECONDS) | 86400s (24 hours) | renewTtl rejects remainingSeconds <= 0 with 409 conflict |
+| Foreground exec cap | 300s (MAX_FOREGROUND_EXEC_SECONDS) | Use detached startCommand for longer Session Commands |
+| Concurrent detached commands | 4 active commands per Session | 5th concurrent start returns 429 concurrency_limit |
+
+## Adaptive detached command polling
+
+Convex Node actions have a 25-minute runtime ceiling and burn action compute per second, so 1h+ dev servers, test suites, or model builds should not block in one action. Instead, POST /v1/sessions/:id/commands launches the process detached inside the provider sandbox and schedules short adaptive poll ticks (2s while output flows, stepping back to 5s and 10s while idle) that stream incremental stdout/stderr into sessionLogs and pack oversized output chunks safely.
+
+- **UTF-8 split safety:** Multi-byte characters split across poll boundaries are buffered cleanly in convex/providers/utf8.ts so logs never emit corrupted replacement glyphs.
+- **Incremental cursors:** GET /v1/sessions/:id and GET /v1/sessions/:id/commands/:commandId accept ?afterSeq=N and return nextAfterSeq for O(new lines) tailing.
+
+## File & archive relay (<= 25 MiB)
+
+To bypass Convex's 5 MiB Node action argument limit without buffering unbounded HTTP bodies, file and .tar.gz archive transfers stream through ephemeral Convex File Storage (ctx.storage) with a strict 25 MiB limit (MAX_SESSION_TRANSFER_BYTES = 26,214,400 bytes).
+
+- **Streaming upload guard:** readBoundedRequestBlob cancels the ReadableStream as soon as cumulative bytes cross 25 MiB, returning 413 payload_too_large.
+- **Pre-download size check:** Adapters run remote wc -c checks (assertRemoteByteCountWithinLimit) prior to downloading archives or files.
+- **Tar sanitization & MIME safety:** extractTarGz rejects symlinks, hardlinks, PAX headers, absolute paths, and '..' traversal. Stored relay blobs explicitly specify application/gzip or application/octet-stream so Convex's Node storage client sends valid Content-Type headers.
+- **Zero-leak blob cleanup:** Staged blobs are deleted in HTTP finally blocks and tracked in stagedRelayBlobs with a 10-minute cleanup cron in convex/crons.ts (internalSweepExpiredRelayBlobs).
+
+## Live TTL renewal & post-delete settlement
+
+POST /v1/sessions/:id/renew updates both remote provider TTLs (where supported, such as Daytona setTtl and Blaxel metadata renewal) and Convex lease expirations guarded by expectedExpiresAt so stale reapers never kill a renewed session. When a session closes, expires, or is killed, Convex queries provider usage summaries where available or settles elapsed wall-clock cost into sessionBudgetLedger.

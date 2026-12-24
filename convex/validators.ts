@@ -80,6 +80,18 @@ export const runtimeValidator = v.union(
   v.literal("node"),
 );
 
+export const capabilityValidator = v.union(
+  v.literal("ports"),
+  v.literal("pause"),
+  v.literal("background"),
+  v.literal("gpu"),
+  v.literal("fault-injection"),
+  v.literal("custom-image"),
+);
+
+/** Capabilities every routed Provider must offer. */
+export const requireValidator = v.array(capabilityValidator);
+
 export const sandboxSizeValidator = v.union(
   v.literal("small"),
   v.literal("medium"),
@@ -178,7 +190,7 @@ export const providerDocValidator = v.object({
   cooldownUntil: v.union(v.number(), v.null()),
   faultMode: faultModeValidator,
   faultSlowBootMs: v.optional(v.number()),
-  capabilities: v.array(v.string()),
+  capabilities: v.array(capabilityValidator),
 });
 
 export const routingPolicyViewValidator = v.object({
@@ -195,6 +207,97 @@ export const candidateDecisionValidator = v.object({
   expectedBootMs: v.number(),
   expectedTotalMs: v.number(),
   resources: sandboxResourcesValidator,
+});
+
+export const planKindValidator = v.union(
+  v.literal("run"),
+  v.literal("race"),
+  v.literal("session"),
+);
+
+/** Extra facts for one Provider's verdict in a plan. */
+export const planWalkDetailsValidator = v.object({
+  size: v.optional(sandboxSizeValidator),
+  supportedSizes: v.optional(v.array(sandboxSizeValidator)),
+  image: v.optional(v.string()),
+  missing: v.optional(v.array(capabilityValidator)),
+  cooldownUntil: v.optional(v.union(v.number(), v.null())),
+  inCooldown: v.optional(v.boolean()),
+});
+
+/** Structured facts for a failed plan, matching the 422 error details. */
+export const planFailureDetailsValidator = v.object({
+  size: v.optional(sandboxSizeValidator),
+  image: v.optional(v.string()),
+  require: v.optional(v.array(capabilityValidator)),
+  providers: v.optional(
+    v.union(
+      v.array(providerIdValidator),
+      v.array(
+        v.object({
+          id: providerIdValidator,
+          sizes: v.array(sandboxSizeValidator),
+        }),
+      ),
+      v.array(
+        v.object({
+          id: providerIdValidator,
+          capabilities: v.array(capabilityValidator),
+        }),
+      ),
+    ),
+  ),
+  ttlSeconds: v.optional(v.number()),
+  maxTtlSeconds: v.optional(v.number()),
+});
+
+export const planWalkEntryValidator = v.object({
+  providerId: providerIdValidator,
+  providerName: v.string(),
+  verdict: v.union(v.literal("eligible"), v.literal("skipped")),
+  reason: v.optional(
+    v.union(
+      v.literal("unconfigured"),
+      v.literal("budget_exceeded"),
+      v.literal("not_pinned"),
+      v.literal("not_in_race"),
+      v.literal("byok_required"),
+      v.literal("size_unsupported"),
+      v.literal("image_unsupported"),
+      v.literal("capabilities_unsupported"),
+      v.literal("cooldown"),
+      v.literal("not_in_chain"),
+    ),
+  ),
+  details: v.optional(planWalkDetailsValidator),
+});
+
+export const planResultValidator = v.object({
+  ok: v.boolean(),
+  reason: v.union(
+    v.literal("ok"),
+    v.literal("no_provider"),
+    v.literal("budget_exceeded"),
+    v.literal("size_unsupported"),
+    v.literal("image_unsupported"),
+    v.literal("capabilities_unsupported"),
+    v.literal("ttl_unsupported"),
+    v.literal("byok_required"),
+    v.literal("all_in_cooldown"),
+  ),
+  message: v.string(),
+  kind: planKindValidator,
+  strategy: v.union(
+    routingStrategyValidator,
+    v.literal("pinned"),
+    v.literal("race"),
+  ),
+  placement: v.union(candidateDecisionValidator, v.null()),
+  fallbacks: v.array(candidateDecisionValidator),
+  estimatedCostUsd: v.number(),
+  quickFallbackMs: v.union(v.number(), v.null()),
+  walk: v.array(planWalkEntryValidator),
+  details: v.optional(planFailureDetailsValidator),
 });
 
 export const routePreviewValidator = v.object({
@@ -221,6 +324,7 @@ export const runDocValidator = v.object({
   command: v.string(),
   runtime: runtimeValidator,
   size: v.optional(sandboxSizeValidator),
+  require: v.optional(requireValidator),
   resources: v.optional(sandboxResourcesValidator),
   policyUsed: v.string(),
   pinnedProvider: v.union(providerIdValidator, v.null()),
@@ -249,6 +353,7 @@ export const publicRunDocValidator = v.object({
   command: v.string(),
   runtime: runtimeValidator,
   size: v.optional(sandboxSizeValidator),
+  require: v.optional(requireValidator),
   resources: v.optional(sandboxResourcesValidator),
   policyUsed: v.string(),
   pinnedProvider: v.union(providerIdValidator, v.null()),
@@ -342,6 +447,7 @@ export const raceDocValidator = v.object({
   command: v.string(),
   runtime: runtimeValidator,
   size: v.optional(sandboxSizeValidator),
+  require: v.optional(requireValidator),
   presetId: v.union(v.string(), v.null()),
   providerIds: v.array(providerIdValidator),
   runIds: v.array(v.id("runs")),
@@ -357,6 +463,7 @@ export const publicRaceDocValidator = v.object({
   command: v.string(),
   runtime: runtimeValidator,
   size: v.optional(sandboxSizeValidator),
+  require: v.optional(requireValidator),
   presetId: v.union(v.string(), v.null()),
   providerIds: v.array(providerIdValidator),
   runIds: v.array(v.id("runs")),
@@ -459,6 +566,7 @@ export const sessionDocValidator = v.object({
   apiKeyId: v.optional(v.id("apiKeys")),
   visibility: v.optional(resourceVisibilityValidator),
   size: v.optional(sandboxSizeValidator),
+  require: v.optional(requireValidator),
   image: v.optional(v.string()),
   resources: v.optional(sandboxResourcesValidator),
   status: sessionStatusValidator,
@@ -488,6 +596,7 @@ export const publicSessionDocValidator = v.object({
   visibility: resourceVisibilityValidator,
   isOwner: v.boolean(),
   size: v.optional(sandboxSizeValidator),
+  require: v.optional(requireValidator),
   image: v.optional(v.string()),
   resources: v.optional(sandboxResourcesValidator),
   status: sessionStatusValidator,

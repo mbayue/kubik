@@ -1,5 +1,6 @@
 import * as z from "zod/v4";
 import {
+  CAPABILITIES,
   PROVIDER_IDS,
   ROUTING_POLICIES,
   RUNTIMES,
@@ -38,6 +39,17 @@ export const SandboxSizeSchema = z
   .enum(SANDBOX_SIZES)
   .describe(
     "Minimum Sandbox Size: 'small' (1 vCPU / 2 GB), 'medium' (2 / 4), 'large' (4 / 8), or 'xlarge' (8 / 16)",
+  );
+
+/** Capabilities every routed Provider must offer. */
+export const RequireSchema = z
+  .array(z.enum(CAPABILITIES))
+  .max(CAPABILITIES.length)
+  .refine((items) => new Set(items).size === items.length, {
+    message: "require must not repeat a capability",
+  })
+  .describe(
+    "Optional capabilities every routed Provider must offer: ports, pause, background, gpu, fault-injection, or custom-image. Providers missing any are skipped; if none qualify the request fails with capabilities_unsupported. Call kubik_list_providers to see each Provider's capabilities.",
   );
 
 /** Visibility scope schema. */

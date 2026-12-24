@@ -290,13 +290,13 @@ npx cf deploy
         blocks: [
           {
             kind: "table",
-            caption: "18 MCP tools exposed by kubik-mcp-server",
+            caption: "19 MCP tools exposed by kubik-mcp-server",
             columns: ["Category", "Tools", "Highlights"],
             rows: [
               [
-                "Providers & Routing (2)",
-                "kubik_list_providers, kubik_route_preview",
-                "Inspect health, default and per-Sandbox-Size pricing, size tables, Cooldown state, and compute a read-only Route Preview for an optional size",
+                "Providers & Routing (3)",
+                "kubik_list_providers, kubik_route_preview, kubik_plan",
+                "Inspect health, default and per-Sandbox-Size pricing, size tables, Cooldown state, compute a read-only Route Preview for an optional size, and plan whether a Run, Race or Session can be placed (with require, size, image and TTL) without creating anything",
               ],
               [
                 "Ephemeral Runs (3)",
@@ -326,6 +326,10 @@ npx cf deploy
               {
                 label: "Sandbox Size",
                 text: "kubik_create_run, kubik_create_race, kubik_create_session and kubik_route_preview accept an optional size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). A size is a minimum; results include the size and resources given, and kubik_list_providers shows each Provider's sizes and prices.",
+              },
+              {
+                label: "Required capabilities",
+                text: "kubik_create_run, kubik_create_race, kubik_create_session and kubik_plan accept an optional require array of capabilities (ports, pause, background, gpu, fault-injection, custom-image). Providers missing any are skipped; if none qualify the tool reports Capabilities unsupported with the capabilities each Provider offers. Call kubik_plan first to see why each Provider was eligible or skipped.",
               },
               {
                 label: "4 read-only JSON Resources",

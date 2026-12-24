@@ -48,6 +48,10 @@ _Avoid_: Preset, tier, instance type, shape, plan
 A public container image, pinned to a tag or digest, that a Session boots from instead of the Provider's default image. Only Providers that accept public image references are routed to.
 _Avoid_: Template, snapshot, base image, runtime
 
+**Plan**:
+A read-only answer to whether a Run, Race or Session can be placed, built from the same inputs a create takes (`size`, `require`, `image`, TTL). It reports `ok`, a typed `reason`, the placement, fallbacks, estimated cost, and a per-Provider `walk` of why each Provider was eligible or skipped, and never creates anything. Route Preview stays the live forecast of the active Routing Policy.
+_Avoid_: Quote, simulation, estimate
+
 **Session Command**:
 A foreground or detached command executed inside an active Session, tracking its stream output, incremental cursor, exit code, and cancellation state without provisioning a new sandbox.
 _Avoid_: Job, task, background run, attempt

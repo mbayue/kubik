@@ -169,18 +169,21 @@ npx -y -p @kubik-dev/mcp -p @daytonaio/sdk kubik-mcp-server
 
 ---
 
-## Tools (18)
+## Tools (19)
 
 All tools accept `response_format`: `"markdown"` (default) or `"json"` (returns `structuredContent` + matching JSON text) and stay within `CHARACTER_LIMIT = 25,000`.
 
 `kubik_create_run`, `kubik_create_race`, `kubik_create_session` and `kubik_route_preview` accept an optional `size`: a minimum **Sandbox Size** of `small` (1 vCPU / 2 GB), `medium` (2 / 4), `large` (4 / 8) or `xlarge` (8 / 16). Kubik routes only to **Providers** that can meet it and returns the `size` and `resources` actually given.
 
+`kubik_create_run`, `kubik_create_race`, `kubik_create_session` and `kubik_plan` accept an optional `require` array of capabilities (`ports`, `pause`, `background`, `gpu`, `fault-injection`, `custom-image`). **Providers** missing any are skipped, and if none qualify the tool reports `capabilities_unsupported` with the capabilities each **Provider** offers.
+
 `kubik_create_session` also accepts an optional `image`: a **Custom Image**, a public OCI reference pinned to an explicit non-`latest` tag or an `@sha256` digest. Only **Providers** with image kind `oci` (Daytona and Boxd) can boot it, while Blaxel, InstaBox and Luxor use Provider-managed templates (`provider-template`) and are skipped, and it needs a `sessions`-scoped API key or BYOK credentials. The image must include `bash`, `setsid`, `tar`, `base64`, `stat` and `dd`, boot gets a shared 5 minute deadline across candidate Providers, and a missing tool fails the Session without failing over. Debian and Ubuntu base images work out of the box, while minimal images like Alpine need `bash`, `coreutils`, `util-linux` and `tar` installed (`RUN apk add --no-cache bash coreutils util-linux tar`) and the image pushed to a public registry under an explicit tag (not `latest`) or an `@sha256` digest. If no Provider can serve it, the tool reports `image_unsupported` and lists the `oci` Providers.
 
-### Providers & Routing (2)
+### Providers & Routing (3)
 
 - `kubik_list_providers`: List **Providers**, health status, default and per-size vCPU/memory/hourly pricing, image kind (`imageKind`: `oci` Providers can boot a Custom Image), median boot/exec latency, active **Sandbox Leases**, and **Cooldown** state.
 - `kubik_route_preview`: Compute a read-only **Route Preview** for an optional `size`, showing selected **Provider**, candidate order, size given, and estimated cost/latency.
+- `kubik_plan`: Plan whether a Run, Race or Session can be placed without creating anything. Accepts `kind`, `provider`, `providers` (race), `policy`, `size`, `require`, `image` and `ttl_seconds` (session), and returns `ok`, a typed `reason`, the placement, fallbacks, estimated cost, and a per-**Provider** walk of why each was eligible or skipped.
 
 ### Ephemeral Runs (3)
 

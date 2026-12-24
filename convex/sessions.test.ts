@@ -2069,10 +2069,11 @@ describe("Custom Image Sessions (Ticket 09)", () => {
         isByok: true,
       }),
     ).rejects.toMatchObject({
+      // The size passes (Luxor) and no Provider left after it takes images, as POST /v1/plan reports.
       data: {
-        code: "size_unsupported",
+        code: "image_unsupported",
         message: expect.stringContaining("custom images"),
-        details: { size: "xlarge" },
+        details: { image },
       },
     });
   });

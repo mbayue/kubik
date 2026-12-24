@@ -1,0 +1,88 @@
+# Security & self-hosting
+
+Workspace owner isolation, budget & rate-limit tables, BYOK/Sentry scrubbing, environment variables, and local/production deployment workflow.
+
+Guide 08 (Operations). Canonical page: https://kubik.my.id/docs/security
+
+## Ownership & visibility
+
+Ownership routes through resolveOwnerId() in convex/ownership.ts (checking ctx.auth.getUserIdentity() tokenIdentifier with subject fallback first, then falling back to anon:<sha256(ownerSecret)>).
+
+- **Public demos vs private workloads:** UI Quick Runs, Races, and 2m demo sessions default to visibility: "public" (readable by visitors with isOwner: false). BYOK, SDK, and operator CLI sessions default to visibility: "private".
+- **Owner-locked writes:** killRun, killSession, revokeApiKey, updateRoutingPolicy, promoteRacePolicy, toggleProviderFault, and launchDemoSession enforce requireOwnerId and cross-owner 403 checks. Operator keys (ownerId: "operator") stay invisible to browser queries.
+- **HTTP key scoping:** GET /v1/sessions filters strictly by auth.apiKeyId, and all /v1/* item endpoints verify doc.apiKeyId === auth.apiKeyId.
+
+## Rate limits & daily spend caps
+
+**Enforced limits in convex/guardrails.ts and convex/apiKeys.ts**
+
+| Guardrail | Default limit | Scope & behavior |
+| --- | --- | --- |
+| Daily Runs USD cap | $2.00 / UTC day | Trips shared real Runs until UTC midnight; only website (browser) BYOK Runs and Standalone mode bypass it, never Remote HTTP/SDK/MCP Runs or Races |
+| Daily Sessions USD cap | $5.00 / UTC day | Tracks real session spend independently of Runs |
+| Session worst-case budget check | Today's spend + worst case <= cap | Shared-key Sessions, including demo Sessions, check before boot that today's Session spend plus price at the requested Sandbox Size times TTL (the most expensive fitting Provider) fits the daily Sessions cap or demo sub-cap; TTL renewal checks the added seconds the same way. BYOK skips the check |
+| UI Demo Session sub-cap | $2.00 / UTC day | Part of the Sessions cap and never above it; up to 3 active UI demos, never in the last real session slot |
+| Website Sandbox Size limit | Up to large on shared keys | Browser Runs and Sessions can request small to large on shared keys; xlarge needs BYOK keys and returns 403 size_requires_byok otherwise. Website Races always use shared keys, so they stop at large. API keys with runs, sessions or sessions:demo scope can use every size |
+| Shared Runs rate limits | Website: 5/min & 30/day per visitor; API keys: 10/min & 200/day per key; 60/min & 2,000/day global | Visitor is the workspace owner, falling back to "shared:ui" with no owner; via @convex-dev/rate-limiter; bypassed only by website (browser) BYOK Runs and Standalone mode, never by Remote HTTP/SDK/MCP Runs or Races |
+| UI Demo Session rate limits | 2/min & 3/day per visitor; 100/day global | Keyed per workspace owner, falling back to "shared:ui:demo"; demos also use the 3/min per-scope and 6/min global Sessions buckets, but not the 60/day one |
+| Shared Sessions rate limits | 3/min per scope; 6/min & 60/day global | Protects deployment provider concurrency |
+| Active shared real sessions | 6 concurrent default (cap 50) | Checked before session provisioning; 1 slot reserved for operator and API-key Sessions |
+| Daily Run Explanations USD cap | $2.00 / UTC day | Set by EXPLANATION_DAILY_BUDGET_CAP_USD; pauses Explain until UTC midnight |
+| Run Explanation rate limits | 10/hr & 30/day per owner; 2,000/day global | Saved explanations are free and never count; retrying a failed one does |
+| API key creation quota | Max 25 active keys per owner, then 10/hr per owner & 200/hr global | Key cap checked prior to rate-limit consumption |
+| Run timeout clamp | 5s to 60s (default 30s) | Normalized server-side across UI and HTTP callers |
+
+In Remote mode (HTTP API, SDK remote, MCP), stateless BYOK covers Sessions only. Runs and Races always use Kubik's shared deployment keys: each real-provider Run Attempt, and each real-provider Race lane, counts against 10/min and 200/day per API key, the global 60/min and 2,000/day rate limits, and the $2.00/day Runs budget cap.
+
+## Telemetry redaction & bundle security
+
+- **Sentry BYOK & ownerSecret scrubbing:** Frontend beforeSend/beforeBreadcrumb (src/lib/sentry.ts) and Convex server Envelopes (convex/providers/sentry.ts) strip kbk_*, dtn_*, bl_*, ibk_*, bxd_*, lx_*, tk_*, Authorization: Bearer headers, BYOK keys, and ownerSecret values while preserving safe metadata tags.
+- **HTTP & CSP headers:** vercel.json sets frozen-lockfile installs, Strict-Transport-Security, X-Content-Type-Options: nosniff, Referrer-Policy, and Content-Security-Policy, whose frame-ancestors allows embedding only from https://app.merryshipmas.com. The same origin is allowed in script-src and connect-src for the Merry Shipmas user counter (u.js), which reads only its own ms_uid_v1 storage key (localStorage, falling back to sessionStorage, then memory) and sends the random visitor id stored there, the project slug kubik, channel web, tester_tag when the page URL has ?tester_tag=, and role when the tag sets data-role. It sends with navigator.sendBeacon, falling back to a POST fetch with credentials: include; the browser adds its usual User-Agent and Origin headers, and Merry Shipmas's server sees the request's source IP. Because u.js runs on the kubik.my.id origin it could read kubik_owner_secret and session BYOK keys; that risk is accepted in ADR 0006.
+
+## Environment variables
+
+**Frontend (.env.local / Vercel) and Convex (.env.convex / Convex env) configuration**
+
+| Variable | Scope | Required | Purpose |
+| --- | --- | --- | --- |
+| VITE_CONVEX_URL | Frontend | Yes | Convex deployment API / WebSocket URL |
+| VITE_CONVEX_SITE_URL | Frontend | Optional | Convex HTTP Actions origin for /v1/* docs and SDK snippets |
+| VITE_SENTRY_DSN | Frontend | Optional | Enables redacted @sentry/react error boundary capture |
+| VITE_SENTRY_ENVIRONMENT | Frontend | Optional | Frontend Sentry environment label |
+| DAYTONA_API_KEY | Convex env | Optional | Shared server credential for Daytona |
+| BL_API_KEY / BL_WORKSPACE / BL_REGION | Convex env | Optional | Shared Blaxel credentials (region optional) |
+| INSTABOX_API_KEY | Convex env | Optional | Shared server credential for InstaBox |
+| BOXD_API_KEY / BOXD_REGION | Convex env | Optional | Shared Boxd credentials (region optional) |
+| LUXOR_API_KEY | Convex env | Optional | Shared server credential for Luxor (@luxorai/sandbox); per-request BYOK uses X-Kubik-Luxor-Key |
+| DAILY_BUDGET_CAP_USD | Convex env | Optional | Overrides shared Runs USD cap (default 2.00) |
+| SESSION_DAILY_BUDGET_CAP_USD | Convex env | Optional | Overrides shared Sessions USD cap (default 5.00) |
+| SESSION_MAX_TTL_SECONDS | Convex env | Optional | Max session TTL clamp (default 14400, max 86400) |
+| MAX_ACTIVE_REAL_SESSIONS | Convex env | Optional | Concurrent shared real sessions limit (default 6, max 50; 1 slot reserved for operator and API-key Sessions) |
+| SENTRY_DSN / SENTRY_ENVIRONMENT | Convex env | Optional | Enables scrubbed Node action Envelope error reports |
+| NEBIUS_API_KEY / NEBIUS_MODEL_ID | Convex env | Optional | Run Explanations on Nebius Token Factory; Explain is hidden unless both are set. The key is redacted by exact value |
+| NEBIUS_FALLBACK_MODEL_ID | Convex env | Optional | Model for the one retry after a first-token stall (default: the same model) |
+| EXPLANATION_DAILY_BUDGET_CAP_USD | Convex env | Optional | Overrides the shared Run Explanations USD cap (default 2.00) |
+| RETENTION_DAYS | Convex env | Optional | Days to keep finished Runs, Races, Sessions and idempotency records (default 30, max 3650). 0 disables the daily prune |
+
+## Local development & deployment
+
+**Local dev, verification suite, and production deploy**
+
+```
+# Local development (anonymous or linked Convex + Vite)
+bun install
+cp .env.example .env.local
+bun run dev
+bun run seed
+
+# Verification gate
+bun run codegen
+bun run check
+
+# Production deployment (Convex + Vercel)
+bunx convex deploy
+bunx convex run providers:seedProviders --prod
+bun run env:sync:prod
+bun run deploy:preview
+bun run deploy
+```

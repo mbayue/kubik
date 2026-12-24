@@ -17,6 +17,12 @@ import {
   MAX_INLINE_FILE_WRITE_BYTES,
   SERVER_NAME as MCP_SERVER_NAME,
 } from "../../packages/mcp/src/constants";
+import {
+  API_ORIGIN,
+  buildOpenApi,
+  byokHeaderNames,
+  generateAgentDocs,
+} from "../../scripts/generate-agent-docs";
 import { getDocsPages } from "./docsContent";
 import { parseDocPath } from "./docsRoutes";
 import { isPlainLeftClick } from "./navigation";
@@ -749,5 +755,376 @@ describe("repoGuardrails", () => {
         defaultPrevented: true,
       }),
     ).toBe(false);
+  });
+
+  describe("agent-readable docs", () => {
+    const readLf = (relPath: string): string =>
+      readRepoFile(relPath).replace(/\r\n/g, "\n");
+    const generated = generateAgentDocs();
+    const EM_DASH = "\u2014";
+    const bannedTerms: ReadonlyArray<RegExp> = [
+      /Mode B\+/,
+      /Official SaaS/,
+      /compatibility alias/,
+      /bold-caiman-375/,
+      /sandbox backends/i,
+      /background jobs/i,
+      /Selection strategies/i,
+    ];
+
+    type OpenApiDoc = {
+      openapi: string;
+      info: { title: string; version: string };
+      paths: Record<
+        string,
+        Record<
+          string,
+          {
+            operationId: string;
+            parameters?: Array<{ $ref?: string; name?: string }>;
+            responses: Record<string, unknown>;
+            requestBody?: { content: Record<string, { schema: unknown }> };
+          }
+        >
+      >;
+      components: {
+        securitySchemes: Record<string, { type: string; scheme?: string }>;
+        parameters: Record<string, { name: string; in: string }>;
+        schemas: Record<string, unknown>;
+        responses: Record<string, unknown>;
+      };
+    };
+
+    /** Routes registered in convex/http.ts, as OpenAPI `[method, path]` pairs. */
+    function deriveHttpRoutes(): Array<[string, string]> {
+      const source = readRepoFile("convex/http.ts");
+      const routes = new Set<string>();
+      const add = (method: string, routePath: string) =>
+        routes.add(`${method.toLowerCase()} ${routePath}`);
+
+      // Static `path: "/v1/..."` registrations with their method.
+      for (const match of source.matchAll(
+        /path:\s*"(\/v1\/[^"]+)",\s*method:\s*"(GET|POST|PUT)"/g,
+      )) {
+        add(match[2], match[1]);
+      }
+      // Prefix registrations dispatch to sub-routes; enumerate them from the
+      // regex literals and slice() calls inside the handlers.
+      for (const match of source.matchAll(
+        /pathPrefix:\s*"\/v1\/(runs|races)\/",\s*method:\s*"GET"/g,
+      )) {
+        add("GET", `/v1/${match[1]}/{id}`);
+      }
+      add("GET", "/v1/sessions/{id}");
+      for (const match of source.matchAll(
+        /\/\^\\\/v1\\\/(runs|sessions)\\\/\(\[\^\/\]\+\)((?:\\\/[a-z|()]+|\\\/\(\[\^\/\]\+\))*)\$\/\.exec/g,
+      )) {
+        const segments = match[2]
+          .split("\\/")
+          .filter(Boolean)
+          .map((segment) =>
+            segment === "([^/]+)"
+              ? ["{commandId}"]
+              : segment.replace(/[()]/g, "").split("|"),
+          );
+        let combos: string[][] = [[]];
+        for (const options of segments) {
+          combos = combos.flatMap((prefix) =>
+            options.map((option) => [...prefix, option]),
+          );
+        }
+        for (const combo of combos) {
+          const subPath = combo.length > 0 ? `/${combo.join("/")}` : "";
+          routes.add(`* /v1/${match[1]}/{id}${subPath}`);
+        }
+      }
+      return [...routes].map((entry): [string, string] => {
+        const [method, routePath] = entry.split(" ");
+        return [method, routePath];
+      });
+    }
+
+    it("keeps public/ agent docs in sync with scripts/generate-agent-docs.ts and covers all 8 guides", () => {
+      const slugs = getDocsPages(API_ORIGIN).map((page) => page.slug);
+      expect(slugs).toHaveLength(8);
+      const paths = generated.map((file) => file.path);
+      expect(paths).toContain("public/llms.txt");
+      expect(paths).toContain("public/llms-full.txt");
+      expect(paths).toContain("public/openapi.json");
+      for (const slug of slugs) {
+        expect(paths, `missing generated guide ${slug}`).toContain(
+          `public/docs/${slug}.md`,
+        );
+      }
+      expect(generated).toHaveLength(slugs.length + 3);
+      for (const file of generated) {
+        expect(
+          readLf(file.path),
+          `${file.path} is stale; run bun run docs:generate`,
+        ).toBe(file.content);
+      }
+
+      const llms = readLf("public/llms.txt");
+      for (const slug of slugs) {
+        expect(llms).toContain(`https://kubik.my.id/docs/${slug}.md`);
+      }
+      expect(llms).toContain("https://kubik.my.id/llms-full.txt");
+      expect(llms).toContain("https://kubik.my.id/openapi.json");
+      expect(llms).toContain("/v1/plan");
+
+      const full = readLf("public/llms-full.txt");
+      for (const page of getDocsPages(API_ORIGIN)) {
+        expect(full).toContain(`# ${page.title}`);
+      }
+      expect(readLf("public/docs/api.md")).toContain("POST /v1/plan");
+      expect(readLf("public/docs/routing.md")).toContain(
+        "capabilities_unsupported",
+      );
+      expect(readLf("public/docs/sdk.md")).toContain("kubik.plan()");
+      expect(readLf("public/docs/mcp.md")).toContain("kubik_plan");
+    });
+
+    it("publishes a valid OpenAPI 3.1.0 document covering every /v1 route and BYOK header", () => {
+      const doc = JSON.parse(readRepoFile("public/openapi.json")) as OpenApiDoc;
+      expect(doc).toEqual(buildOpenApi());
+      expect(doc.openapi).toBe("3.1.0");
+      expect(doc.info.title).toBeTruthy();
+      expect(doc.info.version).toBeTruthy();
+      expect(doc.components.securitySchemes.BearerAuth).toMatchObject({
+        type: "http",
+        scheme: "bearer",
+      });
+      expect(doc.components.parameters.IdempotencyKey.name).toBe(
+        "Idempotency-Key",
+      );
+
+      const operationIds = new Set<string>();
+      for (const [routePath, methods] of Object.entries(doc.paths)) {
+        expect(routePath.startsWith("/v1/")).toBe(true);
+        for (const [method, operation] of Object.entries(methods)) {
+          expect(["get", "post", "put"]).toContain(method);
+          expect(
+            operationIds.has(operation.operationId),
+            `duplicate operationId ${operation.operationId}`,
+          ).toBe(false);
+          operationIds.add(operation.operationId);
+          expect(Object.keys(operation.responses).length).toBeGreaterThan(0);
+        }
+      }
+
+      // Every $ref resolves inside the document.
+      const refs = [...JSON.stringify(doc).matchAll(/"\$ref":"(#\/[^"]+)"/g)];
+      expect(refs.length).toBeGreaterThan(0);
+      for (const [, pointer] of refs) {
+        let node: unknown = doc;
+        for (const part of pointer.slice(2).split("/")) {
+          node = (node as Record<string, unknown> | undefined)?.[part];
+        }
+        expect(node, `unresolved $ref ${pointer}`).toBeDefined();
+      }
+
+      const derivedRoutes = deriveHttpRoutes();
+      expect(
+        new Set(derivedRoutes.map(([, routePath]) => routePath)).size,
+      ).toBeGreaterThanOrEqual(16);
+      for (const [method, routePath] of derivedRoutes) {
+        if (method === "*") {
+          expect(
+            doc.paths[routePath],
+            `openapi.json is missing ${routePath}`,
+          ).toBeDefined();
+        } else {
+          expect(
+            doc.paths[routePath]?.[method],
+            `openapi.json is missing ${method.toUpperCase()} ${routePath}`,
+          ).toBeDefined();
+        }
+      }
+      expect(Object.keys(doc.paths)).toContain("/v1/plan");
+      expect(doc.paths["/v1/plan"].post.operationId).toBe("plan");
+
+      const schemaText = JSON.stringify(doc.components.schemas);
+      expect(schemaText).toContain("capabilities_unsupported");
+      for (const name of [
+        "RunRequest",
+        "RaceRequest",
+        "SessionRequest",
+        "PlanRequest",
+      ]) {
+        expect(
+          JSON.stringify(doc.components.schemas[name]),
+          `${name} must accept require`,
+        ).toContain('"require"');
+      }
+
+      const headerNames = new Set(
+        Object.values(doc.components.parameters).map((param) => param.name),
+      );
+      for (const provider of PROVIDER_CATALOG) {
+        const header = `X-Kubik-${provider.id.charAt(0).toUpperCase()}${provider.id.slice(1)}-Key`;
+        expect(headerNames, `missing BYOK header ${header}`).toContain(header);
+      }
+      for (const header of byokHeaderNames()) {
+        expect(headerNames).toContain(header);
+        expect(readRepoFile("convex/http.ts").toLowerCase()).toContain(
+          header.toLowerCase(),
+        );
+      }
+    });
+
+    it("describes command starts, nullable Providers, Plan reasons and throttling accurately in OpenAPI", () => {
+      type Operation = { responses: Record<string, unknown> };
+      const doc = JSON.parse(readRepoFile("public/openapi.json")) as {
+        paths: Record<string, Record<string, Operation>>;
+        components: {
+          schemas: Record<
+            string,
+            { properties?: Record<string, unknown>; required?: string[] }
+          >;
+        };
+      };
+
+      const started = doc.paths["/v1/sessions/{id}/commands"].post.responses;
+      for (const status of ["200", "202"]) {
+        expect(JSON.stringify(started[status])).toContain(
+          "#/components/schemas/SessionCommandStarted",
+        );
+      }
+      expect(doc.components.schemas.SessionCommandStarted.required).toEqual([
+        "commandId",
+        "commandNumber",
+        "status",
+        "deduplicated",
+      ]);
+
+      for (const name of ["RunRequest", "SessionRequest", "PlanRequest"]) {
+        expect(
+          JSON.stringify(doc.components.schemas[name].properties?.provider),
+          `${name}.provider must accept null`,
+        ).toContain('"type":"null"');
+      }
+
+      expect(JSON.stringify(doc.components.schemas.Plan)).toContain(
+        "byok_required",
+      );
+      expect(JSON.stringify(doc.components.schemas.PlanWalkEntry)).toContain(
+        "byok_required",
+      );
+
+      const unthrottled: Array<[string, string]> = [
+        ["/v1/providers", "get"],
+        ["/v1/route-preview", "post"],
+        ["/v1/plan", "post"],
+        ["/v1/runs/{id}", "get"],
+        ["/v1/races/{id}", "get"],
+        ["/v1/sessions", "get"],
+        ["/v1/sessions/{id}", "get"],
+        ["/v1/sessions/{id}/files", "get"],
+      ];
+      for (const [routePath, method] of unthrottled) {
+        expect(
+          Object.keys(doc.paths[routePath][method].responses),
+          `${method.toUpperCase()} ${routePath} is not throttled`,
+        ).not.toContain("429");
+      }
+      const throttled: Array<[string, string]> = [
+        ["/v1/runs", "post"],
+        ["/v1/races", "post"],
+        ["/v1/sessions", "post"],
+        ["/v1/sessions/{id}/commands", "post"],
+      ];
+      for (const [routePath, method] of throttled) {
+        expect(
+          Object.keys(doc.paths[routePath][method].responses),
+          `${method.toUpperCase()} ${routePath} is throttled`,
+        ).toContain("429");
+      }
+    });
+    it("keeps generated agent docs free of em dashes and banned internal terms", () => {
+      for (const relPath of [
+        ...generated.map((file) => file.path),
+        "scripts/generate-agent-docs.ts",
+      ]) {
+        const content = readRepoFile(relPath);
+        expect(content, `${relPath} contains em dash`).not.toContain(EM_DASH);
+        for (const rx of bannedTerms) {
+          expect(
+            content,
+            `${relPath} must not contain internal/banned term ${rx}`,
+          ).not.toMatch(rx);
+        }
+      }
+    });
+
+    it("serves agent docs with the right Content-Type and CORS headers without weakening the CSP rule", () => {
+      const vercelConfig = JSON.parse(readRepoFile("vercel.json")) as {
+        headers: Array<{
+          source: string;
+          headers: Array<{ key: string; value: string }>;
+        }>;
+      };
+      const rulesFor = (source: string) =>
+        vercelConfig.headers.filter((rule) => rule.source === source);
+      const headerValue = (source: string, key: string) =>
+        rulesFor(source)
+          .flatMap((rule) => rule.headers)
+          .find((h) => h.key.toLowerCase() === key.toLowerCase())?.value;
+
+      const guideSlugs = getDocsPages(API_ORIGIN).map((page) => page.slug);
+      const docsMarkdownSource = vercelConfig.headers
+        .map((rule) => rule.source)
+        .find((source) => source.startsWith("/docs/("));
+      expect(docsMarkdownSource, "missing /docs/<slug>.md header rule").toBe(
+        `/docs/(quickstart|api|routing|sessions|providers|sdk|mcp|security)\\.md`,
+      );
+      expect(
+        [
+          ...(docsMarkdownSource?.match(/\(([^)]+)\)/)?.[1].split("|") ?? []),
+        ].sort(),
+      ).toEqual([...guideSlugs].sort());
+      for (const source of [
+        "/llms.txt",
+        "/llms-full.txt",
+        docsMarkdownSource ?? "",
+      ]) {
+        expect(headerValue(source, "Content-Type")).toBe(
+          "text/markdown; charset=utf-8",
+        );
+      }
+      expect(headerValue("/openapi.json", "Content-Type")).toBe(
+        "application/json; charset=utf-8",
+      );
+      expect(headerValue("/openapi.json", "Access-Control-Allow-Origin")).toBe(
+        "*",
+      );
+      // The header rule is anchored to the 8 guide slugs, so other paths keep their own Content-Type.
+      const docsMarkdownRule = new RegExp(`^${docsMarkdownSource ?? ""}$`);
+      for (const slug of guideSlugs) {
+        expect(docsMarkdownRule.test(`/docs/${slug}.md`)).toBe(true);
+      }
+      for (const other of [
+        "/docs/unknown.md",
+        "/docs/api/extra.md",
+        "/docs/api.mdx",
+        "/robots.txt",
+      ]) {
+        expect(docsMarkdownRule.test(other)).toBe(false);
+      }
+      expect(guideSlugs).toHaveLength(8);
+
+      // The catch-all rule still pins the security headers and CSP.
+      const catchAll = headerValue("/(.*)", "Content-Security-Policy");
+      expect(catchAll).toContain("default-src 'self'");
+      expect(headerValue("/(.*)", "X-Content-Type-Options")).toBe("nosniff");
+      for (const rule of vercelConfig.headers) {
+        if (rule.source !== "/(.*)") {
+          expect(
+            rule.headers.some(
+              (h) => h.key.toLowerCase() === "content-security-policy",
+            ),
+          ).toBe(false);
+        }
+      }
+    });
   });
 });

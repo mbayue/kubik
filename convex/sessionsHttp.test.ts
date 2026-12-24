@@ -970,4 +970,57 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
     expect(postSweep.storage).toBeNull();
     expect(postSweep.relays).toHaveLength(0);
   });
+
+  it("validates `require` on Sessions, returns 422 capabilities_unsupported with structured details, and routes only to qualifying Providers", async () => {
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "require-session-client",
+    });
+    const post = (body: Record<string, unknown>) =>
+      t.fetch("/v1/sessions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${rawKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ ttlSeconds: 600, ...body }),
+      });
+
+    for (const bad of [["teleport"], "gpu", [1]]) {
+      const res = await post({ require: bad });
+      expect(res.status).toBe(400);
+      expect((await res.json()).error.code).toBe("bad_request");
+    }
+
+    const unsupported = await post({ require: ["fault-injection"] });
+    expect(unsupported.status).toBe(422);
+    const unsupportedBody = await unsupported.json();
+    expect(unsupportedBody.error).toMatchObject({
+      code: "capabilities_unsupported",
+      retryable: false,
+      details: { require: ["fault-injection"] },
+    });
+    expect(unsupportedBody.error.details.providers).toContainEqual({
+      id: "instabox",
+      capabilities: ["ports", "pause", "background", "gpu"],
+    });
+
+    const pinnedUnsupported = await post({
+      provider: "blaxel",
+      require: ["pause"],
+    });
+    expect(pinnedUnsupported.status).toBe(422);
+    expect((await pinnedUnsupported.json()).error).toMatchObject({
+      code: "capabilities_unsupported",
+      details: { require: ["pause"] },
+    });
+
+    const accepted = await post({ require: ["gpu"] });
+    expect(accepted.status).toBe(201);
+    expect((await accepted.json()).session).toMatchObject({
+      selectedProvider: "instabox",
+      status: "ready",
+    });
+  });
 });

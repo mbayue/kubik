@@ -1,9 +1,12 @@
 import { pollUntilTerminal, type PollConfig } from "./polling.js";
+import { buildByokHeaders } from "./sessions.js";
 import type { SessionsNamespace } from "./sessionTypes.js";
 import { withAfterSeq, type KubikTransport } from "./transport.js";
 import type {
   CloseAllResult,
   KillRunResult,
+  Plan,
+  PlanOptions,
   ProviderInfo,
   RaceCreated,
   RaceDetail,
@@ -21,6 +24,7 @@ import type {
 export interface RunsOperations {
   providers(opts?: { signal?: AbortSignal }): Promise<ProviderInfo[]>;
   routePreview(opts?: RoutePreviewOptions): Promise<RoutePreview>;
+  plan(opts?: PlanOptions): Promise<Plan>;
   run(opts: RunOptions & { wait: false }): Promise<RunSubmitted>;
   run(opts: RunOptions & { wait?: true }): Promise<RunDetail>;
   run(opts: RunOptions): Promise<RunSubmitted | RunDetail>;
@@ -87,6 +91,17 @@ export function createRunsOperations(
     );
   }
 
+  async function plan(opts: PlanOptions = {}): Promise<Plan> {
+    const { signal, byok, ...rest } = opts;
+    const kind = rest.kind ?? "run";
+    return await transport.requestJson<Plan>("POST", "/v1/plan", {
+      body: { ...rest, kind },
+      headers: kind === "session" ? buildByokHeaders(byok) : undefined,
+      signal,
+      retrySafe: true,
+    });
+  }
+
   async function fetchRunDetail(
     runId: string,
     opts?: { afterSeq?: number; timeoutMs?: number; signal?: AbortSignal },
@@ -122,6 +137,7 @@ export function createRunsOperations(
           provider: opts.provider,
           policy: opts.policy,
           ...(opts.size !== undefined ? { size: opts.size } : {}),
+          ...(opts.require !== undefined ? { require: opts.require } : {}),
           timeoutSeconds: opts.timeoutSeconds,
           visibility: opts.visibility,
           wait: false,
@@ -178,6 +194,7 @@ export function createRunsOperations(
         runtime: opts.runtime,
         providers: opts.providers,
         ...(opts.size !== undefined ? { size: opts.size } : {}),
+        ...(opts.require !== undefined ? { require: opts.require } : {}),
         presetId: opts.presetId,
         timeoutSeconds: opts.timeoutSeconds,
         visibility: opts.visibility,
@@ -201,6 +218,7 @@ export function createRunsOperations(
   return {
     providers,
     routePreview,
+    plan,
     run,
     getRun,
     kill,

@@ -1,4 +1,4 @@
-export { SANDBOX_SIZES } from "@kubik-dev/sdk/remote";
+export { CAPABILITIES, SANDBOX_SIZES } from "@kubik-dev/sdk/remote";
 
 /** Canonical MCP server implementation name advertised in handshake metadata. */
 export const SERVER_NAME = "kubik-mcp-server";

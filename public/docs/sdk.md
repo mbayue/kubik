@@ -1,0 +1,191 @@
+# TypeScript SDK
+
+Unified @kubik-dev/sdk package supporting both Remote Convex control-plane execution (@kubik-dev/sdk/remote) and direct in-process Standalone execution, with retries, AbortSignal, and Symbol.asyncDispose cleanup.
+
+Guide 06 (Core platform). Canonical page: https://kubik.my.id/docs/sdk
+
+## Client configuration & transport security
+
+@kubik-dev/sdk exports createKubikClient across Bun, Node 20+, and edge runtimes. Public entrypoints are @kubik-dev/sdk, @kubik-dev/sdk/remote, @kubik-dev/sdk/standalone, and @kubik-dev/sdk/routing (provider-specific subpaths @kubik-dev/sdk/providers/* are internal adapter bindings). Pass baseUrl and apiKey for Remote mode against Kubik's Convex HTTP Actions, or omit both to run Standalone in-process directly against installed Provider SDKs. Standalone adapters load optional peer packages @daytonaio/sdk, @blaxel/core, @insforge/instabox-sdk, @boxd-sh/sdk, and @luxorai/sandbox (Luxor requires Node 22+ or Bun); shared credentials come from env vars such as LUXOR_API_KEY and per-request sessions accept X-Kubik-Luxor-Key. Outside loopback hosts (localhost, 127.0.0.1, ::1), Remote mode requires https: base URLs and sets redirect: "error" on every fetch call so Authorization Bearer and X-Kubik-* BYOK headers cannot leak across plaintext HTTP or redirects.
+
+In Remote mode, BYOK covers Sessions only; Runs and Races always use Kubik's shared keys and limits (see Security & self-hosting).
+
+Related: [Open Security & self-hosting](https://kubik.my.id/docs/security.md)
+
+**KubikClientOptions fields**
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| baseUrl | Optional (remote mode) | Kubik HTTP API origin (for example https://api.kubik.my.id or your self-hosted Convex site URL); omit with apiKey for Standalone mode |
+| apiKey | Optional (remote mode) | Bearer kbk_ token; omit with baseUrl for Standalone mode |
+| credentials | process.env | Standalone mode provider credentials (daytonaApiKey, blaxelApiKey, blaxelWorkspace, instaboxApiKey, boxdApiKey, boxdRegion, luxorApiKey) |
+| policy | fastest | Standalone mode Routing Policy ({ strategy, chain, quickFallbackMs }) |
+| fetch | globalThis.fetch | Custom fetch implementation for Remote mode tests or proxies |
+| defaultTimeoutMs | 90000 | Client-side wait ceiling for awaited runs (90s); detached cmd.wait() defaults to 4h (14400000ms) |
+| pollIntervalMs | 200 | Polling interval while waiting for run or command completion |
+| requestTimeoutMs | 30000 | Per-HTTP request AbortController timeout |
+| maxRetries | 2 | Maximum transient HTTP retries for GET, PUT, idempotent control routes, or requests with idempotencyKey |
+| retryBaseDelayMs | 250 | Initial exponential retry delay ceiling before equal jitter |
+| retryMaxDelayMs | 5000 | Maximum delay cap in ms for retry sleeps and parsed Retry-After headers |
+| onRetry | Optional | Telemetry callback receiving sanitized KubikRetryEvent details before each retry sleep |
+
+**Remote mode vs. Standalone mode initialization**
+
+*Remote mode (Convex)*
+
+```
+import { createKubikClient } from "@kubik-dev/sdk/remote";
+
+const kubik = createKubikClient({
+  baseUrl: "https://api.kubik.my.id",
+  apiKey: process.env.KUBIK_API_KEY!,
+});
+```
+
+*Standalone mode (no Convex)*
+
+```
+import { createKubikClient } from "@kubik-dev/sdk/standalone";
+
+const kubik = createKubikClient({
+  policy: { strategy: "fastest" },
+  credentials: {
+    daytonaApiKey: process.env.DAYTONA_API_KEY,
+    instaboxApiKey: process.env.INSTABOX_API_KEY,
+  },
+});
+```
+
+## Sandbox Sizes
+
+Pass an optional size to kubik.run(), kubik.race(), kubik.sessions.create() or kubik.routePreview(), typed as SandboxSize: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). A size is a minimum; omit it for each Provider's default size. Run, Attempt, Session and Route Preview responses include the requested size and the resources actually given. If no Provider fits, the SDK throws KubikError with code size_unsupported (422) and details listing the requested size and each Provider's supported sizes. Reusing an idempotency key with a different size throws idempotency_conflict (409). ProviderInfo exposes each Provider's sizeTable and imageKind.
+
+**Request a Sandbox Size**
+
+```
+const preview = await kubik.routePreview({ size: "large" });
+console.log(preview.size, preview.resources, preview.estimatedCostUsd);
+
+const run = await kubik.run({
+  command: "bun test",
+  runtime: "bash",
+  size: "large",
+});
+console.log(run.run.size, run.run.resources);
+```
+
+## Required capabilities & kubik.plan()
+
+Pass require to kubik.run(), kubik.race() or kubik.sessions.create() to route only to Providers that offer every listed Capability: ports, pause, background, gpu, fault-injection or custom-image. If none qualify, the SDK throws KubikError with code capabilities_unsupported (422) and details listing the required capabilities and what each Provider offers; an unknown capability throws bad_request (400). Standalone mode enforces the same rules.
+
+kubik.plan() returns a typed Plan instead of throwing: ok, a reason that matches the error code a create would return, placement, fallbacks, estimatedCostUsd, quickFallbackMs and a per-Provider walk. Set kind to run (default), race (with providers) or session (with image, ttlSeconds and optional byok). BYOK credentials are sent only for kind session.
+
+**Check a request, then create it**
+
+```
+const plan = await kubik.plan({ require: ["gpu"], size: "large" });
+if (plan.ok) {
+  console.log(plan.placement?.providerId, plan.estimatedCostUsd);
+} else {
+  console.log(plan.reason, plan.message);
+  for (const entry of plan.walk) console.log(entry.providerId, entry.verdict, entry.reason);
+}
+
+const run = await kubik.run({ command: "nvidia-smi", require: ["gpu"] });
+```
+
+## Ephemeral Runs & Races
+
+**Runs, status polling, kill switches, and parallel Races**
+
+```
+import { createKubikClient } from "@kubik-dev/sdk";
+
+const kubik = createKubikClient({
+  baseUrl: "https://api.kubik.my.id",
+  apiKey: process.env.KUBIK_API_KEY!,
+});
+
+// 1. Async fire-and-poll or immediate kill
+const submitted = await kubik.run({
+  command: "node -e 'setTimeout(() => console.log(\"done\"), 5000)'",
+  runtime: "node",
+  wait: false,
+});
+const detail = await kubik.getRun(submitted.runId);
+if (detail.run.status === "running") {
+  await kubik.kill(submitted.runId);
+}
+
+// 2. Compare 2 to 4 providers side-by-side
+const race = await kubik.race({
+  command: "python3 -c 'print(2 ** 64)'",
+  runtime: "python",
+  providers: ["daytona", "blaxel", "instabox", "luxor"],
+});
+const raceResult = await kubik.getRace(race.raceId);
+console.log("Fastest:", raceResult.fastestProviderId, "Cheapest:", raceResult.cheapestProviderId);
+```
+
+## SessionHandle, files & detached commands
+
+kubik.sessions exposes create(), attach(), get(), list(), close(), and kill(). Remote mode persists Leases in Convex for cross-process sessions.attach(), while Standalone sessions.attach() resolves sessions created in the same process. SessionHandle and the KubikClient itself implement [Symbol.asyncDispose] (plus kubik.closeAll()) so active sandboxes close cleanly even when an intermediate operation throws or AbortSignal cancels waiting.
+
+**File sync, TTL renewal, cancellation, and detached polling**
+
+```
+await using kubik = createKubikClient({ baseUrl: "https://api.kubik.my.id", apiKey: process.env.KUBIK_API_KEY! });
+// Omit byok when using an operator sessions-scoped key
+await using session = await kubik.sessions.create({
+  policy: "cheapest",
+  ttlSeconds: 3600,
+  visibility: "private",
+  byok: { instaboxApiKey: process.env.INSTABOX_API_KEY! },
+});
+
+// Upload & read files under /tmp
+await session.files.write("/tmp/app/input.json", JSON.stringify({ hello: "kubik" }));
+const bytes = await session.files.read("/tmp/app/input.json");
+console.log("Bytes read:", bytes.byteLength);
+
+// Extend lease up to the 24h ceiling
+await session.renewTtl(7200);
+
+// Detach long command and stream incrementally with optional AbortSignal
+const controller = new AbortController();
+const cmd = await session.startCommand("python3 -u -c 'import time; print(1); time.sleep(2); print(2)'");
+const finished = await cmd.wait({
+  signal: controller.signal,
+  onStdout: (chunk) => process.stdout.write(chunk),
+  timeoutMs: 120_000,
+});
+console.log("Completed status:", finished.command.status);
+```
+
+## Retries, AbortSignal & KubikError
+
+Remote transport automatically retries GET, PUT, and idempotent POST requests on 408/429/5xx or network drops while respecting Retry-After headers, and poll loops tolerate up to 10 consecutive transient poll errors. Caller AbortSignal cancellation rejects with KubikError(499, "aborted", ..., false), matching isAbortError(error).
+
+**Catch typed KubikError responses**
+
+```
+import { isAbortError, KubikError } from "@kubik-dev/sdk";
+
+try {
+  await kubik.run({ command: "echo ok", timeoutSeconds: 30 });
+} catch (error) {
+  if (isAbortError(error)) {
+    console.log("Aborted by caller signal");
+  } else if (error instanceof KubikError) {
+    console.error({
+      status: error.status,
+      code: error.code,
+      retryable: error.retryable,
+      retryAfterMs: error.retryAfterMs,
+      message: error.message,
+    });
+  }
+}
+```
+
+Related: [Open MCP server guide](https://kubik.my.id/docs/mcp.md)

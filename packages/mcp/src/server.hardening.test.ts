@@ -555,6 +555,26 @@ describe("kubik-mcp server (redaction, bounds, hardening)", () => {
     expect(sizeUnsupportedMsg).toContain("Sandbox Size unsupported");
     expect(sizeUnsupportedMsg).toContain("daytona=[small, medium, large]");
     expect(sizeUnsupportedMsg).toContain("blaxel=[small, medium]");
+    const capabilitiesUnsupportedMsg = formatToolError(
+      new SdkKubikError(
+        422,
+        "capabilities_unsupported",
+        "No configured providers support required capabilities: gpu",
+        false,
+        {
+          require: ["gpu"],
+          providers: [
+            { id: "daytona", capabilities: ["ports", "pause"] },
+            { id: "blaxel", capabilities: [] },
+          ],
+        },
+      ),
+    );
+    expect(capabilitiesUnsupportedMsg).toContain("Capabilities unsupported");
+    expect(capabilitiesUnsupportedMsg).toContain("(required: gpu)");
+    expect(capabilitiesUnsupportedMsg).toContain("daytona=[ports, pause]");
+    expect(capabilitiesUnsupportedMsg).toContain("blaxel=[none]");
+    expect(capabilitiesUnsupportedMsg).toContain("kubik_plan");
 
     // 8. Refresh abort during kubik_create_session closes Session instead of falling back
     let releaseRefresh!: () => void;

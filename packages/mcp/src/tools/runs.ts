@@ -13,6 +13,7 @@ import {
   IdempotencyKeySchema,
   ProviderIdSchema,
   ResponseFormatSchema,
+  RequireSchema,
   RoutingPolicySchema,
   RuntimeSchema,
   SandboxSizeSchema,
@@ -57,6 +58,7 @@ Examples:
         size: SandboxSizeSchema.optional().describe(
           "Optional minimum Sandbox Size ('small' 1 vCPU / 2 GB, 'medium' 2 / 4, 'large' 4 / 8, 'xlarge' 8 / 16; omit for Provider default)",
         ),
+        require: RequireSchema.optional(),
         timeout_seconds: z
           .number()
           .int()
@@ -100,6 +102,7 @@ Examples:
           ...(args.provider !== undefined ? { provider: args.provider } : {}),
           ...(args.policy !== undefined ? { policy: args.policy } : {}),
           ...(args.size !== undefined ? { size: args.size } : {}),
+          ...(args.require !== undefined ? { require: args.require } : {}),
           ...(args.timeout_seconds !== undefined
             ? { timeoutSeconds: args.timeout_seconds }
             : {}),

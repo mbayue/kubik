@@ -37,7 +37,7 @@ import {
   type ResourceVisibility,
 } from "./ownership";
 import { recordProviderAttemptOutcome } from "./providers";
-import type { ProviderId, SandboxSize } from "./providers/adapter";
+import type { Capability, ProviderId, SandboxSize } from "./providers/adapter";
 import { withCatalogDescriptor } from "./providers/registry";
 import {
   assertWebsiteSizeAllowed,
@@ -45,16 +45,20 @@ import {
   loadWorkspacePolicy,
   normalizePolicyChain,
   sizeUnsupportedError,
+  capabilitiesUnsupportedError,
 } from "./routing";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
+  findCapabilitiesUnsupported,
   findImageUnsupported,
   findSizeUnsupported,
-  isProviderImageSupported,
+  narrowPoolBySizeAndImage,
+  normalizeRequire,
   parseCustomImageRef,
   resolveProviderSizeEntry,
   sameImage,
+  sameRequire,
   sameSize,
   selectCandidates,
   toResources,
@@ -71,6 +75,7 @@ import {
   runtimeValidator,
   sandboxLeaseDocValidator,
   sandboxResourcesValidator,
+  requireValidator,
   sandboxSizeValidator,
   sessionCommandDocValidator,
   sessionCommandModeValidator,
@@ -280,6 +285,7 @@ async function planAndCreateSessionInternal(
     providerId: ProviderId | null;
     size?: SandboxSize;
     image?: string;
+    require?: Capability[];
     policyOverride?: "fastest" | "cheapest" | "failover_chain";
     ttlSeconds?: number;
     byokProviders?: ProviderId[];
@@ -337,6 +343,12 @@ async function planAndCreateSessionInternal(
           throw new ConvexError({
             code: "idempotency_conflict",
             message: `Idempotency key "${trimmedKey}" was already used with a different image`,
+          });
+        }
+        if (!sameRequire(existingSession.require, args.require)) {
+          throw new ConvexError({
+            code: "idempotency_conflict",
+            message: `Idempotency key "${trimmedKey}" was already used with different required capabilities`,
           });
         }
         return {
@@ -416,8 +428,20 @@ async function planAndCreateSessionInternal(
     }
   }
 
-  const imageUnsupported = findImageUnsupported({
+  // Size, image and capability filters combine: each check runs over the Providers
+  // the earlier filters left, so the error names the filter that empties the pool.
+  const sizeUnsupported = findSizeUnsupported({
     pool: eligiblePool,
+    size: args.size,
+    byokProviders: args.byokProviders,
+    pinned: args.providerId,
+  });
+  if (sizeUnsupported) {
+    throw sizeUnsupportedError(sizeUnsupported);
+  }
+
+  const imageUnsupported = findImageUnsupported({
+    pool: narrowPoolBySizeAndImage(eligiblePool, { size: args.size }),
     image: args.image,
     byokProviders: args.byokProviders,
     pinned: args.providerId,
@@ -427,26 +451,18 @@ async function planAndCreateSessionInternal(
     throw imageUnsupportedError(imageUnsupported);
   }
 
-  // Image and size filters combine, so the size check runs over the Providers that take images.
-  const sizePool = args.image
-    ? eligiblePool.filter((p) => isProviderImageSupported(p, args.image))
-    : eligiblePool;
-  const sizeUnsupported = findSizeUnsupported({
-    pool: sizePool,
-    size: args.size,
+  const capabilitiesUnsupported = findCapabilitiesUnsupported({
+    pool: narrowPoolBySizeAndImage(eligiblePool, {
+      size: args.size,
+      image: args.image,
+    }),
+    require: args.require,
     byokProviders: args.byokProviders,
     pinned: args.providerId,
-    detailsPool: eligiblePool,
+    detailsPool: providers,
   });
-  if (sizeUnsupported) {
-    throw sizeUnsupportedError(
-      args.image
-        ? {
-            ...sizeUnsupported,
-            message: `${sizeUnsupported.message} among providers that support custom images`,
-          }
-        : sizeUnsupported,
-    );
+  if (capabilitiesUnsupported) {
+    throw capabilitiesUnsupportedError(capabilitiesUnsupported);
   }
 
   const effectivePolicy: RoutingPolicyConfig = {
@@ -463,6 +479,7 @@ async function planAndCreateSessionInternal(
     pinnedProvider: args.providerId,
     size: args.size,
     image: args.image,
+    require: args.require,
     expectedSeconds: ttlSeconds,
     byokProviders: args.byokProviders,
   });
@@ -519,6 +536,9 @@ async function planAndCreateSessionInternal(
     apiKeyId: args.apiKeyId,
     visibility: args.visibility,
     ...(args.size ? { size: args.size } : {}),
+    ...(normalizeRequire(args.require)
+      ? { require: normalizeRequire(args.require) }
+      : {}),
     ...(args.image ? { image: args.image } : {}),
     resources: primary.resources,
     status: "queued",
@@ -585,6 +605,7 @@ export const internalPlanAndCreateSession = internalMutation({
     providerId: v.optional(v.union(providerIdValidator, v.null())),
     size: v.optional(sandboxSizeValidator),
     image: v.optional(v.string()),
+    require: v.optional(requireValidator),
     policyOverride: v.optional(routingStrategyValidator),
     ttlSeconds: v.optional(v.number()),
     byokProviders: v.optional(v.array(providerIdValidator)),
@@ -613,6 +634,7 @@ export const internalPlanAndCreateSession = internalMutation({
       providerId: args.providerId ?? null,
       size: args.size,
       image: args.image,
+      require: args.require,
       policyOverride: args.policyOverride,
       ttlSeconds: args.ttlSeconds,
       byokProviders: args.byokProviders,

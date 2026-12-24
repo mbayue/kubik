@@ -24,6 +24,7 @@ const EXPECTED_TOOLS = [
   "kubik_kill_session_command",
   "kubik_list_providers",
   "kubik_list_sessions",
+  "kubik_plan",
   "kubik_read_session_file",
   "kubik_renew_session_ttl",
   "kubik_route_preview",
@@ -73,6 +74,12 @@ try {
     arguments: { policy: "cheapest", response_format: "json" },
   });
   assert.ok(!preview.isError, "kubik_route_preview failed");
+
+  const plan = await client.callTool({
+    name: "kubik_plan",
+    arguments: { require: ["background"], response_format: "json" },
+  });
+  assert.ok(!plan.isError, "kubik_plan failed");
 
   // Invalid tool input must be rejected with isError: true
   const invalid = await client.callTool({

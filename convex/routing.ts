@@ -7,7 +7,11 @@ import {
   type MutationCtx,
   type QueryCtx,
 } from "./_generated/server";
-import { readBudgetTrippedInQuery } from "./guardrails";
+import {
+  getSessionMaxTtlSeconds,
+  readBudgetTrippedInQuery,
+  readSessionBudgetTrippedInQuery,
+} from "./guardrails";
 import {
   DEFAULT_WORKSPACE_KEY,
   requireOwnerId,
@@ -19,16 +23,21 @@ import { withCatalogDescriptor } from "./providers/registry";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
+  computePlan,
   computeRoutePreview,
   isProviderSizeSupported,
   requiresByokOnWebsite,
   type RoutingPolicyConfig,
   type RoutingProviderSnapshot,
+  type CapabilitiesUnsupported,
   type ImageUnsupported,
   type SizeUnsupported,
 } from "./routing/engine";
 import {
+  planKindValidator,
+  planResultValidator,
   providerIdValidator,
+  requireValidator,
   routePreviewValidator,
   routingPolicyViewValidator,
   routingStrategyValidator,
@@ -105,6 +114,15 @@ export function sizeUnsupportedError(found: SizeUnsupported) {
 export function imageUnsupportedError(found: ImageUnsupported) {
   return new ConvexError({
     code: "image_unsupported",
+    message: found.message,
+    details: found.details,
+  });
+}
+
+/** Wraps a capability check failure in the 422 `capabilities_unsupported` error. */
+export function capabilitiesUnsupportedError(found: CapabilitiesUnsupported) {
+  return new ConvexError({
+    code: "capabilities_unsupported",
     message: found.message,
     details: found.details,
   });
@@ -351,6 +369,68 @@ export const getRoutePreview = query({
       byokProviders: args.byokProviders,
       dayKey: args.dayKey,
       source: "ui",
+    });
+  },
+});
+
+export const internalGetPlan = internalQuery({
+  args: {
+    workspaceKey: v.optional(v.string()),
+    kind: planKindValidator,
+    pinnedProvider: v.optional(v.union(providerIdValidator, v.null())),
+    raceProviders: v.optional(v.array(providerIdValidator)),
+    policyOverride: v.optional(routingStrategyValidator),
+    size: v.optional(sandboxSizeValidator),
+    image: v.optional(v.string()),
+    require: v.optional(requireValidator),
+    ttlSeconds: v.optional(v.number()),
+    expectedSeconds: v.optional(v.number()),
+    byokProviders: v.optional(v.array(providerIdValidator)),
+    /** Route only to `byokProviders`, as Sessions with BYOK headers or a `sessions:demo` key do. */
+    byokOnly: v.optional(v.boolean()),
+    dayKey: v.optional(v.string()),
+  },
+  returns: planResultValidator,
+  handler: async (ctx, args) => {
+    const workspaceKey = args.workspaceKey ?? DEFAULT_WORKSPACE_KEY;
+    const [providers, storedPolicy, budgetTripped] = await Promise.all([
+      ctx.db
+        .query("providers")
+        .withIndex("by_providerId")
+        .take(20)
+        .then(withCatalogDescriptor),
+      loadWorkspacePolicy(ctx, workspaceKey),
+      args.kind === "session"
+        ? readSessionBudgetTrippedInQuery(ctx, args.dayKey)
+        : readBudgetTrippedInQuery(ctx, args.dayKey),
+    ]);
+    const policy: RoutingPolicyConfig = {
+      strategy:
+        args.policyOverride ?? storedPolicy?.strategy ?? "failover_chain",
+      chain: storedPolicy
+        ? normalizePolicyChain(storedPolicy.chain)
+        : [...DEFAULT_ROUTING_CHAIN],
+      quickFallbackMs:
+        storedPolicy?.quickFallbackMs ?? DEFAULT_QUICK_FALLBACK_MS,
+    };
+    return computePlan({
+      kind: args.kind,
+      providers,
+      policy,
+      pinnedProvider: args.pinnedProvider ?? null,
+      ...(args.kind === "race"
+        ? { raceProviders: args.raceProviders ?? [] }
+        : {}),
+      size: args.size,
+      image: args.image,
+      require: args.require,
+      expectedSeconds: args.expectedSeconds,
+      byokProviders: args.byokProviders,
+      ...(args.kind === "session" && args.byokOnly ? { byokOnly: true } : {}),
+      // Sessions are gated by the Session daily budget; Runs and Races by the Run budget.
+      budgetExhaustedForReal: budgetTripped,
+      ttlSeconds: args.ttlSeconds,
+      maxTtlSeconds: getSessionMaxTtlSeconds(),
     });
   },
 });

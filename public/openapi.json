@@ -1,0 +1,2642 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Kubik HTTP API",
+    "version": "1.0.0",
+    "description": "Route commands to cloud sandboxes across Providers with Routing Policies, failover, Races and stateful Sessions. Guides: https://kubik.my.id/llms.txt"
+  },
+  "servers": [
+    {
+      "url": "https://api.kubik.my.id"
+    }
+  ],
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ],
+  "tags": [
+    {
+      "name": "Routing",
+      "description": "Providers, Route Preview and Plan."
+    },
+    {
+      "name": "Runs",
+      "description": "Ephemeral single-command Runs."
+    },
+    {
+      "name": "Races",
+      "description": "Parallel Provider Races."
+    },
+    {
+      "name": "Sessions",
+      "description": "Stateful sandboxes with files and commands."
+    }
+  ],
+  "paths": {
+    "/v1/providers": {
+      "get": {
+        "operationId": "listProviders",
+        "summary": "List Providers",
+        "description": "Providers with health, default and per-size pricing, size tables, image kind, capabilities and Cooldown state.",
+        "tags": [
+          "Routing"
+        ],
+        "responses": {
+          "200": {
+            "description": "Providers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "providers"
+                  ],
+                  "properties": {
+                    "providers": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ProviderInfo"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/v1/route-preview": {
+      "post": {
+        "operationId": "routePreview",
+        "summary": "Route Preview",
+        "description": "Live forecast of the Provider the active Routing Policy would pick. Does not read require; use /v1/plan for that.",
+        "tags": [
+          "Routing"
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoutePreviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Route Preview.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutePreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/v1/plan": {
+      "post": {
+        "operationId": "plan",
+        "summary": "Plan a Run, Race or Session",
+        "description": "Answers whether a Run, Race or Session can be placed, without creating anything. Returns 200 with ok true or false; only malformed input returns 400. BYOK headers are honored only when kind is session.",
+        "tags": [
+          "Routing"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XKubikDaytonaKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikInstaboxKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikLuxorKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdRegion"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Plan, including when ok is false.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Plan"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/v1/runs": {
+      "post": {
+        "operationId": "createRun",
+        "summary": "Submit a Run",
+        "description": "Requires the runs scope.",
+        "tags": [
+          "Runs"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Run finished within the 45s synchronous wait.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunDetail"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Run accepted and still running.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunSubmitted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/runs/{id}": {
+      "get": {
+        "operationId": "getRun",
+        "summary": "Get a Run",
+        "tags": [
+          "Runs"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Run ID.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "afterSeq",
+            "in": "query",
+            "required": false,
+            "description": "Return only log entries after this sequence number.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Run.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/v1/runs/{id}/kill": {
+      "post": {
+        "operationId": "killRun",
+        "summary": "Kill a Run",
+        "tags": [
+          "Runs"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Run ID.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Kill result (idempotent).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KillResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/v1/races": {
+      "post": {
+        "operationId": "createRace",
+        "summary": "Launch a Race",
+        "description": "Requires the runs scope. Every lane must meet size and require.",
+        "tags": [
+          "Races"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RaceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Race accepted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RaceCreated"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/v1/races/{id}": {
+      "get": {
+        "operationId": "getRace",
+        "summary": "Get a Race",
+        "tags": [
+          "Races"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Race ID.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Race.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RaceDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/v1/sessions": {
+      "post": {
+        "operationId": "createSession",
+        "summary": "Create a Session",
+        "description": "Needs a sessions-scoped key, or a sessions:demo key with BYOK headers.",
+        "tags": [
+          "Sessions"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikDaytonaKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikInstaboxKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikLuxorKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdRegion"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Existing Session returned for a repeated Idempotency-Key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionDetail"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Session created and ready.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      },
+      "get": {
+        "operationId": "listSessions",
+        "summary": "List Sessions",
+        "tags": [
+          "Sessions"
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size (default 25, max 100).",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 25
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Sessions owned by the key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{id}": {
+      "get": {
+        "operationId": "getSession",
+        "summary": "Get a Session",
+        "tags": [
+          "Sessions"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Session ID.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "afterSeq",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "$ref": "#/components/parameters/XKubikDaytonaKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikInstaboxKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikLuxorKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdRegion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{id}/renew": {
+      "post": {
+        "operationId": "renewSession",
+        "summary": "Renew a Session TTL",
+        "tags": [
+          "Sessions"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Session ID.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/XKubikDaytonaKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikInstaboxKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikLuxorKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdRegion"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Renewed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RenewResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{id}/close": {
+      "post": {
+        "operationId": "closeSession",
+        "summary": "Close a Session",
+        "tags": [
+          "Sessions"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Session ID.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/XKubikDaytonaKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikInstaboxKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikLuxorKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdRegion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Closed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KillResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{id}/kill": {
+      "post": {
+        "operationId": "killSession",
+        "summary": "Kill a Session",
+        "tags": [
+          "Sessions"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Session ID.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/XKubikDaytonaKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikInstaboxKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikLuxorKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdRegion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Killed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KillResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{id}/exec": {
+      "post": {
+        "operationId": "execSession",
+        "summary": "Run a foreground command in a Session",
+        "tags": [
+          "Sessions"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Session ID.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/XKubikDaytonaKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikInstaboxKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikLuxorKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdRegion"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExecRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Command result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{id}/commands": {
+      "post": {
+        "operationId": "startSessionCommand",
+        "summary": "Start a detached Session Command",
+        "description": "At most 4 active commands per Session.",
+        "tags": [
+          "Sessions"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Session ID.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikDaytonaKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikInstaboxKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikLuxorKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdRegion"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommandRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Existing command for a repeated Idempotency-Key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionCommandStarted"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Command started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionCommandStarted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{id}/commands/{commandId}": {
+      "get": {
+        "operationId": "getSessionCommand",
+        "summary": "Get a Session Command",
+        "tags": [
+          "Sessions"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Session ID.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "commandId",
+            "in": "path",
+            "required": true,
+            "description": "Session Command ID.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "afterSeq",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "$ref": "#/components/parameters/XKubikDaytonaKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikInstaboxKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikLuxorKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdRegion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Command status and incremental output.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{id}/commands/{commandId}/kill": {
+      "post": {
+        "operationId": "killSessionCommand",
+        "summary": "Kill a Session Command",
+        "tags": [
+          "Sessions"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Session ID.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "commandId",
+            "in": "path",
+            "required": true,
+            "description": "Session Command ID.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/XKubikDaytonaKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikInstaboxKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikLuxorKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdRegion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Killed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KillResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{id}/files": {
+      "put": {
+        "operationId": "uploadSessionFile",
+        "summary": "Upload a file into a Session",
+        "description": "At most 25 MiB.",
+        "tags": [
+          "Sessions"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Session ID.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "description": "Absolute sandbox file path, for example /tmp/a.txt.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/XKubikDaytonaKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikInstaboxKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikLuxorKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdRegion"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      },
+      "get": {
+        "operationId": "downloadSessionFile",
+        "summary": "Download a file from a Session",
+        "description": "At most 25 MiB.",
+        "tags": [
+          "Sessions"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Session ID.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "description": "Absolute sandbox file path, for example /tmp/a.txt.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/XKubikDaytonaKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikInstaboxKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikLuxorKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdRegion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Raw bytes.",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{id}/archive": {
+      "put": {
+        "operationId": "uploadSessionArchive",
+        "summary": "Upload and unpack a .tar.gz into a Session",
+        "description": "At most 25 MiB.",
+        "tags": [
+          "Sessions"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Session ID.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "dir",
+            "in": "query",
+            "required": true,
+            "description": "Absolute sandbox directory, for example /tmp/project.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/XKubikDaytonaKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikInstaboxKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikLuxorKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdRegion"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/gzip": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      },
+      "get": {
+        "operationId": "downloadSessionArchive",
+        "summary": "Download a Session directory as .tar.gz",
+        "description": "At most 25 MiB.",
+        "tags": [
+          "Sessions"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Session ID.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "dir",
+            "in": "query",
+            "required": true,
+            "description": "Absolute sandbox directory, for example /tmp/project.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/XKubikDaytonaKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikInstaboxKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikLuxorKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdRegion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Raw bytes.",
+            "content": {
+              "application/gzip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "BearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Authorization: Bearer kbk_..."
+      }
+    },
+    "parameters": {
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": false,
+        "description": "Retry safely: a repeated key returns the original resource. Reusing a key with a different size or image returns 409 idempotency_conflict.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "XKubikDaytonaKey": {
+        "name": "X-Kubik-Daytona-Key",
+        "in": "header",
+        "required": false,
+        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "XKubikBlaxelKey": {
+        "name": "X-Kubik-Blaxel-Key",
+        "in": "header",
+        "required": false,
+        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "XKubikInstaboxKey": {
+        "name": "X-Kubik-Instabox-Key",
+        "in": "header",
+        "required": false,
+        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "XKubikBoxdKey": {
+        "name": "X-Kubik-Boxd-Key",
+        "in": "header",
+        "required": false,
+        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "XKubikLuxorKey": {
+        "name": "X-Kubik-Luxor-Key",
+        "in": "header",
+        "required": false,
+        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "XKubikBlaxelWorkspace": {
+        "name": "X-Kubik-Blaxel-Workspace",
+        "in": "header",
+        "required": false,
+        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "XKubikBoxdRegion": {
+        "name": "X-Kubik-Boxd-Region",
+        "in": "header",
+        "required": false,
+        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "schema": {
+          "type": "string"
+        }
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "Invalid input (bad_request).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "Missing or invalid Bearer key (unauthorized).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "Missing scope, cross-key access, missing BYOK headers or size_requires_byok (forbidden).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "Not found (not_found).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "conflict or idempotency_conflict.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "PayloadTooLarge": {
+        "description": "Upload exceeds 25 MiB (payload_too_large).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Unprocessable": {
+        "description": "no_provider, size_unsupported, image_unsupported, capabilities_unsupported or provider_setup_error.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "RateLimited": {
+        "description": "rate_limited, concurrency_limit or budget_exceeded; inspect details.retryAfterMs.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Unavailable": {
+        "description": "all_providers_failed after failover.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Timeout": {
+        "description": "timeout.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "ProviderId": {
+        "type": "string",
+        "enum": [
+          "daytona",
+          "blaxel",
+          "instabox",
+          "boxd",
+          "luxor"
+        ]
+      },
+      "SandboxSize": {
+        "type": "string",
+        "enum": [
+          "small",
+          "medium",
+          "large",
+          "xlarge"
+        ],
+        "description": "Minimum Sandbox Size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16)."
+      },
+      "Capability": {
+        "type": "string",
+        "enum": [
+          "ports",
+          "pause",
+          "background",
+          "gpu",
+          "fault-injection",
+          "custom-image"
+        ],
+        "description": "A feature every routed Provider must offer. custom-image matches Providers with image kind oci."
+      },
+      "RoutingPolicy": {
+        "type": "string",
+        "enum": [
+          "fastest",
+          "cheapest",
+          "failover_chain"
+        ]
+      },
+      "Runtime": {
+        "type": "string",
+        "enum": [
+          "bash",
+          "python",
+          "node"
+        ]
+      },
+      "Visibility": {
+        "type": "string",
+        "enum": [
+          "private",
+          "public"
+        ]
+      },
+      "Require": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/Capability"
+        },
+        "description": "Capabilities every routed Provider must offer. Unknown values return 400 bad_request; no qualifying Provider returns 422 capabilities_unsupported."
+      },
+      "Error": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": [
+              "code",
+              "message",
+              "retryable"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "example": "bad_request"
+              },
+              "message": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              },
+              "details": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "Structured facts for the code, for example { size, providers } for size_unsupported or { require, providers } for capabilities_unsupported."
+              }
+            }
+          }
+        }
+      },
+      "SizeUnsupportedDetails": {
+        "type": "object",
+        "required": [
+          "size",
+          "providers"
+        ],
+        "properties": {
+          "size": {
+            "$ref": "#/components/schemas/SandboxSize"
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "sizes"
+              ],
+              "properties": {
+                "id": {
+                  "$ref": "#/components/schemas/ProviderId"
+                },
+                "sizes": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SandboxSize"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "ImageUnsupportedDetails": {
+        "type": "object",
+        "required": [
+          "image",
+          "providers"
+        ],
+        "properties": {
+          "image": {
+            "type": "string"
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderId"
+            }
+          }
+        }
+      },
+      "CapabilitiesUnsupportedDetails": {
+        "type": "object",
+        "required": [
+          "require",
+          "providers"
+        ],
+        "properties": {
+          "require": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Capability"
+            }
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "capabilities"
+              ],
+              "properties": {
+                "id": {
+                  "$ref": "#/components/schemas/ProviderId"
+                },
+                "capabilities": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Capability"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "Resources": {
+        "type": "object",
+        "required": [
+          "vcpu",
+          "memoryGb"
+        ],
+        "properties": {
+          "vcpu": {
+            "type": "number"
+          },
+          "memoryGb": {
+            "type": "number"
+          }
+        }
+      },
+      "RouteCandidate": {
+        "type": "object",
+        "required": [
+          "providerId",
+          "providerName",
+          "estimatedCostUsd",
+          "expectedBootMs",
+          "expectedTotalMs"
+        ],
+        "properties": {
+          "providerId": {
+            "$ref": "#/components/schemas/ProviderId"
+          },
+          "providerName": {
+            "type": "string"
+          },
+          "estimatedCostUsd": {
+            "type": "number"
+          },
+          "expectedBootMs": {
+            "type": "number"
+          },
+          "expectedTotalMs": {
+            "type": "number"
+          },
+          "resources": {
+            "$ref": "#/components/schemas/Resources"
+          }
+        }
+      },
+      "RoutePreviewRequest": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProviderId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "policy": {
+            "$ref": "#/components/schemas/RoutingPolicy"
+          },
+          "size": {
+            "$ref": "#/components/schemas/SandboxSize"
+          },
+          "expectedSeconds": {
+            "type": "number"
+          }
+        }
+      },
+      "RoutePreview": {
+        "type": "object",
+        "required": [
+          "providerId",
+          "providerName",
+          "strategy",
+          "estimatedCostUsd",
+          "expectedBootMs",
+          "expectedTotalMs",
+          "quickFallbackMs",
+          "candidates",
+          "reason"
+        ],
+        "properties": {
+          "providerId": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProviderId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "providerName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "strategy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RoutingPolicy"
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "pinned"
+                ]
+              }
+            ]
+          },
+          "size": {
+            "$ref": "#/components/schemas/SandboxSize"
+          },
+          "resources": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Resources"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "estimatedCostUsd": {
+            "type": "number"
+          },
+          "expectedBootMs": {
+            "type": "number"
+          },
+          "expectedTotalMs": {
+            "type": "number"
+          },
+          "quickFallbackMs": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "candidates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RouteCandidate"
+            }
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "PlanRequest": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "run",
+              "race",
+              "session"
+            ],
+            "default": "run"
+          },
+          "provider": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProviderId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderId"
+            },
+            "minItems": 2,
+            "maxItems": 4,
+            "description": "Race lanes. Required when kind is race."
+          },
+          "policy": {
+            "$ref": "#/components/schemas/RoutingPolicy"
+          },
+          "size": {
+            "$ref": "#/components/schemas/SandboxSize"
+          },
+          "require": {
+            "$ref": "#/components/schemas/Require"
+          },
+          "image": {
+            "type": "string",
+            "description": "Custom Image. Only for kind session: a pinned public OCI reference (explicit non-latest tag or @sha256 digest)."
+          },
+          "ttlSeconds": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "Requested Session TTL. Only for kind session."
+          },
+          "expectedSeconds": {
+            "type": "number"
+          }
+        }
+      },
+      "PlanWalkEntry": {
+        "type": "object",
+        "required": [
+          "providerId",
+          "providerName",
+          "verdict"
+        ],
+        "properties": {
+          "providerId": {
+            "$ref": "#/components/schemas/ProviderId"
+          },
+          "providerName": {
+            "type": "string"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "eligible",
+              "skipped"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "unconfigured",
+              "budget_exceeded",
+              "not_pinned",
+              "not_in_race",
+              "byok_required",
+              "size_unsupported",
+              "image_unsupported",
+              "capabilities_unsupported",
+              "cooldown",
+              "not_in_chain"
+            ]
+          },
+          "details": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "Plan": {
+        "type": "object",
+        "required": [
+          "ok",
+          "reason",
+          "message",
+          "kind",
+          "strategy",
+          "placement",
+          "fallbacks",
+          "estimatedCostUsd",
+          "quickFallbackMs",
+          "walk"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "no_provider",
+              "budget_exceeded",
+              "size_unsupported",
+              "image_unsupported",
+              "capabilities_unsupported",
+              "ttl_unsupported",
+              "byok_required",
+              "all_in_cooldown"
+            ],
+            "description": "ok, or the same code the matching create would return as a 422. ttl_unsupported, all_in_cooldown and byok_required are plan-only: a create clamps the TTL, ignores Cooldown for a pinned Provider and answers 403 forbidden without BYOK."
+          },
+          "message": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "run",
+              "race",
+              "session"
+            ]
+          },
+          "strategy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RoutingPolicy"
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "pinned",
+                  "race"
+                ]
+              }
+            ]
+          },
+          "placement": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RouteCandidate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fallbacks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RouteCandidate"
+            }
+          },
+          "estimatedCostUsd": {
+            "type": "number"
+          },
+          "quickFallbackMs": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "walk": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlanWalkEntry"
+            }
+          },
+          "details": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Structured facts for a failed plan, matching the 422 error details."
+          }
+        }
+      },
+      "ProviderInfo": {
+        "type": "object",
+        "description": "A Provider with status, default and per-size pricing, size table, image kind, capabilities, median latencies and Cooldown state.",
+        "properties": {
+          "providerId": {
+            "$ref": "#/components/schemas/ProviderId"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "healthy",
+              "degraded",
+              "cooldown",
+              "unconfigured"
+            ]
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Capability"
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "RunRequest": {
+        "type": "object",
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "string",
+            "minLength": 1
+          },
+          "runtime": {
+            "$ref": "#/components/schemas/Runtime"
+          },
+          "provider": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProviderId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "policy": {
+            "$ref": "#/components/schemas/RoutingPolicy"
+          },
+          "size": {
+            "$ref": "#/components/schemas/SandboxSize"
+          },
+          "require": {
+            "$ref": "#/components/schemas/Require"
+          },
+          "timeoutSeconds": {
+            "type": "number"
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/Visibility"
+          },
+          "wait": {
+            "type": "boolean",
+            "default": true,
+            "description": "When true, polls up to 45s and returns 200 if the Run finished, otherwise 202 with { runId, status }."
+          }
+        }
+      },
+      "RunSubmitted": {
+        "type": "object",
+        "required": [
+          "runId",
+          "status"
+        ],
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "deduplicated": {
+            "type": "boolean"
+          }
+        }
+      },
+      "RunDetail": {
+        "type": "object",
+        "description": "Run record with Attempts, Sandbox Leases and ordered logs.",
+        "properties": {
+          "run": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "attempts": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "logs": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "leases": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "nextAfterSeq": {
+            "type": "number"
+          }
+        },
+        "additionalProperties": true
+      },
+      "KillResult": {
+        "type": "object",
+        "description": "Result of a kill or close request.",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "alreadyTerminal": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "RaceRequest": {
+        "type": "object",
+        "required": [
+          "command",
+          "providers"
+        ],
+        "properties": {
+          "command": {
+            "type": "string",
+            "minLength": 1
+          },
+          "runtime": {
+            "$ref": "#/components/schemas/Runtime"
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderId"
+            },
+            "minItems": 2,
+            "maxItems": 4
+          },
+          "size": {
+            "$ref": "#/components/schemas/SandboxSize"
+          },
+          "require": {
+            "$ref": "#/components/schemas/Require"
+          },
+          "presetId": {
+            "type": "string"
+          },
+          "timeoutSeconds": {
+            "type": "number"
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/Visibility"
+          }
+        }
+      },
+      "RaceCreated": {
+        "type": "object",
+        "required": [
+          "raceId",
+          "runIds"
+        ],
+        "properties": {
+          "raceId": {
+            "type": "string"
+          },
+          "runIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "deduplicated": {
+            "type": "boolean"
+          }
+        }
+      },
+      "RaceDetail": {
+        "type": "object",
+        "description": "Race record with per-Provider lanes and the fastest and cheapest winners.",
+        "properties": {},
+        "additionalProperties": true
+      },
+      "SessionRequest": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProviderId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "policy": {
+            "$ref": "#/components/schemas/RoutingPolicy"
+          },
+          "size": {
+            "$ref": "#/components/schemas/SandboxSize"
+          },
+          "image": {
+            "type": "string",
+            "maxLength": 512,
+            "description": "Custom Image: a pinned public OCI reference. Needs a sessions-scoped key or BYOK headers; only oci Providers can serve it."
+          },
+          "require": {
+            "$ref": "#/components/schemas/Require"
+          },
+          "ttlSeconds": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/Visibility"
+          }
+        }
+      },
+      "SessionDetail": {
+        "type": "object",
+        "description": "Session record with Session Commands, Sandbox Leases and ordered logs.",
+        "properties": {
+          "session": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "commands": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "logs": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "leases": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "nextAfterSeq": {
+            "type": "number"
+          }
+        },
+        "additionalProperties": true
+      },
+      "SessionList": {
+        "type": "object",
+        "description": "The caller's Sessions.",
+        "properties": {
+          "sessions": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "RenewRequest": {
+        "type": "object",
+        "required": [
+          "ttlSeconds"
+        ],
+        "properties": {
+          "ttlSeconds": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          }
+        }
+      },
+      "RenewResult": {
+        "type": "object",
+        "description": "The renewed TTL and deadline.",
+        "properties": {},
+        "additionalProperties": true
+      },
+      "ExecRequest": {
+        "type": "object",
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "string",
+            "minLength": 1
+          },
+          "runtime": {
+            "$ref": "#/components/schemas/Runtime"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "timeoutSeconds": {
+            "type": "number",
+            "description": "Foreground limit, at most 300 seconds."
+          }
+        }
+      },
+      "ExecResult": {
+        "type": "object",
+        "description": "Foreground command result with stdout and stderr.",
+        "properties": {},
+        "additionalProperties": true
+      },
+      "CommandRequest": {
+        "type": "object",
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "string",
+            "minLength": 1
+          },
+          "runtime": {
+            "$ref": "#/components/schemas/Runtime"
+          },
+          "cwd": {
+            "type": "string"
+          }
+        }
+      },
+      "SessionCommandStarted": {
+        "type": "object",
+        "required": [
+          "commandId",
+          "commandNumber",
+          "status",
+          "deduplicated"
+        ],
+        "properties": {
+          "commandId": {
+            "type": "string"
+          },
+          "commandNumber": {
+            "type": "number"
+          },
+          "status": {
+            "type": "string"
+          },
+          "deduplicated": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CommandDetail": {
+        "type": "object",
+        "description": "Detached Session Command with status, exit code and incremental output.",
+        "properties": {},
+        "additionalProperties": true
+      }
+    }
+  }
+}

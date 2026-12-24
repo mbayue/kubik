@@ -6,6 +6,8 @@ import {
   type CloseAllResult,
   type KillRunResult,
   type KubikClient,
+  type Plan,
+  type PlanOptions,
   type ProviderInfo,
   type RaceCreated,
   type RaceDetail,
@@ -212,6 +214,7 @@ export function makeSessionDetail(
 export interface MockKubikOverrides {
   providers?: (opts?: { signal?: AbortSignal }) => Promise<ProviderInfo[]>;
   routePreview?: (opts?: RoutePreviewOptions) => Promise<RoutePreview>;
+  plan?: (opts?: PlanOptions) => Promise<Plan>;
   run?: (opts: RunOptions) => Promise<RunSubmitted | RunDetail>;
   getRun?: (
     runId: string,
@@ -288,6 +291,10 @@ export interface MockKubikOverrides {
 }
 
 /** Build a lightweight mocked `KubikClient` for deterministic unit and MCP integration tests. */
+function mockProviderName(providerId: string): string {
+  return PROVIDER_CATALOG.find((d) => d.id === providerId)?.name ?? providerId;
+}
+
 export function makeMockKubikClient(
   overrides: MockKubikOverrides = {},
 ): KubikClient {
@@ -586,6 +593,43 @@ export function makeMockKubikClient(
               },
             ],
             reason: "Lowest rolling median boot + exec",
+          },
+    plan: async (opts) =>
+      overrides.plan
+        ? await overrides.plan(opts)
+        : {
+            ok: true,
+            reason: "ok",
+            message: "Lowest rolling latency",
+            kind: opts?.kind ?? "run",
+            strategy:
+              opts?.kind === "race"
+                ? "race"
+                : opts?.provider
+                  ? "pinned"
+                  : (opts?.policy ?? "fastest"),
+            placement: {
+              providerId: opts?.provider ?? "daytona",
+              providerName: opts?.provider
+                ? mockProviderName(opts.provider)
+                : "Daytona",
+              estimatedCostUsd: 0.0005,
+              expectedBootMs: 420,
+              expectedTotalMs: 505,
+              resources: { vcpu: 1, memoryGb: 1 },
+            },
+            fallbacks: [],
+            estimatedCostUsd: 0.0005,
+            quickFallbackMs: null,
+            walk: [
+              {
+                providerId: opts?.provider ?? "daytona",
+                providerName: opts?.provider
+                  ? mockProviderName(opts.provider)
+                  : "Daytona",
+                verdict: "eligible",
+              },
+            ],
           },
     run: runFn,
     getRun: async (runId, opts) =>

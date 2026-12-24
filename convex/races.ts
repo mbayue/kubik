@@ -25,17 +25,23 @@ import {
   toPublicRun,
   type ResourceVisibility,
 } from "./ownership";
-import type { ProviderId, SandboxSize } from "./providers/adapter";
+import type { Capability, ProviderId, SandboxSize } from "./providers/adapter";
+import { withCatalogDescriptor } from "./providers/registry";
 import {
   assertWebsiteSizeAllowed,
   sizeUnsupportedError,
+  capabilitiesUnsupportedError,
   upsertWorkspacePolicy,
 } from "./routing";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
+  findCapabilitiesUnsupported,
   findSizeUnsupported,
+  narrowPoolBySizeAndImage,
+  normalizeRequire,
   resolveProviderSizeEntry,
+  sameRequire,
   sameSize,
   toResources,
 } from "./routing/engine";
@@ -48,6 +54,7 @@ import {
   routingPolicyViewValidator,
   routingStrategyValidator,
   runtimeValidator,
+  requireValidator,
   sandboxSizeValidator,
 } from "./validators";
 
@@ -119,6 +126,7 @@ async function submitRaceCore(
     command: string;
     runtime: "bash" | "python" | "node";
     size?: SandboxSize;
+    require?: Capability[];
     providerIds: ProviderId[];
     presetId?: string | null;
     timeoutSeconds?: number;
@@ -151,6 +159,7 @@ async function submitRaceCore(
     .query("providers")
     .withIndex("by_providerId")
     .take(20);
+  const catalogProviders = withCatalogDescriptor(seededProviders);
   const byId = new Map(seededProviders.map((p) => [p.providerId, p]));
 
   const laneProviders = uniqueProviders.map((providerId) => {
@@ -185,6 +194,16 @@ async function submitRaceCore(
   if (unsupportedLane) {
     throw sizeUnsupportedError(unsupportedLane);
   }
+  // Size and capability filters combine, so capabilities are checked over the Providers that take the size.
+  const unsupportedCapabilityLane = findCapabilitiesUnsupported({
+    pool: narrowPoolBySizeAndImage(catalogProviders, { size: args.size }),
+    require: args.require,
+    pinned: uniqueProviders,
+    detailsPool: catalogProviders,
+  });
+  if (unsupportedCapabilityLane) {
+    throw capabilitiesUnsupportedError(unsupportedCapabilityLane);
+  }
 
   const now = Date.now();
   const realCount = uniqueProviders.filter((id) => isRealProvider(id)).length;
@@ -198,6 +217,9 @@ async function submitRaceCore(
   }
 
   const timeoutMs = clampTimeoutSeconds(args.timeoutSeconds) * 1000;
+  const requireField = normalizeRequire(args.require)
+    ? { require: normalizeRequire(args.require) }
+    : {};
   const raceId = await ctx.db.insert("races", {
     source: args.source,
     ...(args.ownerId ? { ownerId: args.ownerId } : {}),
@@ -206,6 +228,7 @@ async function submitRaceCore(
     command,
     runtime: args.runtime,
     ...(args.size ? { size: args.size } : {}),
+    ...requireField,
     presetId: args.presetId ?? null,
     providerIds: uniqueProviders,
     runIds: [],
@@ -226,6 +249,7 @@ async function submitRaceCore(
       command,
       runtime: args.runtime,
       ...(args.size ? { size: args.size } : {}),
+      ...requireField,
       ...(sizeEntry ? { resources: toResources(sizeEntry) } : {}),
       policyUsed: "race",
       pinnedProvider: providerId,
@@ -348,6 +372,7 @@ export const internalSubmitSdkRace = internalMutation({
     command: v.string(),
     runtime: runtimeValidator,
     size: v.optional(sandboxSizeValidator),
+    require: v.optional(requireValidator),
     providerIds: v.array(providerIdValidator),
     presetId: v.optional(v.union(v.string(), v.null())),
     timeoutSeconds: v.optional(v.number()),
@@ -384,6 +409,12 @@ export const internalSubmitSdkRace = internalMutation({
               message: `Idempotency key "${trimmedKey}" was already used with a different size`,
             });
           }
+          if (!sameRequire(existingRace.require, args.require)) {
+            throw new ConvexError({
+              code: "idempotency_conflict",
+              message: `Idempotency key "${trimmedKey}" was already used with different required capabilities`,
+            });
+          }
           return {
             raceId: existingRaceId,
             runIds: existingRace.runIds,
@@ -401,6 +432,7 @@ export const internalSubmitSdkRace = internalMutation({
       command: args.command,
       runtime: args.runtime,
       size: args.size,
+      require: args.require,
       providerIds: args.providerIds,
       presetId: args.presetId,
       timeoutSeconds: args.timeoutSeconds,

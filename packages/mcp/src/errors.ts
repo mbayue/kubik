@@ -70,6 +70,37 @@ export function formatToolError(
           ? ` (oci Providers: ${providers.join(", ")})`
           : " (no oci Providers are configured)";
       message = `Custom Image unsupported: ${base}${supportedSuffix}. Only oci Providers can boot a custom image; call kubik_list_providers to see each Provider's image kind.`;
+    } else if (error.code === "capabilities_unsupported") {
+      const required = Array.isArray(error.details?.require)
+        ? (error.details.require as unknown[]).filter(
+            (item): item is string => typeof item === "string",
+          )
+        : [];
+      const providers = Array.isArray(error.details?.providers)
+        ? (
+            error.details.providers as Array<{
+              id?: unknown;
+              capabilities?: unknown;
+            }>
+          )
+            .filter(
+              (item): item is { id: string; capabilities?: unknown } =>
+                typeof item?.id === "string",
+            )
+            .map((item) => {
+              const capabilities = Array.isArray(item.capabilities)
+                ? item.capabilities.filter(
+                    (c): c is string => typeof c === "string",
+                  )
+                : [];
+              return `${item.id}=[${capabilities.join(", ") || "none"}]`;
+            })
+        : [];
+      const requiredSuffix =
+        required.length > 0 ? ` (required: ${required.join(", ")})` : "";
+      const offeredSuffix =
+        providers.length > 0 ? ` (offered: ${providers.join("; ")})` : "";
+      message = `Capabilities unsupported: ${base}${requiredSuffix}${offeredSuffix}. Remove a required capability, or call kubik_plan or kubik_list_providers to see which Providers offer it.`;
     } else if (
       error.code === "no_eligible_provider" ||
       error.code === "no_provider" ||

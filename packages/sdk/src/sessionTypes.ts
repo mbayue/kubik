@@ -1,4 +1,5 @@
 import type {
+  Capability,
   FailureClass,
   LogStream,
   ProviderId,
@@ -56,6 +57,8 @@ export interface SessionInfo {
   source: RunSource;
   visibility?: ResourceVisibility;
   size?: SandboxSize;
+  /** Capabilities every routed Provider had to offer. */
+  require?: Capability[];
   /** Custom Image the Session booted from, when one was requested. */
   image?: string;
   resources?: SandboxResources;
@@ -200,6 +203,8 @@ export interface SessionCreateOptions {
   size?: SandboxSize;
   /** Pinned public OCI reference (explicit non-latest tag or @sha256 digest). */
   image?: string;
+  /** Capabilities every routed Provider must offer. */
+  require?: Capability[];
   ttlSeconds?: number;
   visibility?: ResourceVisibility;
   idempotencyKey?: string;

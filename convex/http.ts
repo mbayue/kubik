@@ -11,6 +11,7 @@ import {
 } from "./guardrails";
 import {
   SANDBOX_SIZES,
+  type Capability,
   type ProviderCredentials,
   type ProviderId,
   type SandboxSize,
@@ -18,7 +19,10 @@ import {
 import { withCatalogDescriptor } from "./providers/registry";
 import { collectServerSecrets } from "./providers/sentry";
 import { storeRelayBlob } from "./relayStorage";
-import { parseCustomImageRef } from "./routing/engine";
+import {
+  parseCustomImageRef,
+  parseRequiredCapabilities,
+} from "./routing/engine";
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -44,9 +48,24 @@ function safeDecodePathSegment(raw: string): string | null {
   }
 }
 
+const MAX_DESCRIBED_VALUE_LENGTH = 64;
+const DESCRIBE_BEARER_PATTERN = /Bearer\s+[A-Za-z0-9._~+/=-]+/gi;
+const DESCRIBE_KEY_PREFIX_PATTERN =
+  /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,})/g;
+// eslint-disable-next-line no-control-regex
+const DESCRIBE_CONTROL_PATTERN = /[\u0000-\u001f\u007f-\u009f]/g;
+
+/** Echoes a rejected request value in a 400 message: redacted, control characters removed, at most 64 characters. */
 function describeInvalid(value: unknown): string {
-  if (typeof value === "string") return value;
-  return JSON.stringify(value) ?? typeof value;
+  const raw =
+    typeof value === "string" ? value : (JSON.stringify(value) ?? typeof value);
+  const scrubbed = raw
+    .replace(DESCRIBE_BEARER_PATTERN, "Bearer [REDACTED]")
+    .replace(DESCRIBE_KEY_PREFIX_PATTERN, "[REDACTED]")
+    .replace(DESCRIBE_CONTROL_PATTERN, " ");
+  return scrubbed.length > MAX_DESCRIBED_VALUE_LENGTH
+    ? `${scrubbed.slice(0, MAX_DESCRIBED_VALUE_LENGTH - 3)}...`
+    : scrubbed;
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -198,6 +217,8 @@ function mapConvexErrorToResponse(err: unknown): Response {
     case "size_unsupported":
       return errorResponse(422, code, message, false, details);
     case "image_unsupported":
+      return errorResponse(422, code, message, false, details);
+    case "capabilities_unsupported":
       return errorResponse(422, code, message, false, details);
     case "concurrency_limit":
       return errorResponse(
@@ -540,6 +561,22 @@ function parseOptionalSize(
   return { ok: true, value: value as SandboxSize };
 }
 
+function parseOptionalRequire(
+  value: unknown,
+): { ok: true; value?: Capability[] } | { ok: false; response: Response } {
+  const parsed = parseRequiredCapabilities(value);
+  if (!parsed.ok) {
+    return {
+      ok: false,
+      response: errorResponse(400, "bad_request", parsed.message, false),
+    };
+  }
+  return {
+    ok: true,
+    ...(parsed.value.length > 0 ? { value: parsed.value } : {}),
+  };
+}
+
 function parseOptionalImage(
   value: unknown,
 ): { ok: true; value?: string } | { ok: false; response: Response } {
@@ -615,6 +652,7 @@ const http = httpRouter();
 for (const staticPath of [
   "/v1/providers",
   "/v1/route-preview",
+  "/v1/plan",
   "/v1/runs",
   "/v1/races",
   "/v1/sessions",
@@ -730,6 +768,193 @@ http.route({
   }),
 });
 
+const VALID_PLAN_KINDS = new Set(["run", "race", "session"]);
+
+http.route({
+  path: "/v1/plan",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    try {
+      const auth = await authenticateBearerKey(ctx, request);
+      if (!auth.ok) return auth.response;
+
+      const bodyRes = await parseJsonObjectOptional(request);
+      if (!bodyRes.ok) return bodyRes.response;
+      const body = bodyRes.data;
+
+      const kindRaw = body.kind ?? "run";
+      if (typeof kindRaw !== "string" || !VALID_PLAN_KINDS.has(kindRaw)) {
+        return errorResponse(
+          400,
+          "bad_request",
+          `Invalid kind "${describeInvalid(kindRaw)}". Expected one of: run, race, session`,
+          false,
+        );
+      }
+      const kind = kindRaw as "run" | "race" | "session";
+      if (kind === "session" && !hasAnySessionScope(auth)) {
+        return errorResponse(
+          403,
+          "forbidden",
+          'API key lacks "sessions" or "sessions:demo" scope',
+          false,
+        );
+      }
+
+      let pinnedProvider: ProviderId | null | undefined;
+      if (body.provider !== undefined && body.provider !== null) {
+        if (
+          typeof body.provider !== "string" ||
+          !VALID_PROVIDERS.has(body.provider as ProviderId)
+        ) {
+          return errorResponse(
+            400,
+            "bad_request",
+            `Invalid provider "${describeInvalid(body.provider)}"`,
+            false,
+          );
+        }
+        pinnedProvider = body.provider as ProviderId;
+      } else if (body.provider === null) {
+        pinnedProvider = null;
+      }
+
+      let raceProviders: ProviderId[] | undefined;
+      if (kind === "race") {
+        if (!Array.isArray(body.providers)) {
+          return errorResponse(
+            400,
+            "bad_request",
+            "providers must be an array of 2 to 4 provider IDs when kind is race",
+            false,
+          );
+        }
+        raceProviders = [];
+        for (const item of body.providers) {
+          if (
+            typeof item !== "string" ||
+            !VALID_PROVIDERS.has(item as ProviderId)
+          ) {
+            return errorResponse(
+              400,
+              "bad_request",
+              `Invalid provider "${describeInvalid(item)}"`,
+              false,
+            );
+          }
+          if (raceProviders.includes(item as ProviderId)) {
+            return errorResponse(
+              400,
+              "bad_request",
+              `Duplicate provider "${item}" in providers; a race needs 2 to 4 distinct provider IDs`,
+              false,
+            );
+          }
+          raceProviders.push(item as ProviderId);
+        }
+        if (raceProviders.length < 2 || raceProviders.length > 4) {
+          return errorResponse(
+            400,
+            "bad_request",
+            "providers must be an array of 2 to 4 distinct provider IDs when kind is race",
+            false,
+          );
+        }
+      }
+
+      let policyOverride: "fastest" | "cheapest" | "failover_chain" | undefined;
+      if (body.policy !== undefined && body.policy !== null) {
+        if (
+          typeof body.policy !== "string" ||
+          !VALID_STRATEGIES.has(body.policy)
+        ) {
+          return errorResponse(
+            400,
+            "bad_request",
+            `Invalid routing policy "${describeInvalid(body.policy)}"`,
+            false,
+          );
+        }
+        policyOverride = body.policy as
+          "fastest" | "cheapest" | "failover_chain";
+      }
+
+      const sizeRes = parseOptionalSize(body.size);
+      if (!sizeRes.ok) return sizeRes.response;
+
+      const imageRes = parseOptionalImage(body.image);
+      if (!imageRes.ok) return imageRes.response;
+      if (imageRes.value !== undefined && kind !== "session") {
+        return errorResponse(
+          400,
+          "bad_request",
+          "image is only supported when kind is session",
+          false,
+        );
+      }
+
+      const requireRes = parseOptionalRequire(body.require);
+      if (!requireRes.ok) return requireRes.response;
+
+      const readFiniteNumber = (value: unknown): number | undefined =>
+        typeof value === "number" && Number.isFinite(value) ? value : undefined;
+      const expectedSeconds = readFiniteNumber(body.expectedSeconds);
+      const ttlSeconds = readFiniteNumber(body.ttlSeconds);
+      if (
+        body.ttlSeconds !== undefined &&
+        body.ttlSeconds !== null &&
+        (ttlSeconds === undefined || ttlSeconds <= 0)
+      ) {
+        return errorResponse(
+          400,
+          "bad_request",
+          "ttlSeconds must be a positive finite number",
+          false,
+        );
+      }
+
+      // BYOK headers and the key scope shape routing only for Sessions, matching POST /v1/sessions.
+      let byokProviders: ProviderId[] | undefined;
+      let byokOnly = false;
+      if (kind === "session") {
+        const byok = extractByokHeaders(request);
+        if (byok.hasAnyHeader && byok.byokProviders.length === 0) {
+          return errorResponse(
+            400,
+            "bad_request",
+            "Stateless BYOK headers were supplied but incomplete (e.g., Blaxel requires both X-Kubik-Blaxel-Key and X-Kubik-Blaxel-Workspace).",
+            false,
+          );
+        }
+        const useByok = byok.byokProviders.length > 0;
+        // A BYOK request, or a sessions:demo key without BYOK, routes only to BYOK Providers.
+        byokOnly = useByok || !hasScope(auth, "sessions");
+        byokProviders = useByok ? byok.byokProviders : [];
+      }
+
+      const dayKey = new Date().toISOString().slice(0, 10);
+      const result = await ctx.runQuery(internal.routing.internalGetPlan, {
+        workspaceKey: auth.ownerId,
+        kind,
+        pinnedProvider,
+        ...(raceProviders ? { raceProviders } : {}),
+        policyOverride,
+        size: sizeRes.value,
+        ...(imageRes.value !== undefined ? { image: imageRes.value } : {}),
+        ...(requireRes.value ? { require: requireRes.value } : {}),
+        ttlSeconds,
+        expectedSeconds,
+        byokProviders,
+        ...(byokOnly ? { byokOnly: true } : {}),
+        dayKey,
+      });
+      return jsonResponse(result, 200);
+    } catch (err) {
+      return mapConvexErrorToResponse(err);
+    }
+  }),
+});
+
 http.route({
   path: "/v1/runs",
   method: "POST",
@@ -808,6 +1033,9 @@ http.route({
       const sizeRes = parseOptionalSize(body.size);
       if (!sizeRes.ok) return sizeRes.response;
 
+      const requireRes = parseOptionalRequire(body.require);
+      if (!requireRes.ok) return requireRes.response;
+
       const timeoutSeconds =
         typeof body.timeoutSeconds === "number" &&
         Number.isFinite(body.timeoutSeconds)
@@ -829,6 +1057,7 @@ http.route({
           providerId: pinnedProvider,
           policyOverride,
           size: sizeRes.value,
+          ...(requireRes.value ? { require: requireRes.value } : {}),
           timeoutSeconds,
         },
       );
@@ -1051,6 +1280,9 @@ http.route({
       const sizeRes = parseOptionalSize(body.size);
       if (!sizeRes.ok) return sizeRes.response;
 
+      const requireRes = parseOptionalRequire(body.require);
+      if (!requireRes.ok) return requireRes.response;
+
       const presetId =
         typeof body.presetId === "string" ? body.presetId : undefined;
       const timeoutSeconds =
@@ -1071,6 +1303,7 @@ http.route({
           command: body.command,
           runtime: runtimeRaw as "bash" | "python" | "node",
           size: sizeRes.value,
+          ...(requireRes.value ? { require: requireRes.value } : {}),
           providerIds,
           presetId,
           timeoutSeconds,
@@ -1215,6 +1448,9 @@ http.route({
       const imageRes = parseOptionalImage(body.image);
       if (!imageRes.ok) return imageRes.response;
 
+      const requireRes = parseOptionalRequire(body.require);
+      if (!requireRes.ok) return requireRes.response;
+
       const byok = extractByokHeaders(request);
       if (byok.hasAnyHeader && byok.byokProviders.length === 0) {
         return errorResponse(
@@ -1260,6 +1496,7 @@ http.route({
           policyOverride,
           size: sizeRes.value,
           ...(imageRes.value !== undefined ? { image: imageRes.value } : {}),
+          ...(requireRes.value ? { require: requireRes.value } : {}),
           ttlSeconds,
           byokProviders: useByok ? byok.byokProviders : undefined,
           isByok: useByok,

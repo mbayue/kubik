@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { internal } from "./_generated/api";
-import type { ProviderId } from "./providers/adapter";
+import type { Capability, ProviderId } from "./providers/adapter";
 import {
   PROVIDER_CATALOG,
   resetProviderRegistryForTests,
@@ -33,7 +33,7 @@ async function patchProviderRow(
     billingModel?: "allocated" | "active-cpu";
     defaultVcpu?: number;
     defaultMemoryGb?: number;
-    capabilities?: string[];
+    capabilities?: Capability[];
     medianBootMs?: number;
   },
 ) {
