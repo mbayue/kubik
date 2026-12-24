@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 import actionRetrierTest from "@convex-dev/action-retrier/test";
+import cascadeDeleteTest from "@convex-dev/cascade-delete/test";
 import rateLimiterTest from "@convex-dev/rate-limiter/test";
 import shardedCounterTest from "@convex-dev/sharded-counter/test";
 import { convexTest } from "convex-test";
@@ -34,6 +35,7 @@ export function createKubikConvexTest() {
   actionRetrierTest.register(t);
   rateLimiterTest.register(t);
   shardedCounterTest.register(t);
+  cascadeDeleteTest.register(t);
   return t;
 }
 

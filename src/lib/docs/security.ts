@@ -251,6 +251,12 @@ export function getSecurityDocPage(): DocPage {
                 "Optional",
                 "Overrides the shared Run Explanations USD cap (default 2.00)",
               ],
+              [
+                "RETENTION_DAYS",
+                "Convex env",
+                "Optional",
+                "Days to keep finished Runs, Races, Sessions and idempotency records (default 30, max 3650). 0 disables the daily prune",
+              ],
             ],
           },
         ],

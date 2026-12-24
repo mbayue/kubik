@@ -10,6 +10,7 @@
 
 import type * as apiKeys from "../apiKeys.js";
 import type * as byok from "../byok.js";
+import type * as cascade from "../cascade.js";
 import type * as counters from "../counters.js";
 import type * as crons from "../crons.js";
 import type * as explanations from "../explanations.js";
@@ -34,6 +35,7 @@ import type * as providers_sentry from "../providers/sentry.js";
 import type * as providers_utf8 from "../providers/utf8.js";
 import type * as races from "../races.js";
 import type * as relayStorage from "../relayStorage.js";
+import type * as retention from "../retention.js";
 import type * as routing from "../routing.js";
 import type * as routing_engine from "../routing/engine.js";
 import type * as runner from "../runner.js";
@@ -51,6 +53,7 @@ import type {
 declare const fullApi: ApiFromModules<{
   apiKeys: typeof apiKeys;
   byok: typeof byok;
+  cascade: typeof cascade;
   counters: typeof counters;
   crons: typeof crons;
   explanations: typeof explanations;
@@ -75,6 +78,7 @@ declare const fullApi: ApiFromModules<{
   "providers/utf8": typeof providers_utf8;
   races: typeof races;
   relayStorage: typeof relayStorage;
+  retention: typeof retention;
   routing: typeof routing;
   "routing/engine": typeof routing_engine;
   runner: typeof runner;
@@ -112,6 +116,7 @@ export declare const internal: FilterApi<
 
 export declare const components: {
   actionRetrier: import("@convex-dev/action-retrier/_generated/component.js").ComponentApi<"actionRetrier">;
+  cascadeDelete: import("@convex-dev/cascade-delete/_generated/component.js").ComponentApi<"cascadeDelete">;
   rateLimiter: import("@convex-dev/rate-limiter/_generated/component.js").ComponentApi<"rateLimiter">;
   shardedCounter: import("@convex-dev/sharded-counter/_generated/component.js").ComponentApi<"shardedCounter">;
 };
