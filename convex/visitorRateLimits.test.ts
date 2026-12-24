@@ -1,5 +1,13 @@
 import type { ConvexError } from "convex/values";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { api, internal } from "./_generated/api";
 import {
   GLOBAL_REAL_RUNS_PER_MINUTE,
@@ -15,6 +23,7 @@ import {
 import {
   createKubikConvexTest,
   createMockProviderRegistry,
+  pinRateLimiterShards,
 } from "./test.setup";
 
 type KubikTest = ReturnType<typeof createKubikConvexTest>;
@@ -102,8 +111,10 @@ describe("Per-visitor Run and Race rate limits", () => {
     const t = createKubikConvexTest();
     await t.mutation(internal.providers.seedProviders, {});
 
+    // The global bucket is sharded; pinned to two shards it holds half the cap.
+    onTestFinished(pinRateLimiterShards());
     const visitorsToFillGlobal =
-      GLOBAL_REAL_RUNS_PER_MINUTE / VISITOR_REAL_RUNS_PER_MINUTE;
+      GLOBAL_REAL_RUNS_PER_MINUTE / 2 / VISITOR_REAL_RUNS_PER_MINUTE;
     for (let v = 0; v < visitorsToFillGlobal; v++) {
       await submitRealRuns(
         t,
@@ -118,6 +129,7 @@ describe("Per-visitor Run and Race rate limits", () => {
   });
 
   it("leaves the visitor's Run tokens unspent when only the global cap blocks a failover", async () => {
+    onTestFinished(pinRateLimiterShards());
     const t = createKubikConvexTest();
     await t.mutation(internal.providers.seedProviders, {});
 
@@ -127,7 +139,8 @@ describe("Per-visitor Run and Race rate limits", () => {
     const visitorKey = uiRunRateKey(run!.ownerId);
 
     // Other visitors spend the rest of the global per-minute cap.
-    const runsLeft = GLOBAL_REAL_RUNS_PER_MINUTE - 1;
+    // Pinned to two shards, the sharded global bucket holds half its cap.
+    const runsLeft = GLOBAL_REAL_RUNS_PER_MINUTE / 2 - 1;
     for (let v = 0; v * VISITOR_REAL_RUNS_PER_MINUTE < runsLeft; v++) {
       await submitRealRuns(
         t,

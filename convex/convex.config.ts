@@ -2,6 +2,7 @@ import { defineApp } from "convex/server";
 import { v } from "convex/values";
 import actionRetrier from "@convex-dev/action-retrier/convex.config.js";
 import rateLimiter from "@convex-dev/rate-limiter/convex.config.js";
+import shardedCounter from "@convex-dev/sharded-counter/convex.config.js";
 
 const app = defineApp({
   env: {
@@ -27,5 +28,6 @@ const app = defineApp({
 });
 app.use(actionRetrier);
 app.use(rateLimiter);
+app.use(shardedCounter);
 
 export default app;

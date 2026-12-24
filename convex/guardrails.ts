@@ -1,6 +1,6 @@
 import { DAY, HOUR, MINUTE, RateLimiter } from "@convex-dev/rate-limiter";
 import { ConvexError, v } from "convex/values";
-import { components } from "./_generated/api";
+import { components, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import {
   env,
@@ -9,6 +9,13 @@ import {
   type MutationCtx,
   type QueryCtx,
 } from "./_generated/server";
+import {
+  microUsdToUsd,
+  runBudgetCountKey,
+  runBudgetSpendKey,
+  shardedCounter,
+  usdToMicroUsd,
+} from "./counters";
 import type { ProviderId } from "./providers/adapter";
 import {
   budgetStatusValidator,
@@ -212,12 +219,14 @@ export const rateLimiter = new RateLimiter(components.rateLimiter, {
     rate: GLOBAL_REAL_RUNS_PER_MINUTE,
     period: MINUTE,
     capacity: GLOBAL_REAL_RUNS_PER_MINUTE,
+    shards: 4,
   },
   globalRealRunsPerDay: {
     kind: "fixed window",
     rate: GLOBAL_REAL_RUNS_PER_DAY,
     period: DAY,
     start: 0,
+    shards: 4,
   },
   createApiKeyPerHour: {
     kind: "token bucket",
@@ -230,6 +239,7 @@ export const rateLimiter = new RateLimiter(components.rateLimiter, {
     rate: 200,
     period: HOUR,
     capacity: 200,
+    shards: 4,
   },
   // UI demo Sessions, keyed per visitor (`demoSessionRateKey`).
   demoSessionsPerVisitorPerMinute: {
@@ -249,6 +259,7 @@ export const rateLimiter = new RateLimiter(components.rateLimiter, {
     rate: GLOBAL_DEMO_SESSIONS_PER_DAY,
     period: DAY,
     start: 0,
+    shards: 4,
   },
   realSessionsPerMinute: {
     kind: "token bucket",
@@ -285,14 +296,36 @@ export const rateLimiter = new RateLimiter(components.rateLimiter, {
     rate: GLOBAL_EXPLANATIONS_PER_DAY,
     period: DAY,
     start: 0,
+    shards: 4,
   },
 });
 
+/**
+ * Reactive trip check for queries (Route Preview). Never reads the clock: the
+ * day comes from `dayKey` or the latest ledger row. Also reads the sharded
+ * spend so a crossed cap shows before `internalSyncRunBudgetCap` latches it.
+ */
 export async function readBudgetTrippedInQuery(
   ctx: QueryCtx,
   dayKey?: string,
 ): Promise<boolean> {
-  const doc = dayKey
+  const doc = await readBudgetLedgerDoc(ctx, dayKey);
+  const effectiveCap = getDailyBudgetCapUsd();
+  const resolvedDayKey = dayKey ?? doc?.dayKey;
+  if (!resolvedDayKey) return false;
+  const totalMicroUsd = await shardedCounter.count(
+    ctx,
+    runBudgetSpendKey(resolvedDayKey),
+  );
+  return (
+    microUsdToUsd(totalMicroUsd) >= effectiveCap ||
+    (doc?.tripped === true && doc.capUsd === effectiveCap)
+  );
+}
+
+/** The `budgetLedger` row for `dayKey`, or the latest row when omitted. */
+async function readBudgetLedgerDoc(ctx: QueryCtx, dayKey?: string) {
+  return dayKey
     ? await ctx.db
         .query("budgetLedger")
         .withIndex("by_dayKey", (q) => q.eq("dayKey", dayKey))
@@ -302,22 +335,19 @@ export async function readBudgetTrippedInQuery(
         .withIndex("by_dayKey")
         .order("desc")
         .first();
-
-  if (!doc) return false;
-  return doc.tripped || doc.spentUsd >= doc.capUsd;
 }
 
 export async function readBudgetTrippedInMutation(
   ctx: MutationCtx,
   nowMs: number,
 ): Promise<boolean> {
-  const dayKey = getUtcDayKey(nowMs);
-  const doc = await ctx.db
-    .query("budgetLedger")
-    .withIndex("by_dayKey", (q) => q.eq("dayKey", dayKey))
-    .first();
+  const doc = await readBudgetLedgerDoc(ctx, getUtcDayKey(nowMs));
   if (!doc) return false;
-  return doc.tripped || doc.spentUsd >= doc.capUsd;
+  const capUsd = getDailyBudgetCapUsd();
+  // Same cap as when the row was written: trust the latch, no shard reads. A
+  // changed cap (env raised or lowered mid-day) is judged on stored spend.
+  if (doc.capUsd === capUsd) return doc.tripped || doc.spentUsd >= capUsd;
+  return doc.spentUsd >= capUsd;
 }
 
 export async function enforceSharedRealGuardrails(
@@ -346,33 +376,70 @@ export async function enforceSharedRealGuardrails(
     args.source === "ui"
       ? (["visitorRealRunsPerMinute", "visitorRealRunsPerDay"] as const)
       : (["realRunsPerMinute", "realRunsPerDay"] as const);
-  const limits = [
-    { name: minuteName, key: args.scopeKey },
-    { name: dayName, key: args.scopeKey },
-    { name: "globalRealRunsPerMinute", key: "global" },
-    { name: "globalRealRunsPerDay", key: "global" },
-  ] as const;
+  const scopeLimit = (name: typeof minuteName | typeof dayName) => ({
+    name,
+    key: args.scopeKey,
+    count: args.realRunCount,
+  });
+  const globalArgs = { key: "global", count: args.realRunCount } as const;
+  const okResult = { ok: true } as const;
 
-  // All-or-nothing: check every limit before consuming any, so a caller that
-  // catches the error (failover in runs.ts) never keeps tokens taken by the
-  // limits that passed.
-  const checks = await Promise.all(
-    limits.map(({ name, key }) =>
-      rateLimiter.check(ctx, name, { key, count: args.realRunCount }),
-    ),
+  // All-or-nothing, touching as few shards as possible. The per-visitor/key
+  // buckets are unsharded, so `check` them first. The sharded global buckets
+  // are consumed with `limit` directly: a `check` plus a `limit` on a sharded
+  // bucket would sample up to every shard and could pass on one pair of shards
+  // and fail on another.
+  const checks = await Promise.all([
+    rateLimiter.check(ctx, minuteName, scopeLimit(minuteName)),
+    rateLimiter.check(ctx, dayName, scopeLimit(dayName)),
+  ]);
+  throwIfRealRunsRateLimited(
+    [checks[0], checks[1], okResult, okResult],
+    args.now,
   );
-  throwIfRealRunsRateLimited(checks, args.now);
 
-  const consumed = await Promise.all(
-    limits.map(({ name, key }) =>
-      rateLimiter.limit(ctx, name, { key, count: args.realRunCount }),
-    ),
+  // Daily first: once the cap is exhausted, minute shards are never touched,
+  // so a daily-blocked failover cannot hit a sharded `credit()` miss.
+  const globalDay = await rateLimiter.limit(
+    ctx,
+    "globalRealRunsPerDay",
+    globalArgs,
   );
+  throwIfRealRunsRateLimited(
+    [checks[0], checks[1], okResult, globalDay],
+    args.now,
+  );
+
+  const globalMinute = await rateLimiter.limit(
+    ctx,
+    "globalRealRunsPerMinute",
+    globalArgs,
+  );
+  if (!globalMinute.ok) {
+    // Refund the daily tokens so a caller that catches this error (failover
+    // in runs.ts) never keeps tokens from a rejected request.
+    await rateLimiter.credit(ctx, "globalRealRunsPerDay", globalArgs);
+    throwIfRealRunsRateLimited(
+      [checks[0], checks[1], globalMinute, okResult],
+      args.now,
+    );
+  }
+
+  const consumed = await Promise.all([
+    rateLimiter.limit(ctx, minuteName, scopeLimit(minuteName)),
+    rateLimiter.limit(ctx, dayName, scopeLimit(dayName)),
+  ]);
   // Backstop for drift between `check` and `limit`; cannot trip today because
   // nothing else writes these buckets inside this mutation.
-  throwIfRealRunsRateLimited(consumed, args.now);
+  if (!consumed[0].ok || !consumed[1].ok) {
+    await rateLimiter.credit(ctx, "globalRealRunsPerMinute", globalArgs);
+    await rateLimiter.credit(ctx, "globalRealRunsPerDay", globalArgs);
+    throwIfRealRunsRateLimited(
+      [consumed[0], consumed[1], okResult, okResult],
+      args.now,
+    );
+  }
 }
-
 function throwIfRealRunsRateLimited(
   [minuteLimit, dayLimit, globalMinuteLimit, globalDayLimit]: Array<{
     ok: boolean;
@@ -409,47 +476,104 @@ function throwIfRealRunsRateLimited(
   }
 }
 
+export type RunBudgetState = {
+  spentUsd: number;
+  capUsd: number;
+  tripped: boolean;
+};
+
+/**
+ * Records one real Run's spend with write-only sharded counters, so
+ * concurrent `submitRun` and `internalCompleteAttempt` mutations never contend
+ * on the `budgetLedger` row. The ledger is latched later by
+ * `syncRunBudgetCap`: inline when `syncCapImmediately` is set or one Run alone
+ * reaches the cap, otherwise from a scheduled mutation. Returns the synced
+ * state when it ran inline, else `null`.
+ */
 export async function recordRealProviderSpend(
   ctx: MutationCtx,
   args: {
     costUsd: number;
     now: number;
+    syncCapImmediately?: boolean;
   },
-): Promise<{ spentUsd: number; capUsd: number; tripped: boolean }> {
+): Promise<RunBudgetState | null> {
   const dayKey = getUtcDayKey(args.now);
   const capUsd = getDailyBudgetCapUsd();
   const increment = Math.max(0, args.costUsd);
 
-  const existing = await ctx.db
-    .query("budgetLedger")
-    .withIndex("by_dayKey", (q) => q.eq("dayKey", dayKey))
-    .first();
+  await Promise.all([
+    shardedCounter.add(
+      ctx,
+      runBudgetSpendKey(dayKey),
+      usdToMicroUsd(increment),
+    ),
+    shardedCounter.add(ctx, runBudgetCountKey(dayKey), 1),
+  ]);
 
-  if (existing) {
-    const spentUsd = Number((existing.spentUsd + increment).toFixed(6));
-    const tripped = spentUsd >= capUsd;
-    await ctx.db.patch("budgetLedger", existing._id, {
-      spentUsd,
+  if (args.syncCapImmediately || increment >= capUsd) {
+    return await syncRunBudgetCap(ctx, { dayKey, now: args.now, capUsd });
+  }
+  await ctx.scheduler.runAfter(
+    0,
+    internal.guardrails.internalSyncRunBudgetCap,
+    { dayKey, now: args.now },
+  );
+  return null;
+}
+
+/**
+ * Reads the exact sharded totals and updates the `budgetLedger` row only when
+ * needed: one anchor insert per UTC day (so queries can find the latest day
+ * without a clock) and one latch when the cap is crossed.
+ */
+export async function syncRunBudgetCap(
+  ctx: MutationCtx,
+  args: { dayKey: string; now: number; capUsd?: number },
+): Promise<RunBudgetState> {
+  const capUsd = args.capUsd ?? getDailyBudgetCapUsd();
+  const existing = await readBudgetLedgerDoc(ctx, args.dayKey);
+  // Already latched at this cap: skip the shard scan.
+  if (existing && existing.tripped && existing.capUsd === capUsd) {
+    return { spentUsd: existing.spentUsd, capUsd, tripped: true };
+  }
+
+  const [totalMicroUsd, realRunsCount] = await Promise.all([
+    shardedCounter.count(ctx, runBudgetSpendKey(args.dayKey)),
+    shardedCounter.count(ctx, runBudgetCountKey(args.dayKey)),
+  ]);
+  const spentUsd = microUsdToUsd(totalMicroUsd);
+  const tripped = spentUsd >= capUsd;
+
+  if (!existing) {
+    await ctx.db.insert("budgetLedger", {
+      dayKey: args.dayKey,
+      spentUsd: tripped ? spentUsd : 0,
       capUsd,
-      realRunsCount: existing.realRunsCount + 1,
+      realRunsCount: tripped ? realRunsCount : 0,
       tripped,
       updatedAt: args.now,
     });
-    return { spentUsd, capUsd, tripped };
+  } else if (existing.tripped !== tripped || existing.capUsd !== capUsd) {
+    await ctx.db.patch("budgetLedger", existing._id, {
+      spentUsd,
+      capUsd,
+      realRunsCount,
+      tripped,
+      updatedAt: args.now,
+    });
   }
-
-  const spentUsd = Number(increment.toFixed(6));
-  const tripped = spentUsd >= capUsd;
-  await ctx.db.insert("budgetLedger", {
-    dayKey,
-    spentUsd,
-    capUsd,
-    realRunsCount: 1,
-    tripped,
-    updatedAt: args.now,
-  });
   return { spentUsd, capUsd, tripped };
 }
+
+export const internalSyncRunBudgetCap = internalMutation({
+  args: { dayKey: v.string(), now: v.number() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await syncRunBudgetCap(ctx, { dayKey: args.dayKey, now: args.now });
+    return null;
+  },
+});
 
 export const internalRecordSpend = internalMutation({
   args: {
@@ -465,10 +589,13 @@ export const internalRecordSpend = internalMutation({
     const now = args.dayKey
       ? Date.parse(`${args.dayKey}T12:00:00.000Z`) || Date.now()
       : Date.now();
-    return await recordRealProviderSpend(ctx, {
+    const state = await recordRealProviderSpend(ctx, {
       costUsd: args.costUsd,
       now,
+      syncCapImmediately: true,
     });
+    // `syncCapImmediately` always syncs inline.
+    return state!;
   },
 });
 
@@ -477,20 +604,14 @@ export const getBudgetStatus = query({
   returns: budgetStatusValidator,
   handler: async (ctx, args) => {
     const capUsd = getDailyBudgetCapUsd();
-    const doc = args.dayKey
-      ? await ctx.db
-          .query("budgetLedger")
-          .withIndex("by_dayKey", (q) => q.eq("dayKey", args.dayKey!))
-          .first()
-      : await ctx.db
-          .query("budgetLedger")
-          .withIndex("by_dayKey")
-          .order("desc")
-          .first();
+    // Never read the clock in a query: use the requested day or the latest
+    // ledger row, which `syncRunBudgetCap` anchors once per UTC day.
+    const doc = await readBudgetLedgerDoc(ctx, args.dayKey);
+    const resolvedDayKey = args.dayKey ?? doc?.dayKey;
 
-    if (!doc) {
+    if (!resolvedDayKey) {
       return {
-        dayKey: args.dayKey ?? "today",
+        dayKey: "today",
         spentUsd: 0,
         capUsd,
         remainingUsd: capUsd,
@@ -499,19 +620,24 @@ export const getBudgetStatus = query({
       };
     }
 
-    const spentUsd = doc.spentUsd;
-    const effectiveCap = doc.capUsd || capUsd;
+    const [totalMicroUsd, realRunsCount] = await Promise.all([
+      shardedCounter.count(ctx, runBudgetSpendKey(resolvedDayKey)),
+      shardedCounter.count(ctx, runBudgetCountKey(resolvedDayKey)),
+    ]);
+    const spentUsd = microUsdToUsd(totalMicroUsd);
+    const effectiveCap = capUsd;
     return {
-      dayKey: doc.dayKey,
+      dayKey: resolvedDayKey,
       spentUsd,
       capUsd: effectiveCap,
       remainingUsd: Math.max(0, Number((effectiveCap - spentUsd).toFixed(6))),
-      realRunsCount: doc.realRunsCount,
-      tripped: doc.tripped || spentUsd >= effectiveCap,
+      realRunsCount: Math.max(0, realRunsCount),
+      tripped:
+        spentUsd >= effectiveCap ||
+        (doc?.tripped === true && doc.capUsd === effectiveCap),
     };
   },
 });
-
 export async function readSessionBudgetTrippedInQuery(
   ctx: QueryCtx,
   dayKey?: string,

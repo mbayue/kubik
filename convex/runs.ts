@@ -20,9 +20,10 @@ import {
   recordRealSessionSpend,
   uiRunRateKey,
 } from "./guardrails";
+import { leaseGlobalKey, shardedCounter } from "./counters";
 import {
   adjustLeaseCounters,
-  ensureLeaseCounters,
+  adjustProviderActiveLeases,
   killRetrier,
   LEASE_REAP_BUFFER_MS,
 } from "./leases";
@@ -401,10 +402,6 @@ async function killRunInternal(
     .withIndex("by_runId", (q) => q.eq("runId", runId))
     .take(20);
 
-  if (leases.some((lease) => lease.status === "active")) {
-    await ensureLeaseCounters(ctx);
-  }
-
   let killedLeases = 0;
   for (const lease of leases) {
     if (lease.status !== "active") continue;
@@ -415,15 +412,7 @@ async function killRunInternal(
       reapedAt: now,
     });
 
-    const provider = await ctx.db
-      .query("providers")
-      .withIndex("by_providerId", (q) => q.eq("providerId", lease.providerId))
-      .first();
-    if (provider) {
-      await ctx.db.patch("providers", provider._id, {
-        activeLeases: Math.max(0, provider.activeLeases - 1),
-      });
-    }
+    await adjustProviderActiveLeases(ctx, lease.providerId, -1);
 
     await appendSystemLog(ctx, {
       runId,
@@ -814,20 +803,17 @@ export const getLeaseSummary = query({
     reaped: v.number(),
   }),
   handler: async (ctx) => {
-    const counters = await ctx.db
-      .query("leaseCounters")
-      .withIndex("by_key", (q) => q.eq("key", "global"))
-      .first();
-
-    if (!counters) {
-      return { active: 0, released: 0, killed: 0, reaped: 0 };
-    }
-
+    const [active, released, killed, reaped] = await Promise.all([
+      shardedCounter.count(ctx, leaseGlobalKey("active")),
+      shardedCounter.count(ctx, leaseGlobalKey("released")),
+      shardedCounter.count(ctx, leaseGlobalKey("killed")),
+      shardedCounter.count(ctx, leaseGlobalKey("reaped")),
+    ]);
     return {
-      active: counters.active,
-      released: counters.released,
-      killed: counters.killed,
-      reaped: counters.reaped,
+      active: Math.max(0, active),
+      released: Math.max(0, released),
+      killed: Math.max(0, killed),
+      reaped: Math.max(0, reaped),
     };
   },
 });
@@ -961,7 +947,6 @@ export const internalMarkRunning = internalMutation({
       run.status === "killed" ||
       run.status === "timed_out"
     ) {
-      await ensureLeaseCounters(ctx);
       await ctx.db.patch("attempts", args.attemptId, {
         status: "killed",
         sandboxRef: args.sandboxRef,
@@ -993,7 +978,6 @@ export const internalMarkRunning = internalMutation({
       return { leaseId, aborted: true };
     }
 
-    await ensureLeaseCounters(ctx);
     await ctx.db.patch("runs", args.runId, {
       status: "running",
       bootMs: run.bootMs + args.bootMs,
@@ -1018,15 +1002,7 @@ export const internalMarkRunning = internalMutation({
 
     await adjustLeaseCounters(ctx, { active: 1 });
 
-    const provider = await ctx.db
-      .query("providers")
-      .withIndex("by_providerId", (q) => q.eq("providerId", args.providerId))
-      .first();
-    if (provider) {
-      await ctx.db.patch("providers", provider._id, {
-        activeLeases: provider.activeLeases + 1,
-      });
-    }
+    await adjustProviderActiveLeases(ctx, args.providerId, 1);
 
     if (!args.skipReaper) {
       await ctx.scheduler.runAt(
@@ -1217,22 +1193,13 @@ export const internalReleaseLease = internalMutation({
     }
 
     const now = Date.now();
-    await ensureLeaseCounters(ctx);
     await ctx.db.patch("sandboxLeases", args.leaseId, {
       status: "released",
       reapedAt: now,
     });
     await adjustLeaseCounters(ctx, { active: -1, released: 1 });
 
-    const provider = await ctx.db
-      .query("providers")
-      .withIndex("by_providerId", (q) => q.eq("providerId", args.providerId))
-      .first();
-    if (provider) {
-      await ctx.db.patch("providers", provider._id, {
-        activeLeases: Math.max(0, provider.activeLeases - 1),
-      });
-    }
+    await adjustProviderActiveLeases(ctx, args.providerId, -1);
 
     await appendSystemLog(ctx, {
       runId: args.runId,
@@ -1265,22 +1232,13 @@ export const internalReapExpiredLease = internalMutation({
     }
 
     const now = Date.now();
-    await ensureLeaseCounters(ctx);
     await ctx.db.patch("sandboxLeases", args.leaseId, {
       status: "reaped",
       reapedAt: now,
     });
     await adjustLeaseCounters(ctx, { active: -1, reaped: 1 });
 
-    const provider = await ctx.db
-      .query("providers")
-      .withIndex("by_providerId", (q) => q.eq("providerId", lease.providerId))
-      .first();
-    if (provider) {
-      await ctx.db.patch("providers", provider._id, {
-        activeLeases: Math.max(0, provider.activeLeases - 1),
-      });
-    }
+    await adjustProviderActiveLeases(ctx, lease.providerId, -1);
 
     if (lease.ownerKind === "session" || lease.sessionId !== undefined) {
       const session = lease.sessionId

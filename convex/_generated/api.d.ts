@@ -10,6 +10,7 @@
 
 import type * as apiKeys from "../apiKeys.js";
 import type * as byok from "../byok.js";
+import type * as counters from "../counters.js";
 import type * as crons from "../crons.js";
 import type * as explanations from "../explanations.js";
 import type * as explanations_nebius from "../explanations/nebius.js";
@@ -50,6 +51,7 @@ import type {
 declare const fullApi: ApiFromModules<{
   apiKeys: typeof apiKeys;
   byok: typeof byok;
+  counters: typeof counters;
   crons: typeof crons;
   explanations: typeof explanations;
   "explanations/nebius": typeof explanations_nebius;
@@ -111,4 +113,5 @@ export declare const internal: FilterApi<
 export declare const components: {
   actionRetrier: import("@convex-dev/action-retrier/_generated/component.js").ComponentApi<"actionRetrier">;
   rateLimiter: import("@convex-dev/rate-limiter/_generated/component.js").ComponentApi<"rateLimiter">;
+  shardedCounter: import("@convex-dev/sharded-counter/_generated/component.js").ComponentApi<"shardedCounter">;
 };
