@@ -1,6 +1,6 @@
 import {
   assertRemoteByteCountWithinLimit,
-  clampPreviewTtlSeconds,
+  resolveSessionPreviewTtlSeconds,
   parsePreviewPort,
   previewUnsupportedError,
   ProviderAdapterError,
@@ -775,7 +775,8 @@ function buildLuxorSessionHandle(
           "Luxor SDK exposePort API is unavailable",
         );
       }
-      const ttlSeconds = clampPreviewTtlSeconds(opts?.ttlSeconds);
+      const now = Date.now();
+      const ttlSeconds = resolveSessionPreviewTtlSeconds("luxor", opts, now);
       try {
         const exposed = await session.exposePort(validPort, {
           ttlMs: ttlSeconds * 1000,
@@ -784,7 +785,7 @@ function buildLuxorSessionHandle(
         const expiresAt =
           typeof exposedExpiry === "number" && Number.isFinite(exposedExpiry)
             ? exposedExpiry
-            : Date.now() + ttlSeconds * 1000;
+            : now + ttlSeconds * 1000;
         return {
           url: exposed.previewUrl,
           expiresAt,

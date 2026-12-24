@@ -24,11 +24,14 @@ export type FailureClass = "command" | "setup" | "infra";
 
 export type PreviewAccess = "public" | "signed";
 export type PreviewAccessRequest = "auto" | PreviewAccess;
-export type ProviderAdapterErrorCode = "preview_unsupported";
+export type ProviderAdapterErrorCode =
+  "preview_unsupported" | "session_expired";
 
 export interface PreviewUrlOptions {
   access?: PreviewAccessRequest;
   ttlSeconds?: number;
+  /** Session deadline in epoch milliseconds, when known by the caller. */
+  sessionExpiresAt?: number;
 }
 
 export interface PreviewUrl {
@@ -92,6 +95,28 @@ export function previewUnsupportedError(
     422,
     "preview_unsupported",
   );
+}
+
+/** Recheck the Session deadline immediately before requesting a preview TTL. */
+export function resolveSessionPreviewTtlSeconds(
+  providerId: ProviderId,
+  options?: PreviewUrlOptions,
+  now = Date.now(),
+): number {
+  const remainingSeconds =
+    options?.sessionExpiresAt === undefined
+      ? undefined
+      : Math.floor((options.sessionExpiresAt - now) / 1000);
+  if (remainingSeconds !== undefined && remainingSeconds < 1) {
+    throw new ProviderAdapterError(
+      providerId,
+      "setup",
+      "Session expires too soon to request a preview URL",
+      409,
+      "session_expired",
+    );
+  }
+  return clampPreviewTtlSeconds(options?.ttlSeconds, remainingSeconds);
 }
 
 export {

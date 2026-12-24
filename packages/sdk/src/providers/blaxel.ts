@@ -1,6 +1,6 @@
 import {
   assertRemoteByteCountWithinLimit,
-  clampPreviewTtlSeconds,
+  resolveSessionPreviewTtlSeconds,
   parsePreviewPort,
   previewUnsupportedError,
   ProviderAdapterError,
@@ -806,7 +806,6 @@ function buildBlaxelSessionHandle(
         );
       }
       const access = opts?.access ?? "auto";
-      const ttlSeconds = clampPreviewTtlSeconds(opts?.ttlSeconds);
       try {
         return await withBlaxelCredentials(sdk, resolved, env, async () => {
           if (access === "public") {
@@ -827,7 +826,13 @@ function buildBlaxelSessionHandle(
             name: `kubik-p-${validPort}`,
             public: false,
           });
-          const requestedExpiryMs = Date.now() + ttlSeconds * 1000;
+          const now = Date.now();
+          const ttlSeconds = resolveSessionPreviewTtlSeconds(
+            "blaxel",
+            opts,
+            now,
+          );
+          const requestedExpiryMs = now + ttlSeconds * 1000;
           const token = await preview.tokens.create(
             new Date(requestedExpiryMs),
           );

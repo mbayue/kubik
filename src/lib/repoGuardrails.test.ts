@@ -1021,6 +1021,7 @@ describe("repoGuardrails", () => {
         ["/v1/providers", "get"],
         ["/v1/route-preview", "post"],
         ["/v1/plan", "post"],
+        ["/v1/sessions/{id}/preview", "post"],
         ["/v1/runs/{id}", "get"],
         ["/v1/races/{id}", "get"],
         ["/v1/sessions", "get"],

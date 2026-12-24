@@ -1932,6 +1932,66 @@ export const internalGetSession = internalQuery({
   },
 });
 
+export const internalAuthorizeSessionPreview = internalQuery({
+  args: {
+    sessionId: v.id("sessions"),
+    apiKeyId: v.optional(v.id("apiKeys")),
+    ownerId: v.optional(v.string()),
+  },
+  returns: v.object({
+    sessionId: v.id("sessions"),
+    selectedProvider: providerIdValidator,
+    providerRef: v.string(),
+    isByok: v.boolean(),
+    ttlDeadlineAt: v.number(),
+    expiresAt: v.number(),
+  }),
+  handler: async (ctx, args) => {
+    const session = await ctx.db.get("sessions", args.sessionId);
+    if (!session) {
+      throw new ConvexError({
+        code: "not_found",
+        message: "Session not found",
+      });
+    }
+
+    const ownsByApiKey =
+      args.apiKeyId !== undefined && session.apiKeyId === args.apiKeyId;
+    const ownsByUser =
+      args.apiKeyId === undefined &&
+      canControlResource(session, args.ownerId ?? null);
+    if (!ownsByApiKey && !ownsByUser) {
+      throw new ConvexError({
+        code: "forbidden",
+        message: "Only the Session owner can request a preview URL",
+      });
+    }
+
+    if (session.status !== "ready") {
+      throw new ConvexError({
+        code: "conflict",
+        message: `Session is "${session.status}", must be "ready" to request a preview URL`,
+      });
+    }
+
+    if (!session.selectedProvider || !session.sandboxRef) {
+      throw new ConvexError({
+        code: "conflict",
+        message: "Ready Session is missing its Provider or sandbox reference",
+      });
+    }
+
+    return {
+      sessionId: session._id,
+      selectedProvider: session.selectedProvider,
+      providerRef: session.sandboxRef,
+      isByok: session.isByok,
+      ttlDeadlineAt: session.ttlDeadlineAt,
+      expiresAt: session.ttlDeadlineAt,
+    };
+  },
+});
+
 export const internalGetSessionByStringId = internalQuery({
   args: { sessionId: v.string() },
   returns: v.union(sessionDocValidator, v.null()),

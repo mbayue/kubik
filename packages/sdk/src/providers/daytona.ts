@@ -1,6 +1,6 @@
 import {
   assertRemoteByteCountWithinLimit,
-  clampPreviewTtlSeconds,
+  resolveSessionPreviewTtlSeconds,
   IMAGE_SESSION_CREATE_DEADLINE_MS,
   parsePreviewPort,
   previewUnsupportedError,
@@ -664,7 +664,6 @@ function buildDaytonaSessionHandle(
         );
       }
       const access = opts?.access ?? "auto";
-      const ttlSeconds = clampPreviewTtlSeconds(opts?.ttlSeconds);
       try {
         if (access === "public") {
           if (
@@ -691,10 +690,16 @@ function buildDaytonaSessionHandle(
             "Daytona SDK signed preview API is unavailable",
           );
         }
+        const now = Date.now();
+        const ttlSeconds = resolveSessionPreviewTtlSeconds(
+          "daytona",
+          opts,
+          now,
+        );
         const signed = await sandbox.getSignedPreviewUrl(validPort, ttlSeconds);
         return {
           url: signed.url,
-          expiresAt: Date.now() + ttlSeconds * 1000,
+          expiresAt: now + ttlSeconds * 1000,
           access: "signed",
           port: validPort,
         };

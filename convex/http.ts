@@ -11,7 +11,9 @@ import {
 } from "./guardrails";
 import {
   SANDBOX_SIZES,
+  parsePreviewPort,
   type Capability,
+  type PreviewAccessRequest,
   type ProviderCredentials,
   type ProviderId,
   type SandboxSize,
@@ -68,12 +70,17 @@ function describeInvalid(value: unknown): string {
     : scrubbed;
 }
 
-function jsonResponse(body: unknown, status = 200): Response {
+function jsonResponse(
+  body: unknown,
+  status = 200,
+  headers?: Record<string, string>,
+): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       "Content-Type": "application/json",
       ...CORS_HEADERS,
+      ...headers,
     },
   });
 }
@@ -227,6 +234,8 @@ function mapConvexErrorToResponse(err: unknown): Response {
     case "image_unsupported":
       return errorResponse(422, code, message, false, details);
     case "capabilities_unsupported":
+      return errorResponse(422, code, message, false, details);
+    case "preview_unsupported":
       return errorResponse(422, code, message, false, details);
     case "concurrency_limit":
       return errorResponse(
@@ -2054,7 +2063,7 @@ http.route({
       }
 
       const actionMatch =
-        /^\/v1\/sessions\/([^/]+)\/(renew|close|kill|exec|commands)$/.exec(
+        /^\/v1\/sessions\/([^/]+)\/(renew|close|kill|exec|commands|preview)$/.exec(
           pathname,
         );
       if (!actionMatch) {
@@ -2086,6 +2095,66 @@ http.route({
       }
       const accessErr = assertSessionOperationAccess(auth, session, byok);
       if (accessErr) return accessErr;
+
+      if (actionName === "preview") {
+        const bodyRes = await parseJsonObject(request);
+        if (!bodyRes.ok) return bodyRes.response;
+        const body = bodyRes.data;
+        const port = parsePreviewPort(body.port);
+        if (port === null) {
+          return errorResponse(
+            400,
+            "bad_request",
+            "port must be an integer from 1 to 65535",
+            false,
+          );
+        }
+        let access: PreviewAccessRequest | undefined;
+        if (body.access !== undefined) {
+          if (
+            body.access !== "auto" &&
+            body.access !== "public" &&
+            body.access !== "signed"
+          ) {
+            return errorResponse(
+              400,
+              "bad_request",
+              'access must be "auto", "public" or "signed"',
+              false,
+            );
+          }
+          access = body.access;
+        }
+        if (
+          body.ttlSeconds !== undefined &&
+          (typeof body.ttlSeconds !== "number" ||
+            !Number.isFinite(body.ttlSeconds) ||
+            body.ttlSeconds <= 0)
+        ) {
+          return errorResponse(
+            400,
+            "bad_request",
+            "ttlSeconds must be a positive finite number",
+            false,
+          );
+        }
+        const preview = await ctx.runAction(
+          internal.sessionRunner.internalGetSessionPreviewUrl,
+          {
+            sessionId: session._id,
+            apiKeyId: auth.apiKeyId,
+            port,
+            ...(access !== undefined ? { access } : {}),
+            ...(typeof body.ttlSeconds === "number"
+              ? { ttlSeconds: body.ttlSeconds }
+              : {}),
+            ...(session.isByok && byok.credentials
+              ? { credentials: byok.credentials }
+              : {}),
+          },
+        );
+        return jsonResponse(preview, 200, { "Cache-Control": "no-store" });
+      }
 
       if (actionName === "close" || actionName === "kill") {
         const result = await ctx.runAction(

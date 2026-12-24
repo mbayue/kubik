@@ -771,6 +771,27 @@ describe("Daytona preview URLs", () => {
     expect(getPreviewLink).not.toHaveBeenCalled();
   });
 
+  it("caps native TTL below 60 seconds as the Session approaches expiry", async () => {
+    const { handle, signed } = await makeHandle();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    try {
+      const sessionExpiresAt = Date.now() + 30_500;
+      const result = await handle.getPreviewUrl!(8787, {
+        ttlSeconds: 60,
+        sessionExpiresAt,
+      });
+      expect(signed).toHaveBeenCalledWith(8787, 30);
+      expect(result.expiresAt).toBe(sessionExpiresAt - 500);
+      clock.mockReturnValue(sessionExpiresAt);
+      await expect(
+        handle.getPreviewUrl!(8787, { sessionExpiresAt }),
+      ).rejects.toMatchObject({ code: "session_expired" });
+      expect(signed).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("public makes the sandbox public and returns the unsigned preview link", async () => {
     const { handle, signed, setPublic, getPreviewLink } = await makeHandle();
     const result = await handle.getPreviewUrl!(8787, { access: "public" });

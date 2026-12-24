@@ -648,6 +648,88 @@
         }
       }
     },
+    "/v1/sessions/{id}/preview": {
+      "post": {
+        "operationId": "getSessionPreviewUrl",
+        "summary": "Get a Session Preview URL",
+        "description": "Returns a live, ephemeral URL for a port exposed by a ready Session. URLs and preview tokens are not stored. Needs the owning API key and, for BYOK Sessions, matching provider headers.",
+        "tags": [
+          "Sessions"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Session ID.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/XKubikDaytonaKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikInstaboxKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikLuxorKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdRegion"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The ephemeral Preview URL and its access mode.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewUrl"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        }
+      }
+    },
     "/v1/sessions/{id}/renew": {
       "post": {
         "operationId": "renewSession",
@@ -1695,7 +1777,7 @@
         }
       },
       "Unprocessable": {
-        "description": "no_provider, size_unsupported, image_unsupported, capabilities_unsupported or provider_setup_error.",
+        "description": "no_provider, size_unsupported, image_unsupported, capabilities_unsupported, preview_unsupported or provider_setup_error.",
         "content": {
           "application/json": {
             "schema": {
@@ -1789,6 +1871,21 @@
         "enum": [
           "private",
           "public"
+        ]
+      },
+      "PreviewAccess": {
+        "type": "string",
+        "enum": [
+          "public",
+          "signed"
+        ]
+      },
+      "PreviewAccessRequest": {
+        "type": "string",
+        "enum": [
+          "auto",
+          "public",
+          "signed"
         ]
       },
       "Require": {
@@ -2553,6 +2650,59 @@
           "ttlSeconds": {
             "type": "number",
             "exclusiveMinimum": 0
+          }
+        }
+      },
+      "PreviewRequest": {
+        "type": "object",
+        "required": [
+          "port"
+        ],
+        "properties": {
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "access": {
+            "$ref": "#/components/schemas/PreviewAccessRequest"
+          },
+          "ttlSeconds": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          }
+        }
+      },
+      "PreviewUrl": {
+        "type": "object",
+        "required": [
+          "url",
+          "expiresAt",
+          "access",
+          "port"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "expiresAt": {
+            "oneOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "access": {
+            "$ref": "#/components/schemas/PreviewAccess"
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
           }
         }
       },

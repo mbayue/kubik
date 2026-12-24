@@ -2564,3 +2564,198 @@ describe("Custom Image Sessions (Ticket 09)", () => {
     expect(session).toMatchObject({ status: "failed", failureClass: "setup" });
   });
 });
+
+describe("Session Preview URLs (Ticket 03)", () => {
+  beforeEach(() => {
+    setProviderRegistryForTests(
+      createMockProviderRegistry({ configured: ["boxd"] }),
+    );
+  });
+
+  afterEach(() => {
+    resetProviderRegistryForTests();
+    vi.useRealTimers();
+  });
+
+  it("returns an owner-only ephemeral preview URL, clamps TTL, and disposes the sandbox handle", async () => {
+    vi.useFakeTimers();
+    const now = Date.parse("2026-12-24T12:00:00.000Z");
+    vi.setSystemTime(now);
+
+    const boxd = createMockProviderAdapter("boxd");
+    const preview = vi.fn(
+      async (
+        port: number,
+        _options?: { access?: string; ttlSeconds?: number },
+      ) => ({
+        url: `https://preview.example.test:${port}/?bl_preview_token=test-only-preview-token`,
+        expiresAt: null,
+        access: "public" as const,
+        port,
+      }),
+    );
+    const dispose = vi.fn(async () => {});
+    const originalConnect = boxd.adapter.connectSessionSandbox!.bind(
+      boxd.adapter,
+    );
+    boxd.adapter.connectSessionSandbox = async (ref, credentials) => {
+      credentialsSeen.push({
+        boxdApiKey: credentials?.boxdApiKey,
+        byokOnly: credentials?.byokOnly,
+      });
+      const handle = await originalConnect(ref, credentials);
+      handle.getPreviewUrl = preview;
+      handle.dispose = dispose;
+      return handle;
+    };
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["boxd"],
+        adapters: { boxd: boxd.adapter },
+      }),
+    );
+
+    const t = createKubikConvexTest();
+    const ownerSecret = "session-preview-owner-secret-01";
+    const ownerId = `anon:${await sha256Hex(ownerSecret)}`;
+    const credentialsSeen: Array<{ boxdApiKey?: string; byokOnly?: boolean }> =
+      [];
+    const byokSessionId = await t.run((ctx) =>
+      ctx.db.insert("sessions", {
+        source: "ui",
+        ownerId,
+        visibility: "private",
+        status: "ready",
+        policyUsed: "pinned",
+        pinnedProvider: "boxd",
+        selectedProvider: "boxd",
+        isByok: true,
+        sandboxRef: "preview-byok-sandbox",
+        bootMs: 1,
+        costUsd: 0,
+        settledCostUsd: null,
+        costSettled: false,
+        failureClass: null,
+        errorMessage: null,
+        cancelRequestedAt: null,
+        ttlSeconds: 3600,
+        ttlDeadlineAt: now + 3_600_000,
+        createdAt: now,
+        readyAt: now,
+        closedAt: null,
+      }),
+    );
+    const sessionId = await t.run((ctx) =>
+      ctx.db.insert("sessions", {
+        source: "ui",
+        ownerId,
+        visibility: "private",
+        status: "ready",
+        policyUsed: "pinned",
+        pinnedProvider: "boxd",
+        selectedProvider: "boxd",
+        isByok: false,
+        sandboxRef: "preview-owner-sandbox",
+        bootMs: 1,
+        costUsd: 0,
+        settledCostUsd: null,
+        costSettled: false,
+        failureClass: null,
+        errorMessage: null,
+        cancelRequestedAt: null,
+        ttlSeconds: 3600,
+        ttlDeadlineAt: now + 75_000,
+        createdAt: now,
+        readyAt: now,
+        closedAt: null,
+      }),
+    );
+
+    const result = await t.action(api.sessionRunner.getSessionPreviewUrl, {
+      sessionId,
+      port: 8787,
+      ttlSeconds: 3600,
+      ownerSecret,
+    });
+    expect(result).toEqual({
+      url: "https://preview.example.test:8787/?bl_preview_token=test-only-preview-token",
+      expiresAt: null,
+      access: "public",
+      port: 8787,
+    });
+    expect(preview).toHaveBeenCalledWith(8787, {
+      access: "auto",
+      ttlSeconds: 75,
+      sessionExpiresAt: now + 75_000,
+    });
+    expect(dispose).toHaveBeenCalledTimes(1);
+    await expect(
+      t.action(api.sessionRunner.getSessionPreviewUrl, {
+        sessionId: byokSessionId,
+        port: 8787,
+        ownerSecret,
+      }),
+    ).rejects.toMatchObject({ data: { code: "forbidden" } });
+    await t.action(api.sessionRunner.getSessionPreviewUrl, {
+      sessionId: byokSessionId,
+      port: 8787,
+      ownerSecret,
+      credentials: { boxdApiKey: "fixture-ui-boxd-key" },
+    });
+    expect(credentialsSeen.at(-1)).toEqual({
+      boxdApiKey: "fixture-ui-boxd-key",
+      byokOnly: true,
+    });
+
+    await expect(
+      t.action(api.sessionRunner.getSessionPreviewUrl, {
+        sessionId,
+        port: 8787,
+        ownerSecret: "session-preview-other-owner-01",
+      }),
+    ).rejects.toMatchObject({ data: { code: "forbidden" } });
+
+    const nonReadyId = await t.run((ctx) =>
+      ctx.db.insert("sessions", {
+        source: "ui",
+        ownerId,
+        visibility: "private",
+        status: "booting",
+        policyUsed: "pinned",
+        pinnedProvider: "boxd",
+        selectedProvider: "boxd",
+        isByok: false,
+        sandboxRef: "preview-booting-sandbox",
+        bootMs: 1,
+        costUsd: 0,
+        settledCostUsd: null,
+        costSettled: false,
+        failureClass: null,
+        errorMessage: null,
+        cancelRequestedAt: null,
+        ttlSeconds: 3600,
+        ttlDeadlineAt: now + 3_600_000,
+        createdAt: now,
+        readyAt: null,
+        closedAt: null,
+      }),
+    );
+    await expect(
+      t.action(api.sessionRunner.getSessionPreviewUrl, {
+        sessionId: nonReadyId,
+        port: 8787,
+        ownerSecret,
+      }),
+    ).rejects.toMatchObject({ data: { code: "conflict" } });
+
+    const persisted = await t.run(async (ctx) => ({
+      sessions: await ctx.db.query("sessions").collect(),
+      sessionLogs: await ctx.db.query("sessionLogs").collect(),
+    }));
+    expect(persisted.sessions).toHaveLength(3);
+    const serialized = JSON.stringify(persisted);
+    expect(serialized).not.toContain("preview.example.test");
+    expect(serialized).not.toContain("test-only-preview-token");
+    expect(serialized).not.toContain("fixture-ui-boxd-key");
+  });
+});

@@ -211,6 +211,11 @@ function buildSchemas(): Json {
     },
     Runtime: { type: "string", enum: ["bash", "python", "node"] },
     Visibility: { type: "string", enum: ["private", "public"] },
+    PreviewAccess: { type: "string", enum: ["public", "signed"] },
+    PreviewAccessRequest: {
+      type: "string",
+      enum: ["auto", "public", "signed"],
+    },
     Require: {
       type: "array",
       items: ref("Capability"),
@@ -574,6 +579,25 @@ function buildSchemas(): Json {
       required: ["ttlSeconds"],
       properties: { ttlSeconds: { type: "number", exclusiveMinimum: 0 } },
     },
+    PreviewRequest: {
+      type: "object",
+      required: ["port"],
+      properties: {
+        port: { type: "integer", minimum: 1, maximum: 65535 },
+        access: ref("PreviewAccessRequest"),
+        ttlSeconds: { type: "number", exclusiveMinimum: 0 },
+      },
+    },
+    PreviewUrl: {
+      type: "object",
+      required: ["url", "expiresAt", "access", "port"],
+      properties: {
+        url: { type: "string", format: "uri" },
+        expiresAt: { oneOf: [{ type: "number" }, { type: "null" }] },
+        access: ref("PreviewAccess"),
+        port: { type: "integer", minimum: 1, maximum: 65535 },
+      },
+    },
     RenewResult: looseObject("The renewed TTL and deadline."),
     ExecRequest: {
       type: "object",
@@ -659,7 +683,7 @@ const ERROR_RESPONSES: Record<string, { status: string; description: string }> =
     Unprocessable: {
       status: "422",
       description:
-        "no_provider, size_unsupported, image_unsupported, capabilities_unsupported or provider_setup_error.",
+        "no_provider, size_unsupported, image_unsupported, capabilities_unsupported, preview_unsupported or provider_setup_error.",
     },
     RateLimited: {
       status: "429",
@@ -922,6 +946,32 @@ function buildOperations(): OperationSpec[] {
     },
     {
       method: "post",
+      path: "/v1/sessions/{id}/preview",
+      operationId: "getSessionPreviewUrl",
+      summary: "Get a Session Preview URL",
+      description:
+        "Returns a live, ephemeral URL for a port exposed by a ready Session. URLs and preview tokens are not stored. Needs the owning API key and, for BYOK Sessions, matching provider headers.",
+      tag: "Sessions",
+      byok: "sessions",
+      pathParams: [sessionId],
+      requestBody: { schema: ref("PreviewRequest"), required: true },
+      responses: {
+        "200": {
+          description: "The ephemeral Preview URL and its access mode.",
+          content: jsonContent(ref("PreviewUrl")),
+        },
+      },
+      errors: [
+        "BadRequest",
+        "Unauthorized",
+        "Forbidden",
+        "NotFound",
+        "Conflict",
+        "Unprocessable",
+      ],
+    },
+    {
+      method: "post",
       path: "/v1/sessions/{id}/renew",
       operationId: "renewSession",
       summary: "Renew a Session TTL",
@@ -1148,8 +1198,12 @@ function buildOperations(): OperationSpec[] {
       ];
     }),
   ];
-  // Only writes are throttled. Reads, Route Preview and Plan never answer 429.
-  const unthrottledPosts = new Set(["/v1/route-preview", "/v1/plan"]);
+  // Preview URL creation is read-only with respect to Kubik's database.
+  const unthrottledPosts = new Set([
+    "/v1/route-preview",
+    "/v1/plan",
+    "/v1/sessions/{id}/preview",
+  ]);
   return operations.map((operation) => {
     const throttled =
       operation.method !== "get" && !unthrottledPosts.has(operation.path);
