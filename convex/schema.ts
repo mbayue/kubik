@@ -39,6 +39,7 @@ export default defineSchema({
     defaultMemoryGb: v.number(),
     medianBootMs: v.number(),
     medianExecMs: v.number(),
+    /** @deprecated Live counts are sharded (counters.ts); kept for compatibility until a cleanup PR. */
     activeLeases: v.number(),
     consecutiveInfraFailures: v.number(),
     inCooldown: v.boolean(),
@@ -144,6 +145,10 @@ export default defineSchema({
     .index("by_ownerKind_status", ["ownerKind", "status"])
     .index("by_sandboxRef", ["sandboxRef"]),
 
+  /**
+   * @deprecated Live lease totals are sharded (counters.ts). Kept for
+   * compatibility; also holds the one-time backfill marker row.
+   */
   leaseCounters: defineTable({
     key: v.string(),
     active: v.number(),

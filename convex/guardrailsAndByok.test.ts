@@ -1,5 +1,13 @@
 import { ConvexError } from "convex/values";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { env } from "./_generated/server";
@@ -25,6 +33,7 @@ import {
 import {
   createKubikConvexTest,
   createMockProviderRegistry,
+  pinRateLimiterShards,
 } from "./test.setup";
 
 function createRegistryWithMockDaytona(
@@ -430,8 +439,10 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
     });
     await t.mutation(internal.providers.seedProviders, {});
 
+    // The global bucket is sharded; pinned to two shards it holds half the cap.
+    onTestFinished(pinRateLimiterShards());
     const keysToFillGlobal =
-      GLOBAL_REAL_RUNS_PER_MINUTE / API_KEY_REAL_RUNS_PER_MINUTE;
+      GLOBAL_REAL_RUNS_PER_MINUTE / 2 / API_KEY_REAL_RUNS_PER_MINUTE;
     for (let k = 0; k < keysToFillGlobal; k++) {
       for (let i = 0; i < API_KEY_REAL_RUNS_PER_MINUTE; i++) {
         await t.mutation(internal.runs.internalSubmitSdkRun, {

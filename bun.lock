@@ -10,6 +10,7 @@
         "@boxd-sh/sdk": "^0.3.9",
         "@convex-dev/action-retrier": "0.3.2",
         "@convex-dev/rate-limiter": "0.5.0",
+        "@convex-dev/sharded-counter": "0.2.4",
         "@daytonaio/sdk": "^0.241.0",
         "@fontsource-variable/geist": "^5.3.1",
         "@fontsource-variable/jetbrains-mono": "^5.3.1",
@@ -74,12 +75,14 @@
         "@boxd-sh/sdk": "^0.3.9",
         "@daytonaio/sdk": "^0.241.0",
         "@insforge/instabox-sdk": "^0.11.0",
+        "@luxorai/sandbox": "^1.12.3",
       },
       "optionalPeers": [
         "@blaxel/core",
         "@boxd-sh/sdk",
         "@daytonaio/sdk",
         "@insforge/instabox-sdk",
+        "@luxorai/sandbox",
       ],
     },
     "packages/sdk": {
@@ -90,12 +93,14 @@
         "@boxd-sh/sdk": "^0.3.9",
         "@daytonaio/sdk": "^0.241.0",
         "@insforge/instabox-sdk": "^0.11.0",
+        "@luxorai/sandbox": "^1.12.3",
       },
       "optionalPeers": [
         "@blaxel/core",
         "@boxd-sh/sdk",
         "@daytonaio/sdk",
         "@insforge/instabox-sdk",
+        "@luxorai/sandbox",
       ],
     },
   },
@@ -217,6 +222,8 @@
     "@convex-dev/eslint-plugin": ["@convex-dev/eslint-plugin@5.0.1", "", { "dependencies": { "@typescript-eslint/parser": "~8.58.0", "@typescript-eslint/types": "~8.58.0", "@typescript-eslint/utils": "~8.58.0", "typescript": "^5.9.2" }, "peerDependencies": { "convex": "^1.43.0" } }, "sha512-/zW1ihbthQ+ZRJhzjKVLosmQaLmsbayXu05o7JAKrWMZveBmMX/IuJo1XGZBlhEWL3cBBc1s6uI2XXDar/Pw1A=="],
 
     "@convex-dev/rate-limiter": ["@convex-dev/rate-limiter@0.5.0", "", { "dependencies": { "@convex-dev/batch-worker": "0.3.5" }, "peerDependencies": { "convex": "^1.43.0", "react": "^18.2.0 || ^19.0.0" }, "optionalPeers": ["react"] }, "sha512-QwfZBQXXw5RkU7VvzKMcmBh/dNf5c5c1AxSfP8/8NPymLrynWtvuRcvAl7WI6Fnbg9Er9bvurP6/EdBtEeUFmA=="],
+
+    "@convex-dev/sharded-counter": ["@convex-dev/sharded-counter@0.2.4", "", { "peerDependencies": { "convex": "^1.25.4" } }, "sha512-MUfwqij3guZMnurThVysdx9DxBpGlcqkueaP99VoFyr8AOc/gz4DDiuAj50+u+dSLlhcQzR/aWXPNiFYDUPHfg=="],
 
     "@daytona/analytics-api-client": ["@daytona/analytics-api-client@0.241.0", "", { "dependencies": { "axios": "^1.6.1" } }, "sha512-EL0aueEMjBqOWZdpNlFSd3Hp6xVlbicXQfy93ypCLlibOYmUMzhwo+/3RnWHzUhzs+awD9RTorZ91KhonYsKhg=="],
 
