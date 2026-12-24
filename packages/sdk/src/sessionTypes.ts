@@ -57,6 +57,8 @@ export interface SessionInfo {
   source: RunSource;
   visibility?: ResourceVisibility;
   size?: SandboxSize;
+  /** Capabilities every routed Provider had to offer. */
+  require?: Capability[];
   /** Custom Image the Session booted from, when one was requested. */
   image?: string;
   resources?: SandboxResources;

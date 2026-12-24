@@ -972,6 +972,74 @@ describe("repoGuardrails", () => {
       }
     });
 
+    it("describes command starts, nullable Providers, Plan reasons and throttling accurately in OpenAPI", () => {
+      type Operation = { responses: Record<string, unknown> };
+      const doc = JSON.parse(readRepoFile("public/openapi.json")) as {
+        paths: Record<string, Record<string, Operation>>;
+        components: {
+          schemas: Record<
+            string,
+            { properties?: Record<string, unknown>; required?: string[] }
+          >;
+        };
+      };
+
+      const started = doc.paths["/v1/sessions/{id}/commands"].post.responses;
+      for (const status of ["200", "202"]) {
+        expect(JSON.stringify(started[status])).toContain(
+          "#/components/schemas/SessionCommandStarted",
+        );
+      }
+      expect(doc.components.schemas.SessionCommandStarted.required).toEqual([
+        "commandId",
+        "commandNumber",
+        "status",
+        "deduplicated",
+      ]);
+
+      for (const name of ["RunRequest", "SessionRequest", "PlanRequest"]) {
+        expect(
+          JSON.stringify(doc.components.schemas[name].properties?.provider),
+          `${name}.provider must accept null`,
+        ).toContain('"type":"null"');
+      }
+
+      expect(JSON.stringify(doc.components.schemas.Plan)).toContain(
+        "byok_required",
+      );
+      expect(JSON.stringify(doc.components.schemas.PlanWalkEntry)).toContain(
+        "byok_required",
+      );
+
+      const unthrottled: Array<[string, string]> = [
+        ["/v1/providers", "get"],
+        ["/v1/route-preview", "post"],
+        ["/v1/plan", "post"],
+        ["/v1/runs/{id}", "get"],
+        ["/v1/races/{id}", "get"],
+        ["/v1/sessions", "get"],
+        ["/v1/sessions/{id}", "get"],
+        ["/v1/sessions/{id}/files", "get"],
+      ];
+      for (const [routePath, method] of unthrottled) {
+        expect(
+          Object.keys(doc.paths[routePath][method].responses),
+          `${method.toUpperCase()} ${routePath} is not throttled`,
+        ).not.toContain("429");
+      }
+      const throttled: Array<[string, string]> = [
+        ["/v1/runs", "post"],
+        ["/v1/races", "post"],
+        ["/v1/sessions", "post"],
+        ["/v1/sessions/{id}/commands", "post"],
+      ];
+      for (const [routePath, method] of throttled) {
+        expect(
+          Object.keys(doc.paths[routePath][method].responses),
+          `${method.toUpperCase()} ${routePath} is throttled`,
+        ).toContain("429");
+      }
+    });
     it("keeps generated agent docs free of em dashes and banned internal terms", () => {
       for (const relPath of [
         ...generated.map((file) => file.path),
@@ -1002,7 +1070,23 @@ describe("repoGuardrails", () => {
           .flatMap((rule) => rule.headers)
           .find((h) => h.key.toLowerCase() === key.toLowerCase())?.value;
 
-      for (const source of ["/llms.txt", "/llms-full.txt", "/docs/(.+)\\.md"]) {
+      const guideSlugs = getDocsPages(API_ORIGIN).map((page) => page.slug);
+      const docsMarkdownSource = vercelConfig.headers
+        .map((rule) => rule.source)
+        .find((source) => source.startsWith("/docs/("));
+      expect(docsMarkdownSource, "missing /docs/<slug>.md header rule").toBe(
+        `/docs/(quickstart|api|routing|sessions|providers|sdk|mcp|security)\\.md`,
+      );
+      expect(
+        [
+          ...(docsMarkdownSource?.match(/\(([^)]+)\)/)?.[1].split("|") ?? []),
+        ].sort(),
+      ).toEqual([...guideSlugs].sort());
+      for (const source of [
+        "/llms.txt",
+        "/llms-full.txt",
+        docsMarkdownSource ?? "",
+      ]) {
         expect(headerValue(source, "Content-Type")).toBe(
           "text/markdown; charset=utf-8",
         );
@@ -1013,11 +1097,20 @@ describe("repoGuardrails", () => {
       expect(headerValue("/openapi.json", "Access-Control-Allow-Origin")).toBe(
         "*",
       );
-      expect(
-        new RegExp(`^${"/docs/(.+)\\.md"}$`.replace("(.+)", "(.+)")).test(
-          "/docs/api.md",
-        ),
-      ).toBe(true);
+      // The header rule is anchored to the 8 guide slugs, so other paths keep their own Content-Type.
+      const docsMarkdownRule = new RegExp(`^${docsMarkdownSource ?? ""}$`);
+      for (const slug of guideSlugs) {
+        expect(docsMarkdownRule.test(`/docs/${slug}.md`)).toBe(true);
+      }
+      for (const other of [
+        "/docs/unknown.md",
+        "/docs/api/extra.md",
+        "/docs/api.mdx",
+        "/robots.txt",
+      ]) {
+        expect(docsMarkdownRule.test(other)).toBe(false);
+      }
+      expect(guideSlugs).toHaveLength(8);
 
       // The catch-all rule still pins the security headers and CSP.
       const catchAll = headerValue("/(.*)", "Content-Security-Policy");

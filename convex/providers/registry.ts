@@ -3,6 +3,7 @@ import {
   PROVIDER_CATALOG,
   PROVIDER_CATALOG_BY_ID,
 } from "@kubik-dev/sdk/providers/catalog";
+import { resolveProviderCapabilities } from "@kubik-dev/sdk/routing";
 import { env } from "../_generated/server";
 import type {
   Capability,
@@ -35,7 +36,11 @@ export function withCatalogDescriptor<
           hourlyUsd: descriptor.sizeTable.default.hourlyUsd,
           imageKind: descriptor.imageKind,
           sizeTable: descriptor.sizeTable,
-          capabilities: [...descriptor.capabilities],
+          capabilities: resolveProviderCapabilities({
+            providerId: row.providerId,
+            imageKind: descriptor.imageKind,
+            capabilities: descriptor.capabilities,
+          }),
         }
       : row;
   });

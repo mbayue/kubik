@@ -48,9 +48,24 @@ function safeDecodePathSegment(raw: string): string | null {
   }
 }
 
+const MAX_DESCRIBED_VALUE_LENGTH = 64;
+const DESCRIBE_BEARER_PATTERN = /Bearer\s+[A-Za-z0-9._~+/=-]+/gi;
+const DESCRIBE_KEY_PREFIX_PATTERN =
+  /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,})/g;
+// eslint-disable-next-line no-control-regex
+const DESCRIBE_CONTROL_PATTERN = /[\u0000-\u001f\u007f-\u009f]/g;
+
+/** Echoes a rejected request value in a 400 message: redacted, control characters removed, at most 64 characters. */
 function describeInvalid(value: unknown): string {
-  if (typeof value === "string") return value;
-  return JSON.stringify(value) ?? typeof value;
+  const raw =
+    typeof value === "string" ? value : (JSON.stringify(value) ?? typeof value);
+  const scrubbed = raw
+    .replace(DESCRIBE_BEARER_PATTERN, "Bearer [REDACTED]")
+    .replace(DESCRIBE_KEY_PREFIX_PATTERN, "[REDACTED]")
+    .replace(DESCRIBE_CONTROL_PATTERN, " ");
+  return scrubbed.length > MAX_DESCRIBED_VALUE_LENGTH
+    ? `${scrubbed.slice(0, MAX_DESCRIBED_VALUE_LENGTH - 3)}...`
+    : scrubbed;
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -777,6 +792,14 @@ http.route({
         );
       }
       const kind = kindRaw as "run" | "race" | "session";
+      if (kind === "session" && !hasAnySessionScope(auth)) {
+        return errorResponse(
+          403,
+          "forbidden",
+          'API key lacks "sessions" or "sessions:demo" scope',
+          false,
+        );
+      }
 
       let pinnedProvider: ProviderId | null | undefined;
       if (body.provider !== undefined && body.provider !== null) {
@@ -819,9 +842,23 @@ http.route({
               false,
             );
           }
-          if (!raceProviders.includes(item as ProviderId)) {
-            raceProviders.push(item as ProviderId);
+          if (raceProviders.includes(item as ProviderId)) {
+            return errorResponse(
+              400,
+              "bad_request",
+              `Duplicate provider "${item}" in providers; a race needs 2 to 4 distinct provider IDs`,
+              false,
+            );
           }
+          raceProviders.push(item as ProviderId);
+        }
+        if (raceProviders.length < 2 || raceProviders.length > 4) {
+          return errorResponse(
+            400,
+            "bad_request",
+            "providers must be an array of 2 to 4 distinct provider IDs when kind is race",
+            false,
+          );
         }
       }
 
@@ -876,8 +913,9 @@ http.route({
         );
       }
 
-      // BYOK headers shape routing only for Sessions, matching POST /v1/sessions.
+      // BYOK headers and the key scope shape routing only for Sessions, matching POST /v1/sessions.
       let byokProviders: ProviderId[] | undefined;
+      let byokOnly = false;
       if (kind === "session") {
         const byok = extractByokHeaders(request);
         if (byok.hasAnyHeader && byok.byokProviders.length === 0) {
@@ -888,9 +926,10 @@ http.route({
             false,
           );
         }
-        if (byok.byokProviders.length > 0) {
-          byokProviders = byok.byokProviders;
-        }
+        const useByok = byok.byokProviders.length > 0;
+        // A BYOK request, or a sessions:demo key without BYOK, routes only to BYOK Providers.
+        byokOnly = useByok || !hasScope(auth, "sessions");
+        byokProviders = useByok ? byok.byokProviders : [];
       }
 
       const dayKey = new Date().toISOString().slice(0, 10);
@@ -906,6 +945,7 @@ http.route({
         ttlSeconds,
         expectedSeconds,
         byokProviders,
+        ...(byokOnly ? { byokOnly: true } : {}),
         dayKey,
       });
       return jsonResponse(result, 200);

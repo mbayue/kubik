@@ -54,7 +54,7 @@
       ]
     },
     {
-      "source": "/docs/(.+)\\.md",
+      "source": "/docs/(quickstart|api|routing|sessions|providers|sdk|mcp|security)\\.md",
       "headers": [
         {
           "key": "Content-Type",

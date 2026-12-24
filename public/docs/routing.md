@@ -32,14 +32,19 @@ Runs, Races and Sessions can list capabilities in require: ports, pause, backgro
 
 A Plan answers whether a request can be placed before you create it. POST /v1/plan, kubik.plan() and the kubik_plan MCP tool take the same inputs as a create (kind, provider, policy, size, require, and image or ttlSeconds for Sessions) and never create anything. The result carries ok, a typed reason that matches the 422 error code a create would return, the placement and ordered fallbacks, the estimated cost, and a walk of every Provider with its verdict and skip reason. Route Preview is unchanged and stays the live forecast for the active Routing Policy.
 
+A Plan follows the key that asks. A runs-only key cannot plan a Session (403 forbidden). A self-serve sessions:demo key plans a Session only with BYOK headers (X-Kubik-<Provider>-Key); without them the Plan returns 200 with ok false and reason byok_required, and every Provider outside your BYOK set is skipped as byok_required. An operator sessions-scoped key plans against the shared fleet and its daily Session budget. A Plan warns with ok false and reason ttl_unsupported when ttlSeconds is above the maximum, while POST /v1/sessions clamps the TTL to that maximum. A pinned Provider and every Race lane stay eligible during Cooldown, as a create runs them anyway.
+
 **Plan a GPU Session before creating it**
 
 ```
 curl -s https://api.kubik.my.id/v1/plan \
   -H "Authorization: Bearer $KUBIK_API_KEY" \
+  -H "X-Kubik-Instabox-Key: $INSTABOX_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{ "kind": "session", "size": "large", "require": ["gpu"], "ttlSeconds": 3600 }'
 ```
+
+Self-serve sessions:demo keys need the BYOK header to plan a Session. An operator sessions-scoped key can drop it and plan against shared fleet credits.
 
 ## Error classification & failover boundaries
 

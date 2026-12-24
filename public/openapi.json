@@ -66,9 +66,6 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
           }
         }
       }
@@ -107,9 +104,6 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
           }
         }
       }
@@ -171,9 +165,6 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
           }
         }
       }
@@ -299,9 +290,6 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
           }
         }
       }
@@ -448,9 +436,6 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
           }
         }
       }
@@ -585,9 +570,6 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
           }
         }
       }
@@ -662,9 +644,6 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
           }
         }
       }
@@ -1029,7 +1008,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CommandDetail"
+                  "$ref": "#/components/schemas/SessionCommandStarted"
                 }
               }
             }
@@ -1039,7 +1018,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CommandDetail"
+                  "$ref": "#/components/schemas/SessionCommandStarted"
                 }
               }
             }
@@ -1144,9 +1123,6 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
           }
         }
       }
@@ -1397,9 +1373,6 @@
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
           }
         }
       }
@@ -1573,9 +1546,6 @@
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
           }
         }
       }
@@ -2181,6 +2151,7 @@
               "budget_exceeded",
               "not_pinned",
               "not_in_race",
+              "byok_required",
               "size_unsupported",
               "image_unsupported",
               "capabilities_unsupported",
@@ -2222,9 +2193,10 @@
               "image_unsupported",
               "capabilities_unsupported",
               "ttl_unsupported",
+              "byok_required",
               "all_in_cooldown"
             ],
-            "description": "ok, or the same code the matching create would return as a 422 (ttl_unsupported and all_in_cooldown are plan-only)."
+            "description": "ok, or the same code the matching create would return as a 422. ttl_unsupported, all_in_cooldown and byok_required are plan-only: a create clamps the TTL, ignores Cooldown for a pinned Provider and answers 403 forbidden without BYOK."
           },
           "message": {
             "type": "string"
@@ -2331,7 +2303,14 @@
             "$ref": "#/components/schemas/Runtime"
           },
           "provider": {
-            "$ref": "#/components/schemas/ProviderId"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProviderId"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "policy": {
             "$ref": "#/components/schemas/RoutingPolicy"
@@ -2488,7 +2467,14 @@
         "type": "object",
         "properties": {
           "provider": {
-            "$ref": "#/components/schemas/ProviderId"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProviderId"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "policy": {
             "$ref": "#/components/schemas/RoutingPolicy"
@@ -2619,6 +2605,29 @@
           },
           "cwd": {
             "type": "string"
+          }
+        }
+      },
+      "SessionCommandStarted": {
+        "type": "object",
+        "required": [
+          "commandId",
+          "commandNumber",
+          "status",
+          "deduplicated"
+        ],
+        "properties": {
+          "commandId": {
+            "type": "string"
+          },
+          "commandNumber": {
+            "type": "number"
+          },
+          "status": {
+            "type": "string"
+          },
+          "deduplicated": {
+            "type": "boolean"
           }
         }
       },

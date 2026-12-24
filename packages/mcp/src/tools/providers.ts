@@ -125,7 +125,7 @@ Examples:
     "kubik_plan",
     {
       title: "Plan a Kubik Run, Race or Session",
-      description: `Plan where a Run, Race or Session would be placed without creating anything. Accepts the same inputs as a create (provider, policy, size, require, image and ttl_seconds for sessions) and always returns a result instead of an error: ok, a typed reason (ok, no_provider, budget_exceeded, size_unsupported, image_unsupported, capabilities_unsupported, ttl_unsupported, all_in_cooldown), the placement, fallbacks, estimated cost, and a per-Provider walk showing why each Provider was eligible or skipped.
+      description: `Plan where a Run, Race or Session would be placed without creating anything. Accepts the same inputs as a create (provider, policy, size, require, image and ttl_seconds for sessions) and always returns a result instead of an error: ok, a typed reason (ok, no_provider, budget_exceeded, size_unsupported, image_unsupported, capabilities_unsupported, ttl_unsupported, byok_required, all_in_cooldown), the placement, fallbacks, estimated cost, and a per-Provider walk showing why each Provider was eligible or skipped.
 
 Use this before kubik_create_run, kubik_create_race or kubik_create_session to find out whether a request can be placed and what it would cost.
 

@@ -10,6 +10,7 @@ import {
 import {
   getSessionMaxTtlSeconds,
   readBudgetTrippedInQuery,
+  readSessionBudgetTrippedInQuery,
 } from "./guardrails";
 import {
   DEFAULT_WORKSPACE_KEY,
@@ -385,6 +386,8 @@ export const internalGetPlan = internalQuery({
     ttlSeconds: v.optional(v.number()),
     expectedSeconds: v.optional(v.number()),
     byokProviders: v.optional(v.array(providerIdValidator)),
+    /** Route only to `byokProviders`, as Sessions with BYOK headers or a `sessions:demo` key do. */
+    byokOnly: v.optional(v.boolean()),
     dayKey: v.optional(v.string()),
   },
   returns: planResultValidator,
@@ -397,7 +400,9 @@ export const internalGetPlan = internalQuery({
         .take(20)
         .then(withCatalogDescriptor),
       loadWorkspacePolicy(ctx, workspaceKey),
-      readBudgetTrippedInQuery(ctx, args.dayKey),
+      args.kind === "session"
+        ? readSessionBudgetTrippedInQuery(ctx, args.dayKey)
+        : readBudgetTrippedInQuery(ctx, args.dayKey),
     ]);
     const policy: RoutingPolicyConfig = {
       strategy:
@@ -408,13 +413,9 @@ export const internalGetPlan = internalQuery({
       quickFallbackMs:
         storedPolicy?.quickFallbackMs ?? DEFAULT_QUICK_FALLBACK_MS,
     };
-    const byokSet = new Set<ProviderId>(args.byokProviders ?? []);
-    const isByokSession = args.kind === "session" && byokSet.size > 0;
     return computePlan({
       kind: args.kind,
-      providers: isByokSession
-        ? providers.filter((p) => byokSet.has(p.providerId))
-        : providers,
+      providers,
       policy,
       pinnedProvider: args.pinnedProvider ?? null,
       ...(args.kind === "race"
@@ -425,8 +426,9 @@ export const internalGetPlan = internalQuery({
       require: args.require,
       expectedSeconds: args.expectedSeconds,
       byokProviders: args.byokProviders,
-      // Sessions are not gated by the shared daily budget at routing time.
-      budgetExhaustedForReal: args.kind === "session" ? false : budgetTripped,
+      ...(args.kind === "session" && args.byokOnly ? { byokOnly: true } : {}),
+      // Sessions are gated by the Session daily budget; Runs and Races by the Run budget.
+      budgetExhaustedForReal: budgetTripped,
       ttlSeconds: args.ttlSeconds,
       maxTtlSeconds: getSessionMaxTtlSeconds(),
     });

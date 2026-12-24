@@ -145,6 +145,34 @@ export function sameSize(
   return (a ?? undefined) === (b ?? undefined);
 }
 
+/** The de-duplicated `require` of a request, or undefined when it asks for nothing. */
+export function normalizeRequire(
+  require?: readonly Capability[] | null,
+): Capability[] | undefined {
+  if (!require || require.length === 0) {
+    return undefined;
+  }
+  return [...new Set(require)];
+}
+
+/** Whether two requests require the same capability set; a missing `require` equals an empty one. */
+export function sameRequire(
+  a?: readonly Capability[] | null,
+  b?: readonly Capability[] | null,
+): boolean {
+  const left = new Set(a ?? []);
+  const right = new Set(b ?? []);
+  if (left.size !== right.size) {
+    return false;
+  }
+  for (const capability of left) {
+    if (!right.has(capability)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function toResources(
   entry: Pick<SizeTableEntry, "vcpu" | "memoryGb">,
 ): SandboxResources {
@@ -276,6 +304,24 @@ export function findSizeUnsupported(
     return withDetails(`No configured providers support size "${size}"`);
   }
   return null;
+}
+
+/**
+ * The Providers that take every size and image filter of a request together.
+ * Later checks (image, capabilities) run over this pool so a combined filter
+ * that matches no Provider reports the filter that empties the pool.
+ */
+export function narrowPoolBySizeAndImage<
+  T extends Pick<
+    RoutingProviderSnapshot,
+    "providerId" | "sizeTable" | "imageKind"
+  >,
+>(pool: T[], filters: { size?: SandboxSize; image?: string }): T[] {
+  return pool.filter(
+    (provider) =>
+      isProviderSizeSupported(provider, filters.size) &&
+      isProviderImageSupported(provider, filters.image),
+  );
 }
 
 /** Tools a Session needs from its sandbox image. */
@@ -1011,6 +1057,7 @@ export type PlanReason =
   | "image_unsupported"
   | "capabilities_unsupported"
   | "ttl_unsupported"
+  | "byok_required"
   | "all_in_cooldown";
 
 export type PlanSkipReason =
@@ -1018,11 +1065,33 @@ export type PlanSkipReason =
   | "budget_exceeded"
   | "not_pinned"
   | "not_in_race"
+  | "byok_required"
   | "size_unsupported"
   | "image_unsupported"
   | "capabilities_unsupported"
   | "cooldown"
   | "not_in_chain";
+
+/** Extra facts for one Provider's verdict in a plan. */
+export type PlanWalkDetails = {
+  size?: SandboxSize;
+  supportedSizes?: SandboxSize[];
+  image?: string;
+  missing?: Capability[];
+  cooldownUntil?: number | null;
+  /** The Provider is in Cooldown but a pinned Provider or Race lane runs anyway. */
+  inCooldown?: boolean;
+};
+
+/** Structured facts for a failed plan, matching the 422 error details. */
+export type PlanFailureDetails = {
+  size?: SandboxSize;
+  image?: string;
+  require?: Capability[];
+  providers?: ProviderSupportedSizes[] | ProviderId[] | ProviderCapabilities[];
+  ttlSeconds?: number;
+  maxTtlSeconds?: number;
+};
 
 export interface PlanWalkEntry {
   providerId: ProviderId;
@@ -1031,7 +1100,7 @@ export interface PlanWalkEntry {
   /** Why the Provider was skipped; absent when eligible. */
   reason?: PlanSkipReason;
   /** Extra facts for the verdict, such as the missing capabilities. */
-  details?: Record<string, unknown>;
+  details?: PlanWalkDetails;
 }
 
 export interface PlanInput extends RoutingInput {
@@ -1040,6 +1109,12 @@ export interface PlanInput extends RoutingInput {
   raceProviders?: ProviderId[];
   ttlSeconds?: number;
   maxTtlSeconds?: number;
+  /**
+   * Route only to the Providers in `byokProviders`; every other Provider is
+   * skipped as `byok_required`. Mirrors Sessions created with BYOK headers or
+   * a `sessions:demo` key.
+   */
+  byokOnly?: boolean;
 }
 
 export interface PlanResult {
@@ -1054,8 +1129,14 @@ export interface PlanResult {
   quickFallbackMs: number | null;
   walk: PlanWalkEntry[];
   /** Structured facts for a failed plan, matching the 422 error details. */
-  details?: Record<string, unknown>;
+  details?: PlanFailureDetails;
 }
+
+const SESSION_PLAN_DEFAULT_SECONDS = 3600;
+const SESSION_PLAN_MIN_SECONDS = 60;
+
+const BYOK_REQUIRED_MESSAGE =
+  "This request needs BYOK credentials. Send X-Kubik-<Provider>-Key headers (for example X-Kubik-Daytona-Key) or use an API key with the sessions scope.";
 
 function walkProvider(
   provider: RoutingProviderSnapshot,
@@ -1070,7 +1151,7 @@ function walkProvider(
   };
   const skipped = (
     reason: PlanSkipReason,
-    details?: Record<string, unknown>,
+    details?: PlanWalkDetails,
   ): PlanWalkEntry => ({
     ...base,
     verdict: "skipped",
@@ -1078,8 +1159,9 @@ function walkProvider(
     ...(details ? { details } : {}),
   });
 
-  if (input.kind === "race" && input.raceProviders) {
-    if (!input.raceProviders.includes(provider.providerId)) {
+  const isRaceLane = input.kind === "race" && input.raceProviders !== undefined;
+  if (isRaceLane) {
+    if (!input.raceProviders?.includes(provider.providerId)) {
       return skipped("not_in_race");
     }
   } else if (
@@ -1087,6 +1169,9 @@ function walkProvider(
     input.pinnedProvider !== provider.providerId
   ) {
     return skipped("not_pinned");
+  }
+  if (input.byokOnly && !byokSet.has(provider.providerId)) {
+    return skipped("byok_required");
   }
   if (!isProviderConfigured(provider, byokSet)) {
     return skipped("unconfigured");
@@ -1097,7 +1182,7 @@ function walkProvider(
   if (!isProviderSizeSupported(provider, input.size)) {
     const table = providerSizeTable(provider);
     return skipped("size_unsupported", {
-      size: input.size,
+      ...(input.size ? { size: input.size } : {}),
       supportedSizes: table ? getSupportedSizes(table) : [],
     });
   }
@@ -1108,7 +1193,11 @@ function walkProvider(
   if (missing.length > 0) {
     return skipped("capabilities_unsupported", { missing });
   }
-  if (isProviderInCooldown(provider)) {
+  const inCooldown = isProviderInCooldown(provider);
+  // A pinned Provider and explicit Race lanes run through Cooldown, as a real submit does.
+  const runsThroughCooldown =
+    isRaceLane || input.pinnedProvider === provider.providerId;
+  if (inCooldown && !runsThroughCooldown) {
     return skipped("cooldown", {
       cooldownUntil: provider.cooldownUntil,
     });
@@ -1116,7 +1205,18 @@ function walkProvider(
   if (chain && !chain.has(provider.providerId)) {
     return skipped("not_in_chain");
   }
-  return { ...base, verdict: "eligible" };
+  return {
+    ...base,
+    verdict: "eligible",
+    ...(inCooldown
+      ? {
+          details: {
+            inCooldown: true,
+            cooldownUntil: provider.cooldownUntil,
+          },
+        }
+      : {}),
+  };
 }
 
 /**
@@ -1125,10 +1225,19 @@ function walkProvider(
  * skipped. Never throws; an unplaceable request returns `ok: false` with a
  * structured reason that matches the 422 error code the real submit returns.
  */
-export function computePlan(input: PlanInput): PlanResult {
+export function computePlan(rawInput: PlanInput): PlanResult {
+  const isRace = rawInput.kind === "race" && Boolean(rawInput.raceProviders);
+  const lanes = isRace ? [...new Set(rawInput.raceProviders)] : [];
+  const input: PlanInput = isRace
+    ? { ...rawInput, raceProviders: lanes }
+    : rawInput;
   const byokSet = new Set<ProviderId>(input.byokProviders ?? []);
+  const byokOnly = Boolean(input.byokOnly);
   const budgetExhaustedForReal = Boolean(input.budgetExhaustedForReal);
-  const isRace = input.kind === "race" && Boolean(input.raceProviders);
+  // The Providers a real submit would route over; the walk still lists every Provider.
+  const pool = byokOnly
+    ? input.providers.filter((provider) => byokSet.has(provider.providerId))
+    : input.providers;
   const strategy: PlanResult["strategy"] = isRace
     ? "race"
     : input.pinnedProvider
@@ -1142,7 +1251,15 @@ export function computePlan(input: PlanInput): PlanResult {
       : null;
   const expectedSeconds =
     input.kind === "session"
-      ? Math.max(1, input.ttlSeconds ?? input.expectedSeconds ?? 5)
+      ? Math.max(
+          SESSION_PLAN_MIN_SECONDS,
+          input.ttlSeconds ??
+            input.expectedSeconds ??
+            Math.min(
+              SESSION_PLAN_DEFAULT_SECONDS,
+              input.maxTtlSeconds ?? SESSION_PLAN_DEFAULT_SECONDS,
+            ),
+        )
       : Math.max(1, input.expectedSeconds ?? 5);
 
   const walk = input.providers.map((provider) =>
@@ -1152,7 +1269,7 @@ export function computePlan(input: PlanInput): PlanResult {
   const fail = (
     reason: Exclude<PlanReason, "ok">,
     message: string,
-    details?: Record<string, unknown>,
+    details?: PlanFailureDetails,
   ): PlanResult => ({
     ok: false,
     reason,
@@ -1167,6 +1284,10 @@ export function computePlan(input: PlanInput): PlanResult {
     ...(details ? { details } : {}),
   });
 
+  if (byokOnly && byokSet.size === 0) {
+    return fail("byok_required", BYOK_REQUIRED_MESSAGE);
+  }
+
   if (
     input.kind === "session" &&
     input.ttlSeconds !== undefined &&
@@ -1180,7 +1301,6 @@ export function computePlan(input: PlanInput): PlanResult {
     );
   }
 
-  const lanes = isRace ? (input.raceProviders ?? []) : [];
   if (isRace) {
     if (lanes.length < 2 || lanes.length > 4) {
       return fail(
@@ -1201,12 +1321,17 @@ export function computePlan(input: PlanInput): PlanResult {
 
   function failFromSkip(entry: PlanWalkEntry): PlanResult {
     switch (entry.reason) {
+      case "byok_required":
+        return fail(
+          "byok_required",
+          `Provider "${entry.providerName}" needs BYOK credentials for this request. Send its X-Kubik-<Provider>-Key headers or use an API key with the sessions scope.`,
+        );
       case "size_unsupported":
         return fail(
           "size_unsupported",
           `Provider "${entry.providerName}" does not support size "${input.size}"`,
           buildSizeUnsupportedDetails(
-            input.providers,
+            pool,
             input.size ?? "small",
             input.byokProviders,
           ),
@@ -1216,8 +1341,8 @@ export function computePlan(input: PlanInput): PlanResult {
           "image_unsupported",
           `Provider "${entry.providerName}" does not support custom images`,
           {
-            image: input.image,
-            providers: input.providers
+            ...(input.image ? { image: input.image } : {}),
+            providers: pool
               .filter((p) => resolveProviderImageKind(p) === "oci")
               .map((p) => p.providerId),
           },
@@ -1226,12 +1351,11 @@ export function computePlan(input: PlanInput): PlanResult {
         return fail(
           "capabilities_unsupported",
           `Provider "${entry.providerName}" does not support required capabilities: ${providerMissingCapabilities(
-            input.providers.find((p) => p.providerId === entry.providerId) ??
-              input.providers[0],
+            pool.find((p) => p.providerId === entry.providerId) ?? pool[0],
             input.require,
           ).join(", ")}`,
           buildCapabilitiesUnsupportedDetails(
-            input.providers,
+            pool,
             input.require ?? [],
             input.byokProviders,
           ),
@@ -1256,12 +1380,10 @@ export function computePlan(input: PlanInput): PlanResult {
 
   const candidates = isRace
     ? lanes
-        .map((providerId) =>
-          input.providers.find((p) => p.providerId === providerId),
-        )
+        .map((providerId) => pool.find((p) => p.providerId === providerId))
         .filter((p): p is RoutingProviderSnapshot => p !== undefined)
         .map((p) => toCandidateDecision(p, expectedSeconds, input.size))
-    : selectCandidates({ ...input, expectedSeconds });
+    : selectCandidates({ ...input, providers: pool, expectedSeconds });
 
   if (
     candidates.length === 0 ||
@@ -1281,12 +1403,10 @@ export function computePlan(input: PlanInput): PlanResult {
         `Pinned provider "${input.pinnedProvider}" is unavailable`,
       );
     }
-    if (input.providers.length === 0) {
+    if (pool.length === 0) {
       return fail("no_provider", "No providers available");
     }
-    const configured = input.providers.filter((p) =>
-      isProviderConfigured(p, byokSet),
-    );
+    const configured = pool.filter((p) => isProviderConfigured(p, byokSet));
     if (configured.length === 0) {
       return fail("no_provider", "No configured providers available");
     }
@@ -1306,11 +1426,7 @@ export function computePlan(input: PlanInput): PlanResult {
       return fail(
         "size_unsupported",
         `No configured providers support size "${input.size}"`,
-        buildSizeUnsupportedDetails(
-          input.providers,
-          input.size,
-          input.byokProviders,
-        ),
+        buildSizeUnsupportedDetails(pool, input.size, input.byokProviders),
       );
     }
     const imageMatched = sizeMatched.filter((p) =>
@@ -1322,7 +1438,7 @@ export function computePlan(input: PlanInput): PlanResult {
         "No configured providers support custom images",
         {
           image: input.image,
-          providers: input.providers
+          providers: pool
             .filter((p) => resolveProviderImageKind(p) === "oci")
             .map((p) => p.providerId),
         },
@@ -1336,7 +1452,7 @@ export function computePlan(input: PlanInput): PlanResult {
         "capabilities_unsupported",
         `No configured providers support required capabilities: ${input.require.join(", ")}`,
         buildCapabilitiesUnsupportedDetails(
-          input.providers,
+          pool,
           input.require,
           input.byokProviders,
         ),

@@ -53,10 +53,12 @@ import {
   findCapabilitiesUnsupported,
   findImageUnsupported,
   findSizeUnsupported,
-  isProviderImageSupported,
+  narrowPoolBySizeAndImage,
+  normalizeRequire,
   parseCustomImageRef,
   resolveProviderSizeEntry,
   sameImage,
+  sameRequire,
   sameSize,
   selectCandidates,
   toResources,
@@ -343,6 +345,12 @@ async function planAndCreateSessionInternal(
             message: `Idempotency key "${trimmedKey}" was already used with a different image`,
           });
         }
+        if (!sameRequire(existingSession.require, args.require)) {
+          throw new ConvexError({
+            code: "idempotency_conflict",
+            message: `Idempotency key "${trimmedKey}" was already used with different required capabilities`,
+          });
+        }
         return {
           sessionId: existingSessionId,
           deduplicated: true,
@@ -420,8 +428,20 @@ async function planAndCreateSessionInternal(
     }
   }
 
-  const imageUnsupported = findImageUnsupported({
+  // Size, image and capability filters combine: each check runs over the Providers
+  // the earlier filters left, so the error names the filter that empties the pool.
+  const sizeUnsupported = findSizeUnsupported({
     pool: eligiblePool,
+    size: args.size,
+    byokProviders: args.byokProviders,
+    pinned: args.providerId,
+  });
+  if (sizeUnsupported) {
+    throw sizeUnsupportedError(sizeUnsupported);
+  }
+
+  const imageUnsupported = findImageUnsupported({
+    pool: narrowPoolBySizeAndImage(eligiblePool, { size: args.size }),
     image: args.image,
     byokProviders: args.byokProviders,
     pinned: args.providerId,
@@ -432,7 +452,10 @@ async function planAndCreateSessionInternal(
   }
 
   const capabilitiesUnsupported = findCapabilitiesUnsupported({
-    pool: eligiblePool,
+    pool: narrowPoolBySizeAndImage(eligiblePool, {
+      size: args.size,
+      image: args.image,
+    }),
     require: args.require,
     byokProviders: args.byokProviders,
     pinned: args.providerId,
@@ -440,28 +463,6 @@ async function planAndCreateSessionInternal(
   });
   if (capabilitiesUnsupported) {
     throw capabilitiesUnsupportedError(capabilitiesUnsupported);
-  }
-
-  // Image and size filters combine, so the size check runs over the Providers that take images.
-  const sizePool = args.image
-    ? eligiblePool.filter((p) => isProviderImageSupported(p, args.image))
-    : eligiblePool;
-  const sizeUnsupported = findSizeUnsupported({
-    pool: sizePool,
-    size: args.size,
-    byokProviders: args.byokProviders,
-    pinned: args.providerId,
-    detailsPool: eligiblePool,
-  });
-  if (sizeUnsupported) {
-    throw sizeUnsupportedError(
-      args.image
-        ? {
-            ...sizeUnsupported,
-            message: `${sizeUnsupported.message} among providers that support custom images`,
-          }
-        : sizeUnsupported,
-    );
   }
 
   const effectivePolicy: RoutingPolicyConfig = {
@@ -535,6 +536,9 @@ async function planAndCreateSessionInternal(
     apiKeyId: args.apiKeyId,
     visibility: args.visibility,
     ...(args.size ? { size: args.size } : {}),
+    ...(normalizeRequire(args.require)
+      ? { require: normalizeRequire(args.require) }
+      : {}),
     ...(args.image ? { image: args.image } : {}),
     resources: primary.resources,
     status: "queued",

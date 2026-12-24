@@ -9,6 +9,15 @@ All notable changes to `@kubik-dev/sdk` are documented in this file.
 - **Required capabilities:** Added `require?: Capability[]` to `RunOptions`, `RaceOptions` and `SessionCreateOptions`. Only Providers that offer every listed capability (`ports`, `pause`, `background`, `gpu`, `fault-injection`, `custom-image`) are routed to; if none qualify the SDK throws `KubikError` `422 capabilities_unsupported` with `details: { require, providers: [{ id, capabilities }] }`, and an unknown capability throws `400 bad_request`. Standalone mode enforces the same rules.
 - **`kubik.plan()`:** Added `plan(options)` in Remote (`POST /v1/plan`) and Standalone modes. It returns a typed `Plan` (`ok`, `reason`, `placement`, `fallbacks`, `estimatedCostUsd`, `quickFallbackMs`, and a per-Provider `walk`) for a `run`, `race` or `session` without creating anything. BYOK credentials are sent only for `kind: "session"`.
 - **Exports:** `Plan`, `PlanOptions`, `PlanKind`, `PlanReason`, `PlanSkipReason`, `PlanWalkEntry`, `CAPABILITIES`, `VALID_CAPABILITIES`, `parseRequiredCapabilities` and `CapabilitiesUnsupportedDetails`.
+- **Exports:** `sameRequire`, `normalizeRequire` and `narrowPoolBySizeAndImage` routing helpers, and the `byok_required` value of `PlanReason` and `PlanSkipReason`.
+- **`ProviderInfo.capabilities`:** Now typed `Capability[]` and includes the derived `custom-image` for `oci` Providers in Remote and Standalone mode.
+- **`RunInfo`, `RaceInfo` and `SessionInfo`:** Added optional `require`, the normalized capability list the request was created with.
+
+### Changed
+
+- Reusing an `idempotencyKey` with a different `require` set now throws `409 idempotency_conflict` on Runs, Races and Sessions in Remote and Standalone mode.
+- `plan()` in Standalone mode validates its input with the same `400 bad_request` rules as `POST /v1/plan` (kind, provider, 2 to 4 distinct race `providers`, policy, size, `image`, `require`, positive `ttlSeconds`), honors `byok` for `kind: "session"`, and plans a Session at 3600 seconds by default with a 60 second minimum. A pinned Provider and Race lanes stay eligible during Cooldown.
+- A request whose size, image and `require` filters match no Provider together now fails with `422 capabilities_unsupported` instead of `422 no_provider` or `503 no_eligible_provider`, matching `plan()`.
 
 ## 0.5.0 - 2026-12-23
 

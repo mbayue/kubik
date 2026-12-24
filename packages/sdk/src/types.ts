@@ -170,7 +170,7 @@ export interface ProviderInfo {
   cooldownUntil: number | null;
   faultMode: FaultMode;
   faultSlowBootMs?: number;
-  capabilities: string[];
+  capabilities: Capability[];
   imageKind: ImageKind;
   sizeTable: ProviderSizeTable;
 }
@@ -209,6 +209,8 @@ export interface RunInfo {
   command: string;
   runtime: Runtime;
   size?: SandboxSize;
+  /** Capabilities every routed Provider had to offer. */
+  require?: Capability[];
   resources?: SandboxResources;
   policyUsed: string;
   pinnedProvider: ProviderId | null;
@@ -309,6 +311,8 @@ export interface RaceInfo {
   command: string;
   runtime: Runtime;
   size?: SandboxSize;
+  /** Capabilities every routed Provider had to offer. */
+  require?: Capability[];
   presetId: string | null;
   providerIds: ProviderId[];
   runIds: string[];
@@ -453,6 +457,7 @@ export type PlanReason =
   | "image_unsupported"
   | "capabilities_unsupported"
   | "ttl_unsupported"
+  | "byok_required"
   | "all_in_cooldown";
 
 /** Why the plan skipped one Provider. */
@@ -461,6 +466,7 @@ export type PlanSkipReason =
   | "budget_exceeded"
   | "not_pinned"
   | "not_in_race"
+  | "byok_required"
   | "size_unsupported"
   | "image_unsupported"
   | "capabilities_unsupported"
@@ -492,7 +498,7 @@ export interface Plan {
   details?: Record<string, unknown>;
 }
 
-/** Options for `kubik.plan()`: a dry run of routing for a Run, Race or Session. */
+/** Options for `kubik.plan()`: a routing forecast for a Run, Race or Session. */
 export interface PlanOptions {
   /** Defaults to "run". */
   kind?: PlanKind;

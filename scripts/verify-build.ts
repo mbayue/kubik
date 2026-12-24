@@ -22,7 +22,16 @@ for (const agentDoc of [
   "llms.txt",
   "llms-full.txt",
   "openapi.json",
-  "docs/api.md",
+  ...[
+    "quickstart",
+    "api",
+    "routing",
+    "sessions",
+    "providers",
+    "sdk",
+    "mcp",
+    "security",
+  ].map((slug) => `docs/${slug}.md`),
 ]) {
   const agentDocPath = path.join(distDir, agentDoc);
   if (!fs.existsSync(agentDocPath)) {

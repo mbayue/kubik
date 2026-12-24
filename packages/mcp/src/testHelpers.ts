@@ -291,6 +291,10 @@ export interface MockKubikOverrides {
 }
 
 /** Build a lightweight mocked `KubikClient` for deterministic unit and MCP integration tests. */
+function mockProviderName(providerId: string): string {
+  return PROVIDER_CATALOG.find((d) => d.id === providerId)?.name ?? providerId;
+}
+
 export function makeMockKubikClient(
   overrides: MockKubikOverrides = {},
 ): KubikClient {
@@ -598,21 +602,31 @@ export function makeMockKubikClient(
             reason: "ok",
             message: "Lowest rolling latency",
             kind: opts?.kind ?? "run",
-            strategy: opts?.policy ?? "fastest",
+            strategy:
+              opts?.kind === "race"
+                ? "race"
+                : opts?.provider
+                  ? "pinned"
+                  : (opts?.policy ?? "fastest"),
             placement: {
-              providerId: "daytona",
-              providerName: "Daytona",
+              providerId: opts?.provider ?? "daytona",
+              providerName: opts?.provider
+                ? mockProviderName(opts.provider)
+                : "Daytona",
               estimatedCostUsd: 0.0005,
               expectedBootMs: 420,
               expectedTotalMs: 505,
+              resources: { vcpu: 1, memoryGb: 1 },
             },
             fallbacks: [],
             estimatedCostUsd: 0.0005,
             quickFallbackMs: null,
             walk: [
               {
-                providerId: "daytona",
-                providerName: "Daytona",
+                providerId: opts?.provider ?? "daytona",
+                providerName: opts?.provider
+                  ? mockProviderName(opts.provider)
+                  : "Daytona",
                 verdict: "eligible",
               },
             ],

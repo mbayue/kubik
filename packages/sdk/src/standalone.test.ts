@@ -102,6 +102,40 @@ function makeMockRegistry(
   return { adapters, createCalls, killCalls };
 }
 
+function makeNoopSessionSandbox(): SessionSandboxHandle {
+  return {
+    nativeId: "noop_session_sandbox",
+    async exec() {
+      return { exitCode: 0, stdout: "", stderr: "", durationMs: 1 };
+    },
+    async startDetached() {
+      return { remoteCommandRef: "job:noop", pid: 1 };
+    },
+    async pollDetached(_ref, opts) {
+      return {
+        status: "exited",
+        exitCode: 0,
+        stdoutChunk: "",
+        stderrChunk: "",
+        nextStdoutOffset: opts.stdoutOffset,
+        nextStderrOffset: opts.stderrOffset,
+      };
+    },
+    async killDetached() {},
+    async writeFile() {},
+    async readFile() {
+      return new Uint8Array(0);
+    },
+    async uploadArchive() {},
+    async downloadArchive() {
+      return new Uint8Array(0);
+    },
+    async renewTtl() {
+      return { providerRenewed: true };
+    },
+    async kill() {},
+  };
+}
 describe("@kubik-dev/sdk standalone unified mode", () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -288,6 +322,256 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     );
     expect(sizeError.status).toBe(400);
     expect(createCalls).toHaveLength(0);
+  });
+  it("validates plan() input with the same 400 bad_request rules as POST /v1/plan", async () => {
+    const { adapters } = makeMockRegistry({
+      blaxel: { configured: true },
+      instabox: { configured: true },
+    });
+    const kubik = createKubikClient({ adapters });
+    const bad = (opts: Record<string, unknown>) =>
+      captureKubikError(() => kubik.plan(opts));
+
+    for (const opts of [
+      { kind: "cluster" },
+      { provider: "nope" },
+      { policy: "random" },
+      { size: "giant" },
+      { require: ["teleport"] },
+      { kind: "race" },
+      { kind: "race", providers: "blaxel" },
+      { kind: "race", providers: ["blaxel"] },
+      { kind: "race", providers: ["blaxel", "blaxel"] },
+      {
+        kind: "race",
+        providers: ["blaxel", "instabox", "daytona", "boxd", "luxor"],
+      },
+      { kind: "race", providers: ["blaxel", "nope"] },
+      { kind: "run", image: "oven/bun:1.2.21-debian" },
+      { kind: "session", image: "oven/bun:latest" },
+      { kind: "session", ttlSeconds: 0 },
+      { kind: "session", ttlSeconds: -5 },
+      { kind: "session", ttlSeconds: Number.NaN },
+      { kind: "session", ttlSeconds: "600" },
+    ]) {
+      const error = await bad(opts);
+      expect(error.status, JSON.stringify(opts)).toBe(400);
+      expect(error.code).toBe("bad_request");
+    }
+
+    const echoed = await bad({ provider: `kbk_${"x".repeat(200)}` });
+    expect(echoed.message.length).toBeLessThanOrEqual(
+      'Invalid provider ""'.length + 64,
+    );
+
+    expect(
+      await kubik.plan({ provider: null, policy: undefined }),
+    ).toMatchObject({ ok: true, kind: "run" });
+  });
+
+  it("honors opts.byok for session plans, skipping other Providers as byok_required", async () => {
+    const { adapters } = makeMockRegistry({
+      instabox: { configured: true },
+      daytona: { configured: (creds) => Boolean(creds?.daytonaApiKey) },
+    });
+    const kubik = createKubikClient({ adapters });
+
+    const shared = await kubik.plan({ kind: "session" });
+    expect(shared).toMatchObject({
+      ok: true,
+      placement: { providerId: "instabox" },
+    });
+
+    const byok = await kubik.plan({
+      kind: "session",
+      byok: { daytonaApiKey: "dt-standalone-plan-key" },
+    });
+    expect(byok).toMatchObject({
+      ok: true,
+      placement: { providerId: "daytona" },
+    });
+    expect(byok.walk.find((e) => e.providerId === "instabox")).toMatchObject({
+      verdict: "skipped",
+      reason: "byok_required",
+    });
+
+    expect(
+      await kubik.plan({
+        kind: "session",
+        provider: "instabox",
+        byok: { daytonaApiKey: "dt-standalone-plan-key" },
+      }),
+    ).toMatchObject({ ok: false, reason: "byok_required" });
+
+    const incomplete = await captureKubikError(() =>
+      kubik.plan({ kind: "session", byok: { blaxelApiKey: "bl-only" } }),
+    );
+    expect(incomplete.status).toBe(400);
+
+    // BYOK credentials never shape the plan of a Run.
+    expect(
+      await kubik.plan({
+        kind: "run",
+        byok: { daytonaApiKey: "dt-standalone-plan-key" },
+      }),
+    ).toMatchObject({ placement: { providerId: "instabox" } });
+  });
+
+  it("plans Sessions at 3600s by default and a 60s minimum, like sessions.create", async () => {
+    const { adapters } = makeMockRegistry({ blaxel: { configured: true } });
+    const kubik = createKubikClient({ adapters });
+    const hourly = PROVIDER_CATALOG.find((p) => p.id === "blaxel")!.sizeTable
+      .default.hourlyUsd;
+
+    const defaultPlan = await kubik.plan({ kind: "session" });
+    expect(defaultPlan.estimatedCostUsd).toBeCloseTo(hourly, 5);
+    const shortPlan = await kubik.plan({ kind: "session", ttlSeconds: 30 });
+    expect(shortPlan.estimatedCostUsd).toBeCloseTo(hourly / 60, 5);
+    expect(
+      await kubik.plan({ kind: "session", ttlSeconds: 86_400 }),
+    ).toMatchObject({ ok: true });
+    expect(
+      await kubik.plan({ kind: "session", ttlSeconds: 86_401 }),
+    ).toMatchObject({ ok: false, reason: "ttl_unsupported" });
+  });
+
+  it("lists custom-image for oci Providers in providers() and plan routing snapshots", async () => {
+    const { adapters } = makeMockRegistry({
+      daytona: { configured: true },
+      boxd: { configured: true },
+      blaxel: { configured: true },
+    });
+    const kubik = createKubikClient({ adapters });
+    const providers = await kubik.providers();
+    const capabilitiesOf = (id: string) =>
+      providers.find((p) => p.providerId === id)!.capabilities;
+    expect(capabilitiesOf("daytona")).toContain("custom-image");
+    expect(capabilitiesOf("boxd")).toContain("custom-image");
+    expect(capabilitiesOf("blaxel")).not.toContain("custom-image");
+    expect(capabilitiesOf("instabox")).not.toContain("custom-image");
+
+    const plan = await kubik.plan({
+      kind: "session",
+      require: ["custom-image"],
+    });
+    expect(plan).toMatchObject({ ok: true });
+    expect(["daytona", "boxd"]).toContain(plan.placement?.providerId);
+  });
+
+  it("returns 409 idempotency_conflict when require differs on Runs, Races and Sessions", async () => {
+    const { adapters } = makeMockRegistry({
+      blaxel: {
+        configured: true,
+        createSessionSandbox: async () => makeNoopSessionSandbox(),
+      },
+      instabox: { configured: true },
+    });
+    const kubik = createKubikClient({ adapters });
+
+    await kubik.run({
+      command: "echo 1",
+      idempotencyKey: "run-require",
+      require: ["ports"],
+      wait: false,
+    });
+    const sameRun = await kubik.run({
+      command: "echo 1",
+      idempotencyKey: "run-require",
+      require: ["ports", "ports"],
+      wait: false,
+    });
+    expect(sameRun.deduplicated).toBe(true);
+    const conflictingRun = await captureKubikError(() =>
+      kubik.run({
+        command: "echo 1",
+        idempotencyKey: "run-require",
+        require: ["ports", "background"],
+        wait: false,
+      }),
+    );
+    expect(conflictingRun.status).toBe(409);
+    expect(conflictingRun.code).toBe("idempotency_conflict");
+
+    await kubik.race({
+      command: "echo 1",
+      providers: ["blaxel", "instabox"],
+      idempotencyKey: "race-require",
+    });
+    const emptyRequire = await kubik.race({
+      command: "echo 1",
+      providers: ["blaxel", "instabox"],
+      idempotencyKey: "race-require",
+      require: [],
+    });
+    expect(emptyRequire.deduplicated).toBe(true);
+    const conflictingRace = await captureKubikError(() =>
+      kubik.race({
+        command: "echo 1",
+        providers: ["blaxel", "instabox"],
+        idempotencyKey: "race-require",
+        require: ["ports"],
+      }),
+    );
+    expect(conflictingRace.status).toBe(409);
+    expect(conflictingRace.code).toBe("idempotency_conflict");
+
+    const session = await kubik.sessions.create({
+      provider: "blaxel",
+      idempotencyKey: "session-require",
+      require: ["ports"],
+    });
+    expect(session.info.require).toEqual(["ports"]);
+    const conflictingSession = await captureKubikError(() =>
+      kubik.sessions.create({
+        provider: "blaxel",
+        idempotencyKey: "session-require",
+        require: ["background"],
+      }),
+    );
+    expect(conflictingSession.status).toBe(409);
+    expect(conflictingSession.code).toBe("idempotency_conflict");
+    await session.close();
+  });
+
+  it("returns 422 capabilities_unsupported (not no_eligible_provider) for combined size, image and capability filters", async () => {
+    const { adapters } = makeMockRegistry({
+      daytona: { configured: true },
+      instabox: { configured: true },
+      luxor: { configured: true },
+    });
+    const kubik = createKubikClient({ adapters });
+
+    const plan = await kubik.plan({ size: "xlarge", require: ["gpu"] });
+    expect(plan).toMatchObject({
+      ok: false,
+      reason: "capabilities_unsupported",
+    });
+    const run = await captureKubikError(() =>
+      kubik.run({
+        command: "echo 1",
+        size: "xlarge",
+        require: ["gpu"],
+        wait: false,
+      }),
+    );
+    expect(run.status).toBe(422);
+    expect(run.code).toBe("capabilities_unsupported");
+
+    const image = "oven/bun:1.2.21-debian";
+    const imagePlan = await kubik.plan({
+      kind: "session",
+      image,
+      require: ["gpu"],
+    });
+    expect(imagePlan).toMatchObject({
+      ok: false,
+      reason: "capabilities_unsupported",
+    });
+    const session = await captureKubikError(() =>
+      kubik.sessions.create({ image, require: ["gpu"] }),
+    );
+    expect(session.status).toBe(422);
+    expect(session.code).toBe("capabilities_unsupported");
   });
   it("executes runs synchronously and asynchronously, streams chunks, deduplicates by idempotencyKey, filters afterSeq, and kills active runs", async () => {
     let releaseSlowExec!: () => void;

@@ -57,7 +57,10 @@ import {
   DEFAULT_ROUTING_CHAIN,
   findCapabilitiesUnsupported,
   findSizeUnsupported,
+  narrowPoolBySizeAndImage,
+  normalizeRequire,
   resolveProviderSizeEntry,
+  sameRequire,
   sameSize,
   selectCandidates,
   toResources,
@@ -230,12 +233,14 @@ async function planAndCreateRun(
     throw sizeUnsupportedError(sizeUnsupported);
   }
 
+  // Size and capability filters combine, so capabilities are checked over the Providers that take the size.
   const capabilitiesUnsupported = findCapabilitiesUnsupported({
-    pool: eligiblePool,
+    pool: narrowPoolBySizeAndImage(eligiblePool, { size: args.size }),
     require: args.require,
     byokProviders: args.byokProviders,
     pinned: args.pinnedProvider,
     budgetExhaustedForReal,
+    detailsPool: eligiblePool,
   });
   if (capabilitiesUnsupported) {
     throw capabilitiesUnsupportedError(capabilitiesUnsupported);
@@ -299,6 +304,9 @@ async function planAndCreateRun(
     command,
     runtime: args.runtime,
     ...(args.size ? { size: args.size } : {}),
+    ...(normalizeRequire(args.require)
+      ? { require: normalizeRequire(args.require) }
+      : {}),
     policyUsed,
     pinnedProvider: args.pinnedProvider,
     selectedProvider: primary.providerId,
@@ -613,6 +621,12 @@ export const internalSubmitSdkRun = internalMutation({
             throw new ConvexError({
               code: "idempotency_conflict",
               message: `Idempotency key "${trimmedKey}" was already used with a different size`,
+            });
+          }
+          if (!sameRequire(existingRun.require, args.require)) {
+            throw new ConvexError({
+              code: "idempotency_conflict",
+              message: `Idempotency key "${trimmedKey}" was already used with different required capabilities`,
             });
           }
           return {

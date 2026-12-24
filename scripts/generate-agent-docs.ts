@@ -389,6 +389,7 @@ function buildSchemas(): Json {
             "budget_exceeded",
             "not_pinned",
             "not_in_race",
+            "byok_required",
             "size_unsupported",
             "image_unsupported",
             "capabilities_unsupported",
@@ -425,10 +426,11 @@ function buildSchemas(): Json {
             "image_unsupported",
             "capabilities_unsupported",
             "ttl_unsupported",
+            "byok_required",
             "all_in_cooldown",
           ],
           description:
-            "ok, or the same code the matching create would return as a 422 (ttl_unsupported and all_in_cooldown are plan-only).",
+            "ok, or the same code the matching create would return as a 422. ttl_unsupported, all_in_cooldown and byok_required are plan-only: a create clamps the TTL, ignores Cooldown for a pinned Provider and answers 403 forbidden without BYOK.",
         },
         message: { type: "string" },
         kind: { type: "string", enum: ["run", "race", "session"] },
@@ -469,7 +471,7 @@ function buildSchemas(): Json {
       properties: {
         command: { type: "string", minLength: 1 },
         runtime: ref("Runtime"),
-        provider: ref("ProviderId"),
+        provider: nullableProvider,
         policy: ref("RoutingPolicy"),
         size: ref("SandboxSize"),
         require: ref("Require"),
@@ -540,7 +542,7 @@ function buildSchemas(): Json {
     SessionRequest: {
       type: "object",
       properties: {
-        provider: ref("ProviderId"),
+        provider: nullableProvider,
         policy: ref("RoutingPolicy"),
         size: ref("SandboxSize"),
         image: {
@@ -596,6 +598,16 @@ function buildSchemas(): Json {
         command: { type: "string", minLength: 1 },
         runtime: ref("Runtime"),
         cwd: { type: "string" },
+      },
+    },
+    SessionCommandStarted: {
+      type: "object",
+      required: ["commandId", "commandNumber", "status", "deduplicated"],
+      properties: {
+        commandId: { type: "string" },
+        commandNumber: { type: "number" },
+        status: { type: "string" },
+        deduplicated: { type: "boolean" },
       },
     },
     CommandDetail: looseObject(
@@ -663,7 +675,7 @@ const ERROR_RESPONSES: Record<string, { status: string; description: string }> =
 
 function buildOperations(): OperationSpec[] {
   const sessionId = idParam("id", "Session ID.");
-  const commonErrors = ["Unauthorized", "RateLimited"];
+  const commonErrors = ["Unauthorized"];
   const operations: OperationSpec[] = [
     {
       method: "get",
@@ -1002,11 +1014,11 @@ function buildOperations(): OperationSpec[] {
       responses: {
         "200": {
           description: "Existing command for a repeated Idempotency-Key.",
-          content: jsonContent(ref("CommandDetail")),
+          content: jsonContent(ref("SessionCommandStarted")),
         },
         "202": {
           description: "Command started.",
-          content: jsonContent(ref("CommandDetail")),
+          content: jsonContent(ref("SessionCommandStarted")),
         },
       },
       errors: [
@@ -1136,10 +1148,24 @@ function buildOperations(): OperationSpec[] {
       ];
     }),
   ];
-  return operations.map((operation) => ({
-    ...operation,
-    errors: [...new Set([...operation.errors, ...commonErrors])],
-  }));
+  // Only writes are throttled. Reads, Route Preview and Plan never answer 429.
+  const unthrottledPosts = new Set(["/v1/route-preview", "/v1/plan"]);
+  return operations.map((operation) => {
+    const throttled =
+      operation.method !== "get" && !unthrottledPosts.has(operation.path);
+    return {
+      ...operation,
+      errors: [
+        ...new Set([
+          ...operation.errors.filter(
+            (name) => throttled || name !== "RateLimited",
+          ),
+          ...commonErrors,
+          ...(throttled ? ["RateLimited"] : []),
+        ]),
+      ],
+    };
+  });
 }
 
 function byokParameterRefs(): Json[] {

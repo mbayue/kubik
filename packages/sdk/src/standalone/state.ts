@@ -10,7 +10,10 @@ import {
   type SessionSandboxHandle,
 } from "../providers/adapter.js";
 import { getDefaultProcessEnv, type ProviderEnv } from "../providers/env.js";
-import { parseRequiredCapabilities } from "../routing/engine.js";
+import {
+  parseRequiredCapabilities,
+  resolveProviderCapabilities,
+} from "../routing/engine.js";
 import type {
   CapabilitiesUnsupported,
   RoutingPolicyConfig,
@@ -325,7 +328,11 @@ export function createStandaloneState(opts: {
       ...(m.faultSlowBootMs !== undefined
         ? { faultSlowBootMs: m.faultSlowBootMs }
         : {}),
-      capabilities: [...desc.capabilities],
+      capabilities: resolveProviderCapabilities({
+        providerId: id,
+        imageKind: desc.imageKind,
+        capabilities: desc.capabilities,
+      }),
       imageKind: desc.imageKind,
       sizeTable: desc.sizeTable,
     };
@@ -412,7 +419,8 @@ export function createStandaloneState(opts: {
           inCooldown: p.inCooldown,
           cooldownUntil: p.cooldownUntil,
           sizeTable: opts.adapters[id].descriptor.sizeTable,
-          capabilities: opts.adapters[id].descriptor.capabilities,
+          imageKind: opts.adapters[id].descriptor.imageKind,
+          capabilities: p.capabilities,
         };
       });
     },

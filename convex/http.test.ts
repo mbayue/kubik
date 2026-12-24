@@ -837,8 +837,19 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     ).json();
     expect(racePlan).toMatchObject({ ok: true, strategy: "race" });
 
+    // An operator sessions-scoped key plans against the shared fleet.
+    const operator = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "plan-operator",
+    });
     const ttlPlan = await (
-      await post("/v1/plan", { kind: "session", ttlSeconds: 86_000 })
+      await post(
+        "/v1/plan",
+        { kind: "session", ttlSeconds: 86_000 },
+        {
+          Authorization: `Bearer ${operator.rawKey}`,
+          "Content-Type": "application/json",
+        },
+      )
     ).json();
     expect(ttlPlan).toMatchObject({ ok: false, reason: "ttl_unsupported" });
 
@@ -851,6 +862,13 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
       { policy: "random" },
       { size: "giant" },
       { kind: "race", providers: "blaxel" },
+      { kind: "race", providers: ["blaxel"] },
+      { kind: "race", providers: ["blaxel", "blaxel"] },
+      {
+        kind: "race",
+        providers: ["blaxel", "instabox", "daytona", "boxd", "luxor"],
+      },
+      { ttlSeconds: 0 },
       { kind: "run", image: "oven/bun:1.2.21-debian" },
       { kind: "session", ttlSeconds: -1 },
     ]) {

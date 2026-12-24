@@ -21,6 +21,7 @@ import {
   IMAGE_SESSION_CREATE_DEADLINE_MS,
   requiresByokOnWebsite,
   sameImage,
+  sameRequire,
   selectCandidates,
   type RoutingPolicyConfig,
   type RoutingProviderSnapshot,
@@ -1396,5 +1397,161 @@ describe("computePlan", () => {
         raceProviders: ["daytona"],
       }),
     ).toMatchObject({ ok: false, reason: "no_provider" });
+  });
+});
+
+describe("sameRequire", () => {
+  it("compares capability sets, treating undefined and empty as equal", () => {
+    expect(sameRequire(undefined, [])).toBe(true);
+    expect(sameRequire([], undefined)).toBe(true);
+    expect(sameRequire(["gpu", "ports"], ["ports", "gpu", "gpu"])).toBe(true);
+    expect(sameRequire(["gpu"], ["ports"])).toBe(false);
+    expect(sameRequire(["gpu"], undefined)).toBe(false);
+    expect(sameRequire(["gpu"], ["gpu", "ports"])).toBe(false);
+  });
+});
+
+describe("computePlan submit parity", () => {
+  const coolBlaxel = { inCooldown: true, cooldownUntil: 9_000 };
+  const providers = [
+    makeProvider({ providerId: "daytona" }),
+    makeProvider({ providerId: "blaxel", ...coolBlaxel }),
+    makeProvider({ providerId: "instabox" }),
+  ];
+
+  it("keeps a pinned Provider in Cooldown eligible with the cooldown facts", () => {
+    const plan = computePlan({
+      kind: "run",
+      providers,
+      policy: makePolicy(),
+      pinnedProvider: "blaxel",
+    });
+    expect(plan).toMatchObject({
+      ok: true,
+      placement: { providerId: "blaxel" },
+    });
+    expect(plan.walk.find((e) => e.providerId === "blaxel")).toEqual({
+      providerId: "blaxel",
+      providerName: "Blaxel",
+      verdict: "eligible",
+      details: { inCooldown: true, cooldownUntil: 9_000 },
+    });
+    expect(
+      computePlan({ kind: "run", providers, policy: makePolicy() }).walk.find(
+        (e) => e.providerId === "blaxel",
+      ),
+    ).toMatchObject({ verdict: "skipped", reason: "cooldown" });
+  });
+
+  it("keeps Race lanes in Cooldown eligible and de-duplicates lanes", () => {
+    const race = computePlan({
+      kind: "race",
+      providers,
+      policy: makePolicy(),
+      raceProviders: ["blaxel", "daytona", "blaxel"],
+    });
+    expect(race).toMatchObject({ ok: true, strategy: "race" });
+    expect(1 + race.fallbacks.length).toBe(2);
+    expect(race.walk.find((e) => e.providerId === "blaxel")).toMatchObject({
+      verdict: "eligible",
+    });
+    expect(
+      computePlan({
+        kind: "race",
+        providers,
+        policy: makePolicy(),
+        raceProviders: ["blaxel", "blaxel"],
+      }),
+    ).toMatchObject({ ok: false, reason: "no_provider" });
+  });
+
+  it("estimates a Session at 3600s by default and clamps a TTL below 60s", () => {
+    const daytona = [makeProvider({ providerId: "daytona" })];
+    const base = {
+      kind: "session" as const,
+      providers: daytona,
+      policy: makePolicy(),
+      maxTtlSeconds: 14_400,
+    };
+    expect(computePlan(base).estimatedCostUsd).toBeCloseTo(0.0666, 6);
+    expect(
+      computePlan({ ...base, ttlSeconds: 30 }).estimatedCostUsd,
+    ).toBeCloseTo(0.0666 / 60, 6);
+    expect(
+      computePlan({ ...base, ttlSeconds: 7_200 }).estimatedCostUsd,
+    ).toBeCloseTo(0.0666 * 2, 6);
+  });
+
+  it("skips Providers outside the BYOK set as byok_required and asks for BYOK when none is supplied", () => {
+    const byok = computePlan({
+      kind: "session",
+      providers,
+      policy: makePolicy(),
+      byokOnly: true,
+      byokProviders: ["instabox"],
+    });
+    expect(byok).toMatchObject({
+      ok: true,
+      placement: { providerId: "instabox" },
+    });
+    expect(byok.walk.find((e) => e.providerId === "daytona")).toMatchObject({
+      verdict: "skipped",
+      reason: "byok_required",
+    });
+
+    const pinnedOutside = computePlan({
+      kind: "session",
+      providers,
+      policy: makePolicy(),
+      pinnedProvider: "daytona",
+      byokOnly: true,
+      byokProviders: ["instabox"],
+    });
+    expect(pinnedOutside).toMatchObject({
+      ok: false,
+      reason: "byok_required",
+    });
+
+    const none = computePlan({
+      kind: "session",
+      providers,
+      policy: makePolicy(),
+      byokOnly: true,
+      byokProviders: [],
+    });
+    expect(none).toMatchObject({ ok: false, reason: "byok_required" });
+    expect(none.message).toContain("X-Kubik-");
+    expect(none.walk.every((e) => e.reason === "byok_required")).toBe(true);
+  });
+
+  it("reports combined size and capability filters as capabilities_unsupported over the scoped pool", () => {
+    const pool = [
+      makeProvider({ providerId: "instabox" }),
+      makeProvider({ providerId: "luxor" }),
+    ];
+    const plan = computePlan({
+      kind: "run",
+      providers: pool,
+      policy: makePolicy(),
+      size: "xlarge",
+      require: ["gpu"],
+    });
+    expect(plan).toMatchObject({
+      ok: false,
+      reason: "capabilities_unsupported",
+    });
+    expect(plan.details?.providers).toHaveLength(2);
+
+    const scoped = computePlan({
+      kind: "session",
+      providers: pool,
+      policy: makePolicy(),
+      byokOnly: true,
+      byokProviders: ["instabox"],
+      require: ["fault-injection"],
+    });
+    expect(scoped.details?.providers).toEqual([
+      expect.objectContaining({ id: "instabox" }),
+    ]);
   });
 });

@@ -38,7 +38,10 @@ import {
   DEFAULT_ROUTING_CHAIN,
   findCapabilitiesUnsupported,
   findSizeUnsupported,
+  narrowPoolBySizeAndImage,
+  normalizeRequire,
   resolveProviderSizeEntry,
+  sameRequire,
   sameSize,
   toResources,
 } from "./routing/engine";
@@ -184,17 +187,19 @@ async function submitRaceCore(
     pool: laneProviders,
   });
   const unsupportedLane = findSizeUnsupported({
-    pool: catalogProviders,
+    pool: seededProviders,
     size: args.size,
     pinned: uniqueProviders,
   });
   if (unsupportedLane) {
     throw sizeUnsupportedError(unsupportedLane);
   }
+  // Size and capability filters combine, so capabilities are checked over the Providers that take the size.
   const unsupportedCapabilityLane = findCapabilitiesUnsupported({
-    pool: catalogProviders,
+    pool: narrowPoolBySizeAndImage(catalogProviders, { size: args.size }),
     require: args.require,
     pinned: uniqueProviders,
+    detailsPool: catalogProviders,
   });
   if (unsupportedCapabilityLane) {
     throw capabilitiesUnsupportedError(unsupportedCapabilityLane);
@@ -212,6 +217,9 @@ async function submitRaceCore(
   }
 
   const timeoutMs = clampTimeoutSeconds(args.timeoutSeconds) * 1000;
+  const requireField = normalizeRequire(args.require)
+    ? { require: normalizeRequire(args.require) }
+    : {};
   const raceId = await ctx.db.insert("races", {
     source: args.source,
     ...(args.ownerId ? { ownerId: args.ownerId } : {}),
@@ -220,6 +228,7 @@ async function submitRaceCore(
     command,
     runtime: args.runtime,
     ...(args.size ? { size: args.size } : {}),
+    ...requireField,
     presetId: args.presetId ?? null,
     providerIds: uniqueProviders,
     runIds: [],
@@ -240,6 +249,7 @@ async function submitRaceCore(
       command,
       runtime: args.runtime,
       ...(args.size ? { size: args.size } : {}),
+      ...requireField,
       ...(sizeEntry ? { resources: toResources(sizeEntry) } : {}),
       policyUsed: "race",
       pinnedProvider: providerId,
@@ -397,6 +407,12 @@ export const internalSubmitSdkRace = internalMutation({
             throw new ConvexError({
               code: "idempotency_conflict",
               message: `Idempotency key "${trimmedKey}" was already used with a different size`,
+            });
+          }
+          if (!sameRequire(existingRace.require, args.require)) {
+            throw new ConvexError({
+              code: "idempotency_conflict",
+              message: `Idempotency key "${trimmedKey}" was already used with different required capabilities`,
             });
           }
           return {
