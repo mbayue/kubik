@@ -317,10 +317,13 @@ console.log("Exit:", done.command.exitCode);`;
                           <span className="text-[14px] font-semibold text-[var(--core-fg)]">
                             {candidate.providerName}
                           </span>
-                          {isPrimary && (
-                            <Badge variant="secondary">Primary</Badge>
+                          {(isPrimary || isByok) && (
+                            <span className="font-mono text-xs text-[var(--core-mute)]">
+                              {[isPrimary && "Primary", isByok && "BYOK"]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </span>
                           )}
-                          {isByok && <Badge variant="outline">BYOK</Badge>}
                         </div>
 
                         <div className="tabular-nums flex flex-wrap items-center gap-3 font-mono text-[12px] text-[var(--core-mute)]">
@@ -425,11 +428,9 @@ console.log("Exit:", done.command.exitCode);`;
                       {createdKey.name}
                     </span>
                     <Badge variant="secondary">New key</Badge>
-                    {createdKey.scopes.map((scope) => (
-                      <Badge key={scope} variant="outline">
-                        {scope}
-                      </Badge>
-                    ))}
+                    <span className="font-mono text-xs text-[var(--core-mute)]">
+                      {createdKey.scopes.join(" · ")}
+                    </span>
                   </div>
                   <button
                     type="button"
@@ -501,11 +502,9 @@ console.log("Exit:", done.command.exitCode);`;
                             >
                               {isRevoked ? "Revoked" : "Active"}
                             </span>
-                            {apiKey.scopes.map((scope) => (
-                              <Badge key={scope} variant="outline">
-                                {scope}
-                              </Badge>
-                            ))}
+                            <span className="font-mono text-xs text-[var(--core-mute)]">
+                              {apiKey.scopes.join(" · ")}
+                            </span>
                           </div>
 
                           <div className="tabular-nums flex flex-wrap items-center gap-2 font-mono text-[12px] text-[var(--core-mute)]">

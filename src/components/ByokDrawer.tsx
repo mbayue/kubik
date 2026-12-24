@@ -1,6 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ShieldCheckIcon, XIcon } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import {
   getActiveByokProviders,
@@ -269,7 +268,9 @@ function ByokDrawerPanel({
               >
                 Provider keys (BYOK)
               </h2>
-              <Badge variant="outline">Session only</Badge>
+              <span className="font-mono text-xs text-[var(--core-mute)]">
+                Session only
+              </span>
             </div>
           </div>
 
@@ -339,15 +340,13 @@ function ByokDrawerPanel({
               <span className="font-mono text-[12px] text-[var(--core-mute)]">
                 Unlocked providers:
               </span>
-              {draftActive.length === 0 ? (
-                <Badge variant="outline">None active</Badge>
-              ) : (
-                draftActive.map((provider) => (
-                  <Badge key={provider} variant="secondary">
-                    {BYOK_PROVIDER_LABELS[provider]}
-                  </Badge>
-                ))
-              )}
+              <span className="font-mono text-xs text-[var(--core-fg)]">
+                {draftActive.length === 0
+                  ? "None active"
+                  : draftActive
+                      .map((provider) => BYOK_PROVIDER_LABELS[provider])
+                      .join(", ")}
+              </span>
             </div>
 
             <div className="flex flex-col gap-4 border-t border-[var(--core-line)] pt-4">
