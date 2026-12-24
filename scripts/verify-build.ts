@@ -18,6 +18,20 @@ if (!fs.existsSync(robotsPath)) {
   throw new Error(`Missing static crawler policy: ${robotsPath}`);
 }
 
+for (const agentDoc of [
+  "llms.txt",
+  "llms-full.txt",
+  "openapi.json",
+  "docs/api.md",
+]) {
+  const agentDocPath = path.join(distDir, agentDoc);
+  if (!fs.existsSync(agentDocPath)) {
+    throw new Error(
+      `Missing agent-readable doc ${agentDoc} (run bun run docs:generate): ${agentDocPath}`,
+    );
+  }
+}
+
 const indexHtmlPath = path.join(distDir, "index.html");
 if (!fs.existsSync(indexHtmlPath)) {
   throw new Error(`Missing built entry HTML: ${indexHtmlPath}`);

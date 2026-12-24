@@ -5,6 +5,7 @@ import {
   isAbortError,
   SANDBOX_SIZES,
   type KubikRetryEvent,
+  type Plan,
   type ProviderInfo,
   type RoutePreview,
   type SandboxSize,
@@ -22,6 +23,7 @@ import {
   jsonRes,
   makeFetchMock,
   makeProvider,
+  makeSessionInfo,
 } from "./testHelpers.js";
 
 describe("@kubik-dev/sdk createKubikClient", () => {
@@ -156,6 +158,148 @@ describe("@kubik-dev/sdk createKubikClient", () => {
     });
   });
 
+  it("calls plan() with a typed body, defaults kind to run, and sends BYOK headers only for sessions", async () => {
+    const plan: Plan = {
+      ok: true,
+      reason: "ok",
+      message: "Lowest rolling latency",
+      kind: "run",
+      strategy: "fastest",
+      placement: {
+        providerId: "instabox",
+        providerName: "InstaBox",
+        estimatedCostUsd: 0.00001,
+        expectedBootMs: 300,
+        expectedTotalMs: 400,
+      },
+      fallbacks: [],
+      estimatedCostUsd: 0.00001,
+      quickFallbackMs: null,
+      walk: [
+        {
+          providerId: "instabox",
+          providerName: "InstaBox",
+          verdict: "eligible",
+        },
+        {
+          providerId: "blaxel",
+          providerName: "Blaxel",
+          verdict: "skipped",
+          reason: "capabilities_unsupported",
+          details: { missing: ["gpu"] },
+        },
+      ],
+    };
+    const { fetchMock, requests } = makeFetchMock(() => jsonRes(plan));
+    const client = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_plan",
+      fetch: fetchMock,
+    });
+
+    const result = await client.plan({ require: ["gpu"], size: "large" });
+    expect(result.ok).toBe(true);
+    expect(result.walk[1].reason).toBe("capabilities_unsupported");
+    expect(requests[0].url).toBe("https://kubik.example/v1/plan");
+    expect(requests[0].method).toBe("POST");
+    expect(requests[0].headers["authorization"]).toBe("Bearer kbk_plan");
+    expect(requests[0].body).toEqual({
+      kind: "run",
+      require: ["gpu"],
+      size: "large",
+    });
+    expect(requests[0].headers["x-kubik-daytona-key"]).toBeUndefined();
+
+    await client.plan({
+      kind: "run",
+      byok: { daytonaApiKey: "dt-ignored" },
+    });
+    expect(requests[1].headers["x-kubik-daytona-key"]).toBeUndefined();
+    expect(requests[1].body).toEqual({ kind: "run" });
+
+    await client.plan({
+      kind: "session",
+      ttlSeconds: 600,
+      image: "oven/bun:1.2.21-debian",
+      byok: { daytonaApiKey: "dt-session-key" },
+    });
+    expect(requests[2].headers["x-kubik-daytona-key"]).toBe("dt-session-key");
+    expect(requests[2].body).toEqual({
+      kind: "session",
+      ttlSeconds: 600,
+      image: "oven/bun:1.2.21-debian",
+    });
+
+    await client.plan();
+    expect(requests[3].body).toEqual({ kind: "run" });
+  });
+
+  it("forwards require on run(), race() and sessions.create(), and surfaces 422 capabilities_unsupported details", async () => {
+    const details = {
+      require: ["gpu"],
+      providers: [{ id: "blaxel", capabilities: ["ports", "background"] }],
+    };
+    const { fetchMock, requests } = makeFetchMock((req) => {
+      if (req.url.endsWith("/v1/runs")) {
+        return jsonRes({ runId: "run_1", status: "queued" }, 202);
+      }
+      if (req.url.endsWith("/v1/races")) {
+        return jsonRes({ raceId: "race_1", runIds: ["run_1"] }, 202);
+      }
+      if (req.url.endsWith("/v1/sessions")) {
+        return jsonRes(
+          {
+            error: {
+              code: "capabilities_unsupported",
+              message:
+                "No configured providers support required capabilities: gpu",
+              retryable: false,
+              details,
+            },
+          },
+          422,
+        );
+      }
+      return jsonRes(
+        {
+          session: makeSessionInfo({ _id: "sess_req" }),
+          commands: [],
+          logs: [],
+          leases: [],
+          nextAfterSeq: 0,
+        },
+        201,
+      );
+    });
+    const client = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_require",
+      fetch: fetchMock,
+    });
+
+    await client.run({ command: "echo 1", require: ["gpu"], wait: false });
+    expect(requests[0].body).toMatchObject({ require: ["gpu"], wait: false });
+
+    await client.run({ command: "echo 2", wait: false });
+    expect(requests[1].body).not.toHaveProperty("require");
+
+    await client.race({
+      command: "echo 3",
+      providers: ["blaxel", "instabox"],
+      require: ["ports", "background"],
+    });
+    expect(requests[2].body).toMatchObject({
+      require: ["ports", "background"],
+    });
+
+    const error = await captureKubikError(() =>
+      client.sessions.create({ require: ["gpu"] }),
+    );
+    expect(requests[3].body).toMatchObject({ require: ["gpu"] });
+    expect(error.status).toBe(422);
+    expect(error.code).toBe("capabilities_unsupported");
+    expect(error.details).toEqual(details);
+  });
   it("maps 401 unauthorized, 404 not_found, 429 budget_exceeded/rate_limited, and non-JSON errors into KubikError", async () => {
     const responses: Response[] = [
       jsonRes(

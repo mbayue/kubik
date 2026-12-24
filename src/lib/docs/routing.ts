@@ -78,6 +78,28 @@ export function getRoutingDocPage(): DocPage {
         ],
       },
       {
+        id: "capabilities-and-plan",
+        title: "Required capabilities & Plan",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "Runs, Races and Sessions can list capabilities in require: ports, pause, background, gpu, fault-injection or custom-image. Providers that lack any of them are dropped before a Routing Policy ranks candidates, including pinned Providers and every Race lane. custom-image matches Providers with image kind oci. If none qualify, the request fails with 422 capabilities_unsupported and details { require, providers: [{ id, capabilities }] }; an unknown capability returns 400 bad_request.",
+          },
+          {
+            kind: "paragraph",
+            text: "A Plan answers whether a request can be placed before you create it. POST /v1/plan, kubik.plan() and the kubik_plan MCP tool take the same inputs as a create (kind, provider, policy, size, require, and image or ttlSeconds for Sessions) and never create anything. The result carries ok, a typed reason that matches the 422 error code a create would return, the placement and ordered fallbacks, the estimated cost, and a walk of every Provider with its verdict and skip reason. Route Preview is unchanged and stays the live forecast for the active Routing Policy.",
+          },
+          {
+            kind: "code",
+            title: "Plan a GPU Session before creating it",
+            code: `curl -s https://api.kubik.my.id/v1/plan \\
+  -H "Authorization: Bearer $KUBIK_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{ "kind": "session", "size": "large", "require": ["gpu"], "ttlSeconds": 3600 }'`,
+          },
+        ],
+      },
+      {
         id: "failure-taxonomy",
         title: "Error classification & failover boundaries",
         blocks: [

@@ -3,14 +3,20 @@ import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
   PRICE_TIE_RATIO,
+  VALID_CAPABILITIES,
   buildSizeUnsupportedDetails,
+  computePlan,
   computeRoutePreview,
   estimateCostForSeconds,
+  findCapabilitiesUnsupported,
   findImageUnsupported,
   findSizeUnsupported,
   isProviderImageSupported,
   isValidCustomImageRef,
   parseCustomImageRef,
+  parseRequiredCapabilities,
+  providerMissingCapabilities,
+  isProviderCapabilitiesSupported,
   REQUIRED_SESSION_TOOLS,
   IMAGE_SESSION_CREATE_DEADLINE_MS,
   requiresByokOnWebsite,
@@ -1036,5 +1042,359 @@ describe("image filtering and empty reasons", () => {
         detailsPool: providers,
       })?.message,
     ).toBe('Pinned provider "Luxor" does not support custom images');
+  });
+});
+
+describe("capability filtering (require)", () => {
+  const providers = [
+    makeProvider({ providerId: "daytona" }),
+    makeProvider({ providerId: "blaxel" }),
+    makeProvider({ providerId: "instabox" }),
+    makeProvider({ providerId: "luxor" }),
+  ];
+
+  it("exports the capability list and validates `require` input", () => {
+    expect([...VALID_CAPABILITIES]).toEqual([
+      "ports",
+      "pause",
+      "background",
+      "gpu",
+      "fault-injection",
+      "custom-image",
+    ]);
+    expect(parseRequiredCapabilities(undefined)).toEqual({
+      ok: true,
+      value: [],
+    });
+    expect(parseRequiredCapabilities(["gpu", "gpu", "pause"])).toEqual({
+      ok: true,
+      value: ["gpu", "pause"],
+    });
+    expect(parseRequiredCapabilities("gpu")).toMatchObject({ ok: false });
+    expect(parseRequiredCapabilities(["teleport"])).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('Invalid capability "teleport"'),
+    });
+    expect(parseRequiredCapabilities([42])).toMatchObject({ ok: false });
+  });
+
+  it("matches capabilities from the Provider list and derives custom-image from the oci image kind", () => {
+    const daytona = providers[0];
+    const blaxel = providers[1];
+    expect(providerMissingCapabilities(daytona, ["pause", "gpu"])).toEqual([
+      "gpu",
+    ]);
+    expect(isProviderCapabilitiesSupported(daytona, ["custom-image"])).toBe(
+      true,
+    );
+    expect(isProviderCapabilitiesSupported(blaxel, ["custom-image"])).toBe(
+      false,
+    );
+    expect(
+      isProviderCapabilitiesSupported(
+        { ...blaxel, capabilities: ["custom-image"] },
+        ["custom-image"],
+      ),
+    ).toBe(true);
+    expect(isProviderCapabilitiesSupported(blaxel, [])).toBe(true);
+    expect(isProviderCapabilitiesSupported(blaxel, undefined)).toBe(true);
+  });
+
+  it("skips Providers that miss a required capability and keeps order for the rest", () => {
+    const candidates = selectCandidates({
+      providers,
+      policy: makePolicy({ strategy: "fastest" }),
+      require: ["pause"],
+    });
+    expect(candidates.map((c) => c.providerId).sort()).toEqual([
+      "daytona",
+      "instabox",
+      "luxor",
+    ]);
+
+    expect(
+      selectCandidates({
+        providers,
+        policy: makePolicy(),
+        require: ["gpu"],
+      }).map((c) => c.providerId),
+    ).toEqual(["instabox"]);
+
+    expect(
+      selectCandidates({
+        providers,
+        policy: makePolicy(),
+        pinnedProvider: "blaxel",
+        require: ["gpu"],
+      }),
+    ).toEqual([]);
+  });
+
+  it("reports structured capabilities_unsupported details and empty reasons", () => {
+    expect(findCapabilitiesUnsupported({ pool: providers })).toBeNull();
+    expect(
+      findCapabilitiesUnsupported({ pool: providers, require: ["gpu"] }),
+    ).toBeNull();
+
+    const noGpu = providers.filter((p) => p.providerId !== "instabox");
+    const found = findCapabilitiesUnsupported({
+      pool: noGpu,
+      require: ["gpu"],
+    });
+    expect(found?.message).toBe(
+      "No configured providers support required capabilities: gpu",
+    );
+    expect(found?.details.require).toEqual(["gpu"]);
+    expect(found?.details.providers).toContainEqual({
+      id: "daytona",
+      capabilities: ["ports", "pause", "background", "custom-image"],
+    });
+
+    expect(
+      findCapabilitiesUnsupported({
+        pool: providers,
+        require: ["gpu"],
+        pinned: "daytona",
+      })?.message,
+    ).toBe(
+      'Pinned provider "Daytona" does not support required capabilities: gpu',
+    );
+    expect(
+      findCapabilitiesUnsupported({
+        pool: providers,
+        require: ["pause"],
+        pinned: ["daytona", "blaxel"],
+      })?.message,
+    ).toBe('Provider "Blaxel" does not support required capabilities: pause');
+
+    const preview = computeRoutePreview({
+      providers: noGpu,
+      policy: makePolicy(),
+      require: ["gpu"],
+    });
+    expect(preview.providerId).toBeNull();
+    expect(preview.reason).toBe(
+      "No configured providers support required capabilities: gpu",
+    );
+  });
+});
+
+describe("computePlan", () => {
+  const providers = [
+    makeProvider({ providerId: "daytona" }),
+    makeProvider({ providerId: "blaxel" }),
+    makeProvider({ providerId: "instabox" }),
+    makeProvider({ providerId: "luxor", status: "unconfigured" }),
+  ];
+
+  it("places a Run, lists fallbacks, and walks every Provider with a verdict", () => {
+    const plan = computePlan({
+      kind: "run",
+      providers,
+      policy: makePolicy({ strategy: "fastest" }),
+      expectedSeconds: 10,
+    });
+    expect(plan.ok).toBe(true);
+    expect(plan.reason).toBe("ok");
+    expect(plan.kind).toBe("run");
+    expect(plan.strategy).toBe("fastest");
+    expect(plan.placement?.providerId).toBe("blaxel");
+    expect(plan.fallbacks.map((c) => c.providerId)).toEqual([
+      "instabox",
+      "daytona",
+    ]);
+    expect(plan.estimatedCostUsd).toBe(plan.placement?.estimatedCostUsd);
+    expect(plan.walk).toEqual([
+      expect.objectContaining({ providerId: "daytona", verdict: "eligible" }),
+      expect.objectContaining({ providerId: "blaxel", verdict: "eligible" }),
+      expect.objectContaining({ providerId: "instabox", verdict: "eligible" }),
+      expect.objectContaining({
+        providerId: "luxor",
+        verdict: "skipped",
+        reason: "unconfigured",
+      }),
+    ]);
+  });
+
+  it("returns capabilities_unsupported with per-Provider skip details instead of throwing", () => {
+    const plan = computePlan({
+      kind: "run",
+      providers,
+      policy: makePolicy(),
+      require: ["gpu", "pause"],
+    });
+    expect(plan.ok).toBe(true);
+    expect(plan.placement?.providerId).toBe("instabox");
+    expect(plan.fallbacks).toEqual([]);
+    expect(plan.walk.find((e) => e.providerId === "blaxel")).toMatchObject({
+      verdict: "skipped",
+      reason: "capabilities_unsupported",
+      details: { missing: ["gpu", "pause"] },
+    });
+
+    const none = computePlan({
+      kind: "run",
+      providers: providers.filter((p) => p.providerId !== "instabox"),
+      policy: makePolicy(),
+      require: ["gpu"],
+    });
+    expect(none).toMatchObject({
+      ok: false,
+      reason: "capabilities_unsupported",
+      placement: null,
+      fallbacks: [],
+      estimatedCostUsd: 0,
+      message: "No configured providers support required capabilities: gpu",
+      details: { require: ["gpu"] },
+    });
+    expect(none.walk.every((e) => e.verdict === "skipped")).toBe(true);
+  });
+
+  it("reports pinned Provider failures with the same reason a submit would return", () => {
+    const plan = computePlan({
+      kind: "run",
+      providers,
+      policy: makePolicy(),
+      pinnedProvider: "daytona",
+      require: ["gpu"],
+    });
+    expect(plan).toMatchObject({
+      ok: false,
+      reason: "capabilities_unsupported",
+      strategy: "pinned",
+      message: 'Provider "Daytona" does not support required capabilities: gpu',
+    });
+    expect(plan.walk.find((e) => e.providerId === "blaxel")).toMatchObject({
+      reason: "not_pinned",
+    });
+
+    expect(
+      computePlan({
+        kind: "run",
+        providers,
+        policy: makePolicy(),
+        pinnedProvider: "luxor",
+      }),
+    ).toMatchObject({ ok: false, reason: "no_provider" });
+  });
+
+  it("covers size, image, budget and cooldown outcomes", () => {
+    expect(
+      computePlan({
+        kind: "run",
+        providers,
+        policy: makePolicy(),
+        size: "xlarge",
+      }),
+    ).toMatchObject({
+      ok: false,
+      reason: "size_unsupported",
+      details: { size: "xlarge" },
+    });
+
+    const imagePlan = computePlan({
+      kind: "session",
+      providers,
+      policy: makePolicy(),
+      image: "oven/bun:1.2.21-debian",
+    });
+    expect(imagePlan.ok).toBe(true);
+    expect(imagePlan.placement?.providerId).toBe("daytona");
+    expect(imagePlan.walk.find((e) => e.providerId === "blaxel")).toMatchObject(
+      {
+        reason: "image_unsupported",
+      },
+    );
+
+    expect(
+      computePlan({
+        kind: "session",
+        providers: providers.filter((p) => p.providerId === "blaxel"),
+        policy: makePolicy(),
+        image: "oven/bun:1.2.21-debian",
+      }),
+    ).toMatchObject({ ok: false, reason: "image_unsupported" });
+
+    expect(
+      computePlan({
+        kind: "run",
+        providers,
+        policy: makePolicy(),
+        budgetExhaustedForReal: true,
+      }),
+    ).toMatchObject({ ok: false, reason: "budget_exceeded" });
+
+    const cooling = providers.map((p) =>
+      p.status === "unconfigured"
+        ? p
+        : { ...p, inCooldown: true, cooldownUntil: 5_000 },
+    );
+    expect(
+      computePlan({ kind: "run", providers: cooling, policy: makePolicy() }),
+    ).toMatchObject({ ok: false, reason: "all_in_cooldown" });
+  });
+
+  it("flags a Session TTL above the maximum as ttl_unsupported", () => {
+    const plan = computePlan({
+      kind: "session",
+      providers,
+      policy: makePolicy(),
+      ttlSeconds: 90_000,
+      maxTtlSeconds: 14_400,
+    });
+    expect(plan).toMatchObject({
+      ok: false,
+      reason: "ttl_unsupported",
+      details: { ttlSeconds: 90_000, maxTtlSeconds: 14_400 },
+    });
+    expect(
+      computePlan({
+        kind: "session",
+        providers,
+        policy: makePolicy(),
+        ttlSeconds: 3_600,
+        maxTtlSeconds: 14_400,
+      }).ok,
+    ).toBe(true);
+  });
+
+  it("plans a Race across its lanes and fails when any lane cannot run", () => {
+    const ok = computePlan({
+      kind: "race",
+      providers,
+      policy: makePolicy(),
+      raceProviders: ["daytona", "blaxel"],
+      require: ["background"],
+    });
+    expect(ok.ok).toBe(true);
+    expect(ok.strategy).toBe("race");
+    expect(ok.placement).not.toBeNull();
+    expect(1 + ok.fallbacks.length).toBe(2);
+    expect(ok.walk.find((e) => e.providerId === "instabox")).toMatchObject({
+      reason: "not_in_race",
+    });
+
+    expect(
+      computePlan({
+        kind: "race",
+        providers,
+        policy: makePolicy(),
+        raceProviders: ["daytona", "blaxel"],
+        require: ["pause"],
+      }),
+    ).toMatchObject({
+      ok: false,
+      reason: "capabilities_unsupported",
+      message:
+        'Provider "Blaxel" does not support required capabilities: pause',
+    });
+    expect(
+      computePlan({
+        kind: "race",
+        providers,
+        policy: makePolicy(),
+        raceProviders: ["daytona"],
+      }),
+    ).toMatchObject({ ok: false, reason: "no_provider" });
   });
 });

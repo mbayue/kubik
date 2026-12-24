@@ -388,7 +388,7 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
     const listJson = (await parseMcpResponse(listRoot)) as {
       result?: { tools?: Array<{ name: string }> };
     };
-    expect(listJson.result?.tools).toHaveLength(18);
+    expect(listJson.result?.tools).toHaveLength(19);
 
     // Call kubik_list_providers on `/` - verifies Bearer forwarded & secret scrubbed
     const providersCall = await callWorker(

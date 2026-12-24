@@ -1,6 +1,8 @@
 import {
+  CAPABILITIES,
   SANDBOX_SIZE_MINIMUMS,
   SANDBOX_SIZES,
+  type Capability,
   type ImageKind,
   type ProviderSizeTable,
   type SandboxResources,
@@ -13,13 +15,13 @@ export const IMAGE_SESSION_CREATE_DEADLINE_MS = 300_000;
 
 export type ProviderId = "daytona" | "blaxel" | "instabox" | "boxd" | "luxor";
 export type ProviderKind = "real";
-export type Capability =
-  "ports" | "pause" | "background" | "gpu" | "fault-injection";
 export type FailureClass = "command" | "setup" | "infra";
 
 export {
+  CAPABILITIES,
   SANDBOX_SIZE_MINIMUMS,
   SANDBOX_SIZES,
+  type Capability,
   type ImageKind,
   type ProviderSizeTable,
   type SandboxResources,

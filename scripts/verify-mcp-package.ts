@@ -234,8 +234,8 @@ console.log("Clean-room MCP ESM OK");
   );
   assert.equal(
     toolsFrame?.result?.tools?.length,
-    18,
-    "Expected 18 MCP tools from installed bin",
+    19,
+    "Expected 19 MCP tools from installed bin",
   );
 
   const tsConsumer = `
@@ -313,7 +313,7 @@ export function verifyMcpConsumerTypes(): McpRuntimeConfig {
   );
 
   console.log(
-    `verify-mcp-package OK: ${mcpTarball}, ${esmOut}, 18 stdio JSON-RPC tools, tsc --skipLibCheck false (NodeNext + Bundler) passed.`,
+    `verify-mcp-package OK: ${mcpTarball}, ${esmOut}, 19 stdio JSON-RPC tools, tsc --skipLibCheck false (NodeNext + Bundler) passed.`,
   );
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });

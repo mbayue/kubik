@@ -80,6 +80,18 @@ export const runtimeValidator = v.union(
   v.literal("node"),
 );
 
+export const capabilityValidator = v.union(
+  v.literal("ports"),
+  v.literal("pause"),
+  v.literal("background"),
+  v.literal("gpu"),
+  v.literal("fault-injection"),
+  v.literal("custom-image"),
+);
+
+/** Capabilities every routed Provider must offer. */
+export const requireValidator = v.array(capabilityValidator);
+
 export const sandboxSizeValidator = v.union(
   v.literal("small"),
   v.literal("medium"),
@@ -195,6 +207,59 @@ export const candidateDecisionValidator = v.object({
   expectedBootMs: v.number(),
   expectedTotalMs: v.number(),
   resources: sandboxResourcesValidator,
+});
+
+export const planKindValidator = v.union(
+  v.literal("run"),
+  v.literal("race"),
+  v.literal("session"),
+);
+
+export const planWalkEntryValidator = v.object({
+  providerId: providerIdValidator,
+  providerName: v.string(),
+  verdict: v.union(v.literal("eligible"), v.literal("skipped")),
+  reason: v.optional(
+    v.union(
+      v.literal("unconfigured"),
+      v.literal("budget_exceeded"),
+      v.literal("not_pinned"),
+      v.literal("not_in_race"),
+      v.literal("size_unsupported"),
+      v.literal("image_unsupported"),
+      v.literal("capabilities_unsupported"),
+      v.literal("cooldown"),
+      v.literal("not_in_chain"),
+    ),
+  ),
+  details: v.optional(v.record(v.string(), v.any())),
+});
+
+export const planResultValidator = v.object({
+  ok: v.boolean(),
+  reason: v.union(
+    v.literal("ok"),
+    v.literal("no_provider"),
+    v.literal("budget_exceeded"),
+    v.literal("size_unsupported"),
+    v.literal("image_unsupported"),
+    v.literal("capabilities_unsupported"),
+    v.literal("ttl_unsupported"),
+    v.literal("all_in_cooldown"),
+  ),
+  message: v.string(),
+  kind: planKindValidator,
+  strategy: v.union(
+    routingStrategyValidator,
+    v.literal("pinned"),
+    v.literal("race"),
+  ),
+  placement: v.union(candidateDecisionValidator, v.null()),
+  fallbacks: v.array(candidateDecisionValidator),
+  estimatedCostUsd: v.number(),
+  quickFallbackMs: v.union(v.number(), v.null()),
+  walk: v.array(planWalkEntryValidator),
+  details: v.optional(v.record(v.string(), v.any())),
 });
 
 export const routePreviewValidator = v.object({

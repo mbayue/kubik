@@ -8,7 +8,9 @@ import {
 } from "../providers/adapter.js";
 import { raceCreateWithDeadline } from "../providers/deadline.js";
 import {
+  computePlan,
   computeRoutePreview,
+  findCapabilitiesUnsupported,
   findSizeUnsupported,
   resolveProviderSizeEntry,
   sameSize,
@@ -19,6 +21,8 @@ import type { RunsOperations } from "../runs.js";
 import type {
   AttemptInfo,
   KillRunResult,
+  Plan,
+  PlanOptions,
   ProviderInfo,
   RaceCreated,
   RaceDetail,
@@ -35,7 +39,9 @@ import type {
   SandboxLeaseInfo,
 } from "../types.js";
 import {
+  assertValidCapabilities,
   assertValidSandboxSize,
+  capabilitiesUnsupportedError,
   isTerminalRunStatus,
   MAX_STORED_LOGS,
   sizeUnsupportedError,
@@ -43,6 +49,8 @@ import {
   type StoredRun,
 } from "./state.js";
 
+/** Longest Session TTL a standalone client allows. */
+const STANDALONE_SESSION_MAX_TTL_SECONDS = 86_400;
 const DEFAULT_TIMEOUT_SECONDS = 30;
 const MIN_TIMEOUT_SECONDS = 5;
 const MAX_TIMEOUT_SECONDS = 60;
@@ -144,6 +152,34 @@ export function createStandaloneRunsOperations(
   ): Promise<RoutePreview> {
     throwIfAborted(opts.signal);
     return computePreview(opts);
+  }
+
+  async function plan(opts: PlanOptions = {}): Promise<Plan> {
+    throwIfAborted(opts.signal);
+    assertValidSandboxSize(opts.size);
+    const require = assertValidCapabilities(opts.require);
+    const kind = opts.kind ?? "run";
+    return computePlan({
+      kind,
+      providers: state.routingSnapshots(),
+      policy: {
+        strategy: opts.policy ?? state.policy.strategy,
+        chain: state.policy.chain,
+        quickFallbackMs: state.policy.quickFallbackMs,
+      },
+      pinnedProvider: opts.provider ?? null,
+      ...(kind === "race" ? { raceProviders: opts.providers ?? [] } : {}),
+      size: opts.size,
+      image: kind === "session" ? opts.image : undefined,
+      require,
+      expectedSeconds: opts.expectedSeconds,
+      ...(kind === "session"
+        ? {
+            ttlSeconds: opts.ttlSeconds,
+            maxTtlSeconds: STANDALONE_SESSION_MAX_TTL_SECONDS,
+          }
+        : {}),
+    });
   }
 
   async function executeCandidates(
@@ -433,6 +469,7 @@ export function createStandaloneRunsOperations(
     raceId: string | null,
   ): { stored: StoredRun; deduplicated: boolean } {
     assertValidSandboxSize(opts.size);
+    const require = assertValidCapabilities(opts.require);
     const trimmedKey = opts.idempotencyKey?.trim();
     if (trimmedKey && !raceId) {
       const existingId = state.idempotency.get(`run:${trimmedKey}`);
@@ -469,6 +506,14 @@ export function createStandaloneRunsOperations(
     if (sizeUnsupported) {
       throw sizeUnsupportedError(sizeUnsupported);
     }
+    const capabilitiesUnsupported = findCapabilitiesUnsupported({
+      pool: snapshots,
+      require,
+      pinned: opts.provider ?? null,
+    });
+    if (capabilitiesUnsupported) {
+      throw capabilitiesUnsupportedError(capabilitiesUnsupported);
+    }
 
     const preview = computeRoutePreview({
       providers: snapshots,
@@ -479,6 +524,7 @@ export function createStandaloneRunsOperations(
       },
       pinnedProvider: opts.provider ?? null,
       size: opts.size,
+      require,
       expectedSeconds: opts.timeoutSeconds,
     });
     if (preview.candidates.length === 0) {
@@ -682,6 +728,7 @@ export function createStandaloneRunsOperations(
   async function race(opts: RaceOptions): Promise<RaceCreated> {
     throwIfAborted(opts.signal);
     assertValidSandboxSize(opts.size);
+    const require = assertValidCapabilities(opts.require);
     const trimmedKey = opts.idempotencyKey?.trim();
     if (trimmedKey) {
       const existingId = state.idempotency.get(`race:${trimmedKey}`);
@@ -743,6 +790,14 @@ export function createStandaloneRunsOperations(
     if (unsupportedLane) {
       throw sizeUnsupportedError(unsupportedLane);
     }
+    const unsupportedCapabilityLane = findCapabilitiesUnsupported({
+      pool: state.routingSnapshots(),
+      require,
+      pinned: uniqueProviders,
+    });
+    if (unsupportedCapabilityLane) {
+      throw capabilitiesUnsupportedError(unsupportedCapabilityLane);
+    }
 
     const raceId = state.nextId("race");
     const runIds: string[] = [];
@@ -753,6 +808,7 @@ export function createStandaloneRunsOperations(
           runtime: opts.runtime,
           provider: providerId,
           size: opts.size,
+          require,
           timeoutSeconds: opts.timeoutSeconds,
           visibility: opts.visibility,
           wait: false,
@@ -848,6 +904,7 @@ export function createStandaloneRunsOperations(
   return {
     providers,
     routePreview,
+    plan,
     run,
     getRun,
     kill,

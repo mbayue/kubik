@@ -40,6 +40,7 @@ import {
 import { recordProviderAttemptOutcome } from "./providers";
 import {
   estimateRunCostUsd,
+  type Capability,
   type ProviderId,
   type SandboxSize,
 } from "./providers/adapter";
@@ -49,10 +50,12 @@ import {
   loadWorkspacePolicy,
   normalizePolicyChain,
   sizeUnsupportedError,
+  capabilitiesUnsupportedError,
 } from "./routing";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
+  findCapabilitiesUnsupported,
   findSizeUnsupported,
   resolveProviderSizeEntry,
   sameSize,
@@ -73,6 +76,7 @@ import {
   runStatusValidator,
   runtimeValidator,
   sandboxLeaseDocValidator,
+  requireValidator,
   sandboxSizeValidator,
 } from "./validators";
 
@@ -129,6 +133,7 @@ async function planAndCreateRun(
     command: string;
     runtime: "bash" | "python" | "node";
     size?: SandboxSize;
+    require?: Capability[];
     pinnedProvider: ProviderId | null;
     policyOverride?: "fastest" | "cheapest" | "failover_chain";
     timeoutSeconds?: number;
@@ -225,6 +230,17 @@ async function planAndCreateRun(
     throw sizeUnsupportedError(sizeUnsupported);
   }
 
+  const capabilitiesUnsupported = findCapabilitiesUnsupported({
+    pool: eligiblePool,
+    require: args.require,
+    byokProviders: args.byokProviders,
+    pinned: args.pinnedProvider,
+    budgetExhaustedForReal,
+  });
+  if (capabilitiesUnsupported) {
+    throw capabilitiesUnsupportedError(capabilitiesUnsupported);
+  }
+
   const effectivePolicy: RoutingPolicyConfig = {
     strategy: args.policyOverride ?? storedPolicy?.strategy ?? "failover_chain",
     chain: storedPolicy
@@ -238,6 +254,7 @@ async function planAndCreateRun(
     policy: effectivePolicy,
     pinnedProvider: args.pinnedProvider,
     size: args.size,
+    require: args.require,
     expectedSeconds: Math.min(timeoutSeconds, 30),
     byokProviders: args.byokProviders,
     budgetExhaustedForReal,
@@ -563,6 +580,7 @@ export const internalSubmitSdkRun = internalMutation({
     providerId: v.optional(v.union(providerIdValidator, v.null())),
     policyOverride: v.optional(routingStrategyValidator),
     size: v.optional(sandboxSizeValidator),
+    require: v.optional(requireValidator),
     timeoutSeconds: v.optional(v.number()),
   },
   returns: v.object({
@@ -614,6 +632,7 @@ export const internalSubmitSdkRun = internalMutation({
       command: args.command,
       runtime: args.runtime,
       size: args.size,
+      require: args.require,
       pinnedProvider: args.providerId ?? null,
       policyOverride: args.policyOverride,
       timeoutSeconds: args.timeoutSeconds,

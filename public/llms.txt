@@ -1,0 +1,30 @@
+# Kubik
+
+> Kubik routes commands to cloud sandboxes across Providers (Daytona, Blaxel, InstaBox, Boxd, Luxor) with Routing Policies, failover, Races, stateful Sessions, an HTTP API, a TypeScript SDK and an MCP server.
+
+Use Plan (`POST /v1/plan`, `kubik.plan()`, `kubik_plan`) to check whether a Run, Race or Session can be placed before creating it, and `require` to route only to Providers with the capabilities you need.
+
+## Guides
+
+- [Quickstart](https://kubik.my.id/docs/quickstart.md): Route ephemeral Runs and Sessions across Daytona, Blaxel, InstaBox, Boxd, and Luxor.
+- [Routing & failover](https://kubik.my.id/docs/routing.md): How Kubik picks a Provider, fails over on stalls and infrastructure errors, applies Cooldown, and promotes Race winners.
+- [Providers & BYOK](https://kubik.my.id/docs/providers.md): Five real cloud sandbox Providers behind SandboxProviderAdapter plus zero-persistence sessionStorage BYOK and HTTP header passthrough.
+- [Sessions](https://kubik.my.id/docs/sessions.md): Persistent sandboxes, 2s to 10s adaptive detached polling, <= 25 MiB Convex File Storage relays, 24h max TTL renewals, and exact lease settlement.
+- [HTTP API reference](https://kubik.my.id/docs/api.md): Complete reference for all 22 /v1/* HTTP endpoints, Bearer key scopes, ownership enforcement, and KubikError JSON envelopes.
+- [TypeScript SDK](https://kubik.my.id/docs/sdk.md): Unified @kubik-dev/sdk package supporting both Remote Convex control-plane execution (@kubik-dev/sdk/remote) and direct in-process Standalone execution, with retries, AbortSignal, and Symbol.asyncDispose cleanup.
+- [MCP server](https://kubik.my.id/docs/mcp.md): Connect MCP-compatible coding agents to Kubik via hosted https://mcp.kubik.my.id, local stdio (npx -y @kubik-dev/mcp), self-hosted HTTP, or standalone direct Provider execution.
+- [Security & self-hosting](https://kubik.my.id/docs/security.md): Workspace owner isolation, budget & rate-limit tables, BYOK/Sentry scrubbing, environment variables, and local/production deployment workflow.
+
+## API
+
+- [OpenAPI 3.1 description](https://kubik.my.id/openapi.json): every /v1/* route, request and response shapes, Bearer auth, BYOK headers and Idempotency-Key
+- `GET https://api.kubik.my.id/v1/providers`: Providers, prices, size tables, capabilities and health
+- `POST https://api.kubik.my.id/v1/route-preview`: live forecast for the active Routing Policy
+- `POST https://api.kubik.my.id/v1/plan`: can this Run, Race or Session be placed, and why or why not
+- `POST https://api.kubik.my.id/v1/runs`: submit an ephemeral Run
+- `POST https://api.kubik.my.id/v1/races`: race 2 to 4 Providers side by side
+- `POST https://api.kubik.my.id/v1/sessions`: create a stateful Session
+
+## Optional
+
+- [Full documentation](https://kubik.my.id/llms-full.txt): every guide concatenated as Markdown

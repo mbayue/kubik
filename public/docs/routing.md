@@ -1,0 +1,72 @@
+# Routing & failover
+
+How Kubik picks a Provider, fails over on stalls and infrastructure errors, applies Cooldown, and promotes Race winners.
+
+Guide 02 (Getting started). Canonical page: https://kubik.my.id/docs/routing
+
+## Routing Policies
+
+Unpinned Runs and Sessions try Providers in the order your Routing Policy sets. Route Preview updates live.
+
+Candidates include luxor (@luxorai/sandbox), appended last to the default failover chain. Stored chains that omit luxor gain it at the end, and fastest or cheapest policies can select it when it ranks first. Shared credentials come from Convex env vars such as LUXOR_API_KEY; per-request BYOK uses X-Kubik-* headers including X-Kubik-Luxor-Key.
+
+**Routing Policies evaluated in convex/routing/engine.ts**
+
+| Routing Policy | Ranking criterion | Tie-breaker & behavior |
+| --- | --- | --- |
+| fastest | Lowest expected total duration (medianBootMs + medianExecMs) | Tries fastest configured non-cooldown provider that fits the requested Sandbox Size first; falls back across remaining fitting candidates on infra errors. |
+| cheapest | Lowest estimated hourlyUsd at the requested Sandbox Size for expected duration | 10% price tie-breaker (PRICE_TIE_RATIO = 0.1): candidates within 10% of minimum cost sort by lower total latency. |
+| failover_chain | Explicit ordered chain (default: daytona, blaxel, instabox, boxd, luxor) | Boots the first candidate that fits the requested Sandbox Size with a quickFallbackMs timer (clamped 1500ms to 30000ms, default 2000ms). Late creates abort and clean up. |
+
+## Sandbox Sizes & routing
+
+Runs, Races and Sessions can request a minimum Sandbox Size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). Before a Routing Policy ranks candidates, Providers without an entry for the requested size are dropped, including pinned Providers. cheapest compares each candidate's hourly price at that size; fastest and failover_chain order only the Providers that fit. Without a size, each Provider uses its default entry.
+
+- **Route Preview:** Accepts the same size and returns the size it would give, the vCPU and memory resources, and the estimated cost at that size.
+- **Refusals:** If no Provider can meet the size, the request fails with 422 size_unsupported and details { size, providers: [{ id, sizes }] }. Website visitors without BYOK keys can request up to large; xlarge returns 403 size_requires_byok. Reusing an idempotency key with a different size returns 409 idempotency_conflict.
+- **Failover:** A Provider that rejects the size at create time (quota, capacity, size not offered) is classified as infra, so failover moves to the next fitting Provider and never to a smaller size.
+
+## Required capabilities & Plan
+
+Runs, Races and Sessions can list capabilities in require: ports, pause, background, gpu, fault-injection or custom-image. Providers that lack any of them are dropped before a Routing Policy ranks candidates, including pinned Providers and every Race lane. custom-image matches Providers with image kind oci. If none qualify, the request fails with 422 capabilities_unsupported and details { require, providers: [{ id, capabilities }] }; an unknown capability returns 400 bad_request.
+
+A Plan answers whether a request can be placed before you create it. POST /v1/plan, kubik.plan() and the kubik_plan MCP tool take the same inputs as a create (kind, provider, policy, size, require, and image or ttlSeconds for Sessions) and never create anything. The result carries ok, a typed reason that matches the 422 error code a create would return, the placement and ordered fallbacks, the estimated cost, and a walk of every Provider with its verdict and skip reason. Route Preview is unchanged and stays the live forecast for the active Routing Policy.
+
+**Plan a GPU Session before creating it**
+
+```
+curl -s https://api.kubik.my.id/v1/plan \
+  -H "Authorization: Bearer $KUBIK_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{ "kind": "session", "size": "large", "require": ["gpu"], "ttlSeconds": 3600 }'
+```
+
+## Error classification & failover boundaries
+
+Provider adapters normalize raw SDK errors into three failure classes. Only infra failures trigger automatic multi-provider failover during boot; setup errors (such as auth or invalid spec) fail immediately with provider_setup_error (HTTP 422), and once user code runs inside a sandbox, non-zero exit codes or command timeouts never re-run blindly on another provider.
+
+**Failure classes across adapters and execution loops**
+
+| Failure class | Typical cause | Fails over? | Counts toward cooldown? |
+| --- | --- | --- | --- |
+| command | Non-zero script exit or guest command timeout | No (command executed) | No |
+| setup | Auth error (401/403), bad spec (400/422 validation), missing key, path error | No (fails immediately with provider_setup_error / 422) | No (bad config does not quarantine shared fleet) |
+| infra | Boot timeout / stall, 429 rate limit, 5xx upstream outage, quickFallbackMs exceed, Provider rejecting the requested Sandbox Size at create time | Yes (next healthy candidate that fits the requested size) | Yes (only on shared non-BYOK non-fault attempts) |
+
+## quickFallbackMs & late-creation cleanup
+
+When failover_chain races against quickFallbackMs (minimum 1500ms), raceCreateWithDeadline passes an AbortSignal to adapter.create or adapter.createSessionSandbox and tracks the slow promise synchronously. If a slow create settles after fallback triggers, Kubik immediately kills the superseded remote sandbox before returning (and enqueues @convex-dev/action-retrier if immediate teardown throws).
+
+> **Warning: Session failover stops after boot**
+> Once a stateful Session marks ready, Kubik never fails over mid-session to a second provider because filesystem state on the original VM cannot be transparently cloned after commands begin.
+
+## Cooldown isolation & test failover (no sandbox cost)
+
+- **2-failure 60s quarantine:** Two consecutive shared-key infra failures place a provider into cooldown for 60s with a scheduled idempotent internalClearCooldown recovery.
+- **BYOK & fault isolation:** recordProviderAttemptOutcome ignores BYOK requests and fault-injected chaos attempts so external callers cannot poison global public routing.
+- **Operator-only cooldown reset:** Manual cooldown clearing is restricted to internalResetProviderCooldown via Convex CLI; public browsers display live remaining cooldown countdowns only.
+- **Test failover (no sandbox cost):** Per-workspace providerFaults (forceBootError, forceSlowBoot 3500ms) fire before any remote SDK billable call so failover can be rehearsed locally at zero cost.
+
+## Side-by-side Races
+
+The /race workspace and POST /v1/races execute the same runtime and command simultaneously across 2 to 4 selected providers, comparing boot ms vs execution ms stacked bars, live stdout/stderr lanes, Fastest and Cheapest badges, and 1-click workspace policy promotion. Races do not route: every selected Provider must support the requested Sandbox Size or the Race fails with size_unsupported, and each lane shows the size it got.

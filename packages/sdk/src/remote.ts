@@ -23,11 +23,15 @@ import {
   DEFAULT_RETRY_MAX_DELAY_MS,
 } from "./transport.js";
 import {
+  CAPABILITIES,
   SANDBOX_SIZE_MINIMUMS,
   SANDBOX_SIZES,
+  type Capability,
+  type CapabilitiesUnsupportedDetails,
   type CloseAllResult,
   type ImageKind,
   type ImageUnsupportedDetails,
+  type ProviderCapabilities,
   type ProviderSizeTable,
   type ProviderSupportedSizes,
   type RemoteKubikClientOptions,
@@ -48,6 +52,12 @@ export type {
   KubikRetryEvent,
   LeaseStatus,
   LogStream,
+  Plan,
+  PlanKind,
+  PlanOptions,
+  PlanReason,
+  PlanSkipReason,
+  PlanWalkEntry,
   ProviderId,
   ProviderInfo,
   ProviderKind,
@@ -106,10 +116,14 @@ export type {
 
 export { createAbortError, isAbortError, KubikError, type KubikErrorEnvelope };
 export {
+  CAPABILITIES,
   SANDBOX_SIZE_MINIMUMS,
   SANDBOX_SIZES,
+  type Capability,
+  type CapabilitiesUnsupportedDetails,
   type ImageKind,
   type ImageUnsupportedDetails,
+  type ProviderCapabilities,
   type ProviderSizeTable,
   type ProviderSupportedSizes,
   type SandboxResources,

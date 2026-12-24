@@ -37,7 +37,7 @@ import {
   type ResourceVisibility,
 } from "./ownership";
 import { recordProviderAttemptOutcome } from "./providers";
-import type { ProviderId, SandboxSize } from "./providers/adapter";
+import type { Capability, ProviderId, SandboxSize } from "./providers/adapter";
 import { withCatalogDescriptor } from "./providers/registry";
 import {
   assertWebsiteSizeAllowed,
@@ -45,10 +45,12 @@ import {
   loadWorkspacePolicy,
   normalizePolicyChain,
   sizeUnsupportedError,
+  capabilitiesUnsupportedError,
 } from "./routing";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
+  findCapabilitiesUnsupported,
   findImageUnsupported,
   findSizeUnsupported,
   isProviderImageSupported,
@@ -71,6 +73,7 @@ import {
   runtimeValidator,
   sandboxLeaseDocValidator,
   sandboxResourcesValidator,
+  requireValidator,
   sandboxSizeValidator,
   sessionCommandDocValidator,
   sessionCommandModeValidator,
@@ -280,6 +283,7 @@ async function planAndCreateSessionInternal(
     providerId: ProviderId | null;
     size?: SandboxSize;
     image?: string;
+    require?: Capability[];
     policyOverride?: "fastest" | "cheapest" | "failover_chain";
     ttlSeconds?: number;
     byokProviders?: ProviderId[];
@@ -427,6 +431,17 @@ async function planAndCreateSessionInternal(
     throw imageUnsupportedError(imageUnsupported);
   }
 
+  const capabilitiesUnsupported = findCapabilitiesUnsupported({
+    pool: eligiblePool,
+    require: args.require,
+    byokProviders: args.byokProviders,
+    pinned: args.providerId,
+    detailsPool: providers,
+  });
+  if (capabilitiesUnsupported) {
+    throw capabilitiesUnsupportedError(capabilitiesUnsupported);
+  }
+
   // Image and size filters combine, so the size check runs over the Providers that take images.
   const sizePool = args.image
     ? eligiblePool.filter((p) => isProviderImageSupported(p, args.image))
@@ -463,6 +478,7 @@ async function planAndCreateSessionInternal(
     pinnedProvider: args.providerId,
     size: args.size,
     image: args.image,
+    require: args.require,
     expectedSeconds: ttlSeconds,
     byokProviders: args.byokProviders,
   });
@@ -585,6 +601,7 @@ export const internalPlanAndCreateSession = internalMutation({
     providerId: v.optional(v.union(providerIdValidator, v.null())),
     size: v.optional(sandboxSizeValidator),
     image: v.optional(v.string()),
+    require: v.optional(requireValidator),
     policyOverride: v.optional(routingStrategyValidator),
     ttlSeconds: v.optional(v.number()),
     byokProviders: v.optional(v.array(providerIdValidator)),
@@ -613,6 +630,7 @@ export const internalPlanAndCreateSession = internalMutation({
       providerId: args.providerId ?? null,
       size: args.size,
       image: args.image,
+      require: args.require,
       policyOverride: args.policyOverride,
       ttlSeconds: args.ttlSeconds,
       byokProviders: args.byokProviders,

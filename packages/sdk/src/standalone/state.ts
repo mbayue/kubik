@@ -1,6 +1,7 @@
 import { KubikError } from "../errors.js";
 import {
   SANDBOX_SIZES,
+  type Capability,
   type ProviderCredentials,
   type ProviderId,
   type ProviderRegistry,
@@ -9,7 +10,9 @@ import {
   type SessionSandboxHandle,
 } from "../providers/adapter.js";
 import { getDefaultProcessEnv, type ProviderEnv } from "../providers/env.js";
+import { parseRequiredCapabilities } from "../routing/engine.js";
 import type {
+  CapabilitiesUnsupported,
   RoutingPolicyConfig,
   RoutingProviderSnapshot,
   ImageUnsupported,
@@ -63,6 +66,28 @@ export function sizeUnsupportedError(found: SizeUnsupported): KubikError {
   return new KubikError(
     422,
     "size_unsupported",
+    found.message,
+    false,
+    found.details,
+  );
+}
+
+/** Validates `require`; throws 400 `bad_request` for an unknown capability. */
+export function assertValidCapabilities(raw: unknown): Capability[] {
+  const parsed = parseRequiredCapabilities(raw);
+  if (!parsed.ok) {
+    throw new KubikError(400, "bad_request", parsed.message, false);
+  }
+  return parsed.value;
+}
+
+/** Wraps a capability check failure in the 422 `capabilities_unsupported` error. */
+export function capabilitiesUnsupportedError(
+  found: CapabilitiesUnsupported,
+): KubikError {
+  return new KubikError(
+    422,
+    "capabilities_unsupported",
     found.message,
     false,
     found.details,
@@ -387,6 +412,7 @@ export function createStandaloneState(opts: {
           inCooldown: p.inCooldown,
           cooldownUntil: p.cooldownUntil,
           sizeTable: opts.adapters[id].descriptor.sizeTable,
+          capabilities: opts.adapters[id].descriptor.capabilities,
         };
       });
     },

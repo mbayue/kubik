@@ -89,6 +89,25 @@ Every Run, Race and Session can ask for a minimum Sandbox Size: `small` (1 vCPU 
 
 A size is a minimum. Kubik routes only to Providers that can meet it, prices candidates at the size they give, and returns the requested `size` plus the `resources` actually given on Run, Attempt, Session and Route Preview responses. If no Provider fits, the call rejects with `KubikError` code `size_unsupported` (status `422`, `details: { size, providers: [{ id, sizes }] }`). Reusing an idempotency key with a different size rejects with `idempotency_conflict` (status `409`). `ProviderInfo` exposes each Provider's `sizeTable` and `imageKind`.
 
+## Required capabilities & Plan
+
+Pass `require` to `kubik.run()`, `kubik.race()` or `kubik.sessions.create()` to route only to Providers that offer every listed capability (`ports`, `pause`, `background`, `gpu`, `fault-injection`, `custom-image`). If none qualify, the SDK throws `KubikError` with code `capabilities_unsupported` (422) and `details: { require, providers }`.
+
+`kubik.plan()` checks a request without creating anything and returns a typed `Plan` instead of throwing:
+
+```ts
+const plan = await kubik.plan({ kind: "run", require: ["gpu"], size: "large" });
+if (plan.ok) {
+  console.log(plan.placement?.providerId, plan.estimatedCostUsd);
+} else {
+  console.log(plan.reason, plan.message);
+}
+for (const entry of plan.walk)
+  console.log(entry.providerId, entry.verdict, entry.reason);
+```
+
+`kind` is `run` (default), `race` (with `providers`) or `session` (with `image`, `ttlSeconds` and optional `byok`). `reason` matches the error code a create would return.
+
 ## Custom Images
 
 `kubik.sessions.create({ image })` boots a Session from a Custom Image: a public OCI reference pinned to an explicit tag other than `latest`, or to an `@sha256` digest (at most 512 characters). The image is fixed for the Session's whole life and comes back as `SessionInfo.image`.

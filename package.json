@@ -23,6 +23,7 @@
     "deploy": "vercel deploy --prod",
     "lint": "bun run sdk:build && bun run mcp:build && bun run typecheck && eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "lint:eslint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
+    "docs:generate": "bun scripts/generate-agent-docs.ts",
     "sdk:build": "bun run --cwd packages/sdk build",
     "sdk:verify": "bun scripts/verify-sdk-package.ts",
     "mcp:build": "bun run --cwd packages/mcp build",

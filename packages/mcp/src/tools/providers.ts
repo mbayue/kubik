@@ -1,14 +1,19 @@
 import type { McpServer } from "@modelcontextprotocol/server";
-import type { KubikClient } from "@kubik-dev/sdk/remote";
+import type {
+  KubikClient,
+  SessionByokCredentials,
+} from "@kubik-dev/sdk/remote";
 import * as z from "zod/v4";
 import {
   buildToolResponse,
   executeTool,
+  formatPlanMarkdown,
   formatProvidersMarkdown,
   formatRoutePreviewMarkdown,
 } from "../formatting.js";
 import {
   ProviderIdSchema,
+  RequireSchema,
   ResponseFormatSchema,
   RoutingPolicySchema,
   SandboxSizeSchema,
@@ -18,9 +23,10 @@ import {
 export interface ProviderToolDeps {
   client: KubikClient;
   knownSecrets?: readonly string[];
+  remoteByok?: SessionByokCredentials;
 }
 
-/** Register `kubik_list_providers` and `kubik_route_preview` on an McpServer instance. */
+/** Register `kubik_list_providers`, `kubik_route_preview`, and `kubik_plan` on an McpServer instance. */
 export function registerProviderTools(
   server: McpServer,
   deps: ProviderToolDeps,
@@ -110,6 +116,102 @@ Examples:
           response_format,
           preview,
           formatRoutePreviewMarkdown,
+          deps.knownSecrets,
+        );
+      }),
+  );
+
+  server.registerTool(
+    "kubik_plan",
+    {
+      title: "Plan a Kubik Run, Race or Session",
+      description: `Plan where a Run, Race or Session would be placed without creating anything. Accepts the same inputs as a create (provider, policy, size, require, image and ttl_seconds for sessions) and always returns a result instead of an error: ok, a typed reason (ok, no_provider, budget_exceeded, size_unsupported, image_unsupported, capabilities_unsupported, ttl_unsupported, all_in_cooldown), the placement, fallbacks, estimated cost, and a per-Provider walk showing why each Provider was eligible or skipped.
+
+Use this before kubik_create_run, kubik_create_race or kubik_create_session to find out whether a request can be placed and what it would cost.
+
+Examples:
+  - Can a GPU Run be placed? -> require=["gpu"]
+  - Can a 4-hour Session on a large sandbox be placed? -> kind="session", size="large", ttl_seconds=14400`,
+      inputSchema: z.strictObject({
+        kind: z
+          .enum(["run", "race", "session"])
+          .default("run")
+          .describe("What to plan: 'run' (default), 'race' or 'session'"),
+        provider: ProviderIdSchema.optional().describe(
+          "Optional pinned Provider override",
+        ),
+        providers: z
+          .array(ProviderIdSchema)
+          .min(2)
+          .max(4)
+          .optional()
+          .describe("2 to 4 distinct Provider IDs, required when kind='race'"),
+        policy: RoutingPolicySchema.optional().describe(
+          "Optional Routing Policy override",
+        ),
+        size: SandboxSizeSchema.optional().describe(
+          "Optional minimum Sandbox Size ('small', 'medium', 'large', or 'xlarge')",
+        ),
+        require: RequireSchema.optional(),
+        image: z
+          .string()
+          .min(1)
+          .max(512)
+          .optional()
+          .describe(
+            "Optional Custom Image (kind='session' only): a pinned public OCI reference with an explicit non-'latest' tag or an '@sha256:<digest>'",
+          ),
+        ttl_seconds: z
+          .number()
+          .int()
+          .min(60)
+          .max(86_400)
+          .optional()
+          .describe("Requested Session TTL in seconds (kind='session' only)"),
+        expected_seconds: z
+          .number()
+          .positive()
+          .max(86_400)
+          .optional()
+          .describe(
+            "Estimated execution duration in seconds for cost forecasting",
+          ),
+        response_format: ResponseFormatSchema,
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    async (args, ctx) =>
+      executeTool(deps.knownSecrets, async () => {
+        const plan = await deps.client.plan({
+          kind: args.kind,
+          ...(args.provider !== undefined ? { provider: args.provider } : {}),
+          ...(args.providers !== undefined
+            ? { providers: args.providers }
+            : {}),
+          ...(args.policy !== undefined ? { policy: args.policy } : {}),
+          ...(args.size !== undefined ? { size: args.size } : {}),
+          ...(args.require !== undefined ? { require: args.require } : {}),
+          ...(args.image !== undefined ? { image: args.image } : {}),
+          ...(args.ttl_seconds !== undefined
+            ? { ttlSeconds: args.ttl_seconds }
+            : {}),
+          ...(args.expected_seconds !== undefined
+            ? { expectedSeconds: args.expected_seconds }
+            : {}),
+          ...(args.kind === "session" && deps.remoteByok
+            ? { byok: deps.remoteByok }
+            : {}),
+          signal: ctx.mcpReq.signal,
+        });
+        return buildToolResponse(
+          args.response_format,
+          plan,
+          formatPlanMarkdown,
           deps.knownSecrets,
         );
       }),

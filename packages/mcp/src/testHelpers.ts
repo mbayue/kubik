@@ -6,6 +6,8 @@ import {
   type CloseAllResult,
   type KillRunResult,
   type KubikClient,
+  type Plan,
+  type PlanOptions,
   type ProviderInfo,
   type RaceCreated,
   type RaceDetail,
@@ -212,6 +214,7 @@ export function makeSessionDetail(
 export interface MockKubikOverrides {
   providers?: (opts?: { signal?: AbortSignal }) => Promise<ProviderInfo[]>;
   routePreview?: (opts?: RoutePreviewOptions) => Promise<RoutePreview>;
+  plan?: (opts?: PlanOptions) => Promise<Plan>;
   run?: (opts: RunOptions) => Promise<RunSubmitted | RunDetail>;
   getRun?: (
     runId: string,
@@ -586,6 +589,33 @@ export function makeMockKubikClient(
               },
             ],
             reason: "Lowest rolling median boot + exec",
+          },
+    plan: async (opts) =>
+      overrides.plan
+        ? await overrides.plan(opts)
+        : {
+            ok: true,
+            reason: "ok",
+            message: "Lowest rolling latency",
+            kind: opts?.kind ?? "run",
+            strategy: opts?.policy ?? "fastest",
+            placement: {
+              providerId: "daytona",
+              providerName: "Daytona",
+              estimatedCostUsd: 0.0005,
+              expectedBootMs: 420,
+              expectedTotalMs: 505,
+            },
+            fallbacks: [],
+            estimatedCostUsd: 0.0005,
+            quickFallbackMs: null,
+            walk: [
+              {
+                providerId: "daytona",
+                providerName: "Daytona",
+                verdict: "eligible",
+              },
+            ],
           },
     run: runFn,
     getRun: async (runId, opts) =>

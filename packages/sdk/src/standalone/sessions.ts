@@ -22,6 +22,7 @@ import { assertSafeSandboxPath } from "../providers/archive.js";
 import { raceCreateWithDeadline } from "../providers/deadline.js";
 import {
   computeRoutePreview,
+  findCapabilitiesUnsupported,
   findImageUnsupported,
   findSizeUnsupported,
   IMAGE_SESSION_CREATE_DEADLINE_MS,
@@ -59,7 +60,9 @@ import type {
 } from "../sessionTypes.js";
 import type { SandboxLeaseInfo } from "../types.js";
 import {
+  assertValidCapabilities,
   assertValidSandboxSize,
+  capabilitiesUnsupportedError,
   imageUnsupportedError,
   isTerminalSessionStatus,
   MAX_STORED_LOGS,
@@ -1048,6 +1051,7 @@ export function createStandaloneSessionsNamespace(
     async create(opts: SessionCreateOptions = {}): Promise<SessionHandle> {
       throwIfAborted(opts.signal);
       assertValidSandboxSize(opts.size);
+      const require = assertValidCapabilities(opts.require);
       if (opts.image !== undefined) {
         const parsedImage = parseCustomImageRef(opts.image);
         if (!parsedImage.ok) {
@@ -1116,6 +1120,17 @@ export function createStandaloneSessionsNamespace(
         throw imageUnsupportedError(imageUnsupported);
       }
 
+      const capabilitiesUnsupported = findCapabilitiesUnsupported({
+        pool: routingSnapshots,
+        require,
+        byokProviders: unlocked,
+        pinned: opts.provider ?? null,
+        detailsPool: state.routingSnapshots(),
+      });
+      if (capabilitiesUnsupported) {
+        throw capabilitiesUnsupportedError(capabilitiesUnsupported);
+      }
+
       // Image and size filters combine, so the size check runs over the Providers that take images.
       const sizePool = opts.image
         ? routingSnapshots.filter((p) =>
@@ -1150,6 +1165,7 @@ export function createStandaloneSessionsNamespace(
         pinnedProvider: opts.provider ?? null,
         size: opts.size,
         image: opts.image,
+        require,
         byokProviders: hasSessionByok ? unlocked : undefined,
       });
 

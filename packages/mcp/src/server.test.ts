@@ -1,6 +1,7 @@
 // @vitest-environment node
 import {
   SANDBOX_SIZES,
+  type PlanOptions,
   type RaceDetail,
   type RaceOptions,
   type RoutePreviewOptions,
@@ -13,10 +14,11 @@ import {
   makeMockKubikClient,
   makeProviderInfo,
   makeRunDetail,
+  makeSessionDetail,
 } from "./testHelpers.js";
 
 describe("kubik-mcp server (tools, runs, races)", () => {
-  it("registers all 18 tools with annotations, validates strict schemas, and serves Providers & Route Preview", async () => {
+  it("registers all 19 tools with annotations, validates strict schemas, and serves Providers & Route Preview", async () => {
     const seenPreviews: RoutePreviewOptions[] = [];
     const mock = makeMockKubikClient({
       providers: async () => [
@@ -82,6 +84,7 @@ describe("kubik-mcp server (tools, runs, races)", () => {
         "kubik_kill_session_command",
         "kubik_list_providers",
         "kubik_list_sessions",
+        "kubik_plan",
         "kubik_read_session_file",
         "kubik_renew_session_ttl",
         "kubik_route_preview",
@@ -184,6 +187,143 @@ describe("kubik-mcp server (tools, runs, races)", () => {
     }
   });
 
+  it("serves kubik_plan and forwards require on runs, races and sessions", async () => {
+    const seenPlans: PlanOptions[] = [];
+    const seenRuns: RunOptions[] = [];
+    const seenRaces: RaceOptions[] = [];
+    const seenSessions: Array<{ require?: string[] }> = [];
+    const mock = makeMockKubikClient({
+      plan: async (opts) => {
+        seenPlans.push(opts ?? {});
+        return {
+          ok: false,
+          reason: "capabilities_unsupported",
+          message: "No configured providers support required capabilities: gpu",
+          kind: opts?.kind ?? "run",
+          strategy: "fastest",
+          placement: null,
+          fallbacks: [],
+          estimatedCostUsd: 0,
+          quickFallbackMs: null,
+          walk: [
+            {
+              providerId: "blaxel",
+              providerName: "Blaxel",
+              verdict: "skipped",
+              reason: "capabilities_unsupported",
+            },
+          ],
+        };
+      },
+      run: async (opts) => {
+        seenRuns.push(opts);
+        return { runId: "run_req", status: "queued", deduplicated: false };
+      },
+      race: async (opts) => {
+        seenRaces.push(opts);
+        return { raceId: "race_req", runIds: [], deduplicated: false };
+      },
+      sessionCreate: async (opts) => {
+        seenSessions.push({ require: opts?.require });
+        return makeSessionDetail();
+      },
+    });
+    const { client, close } = await connectTestClient({
+      client: mock,
+      mode: "remote",
+    });
+
+    try {
+      const { tools } = await client.listTools();
+      const planTool = tools.find((t) => t.name === "kubik_plan")!;
+      expect(planTool.annotations?.readOnlyHint).toBe(true);
+      for (const name of [
+        "kubik_create_run",
+        "kubik_create_race",
+        "kubik_create_session",
+        "kubik_plan",
+      ]) {
+        const schema = tools.find((t) => t.name === name)!.inputSchema as {
+          properties?: Record<string, { items?: { enum?: string[] } }>;
+        };
+        expect(schema.properties?.require?.items?.enum).toEqual([
+          "ports",
+          "pause",
+          "background",
+          "gpu",
+          "fault-injection",
+          "custom-image",
+        ]);
+      }
+
+      const planRes = await client.callTool({
+        name: "kubik_plan",
+        arguments: {
+          kind: "session",
+          require: ["gpu"],
+          size: "large",
+          ttl_seconds: 600,
+          response_format: "json",
+        },
+      });
+      expect(planRes.isError).not.toBe(true);
+      expect(planRes.structuredContent).toMatchObject({
+        ok: false,
+        reason: "capabilities_unsupported",
+        kind: "session",
+      });
+      expect(seenPlans[0]).toMatchObject({
+        kind: "session",
+        require: ["gpu"],
+        size: "large",
+        ttlSeconds: 600,
+      });
+
+      const planMd = await client.callTool({
+        name: "kubik_plan",
+        arguments: {},
+      });
+      const planText = (planMd.content[0] as { text: string }).text;
+      expect(planText).toContain("not placeable");
+      expect(planText).toContain("skipped (capabilities_unsupported)");
+      expect(seenPlans[1].kind).toBe("run");
+      expect("require" in seenPlans[1]).toBe(false);
+
+      await client.callTool({
+        name: "kubik_create_run",
+        arguments: { command: "echo 1", require: ["gpu"], wait: false },
+      });
+      expect(seenRuns[0].require).toEqual(["gpu"]);
+      await client.callTool({
+        name: "kubik_create_race",
+        arguments: {
+          command: "echo 1",
+          providers: ["daytona", "instabox"],
+          require: ["ports"],
+          wait: false,
+        },
+      });
+      expect(seenRaces[0].require).toEqual(["ports"]);
+      await client.callTool({
+        name: "kubik_create_session",
+        arguments: { require: ["background"] },
+      });
+      expect(seenSessions[0].require).toEqual(["background"]);
+
+      const badRequire = await client.callTool({
+        name: "kubik_plan",
+        arguments: { require: ["teleport"] },
+      });
+      expect(badRequire.isError).toBe(true);
+      const dupRequire = await client.callTool({
+        name: "kubik_create_run",
+        arguments: { command: "echo 1", require: ["gpu", "gpu"] },
+      });
+      expect(dupRequire.isError).toBe(true);
+    } finally {
+      await close();
+    }
+  });
   it("executes Runs (awaited with progress, wait=false, get, kill, log truncation) and Races", async () => {
     let racePolls = 0;
     const seenRuns: RunOptions[] = [];

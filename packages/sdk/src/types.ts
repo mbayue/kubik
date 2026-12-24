@@ -1,3 +1,4 @@
+import type { SessionByokCredentials } from "./sessionTypes.js";
 import type {
   ProviderCredentials,
   ProviderRegistry,
@@ -66,6 +67,31 @@ export type SizeUnsupportedDetails = {
 export type ImageUnsupportedDetails = {
   image: string;
   providers: ProviderId[];
+};
+
+/** Every capability a request may require through `require`. */
+export const CAPABILITIES = [
+  "ports",
+  "pause",
+  "background",
+  "gpu",
+  "fault-injection",
+  "custom-image",
+] as const;
+
+/** A feature a request can require; only Providers that offer every one are routed to. */
+export type Capability = (typeof CAPABILITIES)[number];
+
+/** Per-Provider capabilities listed in `capabilities_unsupported` details. */
+export type ProviderCapabilities = {
+  id: ProviderId;
+  capabilities: Capability[];
+};
+
+/** Error details payload returned on `422 capabilities_unsupported`. */
+export type CapabilitiesUnsupportedDetails = {
+  require: Capability[];
+  providers: ProviderCapabilities[];
 };
 
 /** Supported cloud sandbox provider identifiers. */
@@ -388,6 +414,8 @@ export interface RunOptions {
   provider?: ProviderId;
   policy?: RoutingStrategy;
   size?: SandboxSize;
+  /** Capabilities every routed Provider must offer. */
+  require?: Capability[];
   timeoutSeconds?: number;
   visibility?: ResourceVisibility;
   wait?: boolean;
@@ -404,10 +432,84 @@ export interface RaceOptions {
   runtime?: Runtime;
   providers: ProviderId[];
   size?: SandboxSize;
+  /** Capabilities every Race lane Provider must offer. */
+  require?: Capability[];
   presetId?: string;
   timeoutSeconds?: number;
   visibility?: ResourceVisibility;
   idempotencyKey?: string;
+  signal?: AbortSignal;
+}
+
+/** What `kubik.plan()` is planning for. */
+export type PlanKind = "run" | "race" | "session";
+
+/** Why a plan could not place the request; matches the 422 error code a submit would return. */
+export type PlanReason =
+  | "ok"
+  | "no_provider"
+  | "budget_exceeded"
+  | "size_unsupported"
+  | "image_unsupported"
+  | "capabilities_unsupported"
+  | "ttl_unsupported"
+  | "all_in_cooldown";
+
+/** Why the plan skipped one Provider. */
+export type PlanSkipReason =
+  | "unconfigured"
+  | "budget_exceeded"
+  | "not_pinned"
+  | "not_in_race"
+  | "size_unsupported"
+  | "image_unsupported"
+  | "capabilities_unsupported"
+  | "cooldown"
+  | "not_in_chain";
+
+/** The verdict for one Provider in a plan. */
+export interface PlanWalkEntry {
+  providerId: ProviderId;
+  providerName: string;
+  verdict: "eligible" | "skipped";
+  reason?: PlanSkipReason;
+  details?: Record<string, unknown>;
+}
+
+/** Response payload from `POST /v1/plan`. */
+export interface Plan {
+  ok: boolean;
+  reason: PlanReason;
+  message: string;
+  kind: PlanKind;
+  strategy: RoutingStrategy | "pinned" | "race";
+  placement: RouteCandidate | null;
+  fallbacks: RouteCandidate[];
+  estimatedCostUsd: number;
+  quickFallbackMs: number | null;
+  walk: PlanWalkEntry[];
+  /** Structured facts for a failed plan, matching the 422 error details. */
+  details?: Record<string, unknown>;
+}
+
+/** Options for `kubik.plan()`: a dry run of routing for a Run, Race or Session. */
+export interface PlanOptions {
+  /** Defaults to "run". */
+  kind?: PlanKind;
+  provider?: ProviderId | null;
+  /** Race lanes (2 to 4 distinct Providers) when `kind` is "race". */
+  providers?: ProviderId[];
+  policy?: RoutingStrategy;
+  size?: SandboxSize;
+  /** Custom Image, for `kind` "session". */
+  image?: string;
+  /** Capabilities every routed Provider must offer. */
+  require?: Capability[];
+  /** Requested Session TTL, for `kind` "session". */
+  ttlSeconds?: number;
+  expectedSeconds?: number;
+  /** BYOK credentials; only sent for `kind` "session". */
+  byok?: SessionByokCredentials;
   signal?: AbortSignal;
 }
 

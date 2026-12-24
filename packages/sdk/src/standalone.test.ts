@@ -172,6 +172,123 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     expect(pinned.strategy).toBe("pinned");
   });
 
+  it("enforces `require` in standalone with 400 on invalid capabilities and 422 capabilities_unsupported for runs, races and sessions", async () => {
+    const { adapters, createCalls } = makeMockRegistry({
+      blaxel: { configured: true },
+      instabox: { configured: true },
+    });
+    const kubik = createKubikClient({ adapters });
+
+    for (const bad of [["teleport"], "gpu", [3]]) {
+      const input = bad as unknown as Array<"gpu">;
+      for (const call of [
+        () => kubik.run({ command: "echo 1", require: input, wait: false }),
+        () =>
+          kubik.race({
+            command: "echo 1",
+            providers: ["blaxel", "instabox"],
+            require: input,
+          }),
+        () => kubik.sessions.create({ require: input }),
+        () => kubik.plan({ require: input }),
+      ]) {
+        const error = await captureKubikError(call);
+        expect(error.status).toBe(400);
+        expect(error.code).toBe("bad_request");
+      }
+    }
+    expect(createCalls).toHaveLength(0);
+
+    const unsupportedRun = await captureKubikError(() =>
+      kubik.run({ command: "echo 1", provider: "blaxel", require: ["gpu"] }),
+    );
+    expect(unsupportedRun.status).toBe(422);
+    expect(unsupportedRun.code).toBe("capabilities_unsupported");
+    expect(unsupportedRun.details).toMatchObject({ require: ["gpu"] });
+    expect(
+      (unsupportedRun.details as { providers: unknown[] }).providers,
+    ).toContainEqual({ id: "blaxel", capabilities: ["ports", "background"] });
+
+    const unpinned = await captureKubikError(() =>
+      kubik.run({ command: "echo 1", require: ["fault-injection"] }),
+    );
+    expect(unpinned.status).toBe(422);
+    expect(unpinned.code).toBe("capabilities_unsupported");
+
+    const unsupportedRace = await captureKubikError(() =>
+      kubik.race({
+        command: "echo 1",
+        providers: ["blaxel", "instabox"],
+        require: ["gpu"],
+      }),
+    );
+    expect(unsupportedRace.status).toBe(422);
+    expect(unsupportedRace.code).toBe("capabilities_unsupported");
+
+    const unsupportedSession = await captureKubikError(() =>
+      kubik.sessions.create({ provider: "blaxel", require: ["pause"] }),
+    );
+    expect(unsupportedSession.status).toBe(422);
+    expect(unsupportedSession.code).toBe("capabilities_unsupported");
+    expect(createCalls).toHaveLength(0);
+
+    const detail = await kubik.run({ command: "echo gpu", require: ["gpu"] });
+    expect(detail.run.selectedProvider).toBe("instabox");
+    expect(detail.run.status).toBe("succeeded");
+  });
+
+  it("returns typed plans in standalone mode for runs, races and sessions without creating sandboxes", async () => {
+    const { adapters, createCalls } = makeMockRegistry({
+      blaxel: { configured: true },
+      instabox: { configured: true },
+    });
+    const kubik = createKubikClient({ adapters });
+
+    const gpu = await kubik.plan({ require: ["gpu"] });
+    expect(gpu).toMatchObject({
+      ok: true,
+      reason: "ok",
+      kind: "run",
+      placement: { providerId: "instabox" },
+    });
+    expect(gpu.walk.find((e) => e.providerId === "blaxel")).toMatchObject({
+      verdict: "skipped",
+      reason: "capabilities_unsupported",
+      details: { missing: ["gpu"] },
+    });
+    expect(gpu.walk.find((e) => e.providerId === "daytona")).toMatchObject({
+      verdict: "skipped",
+      reason: "unconfigured",
+    });
+
+    const none = await kubik.plan({ provider: "blaxel", require: ["pause"] });
+    expect(none).toMatchObject({
+      ok: false,
+      reason: "capabilities_unsupported",
+      placement: null,
+      strategy: "pinned",
+    });
+
+    expect(
+      await kubik.plan({
+        kind: "race",
+        providers: ["blaxel", "instabox"],
+        require: ["background"],
+      }),
+    ).toMatchObject({ ok: true, strategy: "race" });
+    expect(
+      await kubik.plan({ kind: "session", ttlSeconds: 90_000 }),
+    ).toMatchObject({ ok: false, reason: "ttl_unsupported" });
+    expect(await kubik.plan({ size: "xlarge" })).toMatchObject({
+      ok: false,
+      reason: "size_unsupported",
+    });
+    const sizeError = await captureKubikError(() =>
+      kubik.plan({ size: "giant" as SandboxSize }),
+    );
+    expect(sizeError.status).toBe(400);
+    expect(createCalls).toHaveLength(0);
+  });
   it("executes runs synchronously and asynchronously, streams chunks, deduplicates by idempotencyKey, filters afterSeq, and kills active runs", async () => {
     let releaseSlowExec!: () => void;
     const { adapters, createCalls, killCalls } = makeMockRegistry({

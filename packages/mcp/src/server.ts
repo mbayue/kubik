@@ -23,7 +23,7 @@ export interface KubikMcpServerDeps {
 }
 
 /**
- * Create a fresh `McpServer` instance wired with all 18 Kubik tools, 4 Resources,
+ * Create a fresh `McpServer` instance wired with all 19 Kubik tools, 4 Resources,
  * and 2 Prompts. Called once per stdio connection and once per HTTP request.
  */
 export function createKubikMcpServer(deps: KubikMcpServerDeps): McpServer {
@@ -40,6 +40,7 @@ export function createKubikMcpServer(deps: KubikMcpServerDeps): McpServer {
   registerProviderTools(server, {
     client: deps.client,
     knownSecrets: deps.knownSecrets,
+    remoteByok: deps.remoteByok,
   });
   registerRunTools(server, {
     client: deps.client,

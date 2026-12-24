@@ -5,6 +5,7 @@ import {
 } from "@kubik-dev/sdk/providers/catalog";
 import { env } from "../_generated/server";
 import type {
+  Capability,
   ImageKind,
   ProviderCredentials,
   ProviderId,
@@ -14,12 +15,18 @@ import type {
 
 export { PROVIDER_CATALOG };
 
-/** Replaces stored Provider row prices with the code catalog's prices, size tables, and image kinds. */
+/** Replaces stored Provider row prices with the code catalog's prices, size tables, image kinds, and capabilities. */
 export function withCatalogDescriptor<
   T extends { providerId: ProviderId; hourlyUsd: number },
 >(
   rows: T[],
-): Array<T & { imageKind?: ImageKind; sizeTable?: ProviderSizeTable }> {
+): Array<
+  T & {
+    imageKind?: ImageKind;
+    sizeTable?: ProviderSizeTable;
+    capabilities?: Capability[];
+  }
+> {
   return rows.map((row) => {
     const descriptor = PROVIDER_CATALOG_BY_ID.get(row.providerId);
     return descriptor
@@ -28,6 +35,7 @@ export function withCatalogDescriptor<
           hourlyUsd: descriptor.sizeTable.default.hourlyUsd,
           imageKind: descriptor.imageKind,
           sizeTable: descriptor.sizeTable,
+          capabilities: [...descriptor.capabilities],
         }
       : row;
   });

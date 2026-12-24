@@ -25,15 +25,18 @@ import {
   toPublicRun,
   type ResourceVisibility,
 } from "./ownership";
-import type { ProviderId, SandboxSize } from "./providers/adapter";
+import type { Capability, ProviderId, SandboxSize } from "./providers/adapter";
+import { withCatalogDescriptor } from "./providers/registry";
 import {
   assertWebsiteSizeAllowed,
   sizeUnsupportedError,
+  capabilitiesUnsupportedError,
   upsertWorkspacePolicy,
 } from "./routing";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
+  findCapabilitiesUnsupported,
   findSizeUnsupported,
   resolveProviderSizeEntry,
   sameSize,
@@ -48,6 +51,7 @@ import {
   routingPolicyViewValidator,
   routingStrategyValidator,
   runtimeValidator,
+  requireValidator,
   sandboxSizeValidator,
 } from "./validators";
 
@@ -119,6 +123,7 @@ async function submitRaceCore(
     command: string;
     runtime: "bash" | "python" | "node";
     size?: SandboxSize;
+    require?: Capability[];
     providerIds: ProviderId[];
     presetId?: string | null;
     timeoutSeconds?: number;
@@ -151,6 +156,7 @@ async function submitRaceCore(
     .query("providers")
     .withIndex("by_providerId")
     .take(20);
+  const catalogProviders = withCatalogDescriptor(seededProviders);
   const byId = new Map(seededProviders.map((p) => [p.providerId, p]));
 
   const laneProviders = uniqueProviders.map((providerId) => {
@@ -178,12 +184,20 @@ async function submitRaceCore(
     pool: laneProviders,
   });
   const unsupportedLane = findSizeUnsupported({
-    pool: seededProviders,
+    pool: catalogProviders,
     size: args.size,
     pinned: uniqueProviders,
   });
   if (unsupportedLane) {
     throw sizeUnsupportedError(unsupportedLane);
+  }
+  const unsupportedCapabilityLane = findCapabilitiesUnsupported({
+    pool: catalogProviders,
+    require: args.require,
+    pinned: uniqueProviders,
+  });
+  if (unsupportedCapabilityLane) {
+    throw capabilitiesUnsupportedError(unsupportedCapabilityLane);
   }
 
   const now = Date.now();
@@ -348,6 +362,7 @@ export const internalSubmitSdkRace = internalMutation({
     command: v.string(),
     runtime: runtimeValidator,
     size: v.optional(sandboxSizeValidator),
+    require: v.optional(requireValidator),
     providerIds: v.array(providerIdValidator),
     presetId: v.optional(v.union(v.string(), v.null())),
     timeoutSeconds: v.optional(v.number()),
@@ -401,6 +416,7 @@ export const internalSubmitSdkRace = internalMutation({
       command: args.command,
       runtime: args.runtime,
       size: args.size,
+      require: args.require,
       providerIds: args.providerIds,
       presetId: args.presetId,
       timeoutSeconds: args.timeoutSeconds,

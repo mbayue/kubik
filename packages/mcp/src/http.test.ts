@@ -211,7 +211,7 @@ describe("kubik-mcp Streamable HTTP transport", () => {
         }),
       );
       const { tools: rootTools } = await rootClient.listTools();
-      expect(rootTools).toHaveLength(18);
+      expect(rootTools).toHaveLength(19);
       await rootClient.close();
     } finally {
       await srv.close();

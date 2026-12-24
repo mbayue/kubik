@@ -8,7 +8,7 @@ export function getApiDocPage(base: string): DocPage {
     title: "HTTP API reference",
     group: "Core platform",
     summary:
-      "Complete reference for all 21 /v1/* HTTP endpoints, Bearer key scopes, ownership enforcement, and KubikError JSON envelopes.",
+      "Complete reference for all 22 /v1/* HTTP endpoints, Bearer key scopes, ownership enforcement, and KubikError JSON envelopes.",
     sections: [
       {
         id: "auth-and-scopes",
@@ -93,12 +93,21 @@ export function getApiDocPage(base: string): DocPage {
               },
               {
                 method: "POST",
+                path: "/v1/plan",
+                scope: "any valid kbk_ key",
+                summary:
+                  "Plan where a Run, Race or Session would be placed without creating anything. Always returns HTTP 200 with { ok, reason, message, kind, strategy, placement, fallbacks, estimatedCostUsd, quickFallbackMs, walk }, even when nothing can be placed.",
+                notes:
+                  "Body: { kind? (run, race or session), provider?, providers? (race), policy?, size?, require?, image? (session), ttlSeconds? (session), expectedSeconds? } · BYOK headers (X-Kubik-<Id>-Key) apply only when kind is session · Malformed input returns 400 bad_request",
+              },
+              {
+                method: "POST",
                 path: "/v1/runs",
                 scope: "runs",
                 summary:
                   "Submit an ephemeral Run. With wait: true (default), polls up to 45s and returns 200 if terminal, or HTTP 202 with { runId, status } if still running.",
                 notes:
-                  "Header: Idempotency-Key? · Body: { command, runtime?, provider?, policy?, size?, timeoutSeconds?, visibility?, wait? }",
+                  "Header: Idempotency-Key? · Body: { command, runtime?, provider?, policy?, size?, require?, timeoutSeconds?, visibility?, wait? }",
               },
               {
                 method: "GET",
@@ -121,7 +130,7 @@ export function getApiDocPage(base: string): DocPage {
                 summary:
                   "Launch a parallel 2-to-4 provider Race running the same command across distinct providers. Every lane must support the requested Sandbox Size.",
                 notes:
-                  "Header: Idempotency-Key? · Body: { command, runtime?, providers[], size?, presetId?, timeoutSeconds?, visibility? }",
+                  "Header: Idempotency-Key? · Body: { command, runtime?, providers[], size?, require?, presetId?, timeoutSeconds?, visibility? }",
               },
               {
                 method: "GET",
@@ -140,6 +149,14 @@ export function getApiDocPage(base: string): DocPage {
             kind: "paragraph",
             text: "POST /v1/sessions also accepts an optional image: a pinned public OCI reference with an explicit tag other than latest, or an @sha256 digest (at most 512 characters). It needs a sessions-scoped key or BYOK headers, and only Providers with image kind oci (Daytona and Boxd) can serve it. A malformed or unpinned image returns 400 bad_request; if no configured Provider takes images, or the pinned Provider does not, the request returns 422 image_unsupported with details: { image, providers } listing the oci Providers. Size and image filters combine. Reusing an Idempotency-Key with a different image returns 409 idempotency_conflict. The Session response includes image.",
           },
+          {
+            kind: "paragraph",
+            text: "POST /v1/runs, POST /v1/races and POST /v1/sessions also accept an optional require: an array of capabilities (ports, pause, background, gpu, fault-injection, custom-image) that every routed Provider must offer. Providers missing any are skipped, including pinned Providers and every Race lane. An unknown capability or a non-array value returns 400 bad_request. If no Provider qualifies, the request returns 422 capabilities_unsupported with details: { require, providers: [{ id, capabilities }] }. custom-image is offered by Providers with image kind oci. Route Preview ignores require; use POST /v1/plan to check it.",
+          },
+          {
+            kind: "paragraph",
+            text: "POST /v1/plan takes the same inputs as a create and answers without creating anything. ok is true when the request can be placed. reason is ok, no_provider, budget_exceeded, size_unsupported, image_unsupported, capabilities_unsupported, ttl_unsupported (ttlSeconds above the Session maximum) or all_in_cooldown, so a plan that fails reports the same reason the matching create would return as a 422. placement is the Provider that would take the request, fallbacks are the next candidates in order, and walk lists every Provider with verdict eligible or skipped plus the skip reason (unconfigured, budget_exceeded, size_unsupported, image_unsupported, capabilities_unsupported, cooldown, not_pinned, not_in_race, not_in_chain). For kind race, pass providers (2 to 4 distinct IDs); the plan is placeable only when every lane is.",
+          },
         ],
       },
       {
@@ -154,9 +171,9 @@ export function getApiDocPage(base: string): DocPage {
                 path: "/v1/sessions",
                 scope: "sessions (or sessions:demo + BYOK)",
                 summary:
-                  "Provision and wait for a stateful Session sandbox, tracking TTL lease and initial state. An optional size and an optional Custom Image (image) are fixed for the Session's whole life.",
+                  "Provision and wait for a stateful Session sandbox, tracking TTL lease and initial state. An optional size and an optional Custom Image (image) are fixed for the Session's whole life, and an optional require lists capabilities every routed Provider must offer.",
                 notes:
-                  "Header: Idempotency-Key? · Body: { provider?, policy?, size?, image?, ttlSeconds?, visibility? }",
+                  "Header: Idempotency-Key? · Body: { provider?, policy?, size?, image?, require?, ttlSeconds?, visibility? }",
               },
               {
                 method: "GET",
@@ -258,6 +275,36 @@ export function getApiDocPage(base: string): DocPage {
         ],
       },
       {
+        id: "agent-readable-docs",
+        title: "Agent-readable docs & OpenAPI",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: `These guides are also published as plain files so coding agents can read them without a browser. They are generated from the same content as this site by bun run docs:generate.`,
+          },
+          {
+            kind: "table",
+            caption: "Agent-readable documentation endpoints on kubik.my.id",
+            columns: ["Path", "Content"],
+            rows: [
+              [
+                "/llms.txt",
+                "Short index of every guide and the core endpoints",
+              ],
+              ["/llms-full.txt", "All guides concatenated as Markdown"],
+              [
+                "/docs/<slug>.md",
+                "One guide as Markdown (quickstart, routing, providers, sessions, api, sdk, mcp, security)",
+              ],
+              [
+                "/openapi.json",
+                "OpenAPI 3.1 description of every /v1/* route, including POST /v1/plan and require, Bearer auth, the X-Kubik-<Id>-Key BYOK headers and Idempotency-Key",
+              ],
+            ],
+          },
+        ],
+      },
+      {
         id: "error-envelope",
         title: "Uniform error envelope & status codes",
         blocks: [
@@ -340,6 +387,12 @@ export function getApiDocPage(base: string): DocPage {
                 "image_unsupported",
                 "false",
                 "No configured provider takes custom images, or the pinned Provider does not; details lists { image, providers } with the oci Providers",
+              ],
+              [
+                "422",
+                "capabilities_unsupported",
+                "false",
+                "No configured provider offers every capability in require, or the pinned Provider does not; details lists { require, providers: [{ id, capabilities }] }",
               ],
               [
                 "429",

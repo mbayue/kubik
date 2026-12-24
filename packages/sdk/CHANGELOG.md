@@ -2,6 +2,14 @@
 
 All notable changes to `@kubik-dev/sdk` are documented in this file.
 
+## Unreleased
+
+### Added
+
+- **Required capabilities:** Added `require?: Capability[]` to `RunOptions`, `RaceOptions` and `SessionCreateOptions`. Only Providers that offer every listed capability (`ports`, `pause`, `background`, `gpu`, `fault-injection`, `custom-image`) are routed to; if none qualify the SDK throws `KubikError` `422 capabilities_unsupported` with `details: { require, providers: [{ id, capabilities }] }`, and an unknown capability throws `400 bad_request`. Standalone mode enforces the same rules.
+- **`kubik.plan()`:** Added `plan(options)` in Remote (`POST /v1/plan`) and Standalone modes. It returns a typed `Plan` (`ok`, `reason`, `placement`, `fallbacks`, `estimatedCostUsd`, `quickFallbackMs`, and a per-Provider `walk`) for a `run`, `race` or `session` without creating anything. BYOK credentials are sent only for `kind: "session"`.
+- **Exports:** `Plan`, `PlanOptions`, `PlanKind`, `PlanReason`, `PlanSkipReason`, `PlanWalkEntry`, `CAPABILITIES`, `VALID_CAPABILITIES`, `parseRequiredCapabilities` and `CapabilitiesUnsupportedDetails`.
+
 ## 0.5.0 - 2026-12-23
 
 ### Added
