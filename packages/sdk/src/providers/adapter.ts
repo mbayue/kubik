@@ -443,6 +443,12 @@ export function estimateRunCostUsd(
   return Number(((hourlyUsd / 3600) * seconds).toFixed(6));
 }
 
+export function buildRemoteRegularFileSizeProbeCommand(
+  quotedPath: string,
+): string {
+  return `if [ ! -e ${quotedPath} ]; then printf 'MISSING\\n'; elif [ ! -f ${quotedPath} ]; then printf 'NONREGULAR\\n'; else wc -c < ${quotedPath}; fi`;
+}
+
 export function assertRemoteByteCountWithinLimit(
   rawStdout: string | undefined,
   maxBytes: number,
@@ -450,6 +456,14 @@ export function assertRemoteByteCountWithinLimit(
   label: "Remote file" | "Archive",
 ): void {
   const trimmed = rawStdout?.trim() ?? "";
+  if (trimmed === "NONREGULAR") {
+    throw new ProviderAdapterError(
+      providerId,
+      "command",
+      `${label} path is not a regular file`,
+      400,
+    );
+  }
   if (!/^\d+$/.test(trimmed)) return;
   const byteSize = Number.parseInt(trimmed, 10);
   if (Number.isSafeInteger(byteSize) && byteSize > maxBytes) {

@@ -4,6 +4,7 @@ import {
   isPreviewAbortError,
   throwIfPreviewAborted,
   assertRemoteByteCountWithinLimit,
+  buildRemoteRegularFileSizeProbeCommand,
   resolveSessionPreviewTtlSeconds,
   previewUnsupportedError,
   ProviderAdapterError,
@@ -632,7 +633,7 @@ function buildBlaxelSessionHandle(
       try {
         try {
           const sizeRes = await execForeground(
-            `[ -f ${shellQuote(safePath)} ] && wc -c < ${shellQuote(safePath)} || true`,
+            buildRemoteRegularFileSizeProbeCommand(shellQuote(safePath)),
             { timeoutSeconds: 15 },
           );
           if (sizeRes.exitCode === 0) {
@@ -644,7 +645,10 @@ function buildBlaxelSessionHandle(
             );
           }
         } catch (err) {
-          if (err instanceof ProviderAdapterError && err.status === 413) {
+          if (
+            err instanceof ProviderAdapterError &&
+            (err.status === 413 || err.status === 400)
+          ) {
             throw err;
           }
         }

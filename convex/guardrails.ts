@@ -405,29 +405,30 @@ export async function enforceSharedRealGuardrails(
     args.now,
   );
 
-  // Daily first: once the cap is exhausted, minute shards are never touched,
-  // so a daily-blocked failover cannot hit a sharded `credit()` miss.
-  const globalDay = await rateLimiter.limit(
-    ctx,
-    "globalRealRunsPerDay",
-    globalArgs,
-  );
-  throwIfRealRunsRateLimited(
-    [checks[0], checks[1], okResult, globalDay],
-    args.now,
-  );
-
+  // Minute first: sharded `credit()` in @convex-dev/rate-limiter samples only
+  // two random shards and discards overflow. Checking the 60/min bucket first
+  // guarantees a minute-capped burst never debits or leaks 24-hour daily
+  // tokens; if the daily cap is already exhausted, any lossy minute refund
+  // only affects a 60s token bucket while the day is already closed.
   const globalMinute = await rateLimiter.limit(
     ctx,
     "globalRealRunsPerMinute",
     globalArgs,
   );
-  if (!globalMinute.ok) {
-    // Refund the daily tokens so a caller that catches this error (failover
-    // in runs.ts) never keeps tokens from a rejected request.
-    await rateLimiter.credit(ctx, "globalRealRunsPerDay", globalArgs);
+  throwIfRealRunsRateLimited(
+    [checks[0], checks[1], globalMinute, okResult],
+    args.now,
+  );
+
+  const globalDay = await rateLimiter.limit(
+    ctx,
+    "globalRealRunsPerDay",
+    globalArgs,
+  );
+  if (!globalDay.ok) {
+    await rateLimiter.credit(ctx, "globalRealRunsPerMinute", globalArgs);
     throwIfRealRunsRateLimited(
-      [checks[0], checks[1], globalMinute, okResult],
+      [checks[0], checks[1], okResult, globalDay],
       args.now,
     );
   }

@@ -4,6 +4,7 @@ import {
   isPreviewAbortError,
   throwIfPreviewAborted,
   assertRemoteByteCountWithinLimit,
+  buildRemoteRegularFileSizeProbeCommand,
   resolveSessionPreviewTtlSeconds,
   IMAGE_SESSION_CREATE_DEADLINE_MS,
   previewUnsupportedError,
@@ -593,7 +594,7 @@ function buildDaytonaSessionHandle(
       try {
         try {
           const sizeRes = await sandbox.process.executeCommand(
-            `[ -f ${shellQuote(safePath)} ] && wc -c < ${shellQuote(safePath)} || true`,
+            buildRemoteRegularFileSizeProbeCommand(shellQuote(safePath)),
             undefined,
             undefined,
             15,

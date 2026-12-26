@@ -4,6 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  assertRemoteByteCountWithinLimit,
+  buildRemoteRegularFileSizeProbeCommand,
   CAPABILITIES,
   type ProviderCredentials,
   type ProviderDescriptor,
@@ -504,5 +506,146 @@ describe("provider boundary isolation", () => {
         expect(isConvex, `${file} imports ${specifier}`).toBe(false);
       }
     }
+  });
+});
+
+describe("remote file regular-file size probe guard", () => {
+  it("rejects NONREGULAR probe output with 400 and permits MISSING or within-limit byte counts", () => {
+    const cmd = buildRemoteRegularFileSizeProbeCommand("'/tmp/kubik-fifo'");
+    expect(cmd).toContain("printf 'MISSING\\n'");
+    expect(cmd).toContain("printf 'NONREGULAR\\n'");
+    expect(cmd).toContain("wc -c < '/tmp/kubik-fifo'");
+
+    expect(() =>
+      assertRemoteByteCountWithinLimit(
+        "MISSING\n",
+        1024,
+        "daytona",
+        "Remote file",
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertRemoteByteCountWithinLimit("512\n", 1024, "daytona", "Remote file"),
+    ).not.toThrow();
+    expect(() =>
+      assertRemoteByteCountWithinLimit(
+        "2048\n",
+        1024,
+        "daytona",
+        "Remote file",
+      ),
+    ).toThrow(/exceeds 1024 bytes limit/);
+    expect(() =>
+      assertRemoteByteCountWithinLimit(
+        "NONREGULAR\n",
+        1024,
+        "daytona",
+        "Remote file",
+      ),
+    ).toThrow(/not a regular file/);
+  });
+
+  it("aborts Daytona, Blaxel, and Boxd readFile with 400 before downloading non-regular files", async () => {
+    // Daytona
+    let daytonaDownloaded = false;
+    const daytonaSandbox: DaytonaSandboxLike = {
+      id: "dt-nonreg",
+      process: {
+        executeCommand: async () => ({ exitCode: 0, result: "NONREGULAR\n" }),
+        createSession: async () => {},
+        executeSessionCommand: async () => ({ cmdId: "c1" }),
+        getSessionCommandLogs: async () => ({ stdout: "", stderr: "" }),
+        getSessionCommand: async () => ({ exitCode: 0 }),
+        deleteSession: async () => {},
+      },
+      fs: {
+        downloadFile: async () => {
+          daytonaDownloaded = true;
+          return new Uint8Array([1, 2, 3]);
+        },
+      },
+      delete: async () => {},
+    };
+    const daytonaAdapter = createDaytonaAdapter(async () => ({
+      create: async () => daytonaSandbox,
+      get: async () => daytonaSandbox,
+      list: async function* () {},
+    }));
+    const daytonaHandle = await daytonaAdapter.connectSessionSandbox!(
+      "dt-nonreg",
+      { daytonaApiKey: "dtn_test" },
+    );
+    await expect(
+      daytonaHandle.readFile("/tmp/fifo", 1024),
+    ).rejects.toMatchObject({ providerId: "daytona", status: 400 });
+    expect(daytonaDownloaded).toBe(false);
+
+    // Blaxel
+    let blaxelDownloaded = false;
+    const blaxelSandbox: BlaxelSandboxLike = {
+      metadata: { name: "bl-nonreg" },
+      process: {
+        exec: async () => ({ exitCode: 0, stdout: "NONREGULAR\n", stderr: "" }),
+        wait: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+        logs: async () => "",
+      },
+      fs: {
+        writeBinary: async () => {},
+        readBinary: async () => {
+          blaxelDownloaded = true;
+          return new Uint8Array([1, 2, 3]);
+        },
+      },
+      delete: async () => {},
+    };
+    const blaxelSdk: BlaxelSdkLike = {
+      initialize: () => {},
+      SandboxInstance: {
+        create: async () => blaxelSandbox,
+        get: async () => blaxelSandbox,
+        delete: async () => {},
+      },
+    };
+    const blaxelAdapter = createBlaxelAdapter(async () => blaxelSdk);
+    const blaxelHandle = await blaxelAdapter.connectSessionSandbox!(
+      "bl-nonreg",
+      { blaxelApiKey: "bl_test", blaxelWorkspace: "ws" },
+    );
+    await expect(
+      blaxelHandle.readFile("/tmp/fifo", 1024),
+    ).rejects.toMatchObject({ providerId: "blaxel", status: 400 });
+    expect(blaxelDownloaded).toBe(false);
+
+    // Boxd
+    let boxdDownloaded = false;
+    const boxdClient: BoxdClientLike = {
+      machines: {
+        create: async () => ({ id: "bx-nonreg" }),
+        waitUntilReady: async () => {},
+        delete: async () => {},
+        exec: async () => ({
+          exitCode: 0,
+          success: true,
+          stdout: "NONREGULAR\n",
+          stderr: "",
+        }),
+        fs: {
+          write: async () => {},
+          read: async () => {
+            boxdDownloaded = true;
+            return new Uint8Array([1, 2, 3]);
+          },
+        },
+      },
+    };
+    const boxdAdapter = createBoxdAdapter(async () => boxdClient);
+    const boxdHandle = await boxdAdapter.connectSessionSandbox!("bx-nonreg", {
+      boxdApiKey: "bxd_test",
+    });
+    await expect(boxdHandle.readFile("/tmp/fifo", 1024)).rejects.toMatchObject({
+      providerId: "boxd",
+      status: 400,
+    });
+    expect(boxdDownloaded).toBe(false);
   });
 });

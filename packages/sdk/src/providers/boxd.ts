@@ -1,6 +1,7 @@
 import {
   assertHttpsPreviewUrl,
   assertRemoteByteCountWithinLimit,
+  buildRemoteRegularFileSizeProbeCommand,
   IMAGE_SESSION_CREATE_DEADLINE_MS,
   assertPreviewPort,
   isPreviewAbortError,
@@ -810,7 +811,7 @@ function buildBoxdSessionHandle(
       try {
         try {
           const sizeRes = await execForeground(
-            `[ -f ${shellQuote(safePath)} ] && wc -c < ${shellQuote(safePath)} || true`,
+            buildRemoteRegularFileSizeProbeCommand(shellQuote(safePath)),
             { timeoutSeconds: 15 },
           );
           if (sizeRes.exitCode === 0) {
@@ -822,7 +823,10 @@ function buildBoxdSessionHandle(
             );
           }
         } catch (err) {
-          if (err instanceof ProviderAdapterError && err.status === 413) {
+          if (
+            err instanceof ProviderAdapterError &&
+            (err.status === 413 || err.status === 400)
+          ) {
             throw err;
           }
         }

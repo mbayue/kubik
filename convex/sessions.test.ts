@@ -3163,4 +3163,106 @@ describe("Session env and secrets wiring (ADR-0012 zero-persistence)", () => {
     );
     expect(command?.status).toBe("lost");
   });
+
+  it("enqueues durable killRetrier when an aborted-boot sandbox kill fails for non-BYOK Sessions (and skips retry for BYOK)", async () => {
+    for (const isByok of [false, true]) {
+      let releaseCreate!: () => void;
+      const createGate = new Promise<void>((resolve) => {
+        releaseCreate = resolve;
+      });
+      let createStarted!: () => void;
+      const createStartedPromise = new Promise<void>((resolve) => {
+        createStarted = resolve;
+      });
+
+      const killSpy = vi.fn(async () => {
+        throw new Error("transient provider 503 during aborted-boot kill");
+      });
+      const killByRefSpy = vi.fn(async () => {});
+      const mock = createMockProviderAdapter("instabox", { configured: true });
+      const adapter: SandboxProviderAdapter = {
+        ...mock.adapter,
+        async createSessionSandbox(input, creds) {
+          createStarted();
+          await createGate;
+          const handle = await mock.adapter.createSessionSandbox!(input, creds);
+          return {
+            ...handle,
+            kill: killSpy,
+          };
+        },
+        killByRef: killByRefSpy,
+      };
+      setProviderRegistryForTests(createTestRegistry({ instabox: adapter }));
+
+      const t = createKubikConvexTest();
+      await t.mutation(internal.providers.seedProviders, {});
+      const ownerSecret = `aborted-boot-retry-secret-${isByok ? "byok" : "shared"}`;
+      const ownerId = `anon:${await sha256Hex(ownerSecret)}`;
+
+      const plan = await t.mutation(
+        internal.sessions.internalPlanAndCreateSession,
+        {
+          source: "sdk",
+          ownerId,
+          visibility: "private",
+          providerId: "instabox",
+          isByok,
+          ...(isByok ? { byokProviders: ["instabox"] } : {}),
+          demoOnly: false,
+        },
+      );
+
+      const bootPromise = t.action(internal.sessionRunner.bootSession, {
+        sessionId: plan.sessionId,
+        candidateProviders: ["instabox"],
+        quickFallbackMs: null,
+        ttlSeconds: 600,
+        maxTtlSeconds: 14400,
+        skipReaper: true,
+        ...(isByok
+          ? {
+              credentials: {
+                instaboxApiKey: "ib_byok_test_key",
+                byokOnly: true,
+              },
+            }
+          : {}),
+      });
+
+      await createStartedPromise;
+      await t.mutation(internal.sessions.internalBeginCloseSession, {
+        sessionId: plan.sessionId,
+        mode: "kill",
+      });
+      releaseCreate();
+
+      const boot = await bootPromise;
+      expect(boot.status).toBe("killed");
+      expect(killSpy).toHaveBeenCalledTimes(1);
+
+      vi.useFakeTimers();
+      try {
+        await t.finishAllScheduledFunctions(vi.runAllTimers);
+      } finally {
+        vi.useRealTimers();
+      }
+
+      const leaseStatuses = await t.run(async (ctx) => {
+        const leases = await ctx.db
+          .query("sandboxLeases")
+          .withIndex("by_sessionId", (q) => q.eq("sessionId", plan.sessionId))
+          .collect();
+        return leases.map((l) => l.status);
+      });
+
+      expect(leaseStatuses).toEqual(["killed"]);
+      if (isByok) {
+        expect(killByRefSpy).not.toHaveBeenCalled();
+      } else {
+        expect(killByRefSpy).toHaveBeenCalledWith(boot.sandboxRef);
+      }
+      resetProviderRegistryForTests();
+    }
+  });
 });

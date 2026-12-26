@@ -120,6 +120,18 @@ export function redactBackendText(
     /((?:api[-_]?key|token|secret|authorization|ownerSecret)=)([^&\s"']+)/gi,
     "$1[REDACTED]",
   );
+  scrubbed = scrubbed.replace(
+    /((?:^|[\s'"({,;])(?:x-api-key|api[-_]?key|x-auth-token|x-access-token|x-secret-key|proxy-authorization|authorization)\s*:\s*(?:(?:Bearer|Basic|Token|ApiKey|Digest)\s+)?)([^\s,'"`};)]+)/gi,
+    "$1[REDACTED]",
+  );
+  scrubbed = scrubbed.replace(
+    /((?:^|\s)(?:-u|--user)(?:\s+|=)['"]?[^:\s'"]+:)([^\s'"]+)/g,
+    "$1[REDACTED]",
+  );
+  scrubbed = scrubbed.replace(
+    /(https?:\/\/[^/\s:@'"]+:)([^@\s/'"]+)(@)/gi,
+    "$1[REDACTED]$3",
+  );
 
   return scrubbed;
 }

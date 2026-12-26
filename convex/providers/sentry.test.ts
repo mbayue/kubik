@@ -288,4 +288,37 @@ describe("Backend redacted Sentry reporter", () => {
       }
     }
   });
+
+  it("redacts non-Bearer credential headers, curl basic-auth flags, and URL userinfo without mangling host:port", () => {
+    const raw = [
+      "curl -H 'x-api-key: opaque-header-secret-01'",
+      "-H 'X-Auth-Token: opaque-auth-token-02'",
+      '-H "Authorization: Basic dXNlcjpzZWNyZXQtMDM="',
+      '-H "Authorization: Bearer opaque-bearer-04"',
+      "-u alice:opaque-basic-05",
+      "--user=bob:opaque-basic-06",
+      "https://carol:opaque-url-07@api.example.com:8443/v1/items",
+      "https://public.example.com:8443/health",
+    ].join(" ");
+
+    const scrubbed = redactBackendText(raw);
+    expect(scrubbed).not.toContain("opaque-header-secret-01");
+    expect(scrubbed).not.toContain("opaque-auth-token-02");
+    expect(scrubbed).not.toContain("dXNlcjpzZWNyZXQtMDM=");
+    expect(scrubbed).not.toContain("opaque-bearer-04");
+    expect(scrubbed).not.toContain("opaque-basic-05");
+    expect(scrubbed).not.toContain("opaque-basic-06");
+    expect(scrubbed).not.toContain("opaque-url-07");
+
+    expect(scrubbed).toContain("'x-api-key: [REDACTED]'");
+    expect(scrubbed).toContain("'X-Auth-Token: [REDACTED]'");
+    expect(scrubbed).toContain('"Authorization: Basic [REDACTED]"');
+    expect(scrubbed).toContain('"Authorization: Bearer [REDACTED]"');
+    expect(scrubbed).toContain("-u alice:[REDACTED]");
+    expect(scrubbed).toContain("--user=bob:[REDACTED]");
+    expect(scrubbed).toContain(
+      "https://carol:[REDACTED]@api.example.com:8443/v1/items",
+    );
+    expect(scrubbed).toContain("https://public.example.com:8443/health");
+  });
 });

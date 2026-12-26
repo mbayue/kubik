@@ -178,11 +178,13 @@ describe("Core OCC hardening", () => {
         (await t.query(internal.runs.internalGetRun, { runId }))?.status,
       ).toBe("failed");
 
-      // The daily bucket is consumed first, so the minute shards are never
-      // touched and nothing needs a (sharded, lossy) credit. Sharded global
-      // buckets are never `check`ed (that would sample extra shards).
-      expect(credit).not.toHaveBeenCalled();
+      // The minute bucket is consumed first, so when the daily bucket blocks
+      // a failover, the minute token is refunded and visitor buckets stay
+      // untouched. Sharded global buckets are never `check`ed.
+      expect(credit).toHaveBeenCalledTimes(1);
+      expect(credit.mock.calls[0][1]).toBe("globalRealRunsPerMinute");
       expect(limit.mock.calls.map((call) => call[1])).toEqual([
+        "globalRealRunsPerMinute",
         "globalRealRunsPerDay",
       ]);
       expect(check.mock.calls.map((call) => call[1])).toEqual([
@@ -223,27 +225,7 @@ describe("Core OCC hardening", () => {
       });
     }
 
-    it("leaves the minute bucket untouched when the daily bucket rejects a 4-Provider race", async () => {
-      onTestFinished(pinRateLimiterShards());
-      const t = createKubikConvexTest();
-      await drain(t, "globalRealRunsPerDay");
-
-      const credit = vi.spyOn(rateLimiter, "credit");
-      const limit = vi.spyOn(rateLimiter, "limit");
-      onTestFinished(() => {
-        credit.mockRestore();
-        limit.mockRestore();
-      });
-
-      const error = await enforceFourRuns(t);
-      expect(error).toEqual(expect.objectContaining({ code: "rate_limited" }));
-      expect(limit.mock.calls.map((call) => call[1])).toEqual([
-        "globalRealRunsPerDay",
-      ]);
-      expect(credit).not.toHaveBeenCalled();
-    });
-
-    it("refunds the daily tokens when the minute bucket rejects after the daily bucket passed", async () => {
+    it("leaves the daily bucket untouched when the minute bucket rejects a 4-Provider race", async () => {
       onTestFinished(pinRateLimiterShards());
       const t = createKubikConvexTest();
       await drain(t, "globalRealRunsPerMinute");
@@ -258,11 +240,70 @@ describe("Core OCC hardening", () => {
       const error = await enforceFourRuns(t);
       expect(error).toEqual(expect.objectContaining({ code: "rate_limited" }));
       expect(limit.mock.calls.map((call) => call[1])).toEqual([
-        "globalRealRunsPerDay",
         "globalRealRunsPerMinute",
       ]);
+      expect(credit).not.toHaveBeenCalled();
+    });
+
+    it("never leaks daily tokens across unpinned random shards when minute-capped bursts reject", async () => {
+      let step = 0;
+      const randomSpy = vi.spyOn(Math, "random").mockImplementation(() => {
+        step += 1;
+        return (((step * 0.37) % 1) + 1) % 1;
+      });
+      onTestFinished(() => randomSpy.mockRestore());
+
+      const t = createKubikConvexTest();
+      await drain(t, "globalRealRunsPerMinute");
+
+      const limit = vi.spyOn(rateLimiter, "limit");
+      onTestFinished(() => limit.mockRestore());
+
+      for (let i = 0; i < 20; i += 1) {
+        const error = await t.run(async (ctx) => {
+          try {
+            await enforceSharedRealGuardrails(ctx, {
+              source: "ui",
+              scopeKey: `burst-visitor-${i}`,
+              realRunCount: 1,
+              now: NOW,
+            });
+            return null;
+          } catch (caught) {
+            return caught instanceof ConvexError
+              ? (caught.data as { code: string })
+              : { code: String(caught) };
+          }
+        });
+        expect(error).toEqual(
+          expect.objectContaining({ code: "rate_limited" }),
+        );
+      }
+
+      const calledNames = limit.mock.calls.map((call) => call[1]);
+      expect(calledNames).not.toContain("globalRealRunsPerDay");
+    });
+
+    it("refunds the minute tokens when the daily bucket rejects after the minute bucket passed", async () => {
+      onTestFinished(pinRateLimiterShards());
+      const t = createKubikConvexTest();
+      await drain(t, "globalRealRunsPerDay");
+
+      const credit = vi.spyOn(rateLimiter, "credit");
+      const limit = vi.spyOn(rateLimiter, "limit");
+      onTestFinished(() => {
+        credit.mockRestore();
+        limit.mockRestore();
+      });
+
+      const error = await enforceFourRuns(t);
+      expect(error).toEqual(expect.objectContaining({ code: "rate_limited" }));
+      expect(limit.mock.calls.map((call) => call[1])).toEqual([
+        "globalRealRunsPerMinute",
+        "globalRealRunsPerDay",
+      ]);
       expect(credit).toHaveBeenCalledTimes(1);
-      expect(credit.mock.calls[0][1]).toBe("globalRealRunsPerDay");
+      expect(credit.mock.calls[0][1]).toBe("globalRealRunsPerMinute");
       expect(credit.mock.calls[0][2]).toMatchObject({
         key: "global",
         count: 4,
