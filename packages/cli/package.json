@@ -50,7 +50,7 @@
     }
   },
   "dependencies": {
-    "@kubik-dev/sdk": "^0.6.0"
+    "@kubik-dev/sdk": "^0.7.0"
   },
   "peerDependencies": {
     "@blaxel/core": "^0.3.47",
