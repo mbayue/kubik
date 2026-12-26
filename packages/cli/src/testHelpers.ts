@@ -597,6 +597,22 @@ function toBytes(data: string | Uint8Array | ArrayBuffer | Blob): Uint8Array {
  * Sessions share sequence numbers and lifecycle state the way the real SDK does, so
  * `attach`, `refresh`, renewal, and terminal commands behave statefully.
  */
+/**
+ * Sorted names-only view of an `env` / `secrets` payload, matching the names the
+ * real server persists and echoes back on a Session or Session Command.
+ */
+function sessionEnvNames(
+  env?: Record<string, string>,
+  secrets?: Record<string, string>,
+): { envNames?: string[]; secretNames?: string[] } {
+  const envNames = Object.keys(env ?? {}).sort();
+  const secretNames = Object.keys(secrets ?? {}).sort();
+  return {
+    ...(envNames.length > 0 ? { envNames } : {}),
+    ...(secretNames.length > 0 ? { secretNames } : {}),
+  };
+}
+
 export function makeMockKubikClient(
   overrides: MockKubikClientOverrides = {},
 ): KubikClient {
@@ -748,6 +764,8 @@ export function makeMockKubikClient(
       command,
       cwd: opts?.cwd,
       idempotencyKey: opts?.idempotencyKey,
+      env: opts?.env,
+      secrets: opts?.secrets,
     });
     if (sessionOverrides.startCommand) {
       return await sessionOverrides.startCommand(sessionId, command, opts);
@@ -760,6 +778,7 @@ export function makeMockKubikClient(
       commandNumber: commandCounter,
       command,
       ...(opts?.cwd !== undefined ? { cwd: opts.cwd } : {}),
+      ...sessionEnvNames(opts?.env, opts?.secrets),
       startedAt: SESSION_CLOCK + commandCounter * 1_000,
     });
     commands.set(created._id, created);
@@ -968,6 +987,8 @@ export function makeMockKubikClient(
         command,
         cwd: opts?.cwd,
         timeoutSeconds: opts?.timeoutSeconds,
+        env: opts?.env,
+        secrets: opts?.secrets,
       });
       if (sessionOverrides.exec) {
         return await sessionOverrides.exec(sessionId, command, opts);
@@ -1132,6 +1153,7 @@ export function makeMockKubikClient(
           ...(opts.visibility !== undefined
             ? { visibility: opts.visibility }
             : {}),
+          ...sessionEnvNames(opts.env, opts.secrets),
         });
         sessions.set(created._id, created);
         return createHandle(created._id);

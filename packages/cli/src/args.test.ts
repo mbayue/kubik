@@ -324,6 +324,70 @@ describe("parseCliArgs flag validation and command surface", () => {
     expectBadRequest(["session", "read", "s1", "/tmp/a", "--max-bytes", "0"]);
     expectBadRequest(["session", "list", "--cursor", "abc"]);
   });
+
+  it("accepts repeatable --env and --secret-env only on session create, exec, and start", () => {
+    const create = parseCliArgs([
+      "session",
+      "create",
+      "--env",
+      "NODE_ENV=production",
+      "--env",
+      "URL=https://a?b=1",
+      "--secret-env",
+      "OPENAI_API_KEY",
+    ]);
+    expect(create.flags.env).toEqual([
+      "NODE_ENV=production",
+      "URL=https://a?b=1",
+    ]);
+    expect(create.flags.secretEnv).toEqual(["OPENAI_API_KEY"]);
+
+    const exec = parseCliArgs([
+      "session",
+      "exec",
+      "s1",
+      "printenv",
+      "NODE_ENV",
+      "--env",
+      "NODE_ENV=test",
+      "--secret-env",
+      "DB_PASSWORD",
+    ]);
+    expect(exec.flags.env).toEqual(["NODE_ENV=test"]);
+    expect(exec.flags.secretEnv).toEqual(["DB_PASSWORD"]);
+    expect(exec.commandText).toBe("printenv NODE_ENV");
+
+    const start = parseCliArgs([
+      "session",
+      "start",
+      "s1",
+      "npm",
+      "run",
+      "build",
+      "--env",
+      "CI=1",
+      "--secret-env",
+      "DB_PASSWORD",
+    ]);
+    expect(start.flags.env).toEqual(["CI=1"]);
+    expect(start.flags.secretEnv).toEqual(["DB_PASSWORD"]);
+
+    expect(parseCliArgs(["session", "create"]).flags.env).toBeUndefined();
+    expect(parseCliArgs(["session", "create"]).flags.secretEnv).toBeUndefined();
+
+    for (const subcommand of ["list", "get", "preview", "read", "renew"]) {
+      expectBadRequest(["session", subcommand, "s1", "--env", "A=1"]);
+      expectBadRequest(["session", subcommand, "s1", "--secret-env", "A"]);
+    }
+    expectBadRequest(["run", "--env", "A=1", "--", "echo", "hi"]);
+    expectBadRequest(["race", "--secret-env", "A", "--", "echo", "hi"]);
+
+    expect(formatHelp("session")).toContain("--secret-env");
+    expect(formatHelp("session")).toContain("--env KEY=VALUE");
+    expect(formatHelp("session exec")).toContain("--secret-env");
+    expect(formatHelp("session start")).toContain("--secret-env");
+    expect(formatHelp("session create")).toContain("--env");
+  });
 });
 
 describe("formatHelp", () => {

@@ -6,6 +6,7 @@ import {
   DEFAULT_WAIT_TIMEOUT_MS,
   isAbortError,
   parsePreviewPort,
+  parseSessionEnvPayload,
   type PreviewUrl,
   type SessionAttachOptions,
   type SessionCommandDetail,
@@ -59,6 +60,129 @@ export function requireSessionRemoteMode(ctx: CliCommandContext): void {
 
 function attachOptions(ctx: CliCommandContext): SessionAttachOptions {
   return ctx.config.remoteByok ? { byok: ctx.config.remoteByok } : {};
+}
+
+/** Validated `env` and `secrets` payload for a Session or Session Command. */
+interface CliSessionEnvPayload {
+  env?: Record<string, string>;
+  secrets?: Record<string, string>;
+}
+
+/**
+ * Appends resolved secret values to the config's redaction list so CLI output,
+ * streamed logs, and error envelopes scrub them. The list is shared by reference
+ * with `runCli`, so a later top-level error envelope is scrubbed too.
+ */
+function extendKnownSecrets(
+  ctx: CliCommandContext,
+  values: readonly string[],
+): void {
+  for (const value of values) {
+    if (value.length > 0 && !ctx.config.knownSecrets.includes(value)) {
+      ctx.config.knownSecrets.push(value);
+    }
+  }
+}
+
+/**
+ * Resolves `--env KEY=VALUE` and `--secret-env KEY` into a validated payload.
+ *
+ * `--env` splits on the first `=` so values may contain `=`; `--secret-env`
+ * rejects `=` outright because the value must come from the process environment
+ * and never enter argv or shell history. Both are then validated by the shared
+ * `parseSessionEnvPayload`, which rejects reserved or invalid names, overlap, and
+ * the variable count and byte limits.
+ */
+function resolveCliEnvAndSecrets(ctx: CliCommandContext): CliSessionEnvPayload {
+  const env: Record<string, string> = {};
+  for (const item of ctx.parsed.flags.env ?? []) {
+    const separator = item.indexOf("=");
+    const key = separator > 0 ? item.slice(0, separator) : "";
+    if (separator < 1 || key.length === 0) {
+      throw new CliError(
+        "bad_request",
+        `Invalid --env value ${JSON.stringify(item)}: expected KEY=VALUE.`,
+        { hint: "Pass --env KEY=VALUE (repeatable)." },
+      );
+    }
+    if (Object.hasOwn(env, key)) {
+      throw new CliError("bad_request", `Duplicate --env key "${key}".`, {
+        hint: "Pass each variable name once.",
+      });
+    }
+    env[key] = item.slice(separator + 1);
+  }
+
+  const secrets: Record<string, string> = {};
+  for (const item of ctx.parsed.flags.secretEnv ?? []) {
+    if (item.includes("=")) {
+      // Name the variable only: whatever follows the "=" is a secret value that
+      // must never be echoed back into an error message.
+      const [name] = item.split("=", 1);
+      throw new CliError(
+        "bad_request",
+        `--secret-env "${name}" must not include a value.`,
+        {
+          hint: "Pass --secret-env NAME (without =VALUE) so the value is read from the environment and never enters shell argv or history.",
+        },
+      );
+    }
+    if (item.length === 0) {
+      throw new CliError("bad_request", "--secret-env requires a name.", {
+        hint: "Pass --secret-env NAME (without =VALUE).",
+      });
+    }
+    if (Object.hasOwn(secrets, item)) {
+      throw new CliError(
+        "bad_request",
+        `Duplicate --secret-env name "${item}".`,
+        {
+          hint: "Pass each variable name once.",
+        },
+      );
+    }
+    const value = ctx.io.env[item];
+    if (value === undefined) {
+      throw new CliError(
+        "bad_request",
+        `Environment variable "${item}" is not set.`,
+        {
+          hint: `Export ${item} in the CLI process environment (never inline the value in --secret-env).`,
+        },
+      );
+    }
+    secrets[item] = value;
+  }
+
+  const parsed = parseSessionEnvPayload(
+    Object.keys(env).length > 0 ? env : undefined,
+    Object.keys(secrets).length > 0 ? secrets : undefined,
+  );
+  if (!parsed.ok) {
+    throw new CliError("bad_request", parsed.message, {
+      hint: "Fix the --env or --secret-env names; secret values are never echoed.",
+    });
+  }
+  extendKnownSecrets(ctx, Object.values(secrets));
+  return {
+    ...(parsed.value.env ? { env: parsed.value.env } : {}),
+    ...(parsed.value.secrets ? { secrets: parsed.value.secrets } : {}),
+  };
+}
+
+/** Renders `env` / `secrets` names (never values) for human Session output. */
+function formatSessionEnvNames(names: {
+  envNames?: string[];
+  secretNames?: string[];
+}): Array<[string, string]> {
+  const rows: Array<[string, string]> = [];
+  if (names.envNames && names.envNames.length > 0) {
+    rows.push(["env", names.envNames.join(",")]);
+  }
+  if (names.secretNames && names.secretNames.length > 0) {
+    rows.push(["secrets", names.secretNames.join(",")]);
+  }
+  return rows;
 }
 
 async function attachSession(
@@ -185,6 +309,7 @@ async function sessionCreate(ctx: CliCommandContext): Promise<number> {
   const { io, config, client, parsed, json, deps } = ctx;
   const knownSecrets = config.knownSecrets;
   const flags = parsed.flags;
+  const envPayload = resolveCliEnvAndSecrets(ctx);
 
   const handle = await client.sessions.create({
     ...(flags.provider !== undefined ? { provider: flags.provider } : {}),
@@ -197,6 +322,7 @@ async function sessionCreate(ctx: CliCommandContext): Promise<number> {
     ...(flags.idempotencyKey !== undefined
       ? { idempotencyKey: flags.idempotencyKey }
       : {}),
+    ...envPayload,
     ...(config.remoteByok ? { byok: config.remoteByok } : {}),
   });
 
@@ -256,6 +382,7 @@ async function sessionCreate(ctx: CliCommandContext): Promise<number> {
         ["require", session.require?.length ? session.require.join(",") : "-"],
         ["ttlSeconds", session.ttlSeconds],
         ["expiresAt", formatEpochMs(session.ttlDeadlineAt)],
+        ...formatSessionEnvNames(session),
       ],
       knownSecrets,
     ),
@@ -360,6 +487,7 @@ async function sessionGet(ctx: CliCommandContext): Promise<number> {
         ["costSettled", session.costSettled],
         ["failureClass", session.failureClass],
         ["error", session.errorMessage],
+        ...formatSessionEnvNames(session),
       ],
       knownSecrets,
     ),
@@ -414,11 +542,13 @@ async function sessionExec(ctx: CliCommandContext): Promise<number> {
   const sessionId = requireSessionId(ctx);
   const commandText = requireCommandText(ctx);
   const timeoutSeconds = flags.timeoutSeconds ?? config.defaultTimeoutSeconds;
+  const envPayload = resolveCliEnvAndSecrets(ctx);
 
   const handle = await attachSession(ctx, sessionId);
   const result = await handle.exec(commandText, {
     ...(flags.cwd !== undefined ? { cwd: flags.cwd } : {}),
     ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}),
+    ...envPayload,
   });
 
   const exitCode = result.exitCode ?? (result.status === "succeeded" ? 0 : 1);
@@ -432,10 +562,10 @@ async function sessionExec(ctx: CliCommandContext): Promise<number> {
   }
 
   if (result.stdout) {
-    io.stdout.write(result.stdout);
+    io.stdout.write(redactSensitiveText(result.stdout, knownSecrets));
   }
   if (result.stderr) {
-    io.stderr.write(result.stderr);
+    io.stderr.write(redactSensitiveText(result.stderr, knownSecrets));
   }
   const footer = [
     `session ${sessionId}`,
@@ -469,12 +599,14 @@ async function sessionStart(ctx: CliCommandContext): Promise<number> {
     );
   }
 
+  const envPayload = resolveCliEnvAndSecrets(ctx);
   const handle = await attachSession(ctx, sessionId);
   const started = await handle.startCommand(commandText, {
     ...(flags.cwd !== undefined ? { cwd: flags.cwd } : {}),
     ...(flags.idempotencyKey !== undefined
       ? { idempotencyKey: flags.idempotencyKey }
       : {}),
+    ...envPayload,
   });
   const command = {
     commandId: started.id,

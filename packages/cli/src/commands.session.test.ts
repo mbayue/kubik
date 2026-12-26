@@ -1665,3 +1665,274 @@ describe("kubik session argument errors", () => {
     expect(lastEnvelope(io3).error.code).toBe("bad_request");
   });
 });
+
+describe("kubik session --env and --secret-env", () => {
+  it("forwards --env with values containing = and displays names only", async () => {
+    const calls: Array<{ call: string; payload?: unknown }> = [];
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps({
+      onCall: (call, payload) => calls.push({ call, payload }),
+      sessionOptions: { sessions: [] },
+    });
+    const code = await runCli(
+      [
+        "--json",
+        "session",
+        "create",
+        "--env",
+        "NODE_ENV=production",
+        "--env",
+        "URL=https://a?b=1",
+      ],
+      io,
+      deps,
+    );
+
+    expect(code).toBe(0);
+    const create = calls.find((entry) => entry.call === "sessions.create");
+    expect(create?.payload).toMatchObject({
+      env: { NODE_ENV: "production", URL: "https://a?b=1" },
+    });
+    expect(
+      (create?.payload as { secrets?: unknown } | undefined)?.secrets,
+    ).toBeUndefined();
+    const payload = JSON.parse(io.stdoutText()) as {
+      session: { envNames?: string[] };
+    };
+    expect(payload.session.envNames).toEqual(["NODE_ENV", "URL"]);
+
+    const humanIo = makeMockCliIo(REMOTE_ENV);
+    const human = await runCli(
+      ["session", "create", "--env", "NODE_ENV=production"],
+      humanIo,
+      deps,
+    );
+    expect(human).toBe(0);
+    expectKeyValue(humanIo.stdoutText(), "env", "NODE_ENV");
+    expect(humanIo.stdoutText()).not.toContain("production");
+  });
+
+  it("reads --secret-env values from the environment and redacts them everywhere", async () => {
+    const secret = "sk_live_cli_secret_7781";
+    const calls: Array<{ call: string; payload?: unknown }> = [];
+    const io = makeMockCliIo({ ...REMOTE_ENV, OPENAI_API_KEY: secret });
+    const { deps } = remoteDeps({
+      onCall: (call, payload) => calls.push({ call, payload }),
+      sessionOptions: { sessions: [] },
+      sessions: {
+        exec: async () =>
+          makeExecResult({
+            stdout: `key=${secret}\n`,
+            stderr: `${secret}\n`,
+          }),
+      },
+    });
+
+    const code = await runCli(
+      [
+        "session",
+        "create",
+        "--secret-env",
+        "OPENAI_API_KEY",
+        "--env",
+        "NODE_ENV=production",
+      ],
+      io,
+      deps,
+    );
+    expect(code).toBe(0);
+    const create = calls.find((entry) => entry.call === "sessions.create");
+    expect(
+      (create?.payload as { secrets?: Record<string, string> } | undefined)
+        ?.secrets,
+    ).toEqual({ OPENAI_API_KEY: secret });
+    expect(io.stdoutText()).toContain("OPENAI_API_KEY");
+    expect(io.stdoutText()).not.toContain(secret);
+    expect(io.stderrText()).not.toContain(secret);
+
+    const execIo = makeMockCliIo({ ...REMOTE_ENV, OPENAI_API_KEY: secret });
+    const execCode = await runCli(
+      [
+        "session",
+        "exec",
+        "sess_1",
+        "node",
+        "app.js",
+        "--secret-env",
+        "OPENAI_API_KEY",
+      ],
+      execIo,
+      deps,
+    );
+    expect(execCode).toBe(0);
+    expect(execIo.stdoutText()).toContain("[REDACTED]");
+    expect(execIo.stdoutText()).not.toContain(secret);
+    expect(execIo.stderrText()).not.toContain(secret);
+  });
+
+  it("rejects --secret-env KEY=VALUE without echoing the value", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps({ sessionOptions: { sessions: [] } });
+    const code = await runCli(
+      [
+        "--json",
+        "session",
+        "create",
+        "--secret-env",
+        "OPENAI_API_KEY=sk_inline_value_42",
+      ],
+      io,
+      deps,
+    );
+
+    expect(code).toBe(1);
+    const envelope = lastEnvelope(io);
+    expect(envelope.error.code).toBe("bad_request");
+    expect(envelope.error.message).toContain("OPENAI_API_KEY");
+    expect(envelope.error.message).not.toContain("sk_inline_value_42");
+    expect(envelope.error.hint).toContain("never enters shell argv or history");
+    expect(io.stderrText()).not.toContain("sk_inline_value_42");
+  });
+
+  it("rejects an unset --secret-env name and names the missing variable", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps({ sessionOptions: { sessions: [] } });
+    const code = await runCli(
+      ["--json", "session", "create", "--secret-env", "MISSING_SECRET"],
+      io,
+      deps,
+    );
+
+    expect(code).toBe(1);
+    const envelope = lastEnvelope(io);
+    expect(envelope.error.code).toBe("bad_request");
+    expect(envelope.error.message).toContain("MISSING_SECRET");
+  });
+
+  it("starts detached commands with env and secret values from the environment", async () => {
+    const secret = "start_secret_value_5512";
+    const calls: Array<{ call: string; payload?: unknown }> = [];
+    const io = makeMockCliIo({ ...REMOTE_ENV, DB_PASSWORD: secret });
+    const { deps } = remoteDeps({
+      onCall: (call, payload) => calls.push({ call, payload }),
+    });
+    const code = await runCli(
+      [
+        "--json",
+        "session",
+        "start",
+        "sess_1",
+        "npm",
+        "run",
+        "build",
+        "--secret-env",
+        "DB_PASSWORD",
+        "--env",
+        "CI=1",
+      ],
+      io,
+      deps,
+    );
+
+    expect(code).toBe(0);
+    const start = calls.find((entry) => entry.call === "sessions.startCommand");
+    expect(start?.payload).toMatchObject({
+      env: { CI: "1" },
+      secrets: { DB_PASSWORD: secret },
+    });
+    expect(io.stdoutText()).not.toContain(secret);
+    expect(io.stderrText()).not.toContain(secret);
+  });
+
+  it("rejects overlap, reserved names, invalid names, and duplicate --env keys", async () => {
+    const secret = "overlap_secret_value";
+    const cases: Array<{ argv: string[]; expected: string }> = [
+      {
+        argv: [
+          "session",
+          "create",
+          "--env",
+          "DB_PASSWORD=plain",
+          "--secret-env",
+          "DB_PASSWORD",
+        ],
+        expected: "both env and secrets",
+      },
+      {
+        argv: ["session", "create", "--env", "LD_PRELOAD=/tmp/evil.so"],
+        expected: "reserved",
+      },
+      {
+        argv: ["session", "create", "--secret-env", "KUBIK_API_KEY"],
+        expected: "reserved",
+      },
+      {
+        argv: ["session", "create", "--env", "1BAD-NAME=1"],
+        expected: "Invalid env variable name",
+      },
+      {
+        argv: ["session", "create", "--env", "NODE_ENV"],
+        expected: "expected KEY=VALUE",
+      },
+      {
+        argv: [
+          "session",
+          "create",
+          "--env",
+          "NODE_ENV=production",
+          "--env",
+          "NODE_ENV=test",
+        ],
+        expected: 'Duplicate --env key "NODE_ENV"',
+      },
+    ];
+
+    for (const testCase of cases) {
+      const io = makeMockCliIo({ ...REMOTE_ENV, DB_PASSWORD: secret });
+      const { deps } = remoteDeps({ sessionOptions: { sessions: [] } });
+      const code = await runCli(["--json", ...testCase.argv], io, deps);
+      expect(code).toBe(1);
+      const envelope = lastEnvelope(io);
+      expect(envelope.error.code).toBe("bad_request");
+      expect(envelope.error.message).toContain(testCase.expected);
+      expect(io.stderrText()).not.toContain(secret);
+      expect(io.stdoutText()).not.toContain(secret);
+    }
+  });
+
+  it("rejects --env and --secret-env on session list and session get", async () => {
+    const { deps } = remoteDeps();
+    for (const argv of [
+      ["session", "list", "--env", "A=1"],
+      ["session", "list", "--secret-env", "A"],
+      ["session", "get", "sess_1", "--env", "A=1"],
+      ["session", "get", "sess_1", "--secret-env", "A"],
+    ]) {
+      const io = makeMockCliIo({ ...REMOTE_ENV, A: "secret_value_a" });
+      expect(await runCli(["--json", ...argv], io, deps)).toBe(1);
+      const envelope = lastEnvelope(io);
+      expect(envelope.error.code).toBe("bad_request");
+      expect(envelope.error.message).toContain("Unknown option");
+      expect(io.stderrText()).not.toContain("secret_value_a");
+    }
+  });
+
+  it("renders Session env and secret names in session get human output", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps({
+      sessionOptions: {
+        sessions: [
+          makeSessionInfo({
+            envNames: ["NODE_ENV"],
+            secretNames: ["OPENAI_API_KEY"],
+          }),
+        ],
+      },
+    });
+    const code = await runCli(["session", "get", "sess_1"], io, deps);
+
+    expect(code).toBe(0);
+    expectKeyValue(io.stdoutText(), "env", "NODE_ENV");
+    expectKeyValue(io.stdoutText(), "secrets", "OPENAI_API_KEY");
+  });
+});

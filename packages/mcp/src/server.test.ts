@@ -121,6 +121,31 @@ describe("kubik-mcp server (tools, runs, races)", () => {
         createSessionSchema.properties?.ttl_seconds?.description,
       ).toContain("14400");
 
+      // Session env and secrets exist on create, foreground exec, and detached start
+      for (const toolName of [
+        "kubik_create_session",
+        "kubik_exec_session",
+        "kubik_start_session_command",
+      ]) {
+        const schema = tools.find((t) => t.name === toolName)!.inputSchema as {
+          properties?: Record<
+            string,
+            {
+              type?: string;
+              additionalProperties?: unknown;
+              description?: string;
+            }
+          >;
+        };
+        for (const field of ["env", "secrets"] as const) {
+          const property = schema.properties?.[field];
+          expect(property).toBeDefined();
+          expect(property?.type).toBe("object");
+          expect(property?.additionalProperties).toEqual({ type: "string" });
+          expect(property?.description).toMatch(/never persisted/);
+        }
+      }
+
       // Markdown default (no structuredContent) shows each Provider's sizes and prices
       const mdRes = await client.callTool({
         name: "kubik_list_providers",
