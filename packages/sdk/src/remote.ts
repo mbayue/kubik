@@ -145,6 +145,28 @@ export {
   DEFAULT_SESSION_WAIT_TIMEOUT_MS,
   DEFAULT_WAIT_TIMEOUT_MS,
 };
+export {
+  MAX_SESSION_ENV_BYTES,
+  MAX_SESSION_ENV_VARS,
+  SESSION_ENV_DIR,
+  SESSION_ENV_FILE,
+  SESSION_SECRET_NAMES_FILE,
+  cleanupDetachedCommandSecrets,
+  detachedCommandSecretsFile,
+  hashSessionEnvPayload,
+  parsePosixEnvExports,
+  parseSessionEnvPayload,
+  posixSingleQuote,
+  recoverSessionSecrets,
+  renderPosixEnvExports,
+  scrubKubikError,
+  wrapCommandWithEnv,
+  writeDetachedCommandSecretsToSandbox,
+  writeSessionEnvToSandbox,
+  type EnvRecord,
+  type ParseSessionEnvResult,
+  type ValidatedEnvPayload,
+} from "./providers/sessionEnv.js";
 
 export type { KubikClient };
 

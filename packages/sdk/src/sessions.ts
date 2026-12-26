@@ -5,6 +5,11 @@ import {
   pollUntilTerminal,
   type PollConfig,
 } from "./polling.js";
+import {
+  parseSessionEnvPayload,
+  scrubKubikError,
+  type ValidatedEnvPayload,
+} from "./providers/sessionEnv.js";
 import type {
   SessionAttachOptions,
   SessionByokCredentials,
@@ -136,7 +141,20 @@ function createSessionCommandOps(
   pollConfig: PollConfig,
   sessionId: string,
   byokHeaders: Record<string, string>,
+  knownSecrets: string[],
 ) {
+  /** Scrubs known secret values out of thrown KubikError messages. */
+  async function scrubbed<T>(operation: Promise<T>): Promise<T> {
+    try {
+      return await operation;
+    } catch (error) {
+      if (error instanceof KubikError) {
+        throw scrubKubikError(error, knownSecrets);
+      }
+      throw error;
+    }
+  }
+
   function commandBasePath(commandId: string): string {
     return `/v1/sessions/${encodeURIComponent(sessionId)}/commands/${encodeURIComponent(commandId)}`;
   }
@@ -149,14 +167,16 @@ function createSessionCommandOps(
       signal?: AbortSignal;
     },
   ): Promise<SessionCommandDetail> {
-    return await transport.requestJson<SessionCommandDetail>(
-      "GET",
-      withAfterSeq(commandBasePath(commandId), opts?.afterSeq),
-      {
-        headers: byokHeaders,
-        timeoutMs: opts?.timeoutMs,
-        signal: opts?.signal,
-      },
+    return await scrubbed(
+      transport.requestJson<SessionCommandDetail>(
+        "GET",
+        withAfterSeq(commandBasePath(commandId), opts?.afterSeq),
+        {
+          headers: byokHeaders,
+          timeoutMs: opts?.timeoutMs,
+          signal: opts?.signal,
+        },
+      ),
     );
   }
 
@@ -164,14 +184,16 @@ function createSessionCommandOps(
     commandId: string,
     opts?: { signal?: AbortSignal },
   ): Promise<SessionCommandKillResult> {
-    return await transport.requestJson<SessionCommandKillResult>(
-      "POST",
-      `${commandBasePath(commandId)}/kill`,
-      {
-        headers: byokHeaders,
-        signal: opts?.signal,
-        retrySafe: true,
-      },
+    return await scrubbed(
+      transport.requestJson<SessionCommandKillResult>(
+        "POST",
+        `${commandBasePath(commandId)}/kill`,
+        {
+          headers: byokHeaders,
+          signal: opts?.signal,
+          retrySafe: true,
+        },
+      ),
     );
   }
 
@@ -183,22 +205,25 @@ function createSessionCommandOps(
       0,
       opts.pollIntervalMs ?? pollConfig.pollIntervalMs,
     );
-    return await pollUntilTerminal<SessionLogEntry, SessionCommandDetail>({
-      fetchPage: (afterSeq, timeoutMs) =>
-        fetchCommandDetail(commandId, {
-          afterSeq,
-          timeoutMs,
-          signal: opts.signal,
-        }),
-      isTerminal: (detail) => isTerminalCommandStatus(detail.command.status),
-      timeoutMs: opts.timeoutMs ?? DEFAULT_SESSION_WAIT_TIMEOUT_MS,
-      pollIntervalMs: waitPollMs,
-      defaultRequestTimeoutMs: pollConfig.defaultRequestTimeoutMs,
-      timeoutMessage: "Timed out waiting for Kubik session command completion",
-      signal: opts.signal,
-      onStdout: opts.onStdout,
-      onStderr: opts.onStderr,
-    });
+    return await scrubbed(
+      pollUntilTerminal<SessionLogEntry, SessionCommandDetail>({
+        fetchPage: (afterSeq, timeoutMs) =>
+          fetchCommandDetail(commandId, {
+            afterSeq,
+            timeoutMs,
+            signal: opts.signal,
+          }),
+        isTerminal: (detail) => isTerminalCommandStatus(detail.command.status),
+        timeoutMs: opts.timeoutMs ?? DEFAULT_SESSION_WAIT_TIMEOUT_MS,
+        pollIntervalMs: waitPollMs,
+        defaultRequestTimeoutMs: pollConfig.defaultRequestTimeoutMs,
+        timeoutMessage:
+          "Timed out waiting for Kubik session command completion",
+        signal: opts.signal,
+        onStdout: opts.onStdout,
+        onStderr: opts.onStderr,
+      }),
+    );
   }
 
   return {
@@ -249,25 +274,59 @@ function createSessionHandle(
   initialInfo: SessionInfo,
   byok?: SessionByokCredentials,
   lifecycle?: SessionLifecycleTracker,
+  initialSecrets: string[] = [],
 ): SessionHandle {
   const byokHeaders = buildByokHeaders(byok);
   const encodedId = encodeURIComponent(initialInfo._id);
+  /** Secret values passed to this handle, used only to scrub error messages. */
+  const knownSecrets: string[] = [...initialSecrets];
   const commandOps = createSessionCommandOps(
     transport,
     pollConfig,
     initialInfo._id,
     byokHeaders,
+    knownSecrets,
   );
   let currentInfo: SessionInfo = { ...initialInfo };
+
+  /** Scrubs known secret values out of thrown KubikError messages. */
+  async function scrubbed<T>(operation: Promise<T>): Promise<T> {
+    try {
+      return await operation;
+    } catch (error) {
+      if (error instanceof KubikError) {
+        throw scrubKubikError(error, knownSecrets);
+      }
+      throw error;
+    }
+  }
+
+  /** Validates env/secrets client-side and records secret values for scrubbing. */
+  function validateEnvPayload(opts: {
+    env?: Record<string, string>;
+    secrets?: Record<string, string>;
+  }): ValidatedEnvPayload {
+    const parsed = parseSessionEnvPayload(opts.env, opts.secrets);
+    if (!parsed.ok) {
+      throw new KubikError(400, "bad_request", parsed.message, false);
+    }
+    const secretValues = Object.values(parsed.value.secrets ?? {});
+    if (secretValues.length > 0) {
+      knownSecrets.push(...secretValues);
+    }
+    return parsed.value;
+  }
 
   async function terminate(
     action: "close" | "kill",
     signal?: AbortSignal,
   ): Promise<SessionCloseResult> {
-    const res = await transport.requestJson<SessionCloseResult>(
-      "POST",
-      `/v1/sessions/${encodedId}/${action}`,
-      { headers: byokHeaders, signal, retrySafe: true },
+    const res = await scrubbed(
+      transport.requestJson<SessionCloseResult>(
+        "POST",
+        `/v1/sessions/${encodedId}/${action}`,
+        { headers: byokHeaders, signal, retrySafe: true },
+      ),
     );
     lifecycle?.untrackSession(initialInfo._id);
     currentInfo = {
@@ -291,10 +350,12 @@ function createSessionHandle(
       afterSeq?: number;
       signal?: AbortSignal;
     }): Promise<SessionDetail> {
-      const detail = await transport.requestJson<SessionDetail>(
-        "GET",
-        withAfterSeq(`/v1/sessions/${encodedId}`, opts?.afterSeq),
-        { headers: byokHeaders, signal: opts?.signal },
+      const detail = await scrubbed(
+        transport.requestJson<SessionDetail>(
+          "GET",
+          withAfterSeq(`/v1/sessions/${encodedId}`, opts?.afterSeq),
+          { headers: byokHeaders, signal: opts?.signal },
+        ),
       );
       currentInfo = { ...detail.session };
       return detail;
@@ -304,6 +365,7 @@ function createSessionHandle(
       command: string,
       opts: SessionExecOptions = {},
     ): Promise<SessionExecResult> {
+      const envPayload = validateEnvPayload(opts);
       const timeoutMs =
         opts.timeoutSeconds !== undefined &&
         Number.isFinite(opts.timeoutSeconds)
@@ -316,20 +378,24 @@ function createSessionHandle(
               SESSION_EXEC_TIMEOUT_FLOOR_MS,
             );
 
-      return await transport.requestJson<SessionExecResult>(
-        "POST",
-        `/v1/sessions/${encodedId}/exec`,
-        {
-          headers: byokHeaders,
-          timeoutMs,
-          signal: opts.signal,
-          body: {
-            command,
-            runtime: opts.runtime,
-            cwd: opts.cwd,
-            timeoutSeconds: opts.timeoutSeconds,
+      return await scrubbed(
+        transport.requestJson<SessionExecResult>(
+          "POST",
+          `/v1/sessions/${encodedId}/exec`,
+          {
+            headers: byokHeaders,
+            timeoutMs,
+            signal: opts.signal,
+            body: {
+              command,
+              runtime: opts.runtime,
+              cwd: opts.cwd,
+              timeoutSeconds: opts.timeoutSeconds,
+              ...(envPayload.env ? { env: envPayload.env } : {}),
+              ...(envPayload.secrets ? { secrets: envPayload.secrets } : {}),
+            },
           },
-        },
+        ),
       );
     },
 
@@ -337,19 +403,24 @@ function createSessionHandle(
       command: string,
       opts: SessionStartCommandOptions = {},
     ): Promise<SessionCommandHandle> {
-      const started = await transport.requestJson<SessionCommandStarted>(
-        "POST",
-        `/v1/sessions/${encodedId}/commands`,
-        {
-          headers: byokHeaders,
-          idempotencyKey: opts.idempotencyKey,
-          signal: opts.signal,
-          body: {
-            command,
-            runtime: opts.runtime,
-            cwd: opts.cwd,
+      const envPayload = validateEnvPayload(opts);
+      const started = await scrubbed(
+        transport.requestJson<SessionCommandStarted>(
+          "POST",
+          `/v1/sessions/${encodedId}/commands`,
+          {
+            headers: byokHeaders,
+            idempotencyKey: opts.idempotencyKey,
+            signal: opts.signal,
+            body: {
+              command,
+              runtime: opts.runtime,
+              cwd: opts.cwd,
+              ...(envPayload.env ? { env: envPayload.env } : {}),
+              ...(envPayload.secrets ? { secrets: envPayload.secrets } : {}),
+            },
           },
-        },
+        ),
       );
       return createCommandHandle(commandOps, currentInfo._id, started);
     },
@@ -366,20 +437,22 @@ function createSessionHandle(
     files: createSessionFilesClient(transport, encodedId, byokHeaders),
 
     getPreviewUrl(port, opts) {
-      return transport.requestJson<PreviewUrl>(
-        "POST",
-        `/v1/sessions/${encodedId}/preview`,
-        {
-          headers: byokHeaders,
-          signal: opts?.signal,
-          body: {
-            port,
-            ...(opts?.access !== undefined ? { access: opts.access } : {}),
-            ...(opts?.ttlSeconds !== undefined
-              ? { ttlSeconds: opts.ttlSeconds }
-              : {}),
+      return scrubbed(
+        transport.requestJson<PreviewUrl>(
+          "POST",
+          `/v1/sessions/${encodedId}/preview`,
+          {
+            headers: byokHeaders,
+            signal: opts?.signal,
+            body: {
+              port,
+              ...(opts?.access !== undefined ? { access: opts.access } : {}),
+              ...(opts?.ttlSeconds !== undefined
+                ? { ttlSeconds: opts.ttlSeconds }
+                : {}),
+            },
           },
-        },
+        ),
       );
     },
 
@@ -387,15 +460,17 @@ function createSessionHandle(
       ttlSeconds: number,
       opts?: { signal?: AbortSignal },
     ): Promise<SessionRenewResult> {
-      const renewed = await transport.requestJson<SessionRenewResult>(
-        "POST",
-        `/v1/sessions/${encodedId}/renew`,
-        {
-          headers: byokHeaders,
-          signal: opts?.signal,
-          retrySafe: true,
-          body: { ttlSeconds },
-        },
+      const renewed = await scrubbed(
+        transport.requestJson<SessionRenewResult>(
+          "POST",
+          `/v1/sessions/${encodedId}/renew`,
+          {
+            headers: byokHeaders,
+            signal: opts?.signal,
+            retrySafe: true,
+            body: { ttlSeconds },
+          },
+        ),
       );
       currentInfo = {
         ...currentInfo,
@@ -452,6 +527,10 @@ export function createSessionsNamespace(
 
   return {
     async create(opts: SessionCreateOptions = {}): Promise<SessionHandle> {
+      const envPayload = parseSessionEnvPayload(opts.env, opts.secrets);
+      if (!envPayload.ok) {
+        throw new KubikError(400, "bad_request", envPayload.message, false);
+      }
       const byokHeaders = buildByokHeaders(opts.byok);
       const detail = await transport.requestJson<SessionDetail>(
         "POST",
@@ -474,6 +553,10 @@ export function createSessionsNamespace(
             ...(opts.require !== undefined ? { require: opts.require } : {}),
             ttlSeconds: opts.ttlSeconds,
             visibility: opts.visibility,
+            ...(envPayload.value.env ? { env: envPayload.value.env } : {}),
+            ...(envPayload.value.secrets
+              ? { secrets: envPayload.value.secrets }
+              : {}),
           },
         },
       );
@@ -484,6 +567,7 @@ export function createSessionsNamespace(
         detail.session,
         opts.byok,
         lifecycle,
+        Object.values(envPayload.value.secrets ?? {}),
       );
     },
 

@@ -271,6 +271,28 @@ export {
 export { PROVIDER_CATALOG };
 export type { ProviderEnv };
 export { DEFAULT_QUICK_FALLBACK_MS, DEFAULT_ROUTING_CHAIN };
+export {
+  MAX_SESSION_ENV_BYTES,
+  MAX_SESSION_ENV_VARS,
+  SESSION_ENV_DIR,
+  SESSION_ENV_FILE,
+  SESSION_SECRET_NAMES_FILE,
+  cleanupDetachedCommandSecrets,
+  detachedCommandSecretsFile,
+  hashSessionEnvPayload,
+  parsePosixEnvExports,
+  parseSessionEnvPayload,
+  posixSingleQuote,
+  recoverSessionSecrets,
+  renderPosixEnvExports,
+  scrubKubikError,
+  wrapCommandWithEnv,
+  writeDetachedCommandSecretsToSandbox,
+  writeSessionEnvToSandbox,
+  type EnvRecord,
+  type ParseSessionEnvResult,
+  type ValidatedEnvPayload,
+} from "../providers/sessionEnv.js";
 
 /** Alias for the unified client interface returned by `createStandaloneClient`. */
 export type StandaloneClientImpl = KubikClient;

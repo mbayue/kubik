@@ -69,6 +69,10 @@
       "types": "./dist/providers/streamRedactor.d.ts",
       "default": "./dist/providers/streamRedactor.js"
     },
+    "./providers/sessionEnv": {
+      "types": "./dist/providers/sessionEnv.d.ts",
+      "default": "./dist/providers/sessionEnv.js"
+    },
     "./providers/utf8": {
       "types": "./dist/providers/utf8.d.ts",
       "default": "./dist/providers/utf8.js"
