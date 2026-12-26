@@ -12,7 +12,7 @@ import {
   parseSessionEnvPayload,
 } from "@kubik-dev/sdk/providers/sessionEnv";
 import * as z from "zod/v4";
-import { MAX_INLINE_FILE_WRITE_BYTES } from "../constants.js";
+import { DOCKER_NOTICE, MAX_INLINE_FILE_WRITE_BYTES } from "../constants.js";
 import { redactSensitiveText } from "../redact.js";
 import {
   buildToolResponse,
@@ -144,7 +144,7 @@ export function registerSessionTools(
     "kubik_create_session",
     {
       title: "Create Stateful Kubik Session",
-      description: `Provision a long-lived stateful sandbox Session backed by a single Sandbox Lease across multiple commands and file operations until closed, killed, or TTL-reaped.
+      description: `Provision a long-lived stateful sandbox Session backed by a single Sandbox Lease across multiple commands and file operations until closed, killed, or TTL-reaped. ${DOCKER_NOTICE}
 
 Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portable across Providers such as InstaBox. Close the Session with kubik_close_session when finished.
 
@@ -165,7 +165,7 @@ Pass env for non-secret variables and secrets for credentials. Secret values are
           .max(512)
           .optional()
           .describe(
-            "Optional Custom Image: a pinned public OCI reference with an explicit non-'latest' tag or an '@sha256:<digest>' (for example 'node:22.11.0-bookworm'). Only 'oci' Providers (see kubik_list_providers) can boot it, and it needs a sessions-scoped API key or BYOK credentials. The image must include bash, setsid, tar, base64, stat and dd. Boot can take up to 5 minutes.",
+            "Optional Custom Image: a pinned public OCI reference with an explicit non-'latest' tag or an '@sha256:<digest>' (for example 'node:22.11.0-bookworm'). Only 'oci' Providers (see kubik_list_providers) can boot it. Remote mode requires a sessions-scoped API key or BYOK credentials. The image must include bash, setsid, tar, base64, stat and dd. Boot can take up to 5 minutes.",
           ),
         require: RequireSchema.optional(),
         ttl_seconds: z

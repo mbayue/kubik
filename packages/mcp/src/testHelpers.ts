@@ -72,7 +72,7 @@ export function makeProviderInfo(
     _creationTime: 1_700_000_000_000,
     providerId,
     name: descriptor.name,
-    kind: "real",
+    kind: descriptor.kind,
     status: "healthy",
     billingModel: descriptor.pricing.billingModel,
     hourlyUsd: descriptor.sizeTable.default.hourlyUsd,

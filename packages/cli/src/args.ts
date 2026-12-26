@@ -971,6 +971,8 @@ Environment:
   KUBIK_BYOK_* / KUBIK_REMOTE_BYOK=true  Explicit Remote BYOK Provider credentials
   Provider keys                          DAYTONA_API_KEY, BL_API_KEY+BL_WORKSPACE,
                                          INSTABOX_API_KEY, BOXD_API_KEY, LUXOR_API_KEY
+  KUBIK_DOCKER_ENABLED=1 or true         Standalone local container (not a VM) sharing the host kernel
+  DOCKER_HOST / KUBIK_DOCKER_IMAGE       Optional Docker endpoint and default image when enabled
 
 Use \`--\` to separate kubik flags from sandbox commands starting with \`-\` or \`get\`/\`kill\`.
 `;
@@ -1026,7 +1028,7 @@ Lists Providers with health status, boot/exec latency, hourly USD price, Sandbox
 Runs a read-only Plan placement check. Exits 0 when plan.ok is true and 1 when plan.ok is false.
 
 Flags:
-  --provider <id>          Pin a Provider (daytona, blaxel, instabox, boxd, luxor)
+  --provider <id>          Pin a Provider (${PROVIDER_IDS.join(", ")})
   --policy <policy>        Routing Policy (fastest, cheapest, failover_chain)
   --size <size>            Sandbox Size (small, medium, large, xlarge)
   --image <ref>            Custom Image reference (oci Providers)
@@ -1050,7 +1052,7 @@ Executes an ephemeral Run. Streams stdout/stderr in human mode or JSONL events i
 Exits with the sandbox command exit code (1 on failed, killed, or timed_out Run).
 
 Flags:
-  --provider <id>          Pin a Provider
+  --provider <id>          Pin a Provider (${PROVIDER_IDS.join(", ")})
   --policy <policy>        Routing Policy (fastest, cheapest, failover_chain)
   --size <size>            Sandbox Size (small, medium, large, xlarge)
   --runtime <runtime>      Runtime (bash, python, node)

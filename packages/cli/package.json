@@ -1,7 +1,7 @@
 {
   "name": "@kubik-dev/cli",
   "version": "0.2.0",
-  "description": "Machine-first CLI for Kubik: multi-provider cloud sandbox routing, runs, races, and stateful sessions across Daytona, Blaxel, InstaBox, Boxd, and Luxor.",
+  "description": "Kubik CLI for sandbox routing, runs, races, and stateful sessions across Daytona, Blaxel, InstaBox, Boxd, Luxor, and opt-in Docker (local container sharing the host kernel, not a VM).",
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
@@ -27,7 +27,8 @@
     "blaxel",
     "instabox",
     "boxd",
-    "luxor"
+    "luxor",
+    "docker"
   ],
   "engines": {
     "node": ">=20"

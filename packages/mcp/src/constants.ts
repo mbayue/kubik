@@ -24,14 +24,18 @@ export const DEFAULT_RACE_WAIT_TIMEOUT_MS = 120_000;
 /** Polling interval in milliseconds when awaiting a Race. */
 export const DEFAULT_RACE_POLL_INTERVAL_MS = 500;
 
-/** Supported cloud sandbox Providers. */
+/** Supported sandbox Providers. */
 export const PROVIDER_IDS = [
   "daytona",
   "blaxel",
   "instabox",
   "boxd",
   "luxor",
+  "docker",
 ] as const;
+
+export const DOCKER_NOTICE =
+  "Docker runs a local container (not a VM) that shares the host kernel.";
 
 /** Supported workspace Routing Policies. */
 export const ROUTING_POLICIES = [

@@ -29,6 +29,7 @@ export async function providersCommand(
 
   const rows = providers.map((p) => [
     p.providerId,
+    p.kind,
     p.status,
     formatDurationMs(p.medianBootMs),
     formatDurationMs(p.medianExecMs),
@@ -41,6 +42,7 @@ export async function providersCommand(
     formatTable(
       [
         "Provider ID",
+        "Kind",
         "Status",
         "Boot ms",
         "Exec ms",
@@ -53,5 +55,10 @@ export async function providersCommand(
       knownSecrets,
     ),
   );
+  if (providers.some((p) => p.kind === "local")) {
+    io.stdout.write(
+      "\nDocker runs a local container (not a VM) that shares the host kernel.\n",
+    );
+  }
   return 0;
 }

@@ -25,13 +25,17 @@ const PROVIDER_ENV_KEYS = [
   "BOXD_API_KEY",
   "BOXD_REGION",
   "LUXOR_API_KEY",
+  "KUBIK_DOCKER_ENABLED",
+  "DOCKER_HOST",
+  "KUBIK_DOCKER_IMAGE",
 ];
 
 /** Copy of `process.env` with every `KUBIK_*` and Provider credential removed. */
 function sanitizedEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (key.startsWith("KUBIK_") || PROVIDER_ENV_KEYS.includes(key)) {
+    const name = key.toUpperCase();
+    if (name.startsWith("KUBIK_") || PROVIDER_ENV_KEYS.includes(name)) {
       continue;
     }
     env[key] = value;
@@ -46,11 +50,15 @@ interface CliSpawnResult {
 }
 
 /** Run the built CLI with Node (the runtime `npx kubik` uses) and capture stdio. */
-function runBuiltCli(args: string[], label: string): CliSpawnResult {
+function runBuiltCli(
+  args: string[],
+  label: string,
+  extraEnv?: NodeJS.ProcessEnv,
+): CliSpawnResult {
   const result = spawnSync("node", [BIN_PATH, ...args], {
     encoding: "utf8",
     stdio: "pipe",
-    env: sanitizedEnv(),
+    env: { ...sanitizedEnv(), ...extraEnv },
   });
   if (result.error) {
     throw new Error(`${label} failed to spawn: ${result.error.message}`);
@@ -112,5 +120,16 @@ assert.equal(envelope.error.retryable, false);
 assert.equal(envelope.error.httpStatus, null);
 assert.equal(typeof envelope.error.message, "string");
 assert.equal(typeof envelope.error.hint, "string");
+
+const docker = runBuiltCli(
+  ["plan", "run", "--provider", "docker", "--json"],
+  "kubik plan run --provider docker --json",
+  { KUBIK_DOCKER_ENABLED: "1" },
+);
+assert.equal(docker.status, 0, docker.stderr);
+const plan = JSON.parse(docker.stdout);
+assert.equal(plan.ok, true);
+assert.equal(plan.placement.providerId, "docker");
+assert.equal(plan.estimatedCostUsd, 0);
 
 console.error("CLI smoke test passed");

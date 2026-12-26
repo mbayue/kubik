@@ -30,6 +30,9 @@ const PROVIDER_CREDENTIAL_ENV_KEYS = [
   "BOXD_API_KEY",
   "BOXD_REGION",
   "LUXOR_API_KEY",
+  "KUBIK_DOCKER_ENABLED",
+  "DOCKER_HOST",
+  "KUBIK_DOCKER_IMAGE",
 ];
 
 function sanitizedChildEnv(): NodeJS.ProcessEnv {
@@ -47,9 +50,10 @@ function sanitizedChildEnv(): NodeJS.ProcessEnv {
 function credentialFreeEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(sanitizedChildEnv())) {
+    const name = key.toUpperCase();
     if (
-      key.startsWith("KUBIK_") ||
-      PROVIDER_CREDENTIAL_ENV_KEYS.includes(key)
+      name.startsWith("KUBIK_") ||
+      PROVIDER_CREDENTIAL_ENV_KEYS.includes(name)
     ) {
       continue;
     }
@@ -96,12 +100,13 @@ function runInstalledCli(
   cwd: string,
   args: string[],
   label: string,
+  extraEnv?: NodeJS.ProcessEnv,
 ): InstalledCliResult {
   const result = spawnSync("node", [binPath, ...args], {
     cwd,
     encoding: "utf8",
     stdio: "pipe",
-    env: credentialFreeEnv(),
+    env: { ...credentialFreeEnv(), ...extraEnv },
   });
   if (result.error) {
     throw new Error(`${label} failed to spawn: ${result.error.message}`);
@@ -314,6 +319,17 @@ console.log("Clean-room CLI ESM OK");
   assert.equal(envelope.error.retryable, false);
   assert.equal(typeof envelope.error.hint, "string");
 
+  const docker = runInstalledCli(
+    installedBin,
+    consumerDir,
+    ["providers"],
+    "Installed kubik providers with Docker only",
+    { KUBIK_DOCKER_ENABLED: "true" },
+  );
+  assert.equal(docker.status, 0, docker.stderr);
+  assert.match(docker.stdout, /docker\s+local\s+healthy/);
+  assert.ok(docker.stdout.includes("local container (not a VM)"));
+
   const tsConsumer = `
 import {
   CLI_NAME,
@@ -418,7 +434,7 @@ export async function verifyCliConsumerTypes(): Promise<number> {
   );
 
   console.log(
-    `verify-cli-package OK: ${cliTarball}, ${esmOut}, installed kubik bin passed --version, --help, and status --json (no_credentials), tsc --skipLibCheck false (NodeNext + Bundler) passed.`,
+    `verify-cli-package OK: ${cliTarball}, ${esmOut}, installed kubik bin passed --version, --help, status --json (no_credentials), and Docker-only providers, tsc --skipLibCheck false (NodeNext + Bundler) passed.`,
   );
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });

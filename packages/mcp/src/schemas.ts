@@ -1,6 +1,7 @@
 import * as z from "zod/v4";
 import {
   CAPABILITIES,
+  DOCKER_NOTICE,
   PREVIEW_ACCESS_REQUESTS,
   PROVIDER_IDS,
   ROUTING_POLICIES,
@@ -13,7 +14,7 @@ import {
 export const ProviderIdSchema = z
   .enum(PROVIDER_IDS)
   .describe(
-    "Cloud sandbox Provider identifier: daytona, blaxel, instabox, boxd, or luxor",
+    `Sandbox Provider ID (${PROVIDER_IDS.join(", ")}). ${DOCKER_NOTICE}`,
   );
 
 /** Supported Kubik Routing Policy schema. */

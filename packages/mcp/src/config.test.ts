@@ -1,10 +1,76 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { isLoopbackHost, resolveMcpConfig } from "./config.js";
+import {
+  createConfiguredKubikClient,
+  isLoopbackHost,
+  resolveMcpConfig,
+} from "./config.js";
 import { DEFAULT_KUBIK_HTTP_URL } from "./constants.js";
 import { redactDeep, redactSensitiveText } from "./redact.js";
 
 describe("kubik-mcp config & redaction", () => {
+  it.each(["1", "true", " TRUE "])(
+    "routes with Docker alone when enabled by %s",
+    async (flag) => {
+      const config = resolveMcpConfig({ KUBIK_DOCKER_ENABLED: flag });
+      expect(config.mode).toBe("standalone");
+      const client = createConfiguredKubikClient(config)!;
+      expect(await client.plan({ kind: "run" })).toMatchObject({
+        ok: true,
+        placement: { providerId: "docker" },
+        estimatedCostUsd: 0,
+      });
+    },
+  );
+
+  it("keeps Docker overrides local to opted-in Standalone clients", () => {
+    const env = {
+      TRANSPORT: "http",
+      KUBIK_DOCKER_ENABLED: "1",
+      DOCKER_HOST: " unix:///tmp/test.sock ",
+      KUBIK_DOCKER_IMAGE: " node:22-slim ",
+      KUBIK_ROUTING_CHAIN: "docker,daytona",
+    };
+    const config = resolveMcpConfig(env);
+    expect(config.mode).toBe("standalone");
+    expect(config.standalonePolicy?.chain).toEqual(["docker", "daytona"]);
+    expect(config.providerEnv).toEqual({
+      KUBIK_DOCKER_ENABLED: "1",
+      DOCKER_HOST: "unix:///tmp/test.sock",
+      KUBIK_DOCKER_IMAGE: "node:22-slim",
+    });
+    const remote = resolveMcpConfig({
+      ...env,
+      KUBIK_API_KEY: "kbk_remote",
+      KUBIK_REMOTE_BYOK: "true",
+    });
+    expect(remote.mode).toBe("remote");
+    expect(remote.providerEnv).toBeUndefined();
+    expect(remote.remoteByok).toBeUndefined();
+  });
+
+  it.each([undefined, "0", "false", "yes"])(
+    "ignores Docker overrides without opt-in (%s)",
+    async (flag) => {
+      const env = {
+        KUBIK_DOCKER_ENABLED: flag,
+        DOCKER_HOST: "tcp://localhost:2375",
+        KUBIK_DOCKER_IMAGE: "node:22-slim",
+      };
+      expect(resolveMcpConfig({ ...env, TRANSPORT: "http" }).mode).toBe(
+        "remote",
+      );
+      const client = createConfiguredKubikClient(resolveMcpConfig(env))!;
+      expect(await client.providers()).toContainEqual(
+        expect.objectContaining({
+          providerId: "docker",
+          kind: "local",
+          status: "unconfigured",
+        }),
+      );
+    },
+  );
+
   it("resolves Hosted Kubik, Self-Hosted, HTTP multi-tenant, and Standalone modes cleanly", () => {
     // 1. Hosted Kubik auto-detected from KUBIK_API_KEY
     const saas = resolveMcpConfig({ KUBIK_API_KEY: "kbk_saas_123" });

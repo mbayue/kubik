@@ -32,6 +32,7 @@ describe("kubik-mcp server (tools, runs, races)", () => {
           cooldownUntil: 1_700_000_060_000,
         }),
         makeProviderInfo({ providerId: "boxd", name: "Boxd" }),
+        makeProviderInfo({ providerId: "docker" }),
       ],
       routePreview: async (opts) => {
         seenPreviews.push(opts ?? {});
@@ -98,17 +99,27 @@ describe("kubik-mcp server (tools, runs, races)", () => {
       const closeTool = tools.find((t) => t.name === "kubik_close_session")!;
       expect(closeTool.annotations?.destructiveHint).toBe(true);
 
-      // Sandbox Size enum exposed on create_run, create_race, create_session, route_preview
+      // Check both pinned Providers and Race lanes in the published tool schemas.
       for (const toolName of [
         "kubik_create_run",
         "kubik_create_race",
         "kubik_create_session",
         "kubik_route_preview",
+        "kubik_plan",
       ]) {
         const schema = tools.find((t) => t.name === toolName)!.inputSchema as {
-          properties?: Record<string, { enum?: string[] }>;
+          properties?: Record<
+            string,
+            { enum?: string[]; items?: { enum?: string[] } }
+          >;
         };
         expect(schema.properties?.size?.enum).toEqual([...SANDBOX_SIZES]);
+        if (toolName !== "kubik_create_race") {
+          expect(schema.properties?.provider?.enum).toContain("docker");
+        }
+        if (toolName === "kubik_create_race" || toolName === "kubik_plan") {
+          expect(schema.properties?.providers?.items?.enum).toContain("docker");
+        }
       }
 
       // Session TTL description states real default maximum 14400
@@ -155,6 +166,20 @@ describe("kubik-mcp server (tools, runs, races)", () => {
       expect(mdRes.structuredContent).toBeUndefined();
       const mdText = (mdRes.content[0] as { text: string }).text;
       expect(mdText).toContain("InstaBox");
+      expect(mdText).toContain("local container (not a VM)");
+      const listed = await client.callTool({
+        name: "kubik_list_providers",
+        arguments: { response_format: "json" },
+      });
+      expect(listed.structuredContent).toMatchObject({
+        providers: expect.arrayContaining([
+          expect.objectContaining({
+            providerId: "docker",
+            kind: "local",
+            hourlyUsd: 0,
+          }),
+        ]),
+      });
       expect(mdText).toContain("small: 2/4 @ $0.1656/hr");
       expect(mdText).toContain("large: 4/8 @ $0.3312/hr");
       expect(mdText).toContain("small: 1/2 @ $0.0828/hr");

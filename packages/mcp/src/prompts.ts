@@ -5,7 +5,7 @@ import {
   type McpServer,
 } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
-import { PROVIDER_IDS, RUNTIMES } from "./constants.js";
+import { DOCKER_NOTICE, PROVIDER_IDS, RUNTIMES } from "./constants.js";
 
 /** Register workflow MCP Prompts for Kubik Racing and Session debugging. */
 export function registerKubikPrompts(server: McpServer): void {
@@ -65,7 +65,7 @@ export function registerKubikPrompts(server: McpServer): void {
             .string()
             .optional()
             .describe(
-              "Optional Provider ID ('daytona', 'blaxel', 'instabox', 'boxd', 'luxor')",
+              `Optional Provider ID (${PROVIDER_IDS.join(", ")}). ${DOCKER_NOTICE}`,
             ),
           (value) => {
             const prefix = value ?? "";
@@ -108,6 +108,7 @@ export function registerKubikPrompts(server: McpServer): void {
               text: `Complete the task below inside a stateful Kubik Session:
 
 Task: ${task}
+${provider === "docker" ? `\n${DOCKER_NOTICE}\n` : ""}
 
 Workflow:
 1. Provision a Session via \`kubik_create_session\`${provider ? ` with \`provider=${JSON.stringify(provider)}\`` : ""}${parsedTtl !== undefined ? ` and \`ttl_seconds=${parsedTtl}\`` : ""}.

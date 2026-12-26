@@ -130,6 +130,36 @@ describe("kubik session Standalone guard", () => {
 });
 
 describe("kubik session create", () => {
+  it("pins Self-Hosted Docker without sending local daemon settings or BYOK", async () => {
+    const io = makeMockCliIo({
+      ...REMOTE_ENV,
+      KUBIK_BASE_URL: "https://kubik.example.com",
+      KUBIK_DOCKER_ENABLED: "1",
+      DOCKER_HOST: "unix:///tmp/test.sock",
+      KUBIK_DOCKER_IMAGE: "node:22-slim",
+      KUBIK_REMOTE_BYOK: "true",
+    });
+    const calls: unknown[] = [];
+    const { deps } = remoteDeps({
+      onCall: (call, payload) => {
+        if (call === "sessions.create") calls.push(payload);
+      },
+      sessionOptions: { sessions: [] },
+    });
+    expect(
+      await runCli(
+        ["session", "create", "--provider", "docker", "--json"],
+        io,
+        deps,
+      ),
+    ).toBe(0);
+    expect(calls).toEqual([{ provider: "docker" }]);
+    expect(JSON.parse(io.stdoutText()).session).toMatchObject({
+      selectedProvider: "docker",
+      isByok: false,
+    });
+  });
+
   it("creates a Session and forwards placement, TTL, visibility, and idempotency flags", async () => {
     const calls: Array<{ call: string; payload?: unknown }> = [];
     const io = makeMockCliIo(REMOTE_ENV);

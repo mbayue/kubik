@@ -20,7 +20,7 @@ import type {
   SessionRenewResult,
   SessionUploadResult,
 } from "@kubik-dev/sdk/remote";
-import { CHARACTER_LIMIT, SANDBOX_SIZES } from "./constants.js";
+import { CHARACTER_LIMIT, DOCKER_NOTICE, SANDBOX_SIZES } from "./constants.js";
 import { formatToolError } from "./errors.js";
 import { redactDeep, redactSensitiveText } from "./redact.js";
 
@@ -444,6 +444,7 @@ export function formatProvidersMarkdown(providers: ProviderInfo[]): string {
   const lines = [
     `# Kubik Providers (${providers.length})`,
     "",
+    ...(providers.some((p) => p.kind === "local") ? [DOCKER_NOTICE, ""] : []),
     "| Provider | Status | Default (Rate/hr) | Sandbox Sizes (vCPU/GB @ $/hr) | Image | Billing | Median Boot | Median Exec | Active Sandbox Leases | Cooldown | Capabilities |",
     "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
   ];

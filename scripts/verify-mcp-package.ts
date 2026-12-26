@@ -148,10 +148,9 @@ try {
 
   const esmScript = `
 import assert from "node:assert/strict";
-import { createKubikMcpServer, resolveMcpConfig, SERVER_NAME } from "@kubik-dev/mcp";
+import { createConfiguredKubikClient, createKubikMcpServer, resolveMcpConfig, SERVER_NAME } from "@kubik-dev/mcp";
 import { createKubikMcpServer as createFromSubpath } from "@kubik-dev/mcp/server";
 import { createKubikHttpApp } from "@kubik-dev/mcp/http";
-import { createKubikClient } from "@kubik-dev/sdk";
 
 assert.equal(SERVER_NAME, "kubik-mcp-server");
 assert.equal(typeof createKubikMcpServer, "function");
@@ -162,10 +161,18 @@ const cfg = resolveMcpConfig({ KUBIK_API_KEY: "kbk_cleanroom" });
 assert.equal(cfg.mode, "remote");
 assert.equal(cfg.baseUrl, "https://api.kubik.my.id");
 
-const standalone = createKubikClient({ env: {} });
+const docker = resolveMcpConfig({ KUBIK_DOCKER_ENABLED: "true" });
+assert.equal(docker.mode, "standalone");
+const standalone = createConfiguredKubikClient(docker);
+const providers = await standalone.providers();
+assert.equal(providers.length, 6);
+assert.deepEqual(providers.filter(p => p.status === "healthy").map(p => [p.providerId, p.kind]), [["docker", "local"]]);
+const plan = await standalone.plan({ kind: "session", provider: "docker" });
+assert.equal(plan.ok, true);
+assert.equal(plan.estimatedCostUsd, 0);
 const server = createKubikMcpServer({ client: standalone, mode: "standalone" });
 assert.equal(typeof server.connect, "function");
-console.log("Clean-room MCP ESM OK");
+console.log("Clean-room MCP ESM and Docker-only Session plan OK");
 `;
   fs.writeFileSync(path.join(consumerDir, "smoke.mjs"), esmScript);
   const esmOut = runCommand(
