@@ -4,6 +4,8 @@ import {
   isPreviewAbortError,
   throwIfPreviewAborted,
   assertRemoteByteCountWithinLimit,
+  assertRemoteRegularFileProbeWithinLimit,
+  buildRemoteRegularFileSizeProbeCommand,
   resolveSessionPreviewTtlSeconds,
   previewUnsupportedError,
   ProviderAdapterError,
@@ -630,24 +632,11 @@ function buildBlaxelSessionHandle(
       }
       const safePath = assertSafeSandboxPath(path);
       try {
-        try {
-          const sizeRes = await execForeground(
-            `[ -f ${shellQuote(safePath)} ] && wc -c < ${shellQuote(safePath)} || true`,
-            { timeoutSeconds: 15 },
-          );
-          if (sizeRes.exitCode === 0) {
-            assertRemoteByteCountWithinLimit(
-              sizeRes.stdout,
-              maxBytes,
-              "blaxel",
-              "Remote file",
-            );
-          }
-        } catch (err) {
-          if (err instanceof ProviderAdapterError && err.status === 413) {
-            throw err;
-          }
-        }
+        const sizeRes = await execForeground(
+          buildRemoteRegularFileSizeProbeCommand(shellQuote(safePath)),
+          { timeoutSeconds: 15 },
+        );
+        assertRemoteRegularFileProbeWithinLimit(sizeRes, maxBytes, "blaxel");
         const raw = await withBlaxelCredentials(sdk, resolved, env, () =>
           sandbox.fs!.readBinary(safePath),
         );

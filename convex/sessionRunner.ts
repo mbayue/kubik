@@ -599,6 +599,40 @@ async function executeBootSession(
           handle = verifyHandle;
         }
 
+        const killOrEnqueueRetry = async (
+          targetHandle: SessionSandboxHandle,
+          phase:
+            "env_write_failure" | "mark_ready_adoption_error" | "aborted_boot",
+        ) => {
+          try {
+            await targetHandle.kill();
+          } catch (killErr) {
+            if (!creds?.byokOnly) {
+              await ctx
+                .runMutation(internal.sessions.internalEnqueueKillRetry, {
+                  providerId,
+                  sandboxRef: targetHandle.nativeId,
+                })
+                .catch(async (enqueueErr) => {
+                  await reportBackendError({
+                    error: enqueueErr,
+                    message: `Failed to enqueue kill retry during ${phase}`,
+                    level: "error",
+                    credentials: creds,
+                    tags: { providerId, phase: `${phase}_enqueue` },
+                  }).catch(() => {});
+                });
+            }
+            await reportBackendError({
+              error: killErr,
+              message: `Failed to kill session sandbox during ${phase}`,
+              level: "warning",
+              credentials: creds,
+              tags: { providerId, phase },
+            }).catch(() => {});
+          }
+        };
+
         // Session env/secrets land in the guest before the Session is marked
         // ready, so every later command can source them (ADR-0012). A write
         // failure means this sandbox is unusable: kill it and fail over.
@@ -609,16 +643,7 @@ async function executeBootSession(
           try {
             await writeSessionEnvToSandbox(handle, envPayload.value);
           } catch (envWriteError) {
-            try {
-              await handle.kill();
-            } catch {
-              if (!creds?.byokOnly) {
-                await ctx.runMutation(
-                  internal.sessions.internalEnqueueKillRetry,
-                  { providerId, sandboxRef: handle.nativeId },
-                );
-              }
-            }
+            await killOrEnqueueRetry(handle, "env_write_failure");
             throw new ProviderAdapterError(
               providerId,
               "infra",
@@ -654,12 +679,12 @@ async function executeBootSession(
             },
           );
         } catch (adoptionErr) {
-          await handle.kill().catch(() => {});
+          await killOrEnqueueRetry(handle, "mark_ready_adoption_error");
           throw adoptionErr;
         }
 
         if (markResult.aborted) {
-          await handle.kill().catch(() => {});
+          await killOrEnqueueRetry(handle, "aborted_boot");
           return {
             status: "killed",
             selectedProvider: providerId,

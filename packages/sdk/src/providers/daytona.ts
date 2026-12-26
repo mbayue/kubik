@@ -4,6 +4,8 @@ import {
   isPreviewAbortError,
   throwIfPreviewAborted,
   assertRemoteByteCountWithinLimit,
+  assertRemoteRegularFileProbeWithinLimit,
+  buildRemoteRegularFileSizeProbeCommand,
   resolveSessionPreviewTtlSeconds,
   IMAGE_SESSION_CREATE_DEADLINE_MS,
   previewUnsupportedError,
@@ -591,24 +593,20 @@ function buildDaytonaSessionHandle(
     async readFile(path: string, maxBytes: number): Promise<Uint8Array> {
       const safePath = assertSafeSandboxPath(path);
       try {
-        try {
-          const sizeRes = await sandbox.process.executeCommand(
-            `[ -f ${shellQuote(safePath)} ] && wc -c < ${shellQuote(safePath)} || true`,
-            undefined,
-            undefined,
-            15,
-          );
-          if (sizeRes.exitCode === 0) {
-            assertRemoteByteCountWithinLimit(
-              sizeRes.result ?? sizeRes.artifacts?.stdout,
-              maxBytes,
-              "daytona",
-              "Remote file",
-            );
-          }
-        } catch (err) {
-          if (err instanceof ProviderAdapterError) throw err;
-        }
+        const sizeRes = await sandbox.process.executeCommand(
+          buildRemoteRegularFileSizeProbeCommand(shellQuote(safePath)),
+          undefined,
+          undefined,
+          15,
+        );
+        assertRemoteRegularFileProbeWithinLimit(
+          {
+            exitCode: sizeRes.exitCode,
+            stdout: sizeRes.result ?? sizeRes.artifacts?.stdout,
+          },
+          maxBytes,
+          "daytona",
+        );
         const raw = await sandbox.fs.downloadFile(safePath);
         const bytes = toRawBytes(raw);
         if (bytes.byteLength > maxBytes) {

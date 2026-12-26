@@ -1369,4 +1369,116 @@ describe("Run Explanations", () => {
     const error = await captureConvexError(request());
     expect(error).toMatchObject({ code: "rate_limited", window: "hour" });
   });
+
+  it("records explanationBudgetLedger spend on mid-stream errors, missing usage, empty answers, and stall retries", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-26T08:00:00.000Z"));
+    mutableEnv.NEBIUS_FALLBACK_MODEL_ID = FALLBACK_MODEL;
+
+    const readLedgerSpent = async (
+      t: ReturnType<typeof createKubikConvexTest>,
+    ) =>
+      await t.run(async (ctx) => {
+        const rows = await ctx.db.query("explanationBudgetLedger").collect();
+        return rows.reduce((sum, row) => sum + row.spentUsd, 0);
+      });
+
+    // 1. Mid-stream error frame after content
+    {
+      const t = createKubikConvexTest();
+      await t.mutation(internal.providers.seedProviders, {});
+      const runId = await insertFinishedRun(t);
+      installFakeNebius(() => ({
+        kind: "stream",
+        events: [
+          { atMs: 100, data: contentChunk("Why this Provider: partial") },
+          { atMs: 150, data: { error: { message: "mid-stream fail" } } },
+          { atMs: 160, data: "[DONE]" },
+        ],
+      }));
+      await t.mutation(api.explanations.requestRunExplanation, { runId });
+      await t.finishAllScheduledFunctions(stepTimers, 1_000);
+      expect(await readLedgerSpent(t)).toBeGreaterThan(0);
+    }
+
+    // 2. Missing usage chunk after content
+    {
+      const t = createKubikConvexTest();
+      await t.mutation(internal.providers.seedProviders, {});
+      const runId = await insertFinishedRun(t);
+      installFakeNebius(() => ({
+        kind: "stream",
+        events: [
+          { atMs: 100, data: contentChunk("Answer without usage chunk") },
+          { atMs: 150, data: "[DONE]" },
+        ],
+      }));
+      await t.mutation(api.explanations.requestRunExplanation, { runId });
+      await t.finishAllScheduledFunctions(stepTimers, 1_000);
+      expect(await readLedgerSpent(t)).toBeGreaterThan(0);
+    }
+
+    // 3. Empty answer with explicit usage chunk records exact usage cost
+    {
+      const t = createKubikConvexTest();
+      await t.mutation(internal.providers.seedProviders, {});
+      const runId = await insertFinishedRun(t);
+      installFakeNebius(() => ({
+        kind: "stream",
+        events: [
+          { atMs: 100, data: usageChunk(1_000, 100, MODEL) },
+          { atMs: 120, data: "[DONE]" },
+        ],
+      }));
+      await t.mutation(api.explanations.requestRunExplanation, { runId });
+      await t.finishAllScheduledFunctions(stepTimers, 1_000);
+      // 1000 * $0.06/1M + 100 * $0.24/1M = $0.000084
+      expect(await readLedgerSpent(t)).toBeCloseTo(0.000084, 8);
+    }
+
+    // 4. Stall retry records attempt 1 prompt estimate plus attempt 2 exact cost
+    {
+      const t = createKubikConvexTest();
+      await t.mutation(internal.providers.seedProviders, {});
+      const runId = await insertFinishedRun(t);
+      const plans: FakeNebiusResponse[] = [
+        { kind: "hang" },
+        { kind: "stream", events: standardStream({ model: FALLBACK_MODEL }) },
+      ];
+      installFakeNebius(() => plans.shift()!);
+      await t.mutation(api.explanations.requestRunExplanation, { runId });
+      await t.finishAllScheduledFunctions(stepTimers, 1_000);
+      const done = await t.query(api.explanations.getRunExplanation, { runId });
+      // Document keeps the answering model receipt; ledger includes attempt 1 estimate.
+      expect(done?.costUsd).toBe(0.00012);
+      expect(await readLedgerSpent(t)).toBeGreaterThan(0.00012);
+    }
+  });
+
+  it("redacts non-Bearer credential headers, curl -u, and URL userinfo in run.command before Nebius egress", async () => {
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const runId = await insertFinishedRun(t);
+    await t.run(async (ctx) => {
+      await ctx.db.patch("runs", runId, {
+        command:
+          "curl -H 'x-api-key: canary-opaque-9f8e7d6c5b' -H 'Authorization: Basic Y2FuYXJ5OmJhc2lj' -u dev:canary-basic-pass https://svc:canary-url-pass@api.example.com/v1",
+      });
+    });
+    const fake = installFakeNebius(() => ({
+      kind: "stream",
+      events: standardStream(),
+    }));
+
+    await t.mutation(api.explanations.requestRunExplanation, { runId });
+    await finishAll(t);
+
+    expect(fake.requests).toHaveLength(1);
+    const rawBody = fake.requests[0].rawBody;
+    expect(rawBody).not.toContain("canary-opaque-9f8e7d6c5b");
+    expect(rawBody).not.toContain("Y2FuYXJ5OmJhc2lj");
+    expect(rawBody).not.toContain("canary-basic-pass");
+    expect(rawBody).not.toContain("canary-url-pass");
+    expect(rawBody).toContain("[REDACTED]");
+  });
 });

@@ -276,12 +276,16 @@ export const internalCompleteExplanation = internalMutation({
     promptTokens: v.number(),
     completionTokens: v.number(),
     costUsd: v.number(),
+    ledgerCostUsd: v.optional(v.number()),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
     const now = Date.now();
-    // Nebius billed this call whatever happens to the document.
-    await recordExplanationSpend(ctx, { costUsd: args.costUsd, now });
+    // Nebius billed this call (plus any abandoned stall retry) whatever happens to the document.
+    await recordExplanationSpend(ctx, {
+      costUsd: args.ledgerCostUsd ?? args.costUsd,
+      now,
+    });
     const doc = await ctx.db.get("runExplanations", args.explanationId);
     if (!doc || doc.attempt !== args.attempt || doc.status !== "streaming") {
       return null;
@@ -307,9 +311,14 @@ export const internalFailExplanation = internalMutation({
     explanationId: v.id("runExplanations"),
     attempt: v.number(),
     errorMessage: v.string(),
+    costUsd: v.optional(v.number()),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
+    const now = Date.now();
+    if (args.costUsd !== undefined && args.costUsd > 0) {
+      await recordExplanationSpend(ctx, { costUsd: args.costUsd, now });
+    }
     const doc = await ctx.db.get("runExplanations", args.explanationId);
     if (!doc || doc.attempt !== args.attempt || doc.status !== "streaming") {
       return null;
@@ -318,7 +327,7 @@ export const internalFailExplanation = internalMutation({
       status: "failed",
       text: "",
       errorMessage: args.errorMessage,
-      completedAt: Date.now(),
+      completedAt: now,
     });
     return null;
   },
@@ -332,11 +341,12 @@ export const internalGenerate = internalAction({
   },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const fail = (errorMessage: string) =>
+    const fail = (errorMessage: string, costUsd?: number) =>
       ctx.runMutation(internal.explanations.internalFailExplanation, {
         explanationId: args.explanationId,
         attempt: args.attempt,
         errorMessage,
+        ...(costUsd !== undefined && costUsd > 0 ? { costUsd } : {}),
       });
 
     const config = getNebiusConfig();
@@ -367,6 +377,14 @@ export const internalGenerate = internalAction({
             text,
           }),
       });
+      const answerCostUsd = explanationCostUsd(
+        result.requestedModel,
+        result.promptTokens,
+        result.completionTokens,
+      );
+      const ledgerCostUsd = Number(
+        (answerCostUsd + result.priorAttemptsCostUsd).toFixed(8),
+      );
       await ctx.runMutation(internal.explanations.internalCompleteExplanation, {
         explanationId: args.explanationId,
         attempt: args.attempt,
@@ -376,11 +394,8 @@ export const internalGenerate = internalAction({
         tokensPerSecond: result.tokensPerSecond,
         promptTokens: result.promptTokens,
         completionTokens: result.completionTokens,
-        costUsd: explanationCostUsd(
-          result.requestedModel,
-          result.promptTokens,
-          result.completionTokens,
-        ),
+        costUsd: answerCostUsd,
+        ledgerCostUsd,
       });
     } catch (error) {
       if (!(error instanceof NebiusCallError)) {
@@ -395,6 +410,7 @@ export const internalGenerate = internalAction({
         error instanceof NebiusCallError
           ? error.message
           : "Explanation failed, try again.",
+        error instanceof NebiusCallError ? error.incurredCostUsd : undefined,
       );
     }
     return null;

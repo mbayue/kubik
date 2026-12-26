@@ -4,6 +4,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  assertRemoteByteCountWithinLimit,
+  assertRemoteRegularFileProbeWithinLimit,
+  buildRemoteRegularFileSizeProbeCommand,
   CAPABILITIES,
   type ProviderCredentials,
   type ProviderDescriptor,
@@ -503,6 +506,223 @@ describe("provider boundary isolation", () => {
           specifier.includes("../convex");
         expect(isConvex, `${file} imports ${specifier}`).toBe(false);
       }
+    }
+  });
+});
+
+describe("remote file regular-file size probe guard", () => {
+  it("rejects NONREGULAR probe output with 400 and permits MISSING or within-limit byte counts", () => {
+    const cmd = buildRemoteRegularFileSizeProbeCommand("'/tmp/kubik-fifo'");
+    expect(cmd).toContain("printf 'MISSING\\n'");
+    expect(cmd).toContain("printf 'NONREGULAR\\n'");
+    expect(cmd).toContain("wc -c < '/tmp/kubik-fifo'");
+
+    expect(() =>
+      assertRemoteByteCountWithinLimit(
+        "MISSING\n",
+        1024,
+        "daytona",
+        "Remote file",
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertRemoteByteCountWithinLimit("512\n", 1024, "daytona", "Remote file"),
+    ).not.toThrow();
+    expect(() =>
+      assertRemoteByteCountWithinLimit(
+        "2048\n",
+        1024,
+        "daytona",
+        "Remote file",
+      ),
+    ).toThrow(/exceeds 1024 bytes limit/);
+    expect(() =>
+      assertRemoteByteCountWithinLimit(
+        "NONREGULAR\n",
+        1024,
+        "daytona",
+        "Remote file",
+      ),
+    ).toThrow(/not a regular file/);
+
+    expect(() =>
+      assertRemoteRegularFileProbeWithinLimit(
+        { exitCode: 1, stdout: "" },
+        1024,
+        "daytona",
+      ),
+    ).toThrow(/Unable to verify remote file size/);
+    expect(() =>
+      assertRemoteRegularFileProbeWithinLimit(
+        { exitCode: 0, stdout: "" },
+        1024,
+        "daytona",
+      ),
+    ).toThrow(/Unable to verify remote file size/);
+    expect(() =>
+      assertRemoteRegularFileProbeWithinLimit(
+        { exitCode: 0, stdout: "MISSING\n" },
+        1024,
+        "daytona",
+      ),
+    ).not.toThrow();
+  });
+
+  it("aborts Daytona, Blaxel, and Boxd readFile before downloading on NONREGULAR, non-zero exit, empty stdout, or probe throw", async () => {
+    const cases: Array<{
+      name: string;
+      probe: () => Promise<{ exitCode: number; stdout: string }>;
+      expectedStatus?: number;
+    }> = [
+      {
+        name: "NONREGULAR",
+        probe: async () => ({ exitCode: 0, stdout: "NONREGULAR\n" }),
+        expectedStatus: 400,
+      },
+      {
+        name: "non-zero exit",
+        probe: async () => ({ exitCode: 1, stdout: "" }),
+        expectedStatus: 502,
+      },
+      {
+        name: "empty stdout",
+        probe: async () => ({ exitCode: 0, stdout: "" }),
+        expectedStatus: 502,
+      },
+      {
+        name: "probe throw",
+        probe: async () => {
+          throw new Error("probe timed out");
+        },
+      },
+    ];
+
+    for (const testCase of cases) {
+      // Daytona
+      let daytonaDownloaded = false;
+      const daytonaSandbox: DaytonaSandboxLike = {
+        id: "dt-probe-fail",
+        process: {
+          executeCommand: async () => {
+            const res = await testCase.probe();
+            return { exitCode: res.exitCode, result: res.stdout };
+          },
+          createSession: async () => {},
+          executeSessionCommand: async () => ({ cmdId: "c1" }),
+          getSessionCommandLogs: async () => ({ stdout: "", stderr: "" }),
+          getSessionCommand: async () => ({ exitCode: 0 }),
+          deleteSession: async () => {},
+        },
+        fs: {
+          downloadFile: async () => {
+            daytonaDownloaded = true;
+            return new Uint8Array([1, 2, 3]);
+          },
+        },
+        delete: async () => {},
+      };
+      const daytonaAdapter = createDaytonaAdapter(async () => ({
+        create: async () => daytonaSandbox,
+        get: async () => daytonaSandbox,
+        list: async function* () {},
+      }));
+      const daytonaHandle = await daytonaAdapter.connectSessionSandbox!(
+        "dt-probe-fail",
+        { daytonaApiKey: "dtn_test" },
+      );
+      await expect(
+        daytonaHandle.readFile("/tmp/fifo", 1024),
+        `daytona ${testCase.name}`,
+      ).rejects.toMatchObject(
+        testCase.expectedStatus
+          ? { providerId: "daytona", status: testCase.expectedStatus }
+          : { providerId: "daytona" },
+      );
+      expect(daytonaDownloaded, `daytona ${testCase.name}`).toBe(false);
+
+      // Blaxel
+      let blaxelDownloaded = false;
+      const blaxelSandbox: BlaxelSandboxLike = {
+        metadata: { name: "bl-probe-fail" },
+        process: {
+          exec: async () => {
+            const res = await testCase.probe();
+            return { exitCode: res.exitCode, stdout: res.stdout, stderr: "" };
+          },
+          wait: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+          logs: async () => "",
+        },
+        fs: {
+          writeBinary: async () => {},
+          readBinary: async () => {
+            blaxelDownloaded = true;
+            return new Uint8Array([1, 2, 3]);
+          },
+        },
+        delete: async () => {},
+      };
+      const blaxelSdk: BlaxelSdkLike = {
+        initialize: () => {},
+        SandboxInstance: {
+          create: async () => blaxelSandbox,
+          get: async () => blaxelSandbox,
+          delete: async () => {},
+        },
+      };
+      const blaxelAdapter = createBlaxelAdapter(async () => blaxelSdk);
+      const blaxelHandle = await blaxelAdapter.connectSessionSandbox!(
+        "bl-probe-fail",
+        { blaxelApiKey: "bl_test", blaxelWorkspace: "ws" },
+      );
+      await expect(
+        blaxelHandle.readFile("/tmp/fifo", 1024),
+        `blaxel ${testCase.name}`,
+      ).rejects.toMatchObject(
+        testCase.expectedStatus
+          ? { providerId: "blaxel", status: testCase.expectedStatus }
+          : { providerId: "blaxel" },
+      );
+      expect(blaxelDownloaded, `blaxel ${testCase.name}`).toBe(false);
+
+      // Boxd
+      let boxdDownloaded = false;
+      const boxdClient: BoxdClientLike = {
+        machines: {
+          create: async () => ({ id: "bx-probe-fail" }),
+          waitUntilReady: async () => {},
+          delete: async () => {},
+          exec: async () => {
+            const res = await testCase.probe();
+            return {
+              exitCode: res.exitCode,
+              success: res.exitCode === 0,
+              stdout: res.stdout,
+              stderr: "",
+            };
+          },
+          fs: {
+            write: async () => {},
+            read: async () => {
+              boxdDownloaded = true;
+              return new Uint8Array([1, 2, 3]);
+            },
+          },
+        },
+      };
+      const boxdAdapter = createBoxdAdapter(async () => boxdClient);
+      const boxdHandle = await boxdAdapter.connectSessionSandbox!(
+        "bx-probe-fail",
+        { boxdApiKey: "bxd_test" },
+      );
+      await expect(
+        boxdHandle.readFile("/tmp/fifo", 1024),
+        `boxd ${testCase.name}`,
+      ).rejects.toMatchObject(
+        testCase.expectedStatus
+          ? { providerId: "boxd", status: testCase.expectedStatus }
+          : { providerId: "boxd" },
+      );
+      expect(boxdDownloaded, `boxd ${testCase.name}`).toBe(false);
     }
   });
 });

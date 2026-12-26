@@ -39,6 +39,10 @@ const FALLBACK_PRICE: TokenPrice = {
   outputPerMillionUsd: 3.0,
 };
 
+function roundUsd(value: number): number {
+  return Number(value.toFixed(8));
+}
+
 export function explanationCostUsd(
   model: string,
   promptTokens: number,
@@ -49,7 +53,7 @@ export function explanationCostUsd(
     (promptTokens * price.inputPerMillionUsd +
       completionTokens * price.outputPerMillionUsd) /
     1_000_000;
-  return Number(cost.toFixed(8));
+  return roundUsd(cost);
 }
 
 /**
@@ -79,11 +83,21 @@ export function getNebiusConfig(): NebiusConfig | null {
   return { apiKey, model, fallbackModel };
 }
 
+/** Conservative token estimate (4 chars/token) used when a failed stream omits usage. */
+function estimateTokensFromChars(chars: number): number {
+  if (chars <= 0) return 0;
+  return Math.max(1, Math.ceil(chars / 4));
+}
+
 /** A Nebius failure with a message that is safe to store and show. */
 export class NebiusCallError extends Error {
-  constructor(message: string) {
+  /** Estimated or reported USD spend incurred by dispatched attempt(s) before failing. */
+  readonly incurredCostUsd: number;
+
+  constructor(message: string, incurredCostUsd = 0) {
     super(message);
     this.name = "NebiusCallError";
+    this.incurredCostUsd = incurredCostUsd;
   }
 }
 
@@ -100,6 +114,8 @@ export type NebiusStreamResult = {
   tokensPerSecond: number;
   promptTokens: number;
   completionTokens: number;
+  /** Estimated USD spend from any abandoned earlier stall attempt on this call. */
+  priorAttemptsCostUsd: number;
 };
 
 type StreamChunk = {
@@ -136,13 +152,29 @@ export async function streamNebiusChat(args: {
       if (!(error instanceof NebiusStallError) || budget.signal.aborted) {
         throw error;
       }
+      const firstAttemptCost = error.incurredCostUsd;
       const retryModel = args.fallbackModel || args.model;
       try {
-        return await streamNebiusRequest(args, retryModel, budget.signal);
+        const retryResult = await streamNebiusRequest(
+          args,
+          retryModel,
+          budget.signal,
+        );
+        return {
+          ...retryResult,
+          priorAttemptsCostUsd: roundUsd(
+            retryResult.priorAttemptsCostUsd + firstAttemptCost,
+          ),
+        };
       } catch (retryError) {
-        if (retryError instanceof NebiusStallError) {
+        if (retryError instanceof NebiusCallError) {
+          const message =
+            retryError instanceof NebiusStallError
+              ? `Nebius did not start answering on two tries (${NEBIUS_FIRST_TOKEN_TIMEOUT_MS / 1000} s each)`
+              : retryError.message;
           throw new NebiusCallError(
-            `Nebius did not start answering on two tries (${NEBIUS_FIRST_TOKEN_TIMEOUT_MS / 1000} s each)`,
+            message,
+            roundUsd(firstAttemptCost + retryError.incurredCostUsd),
           );
         }
         throw retryError;
@@ -155,9 +187,10 @@ export async function streamNebiusChat(args: {
 
 /** No content arrived within NEBIUS_FIRST_TOKEN_TIMEOUT_MS; safe to retry. */
 class NebiusStallError extends NebiusCallError {
-  constructor() {
+  constructor(incurredCostUsd = 0) {
     super(
       `Nebius did not start answering within ${NEBIUS_FIRST_TOKEN_TIMEOUT_MS / 1000} s`,
+      incurredCostUsd,
     );
     this.name = "NebiusStallError";
   }
@@ -200,6 +233,22 @@ async function streamNebiusRequest(
     completionTokens: null,
   };
 
+  const promptChars = args.system.length + args.user.length;
+  const computeIncurredCost = (): number => {
+    if (state.promptTokens !== null && state.completionTokens !== null) {
+      return explanationCostUsd(
+        model,
+        state.promptTokens,
+        state.completionTokens,
+      );
+    }
+    return explanationCostUsd(
+      model,
+      estimateTokensFromChars(promptChars),
+      estimateTokensFromChars(state.text.length),
+    );
+  };
+
   const handleData = async (data: string): Promise<boolean> => {
     if (data === "[DONE]") return true;
     let chunk: StreamChunk;
@@ -209,7 +258,10 @@ async function streamNebiusRequest(
       return false;
     }
     if (chunk.error) {
-      throw new NebiusCallError("Nebius reported an error mid-stream");
+      throw new NebiusCallError(
+        "Nebius reported an error mid-stream",
+        computeIncurredCost(),
+      );
     }
     if (typeof chunk.model === "string" && chunk.model) {
       state.model = chunk.model;
@@ -268,7 +320,9 @@ async function streamNebiusRequest(
         signal: controller.signal,
       });
     } catch {
-      throw toNebiusError(stalled, controller.signal.aborted);
+      const incurred =
+        stalled || controller.signal.aborted ? computeIncurredCost() : 0;
+      throw toNebiusError(stalled, controller.signal.aborted, incurred);
     }
 
     if (!response.ok || !response.body) {
@@ -288,7 +342,11 @@ async function streamNebiusRequest(
         try {
           read = await reader.read();
         } catch {
-          throw toNebiusError(stalled, controller.signal.aborted);
+          throw toNebiusError(
+            stalled,
+            controller.signal.aborted,
+            computeIncurredCost(),
+          );
         }
         if (read.done) break;
         buffer += decoder.decode(read.value, { stream: true });
@@ -313,10 +371,16 @@ async function streamNebiusRequest(
 
   const { firstTokenAt, promptTokens, completionTokens } = state;
   if (firstTokenAt === null || state.text.trim().length === 0) {
-    throw new NebiusCallError("Nebius returned an empty answer");
+    throw new NebiusCallError(
+      "Nebius returned an empty answer",
+      computeIncurredCost(),
+    );
   }
   if (promptTokens === null || completionTokens === null) {
-    throw new NebiusCallError("Nebius response had no token usage");
+    throw new NebiusCallError(
+      "Nebius response had no token usage",
+      computeIncurredCost(),
+    );
   }
 
   const endedAt = state.endedAt ?? Date.now();
@@ -329,16 +393,22 @@ async function streamNebiusRequest(
     tokensPerSecond: Number((completionTokens / generationSeconds).toFixed(1)),
     promptTokens,
     completionTokens,
+    priorAttemptsCostUsd: 0,
   };
 }
 
 /** Maps a fetch or stream-read failure to a message that is safe to store. */
-function toNebiusError(stalled: boolean, aborted: boolean): NebiusCallError {
-  if (stalled) return new NebiusStallError();
+function toNebiusError(
+  stalled: boolean,
+  aborted: boolean,
+  incurredCostUsd = 0,
+): NebiusCallError {
+  if (stalled) return new NebiusStallError(incurredCostUsd);
   if (aborted) {
     return new NebiusCallError(
       `Nebius did not finish within ${NEBIUS_TIMEOUT_MS / 1000} s`,
+      incurredCostUsd,
     );
   }
-  return new NebiusCallError("Could not reach Nebius");
+  return new NebiusCallError("Could not reach Nebius", incurredCostUsd);
 }
