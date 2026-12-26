@@ -1150,7 +1150,10 @@ const result = await kubik.run({
                   <strong className="font-semibold text-[var(--core-fg)]">
                     {formatUsd(budgetStatus.spentUsd, 4)}
                   </strong>{" "}
-                  / {formatUsd(budgetStatus.capUsd, 2)}
+                  /{" "}
+                  {budgetStatus.capUsd === 0
+                    ? "Unlimited"
+                    : formatUsd(budgetStatus.capUsd, 2)}
                 </span>
               )}
             </div>

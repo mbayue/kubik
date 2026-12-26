@@ -15,6 +15,7 @@ export default defineConfig({
       "packages/sdk/src/**/*.test.ts",
       "packages/mcp/src/**/*.test.ts",
       "packages/cli/src/**/*.test.ts",
+      "scripts/**/*.test.ts",
       "src/**/*.test.ts",
       "workers/api-proxy/src/**/*.test.ts",
       "workers/mcp/src/**/*.test.ts",

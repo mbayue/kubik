@@ -275,17 +275,35 @@ See [`.env.example`](.env.example) and [`.env.convex.example`](.env.convex.examp
 | `KUBIK_DOCKER_ENABLED`                    | Process    | Optional | Disabled by default. Set to `1` or `true` to enable Docker                       |
 | `DOCKER_HOST`                             | Process    | Optional | Engine endpoint override only. Defaults to the OS socket or named pipe           |
 | `KUBIK_DOCKER_IMAGE`                      | Process    | Optional | Override the default image. An explicit Session image takes priority             |
-| `DAILY_BUDGET_CAP_USD`                    | Convex env | Optional | `2.00`: shared daily USD cap for ephemeral Runs                                  |
-| `SESSION_DAILY_BUDGET_CAP_USD`            | Convex env | Optional | `5.00`: shared daily USD cap for stateful Sessions                               |
+| `DAILY_BUDGET_CAP_USD`                    | Convex env | Optional | `2.00`: shared daily USD cap for ephemeral Runs (`0` disables the USD cap)       |
+| `SESSION_DAILY_BUDGET_CAP_USD`            | Convex env | Optional | `5.00`: shared daily USD cap for stateful Sessions (`0` disables total/demo cap) |
 | `SESSION_MAX_TTL_SECONDS`                 | Convex env | Optional | `14400` (4h): Session TTL clamp ceiling (hard cap `86400`s)                      |
 | `MAX_ACTIVE_REAL_SESSIONS`                | Convex env | Optional | `6` (max `50`): concurrent shared real Sessions; 1 kept for operator Sessions    |
 | `SENTRY_DSN`, `SENTRY_ENVIRONMENT`        | Convex env | Optional | Enables scrubbed Node action Envelope telemetry                                  |
 | `NEBIUS_API_KEY`, `NEBIUS_MODEL_ID`       | Convex env | Optional | Run Explanations on Nebius Token Factory; Explain is hidden unless both are set  |
 | `NEBIUS_FALLBACK_MODEL_ID`                | Convex env | Optional | Model for the one retry after a first-token stall (default: same model)          |
-| `EXPLANATION_DAILY_BUDGET_CAP_USD`        | Convex env | Optional | `2.00`: shared daily USD cap for Run Explanations                                |
+| `EXPLANATION_DAILY_BUDGET_CAP_USD`        | Convex env | Optional | `2.00`: shared daily USD cap for Run Explanations (`0` disables the USD cap)     |
 
 > [!IMPORTANT]
 > Both frontend ([`src/lib/sentry.ts`](src/lib/sentry.ts)) and server ([`convex/providers/sentry.ts`](convex/providers/sentry.ts)) Sentry hooks scrub BYOK credentials, `ownerSecret`, `kbk_*`, `dtn_*`, `bl_*`, `ibk_*`, `bxd_*`, `lx_*`, `tk_*`, and `Authorization: Bearer ...` headers before events leave the process. The server hook, Run logs and HTTP errors also redact the exact `NEBIUS_API_KEY` value.
+
+## Self-Hosting (Docker Compose)
+
+Run the entire stack locally or on a private host with [`docker-compose.yml`](docker-compose.yml) (open-source Convex backend + hardened non-root web console bound to `127.0.0.1` by default) and [`.env.selfhost.example`](.env.selfhost.example) (`DAILY_BUDGET_CAP_USD=0`, `SESSION_DAILY_BUDGET_CAP_USD=0`, and `EXPLANATION_DAILY_BUDGET_CAP_USD=0` disable daily USD caps while keeping rate limits active):
+
+```bash
+cp .env.selfhost.example .env.selfhost
+docker compose up -d
+# Optional profiles: --profile mcp (127.0.0.1:3333) --profile dashboard (127.0.0.1:6791)
+# Optional trusted-host Local Docker Provider:
+# docker compose -f docker-compose.yml -f docker-compose.local-docker.yml up -d
+
+# Generate the Convex admin key and add it to .env.selfhost as CONVEX_SELF_HOSTED_ADMIN_KEY
+docker compose exec backend ./generate_admin_key.sh
+
+# Sync allowlisted env vars over stdin, deploy Convex functions, and seed Providers
+bun run selfhost:bootstrap
+```
 
 ## Deployment
 

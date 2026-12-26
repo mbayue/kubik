@@ -15,6 +15,7 @@
     "test:watch": "vitest",
     "codegen": "bun run sdk:build && convex codegen --typecheck enable",
     "seed": "convex run providers:seedProviders",
+    "selfhost:bootstrap": "bun scripts/self-host-bootstrap.ts",
     "env:sync": "convex env set --from-file .env.convex --force && convex run providers:seedProviders",
     "env:sync:prod": "convex env set --from-file .env.convex --force --prod && convex run providers:seedProviders --prod",
     "build": "bun run sdk:build && bun run mcp:build && bun run cli:build && bun run typecheck && vite build",

@@ -13,9 +13,20 @@ import type { Id } from "./_generated/dataModel";
 import { env } from "./_generated/server";
 import {
   API_KEY_REAL_RUNS_PER_MINUTE,
+  DEFAULT_DAILY_BUDGET_CAP_USD,
+  DEFAULT_EXPLANATION_DAILY_BUDGET_CAP_USD,
+  DEFAULT_SESSION_DAILY_BUDGET_CAP_USD,
+  enforceExplanationGuardrails,
+  enforceSessionBudget,
+  getDailyBudgetCapUsd,
+  getDemoSessionDailyBudgetCapUsd,
+  getExplanationDailyBudgetCapUsd,
+  getSessionDailyBudgetCapUsd,
   GLOBAL_REAL_RUNS_PER_MINUTE,
   getUtcDayKey,
+  recordExplanationSpend,
   recordRealProviderSpend,
+  recordRealSessionSpend,
   VISITOR_REAL_RUNS_PER_MINUTE,
 } from "./guardrails";
 import type {
@@ -888,5 +899,155 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
     expect(previewPinnedUnsized.reason).toBe(
       'Pinned provider "Daytona" does not support size "xlarge"',
     );
+  });
+
+  it("supports 0 as unlimited daily budget across runs, sessions, and explanations while rejecting negative values", async () => {
+    const saved = {
+      DAILY_BUDGET_CAP_USD: mutableEnv.DAILY_BUDGET_CAP_USD,
+      SESSION_DAILY_BUDGET_CAP_USD: mutableEnv.SESSION_DAILY_BUDGET_CAP_USD,
+      EXPLANATION_DAILY_BUDGET_CAP_USD:
+        mutableEnv.EXPLANATION_DAILY_BUDGET_CAP_USD,
+    };
+    onTestFinished(() => {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete mutableEnv[k];
+        else mutableEnv[k] = v;
+      }
+    });
+
+    // Negative and non-numeric values fall back to safe positive defaults;
+    // sub-cent positive values clamp up to $0.01 instead of becoming unlimited.
+    mutableEnv.DAILY_BUDGET_CAP_USD = "-5";
+    mutableEnv.SESSION_DAILY_BUDGET_CAP_USD = "nope";
+    mutableEnv.EXPLANATION_DAILY_BUDGET_CAP_USD = "-0.1";
+    expect(getDailyBudgetCapUsd()).toBe(DEFAULT_DAILY_BUDGET_CAP_USD);
+    expect(getSessionDailyBudgetCapUsd()).toBe(
+      DEFAULT_SESSION_DAILY_BUDGET_CAP_USD,
+    );
+    expect(getExplanationDailyBudgetCapUsd()).toBe(
+      DEFAULT_EXPLANATION_DAILY_BUDGET_CAP_USD,
+    );
+    mutableEnv.DAILY_BUDGET_CAP_USD = "0.001";
+    expect(getDailyBudgetCapUsd()).toBe(0.01);
+    delete mutableEnv.DAILY_BUDGET_CAP_USD;
+    delete mutableEnv.SESSION_DAILY_BUDGET_CAP_USD;
+    delete mutableEnv.EXPLANATION_DAILY_BUDGET_CAP_USD;
+
+    setProviderRegistryForTests(
+      createRegistryWithMockDaytona({ daytonaConfigured: true }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const now = Date.now();
+    const dayKey = getUtcDayKey(now);
+
+    // Trip all three ledgers under default caps first.
+    await t.mutation(internal.guardrails.internalRecordSpend, {
+      costUsd: 2.5,
+      dayKey,
+    });
+    await t.mutation(internal.guardrails.internalRecordSessionSpend, {
+      costUsd: 5.5,
+      dayKey,
+    });
+    await t.run(async (ctx) => {
+      await recordExplanationSpend(ctx, { costUsd: 2.5, now });
+    });
+
+    // Switching all three to "0" unblocks mid-day immediately while preserving spend tracking.
+    mutableEnv.DAILY_BUDGET_CAP_USD = "0";
+    mutableEnv.SESSION_DAILY_BUDGET_CAP_USD = "0";
+    mutableEnv.EXPLANATION_DAILY_BUDGET_CAP_USD = "0";
+    expect(getDailyBudgetCapUsd()).toBe(0);
+    expect(getSessionDailyBudgetCapUsd()).toBe(0);
+    expect(getDemoSessionDailyBudgetCapUsd()).toBe(0);
+    expect(getExplanationDailyBudgetCapUsd()).toBe(0);
+
+    const runBudget = await t.query(api.guardrails.getBudgetStatus, { dayKey });
+    expect(runBudget).toMatchObject({
+      spentUsd: 2.5,
+      capUsd: 0,
+      remainingUsd: 0,
+      tripped: false,
+    });
+    const sessionBudget = await t.query(api.guardrails.getSessionBudgetStatus, {
+      dayKey,
+    });
+    expect(sessionBudget).toMatchObject({
+      spentUsd: 5.5,
+      capUsd: 0,
+      remainingUsd: 0,
+      tripped: false,
+    });
+
+    // Shared cloud Run still submits and records additional spend without tripping.
+    const ownerSecret = "unlimited-budget-selfhost-1";
+    const runId = await t.mutation(api.runs.submitRun, {
+      command: "echo unlimited",
+      runtime: "bash",
+      ownerSecret,
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const detail = await t.query(api.runs.getRunDetail, { runId, ownerSecret });
+    expect(detail?.run.status).toBe("succeeded");
+
+    // Session & demo session budget checks + explanation guardrails pass under 0 cap.
+    await t.run(async (ctx) => {
+      await expect(
+        enforceSessionBudget(ctx, {
+          now,
+          estimatedCostUsd: 10,
+          isDemoUi: true,
+        }),
+      ).resolves.toBeUndefined();
+      const recordedSession = await recordRealSessionSpend(ctx, {
+        costUsd: 1,
+        now,
+        isDemoUi: true,
+      });
+      expect(recordedSession.tripped).toBe(false);
+      await expect(
+        enforceExplanationGuardrails(ctx, {
+          ownerKey: "unlimited-owner",
+          now,
+        }),
+      ).resolves.toBeUndefined();
+      const recordedExp = await recordExplanationSpend(ctx, {
+        costUsd: 1,
+        now,
+      });
+      expect(recordedExp.tripped).toBe(false);
+    });
+
+    // Switching caps back from 0 to a positive cap mid-day enforces existing spend immediately,
+    // and raising caps above existing spend unblocks immediately.
+    mutableEnv.DAILY_BUDGET_CAP_USD = "1.00";
+    mutableEnv.SESSION_DAILY_BUDGET_CAP_USD = "20.00";
+    mutableEnv.EXPLANATION_DAILY_BUDGET_CAP_USD = "10.00";
+    await expect(
+      t.mutation(api.runs.submitRun, {
+        command: "echo should-block",
+        runtime: "bash",
+        providerId: "daytona",
+        ownerSecret,
+      }),
+    ).rejects.toMatchObject({ data: { code: "budget_exceeded" } });
+    expect(
+      await t.query(api.guardrails.getSessionBudgetStatus, { dayKey }),
+    ).toMatchObject({
+      capUsd: 20,
+      tripped: false,
+    });
+    await t.run(async (ctx) => {
+      await expect(
+        enforceSessionBudget(ctx, { now, estimatedCostUsd: 2 }),
+      ).resolves.toBeUndefined();
+      await expect(
+        enforceExplanationGuardrails(ctx, {
+          ownerKey: "raised-cap-owner",
+          now,
+        }),
+      ).resolves.toBeUndefined();
+    });
   });
 });
