@@ -229,7 +229,11 @@ export interface SessionCreateOptions {
   env?: Record<string, string>;
   /** Secret environment variables injected at boot; values are never persisted. */
   secrets?: Record<string, string>;
-  /** Recover session secrets from the guest for output redaction (default true). */
+  /**
+   * Recover session secrets from the guest for output redaction (default
+   * true). Standalone mode only: Remote mode always recovers secrets
+   * server-side in Convex actions, so this option has no effect there.
+   */
   recoverSecrets?: boolean;
   signal?: AbortSignal;
 }
@@ -237,7 +241,11 @@ export interface SessionCreateOptions {
 /** Options for attaching to an existing session. */
 export interface SessionAttachOptions {
   byok?: SessionByokCredentials;
-  /** Recover session secrets from the guest for output redaction (default true). */
+  /**
+   * Recover session secrets from the guest for output redaction (default
+   * true). Standalone mode only: Remote mode always recovers secrets
+   * server-side in Convex actions, so this option has no effect there.
+   */
   recoverSecrets?: boolean;
   signal?: AbortSignal;
 }
@@ -251,7 +259,11 @@ export interface SessionExecOptions {
   env?: Record<string, string>;
   /** Secret environment variables applied to this command only; values are never persisted. */
   secrets?: Record<string, string>;
-  /** Recover session secrets from the guest for output redaction (default true). */
+  /**
+   * Recover session secrets from the guest for output redaction (default
+   * true). Standalone mode only: Remote mode always recovers secrets
+   * server-side in Convex actions, so this option has no effect there.
+   */
   recoverSecrets?: boolean;
   signal?: AbortSignal;
 }

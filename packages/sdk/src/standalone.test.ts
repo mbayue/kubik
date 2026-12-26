@@ -3539,6 +3539,8 @@ describe("@kubik-dev/sdk standalone session env and secrets", () => {
     exitCode?: number;
     stdoutChunk?: string;
     stderrChunk?: string;
+    /** When set, pollDetached throws this error instead of returning. */
+    error?: Error;
   }
 
   function makeGuestSessionHandle(
@@ -3586,6 +3588,9 @@ describe("@kubik-dev/sdk standalone session env and secrets", () => {
           exitCode: 0,
         };
         pollIndex += 1;
+        if (step.error) {
+          throw step.error;
+        }
         const stdoutChunk = step.stdoutChunk ?? "";
         const stderrChunk = step.stderrChunk ?? "";
         return {
@@ -3690,7 +3695,7 @@ describe("@kubik-dev/sdk standalone session env and secrets", () => {
     );
     expect(JSON.parse(guest.writtenFiles[1].content)).toEqual(["API_TOKEN"]);
     expect(guest.execCommands[1]).toBe(
-      "chmod 600 '/tmp/.kubik/env.sh' '/tmp/.kubik/secret-names.json'",
+      "chmod 700 '/tmp/.kubik' && chmod 600 '/tmp/.kubik/env.sh' '/tmp/.kubik/secret-names.json'",
     );
 
     expect(session.info.envNames).toEqual(["PUBLIC_VAR"]);
@@ -3925,7 +3930,9 @@ describe("@kubik-dev/sdk standalone session env and secrets", () => {
     expect(JSON.parse(secretsWrite!.content)).toEqual({
       CMD_SECRET: "cmd-secret-value",
     });
-    expect(guest.execCommands).toContain(`chmod 600 '${cmdSecretsPath}'`);
+    expect(guest.execCommands).toContain(
+      `chmod 700 '/tmp/.kubik' && chmod 600 '${cmdSecretsPath}'`,
+    );
 
     // The detached command received the session load line plus exports.
     expect(guest.detachedCommands[0]).toBe(
@@ -3949,6 +3956,55 @@ describe("@kubik-dev/sdk standalone session env and secrets", () => {
     // Stored command record carries names only.
     expect(detail.command.secretNames).toEqual(["CMD_SECRET"]);
     expect(JSON.stringify(detail)).not.toContain("cmd-secret-value");
+    await session.close();
+  });
+
+  it("scrubs detached poll errors with the recovered secrets and flushes held-back tails", async () => {
+    const cmdSecret = "cmd-secret-value";
+    const sessionSecret = "session-secret-value";
+    const guest = makeGuestSessionHandle("bl_sess_pollerr", {
+      pollScript: [
+        // Shorter than the redactor lookahead, so the whole chunk is held back.
+        { status: "running", stdoutChunk: "worker output before failure" },
+        {
+          status: "running",
+          error: new Error(
+            `poll broke while ${cmdSecret} and ${sessionSecret} were live`,
+          ),
+        },
+        { status: "exited", exitCode: 0, stdoutChunk: "final line" },
+      ],
+    });
+    const kubik = makeEnvClient(guest);
+    const session = await kubik.sessions.create({
+      secrets: { SESSION_SECRET: sessionSecret },
+    });
+
+    const cmd = await session.startCommand("run job", {
+      secrets: { CMD_SECRET: cmdSecret },
+    });
+
+    // First poll succeeds; the short chunk is entirely held back.
+    const first = await cmd.get();
+    expect(first.command.status).toBe("running");
+    expect(first.logs).toEqual([]);
+
+    // Second poll throws: the error must be scrubbed of both secret values.
+    const pollErr = await captureKubikError(() => cmd.get());
+    expect(pollErr.code).toBe("internal_error");
+    expect(pollErr.message).not.toContain(cmdSecret);
+    expect(pollErr.message).not.toContain(sessionSecret);
+    expect(pollErr.message).toContain("[REDACTED]");
+
+    // The held-back tail was flushed into the logs on the error, not lost,
+    // and the redactor keeps scrubbing later chunks.
+    const final = await cmd.get();
+    expect(final.command.status).toBe("succeeded");
+    const logText = final.logs.map((l) => l.text).join("");
+    expect(logText).toContain("worker output before failure");
+    expect(logText).toContain("final line");
+    expect(logText).not.toContain(cmdSecret);
+    expect(logText).not.toContain(sessionSecret);
     await session.close();
   });
 

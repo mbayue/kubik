@@ -1,5 +1,6 @@
 import type { ConvexError } from "convex/values";
 import {
+  detachedCommandSecretsFile,
   SESSION_ENV_FILE,
   SESSION_SECRET_NAMES_FILE,
 } from "@kubik-dev/sdk/providers/sessionEnv";
@@ -2946,8 +2947,6 @@ describe("Session env and secrets wiring (ADR-0012 zero-persistence)", () => {
       timeoutSeconds: 30,
       env: { CMD_FLAG: "on" },
       secrets: { CMD_TOKEN: cmdSecret },
-      envNames: ["CMD_FLAG"],
-      secretNames: ["CMD_TOKEN"],
     });
     expect(execResult.status).toBe("succeeded");
     // The mock echoes the exact command it received: the wrapper must source
@@ -2978,5 +2977,190 @@ describe("Session env and secrets wiring (ADR-0012 zero-persistence)", () => {
       secretNames: ["CMD_TOKEN"],
     });
     expect(command?.envHash).toBeUndefined();
+  });
+
+  it("rejects invalid or injection-shaped per-command env when invoked directly", async () => {
+    const instabox = createMockProviderAdapter("instabox", {
+      configured: true,
+    });
+    setProviderRegistryForTests(
+      createTestRegistry({ instabox: instabox.adapter }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const plan = await planSession(t, {});
+    const boot = await t.action(internal.sessionRunner.bootSession, {
+      sessionId: plan.sessionId,
+      candidateProviders: ["instabox"],
+      quickFallbackMs: null,
+      ttlSeconds: 600,
+      maxTtlSeconds: 14400,
+      skipReaper: true,
+    });
+    expect(boot.status).toBe("ready");
+
+    // Defense in depth: the HTTP layer validates first, but a direct internal
+    // call with an invalid or shell-injection env key must fail with
+    // bad_request before any Session Command row exists.
+    await expect(
+      t.action(internal.sessionRunner.execInSession, {
+        sessionId: plan.sessionId,
+        command: "echo hi",
+        runtime: "bash",
+        env: { "EVIL; rm -rf /": "x" },
+      }),
+    ).rejects.toMatchObject({
+      data: expect.objectContaining({ code: "bad_request" }),
+    });
+
+    await expect(
+      t.action(internal.sessionRunner.startDetachedCommand, {
+        sessionId: plan.sessionId,
+        command: "echo hi",
+        runtime: "bash",
+        secrets: { LD_PRELOAD: "evil.so" },
+      }),
+    ).rejects.toMatchObject({
+      data: expect.objectContaining({ code: "bad_request" }),
+    });
+
+    // Rejected direct calls never created a Session Command row.
+    const commands = await t.run(async (ctx) =>
+      ctx.db.query("sessionCommands").collect(),
+    );
+    expect(commands).toHaveLength(0);
+  });
+
+  it("removes cmd-<id>.secrets.json from the guest when startDetached throws", async () => {
+    const base = createMockProviderAdapter("instabox", {
+      configured: true,
+    });
+    const adapter: SandboxProviderAdapter = {
+      ...base.adapter,
+      async connectSessionSandbox(ref, creds) {
+        const handle = await base.adapter.connectSessionSandbox!(ref, creds);
+        return {
+          ...handle,
+          async startDetached() {
+            throw new ProviderAdapterError(
+              "instabox",
+              "infra",
+              "detached launcher offline",
+              500,
+            );
+          },
+        };
+      },
+    };
+    setProviderRegistryForTests(createTestRegistry({ instabox: adapter }));
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const plan = await planSession(t, {});
+    const boot = await t.action(internal.sessionRunner.bootSession, {
+      sessionId: plan.sessionId,
+      candidateProviders: ["instabox"],
+      quickFallbackMs: null,
+      ttlSeconds: 600,
+      maxTtlSeconds: 14400,
+      skipReaper: true,
+    });
+    expect(boot.status).toBe("ready");
+
+    const cmdSecret = "st_detached_throw_canary_616161";
+    await expect(
+      t.action(internal.sessionRunner.startDetachedCommand, {
+        sessionId: plan.sessionId,
+        command: "echo bg",
+        runtime: "bash",
+        skipBackgroundPoller: true,
+        secrets: { BG_TOKEN: cmdSecret },
+      }),
+    ).rejects.toMatchObject({
+      data: expect.objectContaining({ code: "internal_error" }),
+    });
+
+    // The per-command secrets file was removed from the guest after the
+    // startDetached failure instead of being left behind.
+    const files = base.getFiles(boot.sandboxRef!);
+    expect(files).toBeDefined();
+    expect(
+      [...files!.keys()].filter((path) => path.endsWith(".secrets.json")),
+    ).toEqual([]);
+
+    const dump = await t.run(async (ctx) => {
+      const [commands, logs, scheduled] = await Promise.all([
+        ctx.db.query("sessionCommands").collect(),
+        ctx.db.query("sessionLogs").collect(),
+        ctx.db.system.query("_scheduled_functions").collect(),
+      ]);
+      return JSON.stringify({ commands, logs, scheduled });
+    });
+    expect(dump).not.toContain(cmdSecret);
+  });
+
+  it("removes orphaned command secrets when pollSessionCommand finds no remote ref", async () => {
+    const instabox = createMockProviderAdapter("instabox", {
+      configured: true,
+    });
+    setProviderRegistryForTests(
+      createTestRegistry({ instabox: instabox.adapter }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const plan = await planSession(t, {});
+    const boot = await t.action(internal.sessionRunner.bootSession, {
+      sessionId: plan.sessionId,
+      candidateProviders: ["instabox"],
+      quickFallbackMs: null,
+      ttlSeconds: 600,
+      maxTtlSeconds: 14400,
+      skipReaper: true,
+    });
+    expect(boot.status).toBe("ready");
+
+    // Simulate the aftermath of a startDetached failure: a detached command
+    // row with secret names but no remote ref, plus its guest secrets file.
+    const commandId = await t.run(async (ctx) =>
+      ctx.db.insert("sessionCommands", {
+        sessionId: plan.sessionId,
+        commandNumber: 1,
+        mode: "detached",
+        command: "echo orphan",
+        runtime: "bash",
+        secretNames: ["ORPHAN_TOKEN"],
+        status: "running",
+        remoteCommandRef: null,
+        stdoutOffset: 0,
+        stderrOffset: 0,
+        exitCode: null,
+        failureClass: null,
+        errorMessage: null,
+        cancelRequestedAt: null,
+        pollFailures: 0,
+        pollIntervalMs: 2_000,
+        startedAt: Date.now(),
+        completedAt: null,
+      }),
+    );
+    const secretsPath = detachedCommandSecretsFile(String(commandId));
+    const files = instabox.getFiles(boot.sandboxRef!)!;
+    files.set(
+      secretsPath,
+      new TextEncoder().encode(
+        JSON.stringify({ ORPHAN_TOKEN: "orphan-secret-value" }),
+      ),
+    );
+
+    await t.action(internal.sessionRunner.pollSessionCommand, {
+      sessionId: plan.sessionId,
+      commandId,
+    });
+
+    // The orphaned secrets file was removed and the command is lost.
+    expect(files.has(secretsPath)).toBe(false);
+    const command = await t.run(async (ctx) =>
+      ctx.db.get("sessionCommands", commandId),
+    );
+    expect(command?.status).toBe("lost");
   });
 });

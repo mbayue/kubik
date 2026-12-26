@@ -191,6 +191,8 @@ export interface StoredRace {
 export interface StoredCommandRedaction {
   stdout: StreamRedactor;
   stderr: StreamRedactor;
+  /** Secret values the redactors scrub, reused for poll error scrubbing. */
+  secrets: readonly string[];
 }
 
 export interface StoredSession {

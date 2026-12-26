@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ConvexError } from "convex/values";
 import {
   detachedCommandSecretsFile,
   SESSION_ENV_FILE,
@@ -1973,5 +1974,61 @@ describe("Session env and secrets zero-persistence (ADR-0012)", () => {
     expect((await kill.json()).status).toBe("killed");
     expect(instabox.getFiles(session.sandboxRef)?.has(secretsPath)).toBe(false);
     expect(await dumpPersistence(t)).not.toContain(cmdSecret);
+  });
+
+  it("scrubs request secret values from any HTTP error body", async () => {
+    const secretValue = "sk_http_scrub_canary_777333";
+    const bootable = createMockProviderAdapter("instabox", {
+      configured: true,
+    });
+    setProviderRegistryForTests(
+      createHttpTestRegistry({ instabox: bootable.adapter }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const headers = await createOperatorHeaders(t, "env-error-scrub");
+
+    const created = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ provider: "instabox", ttlSeconds: 600 }),
+    });
+    expect(created.status).toBe(201);
+    const { session } = await created.json();
+    const sessionId = session._id;
+
+    // Swap in an adapter whose connect throws a ConvexError echoing the
+    // request secret. The runner passes ConvexError through unscrubbed, so
+    // only the HTTP boundary can keep the value out of the error body.
+    const throwing: SandboxProviderAdapter = {
+      ...bootable.adapter,
+      async connectSessionSandbox() {
+        throw new ConvexError({
+          code: "internal_error",
+          message: `session handshake failed for ${secretValue}`,
+        });
+      },
+    };
+    setProviderRegistryForTests(createHttpTestRegistry({ instabox: throwing }));
+
+    for (const endpoint of ["exec", "commands"] as const) {
+      const res = await t.fetch(`/v1/sessions/${sessionId}/${endpoint}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          command: "echo hi",
+          secrets: { CMD_TOKEN: secretValue },
+        }),
+      });
+      expect(res.status).toBe(500);
+      const text = await res.text();
+      expect(text).not.toContain(secretValue);
+      const body = JSON.parse(text);
+      expect(body.error.code).toBe("internal_error");
+      expect(body.error.message).not.toContain(secretValue);
+    }
+
+    // Nothing about the failed requests persisted the secret either.
+    expect(await dumpPersistence(t)).not.toContain(secretValue);
   });
 });

@@ -2,8 +2,10 @@ import { httpRouter } from "convex/server";
 import {
   hashSessionEnvPayload,
   parseSessionEnvPayload,
+  scrubSecretStrings,
   type EnvRecord,
 } from "@kubik-dev/sdk/providers/sessionEnv";
+import { redactStreamText } from "@kubik-dev/sdk/providers/streamRedactor";
 import { ConvexError } from "convex/values";
 import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -175,7 +177,16 @@ async function readBoundedRequestBlob(
   }
 }
 
-function mapConvexErrorToResponse(err: unknown): Response {
+/**
+ * Maps any error thrown by a route handler onto an HTTP error response.
+ * `extraSecrets` holds the raw request secret values of the failing call, as
+ * the last line of defense: any message or details string that still echoes
+ * one is scrubbed before the error JSON leaves the boundary (ADR-0012).
+ */
+function mapConvexErrorToResponse(
+  err: unknown,
+  extraSecrets?: readonly string[],
+): Response {
   let payload: Record<string, unknown> | null = null;
 
   if (err instanceof ConvexError && err.data && typeof err.data === "object") {
@@ -199,6 +210,7 @@ function mapConvexErrorToResponse(err: unknown): Response {
     }
   }
 
+  const hasExtraSecrets = (extraSecrets?.length ?? 0) > 0;
   const code =
     typeof payload?.code === "string" ? payload.code : "internal_error";
   const rawMessage =
@@ -207,17 +219,26 @@ function mapConvexErrorToResponse(err: unknown): Response {
       : err instanceof Error
         ? err.message
         : "Unexpected server error";
-  const message = redactHttpErrorMessage(rawMessage);
+  const message = hasExtraSecrets
+    ? redactStreamText(redactHttpErrorMessage(rawMessage), { extraSecrets })
+    : redactHttpErrorMessage(rawMessage);
   const retryAfterMs =
     typeof payload?.retryAfterMs === "number"
       ? payload.retryAfterMs
       : undefined;
-  const details =
+  const rawDetails =
     payload?.details &&
     typeof payload.details === "object" &&
     !Array.isArray(payload.details)
       ? (payload.details as Record<string, unknown>)
       : undefined;
+  const details =
+    rawDetails !== undefined && hasExtraSecrets
+      ? (scrubSecretStrings(
+          rawDetails,
+          extraSecrets as readonly string[],
+        ) as Record<string, unknown>)
+      : rawDetails;
 
   switch (code) {
     case "bad_request":
@@ -1474,6 +1495,8 @@ http.route({
   path: "/v1/sessions",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
+    // Raw request secret values, used to scrub any error response body.
+    let requestSecretValues: string[] = [];
     try {
       const auth = await authenticateBearerKey(ctx, request);
       if (!auth.ok) return auth.response;
@@ -1556,6 +1579,7 @@ http.route({
 
       const envRes = await parseSessionEnvRequest(body);
       if (!envRes.ok) return envRes.response;
+      requestSecretValues = Object.values(envRes.value.secrets ?? {});
 
       const byok = extractByokHeaders(request);
       if (byok.hasAnyHeader && byok.byokProviders.length === 0) {
@@ -1672,7 +1696,7 @@ http.route({
         { sessionId: String(plan.sessionId) },
       );
     } catch (err) {
-      return mapConvexErrorToResponse(err);
+      return mapConvexErrorToResponse(err, requestSecretValues);
     }
   }),
 });
@@ -2098,6 +2122,8 @@ http.route({
   pathPrefix: "/v1/sessions/",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
+    // Raw request secret values, used to scrub any error response body.
+    let requestSecretValues: string[] = [];
     try {
       const auth = await authenticateBearerKey(ctx, request);
       if (!auth.ok) return auth.response;
@@ -2315,6 +2341,7 @@ http.route({
 
       const envRes = await parseSessionEnvRequest(body);
       if (!envRes.ok) return envRes.response;
+      requestSecretValues = Object.values(envRes.value.secrets ?? {});
 
       if (actionName === "exec") {
         const timeoutSeconds =
@@ -2333,8 +2360,6 @@ http.route({
             credentials: session.isByok ? byok.credentials : undefined,
             env: envRes.value.env,
             secrets: envRes.value.secrets,
-            envNames: envRes.value.envNames,
-            secretNames: envRes.value.secretNames,
           },
         );
         return jsonResponse(execResult, 200);
@@ -2355,14 +2380,12 @@ http.route({
           credentials: session.isByok ? byok.credentials : undefined,
           env: envRes.value.env,
           secrets: envRes.value.secrets,
-          envNames: envRes.value.envNames,
-          secretNames: envRes.value.secretNames,
           ...(envRes.value.envHash ? { envHash: envRes.value.envHash } : {}),
         },
       );
       return jsonResponse(started, started.deduplicated ? 200 : 202);
     } catch (err) {
-      return mapConvexErrorToResponse(err);
+      return mapConvexErrorToResponse(err, requestSecretValues);
     }
   }),
 });

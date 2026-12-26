@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { KubikError } from "../errors.js";
 import type { SessionSandboxHandle } from "./adapter.js";
 import {
   MAX_SESSION_ENV_BYTES,
@@ -14,6 +15,7 @@ import {
   posixSingleQuote,
   recoverSessionSecrets,
   renderPosixEnvExports,
+  scrubKubikError,
   wrapCommandWithEnv,
   writeDetachedCommandSecretsToSandbox,
   writeSessionEnvToSandbox,
@@ -35,6 +37,9 @@ const RESERVED_NAMES = [
   "GLOBIGNORE",
   "FPATH",
   "ZDOTDIR",
+  "__proto__",
+  "constructor",
+  "prototype",
 ];
 
 function expectInvalid(env: unknown, secrets: unknown): string {
@@ -129,6 +134,35 @@ describe("parseSessionEnvPayload", () => {
       expect(expectInvalid(bad, undefined)).toContain("plain object");
       expect(expectInvalid(undefined, bad)).toContain("plain object");
     }
+  });
+
+  it("rejects __proto__ from JSON.parse without polluting Object.prototype", () => {
+    const parsed: unknown = JSON.parse('{"__proto__":"x"}');
+    const message = expectInvalid(parsed, undefined);
+    expect(message).toContain("__proto__");
+    expect(message).toContain("reserved");
+    // The rejected assignment never mutated the global prototype.
+    expect(({} as Record<string, unknown>).x).toBeUndefined();
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(Object.prototype).not.toHaveProperty("x");
+  });
+
+  it("rejects class instances that are not plain objects", () => {
+    for (const bad of [new Date(), new Map(), new RegExp("x"), /x/]) {
+      const message = expectInvalid(bad, undefined);
+      expect(message).toContain("plain object");
+      expect(expectInvalid(undefined, bad)).toContain("plain object");
+    }
+  });
+
+  it("accepts Object.create(null) payloads and builds null-safe records", () => {
+    const nullProto = Object.create(null);
+    nullProto.KEY = "value";
+    const result = parseSessionEnvPayload(nullProto, undefined);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.env).toEqual({ KEY: "value" });
+    expect(Object.getPrototypeOf(result.value.env)).toBe(Object.prototype);
   });
 
   it("rejects non-string values without echoing them", () => {
@@ -379,6 +413,8 @@ function makeMockGuestHandle(options: {
   files?: Record<string, string>;
   execError?: Error;
   readError?: Error;
+  /** Exit codes per exec call index; missing entries default to 0. */
+  execExitCodes?: number[];
 }): {
   handle: SessionSandboxHandle;
   calls: RecordedGuestCall[];
@@ -388,6 +424,7 @@ function makeMockGuestHandle(options: {
   for (const [path, content] of Object.entries(options.files ?? {})) {
     files.set(path, new TextEncoder().encode(content));
   }
+  let execIndex = 0;
   const handle: SessionSandboxHandle = {
     nativeId: "mock_guest",
     async exec(command) {
@@ -395,7 +432,9 @@ function makeMockGuestHandle(options: {
       if (options.execError) {
         throw options.execError;
       }
-      return { exitCode: 0, stdout: "", stderr: "", durationMs: 1 };
+      const exitCode = options.execExitCodes?.[execIndex] ?? 0;
+      execIndex += 1;
+      return { exitCode, stdout: "", stderr: "", durationMs: 1 };
     },
     async kill() {},
     async startDetached() {
@@ -424,6 +463,10 @@ function makeMockGuestHandle(options: {
       const bytes = files.get(path);
       if (!bytes) {
         throw new Error(`missing file: ${path}`);
+      }
+      // Real adapters refuse files larger than the requested cap.
+      if (bytes.byteLength > maxBytes) {
+        throw new Error(`file exceeds max bytes (${maxBytes})`);
       }
       return bytes;
     },
@@ -473,7 +516,7 @@ describe("writeSessionEnvToSandbox", () => {
       `mkdir -p '${SESSION_ENV_DIR}' && chmod 700 '${SESSION_ENV_DIR}'`,
     );
     expect(execCommands[1]).toBe(
-      `chmod 600 '${SESSION_ENV_FILE}' '${SESSION_SECRET_NAMES_FILE}'`,
+      `chmod 700 '${SESSION_ENV_DIR}' && chmod 600 '${SESSION_ENV_FILE}' '${SESSION_SECRET_NAMES_FILE}'`,
     );
 
     const writes = calls.filter((c) => c.kind === "writeFile");
@@ -487,6 +530,48 @@ describe("writeSessionEnvToSandbox", () => {
     expect(JSON.parse(namesFile)).toEqual(["TOKEN"]);
   });
 
+  it("re-applies chmod 700 to the directory after writeFile", async () => {
+    const { handle, calls } = makeMockGuestHandle({});
+    await writeSessionEnvToSandbox(
+      handle,
+      validatedPayload({ A: "1" }, { TOKEN: "s3cr3t" }),
+    );
+    // The final permission command must run after the file writes so
+    // adapters that create parent folders with 0755 cannot leave the
+    // directory world-readable.
+    const lastWriteIndex = calls.map((c) => c.kind).lastIndexOf("writeFile");
+    const finalExecIndex = calls.map((c) => c.kind).lastIndexOf("exec");
+    expect(finalExecIndex).toBeGreaterThan(lastWriteIndex);
+    expect(calls[finalExecIndex].command).toContain(
+      `chmod 700 '${SESSION_ENV_DIR}'`,
+    );
+  });
+
+  it("fails loudly when the mkdir or chmod exec exits non-zero", async () => {
+    const secret = "s3cr3t";
+    const mkdirFails = makeMockGuestHandle({ execExitCodes: [1] });
+    const mkdirError = await writeSessionEnvToSandbox(
+      mkdirFails.handle,
+      validatedPayload({ A: "1" }, { TOKEN: secret }),
+    ).catch((error: unknown) => error);
+    expect(mkdirError).toBeInstanceOf(Error);
+    expect((mkdirError as Error).message).toMatch(
+      /session env directory.*exit code 1/,
+    );
+    expect((mkdirError as Error).message).not.toContain(secret);
+
+    const chmodFails = makeMockGuestHandle({ execExitCodes: [0, 2] });
+    const chmodError = await writeSessionEnvToSandbox(
+      chmodFails.handle,
+      validatedPayload({ A: "1" }, { TOKEN: secret }),
+    ).catch((error: unknown) => error);
+    expect(chmodError).toBeInstanceOf(Error);
+    expect((chmodError as Error).message).toMatch(
+      /file permissions.*exit code 2/,
+    );
+    expect((chmodError as Error).message).not.toContain(secret);
+  });
+
   it("skips secret-names.json when there are no secrets", async () => {
     const { handle, calls } = makeMockGuestHandle({});
     await writeSessionEnvToSandbox(
@@ -498,7 +583,9 @@ describe("writeSessionEnvToSandbox", () => {
     const execCommands = calls
       .filter((c) => c.kind === "exec")
       .map((c) => c.command);
-    expect(execCommands[1]).toBe(`chmod 600 '${SESSION_ENV_FILE}'`);
+    expect(execCommands[1]).toBe(
+      `chmod 700 '${SESSION_ENV_DIR}' && chmod 600 '${SESSION_ENV_FILE}'`,
+    );
   });
 });
 
@@ -513,13 +600,53 @@ describe("writeDetachedCommandSecretsToSandbox and cleanupDetachedCommandSecrets
       .map((c) => c.command);
     expect(execCommands).toEqual([
       `mkdir -p '${SESSION_ENV_DIR}' && chmod 700 '${SESSION_ENV_DIR}'`,
-      `chmod 600 '${SESSION_ENV_DIR}/cmd-cmd_1.secrets.json'`,
+      `chmod 700 '${SESSION_ENV_DIR}' && chmod 600 '${SESSION_ENV_DIR}/cmd-cmd_1.secrets.json'`,
     ]);
     const write = calls.find((c) => c.kind === "writeFile");
     expect(write?.path).toBe(`${SESSION_ENV_DIR}/cmd-cmd_1.secrets.json`);
     expect(JSON.parse(new TextDecoder().decode(write?.bytes))).toEqual({
       TOKEN: "s3cr3t",
     });
+  });
+
+  it("re-applies chmod 700 to the directory after writeFile", async () => {
+    const { handle, calls } = makeMockGuestHandle({});
+    await writeDetachedCommandSecretsToSandbox(handle, "cmd_1", {
+      TOKEN: "s3cr3t",
+    });
+    const lastWriteIndex = calls.map((c) => c.kind).lastIndexOf("writeFile");
+    const finalExecIndex = calls.map((c) => c.kind).lastIndexOf("exec");
+    expect(finalExecIndex).toBeGreaterThan(lastWriteIndex);
+    expect(calls[finalExecIndex].command).toBe(
+      `chmod 700 '${SESSION_ENV_DIR}' && chmod 600 '${SESSION_ENV_DIR}/cmd-cmd_1.secrets.json'`,
+    );
+  });
+
+  it("fails loudly when the mkdir or chmod exec exits non-zero", async () => {
+    const secret = "s3cr3t";
+    const mkdirFails = makeMockGuestHandle({ execExitCodes: [1] });
+    const mkdirError = await writeDetachedCommandSecretsToSandbox(
+      mkdirFails.handle,
+      "cmd_1",
+      { TOKEN: secret },
+    ).catch((error: unknown) => error);
+    expect(mkdirError).toBeInstanceOf(Error);
+    expect((mkdirError as Error).message).toMatch(
+      /session env directory.*exit code 1/,
+    );
+    expect((mkdirError as Error).message).not.toContain(secret);
+
+    const chmodFails = makeMockGuestHandle({ execExitCodes: [0, 3] });
+    const chmodError = await writeDetachedCommandSecretsToSandbox(
+      chmodFails.handle,
+      "cmd_1",
+      { TOKEN: secret },
+    ).catch((error: unknown) => error);
+    expect(chmodError).toBeInstanceOf(Error);
+    expect((chmodError as Error).message).toMatch(
+      /file permissions.*exit code 3/,
+    );
+    expect((chmodError as Error).message).not.toContain(secret);
   });
 
   it("is a no-op for empty secrets", async () => {
@@ -625,7 +752,7 @@ describe("recoverSessionSecrets", () => {
     await expect(recoverSessionSecrets(garbage.handle)).resolves.toEqual([]);
   });
 
-  it("caps readFile at twice the maximum payload bytes", async () => {
+  it("caps readFile at seven times the maximum payload bytes", async () => {
     const { handle, calls } = makeMockGuestHandle({
       files: {
         [SESSION_SECRET_NAMES_FILE]: JSON.stringify(["A"]),
@@ -634,7 +761,123 @@ describe("recoverSessionSecrets", () => {
     });
     await recoverSessionSecrets(handle);
     for (const call of calls.filter((c) => c.kind === "readFile")) {
-      expect(call.maxBytes).toBe(MAX_SESSION_ENV_BYTES * 2);
+      expect(call.maxBytes).toBe(MAX_SESSION_ENV_BYTES * 7);
     }
+  });
+
+  it("recovers a legal ~60 KiB secret of quotes and control chars without hitting the read cap", async () => {
+    // 60,000 payload bytes: single quotes expand to '\'' (4x) in env.sh and
+    // control characters expand to \u00xx (6x) in the per-command JSON file.
+    const secretValue = "'".repeat(30_000) + "\u0001".repeat(30_000);
+    const payload = validatedPayload(undefined, { BIG_SECRET: secretValue });
+    expect(payload.totalBytes).toBeLessThanOrEqual(MAX_SESSION_ENV_BYTES);
+
+    const { handle, calls } = makeMockGuestHandle({});
+    await writeSessionEnvToSandbox(handle, payload);
+    const envWrite = calls.find(
+      (c) => c.kind === "writeFile" && c.path === SESSION_ENV_FILE,
+    );
+    // The rendered env.sh exceeds the old 2x cap but fits the 7x cap.
+    expect(envWrite?.bytes?.byteLength).toBeGreaterThan(
+      MAX_SESSION_ENV_BYTES * 2,
+    );
+    expect(envWrite?.bytes?.byteLength).toBeLessThanOrEqual(
+      MAX_SESSION_ENV_BYTES * 7,
+    );
+    expect(await recoverSessionSecrets(handle)).toEqual([secretValue]);
+
+    // The per-command JSON path expands control characters to 6x bytes.
+    const detached = makeMockGuestHandle({});
+    await writeDetachedCommandSecretsToSandbox(detached.handle, "cmd_big", {
+      BIG_SECRET: secretValue,
+    });
+    const cmdWrite = detached.calls.find(
+      (c) => c.kind === "writeFile" && c.path?.endsWith(".secrets.json"),
+    );
+    expect(cmdWrite?.bytes?.byteLength).toBeGreaterThan(
+      MAX_SESSION_ENV_BYTES * 2,
+    );
+    expect(cmdWrite?.bytes?.byteLength).toBeLessThanOrEqual(
+      MAX_SESSION_ENV_BYTES * 7,
+    );
+    expect(
+      await recoverSessionSecrets(detached.handle, {
+        commandId: "cmd_big",
+        readCommandSecrets: true,
+      }),
+    ).toEqual([secretValue]);
+  });
+});
+
+describe("scrubKubikError", () => {
+  const secret = "top-secret-value-909090";
+
+  it("returns the same instance when there is nothing to scrub", () => {
+    const error = new KubikError(
+      502,
+      "provider_infra_error",
+      "plain failure",
+      true,
+    );
+    expect(scrubKubikError(error, [])).toBe(error);
+    expect(scrubKubikError(error, [secret])).toBe(error);
+  });
+
+  it("scrubs secret values from the message", () => {
+    const error = new KubikError(
+      503,
+      "provider_infra_error",
+      `guest exploded while ${secret} was set`,
+      true,
+    );
+    const scrubbed = scrubKubikError(error, [secret]);
+    expect(scrubbed).not.toBe(error);
+    expect(scrubbed.message).not.toContain(secret);
+    expect(scrubbed.message).toContain("[REDACTED]");
+    expect(scrubbed.status).toBe(503);
+    expect(scrubbed.code).toBe("provider_infra_error");
+    expect(scrubbed.retryable).toBe(true);
+  });
+
+  it("recursively scrubs secret values inside details", () => {
+    const error = new KubikError(
+      500,
+      "internal_error",
+      "clean message",
+      false,
+      {
+        retryAfterMs: 250,
+        nested: { token: `bearer ${secret}` },
+        list: [`leaked ${secret}`, "untouched"],
+        deep: { deeper: { value: secret } },
+        count: 7,
+      },
+    );
+    const scrubbed = scrubKubikError(error, [secret]);
+    expect(scrubbed).not.toBe(error);
+    expect(scrubbed.details).toBeDefined();
+    const details = scrubbed.details as Record<string, unknown>;
+    expect(details.retryAfterMs).toBe(250);
+    expect(details.count).toBe(7);
+    expect(JSON.stringify(details.nested)).not.toContain(secret);
+    expect(JSON.stringify(details.list)).not.toContain(secret);
+    expect(JSON.stringify(details.deep)).not.toContain(secret);
+    expect((details.list as unknown[]).includes("untouched")).toBe(true);
+    // The original error details were not mutated.
+    expect(JSON.stringify(error.details)).toContain(secret);
+  });
+
+  it("keeps the original details instance when no string changed", () => {
+    const details = { note: "nothing secret here", retryAfterMs: 100 };
+    const error = new KubikError(
+      429,
+      "rate_limited",
+      "slow down",
+      true,
+      details,
+    );
+    const scrubbed = scrubKubikError(error, [secret]);
+    // Message unchanged and details unchanged: same instance returned.
+    expect(scrubbed).toBe(error);
   });
 });

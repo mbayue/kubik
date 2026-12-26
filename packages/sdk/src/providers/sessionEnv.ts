@@ -34,8 +34,14 @@ export const SESSION_SECRET_NAMES_FILE = "/tmp/.kubik/secret-names.json";
 /** Timeout for the short guest shell commands that manage env files. */
 const SESSION_ENV_EXEC_TIMEOUT_SECONDS = 30;
 
-/** Read cap for guest env files, twice the maximum payload size. */
-const SESSION_ENV_READ_CAP_BYTES = MAX_SESSION_ENV_BYTES * 2;
+/**
+ * Read cap for guest env files. Seven times the maximum payload size: the
+ * guest rendering of a legal 64 KiB payload can reach 4x bytes in `env.sh`
+ * (100% single quotes become `'\''`) and 6x bytes in the per-command JSON
+ * file (control characters become `\u00xx`), so `readFile` never overflows
+ * and silently disables secret recovery.
+ */
+const SESSION_ENV_READ_CAP_BYTES = MAX_SESSION_ENV_BYTES * 7;
 
 /** A validated string map of environment variable names to values. */
 export type EnvRecord = Record<string, string>;
@@ -75,6 +81,11 @@ const RESERVED_ENV_NAMES: ReadonlySet<string> = new Set([
   "GLOBIGNORE",
   "FPATH",
   "ZDOTDIR",
+  // Prototype-pollution hazards: matched by the name pattern, but assigning
+  // them through a plain record would invoke setters or drop the key.
+  "__proto__",
+  "constructor",
+  "prototype",
 ]);
 
 /** Reserved name prefixes covering loader overrides and Kubik internals. */
@@ -107,6 +118,15 @@ function validateEnvRecord(
       message: `"${label}" must be a plain object mapping variable names to string values`,
     };
   }
+  // Strictly plain objects only: class instances (Date, Map, RegExp, ...) are
+  // rejected even when their own enumerable entries look acceptable.
+  const proto = Object.getPrototypeOf(input);
+  if (proto !== Object.prototype && proto !== null) {
+    return {
+      ok: false,
+      message: `"${label}" must be a plain object mapping variable names to string values`,
+    };
+  }
   const record: EnvRecord = {};
   for (const [name, value] of Object.entries(input)) {
     if (!ENV_NAME_PATTERN.test(name)) {
@@ -133,7 +153,14 @@ function validateEnvRecord(
         message: `${label} variable "${name}" must not contain NUL bytes`,
       };
     }
-    record[name] = value;
+    // defineProperty never invokes inherited setters, so a reserved-looking
+    // name can never mutate a prototype or be silently dropped.
+    Object.defineProperty(record, name, {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
   }
   return { ok: true, value: record };
 }
@@ -405,9 +432,31 @@ export function detachedCommandSecretsFile(commandId: string): string {
 }
 
 /**
+ * Runs one guest shell command managing the env files and throws unless it
+ * exits `0`, so a silently failed `mkdir`/`chmod` can never leave the secret
+ * files world-readable. Messages describe the failed step and its exit code
+ * only; they never contain secret values.
+ */
+async function execGuestCommand(
+  handle: SessionSandboxHandle,
+  command: string,
+  step: string,
+): Promise<void> {
+  const result = await handle.exec(command, {
+    timeoutSeconds: SESSION_ENV_EXEC_TIMEOUT_SECONDS,
+  });
+  if (result.exitCode !== 0) {
+    throw new Error(`${step} failed with exit code ${result.exitCode}`);
+  }
+}
+
+/**
  * Writes the session env files into the guest sandbox: `0700` directory,
  * `0600` `env.sh` with every variable, and `0600` `secret-names.json` listing
- * only the secret names. No-op when the payload has no variables.
+ * only the secret names. The `0700` directory permission is re-applied after
+ * the writes because adapters whose `writeFile` creates parent folders with
+ * `0755` (Daytona) would otherwise leave `/tmp/.kubik` world-readable. No-op
+ * when the payload has no variables.
  */
 export async function writeSessionEnvToSandbox(
   handle: SessionSandboxHandle,
@@ -416,9 +465,10 @@ export async function writeSessionEnvToSandbox(
   if (payload.envNames.length === 0 && payload.secretNames.length === 0) {
     return;
   }
-  await handle.exec(
+  await execGuestCommand(
+    handle,
     `mkdir -p '${SESSION_ENV_DIR}' && chmod 700 '${SESSION_ENV_DIR}'`,
-    { timeoutSeconds: SESSION_ENV_EXEC_TIMEOUT_SECONDS },
+    "Creating the session env directory",
   );
   const allEntries: EnvRecord = {
     ...(payload.env ?? {}),
@@ -436,16 +486,22 @@ export async function writeSessionEnvToSandbox(
     );
     chmodTargets.push(SESSION_SECRET_NAMES_FILE);
   }
-  await handle.exec(
-    `chmod 600 ${chmodTargets.map((path) => `'${path}'`).join(" ")}`,
-    { timeoutSeconds: SESSION_ENV_EXEC_TIMEOUT_SECONDS },
+  await execGuestCommand(
+    handle,
+    `chmod 700 '${SESSION_ENV_DIR}' && chmod 600 ${chmodTargets
+      .map((path) => `'${path}'`)
+      .join(" ")}`,
+    "Restricting session env file permissions",
   );
 }
 
 /**
  * Writes per-command secrets for a detached command to
  * `/tmp/.kubik/cmd-<safe>.secrets.json` (`0600` inside the `0700` directory)
- * so later polls can recover the values in memory for stream redaction.
+ * so later polls can recover the values in memory for stream redaction. The
+ * directory permission is re-applied after the write because adapters whose
+ * `writeFile` creates parent folders with `0755` (Daytona) would otherwise
+ * leave `/tmp/.kubik` world-readable.
  */
 export async function writeDetachedCommandSecretsToSandbox(
   handle: SessionSandboxHandle,
@@ -455,15 +511,18 @@ export async function writeDetachedCommandSecretsToSandbox(
   if (Object.keys(secrets).length === 0) {
     return;
   }
-  await handle.exec(
+  await execGuestCommand(
+    handle,
     `mkdir -p '${SESSION_ENV_DIR}' && chmod 700 '${SESSION_ENV_DIR}'`,
-    { timeoutSeconds: SESSION_ENV_EXEC_TIMEOUT_SECONDS },
+    "Creating the session env directory",
   );
   const file = detachedCommandSecretsFile(commandId);
   await handle.writeFile(file, utf8Encoder.encode(JSON.stringify(secrets)));
-  await handle.exec(`chmod 600 '${file}'`, {
-    timeoutSeconds: SESSION_ENV_EXEC_TIMEOUT_SECONDS,
-  });
+  await execGuestCommand(
+    handle,
+    `chmod 700 '${SESSION_ENV_DIR}' && chmod 600 '${file}'`,
+    "Restricting detached command secrets file permissions",
+  );
 }
 
 /** Best-effort removal of a detached command's secrets file; errors are swallowed. */
@@ -547,8 +606,50 @@ export async function recoverSessionSecrets(
 }
 
 /**
- * Returns a copy of `error` whose message is scrubbed of every known secret
- * value, or the same error instance when nothing changed.
+ * Returns a copy of `value` with every string inside it (at any nesting depth
+ * of plain objects and arrays) scrubbed of the given secret values. Objects
+ * are rebuilt with `Object.defineProperty` so inherited setters can never drop
+ * keys or mutate prototypes. The original value is returned when no string
+ * changed.
+ */
+export function scrubSecretStrings(
+  value: unknown,
+  extraSecrets: readonly string[],
+): unknown {
+  if (typeof value === "string") {
+    return redactStreamText(value, { extraSecrets });
+  }
+  if (Array.isArray(value)) {
+    let changed = false;
+    const scrubbed = value.map((item) => {
+      const next = scrubSecretStrings(item, extraSecrets);
+      changed = changed || next !== item;
+      return next;
+    });
+    return changed ? scrubbed : value;
+  }
+  if (typeof value === "object" && value !== null) {
+    let changed = false;
+    const scrubbed: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value)) {
+      const next = scrubSecretStrings(item, extraSecrets);
+      changed = changed || next !== item;
+      Object.defineProperty(scrubbed, key, {
+        value: next,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    }
+    return changed ? scrubbed : value;
+  }
+  return value;
+}
+
+/**
+ * Returns a copy of `error` whose message and every string inside
+ * `error.details` are scrubbed of every known secret value, or the same error
+ * instance when nothing changed.
  */
 export function scrubKubikError(
   error: KubikError,
@@ -558,7 +659,14 @@ export function scrubKubikError(
     return error;
   }
   const scrubbed = redactStreamText(error.message, { extraSecrets });
-  if (scrubbed === error.message) {
+  const scrubbedDetails =
+    error.details === undefined
+      ? undefined
+      : (scrubSecretStrings(error.details, extraSecrets) as Record<
+          string,
+          unknown
+        >);
+  if (scrubbed === error.message && scrubbedDetails === error.details) {
     return error;
   }
   return new KubikError(
@@ -566,6 +674,6 @@ export function scrubKubikError(
     error.code,
     scrubbed,
     error.retryable,
-    error.details,
+    scrubbedDetails,
   );
 }

@@ -803,12 +803,17 @@ async function executeExecInSession(
     credentials?: ProviderCredentials;
     env?: EnvRecord;
     secrets?: EnvRecord;
-    envNames?: string[];
-    secretNames?: string[];
   },
 ): Promise<SessionExecActionResult> {
   const creds = toProviderCredentials(args.credentials);
-  const perCommandSecretValues = envSecretValues(args.secrets);
+  // Defense in depth: HTTP validates before planning, and a direct internal
+  // call with an invalid or mismatched payload must fail before any command
+  // row exists. Names always come from the validated payload (ADR-0012).
+  const envPayload = parseSessionEnvPayload(args.env, args.secrets);
+  if (!envPayload.ok) {
+    throw new ConvexError({ code: "bad_request", message: envPayload.message });
+  }
+  const perCommandSecretValues = envSecretValues(envPayload.value.secrets);
   // BYOK credentials plus this command's secret values; Session secret values
   // recovered from the guest join once the handle connects (ADR-0012).
   let attemptSecrets: string[] = [
@@ -847,11 +852,11 @@ async function executeExecInSession(
       command: args.command,
       runtime: args.runtime,
       cwd: args.cwd,
-      ...(args.envNames && args.envNames.length > 0
-        ? { envNames: args.envNames }
+      ...(envPayload.value.envNames.length > 0
+        ? { envNames: envPayload.value.envNames }
         : {}),
-      ...(args.secretNames && args.secretNames.length > 0
-        ? { secretNames: args.secretNames }
+      ...(envPayload.value.secretNames.length > 0
+        ? { secretNames: envPayload.value.secretNames }
         : {}),
     },
   );
@@ -896,8 +901,8 @@ async function executeExecInSession(
       loadSessionEnv: Boolean(
         session.envNames?.length || session.secretNames?.length,
       ),
-      env: args.env,
-      secrets: args.secrets,
+      env: envPayload.value.env,
+      secrets: envPayload.value.secrets,
     });
     const result = await handle.exec(wrappedCommand, {
       timeoutSeconds: boundedTimeout,
@@ -1007,8 +1012,6 @@ export const execInSession = internalAction({
     credentials: v.optional(providerCredentialsArgValidator),
     env: v.optional(envRecordArgValidator),
     secrets: v.optional(envRecordArgValidator),
-    envNames: v.optional(v.array(v.string())),
-    secretNames: v.optional(v.array(v.string())),
   },
   returns: v.object({
     commandId: v.id("sessionCommands"),
@@ -1031,8 +1034,6 @@ export const execInSession = internalAction({
       credentials: toProviderCredentials(args.credentials),
       env: args.env,
       secrets: args.secrets,
-      envNames: args.envNames,
-      secretNames: args.secretNames,
     });
   },
 });
@@ -1050,13 +1051,18 @@ async function executeStartDetachedCommand(
     skipBackgroundPoller?: boolean;
     env?: EnvRecord;
     secrets?: EnvRecord;
-    envNames?: string[];
-    secretNames?: string[];
     envHash?: string;
   },
 ): Promise<StartDetachedResult> {
   const creds = toProviderCredentials(args.credentials);
-  const perCommandSecretValues = envSecretValues(args.secrets);
+  // Defense in depth: HTTP validates before planning, and a direct internal
+  // call with an invalid or mismatched payload must fail before any command
+  // row exists. Names always come from the validated payload (ADR-0012).
+  const envPayload = parseSessionEnvPayload(args.env, args.secrets);
+  if (!envPayload.ok) {
+    throw new ConvexError({ code: "bad_request", message: envPayload.message });
+  }
+  const perCommandSecretValues = envSecretValues(envPayload.value.secrets);
   const redact = (value: string) =>
     redactByokSecrets(
       redactStreamText(value, { extraSecrets: perCommandSecretValues }),
@@ -1086,11 +1092,11 @@ async function executeStartDetachedCommand(
       command: args.command,
       runtime: args.runtime,
       cwd: args.cwd,
-      ...(args.envNames && args.envNames.length > 0
-        ? { envNames: args.envNames }
+      ...(envPayload.value.envNames.length > 0
+        ? { envNames: envPayload.value.envNames }
         : {}),
-      ...(args.secretNames && args.secretNames.length > 0
-        ? { secretNames: args.secretNames }
+      ...(envPayload.value.secretNames.length > 0
+        ? { secretNames: envPayload.value.secretNames }
         : {}),
       ...(args.envHash ? { envHash: args.envHash } : {}),
     },
@@ -1107,6 +1113,9 @@ async function executeStartDetachedCommand(
 
   const providerId = session.selectedProvider;
   let handle: SessionSandboxHandle | null = null;
+  // Set before the guest write so a partial write (chmod step failing after
+  // the file landed) is also cleaned up on error.
+  let wroteCommandSecrets = false;
 
   try {
     if (!session.sandboxRef) {
@@ -1129,17 +1138,18 @@ async function executeStartDetachedCommand(
     handle = await adapter.connectSessionSandbox(session.sandboxRef, creds);
     // Per-command secrets land in the guest before the command starts so later
     // poll ticks can recover them in memory for redaction (ADR-0012).
+    wroteCommandSecrets = envPayload.value.secretNames.length > 0;
     await writeDetachedCommandSecretsToSandbox(
       handle,
       String(started.commandId),
-      args.secrets ?? {},
+      envPayload.value.secrets ?? {},
     );
     const wrappedCommand = wrapCommandWithEnv(args.command, {
       loadSessionEnv: Boolean(
         session.envNames?.length || session.secretNames?.length,
       ),
-      env: args.env,
-      secrets: args.secrets,
+      env: envPayload.value.env,
+      secrets: envPayload.value.secrets,
     });
     const launch = await handle.startDetached(wrappedCommand, {
       cwd: args.cwd,
@@ -1179,6 +1189,11 @@ async function executeStartDetachedCommand(
     };
   } catch (error) {
     if (error instanceof ConvexError) throw error;
+    // The per-command secrets file must not outlive a failed launch: remove
+    // it before the command row is marked failed (ADR-0012).
+    if (wroteCommandSecrets && handle) {
+      await cleanupDetachedCommandSecrets(handle, String(started.commandId));
+    }
     const failureClass =
       error instanceof ProviderAdapterError ? error.failureClass : "infra";
     const message = redact(
@@ -1220,8 +1235,6 @@ export const startDetachedCommand = internalAction({
     skipBackgroundPoller: v.optional(v.boolean()),
     env: v.optional(envRecordArgValidator),
     secrets: v.optional(envRecordArgValidator),
-    envNames: v.optional(v.array(v.string())),
-    secretNames: v.optional(v.array(v.string())),
     envHash: v.optional(v.string()),
   },
   returns: v.object({
@@ -1242,8 +1255,6 @@ export const startDetachedCommand = internalAction({
       skipBackgroundPoller: args.skipBackgroundPoller,
       env: args.env,
       secrets: args.secrets,
-      envNames: args.envNames,
-      secretNames: args.secretNames,
       envHash: args.envHash,
     });
   },
@@ -1305,6 +1316,27 @@ export const pollSessionCommand = internalAction({
 
     try {
       if (!session.sandboxRef || !command.remoteCommandRef) {
+        // A startDetached failure can leave this command's guest secrets file
+        // behind with no remote ref ever recorded: connect best-effort and
+        // remove it before marking the command lost (ADR-0012).
+        if (
+          session.sandboxRef &&
+          !command.remoteCommandRef &&
+          commandHasSecrets
+        ) {
+          try {
+            const adapter = getNodeProviderAdapter(providerId);
+            if (typeof adapter.connectSessionSandbox === "function") {
+              handle = await adapter.connectSessionSandbox(
+                session.sandboxRef,
+                creds,
+              );
+              await cleanupCommandSecrets();
+            }
+          } catch {
+            // Best-effort cleanup only; the handle is disposed in finally.
+          }
+        }
         await ctx.runMutation(internal.sessions.internalApplyCommandPoll, {
           sessionId: args.sessionId,
           commandId: args.commandId,

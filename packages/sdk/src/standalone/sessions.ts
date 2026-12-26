@@ -559,6 +559,7 @@ export function createStandaloneSessionsNamespace(
           stored.commandRedactors.set(cmdInfo._id, {
             stdout: createStreamRedactor({ extraSecrets }),
             stderr: createStreamRedactor({ extraSecrets }),
+            secrets: extraSecrets,
           });
         }
         try {
@@ -618,7 +619,21 @@ export function createStandaloneSessionsNamespace(
           if (opts?.signal?.aborted || isAbortError(error)) {
             throw createAbortError();
           }
-          throw toKubikError(error);
+          // A failed poll must not lose held-back output: flush the redactor
+          // tails into the logs, then scrub the error with the same secret
+          // values before it reaches the caller (ADR-0012).
+          const redaction = stored.commandRedactors.get(cmdInfo._id);
+          if (redaction) {
+            const stdoutTail = redaction.stdout.flush();
+            const stderrTail = redaction.stderr.flush();
+            if (stdoutTail) {
+              appendSessionLog(stored, "stdout", stdoutTail, cmdInfo._id);
+            }
+            if (stderrTail) {
+              appendSessionLog(stored, "stderr", stderrTail, cmdInfo._id);
+            }
+          }
+          throw scrubKubikError(toKubikError(error), redaction?.secrets ?? []);
         }
       }
 
