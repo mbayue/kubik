@@ -48,14 +48,6 @@ export function redactByokSecrets(
   return redactBackendText(text, creds);
 }
 
-/**
- * BYOK credentials plus shared server secrets, seeding the per-attempt stream
- * redactors that scrub Provider output before it reaches `runLogs`.
- */
-function collectExecutorSecrets(credentials?: ProviderCredentials): string[] {
-  return collectSecrets(credentials);
-}
-
 export { raceCreateWithDeadline };
 
 async function createWithOptionalDeadline(
@@ -237,7 +229,7 @@ export async function executeRunCandidates(
 
       // Separate cross-chunk redactors per attempt and stream: a secret split
       // across consecutive chunks or ANSI-obfuscated never reaches `runLogs`.
-      const attemptSecrets = collectExecutorSecrets(args.credentials);
+      const attemptSecrets = collectSecrets(args.credentials);
       const stdoutRedactor = createStreamRedactor({
         extraSecrets: attemptSecrets,
       });

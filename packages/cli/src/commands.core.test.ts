@@ -645,6 +645,114 @@ describe("run command", () => {
     expect(jsonIo.stderrText()).toBe("");
   });
 
+  it("keeps JSONL log seq non-decreasing across interleaved streams while still redacting split secrets", async () => {
+    const LEAK_ENV = { KUBIK_API_KEY: "zq_PlainValueSecret42" };
+    const detail = makeRunDetail({
+      logs: [
+        {
+          _id: "log_i1",
+          _creationTime: 1,
+          runId: "run_1",
+          attemptId: "att_1",
+          seq: 1,
+          stream: "stdout",
+          text: `auth key ${LEAK_ENV.KUBIK_API_KEY.slice(0, 12)}`,
+          ts: 1,
+        },
+        {
+          _id: "log_i2",
+          _creationTime: 2,
+          runId: "run_1",
+          attemptId: "att_1",
+          seq: 2,
+          stream: "stdout",
+          text: `${LEAK_ENV.KUBIK_API_KEY.slice(12)} plain tail\n`,
+          ts: 2,
+        },
+        {
+          _id: "log_i3",
+          _creationTime: 3,
+          runId: "run_1",
+          attemptId: "att_1",
+          seq: 3,
+          stream: "stderr",
+          text: "warn\n",
+          ts: 3,
+        },
+        {
+          _id: "log_i4",
+          _creationTime: 4,
+          runId: "run_1",
+          attemptId: "att_1",
+          seq: 4,
+          stream: "stdout",
+          text: "after\n",
+          ts: 4,
+        },
+        {
+          _id: "log_i5",
+          _creationTime: 5,
+          runId: "run_1",
+          attemptId: "att_1",
+          seq: 5,
+          stream: "system",
+          text: "system note\n",
+          ts: 5,
+        },
+        {
+          _id: "log_i6",
+          _creationTime: 6,
+          runId: "run_1",
+          attemptId: "att_1",
+          seq: 6,
+          stream: "stdout",
+          text: "final\n",
+          ts: 6,
+        },
+      ],
+      nextAfterSeq: 6,
+    });
+    const io = makeMockCliIo(LEAK_ENV);
+    const { deps } = remoteDeps({ getRun: async () => detail });
+    expect(await runCli(["--json", "run", "echo", "hi"], io, deps)).toBe(0);
+
+    const records = parseJsonLines(io.stdoutText()) as Array<
+      Record<string, unknown>
+    >;
+    expect(records.map((record) => record.type)).toEqual([
+      "started",
+      "log",
+      "log",
+      "log",
+      "log",
+      "log",
+      "summary",
+    ]);
+    const logRecords = records.filter((record) => record.type === "log");
+    const seqs = logRecords.map((record) => record.seq as number);
+    expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+    for (let index = 1; index < seqs.length; index += 1) {
+      expect(seqs[index]).toBeGreaterThanOrEqual(seqs[index - 1]);
+    }
+    // Consecutive stdout chunks stay merged, so the split secret is scrubbed and the
+    // flushed tail keeps the first chunk's seq.
+    expect(logRecords[0]).toMatchObject({
+      seq: 1,
+      stream: "stdout",
+      chunk: "auth key [REDACTED] plain tail\n",
+    });
+    expect(logRecords[1]).toMatchObject({ seq: 3, stream: "stderr" });
+    expect(logRecords[2]).toMatchObject({ seq: 4, stream: "stdout" });
+    expect(logRecords[3]).toMatchObject({
+      seq: 5,
+      stream: "system",
+      chunk: "system note\n",
+    });
+    expect(logRecords[4]).toMatchObject({ seq: 6, stream: "stdout" });
+    expect(io.stdoutText()).not.toContain(LEAK_ENV.KUBIK_API_KEY);
+    expect(io.stderrText()).toBe("");
+  });
+
   it("returns the sandbox exit code when the Run succeeded", async () => {
     const io = makeMockCliIo(REMOTE_ENV);
     const detail = makeRunDetail({

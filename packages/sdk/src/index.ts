@@ -146,6 +146,7 @@ export {
 export type { ProviderEnv } from "./providers/env.js";
 export {
   createStreamRedactor,
+  redactStreamText,
   stripAnsiSequences,
   type StreamRedactor,
   type StreamRedactorOptions,

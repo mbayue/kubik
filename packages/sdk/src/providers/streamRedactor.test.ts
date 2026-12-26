@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   createStreamRedactor,
   DEFAULT_STREAM_REDACTOR_MAX_HOLDBACK_BYTES,
+  redactStreamText,
   stripAnsiSequences,
   type StreamRedactorOptions,
 } from "./streamRedactor.js";
@@ -458,6 +459,117 @@ describe("createStreamRedactor ANSI interleaved secrets", () => {
   });
 });
 
+describe("createStreamRedactor non-prefixed extra secrets", () => {
+  const SECRET = "workspace-Q7X2mZ9pLk4T";
+
+  /**
+   * Pads the secret so a single push puts the emit cut at a different offset inside
+   * it for every `offset`, which is what a prefix-only pattern scan would miss.
+   */
+  function paddedText(offset: number, obfuscate: boolean): string {
+    const body = obfuscate
+      ? `${SECRET.slice(0, 6)}\x1b[31m${SECRET.slice(6, 14)}\x1b[0m${SECRET.slice(14)}`
+      : SECRET;
+    return `${"p".repeat(offset)}${body}${"t".repeat(139 + (offset % 23))}\n`;
+  }
+
+  it("never splits the secret on a single push at any padding offset", () => {
+    for (let offset = 0; offset <= 100; offset += 1) {
+      for (const obfuscate of [false, true]) {
+        const out = stream([paddedText(offset, obfuscate)], {
+          extraSecrets: [SECRET],
+        });
+        expect(out, `offset ${offset} ansi ${obfuscate}`).not.toContain(SECRET);
+        expect(out, `offset ${offset} ansi ${obfuscate}`).toContain(
+          "[REDACTED]",
+        );
+      }
+    }
+  });
+
+  it("never splits the secret across streamed chunks at any padding offset", () => {
+    for (let offset = 0; offset <= 100; offset += 1) {
+      for (const obfuscate of [false, true]) {
+        const text = paddedText(offset, obfuscate);
+        const start = text.indexOf(SECRET.slice(0, 8));
+        for (const cut of [start - 1, start, start + 5, start + 12]) {
+          const out = stream(slices(text, [cut, cut + 1]), {
+            extraSecrets: [SECRET],
+          });
+          expect(out, `offset ${offset} cut ${cut}`).not.toContain(SECRET);
+        }
+      }
+    }
+  });
+
+  it("keeps the flushed secret out of the output when the buffer ends mid secret", () => {
+    const redactor = createStreamRedactor({ extraSecrets: [SECRET] });
+    let out = redactor.push(`${"p".repeat(200)}${SECRET.slice(0, 9)}`);
+    out += redactor.push(SECRET.slice(9));
+    out += redactor.flush();
+    expect(out).not.toContain(SECRET);
+    expect(out).toContain("[REDACTED]");
+  });
+
+  it("fail closes a secret when the caller cap is smaller than the secret", () => {
+    const capped = "workspace-1234567890abcd";
+    expect(capped).toHaveLength(24);
+    const out = stream([`value ${capped} tail`], {
+      extraSecrets: [capped],
+      maxHoldbackBytes: 8,
+    });
+    expect(out).not.toContain(capped);
+    // The window never shrinks below the secret length, so no suffix char leaks.
+    expect(out).not.toContain(capped.slice(1));
+    expect(out).toContain("[REDACTED]");
+  });
+});
+
+describe("createStreamRedactor oversized token runs", () => {
+  it("fails closed on a 78 KB token run and never leaks the remaining tail", () => {
+    const key = `kbk_${"A".repeat(78_000)}`;
+    const redactor = createStreamRedactor();
+    let out = redactor.push(`KUBIK_KEY=${key.slice(0, 40_000)}`);
+    out += redactor.push(key.slice(40_000, 66_000));
+    out += redactor.push(`${key.slice(66_000)}\nplain tail\n`);
+    out += redactor.flush();
+
+    expect(out).toContain("[REDACTED]");
+    expect(out).not.toContain("A".repeat(16));
+    expect(out).toBe("KUBIK_KEY=[REDACTED]\nplain tail\n");
+  });
+
+  it("does not hold back a long DNS shaped plain text run", () => {
+    const text = `12-${"b".repeat(70_000)}`;
+    const out = stream([text]);
+    expect(out).toBe(text);
+    expect(out).not.toContain("[REDACTED]");
+  });
+});
+
+describe("redactStreamText", () => {
+  it("keeps ANSI colours when the text carries no secret", () => {
+    const text = "plain \x1b[31mred\x1b[0m text";
+    expect(redactStreamText(text)).toBe(text);
+  });
+
+  it("redacts a secret hidden behind escape codes", () => {
+    const out = redactStreamText("\x1b[31mdtn_\x1b[0msecret123456 tail");
+    expect(out).not.toContain("dtn_secret123456");
+    expect(out).not.toContain("secret123456");
+    expect(out).toContain("[REDACTED]");
+  });
+
+  it("scrubs explicit secrets and returns secret free text byte identical", () => {
+    const secret = "workspace-Q7X2mZ9pLk4T";
+    expect(redactStreamText(`k=${secret}`, { extraSecrets: [secret] })).toBe(
+      "k=[REDACTED]",
+    );
+    expect(redactStreamText(PLAIN_TEXT)).toBe(PLAIN_TEXT);
+    expect(redactStreamText("")).toBe("");
+  });
+});
+
 describe("createStreamRedactor fail closed holdback", () => {
   it("replaces an oversized trailing run with the redaction marker", () => {
     const token = "B".repeat(400);
@@ -478,8 +590,10 @@ describe("createStreamRedactor fail closed holdback", () => {
   it("keeps streaming normally after a fail closed reset", () => {
     const redactor = createStreamRedactor({ maxHoldbackBytes: 128 });
     expect(redactor.push(`Bearer ${"D".repeat(400)}`)).toBe("[REDACTED]");
+    // The dropped run may still be growing, so leading token characters in the next
+    // chunk belong to it and are swallowed until a delimiter proves the run ended.
     expect(redactor.push("plain tail\n")).toBe("");
-    expect(redactor.flush()).toBe("plain tail\n");
+    expect(redactor.flush()).toBe(" tail\n");
   });
 
   it("keeps short plain output intact under a small ceiling", () => {
@@ -616,6 +730,98 @@ describe("createStreamRedactor deterministic fuzz", () => {
         if (needle.length >= 8 && out.includes(needle)) {
           failures.push(
             `case ${caseIndex}: leaked ${JSON.stringify(needle)} (${kind}/${encoding})`,
+          );
+          break;
+        }
+      }
+      if (failures.length > 5) {
+        break;
+      }
+    }
+
+    const elapsedMs = performance.now() - started;
+    expect(failures).toEqual([]);
+    expect(elapsedMs).toBeLessThan(2_000);
+  });
+
+  it("never leaks a non-prefixed extra secret across 2,000 seeded cases", () => {
+    const failures: string[] = [];
+    const started = performance.now();
+    const SECRET_ALPHABET =
+      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.";
+
+    for (let caseIndex = 0; caseIndex < CASE_COUNT; caseIndex += 1) {
+      const random = mulberry32(0xc0ffee ^ caseIndex);
+      const pick = (items: readonly string[]): string =>
+        items[Math.floor(random() * items.length)];
+      const int = (max: number): number => Math.floor(random() * max);
+
+      let body = "";
+      const bodyLength = 20 + int(11);
+      for (let index = 0; index < bodyLength; index += 1) {
+        body += SECRET_ALPHABET[int(SECRET_ALPHABET.length)];
+      }
+      const secret = `owner-${body}`;
+
+      const encoding = pick([
+        "raw",
+        "uri",
+        "json",
+        "base64-0",
+        "base64-1",
+        "base64-2",
+      ]);
+      let payload = secret;
+      if (encoding === "uri") {
+        payload = encodeURIComponent(secret);
+      } else if (encoding === "json") {
+        payload = JSON.stringify(secret).slice(1, -1);
+      } else if (encoding.startsWith("base64-")) {
+        payload = base64Payload(secret, Number(encoding.slice(7)));
+      }
+
+      let text = "";
+      for (let index = 0; index < int(3); index += 1) {
+        text += pick(FILLERS);
+      }
+      if (random() < 0.4) {
+        text += pick(ANSI_SAMPLES);
+      }
+      if (random() < 0.5 && payload.length > 4) {
+        const cut = 1 + int(payload.length - 2);
+        payload =
+          payload.slice(0, cut) + pick(ANSI_SAMPLES) + payload.slice(cut);
+      }
+      text += payload;
+      for (let index = 0; index < int(3); index += 1) {
+        text += pick(FILLERS);
+      }
+
+      const cuts = new Set<number>();
+      const cutCount = 1 + int(6);
+      for (let index = 0; index < cutCount; index += 1) {
+        cuts.add(1 + int(Math.max(1, text.length - 1)));
+      }
+      const chunks = slices(
+        text,
+        [...cuts].sort((a, b) => a - b),
+      );
+      const out = stream(chunks, { extraSecrets: [secret] });
+
+      if (!out.includes("[REDACTED]")) {
+        failures.push(`case ${caseIndex}: no redaction marker (${encoding})`);
+        continue;
+      }
+      const forbidden = new Set<string>([
+        secret,
+        encodeURIComponent(secret),
+        JSON.stringify(secret).slice(1, -1),
+        ...encodedCores(secret),
+      ]);
+      for (const needle of forbidden) {
+        if (needle.length >= 8 && out.includes(needle)) {
+          failures.push(
+            `case ${caseIndex}: leaked ${JSON.stringify(needle)} (${encoding})`,
           );
           break;
         }

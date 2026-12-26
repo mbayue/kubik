@@ -25,7 +25,7 @@ import {
 } from "../providers/adapter.js";
 import { assertSafeSandboxPath } from "../providers/archive.js";
 import { raceCreateWithDeadline } from "../providers/deadline.js";
-import { createStreamRedactor } from "../providers/streamRedactor.js";
+import { redactStreamText } from "../providers/streamRedactor.js";
 import {
   computeRoutePreview,
   findCapabilitiesUnsupported,
@@ -204,16 +204,6 @@ function appendSessionLog(
   if (stored.logs.length > MAX_STORED_LOGS) {
     stored.logs.shift();
   }
-}
-
-/**
- * Scrubs one complete stdout/stderr text through a fresh stream redactor, so
- * ANSI-obfuscated or token-shaped secrets and BYOK or env credential values
- * never reach session logs or exec results while plain output survives intact.
- */
-function redactSessionStreamText(text: string, secrets: string[]): string {
-  const redactor = createStreamRedactor({ extraSecrets: secrets });
-  return redactor.push(text) + redactor.flush();
 }
 
 export function hasExplicitByokInput(byok?: SessionByokCredentials): boolean {
@@ -804,14 +794,19 @@ export function createStandaloneSessionsNamespace(
             timeoutSeconds,
             cwd: opts.cwd,
           });
-          // Separate stdout/stderr stream redactors, flushed before the result
-          // is persisted or returned.
+          // A single pass over each completed stream: no emit cut means no secret
+          // can be split by a chunk boundary, and plain ANSI colours survive when
+          // the text carries no secret.
           const attemptSecrets = collectStandaloneSecrets(
             stored.byok ?? state.credentials,
             state.env,
           );
-          const stdout = redactSessionStreamText(res.stdout, attemptSecrets);
-          const stderr = redactSessionStreamText(res.stderr, attemptSecrets);
+          const stdout = redactStreamText(res.stdout, {
+            extraSecrets: attemptSecrets,
+          });
+          const stderr = redactStreamText(res.stderr, {
+            extraSecrets: attemptSecrets,
+          });
           if (stdout) {
             appendSessionLog(stored, "stdout", stdout, cmdId);
           }

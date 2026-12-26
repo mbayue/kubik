@@ -944,14 +944,14 @@ describe("kubik session start and cmd", () => {
     const records = parseJsonLines(io.stdoutText()) as Array<
       Record<string, unknown>
     >;
-    // Stream redaction holds short chunks back, so the three stream chunks are
-    // emitted as one merged stdout tail plus one stderr tail before the summary.
-    expect(records).toHaveLength(3);
+    // Switching streams flushes the previous stream, so JSONL chunk order follows
+    // the observed interleaving instead of merging every stdout chunk at the end.
+    expect(records).toHaveLength(4);
     expect(records[0]).toMatchObject({
       type: "log",
       commandId: "cmd_wait",
       stream: "stdout",
-      chunk: "a\nc\n",
+      chunk: "a\n",
     });
     expect(records[1]).toMatchObject({
       type: "log",
@@ -959,7 +959,13 @@ describe("kubik session start and cmd", () => {
       stream: "stderr",
       chunk: "b\n",
     });
-    const summary = records[2] as { type: string; [key: string]: unknown };
+    expect(records[2]).toMatchObject({
+      type: "log",
+      commandId: "cmd_wait",
+      stream: "stdout",
+      chunk: "c\n",
+    });
+    const summary = records[3] as { type: string; [key: string]: unknown };
     expect(summary.type).toBe("summary");
     expect(summary).toMatchObject({
       ok: true,

@@ -6,6 +6,9 @@
  * a bounded, unambiguous suffix across calls, strips ANSI escapes statefully, and
  * scrubs with the same patterns as `packages/mcp/src/redact.ts`.
  *
+ * `redactStreamText` is the single-pass entry point for text that is already complete
+ * (a finished `ExecResult`, a stored log line), so no emit cut is needed at all.
+ *
  * Zero runtime dependencies: only standard JS and Web APIs (`TextEncoder`), so it runs
  * unchanged in Node, Convex V8, Workers, and browsers.
  */
@@ -47,6 +50,8 @@ const MATCH_SCAN_PATTERNS: readonly RegExp[] = [
 /**
  * Runs that reach the end of the buffer and can still grow, with the optional
  * one-character context in group 1 so the run start stays outside the emitted prefix.
+ * The preview host label is capped at 63 chars (RFC 1035) so a long DNS-shaped plain
+ * text run cannot pin the whole buffer inside the holdback window.
  */
 const ACTIVE_TAIL_PATTERNS: readonly RegExp[] = [
   /(^|[^A-Za-z0-9])[Bb]earer\s+[A-Za-z0-9._~+/=-]*$/,
@@ -54,7 +59,8 @@ const ACTIVE_TAIL_PATTERNS: readonly RegExp[] = [
   /(^|[^A-Za-z0-9])(?:lx|tk)_[A-Za-z0-9]*$/,
   /(^|[^A-Za-z0-9-])x-[a-z0-9-]*-preview-token(?:\s*[:=]\s*[^\s,;"'}]*)?$/i,
   /(^|[^A-Za-z0-9_])(?:bl_preview_token|_token)=[^&#\s"']*$/,
-  /(^|[^0-9A-Za-z])\d{2,}-[A-Za-z0-9_.-]*$/,
+  /(^|[^0-9A-Za-z])\d+-[A-Za-z0-9_-]{1,63}(?:\.[A-Za-z0-9.-]{0,40})?$/,
+  /(^|[^0-9A-Za-z])\d+-[A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]{1,40}){1,4}$/,
   /(^|[{,\s])"(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken|bl_preview_token|_token|x-[a-z0-9-]*-preview-token)"\s*:\s*"(?:\\.|[^"\\])*$/i,
   /(^|[^A-Za-z0-9])(?:api[-_]?key|token|secret|authorization|ownerSecret)=[^&\s"']*$/i,
 ];
@@ -78,10 +84,20 @@ const MIN_DERIVED_VARIANT_CHARS = 8;
 const MAX_ANSI_CARRY_CHARS = 1024;
 
 /** Bound on repeated holdback extension so a pathological buffer cannot loop. */
-const MAX_CUT_PASSES = 4;
+const MAX_CUT_PASSES = 8;
 
 /** Default ceiling for text held between chunks (64 KiB). */
 export const DEFAULT_STREAM_REDACTOR_MAX_HOLDBACK_BYTES = 65_536;
+
+/**
+ * Characters that can still belong to a token run left unterminated by a fail-closed
+ * reset, so text arriving after the reset cannot leak the rest of that run verbatim.
+ */
+const TOKEN_CONTINUATION_CHARS = new Set(
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~+/=-".split(
+    "",
+  ),
+);
 
 const utf8Encoder = new TextEncoder();
 
@@ -91,7 +107,7 @@ const BASE64_ALPHABET =
 export interface StreamRedactorOptions {
   /** Caller-supplied secret values to scrub in addition to the Kubik patterns. */
   extraSecrets?: readonly string[];
-  /** Ceiling for held text; exceeding it fails closed with `[REDACTED]`. */
+  /** Ceiling for held text, measured in UTF-8 bytes; exceeding it fails closed. */
   maxHoldbackBytes?: number;
   /** Strip CSI, OSC, and short ESC sequences, including across chunk boundaries. */
   stripAnsi?: boolean;
@@ -236,8 +252,61 @@ function avoidSplitSurrogatePair(text: string, cut: number): number {
   return splitsPair ? cut - 1 : cut;
 }
 
+/**
+ * Length of the longest proper prefix of `variant` that ends exactly at `end`.
+ * A variant sitting entirely before `end` is handled by the occurrence scan, so the
+ * result is capped at `variant.length - 1`.
+ */
+function variantPrefixLengthEndingAt(
+  text: string,
+  end: number,
+  variant: string,
+): number {
+  const limit = Math.min(variant.length - 1, end);
+  let length = 0;
+  while (
+    length < limit &&
+    text.charCodeAt(end - length - 1) === variant.charCodeAt(length)
+  ) {
+    length += 1;
+  }
+  return length;
+}
+
+/**
+ * Pulls `cut` back so no explicit secret variant is split by it: neither a variant
+ * occurrence that spans `cut`, nor a proper variant prefix that ends at `cut` and
+ * could still be completed by a later chunk.
+ */
+function pullCutBeforeSecretVariants(
+  buffer: string,
+  cut: number,
+  variants: readonly string[],
+): number {
+  let next = cut;
+  for (const variant of variants) {
+    // An occurrence can only span `cut` if it starts within one variant length of it.
+    let index = buffer.indexOf(variant, Math.max(0, next - variant.length + 1));
+    while (index >= 0 && index < next) {
+      if (index + variant.length > next) {
+        next = index;
+      }
+      index = buffer.indexOf(variant, index + 1);
+    }
+    const prefixLength = variantPrefixLengthEndingAt(buffer, next, variant);
+    if (prefixLength > 0) {
+      next -= prefixLength;
+    }
+  }
+  return Math.max(next, 0);
+}
+
 /** Pulls `cut` back so it never lands inside a match or inside a still-growing run. */
-function pullCutBeforeMatch(buffer: string, cut: number): number {
+function pullCutBeforeMatch(
+  buffer: string,
+  cut: number,
+  variants: readonly string[],
+): number {
   let next = cut;
   for (const pattern of MATCH_SCAN_PATTERNS) {
     for (const match of buffer.matchAll(pattern)) {
@@ -261,22 +330,60 @@ function pullCutBeforeMatch(buffer: string, cut: number): number {
       next = start;
     }
   }
+  if (variants.length > 0) {
+    next = pullCutBeforeSecretVariants(buffer, next, variants);
+  }
   return Math.max(next, 0);
 }
 
-function resolveEmitCut(buffer: string, holdbackChars: number): number {
+function resolveEmitCut(
+  buffer: string,
+  holdbackChars: number,
+  variants: readonly string[],
+): number {
   let cut = buffer.length - holdbackChars;
   if (cut <= 0) {
     return 0;
   }
   for (let pass = 0; pass < MAX_CUT_PASSES; pass += 1) {
-    const pulled = pullCutBeforeMatch(buffer, cut);
+    const pulled = pullCutBeforeMatch(buffer, cut, variants);
     if (pulled === cut) {
       break;
     }
     cut = pulled;
   }
   return avoidSplitSurrogatePair(buffer, cut);
+}
+
+/** Reports whether `buffer` ends inside a token run that can still grow. */
+function hasActiveTokenTail(buffer: string): boolean {
+  for (const pattern of ACTIVE_TAIL_PATTERNS) {
+    if (pattern.test(buffer)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Reports whether `text` still carries any secret the redactor would scrub. */
+function containsSecretMatch(
+  text: string,
+  variants: readonly string[],
+): boolean {
+  for (const variant of variants) {
+    if (text.includes(variant)) {
+      return true;
+    }
+  }
+  for (const pattern of MATCH_SCAN_PATTERNS) {
+    pattern.lastIndex = 0;
+    const matched = pattern.test(text);
+    pattern.lastIndex = 0;
+    if (matched) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function createRedact(variants: readonly string[]): (text: string) => string {
@@ -301,6 +408,29 @@ function createRedact(variants: readonly string[]): (text: string) => string {
 }
 
 /**
+ * Redacts one complete text in a single pass, with no emit cut, so no secret can be
+ * split by a buffer boundary.
+ *
+ * Text with no detectable secret is returned unchanged, which keeps ordinary ANSI
+ * colours intact. Text that does carry a secret is scrubbed after escapes are
+ * stripped, so a secret buried inside escape codes is still caught.
+ */
+export function redactStreamText(
+  text: string,
+  options: StreamRedactorOptions = {},
+): string {
+  if (text.length === 0) {
+    return "";
+  }
+  const variants = deriveSecretVariants(options.extraSecrets);
+  const scanned = options.stripAnsi === false ? text : stripAnsiSequences(text);
+  if (!containsSecretMatch(scanned, variants)) {
+    return text;
+  }
+  return createRedact(variants)(scanned);
+}
+
+/**
  * Creates a stateful redactor for one output stream.
  *
  * `push()` returns the prefix that can no longer be part of a secret, and `flush()`
@@ -321,14 +451,18 @@ export function createStreamRedactor(
     (longest, variant) => Math.max(longest, variant.length),
     0,
   );
-  const holdbackChars = Math.min(
-    Math.max(longestVariantChars + 8, PATTERN_LOOKAHEAD_CHARS),
-    maxHoldbackBytes,
+  const holdbackChars = Math.max(
+    longestVariantChars,
+    Math.min(
+      Math.max(longestVariantChars + 8, PATTERN_LOOKAHEAD_CHARS),
+      maxHoldbackBytes,
+    ),
   );
   const redact = createRedact(variants);
 
   let pending = "";
   let ansiCarry = "";
+  let suppressingActiveToken = false;
 
   return {
     push(chunk: string): string {
@@ -343,15 +477,36 @@ export function createStreamRedactor(
         text = split.head.replace(ANSI_SEQUENCE_PATTERN, "");
       }
 
+      if (suppressingActiveToken) {
+        let resumed = 0;
+        while (
+          resumed < text.length &&
+          TOKEN_CONTINUATION_CHARS.has(text[resumed])
+        ) {
+          resumed += 1;
+        }
+        if (resumed >= text.length) {
+          return "";
+        }
+        suppressingActiveToken = false;
+        text = text.slice(resumed);
+      }
+
       const buffer = pending + text;
       if (buffer.length === 0) {
         return "";
       }
 
-      const cut = resolveEmitCut(buffer, holdbackChars);
+      const cut = resolveEmitCut(buffer, holdbackChars, variants);
       const held = buffer.slice(cut);
       if (utf8ByteLength(held) > maxHoldbackBytes) {
+        // Fail closed: the held run may be a secret in progress, so it is replaced by
+        // the marker instead of being emitted raw. A run that can still grow (a token
+        // shape reaching the end of the buffer) stays suppressed until a delimiter
+        // arrives, so its remaining tail can never arrive verbatim in a later chunk.
+        const suppress = hasActiveTokenTail(buffer);
         pending = "";
+        suppressingActiveToken = suppress;
         return redact(buffer.slice(0, cut)) + REDACTED;
       }
 
@@ -363,6 +518,7 @@ export function createStreamRedactor(
       const rest = pending;
       pending = "";
       ansiCarry = "";
+      suppressingActiveToken = false;
       return rest.length === 0 ? "" : redact(rest);
     },
   };

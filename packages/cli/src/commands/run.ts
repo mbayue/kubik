@@ -364,7 +364,29 @@ async function runCreate(ctx: CliCommandContext): Promise<number> {
 
   const stdoutSink = makeLogStreamSink("stdout");
   const stderrSink = makeLogStreamSink("stderr");
+  let activeStream: "stdout" | "stderr" | null = null;
+
+  /**
+   * Flushes the stream that was emitting before another stream or a system log
+   * takes over. Each flushed tail carries that stream's own last observed `seq`,
+   * so a held-back tail never prints after a record with a higher `seq`. Chunks
+   * that stay on one stream are never flushed between each other, which keeps
+   * cross-chunk redaction intact.
+   */
+  const activateStream = (stream: "stdout" | "stderr" | null): void => {
+    if (activeStream === stream) {
+      return;
+    }
+    if (activeStream === "stdout") {
+      stdoutSink.flush();
+    } else if (activeStream === "stderr") {
+      stderrSink.flush();
+    }
+    activeStream = stream;
+  };
+
   const flushLogStreams = (): void => {
+    activeStream = null;
     stdoutSink.flush();
     stderrSink.flush();
   };
@@ -392,6 +414,7 @@ async function runCreate(ctx: CliCommandContext): Promise<number> {
 
   const onLog = (entry: RunLogEntry): void => {
     if (entry.stream === "stdout" || entry.stream === "stderr") {
+      activateStream(entry.stream);
       if (entry.stream === "stdout") {
         stdoutSink.push(entry);
       } else {
@@ -399,6 +422,9 @@ async function runCreate(ctx: CliCommandContext): Promise<number> {
       }
       return;
     }
+    // A system log interrupts the streamed output, so the active stream is released
+    // first and its tail keeps its own lower `seq`.
+    activateStream(null);
     // System logs are not part of the streamed output; keep them redacted line by line.
     const text = redactSensitiveText(entry.text, knownSecrets);
     if (json) {

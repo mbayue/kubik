@@ -367,6 +367,61 @@ describe("validateProviderAdapterContract rejections", () => {
     },
   );
 
+  it("throws when sizeTable.default diverges from defaultSize and pricing.hourlyUsd", () => {
+    const base = catalogDescriptor("daytona");
+    const descriptor: ProviderDescriptor = {
+      ...base,
+      sizeTable: {
+        ...base.sizeTable,
+        default: { ...base.sizeTable.default, vcpu: 3, memoryGb: 5 },
+      },
+    };
+    expect(() =>
+      validateProviderAdapterContract(makeStubAdapter(descriptor)),
+    ).toThrow(/sizeTable\.default 3vCPU\/5GB != defaultSize/);
+  });
+
+  it("throws when sizeTable.default.hourlyUsd diverges from pricing.hourlyUsd", () => {
+    const base = catalogDescriptor("blaxel");
+    const descriptor: ProviderDescriptor = {
+      ...base,
+      sizeTable: {
+        ...base.sizeTable,
+        default: { ...base.sizeTable.default, hourlyUsd: 0.5 },
+      },
+      pricing: { ...base.pricing, hourlyUsd: 0.5 },
+    };
+    expect(() =>
+      validateProviderAdapterContract(makeStubAdapter(descriptor)),
+    ).toThrow(
+      /sizeTable\.default 1vCPU\/2GB\/0\.5USD != catalog 1vCPU\/2GB\/0\.083USD/,
+    );
+  });
+
+  it("throws when descriptor capabilities diverge from the catalog", () => {
+    const base = catalogDescriptor("daytona");
+    const descriptor: ProviderDescriptor = {
+      ...base,
+      capabilities: [...base.capabilities, "fault-injection"],
+    };
+    expect(() =>
+      validateProviderAdapterContract(makeStubAdapter(descriptor)),
+    ).toThrow(
+      /capabilities \["background", "fault-injection", "pause", "ports"\] != catalog/,
+    );
+  });
+
+  it("throws when descriptor capabilities drop a catalog capability", () => {
+    const base = catalogDescriptor("instabox");
+    const descriptor: ProviderDescriptor = {
+      ...base,
+      capabilities: base.capabilities.filter((c) => c !== "gpu"),
+    };
+    expect(() =>
+      validateProviderAdapterContract(makeStubAdapter(descriptor)),
+    ).toThrow(/capabilities \["background", "pause", "ports"\] != catalog/);
+  });
+
   it("throws when an oci adapter does not implement createSessionSandbox", () => {
     const adapter = makeStubAdapter(catalogDescriptor("daytona"));
     expect(() => validateProviderAdapterContract(adapter)).toThrow(

@@ -310,9 +310,13 @@ function daytonaPgidFile(token: string): string {
 /**
  * Wraps `command` so the remote POSIX shell records the process-group leader
  * PID into `pgidFile` before running it, removes the file on normal exit, and
- * propagates the command's exact exit code. `setsid` runs the command as a new
- * session leader when available; without it the wrapper shell's own PID is
- * recorded so the direct-PID kill fallback still reaches the command.
+ * propagates the command's exact exit code.
+ *
+ * Both branches record the PID of the very shell that runs the command, so no
+ * intermediate child sits between the PID file and the executed command. When
+ * `setsid --wait` is available the recorded shell is also a session and process
+ * group leader and stays alive until the command finishes; plain `setsid` would
+ * fork and exit immediately, so it is only used with `--wait`.
  */
 export function wrapWithProcessGroup(
   command: string,
@@ -321,13 +325,10 @@ export function wrapWithProcessGroup(
   const file = shellQuote(pgidFile);
   return `(
 __kubik_pgid_file=${file}
-if command -v setsid >/dev/null 2>&1; then
-  setsid sh -c 'printf "%s\\n" "$$" > "$1"; shift; eval "$1"' kubik "$__kubik_pgid_file" ${shellQuote(command)}
+if command -v setsid >/dev/null 2>&1 && setsid --wait true >/dev/null 2>&1; then
+  setsid --wait sh -c 'echo $$ > "$1"; eval "$2"' _ "$__kubik_pgid_file" ${shellQuote(command)}
 else
-  printf '%s\\n' "$$" > "$__kubik_pgid_file"
-  (
-${command}
-  )
+  sh -c 'echo $$ > "$1"; eval "$2"' _ "$__kubik_pgid_file" ${shellQuote(command)}
 fi
 __kubik_status=$?
 rm -f "$__kubik_pgid_file"
@@ -337,8 +338,9 @@ exit "$__kubik_status"
 
 /**
  * Terminates the remote process group recorded in `pgidFile` with `TERM` and
- * then `KILL`, and always removes the file. Bounded to 5 seconds and
- * error-swallowed so a dead sandbox never masks the original timeout error.
+ * then `KILL`, also reaping direct children with `pkill` when it exists, and
+ * always removes the file. Bounded to 5 seconds and error-swallowed so a dead
+ * sandbox never masks the original timeout error.
  */
 async function killProcessGroup(
   sbx: DaytonaSandboxLike,
@@ -349,9 +351,13 @@ async function killProcessGroup(
 case "$pid" in
   ''|*[!0-9]*) ;;
   *)
-    kill -TERM -- -"$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
+    kill -TERM -- -"$pid" 2>/dev/null || true
+    pkill -TERM -P "$pid" 2>/dev/null || true
+    kill -TERM "$pid" 2>/dev/null || true
     sleep 0.2
-    kill -KILL -- -"$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null
+    kill -KILL -- -"$pid" 2>/dev/null || true
+    pkill -KILL -P "$pid" 2>/dev/null || true
+    kill -KILL "$pid" 2>/dev/null || true
     ;;
 esac
 rm -f ${file}`;
@@ -817,8 +823,9 @@ interface DaytonaDiscardOptions {
 /**
  * Deletes sandboxes tagged with this create's `kubik-create` label. Daytona's
  * list index lags behind a failed create, so transient failures retry with
- * bounded delays, stopping as soon as at least one tagged sandbox is found and
- * deleted. Best-effort: the original creation error is reported either way.
+ * bounded delays, stopping only once a tagged sandbox was found and every
+ * sandbox that list returned was actually deleted. A delete that throws keeps
+ * the next attempt alive instead of leaving the orphan behind.
  */
 async function discardTaggedSandboxes(
   client: DaytonaClientLike,
@@ -840,16 +847,21 @@ async function discardTaggedSandboxes(
       );
     }
     let foundAny = false;
+    let allDeleted = true;
     try {
       const listed = client.list({ labels: { "kubik-create": tag } });
       for await (const sbx of listed) {
         foundAny = true;
-        await sbx.delete().catch(() => {});
+        try {
+          await sbx.delete();
+        } catch {
+          allDeleted = false;
+        }
       }
     } catch {
       // Best-effort cleanup; original creation error is reported.
     }
-    if (foundAny) {
+    if (foundAny && allDeleted) {
       return;
     }
   }
@@ -867,9 +879,12 @@ async function execViaSession(
   let stdout = "";
   let stderr = "";
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let sessionCreated = false;
+  let commandCompleted = false;
 
   try {
     await proc.createSession!(sessionId);
+    sessionCreated = true;
     const executed = await proc.executeSessionCommand!(
       sessionId,
       {
@@ -902,9 +917,6 @@ async function execViaSession(
 
     if (timedOut) {
       logsPromise.catch(() => {});
-      // Kill the remote process group before the session is deleted so the
-      // timed-out command tree cannot keep running on the sandbox.
-      await killProcessGroup(sbx, pgidFile);
       throw new ProviderAdapterError(
         "daytona",
         "command",
@@ -913,6 +925,7 @@ async function execViaSession(
       );
     }
 
+    commandCompleted = true;
     const done = await proc.getSessionCommand!(sessionId, cmdId);
     return {
       exitCode: done.exitCode ?? 0,
@@ -925,6 +938,12 @@ async function execViaSession(
   } finally {
     if (timer !== undefined) {
       clearTimeout(timer);
+    }
+    // Any path that did not see the logs promise settle (local timeout, an SDK
+    // 408 rejection, or a dropped connection) leaves the remote command tree
+    // running, so the process group is killed before the session is deleted.
+    if (!commandCompleted && sessionCreated) {
+      await killProcessGroup(sbx, pgidFile);
     }
     await proc.deleteSession?.(sessionId).catch(() => {});
   }

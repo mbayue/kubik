@@ -315,6 +315,14 @@ const DETACHED_METHODS = [
   "killDetached",
 ] as const;
 
+/** Stable, quoted rendering of a capability list for divergence messages. */
+function formatCapabilities(capabilities: readonly string[]): string {
+  return `[${[...capabilities]
+    .sort()
+    .map((capability) => `"${capability}"`)
+    .join(", ")}]`;
+}
+
 /**
  * Validates that a Provider adapter honors its catalog entry and that every
  * declared adapter-method capability is backed by real methods on the adapter
@@ -364,6 +372,54 @@ export function validateProviderAdapterContract(
       `pricing.hourlyUsd ${descriptor.pricing.hourlyUsd} != catalog ${catalogEntry.pricing.hourlyUsd}`,
     );
   }
+
+  // The size table's default entry is the single source both derived fields and
+  // the catalog entry are built from, so a hand-built descriptor must agree with
+  // all three or the reported default size and price would be misleading.
+  const adapterDefault = descriptor.sizeTable?.default;
+  if (!adapterDefault) {
+    divergences.push("sizeTable.default is missing");
+  } else {
+    if (
+      adapterDefault.vcpu !== descriptor.defaultSize.vcpu ||
+      adapterDefault.memoryGb !== descriptor.defaultSize.memoryGb
+    ) {
+      divergences.push(
+        `sizeTable.default ${adapterDefault.vcpu}vCPU/${adapterDefault.memoryGb}GB != defaultSize ${descriptor.defaultSize.vcpu}vCPU/${descriptor.defaultSize.memoryGb}GB`,
+      );
+    }
+    if (adapterDefault.hourlyUsd !== descriptor.pricing.hourlyUsd) {
+      divergences.push(
+        `sizeTable.default.hourlyUsd ${adapterDefault.hourlyUsd} != pricing.hourlyUsd ${descriptor.pricing.hourlyUsd}`,
+      );
+    }
+    const catalogDefault = catalogEntry.sizeTable.default;
+    if (
+      adapterDefault.vcpu !== catalogDefault.vcpu ||
+      adapterDefault.memoryGb !== catalogDefault.memoryGb ||
+      adapterDefault.hourlyUsd !== catalogDefault.hourlyUsd
+    ) {
+      divergences.push(
+        `sizeTable.default ${adapterDefault.vcpu}vCPU/${adapterDefault.memoryGb}GB/${adapterDefault.hourlyUsd}USD != catalog ${catalogDefault.vcpu}vCPU/${catalogDefault.memoryGb}GB/${catalogDefault.hourlyUsd}USD`,
+      );
+    }
+  }
+
+  const adapterCapabilities: readonly string[] = descriptor.capabilities;
+  const catalogCapabilities: readonly string[] = catalogEntry.capabilities;
+  const adapterCapabilitySet = new Set(adapterCapabilities);
+  const catalogCapabilitySet = new Set(catalogCapabilities);
+  if (
+    adapterCapabilitySet.size !== catalogCapabilitySet.size ||
+    [...adapterCapabilitySet].some(
+      (capability) => !catalogCapabilitySet.has(capability),
+    )
+  ) {
+    divergences.push(
+      `capabilities ${formatCapabilities(adapterCapabilities)} != catalog ${formatCapabilities(catalogCapabilities)}`,
+    );
+  }
+
   if (divergences.length > 0) {
     throw new Error(
       `Provider adapter "${descriptor.id}" descriptor diverges from PROVIDER_CATALOG: ${divergences.join("; ")}`,

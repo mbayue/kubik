@@ -548,8 +548,11 @@ describe("Daytona adapter (Ticket 05)", () => {
     const cwdCall = executeSessionCommandMock.mock.calls.at(-1)!;
     expect(cwdCall[2]).toBe(0);
     expect(cwdCall[1].runAsync).toBe(true);
-    expect(cwdCall[1].command).toContain("cd '/tmp/work'");
-    expect(cwdCall[1].command).toContain("echo 'bg' && exit 0");
+    // The cwd wrapper is shell quoted inside the process-group wrapper, so the
+    // recorded command carries the escaped form of its single quotes.
+    expect(cwdCall[1].command).toContain("cd ");
+    expect(cwdCall[1].command).toContain("/tmp/work");
+    expect(cwdCall[1].command).toContain("bg");
     expect(cwdCall[1].command).toContain("/tmp/.kubik-pgid-kubik-c2-");
 
     const poll1 = await connected.pollDetached(started.remoteCommandRef, {
@@ -946,6 +949,129 @@ describe("Daytona process-group kill and orphan recovery (Ticket 02)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("kills the process group before deleteSession when the logs promise rejects", async () => {
+    const remoteCalls: string[] = [];
+    const executeCommandMock = vi.fn(
+      async (
+        _command: string,
+        _cwd?: string,
+        _env?: Record<string, string>,
+        timeout?: number,
+      ) => {
+        remoteCalls.push("kill-group");
+        expect(timeout).toBe(5);
+        return { exitCode: 0, result: "" };
+      },
+    );
+    const deleteSessionMock = vi.fn(async () => {
+      remoteCalls.push("deleteSession");
+    });
+    const getSessionCommandMock = vi.fn(async () => ({ exitCode: 0 }));
+
+    const fakeSandbox: DaytonaSandboxLike = {
+      id: "dt-sbx-reject-1",
+      process: {
+        executeCommand: executeCommandMock,
+        createSession: vi.fn(async () => {}),
+        executeSessionCommand: vi.fn(async () => ({ cmdId: "cmd-reject-1" })),
+        // The SDK drops the streaming connection while the command still runs.
+        getSessionCommandLogs: vi.fn(async () => {
+          throw Object.assign(new Error("connection reset by peer"), {
+            statusCode: 503,
+          });
+        }),
+        getSessionCommand: getSessionCommandMock,
+        deleteSession: deleteSessionMock,
+      },
+      fs: { downloadFile: vi.fn(async () => "") },
+      delete: vi.fn(async () => {}),
+    };
+
+    const adapter = createDaytonaAdapter(async () => ({
+      create: async () => fakeSandbox,
+      get: async () => fakeSandbox,
+      list: async function* () {},
+    }));
+
+    const handle = await adapter.create(
+      { runId: "run_reject", attemptNumber: 1, timeoutSeconds: 30 },
+      { daytonaApiKey: "dt_test" },
+    );
+
+    await expect(
+      handle.exec("long-job", { timeoutSeconds: 30, onStdout: () => {} }),
+    ).rejects.toMatchObject({
+      providerId: "daytona",
+      failureClass: "infra",
+      status: 503,
+    });
+
+    expect(remoteCalls).toEqual(["kill-group", "deleteSession"]);
+    expect(executeCommandMock).toHaveBeenCalledTimes(1);
+    expect(getSessionCommandMock).not.toHaveBeenCalled();
+    expect(deleteSessionMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries orphan cleanup when the first delete throws and the second succeeds", async () => {
+    const sleepMock = vi.fn(async (_ms: number) => {});
+    const orphanDeleted = vi.fn(async () => {
+      if (orphanDeleted.mock.calls.length === 1) {
+        throw Object.assign(new Error("delete failed"), { statusCode: 503 });
+      }
+    });
+    let createdTag = "";
+    const createMock = vi.fn(
+      async (params?: { labels?: Record<string, string> }) => {
+        createdTag = params?.labels?.["kubik-create"] ?? "";
+        throw Object.assign(new Error("Upstream provisioning unavailable"), {
+          statusCode: 504,
+        });
+      },
+    );
+    const listMock = vi.fn(function (query?: {
+      labels?: Record<string, string>;
+    }) {
+      expect(query?.labels?.["kubik-create"]).toBe(createdTag);
+      const orphan: DaytonaSandboxLike = {
+        id: "sbx-retry-orphan-1",
+        process: {
+          executeCommand: async () => ({ exitCode: 0, result: "" }),
+        },
+        fs: { downloadFile: async () => "" },
+        delete: orphanDeleted,
+      };
+      async function* iter(): AsyncGenerator<DaytonaSandboxLike> {
+        yield orphan;
+      }
+      return iter();
+    });
+
+    const adapter = createDaytonaAdapter(
+      async () => ({
+        create: createMock,
+        get: vi.fn(),
+        list: listMock,
+      }),
+      { sleep: sleepMock },
+    );
+
+    let thrown: unknown;
+    try {
+      await adapter.create(
+        { runId: "run_delete_retry", attemptNumber: 1, timeoutSeconds: 30 },
+        { daytonaApiKey: "dt_byok" },
+      );
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(ProviderAdapterError);
+    expect((thrown as ProviderAdapterError).status).toBe(504);
+    expect(listMock).toHaveBeenCalledTimes(2);
+    expect(orphanDeleted).toHaveBeenCalledTimes(2);
+    expect(sleepMock).toHaveBeenCalledTimes(1);
   });
 
   it("kills the detached process group before deleting the Daytona session", async () => {

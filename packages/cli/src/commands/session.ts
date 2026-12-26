@@ -572,13 +572,9 @@ async function sessionCmdWait(ctx: CliCommandContext): Promise<number> {
   const stderrRedactor = createStreamRedactor({
     extraSecrets: knownSecrets,
   });
+  let activeStream: "stdout" | "stderr" | null = null;
 
-  const onChunk = (stream: "stdout" | "stderr", rawChunk: string): void => {
-    const redactor = stream === "stdout" ? stdoutRedactor : stderrRedactor;
-    const chunk = redactor.push(rawChunk);
-    if (chunk === "") {
-      return;
-    }
+  const emitLog = (stream: "stdout" | "stderr", chunk: string): void => {
     if (json) {
       writeJsonl(io, { type: "log", commandId, stream, chunk }, knownSecrets);
       return;
@@ -590,30 +586,38 @@ async function sessionCmdWait(ctx: CliCommandContext): Promise<number> {
     }
   };
 
+  /** Releases one stream's held-back tail before another stream takes over. */
+  const flushStream = (stream: "stdout" | "stderr"): void => {
+    const redactor = stream === "stdout" ? stdoutRedactor : stderrRedactor;
+    const tail = redactor.flush();
+    if (tail !== "") {
+      emitLog(stream, tail);
+    }
+  };
+
+  const onChunk = (stream: "stdout" | "stderr", rawChunk: string): void => {
+    // Switching streams flushes the previous one, so JSONL chunk order matches the
+    // observed interleaving. Same-stream chunks are never flushed between each
+    // other, which keeps a secret split across them redactable.
+    if (activeStream !== stream) {
+      if (activeStream !== null) {
+        flushStream(activeStream);
+      }
+      activeStream = stream;
+    }
+    const redactor = stream === "stdout" ? stdoutRedactor : stderrRedactor;
+    const chunk = redactor.push(rawChunk);
+    if (chunk === "") {
+      return;
+    }
+    emitLog(stream, chunk);
+  };
+
   /** Emits each redactor's held-back tail before the summary or error report. */
   const flushWaitStreams = (): void => {
-    for (const [stream, redactor] of [
-      ["stdout", stdoutRedactor],
-      ["stderr", stderrRedactor],
-    ] as const) {
-      const tail = redactor.flush();
-      if (tail === "") {
-        continue;
-      }
-      if (json) {
-        writeJsonl(
-          io,
-          { type: "log", commandId, stream, chunk: tail },
-          knownSecrets,
-        );
-        continue;
-      }
-      if (stream === "stdout") {
-        io.stdout.write(tail);
-      } else {
-        io.stderr.write(tail);
-      }
-    }
+    activeStream = null;
+    flushStream("stdout");
+    flushStream("stderr");
   };
 
   const unregister = io.signals?.register((signal) => {
