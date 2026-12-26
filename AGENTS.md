@@ -26,7 +26,7 @@ work.
 
 ## Non-discoverable environment gotchas
 
-- **Workspace packages (`packages/sdk/src/`, `packages/mcp/src/`):** For `packages/sdk/src/` changes, run `bun run sdk:build`, `bun run sdk:verify`, and `npx convex dev --once` (mandatory so Convex re-bundles `@kubik-dev/sdk/dist`). For `packages/mcp/src/` changes, run `bun run mcp:build`, `bun run mcp:smoke`, and `bun run mcp:verify`. Run `bun run check:ci` before opening a PR; `workers/mcp` links local `packages/{sdk,mcp}/dist` (gitignored), so both must be built before `npx cf build` or `deploy`.
+- **Workspace packages (`packages/sdk/src/`, `packages/mcp/src/`, `packages/cli/src/`):** For `packages/sdk/src/` changes, run `bun run sdk:build`, `bun run sdk:verify`, and `npx convex dev --once` (mandatory so Convex re-bundles `@kubik-dev/sdk/dist`). For `packages/mcp/src/` changes, run `bun run mcp:build`, `bun run mcp:smoke`, and `bun run mcp:verify`. For `packages/cli/src/` changes, run `bun run cli:build`, `bun run cli:smoke`, and `bun run cli:verify`. Run `bun run check:ci` before opening a PR; `workers/mcp` links local `packages/{sdk,mcp}/dist` (gitignored), so both must be built before `npx cf build` or `deploy`.
 - **TypeScript 6 CLI path:** Under `"typescript": "npm:@typescript/typescript6@^6.0.2"`, Node CLI scripts must invoke `node_modules/typescript/lib/tsc.js` rather than `bin/tsc`.
 - **Live provider gate:** `scripts/smoke-sessions.ts` validates real HTTP/session/relay behavior across configured Providers when `.env.convex` keys are loaded.
 - **Cloudflare Workers (`workers/api-proxy/`, `workers/mcp/`):** Run `npm` and `npx cf` with Node (`cloudflare.config.ts` is unsupported on Bun).

@@ -64,6 +64,7 @@ flowchart LR
 - [`convex/`](convex/): Schema, workspace ownership helpers (`ownership.ts`), routing engine, rate limits & budget ledgers (`guardrails.ts`), HTTP router (`http.ts`), Run/Session runners, cron reaper/sweeper, `storeRelayBlob`, and Provider adapters.
 - [`packages/sdk/`](packages/sdk/): Unified `@kubik-dev/sdk` TypeScript client (both direct in-process Standalone mode and zero-dependency `@kubik-dev/sdk/remote` Convex HTTP mode) with `kubik.run()`, `kubik.race()`, and `kubik.sessions` (`SessionHandle` supporting `await using` via `Symbol.asyncDispose`).
 - [`packages/mcp/`](packages/mcp/): `@kubik-dev/mcp` (`kubik-mcp-server`) MCP TypeScript SDK v2 server (`stdio` and Streamable HTTP) layered on `@kubik-dev/sdk` for **Hosted Kubik**, **Self-Hosted** (`KUBIK_BASE_URL`), and **Standalone** workflows.
+- [`packages/cli/`](packages/cli/): `@kubik-dev/cli` (`kubik`) zero-framework machine-first CLI (`node:util` `parseArgs`, `@kubik-dev/sdk` as its only runtime dependency) exposing **Providers**, **Plans**, **Runs**, **Races**, and **Sessions** with JSONL streaming, closed error codes, and Remote/Standalone env parity.
 - [`workers/api-proxy/`](workers/api-proxy/): Stateless Cloudflare Worker reverse proxy (`kubik-api-proxy`) serving `https://api.kubik.my.id` for `/v1/*` and `/health` in front of Convex HTTP Actions.
 - [`workers/mcp/`](workers/mcp/): Hosted Streamable HTTP Cloudflare Worker (`kubik-mcp`) serving [`@kubik-dev/mcp`](packages/mcp/) at `https://mcp.kubik.my.id` (`/` and `/health`) over `@kubik-dev/sdk/remote`.
 - [`scripts/`](scripts/): Build lazy-split verifier (`verify-build.ts`) and env-gated live cloud smoke checks (`smoke-*.ts`).
@@ -218,6 +219,23 @@ DAYTONA_API_KEY=dtn_... INSTABOX_API_KEY=ibk_... npx -y -p @kubik-dev/mcp -p @da
 
 See [`packages/mcp/README.md`](packages/mcp/README.md) for client configs, multi-tenant HTTP auth, 20 tool specs, Resources, Prompts, and security boundaries.
 
+### Kubik CLI (`@kubik-dev/cli`)
+
+Drive the same **Providers**, **Plans**, **Runs**, **Races**, and **Sessions** from any shell or coding agent with the machine-first `kubik` binary: one JSON object on stdout (JSONL for streaming Runs), one closed error-envelope JSON line on stderr, and meaningful exit codes. Remote and Standalone env vars match `@kubik-dev/mcp` (`KUBIK_API_KEY`, `KUBIK_BASE_URL`, `KUBIK_MODE`, `KUBIK_BYOK_*`, Provider keys), secrets never come from argv, and every error path redacts tokens:
+
+```bash
+# Hosted Kubik (or Self-Hosted via KUBIK_BASE_URL); npm i -g @kubik-dev/cli also works
+KUBIK_API_KEY=kbk_... npx -y @kubik-dev/cli status --check --json
+
+# Ephemeral Run with JSONL streaming (started, log, summary)
+KUBIK_API_KEY=kbk_... npx -y @kubik-dev/cli run --json --size large -- python3 -c 'print(2 ** 64)'
+
+# Standalone (direct Provider SDKs alongside the CLI, no Kubik control plane)
+DAYTONA_API_KEY=dtn_... npx -y -p @kubik-dev/cli -p @daytonaio/sdk kubik providers
+```
+
+See [`packages/cli/README.md`](packages/cli/README.md) for all commands (`status`, `providers`, `plan`, `run`, `race`, `session`), the `--json`/JSONL contract, exit codes, and the closed error codes.
+
 ## Configuration
 
 See [`.env.example`](.env.example) (frontend) and [`.env.convex.example`](.env.convex.example) (Convex server environment).
@@ -282,3 +300,5 @@ vercel domains add kubik.my.id
   - [ADR 0007](docs/adr/0007-kubik-mcp-server-and-open-core-tooling-boundary.md): Kubik MCP Server (`@kubik-dev/mcp`) and open-core tooling boundary
   - [ADR 0008](docs/adr/0008-run-explanations-send-redacted-run-data-to-nebius.md): Run Explanations send redacted Run data to Nebius Token Factory
   - [ADR 0009](docs/adr/0009-sandbox-sizes-as-named-minimums-with-per-provider-size-tables.md): Sandbox Sizes are named minimums routed through per-Provider size tables
+  - [ADR 0010](docs/adr/0010-session-preview-urls.md): Session Preview URLs use Provider port exposure
+  - [ADR 0011](docs/adr/0011-kubik-cli-machine-first-interface.md): Kubik CLI (`@kubik-dev/cli`) machine-first interface

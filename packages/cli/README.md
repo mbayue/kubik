@@ -1,0 +1,204 @@
+# `@kubik-dev/cli` (`kubik`)
+
+Machine-first CLI for [Kubik](https://kubik.my.id): multi-**Provider** cloud sandbox routing, parallel **Races**, ephemeral **Runs**, and 1h+ stateful **Sessions** across Daytona, Blaxel, InstaBox, Boxd, and Luxor. Built for coding agents, CI scripts, and humans who pipe stdout: deterministic JSON on stdout, one redacted JSON error line on stderr, and meaningful exit codes.
+
+Zero framework on Node 20+ (`node:util` `parseArgs`), `@kubik-dev/sdk` as the only runtime dependency, and the same optional peer Provider SDKs as the SDK for Standalone mode.
+
+Works identically with:
+
+- **Hosted Kubik** (`https://api.kubik.my.id` via `KUBIK_API_KEY`)
+- **Self-Hosted Kubik** (any `https://` deployment or loopback `http://` origin via `KUBIK_BASE_URL`)
+- **Standalone Mode** (no Kubik control plane required; routes directly through installed Provider SDKs)
+
+---
+
+## Installation
+
+```bash
+# Run without installing anything (Node >= 20)
+KUBIK_API_KEY=kbk_... npx -y @kubik-dev/cli status
+
+# Or install globally
+npm i -g @kubik-dev/cli
+kubik status
+
+# Standalone Mode with direct Provider SDKs alongside the CLI
+DAYTONA_API_KEY=dtn_... INSTABOX_API_KEY=ibk_... \
+  npx -y -p @kubik-dev/cli -p @daytonaio/sdk -p @insforge/instabox-sdk \
+  kubik run --size small -- python3 -c 'print(2 ** 64)'
+```
+
+---
+
+## Remote vs. Standalone
+
+`kubik` auto-detects its execution mode: `remote` when `KUBIK_API_KEY` or `KUBIK_BASE_URL`/`KUBIK_HTTP_URL` is set, `standalone` when a Provider key is set. Force either mode with `KUBIK_MODE` or `--mode`.
+
+| Variable                            | Default                   | Purpose                                                                                                                                                          |
+| ----------------------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `KUBIK_API_KEY`                     | Unset                     | Kubik `kbk_...` API key for Remote mode. Required by `run get`/`run kill`, `race get`, and every `session` subcommand.                                           |
+| `KUBIK_BASE_URL` / `KUBIK_HTTP_URL` | `https://api.kubik.my.id` | Remote Kubik origin. `https://` is required outside loopback (`localhost`, `127.0.0.1`, `::1`); embedded credentials, query strings, and fragments are rejected. |
+| `KUBIK_MODE`                        | Auto                      | `remote` or `standalone`.                                                                                                                                        |
+| `KUBIK_ROUTING_POLICY`              | `fastest`                 | Standalone **Routing Policy**: `fastest`, `cheapest`, or `failover_chain`.                                                                                       |
+| `KUBIK_ROUTING_CHAIN`               | All 5 Providers           | Comma-separated Standalone Provider failover order (`daytona,blaxel,instabox,boxd,luxor`).                                                                       |
+| `KUBIK_QUICK_FALLBACK_MS`           | `2000`                    | Standalone `failover_chain` boot stall deadline in ms.                                                                                                           |
+| `KUBIK_DEFAULT_TIMEOUT_SECONDS`     | Unset                     | Default `--timeout-seconds` for `kubik run` when the flag is omitted.                                                                                            |
+| Provider keys                       | Unset                     | Standalone credentials: `DAYTONA_API_KEY`, `BL_API_KEY` + `BL_WORKSPACE`, `INSTABOX_API_KEY`, `BOXD_API_KEY` (+ `BOXD_REGION`), `LUXOR_API_KEY`.                 |
+
+### Explicit Remote BYOK (`KUBIK_BYOK_*`)
+
+Ambient Provider keys are never forwarded to a Remote deployment unless you explicitly allow it. In Remote mode, BYOK covers **Sessions** only; **Runs** and **Races** always use Kubik's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
+
+| Variable                                               | Purpose                                                                                 |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------- |
+| `KUBIK_BYOK_DAYTONA_API_KEY`                           | Daytona credential for Remote Sessions                                                  |
+| `KUBIK_BYOK_BL_API_KEY` + `KUBIK_BYOK_BL_WORKSPACE`    | Blaxel credential pair (both must be set together)                                      |
+| `KUBIK_BYOK_INSTABOX_API_KEY`                          | InstaBox credential                                                                     |
+| `KUBIK_BYOK_BOXD_API_KEY` (+ `KUBIK_BYOK_BOXD_REGION`) | Boxd credential (a region requires the key)                                             |
+| `KUBIK_BYOK_LUXOR_API_KEY`                             | Luxor credential                                                                        |
+| `KUBIK_REMOTE_BYOK`                                    | Set `true` to forward ambient `DAYTONA_API_KEY`-style vars when `KUBIK_BYOK_*` is unset |
+
+---
+
+## Commands
+
+### `kubik status [--check]`
+
+Verifies credentials, Provider readiness, and a dry **Plan** (`kind: "run"`) without creating a sandbox. `--check` exits `1` when the environment is not ready.
+
+```bash
+kubik status --check --json
+```
+
+### `kubik providers`
+
+Lists **Providers** with health, median boot/exec latency, hourly USD, **Sandbox Sizes**, image kind, and capabilities.
+
+```bash
+kubik providers --json
+```
+
+### `kubik plan <run|race|session> [command]`
+
+Read-only **Plan**: prints placement, fallbacks, estimated cost, and the per-**Provider** `walk`. Exits `0` when `plan.ok` is `true` and `1` when it is `false`, while still printing the full **Plan** payload to stdout.
+
+```bash
+kubik plan race --providers daytona,luxor --size large 'bun test'
+kubik plan session --image ubuntu:24.04 --ttl 3600
+```
+
+Flags: `--provider`, `--policy`, `--size`, `--image`, `--runtime`, `--require`, `--providers` (race plans), `--ttl`/`--ttl-seconds` (session plans), `--timeout-seconds`, `--byok` (assert Remote BYOK credentials for session plans).
+
+For `kind: "session"` plans, configured Remote BYOK credentials (`KUBIK_BYOK_*` or `KUBIK_REMOTE_BYOK=true`) are sent automatically. `--byok` makes that requirement explicit and fails with `no_credentials` when no Remote BYOK credentials are configured. Run and Race plans never send BYOK credentials.
+
+### `kubik run [flags] <command...>`
+
+Executes an ephemeral **Run**, streams stdout/stderr live, and cancels via `killRun` on `SIGINT`/`SIGTERM`. Exits with the sandbox command's exit code (`1` on failed, killed, or timed_out Runs; `0` with `--no-wait`).
+
+```bash
+kubik run --size large --require background -- python3 -c 'print(sum(range(10**8)))'
+
+# Escape leading `get`/`kill` words with `--`
+kubik run -- getent hosts example.com
+```
+
+Flags: `--provider`, `--policy`, `--size`, `--runtime`, `--require`, `--timeout-seconds`, `--idempotency-key`, `--visibility`, `--no-wait`, `--wait-timeout-ms`.
+
+`kubik run get <runId>` inspects and `kubik run kill <runId>` cancels an earlier **Run** (Remote mode).
+
+### `kubik race [flags] <command...>`
+
+Runs the same command on 2 to 4 distinct **Providers** in parallel and prints a side-by-side lane summary with Fastest and Cheapest winners.
+
+```bash
+kubik race --providers daytona,instabox 'python3 -c "print(2 ** 64)"'
+```
+
+Flags: `--providers` (2 to 4, repeatable or comma-separated), `--size`, `--runtime`, `--require`, `--timeout-seconds`, `--idempotency-key`, `--visibility`, `--no-wait`, `--wait-timeout-ms`. `kubik race get <raceId>` inspects an earlier **Race** (Remote mode).
+
+### `kubik session <subcommand>`
+
+Stateful **Sessions** backed by a single **Sandbox Lease** across commands, file transfers, and **Preview URLs** until closed, killed, or reaped on TTL expiry.
+
+| Subcommand                                      | Purpose                                                                                                                                                           |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `create`                                        | Create a **Session** (`--provider`, `--policy`, `--size`, `--image`, `--require`, `--ttl`, `--visibility`, `--idempotency-key`, `--no-wait`, `--wait-timeout-ms`) |
+| `list`                                          | List **Sessions** (`--status`, `--limit`)                                                                                                                         |
+| `get <sessionId>`                               | **Session** details (provider, status, size, image, TTL, cost, leases)                                                                                            |
+| `exec <sessionId> <command...>`                 | Foreground **Session Command** (`--cwd`, `--timeout-seconds`); exits with the command's exit code                                                                 |
+| `start <sessionId> <command...>`                | Detached **Session Command** (`--cwd`, `--idempotency-key`)                                                                                                       |
+| `cmd <get\|wait\|kill> <sessionId> <commandId>` | Inspect, stream, or cancel a detached **Session Command** (`--wait-timeout-ms` on `wait`)                                                                         |
+| `preview <sessionId> <port>`                    | **Preview URL** for a listening port (`--access auto\|public\|signed`, `--ttl`)                                                                                   |
+| `read <sessionId> <path>`                       | Read a file (`--out <localPath>`, `--max-bytes <n>`)                                                                                                              |
+| `write <sessionId> <path>`                      | Write a file (`--in <localPath>` or piped stdin, up to 25 MiB)                                                                                                    |
+| `renew <sessionId>`                             | Extend TTL (`--ttl <seconds>`, required)                                                                                                                          |
+| `close <sessionId>`                             | Clean close and teardown                                                                                                                                          |
+| `kill <sessionId>`                              | Force-kill                                                                                                                                                        |
+
+```bash
+# Create, work inside, and tear down a Session (operator key or KUBIK_BYOK_* credentials)
+SESSION_ID=$(kubik session create --provider instabox --ttl 3600 --json | jq -r '.session._id')
+kubik session write "$SESSION_ID" /tmp/hello.txt --in ./hello.txt
+kubik session exec "$SESSION_ID" 'cat /tmp/hello.txt'
+kubik session preview "$SESSION_ID" 3000
+kubik session close "$SESSION_ID"
+```
+
+> Write files and working directories under `/tmp/...` (for example `/tmp/app`), because Providers such as InstaBox run machines as non-root `uid=1000(user)`.
+
+`session preview` prints the raw HTTPS **Preview URL** intact on success (in human and `--json` mode) so signed links stay usable; every error path still redacts tokens. Treat signed URLs as credentials ([Preview URLs](https://kubik.my.id/docs/sessions)).
+
+> **Multi-process attach requires Remote mode:** `run get`/`run kill`, `race get`, and every `session` subcommand track state in the Kubik control plane, so Standalone mode fails them with `unsupported_in_standalone` and an actionable hint.
+
+---
+
+## Machine-first `--json` contract
+
+- `--json` on non-streaming commands prints exactly one JSON object to stdout: `{ "ok": true, ... }`.
+- `--json` on `kubik run` (and `session cmd wait`) emits JSON Lines to stdout: `started` (Runs only), one `log` record per output chunk, and a final `summary`.
+- Every failure in `--json` mode writes exactly one JSON line to **stderr** and exits non-zero:
+
+```json
+{
+  "ok": false,
+  "error": {
+    "code": "no_credentials",
+    "message": "No Kubik credentials are configured for Remote or Standalone mode.",
+    "httpStatus": null,
+    "retryable": false,
+    "hint": "Set KUBIK_API_KEY for Remote mode, or set Provider API keys (for example DAYTONA_API_KEY) for Standalone mode."
+  }
+}
+```
+
+- Human mode prints a compact `kubik: error <code>: <message>` line plus a `hint:` line to stderr; stdout stays parseable in both modes.
+
+```bash
+# Stream a Run as JSONL and keep only the summary
+kubik run --json -- bun test | jq -c 'select(.type == "summary")'
+```
+
+## Exit codes
+
+| Code  | Meaning                                                                                                        |
+| ----- | -------------------------------------------------------------------------------------------------------------- |
+| `0`   | Success (`--no-wait` submits, `status` ready, `plan` with `ok: true`)                                          |
+| `1`   | Any error envelope, `plan` with `ok: false`, `status --check` not ready, or a failed, killed, or timed_out Run |
+| `n`   | `kubik run` and `kubik session exec` exit with the sandbox command's own exit code on success                  |
+| `130` | Interrupted by `SIGINT` (best-effort kill already requested)                                                   |
+| `143` | Interrupted by `SIGTERM` (best-effort kill already requested)                                                  |
+
+## Error codes (closed set)
+
+`bad_request`, `unauthenticated`, `forbidden`, `not_found`, `conflict`, `payload_too_large`, `rate_limited`, `capabilities_unsupported`, `size_unsupported`, `image_unsupported`, `preview_unsupported`, `no_eligible_provider`, `provider_setup_error`, `all_providers_failed`, `timeout`, `aborted`, `no_credentials`, `untrusted_host`, `unsupported_in_standalone`, `network`, `server_error`.
+
+## Security boundaries
+
+- **Secrets never come from argv:** there is no `--api-key` flag; credentials are read from environment variables only.
+- **Redacted stderr, always:** error text redacts `kbk_*`, `dtn_*`, `bl_*`, `ibk_*`, `bxd_*`, `lx_*`, `tk_*` key prefixes, `Bearer` tokens, and preview tokens (headers, query params, and host-embedded subdomain tokens).
+- **Strict Remote origins:** non-loopback `KUBIK_BASE_URL` must use `https://` and must not embed credentials, query strings, or fragments.
+- **Explicit Remote BYOK:** ambient Provider keys are forwarded to a Remote deployment only via `KUBIK_BYOK_*` or `KUBIK_REMOTE_BYOK=true`.
+
+## License
+
+Apache-2.0
