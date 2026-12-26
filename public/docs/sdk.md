@@ -8,7 +8,7 @@ Guide 06 (Core platform). Canonical page: https://kubik.my.id/docs/sdk
 
 @kubik-dev/sdk exports createKubikClient across Bun, Node 20+, and edge runtimes. Public entrypoints are @kubik-dev/sdk, @kubik-dev/sdk/remote, @kubik-dev/sdk/standalone, and @kubik-dev/sdk/routing (provider-specific subpaths @kubik-dev/sdk/providers/* are internal adapter bindings). Pass baseUrl and apiKey for Remote mode against Kubik's Convex HTTP Actions, or omit both to run Standalone in-process directly against installed Provider SDKs. Standalone adapters load optional peer packages @daytonaio/sdk, @blaxel/core, @insforge/instabox-sdk, @boxd-sh/sdk, and @luxorai/sandbox (Luxor requires Node 22+ or Bun); shared credentials come from env vars such as LUXOR_API_KEY and per-request sessions accept X-Kubik-Luxor-Key. Outside loopback hosts (localhost, 127.0.0.1, ::1), Remote mode requires https: base URLs and sets redirect: "error" on every fetch call so Authorization Bearer and X-Kubik-* BYOK headers cannot leak across plaintext HTTP or redirects.
 
-In Remote mode, BYOK covers Sessions only; Runs and Races always use Kubik's shared keys and limits (see Security & self-hosting).
+In Remote mode, BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits (see Security & self-hosting).
 
 Related: [Open Security & self-hosting](https://kubik.my.id/docs/security.md)
 
@@ -19,6 +19,7 @@ Related: [Open Security & self-hosting](https://kubik.my.id/docs/security.md)
 | baseUrl | Optional (remote mode) | Kubik HTTP API origin (for example https://api.kubik.my.id or your self-hosted Convex site URL); omit with apiKey for Standalone mode |
 | apiKey | Optional (remote mode) | Bearer kbk_ token; omit with baseUrl for Standalone mode |
 | credentials | process.env | Standalone mode provider credentials (daytonaApiKey, blaxelApiKey, blaxelWorkspace, instaboxApiKey, boxdApiKey, boxdRegion, luxorApiKey) |
+| docker | Off unless KUBIK_DOCKER_ENABLED=1 or true | Standalone only. Pass true or DockerProviderOptions with settings such as host, socketPath and defaultImage. |
 | policy | fastest | Standalone mode Routing Policy ({ strategy, chain, quickFallbackMs }) |
 | fetch | globalThis.fetch | Custom fetch implementation for Remote mode tests or proxies |
 | defaultTimeoutMs | 90000 | Client-side wait ceiling for awaited runs (90s); detached cmd.wait() defaults to 4h (14400000ms) |
@@ -42,6 +43,16 @@ const kubik = createKubikClient({
 });
 ```
 
+*Local Docker*
+
+```
+import { createKubikClient } from "@kubik-dev/sdk";
+
+const kubik = createKubikClient({ docker: true });
+const result = await kubik.run({ provider: "docker", command: "echo hello" });
+console.log(result.run.status, result.run.costUsd);
+```
+
 *Standalone mode (no Convex)*
 
 ```
@@ -55,6 +66,12 @@ const kubik = createKubikClient({
   },
 });
 ```
+
+## Standalone Docker
+
+With a running Docker Engine, the Local Docker example needs no extra Provider SDK. The sandbox is a container sharing the host kernel, without VM isolation. Pin provider: "docker" to prevent cloud failover. Docker reports kind: "local", imageKind: "oci" and $0 usage. It supports detached Session Commands but has no Preview URLs or BYOK header.
+
+DOCKER_HOST only overrides the daemon endpoint. KUBIK_DOCKER_IMAGE sets a default image for Runs and Sessions. An explicit Session image wins. Remote clients use the deployment's Providers and cannot enable Docker on kubik.my.id.
 
 ## Sandbox Sizes
 
@@ -228,7 +245,7 @@ DAYTONA_API_KEY=dtn_... npx -y -p @kubik-dev/cli -p @daytonaio/sdk kubik provide
 **Error envelope on stderr (exit 1)**
 
 ```
-{"ok":false,"error":{"code":"no_credentials","message":"No Kubik credentials are configured for Remote or Standalone mode.","httpStatus":null,"retryable":false,"hint":"Set KUBIK_API_KEY for Remote mode, or set Provider API keys (for example DAYTONA_API_KEY) for Standalone mode."}}
+{"ok":false,"error":{"code":"no_credentials","message":"No Kubik credentials are configured for Remote or Standalone mode.","httpStatus":null,"retryable":false,"hint":"Set KUBIK_API_KEY for Remote mode. For Standalone mode, set Provider keys or KUBIK_DOCKER_ENABLED=1 for a local container (not a VM) sharing the host kernel."}}
 ```
 
 The envelope code is a closed 21-code union (bad_request, unauthenticated, forbidden, not_found, conflict, payload_too_large, rate_limited, capabilities_unsupported, size_unsupported, image_unsupported, preview_unsupported, no_eligible_provider, provider_setup_error, all_providers_failed, timeout, aborted, no_credentials, untrusted_host, unsupported_in_standalone, network, server_error). kubik run and kubik session exec exit with the sandbox command exit code, SIGINT and SIGTERM exit 130 and 143, and multi-process attach commands (run get, run kill, race get, session subcommands) require Remote mode.

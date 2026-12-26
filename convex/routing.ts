@@ -9,6 +9,7 @@ import {
 } from "./_generated/server";
 import {
   getSessionMaxTtlSeconds,
+  isRealProvider,
   readBudgetTrippedInQuery,
   readSessionBudgetTrippedInQuery,
 } from "./guardrails";
@@ -19,7 +20,11 @@ import {
   resolveWorkspaceKey,
 } from "./ownership";
 import type { ProviderId, SandboxSize } from "./providers/adapter";
-import { withCatalogDescriptor } from "./providers/registry";
+import {
+  isProviderConfigured,
+  isVisibleProvider,
+  withCatalogDescriptor,
+} from "./providers/registry";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
@@ -57,14 +62,15 @@ function sizeRequiresByokMessage(size?: SandboxSize): string {
 }
 
 /**
- * Website requests above SHARED_KEY_MAX_SIZE route only to the visitor's BYOK
- * Providers that offer the size. Returns the pool to route over (unchanged
- * for other sources and sizes), or null when no BYOK Provider is left. A
- * pinned BYOK Provider without the size keeps the visitor's BYOK Providers so
- * the caller reports 422 `size_unsupported` instead of 403.
+ * Above SHARED_KEY_MAX_SIZE only configured local or visitor-funded
+ * Providers can run. Keep the visitor's BYOK pool for an unsupported pin
+ * so the caller reports 422 `size_unsupported` instead of 403.
  */
 export function websiteSizePool<
-  T extends Pick<RoutingProviderSnapshot, "providerId" | "sizeTable">,
+  T extends Pick<
+    RoutingProviderSnapshot,
+    "providerId" | "sizeTable" | "status"
+  >,
 >(check: WebsiteSizeCheck<T>): T[] | null {
   if (check.source !== "ui" || !requiresByokOnWebsite(check.size)) {
     return check.pool;
@@ -72,7 +78,9 @@ export function websiteSizePool<
   const byokSet = new Set<ProviderId>(check.byokProviders ?? []);
   const fitting = check.pool.filter(
     (provider) =>
-      byokSet.has(provider.providerId) &&
+      (isRealProvider(provider.providerId)
+        ? byokSet.has(provider.providerId)
+        : provider.status !== "unconfigured") &&
       isProviderSizeSupported(provider, check.size),
   );
   if (fitting.length === 0) {
@@ -89,7 +97,10 @@ export function websiteSizePool<
 
 /** Like `websiteSizePool`, but throws 403 `size_requires_byok` when no BYOK Provider is left. */
 export function assertWebsiteSizeAllowed<
-  T extends Pick<RoutingProviderSnapshot, "providerId" | "sizeTable">,
+  T extends Pick<
+    RoutingProviderSnapshot,
+    "providerId" | "sizeTable" | "status"
+  >,
 >(check: WebsiteSizeCheck<T>): T[] {
   const pool = websiteSizePool(check);
   if (!pool) {
@@ -207,10 +218,15 @@ export async function upsertWorkspacePolicy(
 
   return {
     strategy: args.strategy,
-    chain: args.chain,
+    chain: args.chain.filter(isVisiblePolicyProvider),
     quickFallbackMs: args.quickFallbackMs,
     updatedAt: now,
   };
+}
+
+// Keep the stored chain complete, but omit disabled local Providers from the UI.
+function isVisiblePolicyProvider(id: ProviderId) {
+  return isRealProvider(id) || isProviderConfigured(id);
 }
 
 export const getRoutingPolicy = query({
@@ -225,7 +241,7 @@ export const getRoutingPolicy = query({
     if (!existing) {
       return {
         strategy: "failover_chain" as const,
-        chain: [...DEFAULT_ROUTING_CHAIN],
+        chain: DEFAULT_ROUTING_CHAIN.filter(isVisiblePolicyProvider),
         quickFallbackMs: DEFAULT_QUICK_FALLBACK_MS,
         updatedAt: 0,
       };
@@ -233,7 +249,9 @@ export const getRoutingPolicy = query({
 
     return {
       strategy: existing.strategy,
-      chain: normalizePolicyChain(existing.chain),
+      chain: normalizePolicyChain(existing.chain).filter(
+        isVisiblePolicyProvider,
+      ),
       quickFallbackMs: existing.quickFallbackMs,
       updatedAt: existing.updatedAt,
     };
@@ -313,11 +331,12 @@ async function computeWorkspaceRoutePreview(
       ? args.expectedSeconds
       : 5;
 
+  const byokProviders = args.byokProviders?.filter(isRealProvider);
   const routingProviders = websiteSizePool({
     source: args.source,
     size: args.size,
     pool: providers,
-    byokProviders: args.byokProviders,
+    byokProviders,
     pinnedProvider: args.pinnedProvider,
   });
   if (!routingProviders) {
@@ -342,7 +361,7 @@ async function computeWorkspaceRoutePreview(
     pinnedProvider: args.pinnedProvider ?? null,
     size: args.size,
     expectedSeconds,
-    byokProviders: args.byokProviders,
+    byokProviders,
     budgetExhaustedForReal,
   });
 }
@@ -415,7 +434,13 @@ export const internalGetPlan = internalQuery({
     };
     return computePlan({
       kind: args.kind,
-      providers,
+      // Keep explicit pins and Race lanes so the Plan can explain their rejection.
+      providers: providers.filter(
+        (p) =>
+          isVisibleProvider(p) ||
+          p.providerId === args.pinnedProvider ||
+          args.raceProviders?.includes(p.providerId),
+      ),
       policy,
       pinnedProvider: args.pinnedProvider ?? null,
       ...(args.kind === "race"
@@ -425,8 +450,8 @@ export const internalGetPlan = internalQuery({
       image: args.image,
       require: args.require,
       expectedSeconds: args.expectedSeconds,
-      byokProviders: args.byokProviders,
-      ...(args.kind === "session" && args.byokOnly ? { byokOnly: true } : {}),
+      byokProviders: args.byokProviders?.filter(isRealProvider),
+      byokOnly: args.byokOnly,
       // Sessions are gated by the Session daily budget; Runs and Races by the Run budget.
       budgetExhaustedForReal: budgetTripped,
       ttlSeconds: args.ttlSeconds,

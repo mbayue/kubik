@@ -13,7 +13,6 @@ import { httpAction, type ActionCtx } from "./_generated/server";
 import { sha256Hex, type ApiKeyScope } from "./apiKeys";
 import {
   getSessionMaxTtlSeconds,
-  isRealProvider,
   MAX_SESSION_TRANSFER_BYTES,
 } from "./guardrails";
 import {
@@ -533,7 +532,6 @@ function assertSessionOperationAccess(
   if (session.isByok) {
     if (
       session.selectedProvider &&
-      isRealProvider(session.selectedProvider) &&
       !byok.byokProviders.includes(session.selectedProvider)
     ) {
       return errorResponse(
@@ -546,15 +544,11 @@ function assertSessionOperationAccess(
     return null;
   }
 
-  if (
-    session.selectedProvider &&
-    isRealProvider(session.selectedProvider) &&
-    !hasScope(auth, "sessions")
-  ) {
+  if (session.selectedProvider && !hasScope(auth, "sessions")) {
     return errorResponse(
       403,
       "forbidden",
-      'Deployment-credential real sessions require the "sessions" API key scope',
+      'Deployment-credential sessions require the "sessions" API key scope',
       false,
     );
   }
@@ -568,6 +562,7 @@ const VALID_PROVIDERS = new Set<ProviderId>([
   "instabox",
   "boxd",
   "luxor",
+  "docker",
 ]);
 const VALID_RUNTIMES = new Set(["bash", "python", "node"]);
 const VALID_STRATEGIES = new Set(["fastest", "cheapest", "failover_chain"]);

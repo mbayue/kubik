@@ -11,7 +11,8 @@ import { createDaytonaAdapter } from "../packages/sdk/src/providers/daytona.js";
 import { createInstaboxAdapter } from "../packages/sdk/src/providers/instabox.js";
 import { createLuxorAdapter } from "../packages/sdk/src/providers/luxor.js";
 
-const PROVIDERS: ProviderId[] = [
+type PreviewProviderId = Exclude<ProviderId, "docker">;
+const PROVIDERS: PreviewProviderId[] = [
   "daytona",
   "blaxel",
   "instabox",
@@ -24,7 +25,7 @@ const FETCH_ATTEMPTS = 15;
 const FETCH_RETRY_DELAY_MS = 800;
 const FETCH_TIMEOUT_MS = 5_000;
 
-const ADAPTERS: Record<ProviderId, SandboxProviderAdapter> = {
+const ADAPTERS: Record<PreviewProviderId, SandboxProviderAdapter> = {
   daytona: createDaytonaAdapter(),
   blaxel: createBlaxelAdapter(),
   instabox: createInstaboxAdapter(),
@@ -185,7 +186,7 @@ async function fetchOnce(
   }
 }
 
-async function probeProvider(providerId: ProviderId): Promise<boolean> {
+async function probeProvider(providerId: PreviewProviderId): Promise<boolean> {
   const adapter = ADAPTERS[providerId];
   console.log(`\n${providerId} live preview probe`);
   if (!adapter.configured()) {
@@ -317,14 +318,14 @@ async function probeProvider(providerId: ProviderId): Promise<boolean> {
 
 async function main(): Promise<void> {
   const [providerArg] = process.argv.slice(2);
-  if (!providerArg || !PROVIDERS.includes(providerArg as ProviderId)) {
+  if (!providerArg || !PROVIDERS.includes(providerArg as PreviewProviderId)) {
     console.error(
       `Usage: bun --env-file=.env.convex scripts/probe-preview-urls.ts <${PROVIDERS.join("|")}>`,
     );
     process.exitCode = 1;
     return;
   }
-  const passed = await probeProvider(providerArg as ProviderId);
+  const passed = await probeProvider(providerArg as PreviewProviderId);
   if (!passed) process.exitCode = 1;
 }
 

@@ -449,7 +449,7 @@ export function createMockProviderRegistry(
   } = {},
 ): ProviderRegistry {
   const configuredSet = new Set<ProviderId>(options.configured ?? []);
-  const ids: ProviderId[] = ["daytona", "blaxel", "instabox", "boxd", "luxor"];
+  const ids = PROVIDER_CATALOG.map(({ id }) => id);
 
   const entries = ids.map((id) => {
     const overrideAdapter = options.adapters?.[id];

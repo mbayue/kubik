@@ -88,6 +88,67 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
     vi.useRealTimers();
   });
 
+  it("settles Docker Sessions at exact zero and never routes a BYOK Session to the daemon", async () => {
+    const docker = createMockProviderAdapter("docker", {
+      usageSummary: { costUsd: 0, exact: true },
+    });
+    setProviderRegistryForTests(
+      createHttpTestRegistry({ docker: docker.adapter }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "docker-operator",
+    });
+    const headers = {
+      Authorization: `Bearer ${rawKey}`,
+      "Content-Type": "application/json",
+    };
+    const byok = { ...headers, "X-Kubik-Daytona-Key": "test-daytona" };
+    const plan = await t.fetch("/v1/plan", {
+      method: "POST",
+      headers: byok,
+      body: JSON.stringify({ kind: "session", policy: "cheapest" }),
+    });
+    expect(plan.status).toBe(200);
+    expect(await plan.json()).toMatchObject({
+      placement: { providerId: "daytona" },
+      fallbacks: [],
+    });
+    const post = (h: HeadersInit) =>
+      t.fetch("/v1/sessions", {
+        method: "POST",
+        headers: h,
+        body: JSON.stringify({ provider: "docker", ttlSeconds: 3600 }),
+      });
+    const denied = await post(byok);
+    expect(denied.status).toBe(403);
+    expect(docker.sessionCreateCalls).toBe(0);
+    await t.run((ctx) =>
+      recordRealSessionSpend(ctx, { costUsd: 5, now: Date.now() }),
+    );
+    const created = await post(headers);
+    expect(created.status).toBe(201);
+    const { session } = await created.json();
+    expect(session).toMatchObject({
+      selectedProvider: "docker",
+      status: "ready",
+      isByok: false,
+    });
+    const closed = await t.fetch(`/v1/sessions/${session._id}/close`, {
+      method: "POST",
+      headers,
+    });
+    expect(closed.status).toBe(200);
+    expect(await closed.json()).toMatchObject({
+      costSettled: true,
+      settledCostUsd: 0,
+    });
+    expect(
+      await t.run((ctx) => ctx.db.query("sessionBudgetLedger").first()),
+    ).toMatchObject({ spentUsd: 5, realSessionsCount: 1 });
+  });
+
   it("creates sized Sessions, returns resources, and checks size on idempotent retries", async () => {
     const boxd = createMockProviderAdapter("boxd");
     const create = vi.spyOn(boxd.adapter, "createSessionSandbox");

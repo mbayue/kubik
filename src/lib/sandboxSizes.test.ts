@@ -12,6 +12,14 @@ import {
 } from "./sandboxSizes";
 
 describe("Size select options", () => {
+  it("offers xlarge without keys when local containers are enabled", () => {
+    expect(buildRunSizeItems(false, true)).toContainEqual({
+      value: "xlarge",
+      disabled: false,
+      label: "xlarge (8\u00a0vCPU / 16\u00a0GB)",
+    });
+  });
+
   it("disables xlarge with a needs BYOK hint when no BYOK keys are set", () => {
     const items = buildRunSizeItems(false);
     expect(items.map((item) => item.value)).toEqual([

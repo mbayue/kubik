@@ -19,6 +19,67 @@ import {
 } from "./output.js";
 
 describe("resolveCliConfig", () => {
+  it.each(["1", "true", " TrUe "])(
+    "routes with Docker alone when enabled by %s",
+    async (flag) => {
+      const config = resolveCliConfig({ KUBIK_DOCKER_ENABLED: flag });
+      expect(config.mode).toBe("standalone");
+      expect(
+        await createCliClient(config).plan({
+          kind: "session",
+          provider: "docker",
+        }),
+      ).toMatchObject({
+        ok: true,
+        placement: { providerId: "docker" },
+        estimatedCostUsd: 0,
+      });
+    },
+  );
+
+  it("uses Docker overrides and routing chain only in Standalone mode", () => {
+    const env = {
+      KUBIK_DOCKER_ENABLED: "1",
+      DOCKER_HOST: " unix:///tmp/test.sock ",
+      KUBIK_DOCKER_IMAGE: " node:22-slim ",
+      KUBIK_ROUTING_CHAIN: "docker,daytona",
+    };
+    const config = resolveCliConfig(env);
+    expect(config.standalonePolicy?.chain).toEqual(["docker", "daytona"]);
+    expect(config.providerEnv).toEqual({
+      KUBIK_DOCKER_ENABLED: "1",
+      DOCKER_HOST: "unix:///tmp/test.sock",
+      KUBIK_DOCKER_IMAGE: "node:22-slim",
+    });
+    const remote = resolveCliConfig({
+      ...env,
+      KUBIK_API_KEY: "kbk_remote",
+      KUBIK_REMOTE_BYOK: "true",
+    });
+    expect(remote.mode).toBe("remote");
+    expect(remote.providerEnv).toEqual({});
+    expect(remote.remoteByok).toBeUndefined();
+  });
+
+  it.each([undefined, "0", "false", "yes"])(
+    "ignores Docker overrides without opt-in (%s)",
+    (flag) => {
+      const env = {
+        KUBIK_DOCKER_ENABLED: flag,
+        DOCKER_HOST: "tcp://localhost:2375",
+        KUBIK_DOCKER_IMAGE: "node:22-slim",
+      };
+      expect(() => resolveCliConfig(env)).toThrow(
+        expect.objectContaining({ code: "no_credentials" }),
+      );
+      const config = resolveCliConfig({
+        ...env,
+        DAYTONA_API_KEY: "dtn_standalone",
+      });
+      expect(config.providerEnv).toEqual({ DAYTONA_API_KEY: "dtn_standalone" });
+    },
+  );
+
   it("auto-detects Remote mode from KUBIK_API_KEY or base URL and defaults to Hosted Kubik", () => {
     const byKey = resolveCliConfig({ KUBIK_API_KEY: "kbk_hosted_123" });
     expect(byKey.mode).toBe("remote");
@@ -39,7 +100,7 @@ describe("resolveCliConfig", () => {
     expect(httpUrl.baseUrl).toBe("http://127.0.0.1:8787");
   });
 
-  it("auto-detects Standalone mode only when a complete direct Provider credential is present", async () => {
+  it("auto-detects Standalone mode from complete cloud Provider credentials", async () => {
     expect(resolveCliConfig({ DAYTONA_API_KEY: "dtn_standalone_1" }).mode).toBe(
       "standalone",
     );

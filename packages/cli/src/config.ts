@@ -7,6 +7,7 @@ import {
   type SessionByokCredentials,
   type StandaloneRoutingPolicy,
 } from "@kubik-dev/sdk";
+import { isProviderConfiguredWithEnv } from "@kubik-dev/sdk/providers/catalog";
 import {
   DEFAULT_KUBIK_HTTP_URL,
   PROVIDER_IDS,
@@ -178,16 +179,6 @@ function validateRemoteBaseUrl(rawUrl: string): string {
   return `${parsed.origin}${pathname === "/" ? "" : pathname}`;
 }
 
-function hasStandaloneProviderEnv(env: CliEnvMap): boolean {
-  return Boolean(
-    readTrimmed(env, "DAYTONA_API_KEY") ||
-    (readTrimmed(env, "BL_API_KEY") && readTrimmed(env, "BL_WORKSPACE")) ||
-    readTrimmed(env, "INSTABOX_API_KEY") ||
-    readTrimmed(env, "BOXD_API_KEY") ||
-    readTrimmed(env, "LUXOR_API_KEY"),
-  );
-}
-
 function resolveRemoteByok(env: CliEnvMap): SessionByokCredentials | undefined {
   const allowAmbientFallback =
     parseBooleanFlag(
@@ -299,13 +290,21 @@ function resolveStandalonePolicy(
   };
 }
 
-function collectProviderEnv(env: CliEnvMap): ProviderEnv {
+function collectProviderEnv(env: CliEnvMap, mode: KubikCliMode): ProviderEnv {
   const out: ProviderEnv = {};
   for (const key of PROVIDER_ENV_KEYS) {
     const val = readTrimmed(env, key);
     if (val !== undefined) {
       out[key] = val;
     }
+  }
+  if (
+    mode === "standalone" &&
+    isProviderConfiguredWithEnv("docker", undefined, env)
+  ) {
+    out.KUBIK_DOCKER_ENABLED = readTrimmed(env, "KUBIK_DOCKER_ENABLED");
+    out.DOCKER_HOST = readTrimmed(env, "DOCKER_HOST");
+    out.KUBIK_DOCKER_IMAGE = readTrimmed(env, "KUBIK_DOCKER_IMAGE");
   }
   return out;
 }
@@ -346,7 +345,9 @@ export function resolveCliConfig(
   const apiKey = readTrimmed(env, "KUBIK_API_KEY");
   const explicitBaseUrl =
     readTrimmed(env, "KUBIK_BASE_URL") ?? readTrimmed(env, "KUBIK_HTTP_URL");
-  const standaloneConfigured = hasStandaloneProviderEnv(env);
+  const standaloneConfigured = PROVIDER_IDS.some((id) =>
+    isProviderConfiguredWithEnv(id, undefined, env),
+  );
 
   const rawExplicitMode =
     overrides.mode ?? readTrimmed(env, "KUBIK_MODE")?.toLowerCase();
@@ -371,7 +372,7 @@ export function resolveCliConfig(
       "no_credentials",
       "No Kubik credentials are configured for Remote or Standalone mode.",
       {
-        hint: "Set KUBIK_API_KEY for Remote mode, or Provider keys (for example DAYTONA_API_KEY, INSTABOX_API_KEY, BOXD_API_KEY, LUXOR_API_KEY, or BL_API_KEY with BL_WORKSPACE) for Standalone mode.",
+        hint: "Set KUBIK_API_KEY for Remote mode. For Standalone mode, set Provider keys or KUBIK_DOCKER_ENABLED=1 for a local container (not a VM) sharing the host kernel.",
       },
     );
   }
@@ -389,9 +390,9 @@ export function resolveCliConfig(
   if (mode === "standalone" && !standaloneConfigured) {
     throw new CliError(
       "no_credentials",
-      "No direct Provider API key is configured for Standalone mode.",
+      "No Provider is configured for Standalone mode.",
       {
-        hint: "Set DAYTONA_API_KEY, INSTABOX_API_KEY, BOXD_API_KEY, LUXOR_API_KEY, or BL_API_KEY with BL_WORKSPACE.",
+        hint: "Set DAYTONA_API_KEY, INSTABOX_API_KEY, BOXD_API_KEY, LUXOR_API_KEY, BL_API_KEY with BL_WORKSPACE, or KUBIK_DOCKER_ENABLED=1 for a local container (not a VM) sharing the host kernel.",
       },
     );
   }
@@ -416,7 +417,7 @@ export function resolveCliConfig(
     ...(remoteByok ? { remoteByok } : {}),
     ...(standalonePolicy ? { standalonePolicy } : {}),
     ...(defaultTimeoutSeconds !== undefined ? { defaultTimeoutSeconds } : {}),
-    providerEnv: collectProviderEnv(env),
+    providerEnv: collectProviderEnv(env, mode),
     knownSecrets: collectKnownSecrets(env),
   };
 }

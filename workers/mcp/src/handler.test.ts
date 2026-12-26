@@ -193,6 +193,7 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
   it("serves Streamable HTTP JSON-RPC on / and /mcp with isolated per-request Bearer + BYOK forwarding and secret redaction", async () => {
     const seenAuthHeaders: Array<string | null> = [];
     const seenDaytonaByok: Array<string | null> = [];
+    const dockerHeaders: string[] = [];
 
     const fetcherMock = vi.fn(
       async (input: string | URL | Request, init?: RequestInit) => {
@@ -205,6 +206,9 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
         const headers = new Headers(init?.headers);
         seenAuthHeaders.push(headers.get("authorization"));
         seenDaytonaByok.push(headers.get("x-kubik-daytona-key"));
+        headers.forEach((_, name) => {
+          if (name.startsWith("x-kubik-docker-")) dockerHeaders.push(name);
+        });
 
         if (url === "https://bold-caiman-375.convex.site/v1/providers") {
           return new Response(
@@ -429,6 +433,9 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
       {
         Authorization: "Bearer kbk_worker_caller_b",
         "X-Kubik-Daytona-Key": "dtn_caller_b_secret",
+        "X-Kubik-Docker-Host": "tcp://untrusted.invalid:2375",
+        "X-Kubik-Docker-Enabled": "1",
+        "X-Kubik-Docker-Image": "node:22-slim",
       },
     );
     expect(sessionCall.status).toBe(200);
@@ -443,6 +450,7 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
     expect(seenDaytonaByok[0]).toBeNull();
     expect(seenAuthHeaders[1]).toBe("Bearer kbk_worker_caller_b");
     expect(seenDaytonaByok[1]).toBe("dtn_caller_b_secret");
+    expect(dockerHeaders).toEqual([]);
   });
 
   it("forwards X-Kubik-Luxor-Key as a secret BYOK header and advertises it in CORS preflight", async () => {
@@ -461,6 +469,9 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
       },
     );
     expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-headers")).not.toMatch(
+      /x-kubik-docker/i,
+    );
     expect(preflight.headers.get("access-control-allow-headers")).toContain(
       "X-Kubik-Luxor-Key",
     );

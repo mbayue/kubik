@@ -8,15 +8,15 @@ export function getProvidersDocPage(): DocPage {
     title: "Providers & BYOK",
     group: "Getting started",
     summary:
-      "Five real cloud sandbox Providers behind SandboxProviderAdapter plus zero-persistence sessionStorage BYOK and HTTP header passthrough.",
+      "Compare cloud Providers and opt-in local Docker containers, then configure cloud credentials in the browser or over HTTP.",
     sections: [
       {
         id: "provider-catalog",
-        title: "Supported cloud providers",
+        title: "Supported Providers",
         blocks: [
           {
             kind: "paragraph",
-            text: "Kubik ships zero simulators in production code: every run and session executes on real cloud infrastructure from Daytona, Blaxel, InstaBox, Boxd, or Luxor.",
+            text: "Hosted Kubik offers Daytona, Blaxel, InstaBox, Boxd and Luxor (kind real). Standalone clients and self-hosted Convex deployments can also enable Docker (kind local).",
           },
           {
             kind: "table",
@@ -24,7 +24,7 @@ export function getProvidersDocPage(): DocPage {
               "Verified provider size tables from packages/sdk/src/providers/catalog.ts",
             columns: [
               "Provider ID",
-              "SDK package",
+              "SDK or API",
               "Sandbox Sizes",
               "Default rate & billing model",
               "Capabilities",
@@ -65,6 +65,13 @@ export function getProvidersDocPage(): DocPage {
                 "$0.0666/hr (allocated)",
                 "ports, pause, background",
               ],
+              [
+                "docker",
+                "Docker Engine API",
+                "small to xlarge",
+                "$0/hr (allocated)",
+                "background",
+              ],
             ],
           },
           {
@@ -73,11 +80,31 @@ export function getProvidersDocPage(): DocPage {
           },
           {
             kind: "paragraph",
-            text: "imageKind says how a Provider boots images. Daytona and Boxd are oci: they boot public pinned OCI images, so they serve Custom Image Sessions (the image option on POST /v1/sessions). Blaxel, InstaBox and Luxor are provider-template: they use Provider-managed templates and are skipped for Custom Images. Blaxel cannot run a generic public image without a template built from its sandbox base image. A Custom Image Session routes only to oci Providers, combined with any size filter, and returns 422 image_unsupported when none is available.",
+            text: "imageKind says how a Provider boots images. Daytona, Boxd and opt-in Docker have imageKind oci and can boot Custom Image Sessions from pinned public images. Blaxel, InstaBox and Luxor are provider-template: they use Provider-managed templates and are skipped for Custom Images. Blaxel cannot run a generic public image without a template built from its sandbox base image. A Custom Image Session routes only to oci Providers, combined with any size filter, and returns 422 image_unsupported when none is available.",
           },
           {
             kind: "paragraph",
             text: "A Luxor workspace that has never purchased credits can only reach common developer services, so commands that download from other hosts fail there.",
+          },
+        ],
+      },
+      {
+        id: "local-docker",
+        title: "Local Docker",
+        blocks: [
+          {
+            kind: "callout",
+            tone: "warning",
+            title: "Use Docker for trusted workloads",
+            text: "Each container shares the Docker host kernel and lacks VM isolation. Pin the Provider to docker to keep execution local. Automatic routing can send unpinned requests to paid cloud Providers.",
+          },
+          {
+            kind: "paragraph",
+            text: "Set KUBIK_DOCKER_ENABLED=1 in the Standalone process or self-hosted Convex deployment. The Standalone SDK also accepts createKubikClient({ docker: true }). DOCKER_HOST overrides the daemon endpoint and KUBIK_DOCKER_IMAGE overrides the default image. Neither enables Docker on its own. Docker has no BYOK header.",
+          },
+          {
+            kind: "paragraph",
+            text: "Docker defaults to small (1 vCPU and 2 GB). Bash Runs and Sessions use debian:bookworm-slim, Python Runs use python:3.12-slim and Node Runs use node:22-slim. An explicit Session image takes priority over the default. The Engine pulls missing images on first use.",
           },
         ],
       },
@@ -210,6 +237,10 @@ export function getProvidersDocPage(): DocPage {
               {
                 label: "Luxor",
                 text: "Preview URLs are public and have native expiry. The ports capability is available on newly created Sessions.",
+              },
+              {
+                label: "Docker",
+                text: "Docker publishes no host ports and has no Preview URLs. Require ports when you need a link.",
               },
             ],
           },

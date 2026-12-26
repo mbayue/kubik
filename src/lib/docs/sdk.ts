@@ -20,7 +20,7 @@ export function getSdkDocPage(base: string): DocPage {
           },
           {
             kind: "paragraph",
-            text: "In Remote mode, BYOK covers Sessions only; Runs and Races always use Kubik's shared keys and limits (see Security & self-hosting).",
+            text: "In Remote mode, BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits (see Security & self-hosting).",
           },
           {
             kind: "actions",
@@ -50,6 +50,11 @@ export function getSdkDocPage(base: string): DocPage {
                 "credentials",
                 "process.env",
                 "Standalone mode provider credentials (daytonaApiKey, blaxelApiKey, blaxelWorkspace, instaboxApiKey, boxdApiKey, boxdRegion, luxorApiKey)",
+              ],
+              [
+                "docker",
+                "Off unless KUBIK_DOCKER_ENABLED=1 or true",
+                "Standalone only. Pass true or DockerProviderOptions with settings such as host, socketPath and defaultImage.",
               ],
               [
                 "policy",
@@ -112,6 +117,14 @@ const kubik = createKubikClient({
 });`,
               },
               {
+                label: "Local Docker",
+                code: `import { createKubikClient } from "@kubik-dev/sdk";
+
+const kubik = createKubikClient({ docker: true });
+const result = await kubik.run({ provider: "docker", command: "echo hello" });
+console.log(result.run.status, result.run.costUsd);`,
+              },
+              {
                 label: "Standalone mode (no Convex)",
                 code: `import { createKubikClient } from "@kubik-dev/sdk/standalone";
 
@@ -124,6 +137,20 @@ const kubik = createKubikClient({
 });`,
               },
             ],
+          },
+        ],
+      },
+      {
+        id: "local-docker",
+        title: "Standalone Docker",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: 'With a running Docker Engine, the Local Docker example needs no extra Provider SDK. The sandbox is a container sharing the host kernel, without VM isolation. Pin provider: "docker" to prevent cloud failover. Docker reports kind: "local", imageKind: "oci" and $0 usage. It supports detached Session Commands but has no Preview URLs or BYOK header.',
+          },
+          {
+            kind: "paragraph",
+            text: "DOCKER_HOST only overrides the daemon endpoint. KUBIK_DOCKER_IMAGE sets a default image for Runs and Sessions. An explicit Session image wins. Remote clients use the deployment's Providers and cannot enable Docker on kubik.my.id.",
           },
         ],
       },
@@ -344,7 +371,7 @@ DAYTONA_API_KEY=dtn_... npx -y -p @kubik-dev/cli -p @daytonaio/sdk kubik provide
           {
             kind: "code",
             title: "Error envelope on stderr (exit 1)",
-            code: `{"ok":false,"error":{"code":"no_credentials","message":"No Kubik credentials are configured for Remote or Standalone mode.","httpStatus":null,"retryable":false,"hint":"Set KUBIK_API_KEY for Remote mode, or set Provider API keys (for example DAYTONA_API_KEY) for Standalone mode."}}`,
+            code: `{"ok":false,"error":{"code":"no_credentials","message":"No Kubik credentials are configured for Remote or Standalone mode.","httpStatus":null,"retryable":false,"hint":"Set KUBIK_API_KEY for Remote mode. For Standalone mode, set Provider keys or KUBIK_DOCKER_ENABLED=1 for a local container (not a VM) sharing the host kernel."}}`,
           },
           {
             kind: "paragraph",

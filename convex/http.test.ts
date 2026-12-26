@@ -44,8 +44,44 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     } else {
       mutableEnv.LUXOR_API_KEY = ORIGINAL_LUXOR_API_KEY;
     }
+    vi.unstubAllEnvs();
     resetProviderRegistryForTests();
     vi.useRealTimers();
+  });
+
+  it("keeps the hosted fleet cloud-only and exposes local pricing after opt-in", async () => {
+    resetProviderRegistryForTests();
+    vi.stubEnv("KUBIK_DOCKER_ENABLED", undefined);
+    const t = createKubikConvexTest();
+    const { rawKey } = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "docker-fleet",
+    });
+    const headers = { Authorization: `Bearer ${rawKey}` };
+    const fleet = async () => {
+      await t.mutation(internal.providers.seedProviders, {});
+      const response = await t.fetch("/v1/providers", { headers });
+      expect(response.status).toBe(200);
+      return (await response.json()).providers;
+    };
+    const hosted = await fleet();
+    expect(hosted).toHaveLength(5);
+    expect(hosted.every((p: { kind: string }) => p.kind === "real")).toBe(true);
+    vi.stubEnv("KUBIK_DOCKER_ENABLED", "1");
+    const local = await fleet();
+    expect(local).toHaveLength(6);
+    expect(local).toContainEqual(
+      expect.objectContaining({
+        providerId: "docker",
+        kind: "local",
+        status: "healthy",
+        hourlyUsd: 0,
+        imageKind: "oci",
+      }),
+    );
+    const preflight = await t.fetch("/v1/sessions", { method: "OPTIONS" });
+    expect(
+      preflight.headers.get("Access-Control-Allow-Headers")?.toLowerCase(),
+    ).not.toContain("docker");
   });
 
   it("issues kbk_ API keys once, never exposes keyHash in listApiKeys, handles CORS preflight, and rejects missing/revoked keys with 401", async () => {

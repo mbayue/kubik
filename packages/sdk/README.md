@@ -1,6 +1,6 @@
 # @kubik-dev/sdk
 
-Unified cloud sandbox router, parallel provider race runner, and 1h+ stateful session SDK across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), [Boxd](https://boxd.sh/), and [Luxor](https://luxor.ai/).
+Unified sandbox router, parallel provider race runner, and 1h+ stateful session SDK across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), [Boxd](https://boxd.sh/), [Luxor](https://luxor.ai/), and opt-in local Docker.
 
 Use `createKubikClient(...)` in either mode with the exact same interface:
 
@@ -55,6 +55,30 @@ const run = await kubik.run({
 });
 console.log(run.run.status, run.run.costUsd);
 ```
+
+### Local Docker
+
+Use a running Docker Engine for trusted workloads. Each sandbox is a container sharing the Engine host kernel, without VM isolation. Docker has no extra npm dependency and needs no cloud keys.
+
+```ts
+import { createKubikClient } from "@kubik-dev/sdk";
+
+await using kubik = createKubikClient({ docker: true });
+const run = await kubik.run({ provider: "docker", command: "echo hello" });
+console.log(run.run.status, run.run.costUsd);
+
+await using session = await kubik.sessions.create({
+  provider: "docker",
+  image: "debian:bookworm-slim",
+  size: "small",
+});
+await session.files.write("/tmp/message", "hello");
+console.log((await session.exec("cat /tmp/message")).stdout);
+```
+
+You can also opt in with `KUBIK_DOCKER_ENABLED=1` or `true`. `DOCKER_HOST` overrides the platform socket or named pipe and `KUBIK_DOCKER_IMAGE` sets the default image. Neither enables Docker on its own. For per-client settings pass a `docker` object with options such as `host`, `socketPath`, `defaultImage` or `networkMode`. An explicit Session `image` takes priority.
+
+Docker reports `kind: "local"` and `$0` at every size. The default chain ends with Docker, and `cheapest` prefers it when eligible. Pin `provider: "docker"` to prevent failover to a paid cloud Provider. Docker supports detached commands and has no `ports` capability or Preview URLs. Hosted Kubik omits Docker. Remote clients cannot configure a daemon through BYOK.
 
 ## Quick Start: Remote Mode (Convex)
 
@@ -119,7 +143,7 @@ await using session = await kubik.sessions.create({
 });
 ```
 
-- **Providers:** Only Providers with `imageKind: "oci"` (Daytona and Boxd) can boot one. Blaxel, InstaBox and Luxor use Provider-managed templates (`imageKind: "provider-template"`) and are skipped. Size and image filters combine.
+- **Providers:** Only Providers with `imageKind: "oci"` (Daytona, Boxd and opt-in Docker) can boot one. Blaxel, InstaBox and Luxor use Provider-managed templates (`imageKind: "provider-template"`) and are skipped. Size and image filters combine.
 - **Access:** On Hosted Kubik the key needs the `sessions` scope, or you pass BYOK credentials. Demo Sessions can't use images.
 - **Required tools:** The image must include `bash`, `setsid`, `tar`, `base64`, `stat` and `dd`. Right after boot Kubik checks for them. A missing tool fails the create with `422 provider_setup_error` and does not fail over, because another Provider would boot the same image.
 - **Compatible base images:** Debian and Ubuntu images such as `node:22.11.0-bookworm`, `python:3.12-slim` or `oven/bun:1.2.21-debian` work out of the box. Minimal images such as Alpine, distroless or scratch lack `bash`, and BusyBox `setsid` and `dd` differ from the GNU flags, so they fail the tool check. To use Alpine, install the tools in your `Dockerfile`:
@@ -141,7 +165,7 @@ await using session = await kubik.sessions.create({
 
 > A Luxor workspace that has never purchased credits can only reach common developer services, so commands that download from other hosts fail there.
 
-Remote sessions accept per-request BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key` + `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Luxor-Key`) or the `byok` option. BYOK covers Sessions only; Runs and Races always use Kubik's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
+Remote sessions accept per-request BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key` + `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Luxor-Key`) or the `byok` option. BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
 
 ```ts
 // Auto-closes remote sandboxes on block exit via Symbol.asyncDispose

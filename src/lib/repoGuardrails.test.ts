@@ -27,6 +27,7 @@ import { getDocsPages } from "./docsContent";
 import { parseDocPath } from "./docsRoutes";
 import { isPlainLeftClick } from "./navigation";
 
+const CLOUD_PROVIDERS = PROVIDER_CATALOG.filter((p) => p.kind === "real");
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 
 function readRepoFile(relPath: string): string {
@@ -639,8 +640,8 @@ describe("repoGuardrails", () => {
     }
   });
 
-  it("keeps an X-Kubik-<Id>-Key BYOK header for every catalog Provider in Convex HTTP, the MCP package and the MCP Worker", () => {
-    expect(PROVIDER_CATALOG.length).toBeGreaterThan(0);
+  it("keeps an X-Kubik-<Id>-Key BYOK header for every cloud Provider in Convex HTTP, the MCP package and the MCP Worker", () => {
+    expect(CLOUD_PROVIDERS.length).toBeGreaterThan(0);
     const httpSource = readRepoFile("convex/http.ts");
     const headerMapSources = [
       "packages/mcp/src/http.ts",
@@ -652,7 +653,7 @@ describe("repoGuardrails", () => {
       expect(map, `${relPath} must define BYOK_HEADER_MAP`).toBeDefined();
       return { relPath, map: map ?? "" };
     });
-    for (const { id } of PROVIDER_CATALOG) {
+    for (const { id } of CLOUD_PROVIDERS) {
       const header = `x-kubik-${id}-key`;
       expect(
         httpSource,
@@ -669,6 +670,17 @@ describe("repoGuardrails", () => {
         ).toBe(true);
       }
     }
+  });
+
+  it("never accepts Docker daemon headers over HTTP", () => {
+    for (const file of [
+      "convex/http.ts",
+      "packages/mcp/src/http.ts",
+      "workers/mcp/src/handler.ts",
+    ]) {
+      expect(readRepoFile(file), file).not.toMatch(/x-kubik-docker/i);
+    }
+    expect(byokHeaderNames().join(",")).not.toMatch(/x-kubik-docker/i);
   });
 
   it("keeps the key-prefix redaction regex identical across Convex, Sentry, MCP and CLI redaction", () => {
@@ -1041,7 +1053,7 @@ describe("repoGuardrails", () => {
       const headerNames = new Set(
         Object.values(doc.components.parameters).map((param) => param.name),
       );
-      for (const provider of PROVIDER_CATALOG) {
+      for (const provider of CLOUD_PROVIDERS) {
         const header = `X-Kubik-${provider.id.charAt(0).toUpperCase()}${provider.id.slice(1)}-Key`;
         expect(headerNames, `missing BYOK header ${header}`).toContain(header);
       }

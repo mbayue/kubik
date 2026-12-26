@@ -1,11 +1,13 @@
 import {
   createKubikClient,
   type KubikClient,
+  type ProviderEnv,
   type ProviderId,
   type RoutingStrategy,
   type SessionByokCredentials,
   type StandaloneRoutingPolicy,
 } from "@kubik-dev/sdk";
+import { isProviderConfiguredWithEnv } from "@kubik-dev/sdk/providers/catalog";
 import {
   DEFAULT_KUBIK_HTTP_URL,
   PROVIDER_IDS,
@@ -35,6 +37,7 @@ export interface McpRuntimeConfig {
   mcpAuthToken?: string;
   remoteByok?: SessionByokCredentials;
   standalonePolicy?: StandaloneRoutingPolicy;
+  providerEnv?: ProviderEnv;
   closeOnExit: boolean;
   knownSecrets: string[];
 }
@@ -164,14 +167,27 @@ function validateRemoteBaseUrl(rawUrl: string): string {
   return `${parsed.origin}${pathname === "/" ? "" : pathname}`;
 }
 
-function hasStandaloneProviderEnv(env: McpEnvMap): boolean {
-  return Boolean(
-    readTrimmed(env, "DAYTONA_API_KEY") ||
-    (readTrimmed(env, "BL_API_KEY") && readTrimmed(env, "BL_WORKSPACE")) ||
-    readTrimmed(env, "INSTABOX_API_KEY") ||
-    readTrimmed(env, "BOXD_API_KEY") ||
-    readTrimmed(env, "LUXOR_API_KEY"),
-  );
+function collectProviderEnv(env: McpEnvMap): ProviderEnv {
+  const out: ProviderEnv = {};
+  for (const key of [
+    "DAYTONA_API_KEY",
+    "BL_API_KEY",
+    "BL_WORKSPACE",
+    "BL_REGION",
+    "INSTABOX_API_KEY",
+    "BOXD_API_KEY",
+    "BOXD_REGION",
+    "LUXOR_API_KEY",
+  ] as const) {
+    const val = readTrimmed(env, key);
+    if (val !== undefined) out[key] = val;
+  }
+  if (isProviderConfiguredWithEnv("docker", undefined, env)) {
+    out.KUBIK_DOCKER_ENABLED = readTrimmed(env, "KUBIK_DOCKER_ENABLED");
+    out.DOCKER_HOST = readTrimmed(env, "DOCKER_HOST");
+    out.KUBIK_DOCKER_IMAGE = readTrimmed(env, "KUBIK_DOCKER_IMAGE");
+  }
+  return out;
 }
 
 function resolveRemoteByok(env: McpEnvMap): SessionByokCredentials | undefined {
@@ -326,7 +342,9 @@ export function resolveMcpConfig(
 
   const apiKey = readTrimmed(env, "KUBIK_API_KEY");
   const mcpAuthToken = readTrimmed(env, "MCP_AUTH_TOKEN");
-  const standaloneConfigured = hasStandaloneProviderEnv(env);
+  const standaloneConfigured = PROVIDER_IDS.some((id) =>
+    isProviderConfiguredWithEnv(id, undefined, env),
+  );
 
   const explicitMode = readTrimmed(env, "KUBIK_MODE")?.toLowerCase();
   let mode: KubikMcpMode;
@@ -396,6 +414,7 @@ export function resolveMcpConfig(
     ...(mcpAuthToken ? { mcpAuthToken } : {}),
     ...(remoteByok ? { remoteByok } : {}),
     ...(standalonePolicy ? { standalonePolicy } : {}),
+    ...(mode === "standalone" ? { providerEnv: collectProviderEnv(env) } : {}),
     closeOnExit,
     knownSecrets: collectKnownSecrets(env),
   };
@@ -409,9 +428,10 @@ export function createConfiguredKubikClient(
   config: McpRuntimeConfig,
 ): KubikClient | null {
   if (config.mode === "standalone") {
-    return createKubikClient(
-      config.standalonePolicy ? { policy: config.standalonePolicy } : {},
-    );
+    return createKubikClient({
+      env: config.providerEnv,
+      policy: config.standalonePolicy,
+    });
   }
   if (!config.apiKey) {
     return null;

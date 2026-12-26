@@ -12,17 +12,28 @@ Ownership routes through resolveOwnerId() in convex/ownership.ts (checking ctx.a
 - **Owner-locked writes:** killRun, killSession, revokeApiKey, updateRoutingPolicy, promoteRacePolicy, toggleProviderFault, and launchDemoSession enforce requireOwnerId and cross-owner 403 checks. Operator keys (ownerId: "operator") stay invisible to browser queries.
 - **HTTP key scoping:** GET /v1/sessions filters strictly by auth.apiKeyId, and all /v1/* item endpoints verify doc.apiKeyId === auth.apiKeyId.
 
+## Local Docker and host access
+
+> **Warning: Restrict Docker to trusted callers and images**
+> Docker containers share the Engine host kernel and lack VM isolation. The daemon can access guest files, including Session secrets. Keep the daemon private. Pin docker if the workload must stay on this Engine because automatic routing can fail over to the cloud.
+
+Kubik drops all Linux capabilities, enables no-new-privileges, limits each container to 256 processes and applies CPU and memory limits. It creates no host bind mounts and publishes no host ports. These settings still allow outbound traffic by default.
+
+Only the Standalone process or self-hosted operator can configure the Engine. To prevent server-side request forgery, Kubik never uses HTTP request data to choose the daemon. There is no Docker BYOK header. After configuring self-hosted Convex, run providers:seedProviders to refresh availability. Hosted kubik.my.id omits Docker.
+
+Docker usage costs $0 in Kubik and consumes no cloud budget. Shared Run and Session rate limits, Sandbox Leases and Session slots still apply. Local xlarge needs no BYOK. A cloud Provider in the same Race must independently meet all cloud limits.
+
 ## Rate limits & daily spend caps
 
 **Enforced limits in convex/guardrails.ts and convex/apiKeys.ts**
 
 | Guardrail | Default limit | Scope & behavior |
 | --- | --- | --- |
-| Daily Runs USD cap | $2.00 / UTC day | Trips shared real Runs until UTC midnight; only website (browser) BYOK Runs and Standalone mode bypass it, never Remote HTTP/SDK/MCP Runs or Races |
+| Daily Runs USD cap | $2.00 / UTC day | Blocks shared cloud Runs until UTC midnight. Local Docker, browser BYOK and Standalone Runs consume no shared cloud budget |
 | Daily Sessions USD cap | $5.00 / UTC day | Tracks real session spend independently of Runs |
 | Session worst-case budget check | Today's spend + worst case <= cap | Shared-key Sessions, including demo Sessions, check before boot that today's Session spend plus price at the requested Sandbox Size times TTL (the most expensive fitting Provider) fits the daily Sessions cap or demo sub-cap; TTL renewal checks the added seconds the same way. BYOK skips the check |
 | UI Demo Session sub-cap | $2.00 / UTC day | Part of the Sessions cap and never above it; up to 3 active UI demos, never in the last real session slot |
-| Website Sandbox Size limit | Up to large on shared keys | Browser Runs and Sessions can request small to large on shared keys; xlarge needs BYOK keys and returns 403 size_requires_byok otherwise. Website Races always use shared keys, so they stop at large. API keys with runs, sessions or sessions:demo scope can use every size |
+| Website Sandbox Size limit | Up to large on shared keys | On kubik.my.id, browser Runs and Sessions can request small to large on shared keys; xlarge needs BYOK keys and returns 403 size_requires_byok otherwise. Website Races always use shared keys, so they stop at large. API keys with runs, sessions or sessions:demo scope can use every size |
 | Shared Runs rate limits | Website: 5/min & 30/day per visitor; API keys: 10/min & 200/day per key; 60/min & 2,000/day global | Visitor is the workspace owner, falling back to "shared:ui" with no owner; via @convex-dev/rate-limiter; bypassed only by website (browser) BYOK Runs and Standalone mode, never by Remote HTTP/SDK/MCP Runs or Races |
 | UI Demo Session rate limits | 2/min & 3/day per visitor; 100/day global | Keyed per workspace owner, falling back to "shared:ui:demo"; demos also use the 3/min per-scope and 6/min global Sessions buckets, but not the 60/day one |
 | Shared Sessions rate limits | 3/min per scope; 6/min & 60/day global | Protects deployment provider concurrency |
@@ -32,7 +43,7 @@ Ownership routes through resolveOwnerId() in convex/ownership.ts (checking ctx.a
 | API key creation quota | Max 25 active keys per owner, then 10/hr per owner & 200/hr global | Key cap checked prior to rate-limit consumption |
 | Run timeout clamp | 5s to 60s (default 30s) | Normalized server-side across UI and HTTP callers |
 
-In Remote mode (HTTP API, SDK remote, MCP), stateless BYOK covers Sessions only. Runs and Races always use Kubik's shared deployment keys: each real-provider Run Attempt, and each real-provider Race lane, counts against 10/min and 200/day per API key, the global 60/min and 2,000/day rate limits, and the $2.00/day Runs budget cap.
+In Remote mode (HTTP API, SDK remote, MCP), stateless BYOK covers Sessions only. Shared Run limits apply to Docker and cloud Providers. Only cloud usage counts against the $2.00/day Runs budget.
 
 ## Telemetry redaction & bundle security
 
@@ -55,6 +66,9 @@ In Remote mode (HTTP API, SDK remote, MCP), stateless BYOK covers Sessions only.
 | INSTABOX_API_KEY | Convex env | Optional | Shared server credential for InstaBox |
 | BOXD_API_KEY / BOXD_REGION | Convex env | Optional | Shared Boxd credentials (region optional) |
 | LUXOR_API_KEY | Convex env | Optional | Shared server credential for Luxor (@luxorai/sandbox); per-request BYOK uses X-Kubik-Luxor-Key |
+| KUBIK_DOCKER_ENABLED | Standalone or self-hosted Convex | Optional | Set to 1 or true to enable local Docker containers |
+| DOCKER_HOST | Standalone or self-hosted Convex | Optional | Override the Docker socket, named pipe or network endpoint after opt-in |
+| KUBIK_DOCKER_IMAGE | Standalone or self-hosted Convex | Optional | Override the runtime default image after opt-in |
 | DAILY_BUDGET_CAP_USD | Convex env | Optional | Overrides shared Runs USD cap (default 2.00) |
 | SESSION_DAILY_BUDGET_CAP_USD | Convex env | Optional | Overrides shared Sessions USD cap (default 5.00) |
 | SESSION_MAX_TTL_SECONDS | Convex env | Optional | Max session TTL clamp (default 14400, max 86400) |

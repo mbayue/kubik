@@ -103,6 +103,7 @@ function makeMockRegistry(
     instabox: makeAdapter("instabox"),
     boxd: makeAdapter("boxd"),
     luxor: makeAdapter("luxor"),
+    docker: makeAdapter("docker"),
   };
 
   return { adapters, createCalls, killCalls };
@@ -383,7 +384,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
   it("enters standalone mode when baseUrl/apiKey are omitted and still validates partial remote options", async () => {
     const standalone = createKubikClient({ env: {} });
     const providers = await standalone.providers();
-    expect(providers).toHaveLength(5);
+    expect(providers).toHaveLength(6);
     expect(providers.map((p) => p.providerId)).toContain("luxor");
     expect(providers.every((p) => p.status === "unconfigured")).toBe(true);
 
@@ -392,7 +393,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     expect(preview.reason).toBe("No configured providers available");
 
     const zeroArgs = createKubikClient();
-    expect(await zeroArgs.providers()).toHaveLength(5);
+    expect(await zeroArgs.providers()).toHaveLength(6);
 
     // Passing only baseUrl or only apiKey still routes through remote validation.
     expect(() =>
@@ -406,6 +407,94 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
         apiKey: "kbk_only",
       } as unknown as Parameters<typeof createKubikClient>[0]),
     ).toThrow("KubikClientOptions.baseUrl must be a non-empty string");
+  });
+
+  it("requires explicit Docker opt-in and never unlocks it through Session BYOK", async () => {
+    const env = { DOCKER_HOST: "tcp://127.0.0.1:2375" };
+    expect(
+      (await createKubikClient({ env }).routePreview()).providerId,
+    ).toBeNull();
+    for (const options of [
+      { docker: true },
+      { docker: { networkMode: "none" } },
+      { env: { KUBIK_DOCKER_ENABLED: "TrUe" } },
+    ]) {
+      const client = createKubikClient({ env, ...options });
+      expect(await client.routePreview({ size: "xlarge" })).toMatchObject({
+        providerId: "docker",
+        estimatedCostUsd: 0,
+        resources: { vcpu: 8, memoryGb: 16 },
+      });
+      expect(
+        await client.plan({ kind: "session", require: ["ports"] }),
+      ).toMatchObject({ ok: false, reason: "capabilities_unsupported" });
+      expect(
+        (
+          await client.plan({
+            kind: "session",
+            byok: { daytonaApiKey: "test" },
+          })
+        ).placement?.providerId,
+      ).toBe("daytona");
+    }
+  });
+
+  it("fails over to cloud on Docker connection refusal and cools down repeated failures", async () => {
+    const { adapters } = makeMockRegistry({ daytona: { configured: true } });
+    const request = vi.fn(async () => {
+      throw Object.assign(new Error("connect ECONNREFUSED"), {
+        code: "ECONNREFUSED",
+      });
+    });
+    const client = createKubikClient({
+      env: {},
+      docker: { transport: { request } },
+      adapters: { daytona: adapters.daytona },
+      policy: { strategy: "cheapest" },
+    });
+    for (let i = 0; i < 2; i++) {
+      const result = await client.run({ command: "true", runtime: "node" });
+      expect(
+        result.attempts.map((a) => [a.providerId, a.failureClass]),
+      ).toEqual([
+        ["docker", "infra"],
+        ["daytona", null],
+      ]);
+      expect(result.run.status).toBe("succeeded");
+    }
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({ path: "/images/node%3A22-slim/json" }),
+    );
+    expect((await client.routePreview()).providerId).toBe("daytona");
+    expect(
+      (await client.providers()).find((p) => p.providerId === "docker")
+        ?.inCooldown,
+    ).toBe(true);
+  });
+
+  it("does not replay a Docker command on a cloud Provider after losing its exec stream", async () => {
+    const { adapters, createCalls } = makeMockRegistry({
+      docker: {
+        exec: async () => {
+          throw new ProviderAdapterError(
+            "docker",
+            "infra",
+            "Connection lost",
+            502,
+          );
+        },
+      },
+      daytona: { configured: true },
+    });
+    const client = createKubikClient({
+      env: {},
+      adapters,
+      policy: { strategy: "cheapest" },
+    });
+    const result = await client.run({ command: "echo side-effect" });
+    expect(result.run.status).toBe("failed");
+    expect(result.run.failureClass).toBe("infra");
+    expect(createCalls.map((call) => call.providerId)).toEqual(["docker"]);
   });
 
   it("ranks configured providers by fastest, cheapest (10% tie band), failover_chain, and pinned provider", async () => {
@@ -1740,7 +1829,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
 
     const standalone = createStandaloneClient({ env: {} });
     const list = await standalone.providers();
-    expect(list).toHaveLength(5);
+    expect(list).toHaveLength(6);
     expect(list.every((p) => p.status === "unconfigured")).toBe(true);
     expect(DEFAULT_REQUEST_TIMEOUT_MS).toBe(30_000);
     expect(DEFAULT_POLL_INTERVAL_MS).toBe(200);
@@ -3195,7 +3284,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       expect(unpinned.retryable).toBe(false);
       expect(unpinned.details).toEqual({
         image: IMAGE,
-        providers: ["daytona", "boxd"],
+        providers: ["daytona", "boxd", "docker"],
       });
 
       const imagePlan = await kubik.plan({ kind: "session", image: IMAGE });
@@ -3218,7 +3307,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       expect(pinned.code).toBe("image_unsupported");
       expect(pinned.details).toEqual({
         image: IMAGE,
-        providers: ["daytona", "boxd"],
+        providers: ["daytona", "boxd", "docker"],
       });
     });
 

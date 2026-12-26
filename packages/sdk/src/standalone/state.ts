@@ -276,6 +276,7 @@ export function createStandaloneState(opts: {
     "instabox",
     "boxd",
     "luxor",
+    "docker",
   ];
   const metrics = new Map<ProviderId, ProviderRuntimeMetrics>();
   let idCounter = 0;

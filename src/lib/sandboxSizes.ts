@@ -44,14 +44,16 @@ function sizeOptionLabel(size: SandboxSize): string {
 
 /**
  * Size options for Runs (Mission Control and landing page). Shared keys reach
- * `large`; `xlarge` stays disabled with a "needs BYOK" hint until the visitor
- * has BYOK keys set.
+ * `large`. Larger sizes require BYOK or a configured local Provider.
  */
-export function buildRunSizeItems(hasByok: boolean): SizeSelectItem[] {
+export function buildRunSizeItems(
+  hasByok: boolean,
+  hasLocal = false,
+): SizeSelectItem[] {
   return [
     { label: "Default size", value: "default", disabled: false },
     ...SANDBOX_SIZES.map((size) => {
-      const needsByok = requiresByokOnWebsite(size);
+      const needsByok = !hasLocal && requiresByokOnWebsite(size);
       return {
         label:
           needsByok && !hasByok
@@ -216,8 +218,10 @@ export function formatSubmitError(error: unknown, fallback: string): string {
     const size =
       SANDBOX_SIZES.find(requiresByokOnWebsite) ??
       SANDBOX_SIZES[SANDBOX_SIZES.length - 1];
-    const names = PROVIDER_CATALOG.filter((descriptor) =>
-      isProviderSizeSupported({ providerId: descriptor.id }, size),
+    const names = PROVIDER_CATALOG.filter(
+      (descriptor) =>
+        descriptor.kind === "real" &&
+        isProviderSizeSupported({ providerId: descriptor.id }, size),
     ).map((descriptor) => descriptor.name);
     const keysFor = names.length > 0 ? ` for ${joinNames(names)}` : "";
     return `The ${size} size needs your own Provider keys on the website. Add BYOK keys${keysFor}, or pick ${SHARED_KEY_MAX_SIZE} or smaller.`;

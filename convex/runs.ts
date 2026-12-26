@@ -11,7 +11,7 @@ import {
 } from "./_generated/server";
 import {
   clampTimeoutSeconds,
-  enforceSharedRealGuardrails,
+  enforceSharedRunGuardrails,
   getDailyBudgetCapUsd,
   isRealProvider,
   msUntilNextUtcDay,
@@ -155,7 +155,10 @@ async function planAndCreateRun(
 
   const now = Date.now();
   const timeoutSeconds = clampTimeoutSeconds(args.timeoutSeconds);
-  const byokSet = new Set(args.byokProviders ?? []);
+  const byokProviders = args.isByok
+    ? args.byokProviders?.filter(isRealProvider)
+    : undefined;
+  const byokSet = new Set(byokProviders);
   const workspaceKey = resolveWorkspaceKey(args.ownerId ?? null);
 
   const [providers, storedPolicy, budgetExhaustedForReal] = await Promise.all([
@@ -172,20 +175,13 @@ async function planAndCreateRun(
     source: args.source,
     size: args.size,
     pool: args.isByok
-      ? providers.filter(
-          (p) => !isRealProvider(p.providerId) || byokSet.has(p.providerId),
-        )
+      ? providers.filter((p) => byokSet.has(p.providerId))
       : providers,
-    byokProviders: args.isByok ? args.byokProviders : undefined,
+    byokProviders,
     pinnedProvider: args.pinnedProvider,
   });
 
-  if (
-    args.isByok &&
-    args.pinnedProvider &&
-    isRealProvider(args.pinnedProvider) &&
-    !byokSet.has(args.pinnedProvider)
-  ) {
+  if (args.isByok && args.pinnedProvider && !byokSet.has(args.pinnedProvider)) {
     throw new ConvexError({
       code: "bad_request",
       message:
@@ -225,7 +221,7 @@ async function planAndCreateRun(
   const sizeUnsupported = findSizeUnsupported({
     pool: eligiblePool,
     size: args.size,
-    byokProviders: args.byokProviders,
+    byokProviders,
     pinned: args.pinnedProvider,
     budgetExhaustedForReal,
   });
@@ -237,7 +233,7 @@ async function planAndCreateRun(
   const capabilitiesUnsupported = findCapabilitiesUnsupported({
     pool: narrowPoolBySizeAndImage(eligiblePool, { size: args.size }),
     require: args.require,
-    byokProviders: args.byokProviders,
+    byokProviders,
     pinned: args.pinnedProvider,
     budgetExhaustedForReal,
     detailsPool: eligiblePool,
@@ -261,7 +257,7 @@ async function planAndCreateRun(
     size: args.size,
     require: args.require,
     expectedSeconds: Math.min(timeoutSeconds, 30),
-    byokProviders: args.byokProviders,
+    byokProviders,
     budgetExhaustedForReal,
   });
 
@@ -273,15 +269,11 @@ async function planAndCreateRun(
   }
 
   const candidateProviders = candidates.map((c) => c.providerId);
-  const usesSharedRealProvider =
-    isRealProvider(candidateProviders[0]) &&
-    !byokSet.has(candidateProviders[0]);
-
-  if (usesSharedRealProvider) {
-    await enforceSharedRealGuardrails(ctx, {
+  if (!args.isByok) {
+    await enforceSharedRunGuardrails(ctx, {
       source: args.source,
       scopeKey: args.scopeKey,
-      realRunCount: 1,
+      providerIds: [candidateProviders[0]],
       now,
     });
   }
@@ -877,13 +869,9 @@ export const internalBeginAttempt = internalMutation({
     }
 
     const now = Date.now();
-    if (
-      args.attemptNumber > 1 &&
-      isRealProvider(args.providerId) &&
-      !run.isByok
-    ) {
+    if (args.attemptNumber > 1 && !run.isByok) {
       try {
-        await enforceSharedRealGuardrails(ctx, {
+        await enforceSharedRunGuardrails(ctx, {
           source: run.source,
           scopeKey:
             run.source === "sdk"
@@ -891,7 +879,7 @@ export const internalBeginAttempt = internalMutation({
                 ? `sdk:${run.apiKeyId}`
                 : "sdk:failover"
               : uiRunRateKey(run.ownerId),
-          realRunCount: 1,
+          providerIds: [args.providerId],
           now,
         });
       } catch (error) {

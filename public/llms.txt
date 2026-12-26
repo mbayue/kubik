@@ -1,14 +1,14 @@
 # Kubik
 
-> Kubik routes commands to cloud sandboxes across Providers (Daytona, Blaxel, InstaBox, Boxd, Luxor) with Routing Policies, failover, Races, stateful Sessions, an HTTP API, a TypeScript SDK and an MCP server.
+> Hosted Kubik routes commands to Daytona, Blaxel, InstaBox, Boxd and Luxor. Standalone and self-hosted users can opt in to Docker for trusted workloads. Local containers share the host kernel and lack VM isolation.
 
 Use Plan (`POST /v1/plan`, `kubik.plan()`, `kubik_plan`) to check whether a Run, Race or Session can be placed before creating it, and `require` to route only to Providers with the capabilities you need.
 
 ## Guides
 
-- [Quickstart](https://kubik.my.id/docs/quickstart.md): Route ephemeral Runs and Sessions across Daytona, Blaxel, InstaBox, Boxd, and Luxor.
+- [Quickstart](https://kubik.my.id/docs/quickstart.md): Route Runs and Sessions on hosted Kubik or try Docker in Standalone mode.
 - [Routing & failover](https://kubik.my.id/docs/routing.md): How Kubik picks a Provider, fails over on stalls and infrastructure errors, applies Cooldown, and promotes Race winners.
-- [Providers & BYOK](https://kubik.my.id/docs/providers.md): Five real cloud sandbox Providers behind SandboxProviderAdapter plus zero-persistence sessionStorage BYOK and HTTP header passthrough.
+- [Providers & BYOK](https://kubik.my.id/docs/providers.md): Compare cloud Providers and opt-in local Docker containers, then configure cloud credentials in the browser or over HTTP.
 - [Sessions](https://kubik.my.id/docs/sessions.md): Persistent sandboxes, 2s to 10s adaptive detached polling, <= 25 MiB Convex File Storage relays, 24h max TTL renewals, and exact lease settlement.
 - [HTTP API reference](https://kubik.my.id/docs/api.md): Complete reference for all 23 /v1/* HTTP endpoints, Bearer key scopes, ownership enforcement, and KubikError JSON envelopes.
 - [TypeScript SDK](https://kubik.my.id/docs/sdk.md): Unified @kubik-dev/sdk package supporting both Remote Convex control-plane execution (@kubik-dev/sdk/remote) and direct in-process Standalone execution, with retries, AbortSignal, and Symbol.asyncDispose cleanup.

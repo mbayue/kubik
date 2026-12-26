@@ -26,6 +26,7 @@ import type * as providers_archive from "../providers/archive.js";
 import type * as providers_blaxel from "../providers/blaxel.js";
 import type * as providers_boxd from "../providers/boxd.js";
 import type * as providers_daytona from "../providers/daytona.js";
+import type * as providers_docker from "../providers/docker.js";
 import type * as providers_executor from "../providers/executor.js";
 import type * as providers_instabox from "../providers/instabox.js";
 import type * as providers_luxor from "../providers/luxor.js";
@@ -69,6 +70,7 @@ declare const fullApi: ApiFromModules<{
   "providers/blaxel": typeof providers_blaxel;
   "providers/boxd": typeof providers_boxd;
   "providers/daytona": typeof providers_daytona;
+  "providers/docker": typeof providers_docker;
   "providers/executor": typeof providers_executor;
   "providers/instabox": typeof providers_instabox;
   "providers/luxor": typeof providers_luxor;

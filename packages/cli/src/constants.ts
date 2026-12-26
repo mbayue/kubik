@@ -9,13 +9,14 @@ export const CLI_VERSION = "0.2.0";
 /** Default Kubik Remote API origin (hosted SaaS). */
 export const DEFAULT_KUBIK_HTTP_URL = "https://api.kubik.my.id";
 
-/** Supported cloud sandbox Providers. */
+/** Supported sandbox Providers. */
 export const PROVIDER_IDS = [
   "daytona",
   "blaxel",
   "instabox",
   "boxd",
   "luxor",
+  "docker",
 ] as const;
 
 /** Supported workspace Routing Policies. */

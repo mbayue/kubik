@@ -54,6 +54,11 @@ import { createBlaxelAdapter } from "../providers/blaxel.js";
 import { createBoxdAdapter } from "../providers/boxd.js";
 import { PROVIDER_CATALOG } from "../providers/catalog.js";
 import { createDaytonaAdapter } from "../providers/daytona.js";
+import {
+  createDockerAdapter,
+  type DockerProviderOptions,
+  type DockerTransport,
+} from "../providers/docker.js";
 import { getDefaultProcessEnv, type ProviderEnv } from "../providers/env.js";
 import { createInstaboxAdapter } from "../providers/instabox.js";
 import { createLuxorAdapter } from "../providers/luxor.js";
@@ -268,7 +273,12 @@ export {
   type SizeTableEntry,
   type SizeUnsupportedDetails,
 };
-export { PROVIDER_CATALOG };
+export {
+  PROVIDER_CATALOG,
+  createDockerAdapter,
+  type DockerProviderOptions,
+  type DockerTransport,
+};
 export type { ProviderEnv };
 export { DEFAULT_QUICK_FALLBACK_MS, DEFAULT_ROUTING_CHAIN };
 export {
@@ -327,6 +337,12 @@ export function createStandaloneClient(
       options.adapters?.instabox ?? createInstaboxAdapter(undefined, env),
     boxd: options.adapters?.boxd ?? createBoxdAdapter(undefined, env),
     luxor: options.adapters?.luxor ?? createLuxorAdapter(undefined, env),
+    docker:
+      options.adapters?.docker ??
+      createDockerAdapter(
+        typeof options.docker === "object" ? options.docker : {},
+        env,
+      ),
   };
 
   const policy: RoutingPolicyConfig = {
@@ -345,7 +361,9 @@ export function createStandaloneClient(
   const state = createStandaloneState({
     adapters,
     policy,
-    credentials: options.credentials,
+    credentials: options.docker
+      ? { ...options.credentials, dockerEnabled: true }
+      : options.credentials,
     env,
     faults: options.faults,
   });

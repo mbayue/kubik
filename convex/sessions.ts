@@ -10,6 +10,7 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import {
+  canAffordSessionBudget,
   clampSessionTtlSeconds,
   enforceSessionBudget,
   enforceSessionRealGuardrails,
@@ -39,7 +40,7 @@ import {
 } from "./ownership";
 import { recordProviderAttemptOutcome } from "./providers";
 import type { Capability, ProviderId, SandboxSize } from "./providers/adapter";
-import { withCatalogDescriptor } from "./providers/registry";
+import { isVisibleProvider, withCatalogDescriptor } from "./providers/registry";
 import {
   assertWebsiteSizeAllowed,
   imageUnsupportedError,
@@ -381,14 +382,12 @@ async function planAndCreateSessionInternal(
   }
 
   const ttlSeconds = clampSessionTtlSeconds(args.ttlSeconds);
-  const byokSet = new Set(args.byokProviders ?? []);
+  const byokProviders = args.isByok
+    ? args.byokProviders?.filter(isRealProvider)
+    : undefined;
+  const byokSet = new Set(byokProviders);
 
-  if (
-    args.isByok &&
-    args.providerId &&
-    isRealProvider(args.providerId) &&
-    !byokSet.has(args.providerId)
-  ) {
+  if (args.isByok && args.providerId && !byokSet.has(args.providerId)) {
     throw new ConvexError({
       code: "forbidden",
       message: `Stateless BYOK credentials for provider "${args.providerId}" are required for this session request.`,
@@ -416,11 +415,10 @@ async function planAndCreateSessionInternal(
   const eligiblePool = assertWebsiteSizeAllowed({
     source: args.source,
     size: args.size,
-    pool:
-      args.isByok && byokSet.size > 0
-        ? providers.filter((p) => byokSet.has(p.providerId))
-        : providers,
-    byokProviders: args.isByok ? args.byokProviders : undefined,
+    pool: args.isByok
+      ? providers.filter((p) => byokSet.has(p.providerId))
+      : providers,
+    byokProviders,
     pinnedProvider: args.providerId,
   });
 
@@ -446,19 +444,22 @@ async function planAndCreateSessionInternal(
   const sizeUnsupported = findSizeUnsupported({
     pool: eligiblePool,
     size: args.size,
-    byokProviders: args.byokProviders,
+    byokProviders,
     pinned: args.providerId,
   });
   if (sizeUnsupported) {
     throw sizeUnsupportedError(sizeUnsupported);
   }
 
+  const detailsPool = providers.filter(
+    (p) => isVisibleProvider(p) && (!args.isByok || p.kind === "real"),
+  );
   const imageUnsupported = findImageUnsupported({
     pool: narrowPoolBySizeAndImage(eligiblePool, { size: args.size }),
     image: args.image,
-    byokProviders: args.byokProviders,
+    byokProviders,
     pinned: args.providerId,
-    detailsPool: providers,
+    detailsPool,
   });
   if (imageUnsupported) {
     throw imageUnsupportedError(imageUnsupported);
@@ -470,9 +471,9 @@ async function planAndCreateSessionInternal(
       image: args.image,
     }),
     require: args.require,
-    byokProviders: args.byokProviders,
+    byokProviders,
     pinned: args.providerId,
-    detailsPool: providers,
+    detailsPool,
   });
   if (capabilitiesUnsupported) {
     throw capabilitiesUnsupportedError(capabilitiesUnsupported);
@@ -486,7 +487,7 @@ async function planAndCreateSessionInternal(
     quickFallbackMs: storedPolicy?.quickFallbackMs ?? DEFAULT_QUICK_FALLBACK_MS,
   };
 
-  const candidates = selectCandidates({
+  let candidates = selectCandidates({
     providers: eligiblePool,
     policy: effectivePolicy,
     pinnedProvider: args.providerId,
@@ -494,7 +495,7 @@ async function planAndCreateSessionInternal(
     image: args.image,
     require: args.require,
     expectedSeconds: ttlSeconds,
-    byokProviders: args.byokProviders,
+    byokProviders,
   });
 
   if (candidates.length === 0) {
@@ -504,22 +505,37 @@ async function planAndCreateSessionInternal(
     });
   }
 
-  const candidateProviders = candidates.map((c) => c.providerId);
-  const primary = candidates[0];
-  const sharedCandidates = args.isByok
-    ? []
-    : candidateProviders.filter(isRealProvider);
-
-  if (sharedCandidates.length > 0) {
+  if (!args.isByok) {
     const isDemoUi = args.source === "ui" && !args.apiKeyId;
     const scopeKey = sessionRateScopeKey({
       apiKeyId: args.apiKeyId,
       isDemoUi,
       ownerId: args.ownerId,
     });
+    // A tripped or nearly exhausted cloud ledger can still leave a local route in the chain.
+    const local = candidates.filter((c) => !isRealProvider(c.providerId));
+    if (local.length > 0 && local.length < candidates.length) {
+      const cloudHourlyUsd = Math.max(
+        ...candidates
+          .filter((c) => isRealProvider(c.providerId))
+          .map(
+            ({ providerId }) =>
+              resolveProviderSizeEntry({ providerId }, args.size)?.hourlyUsd ??
+              0,
+          ),
+      );
+      const cloudBudgetFits = await canAffordSessionBudget(ctx, {
+        now,
+        isDemoUi,
+        estimatedCostUsd: worstCaseSessionCostUsd(cloudHourlyUsd, ttlSeconds),
+      });
+      if (!cloudBudgetFits) {
+        candidates = local;
+      }
+    }
     const maxHourlyUsd = Math.max(
-      ...sharedCandidates.map(
-        (providerId) =>
+      ...candidates.map(
+        ({ providerId }) =>
           resolveProviderSizeEntry({ providerId }, args.size)?.hourlyUsd ?? 0,
       ),
     );
@@ -527,10 +543,15 @@ async function planAndCreateSessionInternal(
       now,
       scopeKey,
       isDemoUi,
-      estimatedCostUsd: worstCaseSessionCostUsd(maxHourlyUsd, ttlSeconds),
+      // Cloud failovers are checked again before their own boot.
+      estimatedCostUsd: isRealProvider(candidates[0].providerId)
+        ? worstCaseSessionCostUsd(maxHourlyUsd, ttlSeconds)
+        : null,
     });
   }
 
+  const primary = candidates[0];
+  const candidateProviders = candidates.map((c) => c.providerId);
   const policyUsed = args.providerId
     ? `pinned:${args.providerId}`
     : effectivePolicy.strategy;

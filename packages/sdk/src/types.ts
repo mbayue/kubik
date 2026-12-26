@@ -3,6 +3,7 @@ import type {
   ProviderCredentials,
   ProviderRegistry,
 } from "./providers/adapter.js";
+import type { DockerProviderOptions } from "./providers/docker.js";
 import type { ProviderEnv } from "./providers/env.js";
 
 /** Named minimum sandbox sizes, smallest first (see GLOSSARY.md, "Sandbox Size"). */
@@ -29,12 +30,12 @@ export const SANDBOX_SIZE_MINIMUMS: Readonly<
 /** How a Provider accepts images: public OCI references, its own template ids, or none. */
 export type ImageKind = "oci" | "provider-template" | "none";
 
-/** What a Provider gives at one size, what it costs, and when a live probe measured it. */
+/** What a Provider gives at one size, what it costs, and when it was verified. */
 export interface SizeTableEntry {
   vcpu: number;
   memoryGb: number;
   hourlyUsd: number;
-  /** ISO date (YYYY-MM-DD) of the live probe behind this entry. */
+  /** ISO date (YYYY-MM-DD) of the cloud probe or local resource mapping check. */
   probedAt: string;
 }
 
@@ -94,8 +95,9 @@ export type CapabilitiesUnsupportedDetails = {
   providers: ProviderCapabilities[];
 };
 
-/** Supported cloud sandbox provider identifiers. */
-export type ProviderId = "daytona" | "blaxel" | "instabox" | "boxd" | "luxor";
+/** Supported sandbox provider identifiers. */
+export type ProviderId =
+  "daytona" | "blaxel" | "instabox" | "boxd" | "luxor" | "docker";
 
 /** Supported workspace routing strategies. */
 export type RoutingStrategy = "fastest" | "cheapest" | "failover_chain";
@@ -135,8 +137,8 @@ export type LeaseStatus = "active" | "released" | "reaped" | "killed";
 /** Overall status of a multi-provider race. */
 export type RaceStatus = "running" | "completed" | "failed";
 
-/** Provider classification (`real` cloud sandbox). */
-export type ProviderKind = "real";
+/** Local containers share the host kernel. */
+export type ProviderKind = "real" | "local";
 
 /** Operational health status of a provider. */
 export type ProviderStatus =
@@ -397,6 +399,8 @@ export interface StandaloneProviderFault {
 export interface StandaloneKubikClientOptions {
   baseUrl?: undefined;
   apiKey?: undefined;
+  /** Opt in to local Docker containers sharing the host kernel. */
+  docker?: boolean | DockerProviderOptions;
   credentials?: ProviderCredentials;
   policy?: StandaloneRoutingPolicy;
   env?: ProviderEnv;

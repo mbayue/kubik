@@ -19,7 +19,7 @@ import {
 } from "./counters";
 import {
   GLOBAL_REAL_RUNS_PER_DAY,
-  enforceSharedRealGuardrails,
+  enforceSharedRunGuardrails,
   getUtcDayKey,
   rateLimiter,
   recordRealProviderSpend,
@@ -210,10 +210,10 @@ describe("Core OCC hardening", () => {
     async function enforceFourRuns(t: KubikTest) {
       return await t.run(async (ctx) => {
         try {
-          await enforceSharedRealGuardrails(ctx, {
+          await enforceSharedRunGuardrails(ctx, {
             source: "ui",
             scopeKey: "occ-four-provider-race",
-            realRunCount: 4,
+            providerIds: ["daytona", "blaxel", "instabox", "boxd"],
             now: NOW,
           });
           return null;
@@ -262,10 +262,10 @@ describe("Core OCC hardening", () => {
       for (let i = 0; i < 20; i += 1) {
         const error = await t.run(async (ctx) => {
           try {
-            await enforceSharedRealGuardrails(ctx, {
+            await enforceSharedRunGuardrails(ctx, {
               source: "ui",
               scopeKey: `burst-visitor-${i}`,
-              realRunCount: 1,
+              providerIds: ["daytona"],
               now: NOW,
             });
             return null;

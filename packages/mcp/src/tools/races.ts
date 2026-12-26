@@ -9,6 +9,7 @@ import * as z from "zod/v4";
 import {
   DEFAULT_RACE_POLL_INTERVAL_MS,
   DEFAULT_RACE_WAIT_TIMEOUT_MS,
+  DOCKER_NOTICE,
 } from "../constants.js";
 import {
   buildToolResponse,
@@ -65,7 +66,7 @@ export function registerRaceTools(server: McpServer, deps: RaceToolDeps): void {
     "kubik_create_race",
     {
       title: "Race Providers Side-by-Side",
-      description: `Launch a parallel Race executing the same command simultaneously across 2 to 4 distinct Providers to compare boot latency, execution time, cost, and output.
+      description: `Launch a parallel Race executing the same command simultaneously across 2 to 4 distinct Providers to compare boot latency, execution time, cost, and output. ${DOCKER_NOTICE}
 
 Examples:
   - Race Daytona and InstaBox -> command="uname -a", providers=["daytona", "instabox"]`,

@@ -39,7 +39,7 @@ curl -sS -X POST https://mcp.kubik.my.id \
 ```
 
 > **Note: Optional per-request BYOK headers**
-> Self-serve API keys with sessions:demo scope can pass X-Kubik-Daytona-Key, X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace, X-Kubik-Instabox-Key, X-Kubik-Boxd-Key (+ optional X-Kubik-Boxd-Region), or X-Kubik-Luxor-Key headers to provision real-provider Sessions without persisting keys on the server. In Remote mode, BYOK covers Sessions only; Runs and Races always use Kubik's shared keys and limits (see Security & self-hosting).
+> Self-serve API keys with sessions:demo scope can pass X-Kubik-Daytona-Key, X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace, X-Kubik-Instabox-Key, X-Kubik-Boxd-Key (+ optional X-Kubik-Boxd-Region), or X-Kubik-Luxor-Key headers to provision real-provider Sessions without persisting keys on the server. In Remote mode, BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits (see Security & self-hosting).
 
 Related: [Review Sessions guide](https://kubik.my.id/docs/sessions.md) | [Open Security & self-hosting](https://kubik.my.id/docs/security.md)
 
@@ -82,6 +82,23 @@ Run kubik-mcp-server locally over standard input/output via npx -y @kubik-dev/mc
 }
 ```
 
+*Local Docker*
+
+```
+{
+  "mcpServers": {
+    "kubik": {
+      "command": "npx",
+      "args": ["-y", "@kubik-dev/mcp"],
+      "env": {
+        "KUBIK_MODE": "standalone",
+        "KUBIK_DOCKER_ENABLED": "1"
+      }
+    }
+  }
+}
+```
+
 *Standalone*
 
 ```
@@ -109,6 +126,9 @@ Run kubik-mcp-server locally over standard input/output via npx -y @kubik-dev/mc
   }
 }
 ```
+
+> **Warning: Local Docker over stdio**
+> Use a running Docker Engine for trusted workloads. Each container shares the host kernel and lacks VM isolation. Set provider to "docker" on kubik_create_run or kubik_create_session to prevent cloud failover. Docker costs $0, supports OCI Custom Images and has no Preview URLs. Hosted MCP has no Docker Provider or Docker BYOK header.
 
 > **Note: Optional peer Provider packages**
 > Remote modes install zero cloud Provider SDKs. Only Standalone mode loads @daytonaio/sdk, @blaxel/core, @insforge/instabox-sdk, @boxd-sh/sdk, or @luxorai/sandbox for the Providers you enable. Shared credentials use env vars such as LUXOR_API_KEY; per-request BYOK uses X-Kubik-Luxor-Key.
@@ -173,8 +193,10 @@ npx cf deploy
 | MCP_AUTH_TOKEN | Unset | Static Bearer token required when exposing Standalone mode on non-loopback HTTP, and also gates shared-key Remote HTTP when paired with KUBIK_API_KEY |
 | KUBIK_CLOSE_ON_EXIT | true (Standalone) / false (Remote) | Call closeAll() on exit signals/stdin close so Standalone Sandbox Leases close cleanly while Remote Sessions persist |
 | KUBIK_ROUTING_POLICY | fastest | Standalone Routing Policy (fastest, cheapest, or failover_chain) |
-| KUBIK_ROUTING_CHAIN | daytona,blaxel,instabox,boxd,luxor | Comma-separated Standalone Provider failover order |
+| KUBIK_ROUTING_CHAIN | daytona,blaxel,instabox,boxd,luxor,docker | Comma-separated Standalone Provider failover order |
 | KUBIK_QUICK_FALLBACK_MS | 2000 | Standalone failover_chain stall deadline in milliseconds |
+| KUBIK_DOCKER_ENABLED | Off | Set to 1 or true to opt in to Docker in Standalone mode |
+| DOCKER_HOST / KUBIK_DOCKER_IMAGE | Unset | Override the daemon endpoint or default image only after opt-in |
 | KUBIK_BYOK_* | Unset | Explicit Remote BYOK secrets (KUBIK_BYOK_DAYTONA_API_KEY, KUBIK_BYOK_BL_API_KEY, KUBIK_BYOK_BL_WORKSPACE, KUBIK_BYOK_INSTABOX_API_KEY, KUBIK_BYOK_BOXD_API_KEY, KUBIK_BYOK_BOXD_REGION, KUBIK_BYOK_LUXOR_API_KEY) |
 | KUBIK_REMOTE_BYOK | false | Set true to opt into forwarding ambient shell Provider keys as Remote BYOK headers |
 

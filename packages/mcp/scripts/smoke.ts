@@ -4,6 +4,7 @@
  * and schema rejection via `@modelcontextprotocol/client`.
  */
 import { strict as assert } from "node:assert";
+import type { Plan } from "@kubik-dev/sdk";
 import { Client } from "@modelcontextprotocol/client";
 import {
   getDefaultEnvironment,
@@ -39,7 +40,9 @@ const transport = new StdioClientTransport({
   args: ["dist/index.js"],
   env: {
     ...getDefaultEnvironment(),
-    KUBIK_MODE: "standalone",
+    KUBIK_DOCKER_ENABLED: "1",
+    DOCKER_HOST: "",
+    KUBIK_DOCKER_IMAGE: "",
   },
 });
 
@@ -55,12 +58,14 @@ try {
   });
   assert.ok(!providersJson.isError, "kubik_list_providers (json) failed");
   const structured = providersJson.structuredContent as {
-    providers: Array<{ providerId: string }>;
+    providers: Array<{ providerId: string; kind: string; status: string }>;
   };
-  assert.equal(structured.providers.length, 5);
-  assert.equal(
-    structured.providers.some((provider) => provider.providerId === "luxor"),
-    true,
+  assert.equal(structured.providers.length, 6);
+  assert.deepEqual(
+    structured.providers
+      .filter((p) => p.status === "healthy")
+      .map((p) => [p.providerId, p.kind]),
+    [["docker", "local"]],
   );
 
   const providersMd = await client.callTool({
@@ -69,6 +74,9 @@ try {
   });
   assert.ok(!providersMd.isError, "kubik_list_providers (markdown) failed");
   assert.equal(providersMd.structuredContent, undefined);
+  assert.ok(
+    JSON.stringify(providersMd.content).includes("local container (not a VM)"),
+  );
 
   const preview = await client.callTool({
     name: "kubik_route_preview",
@@ -78,9 +86,17 @@ try {
 
   const plan = await client.callTool({
     name: "kubik_plan",
-    arguments: { require: ["background"], response_format: "json" },
+    arguments: {
+      provider: "docker",
+      require: ["background"],
+      response_format: "json",
+    },
   });
   assert.ok(!plan.isError, "kubik_plan failed");
+  const placementPlan = plan.structuredContent as Plan;
+  assert.equal(placementPlan.ok, true);
+  assert.equal(placementPlan.placement?.providerId, "docker");
+  assert.equal(placementPlan.estimatedCostUsd, 0);
 
   // Invalid tool input must be rejected with isError: true
   const invalid = await client.callTool({

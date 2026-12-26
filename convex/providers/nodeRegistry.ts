@@ -8,6 +8,7 @@ import type {
 import { createBlaxelAdapter } from "./blaxel";
 import { createBoxdAdapter } from "./boxd";
 import { createDaytonaAdapter } from "./daytona";
+import { createDockerAdapter } from "./docker";
 import { createInstaboxAdapter } from "./instabox";
 import { createLuxorAdapter } from "./luxor";
 import { getTestOverrideRegistry } from "./registry";
@@ -25,6 +26,7 @@ function getDefaultNodeRegistry(): ProviderRegistry {
     instabox: createInstaboxAdapter(),
     boxd: createBoxdAdapter(),
     luxor: createLuxorAdapter(),
+    docker: createDockerAdapter(),
   };
 
   return cachedNodeRegistry;

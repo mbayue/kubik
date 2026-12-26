@@ -193,6 +193,27 @@ describe("status command", () => {
 });
 
 describe("providers command", () => {
+  it("identifies local containers in human output and keeps JSON structured", async () => {
+    const { deps } = remoteDeps({
+      providers: async () => [makeProviderInfo({ providerId: "docker" })],
+    });
+    const human = makeMockCliIo(REMOTE_ENV);
+    expect(await runCli(["providers"], human, deps)).toBe(0);
+    expect(human.stdoutText()).toMatch(/docker\s+local\s+healthy/);
+    expect(human.stdoutText()).toContain("local container (not a VM)");
+
+    const json = makeMockCliIo({ KUBIK_DOCKER_ENABLED: "1" });
+    expect(await runCli(["providers", "--json"], json)).toBe(0);
+    expect(JSON.parse(json.stdoutText()).providers).toContainEqual(
+      expect.objectContaining({
+        providerId: "docker",
+        kind: "local",
+        status: "healthy",
+        hourlyUsd: 0,
+      }),
+    );
+  });
+
   it("writes { ok: true, providers } in --json mode", async () => {
     const io = makeMockCliIo(REMOTE_ENV);
     const { deps } = remoteDeps({

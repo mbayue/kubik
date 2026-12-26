@@ -4,6 +4,7 @@ import type {
   SessionByokCredentials,
 } from "@kubik-dev/sdk/remote";
 import * as z from "zod/v4";
+import { DOCKER_NOTICE, PROVIDER_IDS } from "../constants.js";
 import {
   buildToolResponse,
   executeTool,
@@ -35,7 +36,7 @@ export function registerProviderTools(
     "kubik_list_providers",
     {
       title: "List Kubik Providers",
-      description: `List all supported Kubik cloud sandbox Providers (daytona, blaxel, instabox, boxd, luxor) with current health status, default and per-Sandbox-Size vCPU/memory/hourly pricing, billing model, median boot/exec latency, active Sandbox Leases, Cooldown state, and capabilities.
+      description: `List Kubik sandbox Providers available on this deployment (${PROVIDER_IDS.join(", ")}) with current health status, default and per-Sandbox-Size vCPU/memory/hourly pricing, billing model, median boot/exec latency, active Sandbox Leases, Cooldown state, and capabilities. ${DOCKER_NOTICE}
 
 Use this before pinning a Provider, choosing a Sandbox Size, or diagnosing why a Run or Session failed with no eligible Provider.`,
       inputSchema: z.strictObject({

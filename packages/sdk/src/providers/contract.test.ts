@@ -25,6 +25,7 @@ import {
   type BlaxelSandboxLike,
   type BlaxelSdkLike,
 } from "./blaxel.js";
+import { createDockerAdapter } from "./docker.js";
 import { createBoxdAdapter, type BoxdClientLike } from "./boxd.js";
 import {
   createDaytonaAdapter,
@@ -295,7 +296,18 @@ describe("capability partition", () => {
   });
 });
 
-describe("validateProviderAdapterContract with real adapters", () => {
+describe("validateProviderAdapterContract with catalog adapters", () => {
+  it("accepts the local Docker adapter with detached commands and no ports", async () => {
+    const adapter = createDockerAdapter({}, {});
+    const handle = await connectHandle(adapter, "docker-test", {
+      dockerEnabled: true,
+    });
+    expect(typeof handle.getPreviewUrl).toBe("undefined");
+    expect(() =>
+      validateProviderAdapterContract(adapter, handle),
+    ).not.toThrow();
+  });
+
   it("accepts all five real adapters and the Session handles they build", async () => {
     const cases: RealAdapterCase[] = [
       await buildDaytonaCase(),

@@ -16,7 +16,7 @@ Every HTTP request targets https://api.kubik.my.id and authenticates with Author
 | sessions:demo | UI (/routing) default | Create/manage Sessions only when valid X-Kubik-* BYOK headers are provided (stateless caller billing) |
 | sessions | Operator CLI (internalCreateApiKey) | Create/manage Sessions using shared deployment provider keys (hidden from public UI lists) |
 
-In Remote mode, BYOK covers Sessions only; Runs and Races always use Kubik's shared keys and limits (see Security & self-hosting).
+In Remote mode, BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits (see Security & self-hosting).
 
 Related: [Open Security & self-hosting](https://kubik.my.id/docs/security.md)
 
@@ -27,7 +27,7 @@ Related: [Open Security & self-hosting](https://kubik.my.id/docs/security.md)
 
 | Method | Path | Scope | Summary | Notes |
 | --- | --- | --- | --- | --- |
-| GET | `/v1/providers` | any valid kbk_ key | List all 5 configured cloud providers, default and per-Sandbox-Size pricing, size tables, image kind, median latencies, and cooldown state. |  |
+| GET | `/v1/providers` | any valid kbk_ key | List visible Providers, their kind, default and per-size pricing, size tables, image kind, median latencies and Cooldown state. |  |
 | POST | `/v1/route-preview` | any valid kbk_ key | Compute ordered candidate providers and cost/boot estimates for an optional Sandbox Size without provisioning a sandbox. | Body: { provider?, policy?, size?, expectedSeconds? } · Response includes the requested size and the resources given. |
 | POST | `/v1/plan` | any valid kbk_ key | Plan where a Run, Race or Session would be placed without creating anything. Always returns HTTP 200 with { ok, reason, message, kind, strategy, placement, fallbacks, estimatedCostUsd, quickFallbackMs, walk }, even when nothing can be placed. | Body: { kind? (run, race or session), provider?, providers? (race), policy?, size?, require?, image? (session), ttlSeconds? (session), expectedSeconds? } · BYOK headers (X-Kubik-<Id>-Key) apply only when kind is session · Malformed input returns 400 bad_request |
 | POST | `/v1/runs` | runs | Submit an ephemeral Run. With wait: true (default), polls up to 45s and returns 200 if terminal, or HTTP 202 with { runId, status } if still running. | Header: Idempotency-Key? · Body: { command, runtime?, provider?, policy?, size?, require?, timeoutSeconds?, visibility?, wait? } |
@@ -36,9 +36,11 @@ Related: [Open Security & self-hosting](https://kubik.my.id/docs/security.md)
 | POST | `/v1/races` | runs | Launch a parallel 2-to-4 provider Race running the same command across distinct providers. Every lane must support the requested Sandbox Size. | Header: Idempotency-Key? · Body: { command, runtime?, providers[], size?, require?, presetId?, timeoutSeconds?, visibility? } |
 | GET | `/v1/races/:id` | any valid kbk_ key (owner-checked) | Read Race progress, Fastest and Cheapest winners, per-provider telemetry, and the size each lane got. |  |
 
+Hosted kubik.my.id lists only cloud Providers (kind: "real"). A self-hosted operator can opt in to docker (kind: "local", imageKind: "oci", $0). Its containers share the Docker host kernel and lack VM isolation. Check GET /v1/providers before pinning docker. Docker Sessions require sessions scope without BYOK. No request header or body field configures the daemon. Docker cannot issue Preview URLs.
+
 POST /v1/route-preview, POST /v1/runs, POST /v1/races and POST /v1/sessions accept an optional size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). A size is a minimum. Responses include the requested size and resources: { vcpu, memoryGb } actually given. Providers that cannot meet the size are skipped; if none fits, the request returns 422 size_unsupported with details: { size, providers: [{ id, sizes }] }. Reusing an Idempotency-Key with a different size returns 409 idempotency_conflict.
 
-POST /v1/sessions also accepts an optional image: a pinned public OCI reference with an explicit tag other than latest, or an @sha256 digest (at most 512 characters). It needs a sessions-scoped key or BYOK headers, and only Providers with image kind oci (Daytona and Boxd) can serve it. A malformed or unpinned image returns 400 bad_request; if no configured Provider takes images, or the pinned Provider does not, the request returns 422 image_unsupported with details: { image, providers } listing the oci Providers. Size and image filters combine. Reusing an Idempotency-Key with a different image returns 409 idempotency_conflict. The Session response includes image.
+POST /v1/sessions also accepts an optional image: a pinned public OCI reference with an explicit tag other than latest, or an @sha256 digest (at most 512 characters). It needs a sessions-scoped key or BYOK headers, and only Providers with image kind oci (Daytona, Boxd and opt-in self-hosted Docker) can serve it. A malformed or unpinned image returns 400 bad_request; if no configured Provider takes images, or the pinned Provider does not, the request returns 422 image_unsupported with details: { image, providers } listing the oci Providers. Size and image filters combine. Reusing an Idempotency-Key with a different image returns 409 idempotency_conflict. The Session response includes image.
 
 POST /v1/runs, POST /v1/races and POST /v1/sessions also accept an optional require: an array of capabilities (ports, pause, background, gpu, fault-injection, custom-image) that every routed Provider must offer. Providers missing any are skipped, including pinned Providers and every Race lane. An unknown capability or a non-array value returns 400 bad_request. If no Provider qualifies, the request returns 422 capabilities_unsupported with details: { require, providers: [{ id, capabilities }] }. custom-image is offered by Providers with image kind oci. Route Preview ignores require; use POST /v1/plan to check it.
 

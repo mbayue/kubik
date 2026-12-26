@@ -357,6 +357,7 @@ export async function executeRunCandidates(
             runId: args.runId,
             attemptNumber,
             timeoutSeconds,
+            runtime: run.runtime,
             ...(sizeEntry ? { size: sizeEntry } : {}),
             faultMode: faultDoc.faultMode,
             faultSlowBootMs: faultDoc.faultSlowBootMs,
@@ -468,7 +469,8 @@ export async function executeRunCandidates(
           });
           await flushLogs().catch(() => {});
 
-          shouldFailover = failureClass === "infra" && hasMoreCandidates;
+          shouldFailover =
+            !ranExec && failureClass === "infra" && hasMoreCandidates;
 
           await reportBackendError({
             error,

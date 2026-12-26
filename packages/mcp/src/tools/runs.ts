@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import type { KubikClient } from "@kubik-dev/sdk/remote";
 import * as z from "zod/v4";
+import { DOCKER_NOTICE } from "../constants.js";
 import {
   buildToolResponse,
   executeTool,
@@ -32,7 +33,7 @@ export function registerRunTools(server: McpServer, deps: RunToolDeps): void {
     "kubik_create_run",
     {
       title: "Run Command in Ephemeral Sandbox",
-      description: `Execute a single command inside a fresh ephemeral Kubik cloud sandbox Run routed via the active Routing Policy (or a pinned Provider). Each Attempt boots an isolated sandbox and tears down its Sandbox Lease upon completion.
+      description: `Execute a single command in an ephemeral Run using the active Routing Policy or a pinned Provider. Each Attempt boots a fresh sandbox and tears down its Sandbox Lease upon completion. ${DOCKER_NOTICE}
 
 For multi-step stateful workspaces, persistent files under /tmp/..., or 1h+ background processes, use kubik_create_session instead.
 

@@ -27,8 +27,58 @@ describe("Mission Control tracer bullet", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     resetProviderRegistryForTests();
     vi.useRealTimers();
+  });
+
+  it("seeds Docker idempotently but only shows it after operator opt-in", async () => {
+    resetProviderRegistryForTests();
+    vi.stubEnv("KUBIK_DOCKER_ENABLED", undefined);
+    vi.stubEnv("DOCKER_HOST", "tcp://localhost:2375");
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const hosted = await t.query(api.providers.listProviders, {});
+    expect(hosted.map((p) => p.providerId)).toEqual([
+      "blaxel",
+      "boxd",
+      "daytona",
+      "instabox",
+      "luxor",
+    ]);
+    const docker = await t.query(internal.providers.internalGetProvider, {
+      providerId: "docker",
+    });
+    expect(docker).toMatchObject({
+      kind: "local",
+      status: "unconfigured",
+      hourlyUsd: 0,
+    });
+    const preview = await t.query(api.routing.getRoutePreview, {
+      pinnedProvider: "docker",
+      byokProviders: ["docker"],
+    });
+    expect(preview.providerId).toBeNull();
+    const hostedPlan = await t.query(internal.routing.internalGetPlan, {
+      kind: "session",
+    });
+    expect(hostedPlan.walk.map((p) => p.providerId)).not.toContain("docker");
+    vi.stubEnv("KUBIK_DOCKER_ENABLED", "1");
+    await t.mutation(internal.providers.seedProviders, {});
+    const enabled = await t.query(api.providers.listProviders, {});
+    expect(enabled).toHaveLength(6);
+    expect(enabled.find((p) => p.providerId === "docker")).toMatchObject({
+      _id: docker!._id,
+      kind: "local",
+      status: "healthy",
+      hourlyUsd: 0,
+    });
+    expect((await t.query(api.routing.getRoutingPolicy, {})).chain.at(-1)).toBe(
+      "docker",
+    );
+    vi.stubEnv("KUBIK_DOCKER_ENABLED", undefined);
+    await t.mutation(internal.providers.seedProviders, {});
+    expect(await t.query(api.providers.listProviders, {})).toEqual(hosted);
   });
 
   it("seeds all five cloud providers cleanly and stays idempotent", async () => {

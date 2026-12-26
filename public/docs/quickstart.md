@@ -1,6 +1,6 @@
 # Quickstart
 
-Route ephemeral Runs and Sessions across Daytona, Blaxel, InstaBox, Boxd, and Luxor.
+Route Runs and Sessions on hosted Kubik or try Docker in Standalone mode.
 
 Guide 01 (Getting started). Canonical page: https://kubik.my.id/docs/quickstart
 
@@ -8,7 +8,7 @@ Guide 01 (Getting started). Canonical page: https://kubik.my.id/docs/quickstart
 
 Runs get a fresh sandbox per Attempt and tear it down afterwards. Sessions keep one sandbox across commands and file transfers until closed or the TTL ends.
 
-- **Runs & Races:** Use ephemeral Runs for stateless script grading, untrusted code execution, and side-by-side latency/cost races across 2 to 4 providers.
+- **Runs & Races:** Use ephemeral Runs for stateless commands and compare latency and cost in Races across 2 to 4 Providers.
 - **Stateful Sessions:** Use kubik.sessions when multiple commands, builds, dev servers, or browser test suites share a filesystem across minutes or hours.
 - **Sandbox Sizes:** Runs, Races and Sessions take an optional Sandbox Size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). A size is a minimum; Kubik routes only to Providers that meet it and returns the size and resources actually given. On kubik.my.id, shared keys can use up to large; xlarge needs BYOK keys.
 - **Tracked Sandbox Leases:** Every Attempt and Session owns a Sandbox Lease. Kubik reaps the sandbox when its TTL ends and retries failed cleanup.
@@ -82,7 +82,7 @@ Create a persistent Session handle with automatic disposal (await using), upload
 > Built-in Kubik demos and multi-provider examples write under /tmp (for example /tmp/hello.txt) because providers such as InstaBox run machines as non-root uid=1000(user) with root-owned / and no default /workspace directory.
 
 > **Note: Provider keys and BYOK headers**
-> Shared deployment keys live in Convex env vars (DAYTONA_API_KEY, BL_API_KEY + BL_WORKSPACE, INSTABOX_API_KEY, BOXD_API_KEY, LUXOR_API_KEY). Per-request BYOK uses X-Kubik-Daytona-Key, X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace, X-Kubik-Instabox-Key, X-Kubik-Boxd-Key, or X-Kubik-Luxor-Key. Standalone mode installs the matching SDK package, including @luxorai/sandbox for Luxor.
+> Shared deployment keys live in Convex env vars (DAYTONA_API_KEY, BL_API_KEY + BL_WORKSPACE, INSTABOX_API_KEY, BOXD_API_KEY, LUXOR_API_KEY). Per-request BYOK uses X-Kubik-Daytona-Key, X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace, X-Kubik-Instabox-Key, X-Kubik-Boxd-Key, or X-Kubik-Luxor-Key. Standalone mode needs the matching SDK package for each cloud Provider, including @luxorai/sandbox for Luxor. For trusted local commands, createKubikClient({ docker: true }) uses Docker Engine directly. Pin the Run to docker to avoid cloud failover. Containers share the host kernel and lack VM isolation.
 
 **Run a stateful session with file relay and detached command**
 

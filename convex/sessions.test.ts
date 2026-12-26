@@ -1021,6 +1021,58 @@ describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settle
     ).resolves.toMatchObject({ candidateProviders: ["instabox"] });
   });
 
+  it("uses configured Docker for demo Sessions without consuming cloud spend or bypassing throttles", async () => {
+    vi.useFakeTimers();
+    setProviderRegistryForTests(
+      createMockProviderRegistry({ configured: ["docker", "boxd"] }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    await t.run((ctx) =>
+      recordRealSessionSpend(ctx, {
+        costUsd: 5,
+        now: Date.now(),
+        isDemoUi: true,
+      }),
+    );
+    const ownerSecret = demoVisitorSecret("local");
+    const sessionId = await t.mutation(api.sessions.launchDemoSession, {
+      ownerSecret,
+      size: "xlarge",
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    await t.finishInProgressScheduledFunctions();
+    const detail = await t.query(api.sessions.getSessionDetail, {
+      sessionId,
+      ownerSecret,
+    });
+    expect(detail?.session).toMatchObject({
+      status: "ready",
+      selectedProvider: "docker",
+      costUsd: 0,
+    });
+    const provider = await t.query(internal.providers.internalGetProvider, {
+      providerId: "docker",
+    });
+    expect(provider?.activeLeases).toBe(1);
+    await t.mutation(api.sessions.killSession, { sessionId, ownerSecret });
+    await launchAndKillDemo(t, ownerSecret);
+    await expect(
+      t.mutation(api.sessions.launchDemoSession, { ownerSecret }),
+    ).rejects.toMatchObject(RATE_LIMITED);
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(
+      (
+        await t.query(internal.providers.internalGetProvider, {
+          providerId: "docker",
+        })
+      )?.activeLeases,
+    ).toBe(0);
+    expect(
+      await t.run((ctx) => ctx.db.query("sessionBudgetLedger").first()),
+    ).toMatchObject({ spentUsd: 5, realSessionsCount: 1 });
+  });
+
   it("allows large demo Sessions and checks the demo sub-cap before queuing", async () => {
     vi.useFakeTimers();
     setProviderRegistryForTests(
@@ -3263,6 +3315,50 @@ describe("Session env and secrets wiring (ADR-0012 zero-persistence)", () => {
         expect(killByRefSpy).toHaveBeenCalledWith(boot.sandboxRef);
       }
       resetProviderRegistryForTests();
+    }
+  });
+
+  it("routes shared Sessions to local docker when remaining cloud session budget cannot fit worst-case cloud cost", async () => {
+    vi.stubEnv("KUBIK_DOCKER_ENABLED", "1");
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["daytona", "docker"],
+      }),
+    );
+    try {
+      const t = createKubikConvexTest();
+      await t.mutation(internal.providers.seedProviders, {});
+      const now = Date.now();
+      const dayKey = new Date(now).toISOString().slice(0, 10);
+      await t.run(async (ctx) => {
+        await ctx.db.insert("sessionBudgetLedger", {
+          dayKey,
+          spentUsd: 4.98,
+          capUsd: 5.0,
+          realSessionsCount: 10,
+          tripped: false,
+          updatedAt: now,
+        });
+      });
+
+      const ownerSecret = "near-cap-session-docker-fallback-1";
+      const ownerId = `anon:${await sha256Hex(ownerSecret)}`;
+      const plan = await t.mutation(
+        internal.sessions.internalPlanAndCreateSession,
+        {
+          source: "sdk",
+          ownerId,
+          visibility: "private",
+          policyOverride: "failover_chain",
+          ttlSeconds: 3600,
+          isByok: false,
+          demoOnly: false,
+        },
+      );
+
+      expect(plan.candidateProviders).toEqual(["docker"]);
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 });

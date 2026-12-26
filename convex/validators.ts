@@ -6,9 +6,13 @@ export const providerIdValidator = v.union(
   v.literal("instabox"),
   v.literal("boxd"),
   v.literal("luxor"),
+  v.literal("docker"),
 );
 
-export const providerKindValidator = v.literal("real");
+export const providerKindValidator = v.union(
+  v.literal("real"),
+  v.literal("local"),
+);
 
 export const providerStatusValidator = v.union(
   v.literal("healthy"),

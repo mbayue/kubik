@@ -228,6 +228,7 @@ describe("kubik-mcp Streamable HTTP transport", () => {
     });
 
     const seenByok: unknown[] = [];
+    const seenProviders: unknown[] = [];
     let writtenBytes = 0;
 
     const srv = await startTestHttpServer({
@@ -237,6 +238,7 @@ describe("kubik-mcp Streamable HTTP transport", () => {
         makeMockKubikClient({
           sessionCreate: async (opts) => {
             seenByok.push(opts?.byok);
+            seenProviders.push(opts?.provider);
             return makeSessionDetail({
               session: makeSessionInfo({ _id: "sess_mt" }),
             });
@@ -300,12 +302,15 @@ describe("kubik-mcp Streamable HTTP transport", () => {
       );
       expect(allowedOriginRes.status).toBe(200);
 
-      // Multi-tenant caller never inherits server operator KUBIK_BYOK_* secrets
+      // The tenant can pin Docker, but cannot supply daemon settings or inherit operator BYOK.
       const createRes = await rawHttpPost(
         srv.port,
         {
           Host: "mcp.example.com",
           Authorization: "Bearer kbk_external_tenant",
+          "X-Kubik-Docker-Host": "tcp://untrusted.invalid:2375",
+          "X-Kubik-Docker-Enabled": "1",
+          "X-Kubik-Docker-Image": "node:22-slim",
         },
         JSON.stringify({
           jsonrpc: "2.0",
@@ -313,11 +318,12 @@ describe("kubik-mcp Streamable HTTP transport", () => {
           method: "tools/call",
           params: {
             name: "kubik_create_session",
-            arguments: { response_format: "json" },
+            arguments: { provider: "docker", response_format: "json" },
           },
         }),
       );
       expect(createRes.status).toBe(200);
+      expect(seenProviders).toEqual(["docker"]);
       expect(seenByok).toEqual([undefined]);
 
       // External tenant passing explicit X-Kubik-* BYOK headers gets those forwarded safely
