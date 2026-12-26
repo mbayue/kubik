@@ -1,7 +1,7 @@
 # Multi-stage build for the optional self-hosted @kubik-dev/mcp Streamable HTTP server.
 FROM oven/bun:1.5.0-alpine AS builder
 
-RUN apk add --no-cache nodejs
+RUN apk add --no-cache nodejs npm
 
 WORKDIR /app
 
