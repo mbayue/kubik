@@ -514,27 +514,47 @@ function buildBlaxelSessionHandle(
       try {
         if (logToken) {
           const logDir = detachedLogDirForToken(logToken);
-          const [proc, sliceRes] = await Promise.all([
-            withBlaxelCredentials(sdk, resolved, env, () =>
-              sandbox.process.get!(procRef),
+          // Query status before slicing logs so an exit observed here
+          // guarantees the log file already holds all final bytes.
+          const proc = await withBlaxelCredentials(sdk, resolved, env, () =>
+            sandbox.process.get!(procRef),
+          );
+          const sliceRes = await execForeground(
+            buildBoundedLogSlicePollCommand(
+              logDir,
+              opts.stdoutOffset,
+              opts.stderrOffset,
+              opts.maxBytes,
             ),
-            execForeground(
-              buildBoundedLogSlicePollCommand(
-                logDir,
-                opts.stdoutOffset,
-                opts.stderrOffset,
-                opts.maxBytes,
-              ),
-              { timeoutSeconds: 15 },
-            ),
-          ]);
+            { timeoutSeconds: 15 },
+          );
+          if (sliceRes.exitCode !== 0) {
+            throw new ProviderAdapterError(
+              "blaxel",
+              "infra",
+              "Failed to read detached command logs",
+              502,
+            );
+          }
           const procEnded =
             proc.status !== undefined && proc.status !== "running";
-          const parsed = parseBoundedLogSliceOutput(sliceRes.stdout ?? "", {
-            stdoutOffset: opts.stdoutOffset,
-            stderrOffset: opts.stderrOffset,
-            cmdExited: procEnded,
-          });
+          let parsed: ReturnType<typeof parseBoundedLogSliceOutput>;
+          try {
+            parsed = parseBoundedLogSliceOutput(sliceRes.stdout ?? "", {
+              stdoutOffset: opts.stdoutOffset,
+              stderrOffset: opts.stderrOffset,
+              cmdExited: procEnded,
+            });
+          } catch (parseErr) {
+            throw new ProviderAdapterError(
+              "blaxel",
+              "infra",
+              parseErr instanceof Error
+                ? parseErr.message
+                : "Failed to parse detached command logs",
+              502,
+            );
+          }
           if (!parsed.fullyDrained) {
             return {
               status: "running",
@@ -663,25 +683,32 @@ function buildBlaxelSessionHandle(
     },
 
     async killDetached(remoteCommandRef: string): Promise<void> {
-      if (typeof sandbox.process.kill !== "function") return;
       const sep = remoteCommandRef.indexOf("::");
       const procRef =
         sep > 0 ? remoteCommandRef.slice(0, sep) : remoteCommandRef;
       const logToken = sep > 0 ? remoteCommandRef.slice(sep + 2) : "";
+      const cleanupLogs = async () => {
+        if (!logToken) return;
+        await execForeground(
+          buildDetachedLogCleanupCommand(detachedLogDirForToken(logToken)),
+          { timeoutSeconds: 15 },
+        ).catch(() => {});
+      };
+      if (typeof sandbox.process.kill !== "function") {
+        await cleanupLogs();
+        return;
+      }
       try {
         await withBlaxelCredentials(sdk, resolved, env, () =>
           sandbox.process.kill!(procRef),
         );
-        if (logToken) {
-          await execForeground(
-            buildDetachedLogCleanupCommand(detachedLogDirForToken(logToken)),
-            { timeoutSeconds: 15 },
-          ).catch(() => {});
-        }
       } catch (error) {
         const classified = classifyBlaxelError(error);
-        if (classified.status === 404) return;
-        throw classified;
+        if (classified.status !== 404) {
+          throw classified;
+        }
+      } finally {
+        await cleanupLogs();
       }
     },
 

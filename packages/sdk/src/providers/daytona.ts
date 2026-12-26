@@ -458,7 +458,7 @@ function buildDaytonaSessionHandle(
           );
         }
         return {
-          remoteCommandRef: `${daytonaSessId}::${cmdId}::${logToken}`,
+          remoteCommandRef: `${daytonaSessId}::${cmdId}::log=${logToken}`,
         };
       } catch (error) {
         await proc.deleteSession?.(daytonaSessId).catch(() => {});
@@ -470,10 +470,21 @@ function buildDaytonaSessionHandle(
       remoteCommandRef: string,
       opts: DetachedPollOptions,
     ): Promise<DetachedPollResult> {
-      const parts = remoteCommandRef.split("::");
-      const daytonaSessId = parts[0] ?? "";
-      const cmdId = parts[1] ?? "";
-      const logToken = parts[2] ?? "";
+      const sep = remoteCommandRef.indexOf("::");
+      if (sep <= 0) {
+        return {
+          status: "lost",
+          stdoutChunk: "",
+          stderrChunk: "",
+          nextStdoutOffset: opts.stdoutOffset,
+          nextStderrOffset: opts.stderrOffset,
+        };
+      }
+      const daytonaSessId = remoteCommandRef.slice(0, sep);
+      const rest = remoteCommandRef.slice(sep + 2);
+      const logMarker = rest.lastIndexOf("::log=");
+      const cmdId = logMarker > 0 ? rest.slice(0, logMarker) : rest;
+      const logToken = logMarker > 0 ? rest.slice(logMarker + 6) : "";
       if (!daytonaSessId || !cmdId) {
         return {
           status: "lost",
@@ -488,29 +499,49 @@ function buildDaytonaSessionHandle(
       try {
         if (logToken) {
           const logDir = detachedLogDirForToken(logToken);
-          const [cmdInfo, sliceRes] = await Promise.all([
-            proc.getSessionCommand!(daytonaSessId, cmdId),
-            proc.executeCommand(
-              buildBoundedLogSlicePollCommand(
-                logDir,
-                opts.stdoutOffset,
-                opts.stderrOffset,
-                opts.maxBytes,
-              ),
-              undefined,
-              undefined,
-              15,
+          // Query status before slicing logs so an exit observed here
+          // guarantees the log file already holds all final bytes.
+          const cmdInfo = await proc.getSessionCommand!(daytonaSessId, cmdId);
+          const sliceRes = await proc.executeCommand(
+            buildBoundedLogSlicePollCommand(
+              logDir,
+              opts.stdoutOffset,
+              opts.stderrOffset,
+              opts.maxBytes,
             ),
-          ]);
-          const cmdExited = cmdInfo.exitCode !== undefined;
-          const parsed = parseBoundedLogSliceOutput(
-            sliceRes.result ?? sliceRes.artifacts?.stdout ?? "",
-            {
-              stdoutOffset: opts.stdoutOffset,
-              stderrOffset: opts.stderrOffset,
-              cmdExited,
-            },
+            undefined,
+            undefined,
+            15,
           );
+          if (sliceRes.exitCode !== 0) {
+            throw new ProviderAdapterError(
+              "daytona",
+              "infra",
+              "Failed to read detached command logs",
+              502,
+            );
+          }
+          const cmdExited = cmdInfo.exitCode !== undefined;
+          let parsed: ReturnType<typeof parseBoundedLogSliceOutput>;
+          try {
+            parsed = parseBoundedLogSliceOutput(
+              sliceRes.result ?? sliceRes.artifacts?.stdout ?? "",
+              {
+                stdoutOffset: opts.stdoutOffset,
+                stderrOffset: opts.stderrOffset,
+                cmdExited,
+              },
+            );
+          } catch (parseErr) {
+            throw new ProviderAdapterError(
+              "daytona",
+              "infra",
+              parseErr instanceof Error
+                ? parseErr.message
+                : "Failed to parse detached command logs",
+              502,
+            );
+          }
           if (parsed.fullyDrained) {
             await Promise.allSettled([
               proc.deleteSession?.(daytonaSessId),
@@ -627,9 +658,12 @@ function buildDaytonaSessionHandle(
     },
 
     async killDetached(remoteCommandRef: string): Promise<void> {
-      const parts = remoteCommandRef.split("::");
-      const daytonaSessId = parts[0] ?? "";
-      const logToken = parts[2] ?? "";
+      const sep = remoteCommandRef.indexOf("::");
+      const daytonaSessId =
+        sep > 0 ? remoteCommandRef.slice(0, sep) : remoteCommandRef;
+      const logMarker = remoteCommandRef.lastIndexOf("::log=");
+      const logToken =
+        logMarker > 0 ? remoteCommandRef.slice(logMarker + 6) : "";
       if (!daytonaSessId) return;
       try {
         await killProcessGroup(

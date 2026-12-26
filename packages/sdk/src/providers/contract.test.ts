@@ -751,9 +751,27 @@ describe("bounded detached log slicing (Daytona & Blaxel)", () => {
     expect(pollCmd).toContain(
       "dd iflag=skip_bytes,count_bytes skip=128 count=262144",
     );
+    expect(pollCmd).toContain("tail -c +129");
     expect(pollCmd).toContain(
       "dd iflag=skip_bytes,count_bytes skip=64 count=262144",
     );
+    expect(pollCmd).toContain("tail -c +65");
+
+    // Fails closed on malformed output or 0-byte slice when unread bytes exist
+    expect(() =>
+      parseBoundedLogSliceOutput("", {
+        stdoutOffset: 0,
+        stderrOffset: 0,
+        cmdExited: true,
+      }),
+    ).toThrow(/Missing OUT line/);
+    expect(() =>
+      parseBoundedLogSliceOutput("OUT 100 \nERR 0 \n", {
+        stdoutOffset: 0,
+        stderrOffset: 0,
+        cmdExited: false,
+      }),
+    ).toThrow(/returned 0 bytes with 100 unread bytes/);
 
     const full = Buffer.from("hi🚀ok", "utf8");
     const firstSlice = full.subarray(0, 4);
@@ -882,5 +900,108 @@ describe("bounded detached log slicing (Daytona & Blaxel)", () => {
       stdoutChunk: "bounded-blaxel\n",
     });
     expect(blaxelLegacyLogsCalled).toBe(false);
+  });
+
+  it("queries status before slicing logs and fails closed (502) without deleting session/logs on probe error", async () => {
+    const dtOrder: string[] = [];
+    let dtSessionDeleted = false;
+    const dtSandbox: DaytonaSandboxLike = {
+      id: "dt-seq-1",
+      process: {
+        executeCommand: async () => {
+          dtOrder.push("slice");
+          return { exitCode: 1, result: "" };
+        },
+        createSession: async () => {},
+        executeSessionCommand: async () => ({ cmdId: "cmd-seq-1" }),
+        getSessionCommand: async () => {
+          dtOrder.push("status");
+          return { exitCode: 0 };
+        },
+        deleteSession: async () => {
+          dtSessionDeleted = true;
+        },
+      },
+      fs: { downloadFile: async () => new Uint8Array() },
+      delete: async () => {},
+    };
+    const dtAdapter = createDaytonaAdapter(async () => ({
+      create: async () => dtSandbox,
+      get: async () => dtSandbox,
+      list: async function* () {},
+    }));
+    const dtHandle = await dtAdapter.connectSessionSandbox!("dt-seq-1", {
+      daytonaApiKey: "dtn_test",
+    });
+    const dtStart = await dtHandle.startDetached("echo hi", { cmdId: "s1" });
+    await expect(
+      dtHandle.pollDetached(dtStart.remoteCommandRef, {
+        stdoutOffset: 0,
+        stderrOffset: 0,
+        maxBytes: 256 * 1024,
+      }),
+    ).rejects.toMatchObject({ providerId: "daytona", status: 502 });
+    expect(dtOrder).toEqual(["status", "slice"]);
+    expect(dtSessionDeleted).toBe(false);
+
+    const blOrder: string[] = [];
+    let blCleanupCalled = false;
+    const blSandbox: BlaxelSandboxLike = {
+      metadata: { name: "bl-seq-1" },
+      process: {
+        exec: async (req) => {
+          if (req.command.includes('echo "OUT $osz $ob64"')) {
+            blOrder.push("slice");
+            return { exitCode: 0, stdout: "", stderr: "" };
+          }
+          if (req.command.startsWith("rm -rf")) {
+            blCleanupCalled = true;
+            return { exitCode: 0, stdout: "", stderr: "" };
+          }
+          return { name: "proc-seq-1", pid: "11", status: "running" };
+        },
+        wait: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+        get: async () => {
+          blOrder.push("status");
+          return { status: "completed", exitCode: 0 };
+        },
+        kill: async () => {
+          throw new Error("kill boom");
+        },
+      },
+      fs: {
+        writeBinary: async () => {},
+        readBinary: async () => new Uint8Array(),
+      },
+      delete: async () => {},
+    };
+    const blAdapter = createBlaxelAdapter(async () => ({
+      initialize: () => {},
+      SandboxInstance: {
+        create: async () => blSandbox,
+        get: async () => blSandbox,
+        delete: async () => {},
+      },
+    }));
+    const blHandle = await blAdapter.connectSessionSandbox!("bl-seq-1", {
+      blaxelApiKey: "bl_test",
+      blaxelWorkspace: "ws",
+    });
+    const blStart = await blHandle.startDetached("echo hi", { cmdId: "s2" });
+    await expect(
+      blHandle.pollDetached(blStart.remoteCommandRef, {
+        stdoutOffset: 0,
+        stderrOffset: 0,
+        maxBytes: 256 * 1024,
+      }),
+    ).rejects.toMatchObject({ providerId: "blaxel", status: 502 });
+    expect(blOrder).toEqual(["status", "slice"]);
+    expect(blCleanupCalled).toBe(false);
+
+    // killDetached still cleans up log dir in finally even when process.kill throws
+    await expect(
+      blHandle.killDetached(blStart.remoteCommandRef),
+    ).rejects.toThrow(/kill boom/);
+    expect(blCleanupCalled).toBe(true);
   });
 });
