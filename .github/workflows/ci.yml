@@ -25,6 +25,8 @@ jobs:
         run: bun run check
       - name: Run @kubik-dev/mcp stdio smoke test
         run: bun run mcp:smoke
+      - name: Run @kubik-dev/cli smoke test
+        run: bun run cli:smoke
       - name: Verify clean-room @kubik-dev/sdk prepublish and pack
         working-directory: packages/sdk
         env:
@@ -32,6 +34,11 @@ jobs:
         run: npm run prepublishOnly && npm pack --dry-run
       - name: Verify clean-room @kubik-dev/mcp prepublish and pack
         working-directory: packages/mcp
+        env:
+          npm_config_dry_run: "true"
+        run: npm run prepublishOnly && npm pack --dry-run
+      - name: Verify clean-room @kubik-dev/cli prepublish and pack
+        working-directory: packages/cli
         env:
           npm_config_dry_run: "true"
         run: npm run prepublishOnly && npm pack --dry-run

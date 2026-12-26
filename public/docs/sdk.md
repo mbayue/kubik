@@ -178,6 +178,35 @@ const preview = await session.getPreviewUrl(3000, {
 
 Auto prefers signed access and uses public access on Boxd and Luxor. Use explicit signed access to require a token; unsupported access or ports return KubikError with code preview_unsupported (422). Explicit public access on Daytona makes the entire sandbox public. InstaBox signed links need cookies across the 303 redirect, and Boxd proxy DNS can take about 18 seconds to resolve.
 
+## Machine-first CLI (kubik)
+
+The same Providers, Plans, Runs, Races, and Sessions are scriptable from any shell through @kubik-dev/cli (binary kubik), which is built for coding agents: --json prints exactly one object to stdout, streaming Runs and session cmd wait emit JSON Lines (started, log, summary), and every failure writes one closed error envelope to stderr. Remote and Standalone env vars match the SDK (KUBIK_API_KEY, KUBIK_BASE_URL, KUBIK_MODE, Provider keys) with explicit KUBIK_BYOK_* credentials for Remote BYOK, and secrets never come from argv.
+
+**Agent examples with --json**
+
+```
+# Readiness gate (exits 1 when not ready)
+KUBIK_API_KEY=kbk_... npx -y @kubik-dev/cli status --check --json
+
+# Stream an ephemeral Run as JSON Lines and keep the summary
+KUBIK_API_KEY=kbk_... npx -y @kubik-dev/cli run --json --size large -- \
+  python3 -c 'print(2 ** 64)' | jq -c 'select(.type == "summary")'
+
+# Read-only placement check (exits 0 when plan.ok, 1 otherwise)
+KUBIK_API_KEY=kbk_... npx -y @kubik-dev/cli plan race --providers daytona,luxor 'bun test'
+
+# Standalone mode with direct Provider SDKs, no Kubik control plane
+DAYTONA_API_KEY=dtn_... npx -y -p @kubik-dev/cli -p @daytonaio/sdk kubik providers
+```
+
+**Error envelope on stderr (exit 1)**
+
+```
+{"ok":false,"error":{"code":"no_credentials","message":"No Kubik credentials are configured for Remote or Standalone mode.","httpStatus":null,"retryable":false,"hint":"Set KUBIK_API_KEY for Remote mode, or set Provider API keys (for example DAYTONA_API_KEY) for Standalone mode."}}
+```
+
+The envelope code is a closed 21-code union (bad_request, unauthenticated, forbidden, not_found, conflict, payload_too_large, rate_limited, capabilities_unsupported, size_unsupported, image_unsupported, preview_unsupported, no_eligible_provider, provider_setup_error, all_providers_failed, timeout, aborted, no_credentials, untrusted_host, unsupported_in_standalone, network, server_error). kubik run and kubik session exec exit with the sandbox command exit code, SIGINT and SIGTERM exit 130 and 143, and multi-process attach commands (run get, run kill, race get, session subcommands) require Remote mode.
+
 ## Retries, AbortSignal & KubikError
 
 Remote transport automatically retries GET, PUT, and idempotent POST requests on 408/429/5xx or network drops while respecting Retry-After headers, and poll loops tolerate up to 10 consecutive transient poll errors. Caller AbortSignal cancellation rejects with KubikError(499, "aborted", ..., false), matching isAbortError(error).

@@ -1,0 +1,15 @@
+# Changelog
+
+All notable changes to `@kubik-dev/cli` (`kubik`) are documented in this file.
+
+## Unreleased
+
+### Added
+
+- Initial `0.1.0` release of `@kubik-dev/cli` (`kubik`), a machine-first CLI for Kubik built with zero framework code on top of Node 20+ `node:util` `parseArgs`, with `@kubik-dev/sdk@^0.6.0` as the only runtime dependency and the 5 Provider SDKs (`@daytonaio/sdk`, `@blaxel/core`, `@insforge/instabox-sdk`, `@boxd-sh/sdk`, `@luxorai/sandbox`) as optional peers for Standalone mode.
+- Commands: `kubik status [--check]` (credential and Provider readiness plus a dry Plan), `kubik providers` (health, latency, sizes, prices, image kind, capabilities), `kubik plan <run|race|session> [command]` (read-only placement with per-Provider walk; exit 0 on `plan.ok` and 1 otherwise), `kubik run` with `run get`/`run kill` and `--` escaping (live streaming, `killRun` on SIGINT/SIGTERM, sandbox exit code parity), `kubik race` with `race get` (2 to 4 Provider lanes with Fastest and Cheapest winners), and `kubik session` with `create`, `list`, `get`, `exec`, `start`, `cmd get|wait|kill`, `preview`, `read`, `write`, `renew`, `close`, and `kill`.
+- Remote vs. Standalone execution with exact env-var parity with `@kubik-dev/mcp`: `KUBIK_API_KEY`, `KUBIK_BASE_URL`/`KUBIK_HTTP_URL` (strict `https:` outside loopback, rejecting embedded credentials, query strings, and fragments), `KUBIK_MODE`, `KUBIK_ROUTING_POLICY`, `KUBIK_ROUTING_CHAIN`, `KUBIK_QUICK_FALLBACK_MS`, `KUBIK_DEFAULT_TIMEOUT_SECONDS`, and Provider keys.
+- Explicit Remote BYOK: `KUBIK_BYOK_DAYTONA_API_KEY`, `KUBIK_BYOK_BL_API_KEY` + `KUBIK_BYOK_BL_WORKSPACE`, `KUBIK_BYOK_INSTABOX_API_KEY`, `KUBIK_BYOK_BOXD_API_KEY` (+ `KUBIK_BYOK_BOXD_REGION`), `KUBIK_BYOK_LUXOR_API_KEY`, and opt-in ambient forwarding via `KUBIK_REMOTE_BYOK=true`.
+- Machine-first `--json` contract: one JSON object on stdout for non-streaming commands, JSONL streaming (`started`, `log`, `summary`) for `kubik run` and `session cmd wait`, and a single closed error envelope JSON line on stderr with exit codes 0/1 plus 130/143 on signals.
+- Closed 21-code error union (`bad_request` through `server_error`) with `httpStatus`, `retryable`, and actionable `hint` fields, and full secret redaction (key prefixes, Bearer tokens, preview tokens, host-embedded subdomain tokens) across every error path. `session preview` keeps the raw HTTPS Preview URL intact on success only.
+- Multi-process stateful attach commands (`run get`/`run kill`, `race get`, all `session` subcommands) require Remote mode and fail in Standalone mode with `unsupported_in_standalone`.
