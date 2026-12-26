@@ -615,24 +615,32 @@ export async function recoverSessionSecrets(
 export function scrubSecretStrings(
   value: unknown,
   extraSecrets: readonly string[],
+  seen = new WeakSet<object>(),
 ): unknown {
   if (typeof value === "string") {
     return redactStreamText(value, { extraSecrets });
   }
-  if (Array.isArray(value)) {
-    let changed = false;
-    const scrubbed = value.map((item) => {
-      const next = scrubSecretStrings(item, extraSecrets);
-      changed = changed || next !== item;
-      return next;
-    });
-    return changed ? scrubbed : value;
+  if (typeof value !== "object" || value === null) {
+    return value;
   }
-  if (typeof value === "object" && value !== null) {
+  if (seen.has(value)) {
+    return "[Circular]";
+  }
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      let changed = false;
+      const scrubbed = value.map((item) => {
+        const next = scrubSecretStrings(item, extraSecrets, seen);
+        changed = changed || next !== item;
+        return next;
+      });
+      return changed ? scrubbed : value;
+    }
     let changed = false;
     const scrubbed: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value)) {
-      const next = scrubSecretStrings(item, extraSecrets);
+      const next = scrubSecretStrings(item, extraSecrets, seen);
       changed = changed || next !== item;
       Object.defineProperty(scrubbed, key, {
         value: next,
@@ -642,8 +650,9 @@ export function scrubSecretStrings(
       });
     }
     return changed ? scrubbed : value;
+  } finally {
+    seen.delete(value);
   }
-  return value;
 }
 
 /**

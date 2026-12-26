@@ -1175,7 +1175,7 @@ async function executeStartDetachedCommand(
       }
     } catch (adoptionError) {
       await handle.killDetached(remoteCommandRef).catch(() => {});
-      if (perCommandSecretValues.length > 0) {
+      if (wroteCommandSecrets) {
         await cleanupDetachedCommandSecrets(handle, String(started.commandId));
       }
       throw adoptionError;
@@ -1188,12 +1188,12 @@ async function executeStartDetachedCommand(
       deduplicated: false,
     };
   } catch (error) {
-    if (error instanceof ConvexError) throw error;
     // The per-command secrets file must not outlive a failed launch: remove
-    // it before the command row is marked failed (ADR-0012).
+    // it before rethrowing or marking the command row failed (ADR-0012).
     if (wroteCommandSecrets && handle) {
       await cleanupDetachedCommandSecrets(handle, String(started.commandId));
     }
+    if (error instanceof ConvexError) throw error;
     const failureClass =
       error instanceof ProviderAdapterError ? error.failureClass : "infra";
     const message = redact(

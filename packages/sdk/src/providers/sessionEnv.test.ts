@@ -880,4 +880,14 @@ describe("scrubKubikError", () => {
     // Message unchanged and details unchanged: same instance returned.
     expect(scrubbed).toBe(error);
   });
+
+  it("handles cyclic details without overflowing the call stack", () => {
+    const details: Record<string, unknown> = { leak: `val=${secret}` };
+    details.self = details;
+    const error = new KubikError(500, "internal_error", "boom", false, details);
+    const scrubbed = scrubKubikError(error, [secret]);
+    const scrubbedDetails = scrubbed.details as Record<string, unknown>;
+    expect(scrubbedDetails.leak).toBe("val=[REDACTED]");
+    expect(scrubbedDetails.self).toBe("[Circular]");
+  });
 });

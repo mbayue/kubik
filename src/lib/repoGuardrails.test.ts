@@ -1300,4 +1300,32 @@ describe("repoGuardrails", () => {
       }
     });
   });
+
+  it("keeps workspace runtime version constants and @kubik-dev/sdk dependency ranges aligned", () => {
+    const sdkPkg = JSON.parse(readRepoFile("packages/sdk/package.json")) as {
+      version: string;
+    };
+    const mcpPkg = JSON.parse(readRepoFile("packages/mcp/package.json")) as {
+      version: string;
+      dependencies: Record<string, string>;
+    };
+    const cliPkg = JSON.parse(readRepoFile("packages/cli/package.json")) as {
+      version: string;
+      dependencies: Record<string, string>;
+    };
+
+    const mcpConstants = readRepoFile("packages/mcp/src/constants.ts");
+    const cliConstants = readRepoFile("packages/cli/src/constants.ts");
+
+    expect(mcpConstants).toContain(
+      `export const SERVER_VERSION = "${mcpPkg.version}";`,
+    );
+    expect(cliConstants).toContain(
+      `export const CLI_VERSION = "${cliPkg.version}";`,
+    );
+
+    const expectedSdkRange = `^${sdkPkg.version}`;
+    expect(mcpPkg.dependencies["@kubik-dev/sdk"]).toBe(expectedSdkRange);
+    expect(cliPkg.dependencies["@kubik-dev/sdk"]).toBe(expectedSdkRange);
+  });
 });
