@@ -2,6 +2,12 @@
 
 All notable changes to `@kubik-dev/mcp` (`kubik-mcp-server`) are documented in this file.
 
+## 0.4.1 - 2026-12-26
+
+### Changed
+
+- Updated `@kubik-dev/sdk` dependency to `^0.7.0`, bringing Daytona process-group teardown, 3-attempt orphan sandbox recovery, cross-chunk stream redaction, and adapter contract validation into Standalone MCP execution.
+
 ## 0.4.0 - 2026-12-24
 
 ### Added
