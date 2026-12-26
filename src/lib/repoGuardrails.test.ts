@@ -282,6 +282,9 @@ describe("repoGuardrails", () => {
       "packages/mcp/README.md",
       "packages/mcp/CHANGELOG.md",
       "packages/mcp/package.json",
+      "packages/cli/README.md",
+      "packages/cli/CHANGELOG.md",
+      "packages/cli/package.json",
     ]) {
       const readme = readRepoFile(readmeRel);
       expect(readme, `${readmeRel} contains em dash`).not.toContain("\u2014");
@@ -483,6 +486,7 @@ describe("repoGuardrails", () => {
       "README.md",
       "packages/sdk/README.md",
       "packages/mcp/README.md",
+      "packages/cli/README.md",
     ];
     const docsPathPattern =
       /(?<![A-Za-z0-9._-])(?:https:\/\/kubik\.my\.id)?\/docs\/([A-Za-z0-9_-]+)/g;
@@ -666,13 +670,14 @@ describe("repoGuardrails", () => {
     }
   });
 
-  it("keeps the key-prefix redaction regex identical across Convex, Sentry and MCP redaction", () => {
+  it("keeps the key-prefix redaction regex identical across Convex, Sentry, MCP and CLI redaction", () => {
     const keyPrefixLiteral = /\/\(\?<!\[A-Za-z0-9\]\)\(\?:.*?\/[dgimsuvy]*/;
     const extracted = [
       "convex/http.ts",
       "convex/providers/sentry.ts",
       "src/lib/sentry.ts",
       "packages/mcp/src/redact.ts",
+      "packages/cli/src/redact.ts",
       "packages/sdk/src/providers/adapter.ts",
     ].map((relPath) => {
       const literal = keyPrefixLiteral.exec(readRepoFile(relPath))?.[0];
@@ -697,6 +702,7 @@ describe("repoGuardrails", () => {
       "convex/http.ts",
       "src/lib/sentry.ts",
       "packages/mcp/src/redact.ts",
+      "packages/cli/src/redact.ts",
       "packages/sdk/src/providers/adapter.ts",
     ];
     const requiredPatterns = [

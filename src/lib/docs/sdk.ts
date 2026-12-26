@@ -277,6 +277,41 @@ console.log("Completed status:", finished.command.status);`,
         ],
       },
       {
+        id: "kubik-cli",
+        title: "Machine-first CLI (kubik)",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "The same Providers, Plans, Runs, Races, and Sessions are scriptable from any shell through @kubik-dev/cli (binary kubik), which is built for coding agents: --json prints exactly one object to stdout, streaming Runs emit JSON Lines (started, log, summary) while session cmd wait emits JSON Lines (log, summary), and every failure writes one closed error envelope to stderr. Remote and Standalone env vars match the SDK (KUBIK_API_KEY, KUBIK_BASE_URL, KUBIK_MODE, Provider keys) with explicit KUBIK_BYOK_* credentials for Remote BYOK, and secrets never come from argv.",
+          },
+          {
+            kind: "code",
+            title: "Agent examples with --json",
+            code: `# Readiness gate (exits 1 when not ready)
+KUBIK_API_KEY=kbk_... npx -y @kubik-dev/cli status --check --json
+
+# Stream an ephemeral Run as JSON Lines and keep the summary
+KUBIK_API_KEY=kbk_... npx -y @kubik-dev/cli run --json --size large -- \\
+  python3 -c 'print(2 ** 64)' | jq -c 'select(.type == "summary")'
+
+# Read-only placement check (exits 0 when plan.ok, 1 otherwise)
+KUBIK_API_KEY=kbk_... npx -y @kubik-dev/cli plan race --providers daytona,luxor 'bun test'
+
+# Standalone mode with direct Provider SDKs, no Kubik control plane
+DAYTONA_API_KEY=dtn_... npx -y -p @kubik-dev/cli -p @daytonaio/sdk kubik providers`,
+          },
+          {
+            kind: "code",
+            title: "Error envelope on stderr (exit 1)",
+            code: `{"ok":false,"error":{"code":"no_credentials","message":"No Kubik credentials are configured for Remote or Standalone mode.","httpStatus":null,"retryable":false,"hint":"Set KUBIK_API_KEY for Remote mode, or set Provider API keys (for example DAYTONA_API_KEY) for Standalone mode."}}`,
+          },
+          {
+            kind: "paragraph",
+            text: "The envelope code is a closed 21-code union (bad_request, unauthenticated, forbidden, not_found, conflict, payload_too_large, rate_limited, capabilities_unsupported, size_unsupported, image_unsupported, preview_unsupported, no_eligible_provider, provider_setup_error, all_providers_failed, timeout, aborted, no_credentials, untrusted_host, unsupported_in_standalone, network, server_error). kubik run and kubik session exec exit with the sandbox command exit code, SIGINT and SIGTERM exit 130 and 143, and multi-process attach commands (run get, run kill, race get, session subcommands) require Remote mode.",
+          },
+        ],
+      },
+      {
         id: "typed-error-handling",
         title: "Retries, AbortSignal & KubikError",
         blocks: [

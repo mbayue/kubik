@@ -98,7 +98,7 @@ export function getQuickstartDocPage(base: string): DocPage {
         blocks: [
           {
             kind: "paragraph",
-            text: "Execute a single command through the active workspace Routing Policy using the zero-dependency @kubik-dev/sdk package or plain curl.",
+            text: "Execute a single command through the active workspace Routing Policy using the zero-dependency @kubik-dev/sdk package, the machine-first kubik CLI, or plain curl.",
           },
           {
             kind: "code",
@@ -131,6 +131,13 @@ console.log(result.run.status, result.run.selectedProvider, result.run.size, res
   -H "Content-Type: application/json" \\
   -H "Idempotency-Key: quickstart-run-001" \\
   -d '{"command":"python3 -c '\\''print(sum(range(1000)))'\\''","runtime":"python","size":"large","wait":true}'`,
+              },
+              {
+                label: "Kubik CLI",
+                code: `# Hosted Kubik; add KUBIK_BASE_URL for Self-Hosted (env vars match the SDK)
+KUBIK_API_KEY=kbk_... npx -y @kubik-dev/cli run \\
+  --size large --runtime python --idempotency-key quickstart-run-001 \\
+  -- python3 -c 'print(sum(range(1000)))'`,
               },
             ],
           },
@@ -211,6 +218,19 @@ curl -sS -X POST "${base}/v1/sessions/$SESSION_ID/exec" \\
 curl -sS -X POST "${base}/v1/sessions/$SESSION_ID/close" \\
   -H "Authorization: Bearer $KUBIK_API_KEY" \\
   -H "Content-Type: application/json" -d '{}'`,
+              },
+              {
+                label: "Kubik CLI",
+                code: `# Remote BYOK is explicit: export KUBIK_BYOK_* (or use an operator sessions-scoped key)
+export KUBIK_API_KEY=kbk_...
+export KUBIK_BYOK_INSTABOX_API_KEY="$INSTABOX_API_KEY"
+
+SESSION_ID=$(npx -y @kubik-dev/cli session create \\
+  --provider instabox --size large --ttl 3600 --json | jq -r '.session._id')
+
+npx -y @kubik-dev/cli session write "$SESSION_ID" /tmp/hello.txt --in hello.txt
+npx -y @kubik-dev/cli session exec "$SESSION_ID" 'cat /tmp/hello.txt && uname -a'
+npx -y @kubik-dev/cli session close "$SESSION_ID"`,
               },
             ],
           },

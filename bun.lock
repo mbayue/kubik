@@ -53,6 +53,30 @@
         "vitest": "^5.1.2",
       },
     },
+    "packages/cli": {
+      "name": "@kubik-dev/cli",
+      "version": "0.1.0",
+      "bin": {
+        "kubik": "dist/index.js",
+      },
+      "dependencies": {
+        "@kubik-dev/sdk": "^0.6.0",
+      },
+      "peerDependencies": {
+        "@blaxel/core": "^0.3.47",
+        "@boxd-sh/sdk": "^0.3.9",
+        "@daytonaio/sdk": "^0.241.0",
+        "@insforge/instabox-sdk": "^0.11.0",
+        "@luxorai/sandbox": "^1.12.3",
+      },
+      "optionalPeers": [
+        "@blaxel/core",
+        "@boxd-sh/sdk",
+        "@daytonaio/sdk",
+        "@insforge/instabox-sdk",
+        "@luxorai/sandbox",
+      ],
+    },
     "packages/mcp": {
       "name": "@kubik-dev/mcp",
       "version": "0.4.0",
@@ -379,6 +403,8 @@
     "@js-sdsl/ordered-map": ["@js-sdsl/ordered-map@4.4.2", "", {}, "sha512-iUKgm52T8HOE/makSxjqoWhe95ZJA1/G1sYsGev2JDKUSS14KAgg1LHb+Ba+IPow0xflbnSkOsZcO08C7w1gYw=="],
 
     "@jsdevtools/ono": ["@jsdevtools/ono@7.1.3", "", {}, "sha512-4JQNk+3mVzK3xh2rqd6RB4J46qUR19azEHBneZyTZM+c456qOrbbM/5xcR8huNCCcbVt7+UmizG6GuUvPvKUYg=="],
+
+    "@kubik-dev/cli": ["@kubik-dev/cli@workspace:packages/cli"],
 
     "@kubik-dev/mcp": ["@kubik-dev/mcp@workspace:packages/mcp"],
 

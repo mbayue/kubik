@@ -1,0 +1,353 @@
+// @vitest-environment node
+import { describe, expect, it } from "vitest";
+import {
+  collectKnownSecrets,
+  createCliClient,
+  isLoopbackHost,
+  resolveCliConfig,
+  REMOTE_BYOK_ENV_VARS,
+} from "./config.js";
+import { DEFAULT_KUBIK_HTTP_URL } from "./constants.js";
+import { CliError } from "./errors.js";
+import { redactSensitiveText } from "./redact.js";
+import {
+  formatDurationMs,
+  formatKeyValue,
+  formatTable,
+  formatUsd,
+  type CliIo,
+} from "./output.js";
+
+describe("resolveCliConfig", () => {
+  it("auto-detects Remote mode from KUBIK_API_KEY or base URL and defaults to Hosted Kubik", () => {
+    const byKey = resolveCliConfig({ KUBIK_API_KEY: "kbk_hosted_123" });
+    expect(byKey.mode).toBe("remote");
+    expect(byKey.baseUrl).toBe(DEFAULT_KUBIK_HTTP_URL);
+    expect(byKey.apiKey).toBe("kbk_hosted_123");
+
+    const selfHosted = resolveCliConfig({
+      KUBIK_BASE_URL: "https://kubik.example.internal/api/",
+      KUBIK_HTTP_URL: "https://ignored.example.com",
+      KUBIK_API_KEY: "kbk_selfhost_1",
+    });
+    expect(selfHosted.baseUrl).toBe("https://kubik.example.internal/api");
+
+    const httpUrl = resolveCliConfig({
+      KUBIK_HTTP_URL: "http://127.0.0.1:8787/",
+      KUBIK_API_KEY: "kbk_local_1",
+    });
+    expect(httpUrl.baseUrl).toBe("http://127.0.0.1:8787");
+  });
+
+  it("auto-detects Standalone mode only when a complete direct Provider credential is present", async () => {
+    expect(resolveCliConfig({ DAYTONA_API_KEY: "dtn_standalone_1" }).mode).toBe(
+      "standalone",
+    );
+    expect(
+      resolveCliConfig({ INSTABOX_API_KEY: "ibk_standalone_1" }).mode,
+    ).toBe("standalone");
+    expect(resolveCliConfig({ BOXD_API_KEY: "boxd_standalone_1" }).mode).toBe(
+      "standalone",
+    );
+    expect(resolveCliConfig({ LUXOR_API_KEY: "lx_standalone_1" }).mode).toBe(
+      "standalone",
+    );
+    expect(
+      resolveCliConfig({
+        BL_API_KEY: "bl_standalone_1",
+        BL_WORKSPACE: "my-ws",
+      }).mode,
+    ).toBe("standalone");
+
+    // BL_API_KEY without BL_WORKSPACE is not a complete Standalone credential.
+    await expect(
+      Promise.resolve().then(() =>
+        resolveCliConfig({ BL_API_KEY: "bl_standalone_1" }),
+      ),
+    ).rejects.toMatchObject({ name: "CliError", code: "no_credentials" });
+  });
+
+  it("throws no_credentials with a clear hint when neither Remote nor Standalone credentials exist", async () => {
+    await expect(
+      Promise.resolve().then(() => resolveCliConfig({})),
+    ).rejects.toMatchObject({
+      name: "CliError",
+      code: "no_credentials",
+    });
+    await expect(
+      Promise.resolve().then(() => resolveCliConfig({})),
+    ).rejects.toThrow(CliError);
+    await expect(
+      Promise.resolve().then(() => resolveCliConfig({ KUBIK_MODE: "remote" })),
+    ).rejects.toThrow(/KUBIK_API_KEY/);
+    await expect(
+      Promise.resolve().then(() =>
+        resolveCliConfig({ KUBIK_MODE: "standalone" }),
+      ),
+    ).rejects.toThrow(/Standalone/);
+    await expect(
+      Promise.resolve().then(() => resolveCliConfig({})),
+    ).rejects.toMatchObject({
+      hint: expect.stringContaining("KUBIK_API_KEY"),
+    });
+  });
+
+  it("honors explicit KUBIK_MODE and CLI overrides over env", () => {
+    const viaFlag = resolveCliConfig(
+      {
+        KUBIK_API_KEY: "kbk_remote_123",
+        DAYTONA_API_KEY: "dtn_standalone_123",
+      },
+      { mode: "standalone" },
+    );
+    expect(viaFlag.mode).toBe("standalone");
+
+    const viaEnv = resolveCliConfig({
+      KUBIK_API_KEY: "kbk_remote_123",
+      KUBIK_MODE: "remote",
+    });
+    expect(viaEnv.mode).toBe("remote");
+
+    const overrideBaseUrl = resolveCliConfig(
+      { KUBIK_API_KEY: "kbk_1" },
+      { baseUrl: "https://override.example.com/v1/" },
+    );
+    expect(overrideBaseUrl.baseUrl).toBe("https://override.example.com/v1");
+
+    expect(() =>
+      resolveCliConfig({ KUBIK_MODE: "invalid", KUBIK_API_KEY: "kbk_1" }),
+    ).toThrow(/KUBIK_MODE/);
+    expect(() =>
+      resolveCliConfig(
+        { KUBIK_API_KEY: "kbk_1" },
+        { baseUrl: "http://non-loopback.example.com" },
+      ),
+    ).toThrow(/https/);
+  });
+
+  it("enforces strict HTTPS and rejects userinfo, query strings, and fragments with untrusted_host", async () => {
+    const badUrls = [
+      "http://remote.example.com",
+      "ftp://remote.example.com",
+      "https://user:pass@remote.example.com",
+      "https://remote.example.com?api_key=secret",
+      "https://remote.example.com#fragment",
+      "not-a-url",
+    ];
+    for (const url of badUrls) {
+      await expect(
+        Promise.resolve().then(() =>
+          resolveCliConfig({
+            KUBIK_API_KEY: "kbk_valid_key",
+            KUBIK_BASE_URL: url,
+          }),
+        ),
+      ).rejects.toMatchObject({
+        name: "CliError",
+        code: "untrusted_host",
+      });
+      // Never leak embedded credentials in the error message.
+      expect(() =>
+        resolveCliConfig({
+          KUBIK_API_KEY: "kbk_valid_key",
+          KUBIK_BASE_URL: url,
+        }),
+      ).toThrow(/^((?!user:pass).)*$/s);
+    }
+
+    expect(isLoopbackHost("127.0.0.1")).toBe(true);
+    expect(isLoopbackHost("LOCALHOST")).toBe(true);
+    expect(isLoopbackHost("[::1]")).toBe(true);
+    expect(isLoopbackHost("10.0.0.1")).toBe(false);
+    expect(
+      resolveCliConfig({
+        KUBIK_API_KEY: "kbk_local",
+        KUBIK_BASE_URL: "http://localhost:8787",
+      }).baseUrl,
+    ).toBe("http://localhost:8787");
+    expect(
+      resolveCliConfig({
+        KUBIK_API_KEY: "kbk_local",
+        KUBIK_BASE_URL: "http://[::1]:8787",
+      }).baseUrl,
+    ).toBe("http://[::1]:8787");
+  });
+
+  it("requires explicit KUBIK_BYOK_* or KUBIK_REMOTE_BYOK=true before using ambient Provider keys in Remote mode", () => {
+    const withoutOptIn = resolveCliConfig({
+      KUBIK_API_KEY: "kbk_remote_123",
+      DAYTONA_API_KEY: "dtn_ambient_secret_1",
+    });
+    expect(withoutOptIn.remoteByok).toBeUndefined();
+
+    const explicit = resolveCliConfig({
+      KUBIK_API_KEY: "kbk_remote_123",
+      DAYTONA_API_KEY: "dtn_ambient_secret_1",
+      KUBIK_BYOK_DAYTONA_API_KEY: "dtn_explicit_secret_1",
+    });
+    expect(explicit.remoteByok).toEqual({
+      daytonaApiKey: "dtn_explicit_secret_1",
+    });
+
+    const ambientOptIn = resolveCliConfig({
+      KUBIK_API_KEY: "kbk_remote_123",
+      DAYTONA_API_KEY: "dtn_ambient_secret_1",
+      KUBIK_REMOTE_BYOK: "true",
+    });
+    expect(ambientOptIn.remoteByok).toEqual({
+      daytonaApiKey: "dtn_ambient_secret_1",
+    });
+
+    expect(
+      REMOTE_BYOK_ENV_VARS.every((key) => key.startsWith("KUBIK_BYOK_")),
+    ).toBe(true);
+  });
+
+  it("rejects incomplete Remote BYOK pairs and invalid boolean flags with bad_request", () => {
+    const cases = [
+      { KUBIK_API_KEY: "kbk_1", KUBIK_BYOK_BL_API_KEY: "bl_12345" },
+      {
+        KUBIK_API_KEY: "kbk_1",
+        KUBIK_BYOK_BL_WORKSPACE: "ws",
+      },
+      {
+        KUBIK_API_KEY: "kbk_1",
+        KUBIK_BYOK_BOXD_REGION: "us-east-1",
+      },
+      { KUBIK_API_KEY: "kbk_1", KUBIK_REMOTE_BYOK: "maybe" },
+    ];
+    for (const env of cases) {
+      expect(() => resolveCliConfig(env)).toThrow(CliError);
+      expect(() => resolveCliConfig(env)).toThrow(/KUBIK/);
+    }
+  });
+
+  it("parses Standalone routing policy, chain, quickFallbackMs, and defaultTimeoutSeconds", async () => {
+    const config = resolveCliConfig({
+      DAYTONA_API_KEY: "dtn_1",
+      INSTABOX_API_KEY: "ibk_1",
+      KUBIK_ROUTING_POLICY: "cheapest",
+      KUBIK_ROUTING_CHAIN: "instabox, daytona,instabox",
+      KUBIK_QUICK_FALLBACK_MS: "2500",
+      KUBIK_DEFAULT_TIMEOUT_SECONDS: "120",
+    });
+    expect(config.standalonePolicy).toEqual({
+      strategy: "cheapest",
+      chain: ["instabox", "daytona"],
+      quickFallbackMs: 2500,
+    });
+    expect(config.defaultTimeoutSeconds).toBe(120);
+
+    const badEnvs = [
+      { KUBIK_ROUTING_POLICY: "random" },
+      { KUBIK_ROUTING_CHAIN: "unknown-provider" },
+      { KUBIK_ROUTING_CHAIN: ",,," },
+      { KUBIK_QUICK_FALLBACK_MS: "0" },
+      { KUBIK_QUICK_FALLBACK_MS: "2.5" },
+      { KUBIK_DEFAULT_TIMEOUT_SECONDS: "-10" },
+      { KUBIK_DEFAULT_TIMEOUT_SECONDS: "abc" },
+    ];
+    for (const bad of badEnvs) {
+      await expect(
+        Promise.resolve().then(() =>
+          resolveCliConfig({ DAYTONA_API_KEY: "dtn_1", ...bad }),
+        ),
+      ).rejects.toMatchObject({ name: "CliError", code: "bad_request" });
+    }
+  });
+
+  it("tracks knownSecrets so redaction strips configured credentials from outputs", () => {
+    const env = {
+      KUBIK_API_KEY: "kbk_custom_secret_999",
+      DAYTONA_API_KEY: "dtn_custom_secret_888",
+      KUBIK_BYOK_LUXOR_API_KEY: "luxor-custom-secret-777",
+    };
+    const config = resolveCliConfig(env);
+    expect(config.knownSecrets).toEqual(
+      expect.arrayContaining(Object.values(env)),
+    );
+    expect(collectKnownSecrets(env).sort()).toEqual(
+      [...config.knownSecrets].sort(),
+    );
+    const redacted = redactSensitiveText(
+      "key=kbk_custom_secret_999 and dtn_custom_secret_888",
+      config.knownSecrets,
+    );
+    expect(redacted).toBe("key=[REDACTED] and [REDACTED]");
+  });
+});
+
+describe("createCliClient and human formatters", () => {
+  it("instantiates Remote and Standalone Kubik clients from resolved config", () => {
+    const remoteClient = createCliClient(
+      resolveCliConfig({ KUBIK_API_KEY: "kbk_test_123" }),
+    );
+    expect(remoteClient).toBeDefined();
+
+    const standaloneClient = createCliClient(
+      resolveCliConfig({
+        DAYTONA_API_KEY: "dtn_test_123",
+        KUBIK_ROUTING_POLICY: "fastest",
+      }),
+    );
+    expect(standaloneClient).toBeDefined();
+  });
+
+  it("rejects a hand-built Remote config without an apiKey with no_credentials", async () => {
+    await expect(
+      Promise.resolve().then(() =>
+        createCliClient({
+          mode: "remote",
+          baseUrl: DEFAULT_KUBIK_HTTP_URL,
+          providerEnv: {},
+          knownSecrets: [],
+        }),
+      ),
+    ).rejects.toThrow(CliError);
+  });
+
+  it("formats tables, key-value pairs, durations, and USD amounts without em dashes", () => {
+    const table = formatTable(
+      ["Provider", "Boot"],
+      [
+        ["daytona", 812],
+        ["blaxel", null],
+      ],
+    );
+    expect(table).toContain("Provider");
+    expect(table).toContain("blaxel");
+    expect(table).toContain("-");
+    expect(table).not.toContain("\u2014");
+
+    const objectTable = formatTable([
+      { id: "daytona", ok: true },
+      { id: "luxor", ok: false },
+    ]);
+    expect(objectTable).toMatch(/id\s+ok/);
+    expect(objectTable).toContain("daytona");
+
+    expect(
+      formatKeyValue({ Mode: "remote", URL: "https://api.kubik.my.id" }),
+    ).toContain("Mode: remote");
+    expect(formatDurationMs(842)).toBe("842ms");
+    expect(formatDurationMs(1240)).toBe("1.24s");
+    expect(formatDurationMs(65_000)).toBe("1m 5s");
+    expect(formatDurationMs(null)).toBe("-");
+    expect(formatUsd(0.5)).toBe("$0.5000");
+    expect(formatUsd(0.000012)).toBe("$0.000012");
+    expect(formatUsd(1.5)).toBe("$1.50");
+  });
+
+  it("supports a custom CliIo without touching process.stdout", () => {
+    let captured = "";
+    const io: CliIo = {
+      stdout: { write: (chunk: string) => ((captured += chunk), true) },
+      stderr: { write: (chunk: string) => ((captured += chunk), true) },
+      stdin: process.stdin,
+      isTTY: false,
+      env: { KUBIK_API_KEY: "kbk_1" },
+    };
+    io.stdout.write(formatTable(["k"], [["v"]]));
+    expect(captured).toBe("k\nv\n");
+  });
+});
