@@ -10,6 +10,13 @@ export interface ProviderEnv {
   BOXD_API_KEY?: string;
   BOXD_REGION?: string;
   LUXOR_API_KEY?: string;
+  KUBIK_DOCKER_ENABLED?: string;
+  DOCKER_HOST?: string;
+  KUBIK_DOCKER_IMAGE?: string;
+}
+
+export function isTruthyEnvFlag(value?: string): boolean {
+  return /^(1|true)$/i.test(value?.trim() ?? "");
 }
 
 /** Reads `process.env` dynamically without referencing Node-only global types. */

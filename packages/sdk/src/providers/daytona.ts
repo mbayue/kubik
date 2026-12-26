@@ -326,11 +326,13 @@ function daytonaPgidFile(token: string): string {
  * intermediate child sits between the PID file and the executed command. When
  * `setsid --wait` is available the recorded shell is also a session and process
  * group leader and stays alive until the command finishes; plain `setsid` would
- * fork and exit immediately, so it is only used with `--wait`.
+ * fork and exit immediately if called by a process group leader. Only opt in
+ * to the BusyBox fallback when the caller guarantees a non-leader child.
  */
 export function wrapWithProcessGroup(
   command: string,
   pgidFile: string,
+  allowPlainSetsid = false,
 ): string {
   const file = shellQuote(pgidFile);
   return `(
@@ -338,7 +340,7 @@ __kubik_pgid_file=${file}
 if command -v setsid >/dev/null 2>&1 && setsid --wait true >/dev/null 2>&1; then
   setsid --wait sh -c 'echo $$ > "$1"; __kubik_cmd=$2; shift 2; eval "$__kubik_cmd"' _ "$__kubik_pgid_file" ${shellQuote(command)}
 else
-  sh -c 'echo $$ > "$1"; __kubik_cmd=$2; shift 2; eval "$__kubik_cmd"' _ "$__kubik_pgid_file" ${shellQuote(command)}
+  ${allowPlainSetsid ? "setsid " : ""}sh -c 'echo $$ > "$1"; __kubik_cmd=$2; shift 2; eval "$__kubik_cmd"' _ "$__kubik_pgid_file" ${shellQuote(command)}
 fi
 __kubik_status=$?
 rm -f "$__kubik_pgid_file"

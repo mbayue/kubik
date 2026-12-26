@@ -44,6 +44,7 @@ describe("Provider catalog check", () => {
       blaxel: { vcpu: 1, memoryGb: 2, hourlyUsd: 0.083 },
       instabox: { vcpu: 4, memoryGb: 8, hourlyUsd: 0.034 },
       boxd: { vcpu: 2, memoryGb: 8, hourlyUsd: 0.206 },
+      docker: { vcpu: 1, memoryGb: 2, hourlyUsd: 0 },
       luxor: { vcpu: 1, memoryGb: 1, hourlyUsd: 0.0666 },
     });
     for (const provider of PROVIDER_CATALOG) {
@@ -67,18 +68,20 @@ describe("Provider catalog check", () => {
       instabox: "provider-template",
       boxd: "oci",
       luxor: "provider-template",
+      docker: "oci",
     });
     for (const provider of PROVIDER_CATALOG) {
       expect(provider.capabilities as string[]).not.toContain("custom-image");
     }
   });
 
-  it("lists only Sandbox Sizes supported by the live probes", () => {
+  it("lists each Provider’s supported Sandbox Sizes", () => {
     const expectedSizes = {
       daytona: ["small", "medium", "large"],
       blaxel: ["small", "medium"],
       instabox: ["small", "medium", "large"],
       boxd: ["small", "medium", "large", "xlarge"],
+      docker: ["small", "medium", "large", "xlarge"],
       luxor: ["small", "medium", "large", "xlarge"],
     };
     for (const provider of PROVIDER_CATALOG) {
@@ -86,6 +89,22 @@ describe("Provider catalog check", () => {
         expectedSizes[provider.id],
       );
     }
+  });
+
+  it("accepts zero only for local Providers and rejects negative local prices", () => {
+    const docker = PROVIDER_CATALOG.find((p) => p.id === "docker")!;
+    const problems = findProviderCatalogProblems({ ...docker, kind: "real" });
+    expect(problems).toHaveLength(5);
+    expect(problems).toContain("docker: default entry price must be positive");
+    expect(
+      findProviderCatalogProblems({
+        ...docker,
+        sizeTable: {
+          ...docker.sizeTable,
+          default: { ...docker.sizeTable.default, hourlyUsd: -1 },
+        },
+      }),
+    ).toEqual(["docker: default entry price must be nonnegative"]);
   });
 
   it("reports every problem in a deliberately bad entry", () => {

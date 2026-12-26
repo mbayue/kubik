@@ -22,6 +22,7 @@ export const DEFAULT_ROUTING_CHAIN: ProviderId[] = [
   "instabox",
   "boxd",
   "luxor",
+  "docker",
 ];
 export const DEFAULT_QUICK_FALLBACK_MS = 2000;
 
@@ -851,7 +852,8 @@ export function selectCandidates(input: RoutingInput): CandidateDecision[] {
       const minCost = Math.min(
         ...candidates.map((candidate) => candidate.estimatedCostUsd),
       );
-      const tieCeiling = minCost * (1 + PRICE_TIE_RATIO) + 1e-9;
+      const tieCeiling =
+        minCost === 0 ? 0 : minCost * (1 + PRICE_TIE_RATIO) + 1e-9;
 
       return [...candidates].sort((a, b) => {
         const aInBand = a.estimatedCostUsd <= tieCeiling;

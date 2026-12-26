@@ -12,6 +12,7 @@ import {
 } from "../polling.js";
 import {
   assertHttpsPreviewUrl,
+  MAX_SESSION_TRANSFER_BYTES,
   estimateRunCostUsd,
   isPreviewAbortError,
   parsePreviewPort,
@@ -98,7 +99,6 @@ const SESSION_MIN_TTL_SECONDS = 60;
 /** Longest Session TTL a standalone client allows. */
 export const HARD_SESSION_MAX_TTL_SECONDS = 86_400;
 const MAX_FOREGROUND_EXEC_SECONDS = 300;
-const MAX_SESSION_TRANSFER_BYTES = 25 * 1024 * 1024;
 const MAX_CONCURRENT_SESSION_COMMANDS = 4;
 const MAX_DETACHED_POLL_SLICE_BYTES = 256 * 1024;
 
@@ -919,6 +919,7 @@ export function createStandaloneSessionsNamespace(
 
         try {
           const res = await sandbox.exec(wrappedCommand, {
+            signal: opts.signal,
             timeoutSeconds,
             cwd: opts.cwd,
           });

@@ -4,6 +4,9 @@ import {
   SANDBOX_SIZES,
   type Capability,
   type ImageKind,
+  type ProviderId,
+  type ProviderKind,
+  type Runtime,
   type ProviderSizeTable,
   type SandboxResources,
   type SandboxSize,
@@ -18,8 +21,8 @@ export const PREVIEW_DEFAULT_TTL_SECONDS = 900;
 export const PREVIEW_MIN_TTL_SECONDS = 60;
 export const PREVIEW_MAX_TTL_SECONDS = 3600;
 
-export type ProviderId = "daytona" | "blaxel" | "instabox" | "boxd" | "luxor";
-export type ProviderKind = "real";
+export type { ProviderId, ProviderKind };
+export const MAX_SESSION_TRANSFER_BYTES = 25 * 1024 * 1024;
 export type FailureClass = "command" | "setup" | "infra";
 
 export type PreviewAccess = "public" | "signed";
@@ -239,11 +242,17 @@ export interface ProviderCredentials {
   boxdApiKey?: string;
   boxdRegion?: string;
   luxorApiKey?: string;
+  /** Internal operator settings. Never accepted as HTTP BYOK headers. */
+  dockerEnabled?: boolean;
+  dockerHost?: string;
+  dockerDefaultImage?: string;
   byokOnly?: boolean;
 }
 
 export interface SandboxCreateSpec {
   runId: string;
+  runtime?: Runtime;
+  createTimeoutMs?: number;
   attemptNumber: number;
   timeoutSeconds: number;
   size?: SizeTableEntry;
@@ -268,6 +277,7 @@ export interface SessionCreateSpec {
 }
 
 export interface ExecOptions {
+  signal?: AbortSignal;
   timeoutSeconds: number;
   onStdout?: (chunk: string) => void;
   onStderr?: (chunk: string) => void;

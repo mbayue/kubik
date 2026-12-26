@@ -1,7 +1,7 @@
 {
   "name": "@kubik-dev/sdk",
   "version": "0.8.0",
-  "description": "Unified cloud sandbox router, race runner, and 1h+ stateful session SDK for Daytona, Blaxel, InstaBox, Boxd, and Luxor (standalone or Convex-backed).",
+  "description": "Unified sandbox router, race runner, and 1h+ stateful session SDK for Daytona, Blaxel, InstaBox, Boxd, Luxor, and local Docker containers sharing the host kernel (standalone or Convex-backed).",
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
@@ -27,6 +27,7 @@
     "instabox",
     "boxd",
     "luxor",
+    "docker",
     "convex"
   ],
   "engines": {
@@ -100,6 +101,10 @@
     "./providers/boxd": {
       "types": "./dist/providers/boxd.d.ts",
       "default": "./dist/providers/boxd.js"
+    },
+    "./providers/docker": {
+      "types": "./dist/providers/docker.d.ts",
+      "default": "./dist/providers/docker.js"
     },
     "./providers/luxor": {
       "types": "./dist/providers/luxor.d.ts",

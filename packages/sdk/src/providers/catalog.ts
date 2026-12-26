@@ -11,7 +11,11 @@ import {
   type SessionSandboxHandle,
   type SizeTableEntry,
 } from "./adapter.js";
-import { getDefaultProcessEnv, type ProviderEnv } from "./env.js";
+import {
+  getDefaultProcessEnv,
+  isTruthyEnvFlag,
+  type ProviderEnv,
+} from "./env.js";
 
 /** Date the current default sizes and prices were last verified against each Provider. */
 const DEFAULT_ENTRY_PROBED_AT = "2026-12-20";
@@ -83,6 +87,36 @@ function defineProvider(input: ProviderDescriptorInput): ProviderDescriptor {
     defaultSize: { vcpu, memoryGb },
   };
 }
+
+// Docker limits are assigned locally. This date tracks verification of the
+// Engine create payload, independent of the operator's host capacity.
+function dockerSize(size: SandboxSize): SizeTableEntry {
+  return {
+    ...SANDBOX_SIZE_MINIMUMS[size],
+    hourlyUsd: 0,
+    probedAt: "2026-12-26",
+  };
+}
+
+export const DOCKER_PROVIDER_DESCRIPTOR = defineProvider({
+  id: "docker",
+  name: "Docker",
+  kind: "local",
+  capabilities: ["background"],
+  imageKind: "oci",
+  sizeTable: {
+    default: dockerSize("small"),
+    sizes: {
+      small: dockerSize("small"),
+      medium: dockerSize("medium"),
+      large: dockerSize("large"),
+      xlarge: dockerSize("xlarge"),
+    },
+  },
+  pricing: { vcpuHourUsd: 0, gbHourUsd: 0, billingModel: "allocated" },
+  baselineBootMs: 350,
+  baselineExecMs: 120,
+});
 
 export const PROVIDER_CATALOG: ProviderDescriptor[] = [
   defineProvider({
@@ -301,6 +335,7 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     baselineBootMs: 3500,
     baselineExecMs: 230,
   }),
+  DOCKER_PROVIDER_DESCRIPTOR,
 ];
 
 /** The catalog keyed by Provider id. */
@@ -347,12 +382,10 @@ export function validateProviderAdapterContract(
       `name "${descriptor.name}" != catalog "${catalogEntry.name}"`,
     );
   }
-  // `ProviderKind` is currently a single literal, so widen to `string` to keep
-  // the runtime divergence check reachable for untyped (for example remote) data.
-  const adapterKind: string = descriptor.kind;
-  const catalogKind: string = catalogEntry.kind;
-  if (adapterKind !== catalogKind) {
-    divergences.push(`kind "${adapterKind}" != catalog "${catalogKind}"`);
+  if (descriptor.kind !== catalogEntry.kind) {
+    divergences.push(
+      `kind "${descriptor.kind}" != catalog "${catalogEntry.kind}"`,
+    );
   }
   if (descriptor.imageKind !== catalogEntry.imageKind) {
     divergences.push(
@@ -481,7 +514,7 @@ function isIsoDate(value: unknown): boolean {
 }
 
 function findEntryProblems(
-  id: ProviderId,
+  { id, kind }: ProviderDescriptor,
   label: string,
   entry: SizeTableEntry,
 ): string[] {
@@ -489,8 +522,13 @@ function findEntryProblems(
   if (!(entry.vcpu > 0) || !(entry.memoryGb > 0)) {
     problems.push(`${id}: ${label} entry must give positive vCPU and memory`);
   }
-  if (!(entry.hourlyUsd > 0)) {
-    problems.push(`${id}: ${label} entry price must be positive`);
+  if (
+    !Number.isFinite(entry.hourlyUsd) ||
+    (kind === "local" ? entry.hourlyUsd < 0 : entry.hourlyUsd <= 0)
+  ) {
+    problems.push(
+      `${id}: ${label} entry price must be ${kind === "local" ? "nonnegative" : "positive"}`,
+    );
   }
   if (!isIsoDate(entry.probedAt)) {
     problems.push(
@@ -502,7 +540,7 @@ function findEntryProblems(
 
 /**
  * Lists what is wrong with a Provider's catalog declaration: a missing default
- * entry, an entry below its Sandbox Size minimum, a non-positive price, an
+ * entry, an entry below its Sandbox Size minimum, an invalid price, an
  * invalid probe date, or an undeclared image kind. Empty means valid.
  */
 export function findProviderCatalogProblems(
@@ -519,7 +557,7 @@ export function findProviderCatalogProblems(
   if (!table?.default) {
     problems.push(`${id}: default entry is missing`);
   } else {
-    problems.push(...findEntryProblems(id, "default", table.default));
+    problems.push(...findEntryProblems(descriptor, "default", table.default));
   }
 
   const sizes = table?.sizes ?? {};
@@ -537,7 +575,7 @@ export function findProviderCatalogProblems(
         `${id}: ${size} entry gives ${entry.vcpu} vCPU / ${entry.memoryGb} GB, below the ${minimum.vcpu} vCPU / ${minimum.memoryGb} GB minimum`,
       );
     }
-    problems.push(...findEntryProblems(id, size, entry));
+    problems.push(...findEntryProblems(descriptor, size, entry));
   }
   return problems;
 }
@@ -548,6 +586,12 @@ export function isProviderConfiguredWithEnv(
   creds?: ProviderCredentials,
   env: ProviderEnv = getDefaultProcessEnv(),
 ): boolean {
+  if (id === "docker") {
+    return (
+      creds?.dockerEnabled === true ||
+      (!creds?.byokOnly && isTruthyEnvFlag(env.KUBIK_DOCKER_ENABLED))
+    );
+  }
   if (id === "daytona") {
     return Boolean(
       creds?.daytonaApiKey?.trim() ||

@@ -401,6 +401,7 @@ export function createStandaloneRunsOperations(
             providerName: adapter.descriptor.name,
             spec: {
               runId: stored.run._id,
+              runtime: stored.run.runtime,
               attemptNumber,
               timeoutSeconds,
               ...(requestedSizeEntry ? { size: requestedSizeEntry } : {}),
@@ -453,6 +454,7 @@ export function createStandaloneRunsOperations(
 
           execStartedAt = Date.now();
           const execRes = await handle.exec(stored.run.command, {
+            signal: stored.cancelController.signal,
             timeoutSeconds,
             onStdout: (chunk) => {
               const safeChunk = stdoutRedactor.push(chunk);
@@ -559,6 +561,7 @@ export function createStandaloneRunsOperations(
           stored.run.costUsd += measuredCostUsd;
 
           shouldFailover =
+            !ranExec &&
             failureClass === "infra" &&
             hasMoreCandidates &&
             stored.run.cancelRequestedAt === null;
