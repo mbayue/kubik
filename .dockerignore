@@ -1,0 +1,24 @@
+# Version control & local tooling
+.git
+.github
+.scratch
+.agents
+.vscode
+.idea
+
+# Secrets & local environment files (never copy into container builds)
+.env
+.env.*
+!.env.example
+!.env.convex.example
+!.env.selfhost.example
+
+# Dependencies & build outputs
+node_modules
+**/node_modules
+dist
+**/dist
+coverage
+*.tgz
+*.log
+workers/*/.cloudflare

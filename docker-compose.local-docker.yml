@@ -1,0 +1,17 @@
+# Explicit opt-in override enabling the Local Docker Provider inside a
+# self-hosted Convex backend container.
+#
+# SECURITY WARNING: Mounting /var/run/docker.sock grants the backend container
+# access to the host Docker Engine. Local Docker containers share the host
+# kernel (not VM-isolated). Enable ONLY on trusted private deployments; see
+# docs/adr/0013-local-docker-provider-and-host-isolation.md.
+#
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.local-docker.yml up -d
+# Then set KUBIK_DOCKER_ENABLED=1 in .env.selfhost and run:
+#   bun run selfhost:bootstrap
+
+services:
+  backend:
+    volumes:
+      - ${DOCKER_SOCKET_PATH:-/var/run/docker.sock}:/var/run/docker.sock

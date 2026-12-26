@@ -1359,4 +1359,52 @@ describe("repoGuardrails", () => {
     expect(mcpPkg.dependencies["@kubik-dev/sdk"]).toBe(expectedSdkRange);
     expect(cliPkg.dependencies["@kubik-dev/sdk"]).toBe(expectedSdkRange);
   });
+
+  it("keeps self-hosting Dockerfiles hardened, base docker-compose.yml socket-free, and bootstrap env allowlist synced with convex.config.ts", () => {
+    const dockerignore = readRepoFile(".dockerignore");
+    expect(dockerignore).toContain(".env");
+    expect(dockerignore).toContain(".env.*");
+    expect(dockerignore).toContain("node_modules");
+
+    for (const file of ["Dockerfile", "docker/Dockerfile.mcp"]) {
+      const text = readRepoFile(file);
+      const fromStages = text.match(/^FROM\s+.+\s+AS\s+\S+/gim) ?? [];
+      expect(
+        fromStages.length,
+        `${file} must be multi-stage`,
+      ).toBeGreaterThanOrEqual(2);
+      expect(text, `${file} must run as a non-root USER`).toMatch(
+        /^USER\s+(?!root\b)\S+/m,
+      );
+      expect(text, `${file} must define a HEALTHCHECK`).toMatch(
+        /^HEALTHCHECK\s+/m,
+      );
+    }
+
+    const compose = readRepoFile("docker-compose.yml");
+    expect(compose).not.toContain("docker.sock");
+    expect(compose).toContain("no-new-privileges:true");
+    expect(compose).toContain("read_only: true");
+    // Every published host port in base docker-compose.yml must bind to 127.0.0.1.
+    const portMappings = compose.match(/^\s*-\s*"[^"]*:\d+"/gm) ?? [];
+    expect(portMappings.length).toBeGreaterThan(0);
+    for (const mapping of portMappings) {
+      expect(mapping, "published port must bind loopback by default").toContain(
+        "127.0.0.1:",
+      );
+    }
+
+    const convexConfig = readRepoFile("convex/convex.config.ts");
+    const bootstrapSource = readRepoFile("scripts/self-host-bootstrap.ts");
+    const declaredConvexEnvKeys = [
+      ...convexConfig.matchAll(/^\s*([A-Z][A-Z0-9_]+):\s*v\.optional/gm),
+    ].map((m) => m[1]);
+    expect(declaredConvexEnvKeys.length).toBeGreaterThan(0);
+    for (const key of declaredConvexEnvKeys) {
+      expect(
+        bootstrapSource,
+        `self-host-bootstrap allowlist must include ${key}`,
+      ).toContain(`"${key}"`);
+    }
+  });
 });

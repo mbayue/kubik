@@ -15,6 +15,7 @@ dist-ssr
 .env.*
 !.env.example
 !.env.convex.example
+!.env.selfhost.example
 *.local
 
 # Local runtime state & agent tooling
