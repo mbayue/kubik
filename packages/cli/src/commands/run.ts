@@ -1,5 +1,6 @@
 import {
   createAbortError,
+  createStreamRedactor,
   DEFAULT_POLL_INTERVAL_MS,
   DEFAULT_WAIT_TIMEOUT_MS,
   isAbortError,
@@ -9,6 +10,7 @@ import {
   type RunLogEntry,
   type RunOptions,
   type RunStatus,
+  type StreamRedactor,
 } from "@kubik-dev/sdk";
 import { CliError } from "../errors.js";
 import {
@@ -304,6 +306,69 @@ async function runCreate(ctx: CliCommandContext): Promise<number> {
   let startedEmitted = false;
   let killPromise: Promise<unknown> | null = null;
 
+  /**
+   * Cross-chunk redaction per stream: a secret split across consecutive log
+   * chunks (or ANSI-obfuscated) never reaches the terminal or JSONL records,
+   * while plain output is flushed intact. The emitted `seq` labels the first
+   * log entry folded into the chunk.
+   */
+  const makeLogStreamSink = (stream: "stdout" | "stderr") => {
+    const redactor: StreamRedactor = createStreamRedactor({
+      extraSecrets: knownSecrets,
+    });
+    let heldSeq: number | null = null;
+    let lastSeq: number | null = null;
+
+    const emit = (chunk: string, seq: number | null): void => {
+      if (json) {
+        writeJsonl(
+          io,
+          {
+            type: "log",
+            ...(seq === null ? {} : { seq }),
+            stream,
+            chunk,
+          },
+          knownSecrets,
+        );
+        return;
+      }
+      if (stream === "stdout") {
+        io.stdout.write(chunk);
+      } else {
+        io.stderr.write(chunk);
+      }
+    };
+
+    return {
+      push(entry: RunLogEntry): void {
+        lastSeq = entry.seq;
+        const chunk = redactor.push(entry.text);
+        if (chunk === "") {
+          heldSeq ??= entry.seq;
+          return;
+        }
+        emit(chunk, heldSeq ?? entry.seq);
+        heldSeq = null;
+      },
+      flush(): void {
+        const tail = redactor.flush();
+        if (tail === "") {
+          return;
+        }
+        emit(tail, heldSeq ?? lastSeq);
+        heldSeq = null;
+      },
+    };
+  };
+
+  const stdoutSink = makeLogStreamSink("stdout");
+  const stderrSink = makeLogStreamSink("stderr");
+  const flushLogStreams = (): void => {
+    stdoutSink.flush();
+    stderrSink.flush();
+  };
+
   const emitStarted = (detail: RunDetail): void => {
     if (startedEmitted) {
       return;
@@ -326,6 +391,16 @@ async function runCreate(ctx: CliCommandContext): Promise<number> {
   };
 
   const onLog = (entry: RunLogEntry): void => {
+    if (entry.stream === "stdout" || entry.stream === "stderr") {
+      if (entry.stream === "stdout") {
+        stdoutSink.push(entry);
+      } else {
+        stderrSink.push(entry);
+      }
+      return;
+    }
+    // System logs are not part of the streamed output; keep them redacted line by line.
+    const text = redactSensitiveText(entry.text, knownSecrets);
     if (json) {
       writeJsonl(
         io,
@@ -333,15 +408,13 @@ async function runCreate(ctx: CliCommandContext): Promise<number> {
           type: "log",
           seq: entry.seq,
           stream: entry.stream,
-          chunk: entry.text,
+          chunk: text,
         },
         knownSecrets,
       );
-    } else if (entry.stream === "stdout") {
-      io.stdout.write(entry.text);
-    } else {
-      io.stderr.write(entry.text);
+      return;
     }
+    io.stderr.write(text);
   };
 
   const unregister = io.signals?.register((signal) => {
@@ -366,6 +439,9 @@ async function runCreate(ctx: CliCommandContext): Promise<number> {
       onFirstDetail: emitStarted,
     });
   } catch (error) {
+    // Release both redactor tails first so no already-streamed output is lost
+    // and no output ordering puts chunks after the error report.
+    flushLogStreams();
     const signal = interrupt.signal;
     if (signal !== null && (isAbortError(error) || controller.signal.aborted)) {
       if (killPromise !== null) {
@@ -388,6 +464,9 @@ async function runCreate(ctx: CliCommandContext): Promise<number> {
     unregister?.();
   }
 
+  // Flush both stream redactors so their held-back tails print before the
+  // final summary/footer.
+  flushLogStreams();
   const run = detail.run;
   const ok = run.status === "succeeded";
   if (json) {

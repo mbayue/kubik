@@ -2,6 +2,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { raceCreateWithDeadline } from "@kubik-dev/sdk/providers/deadline";
+import { createStreamRedactor } from "@kubik-dev/sdk/providers/streamRedactor";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import type { ActionCtx } from "../_generated/server";
@@ -17,7 +18,11 @@ import {
   estimateRunCostUsd,
 } from "./adapter";
 import { getNodeProviderAdapter } from "./nodeRegistry";
-import { redactBackendText, reportBackendError } from "./sentry";
+import {
+  collectSecrets,
+  redactBackendText,
+  reportBackendError,
+} from "./sentry";
 
 const FLUSH_INTERVAL_MS = 200;
 const FLUSH_BATCH_THRESHOLD = 20;
@@ -41,6 +46,14 @@ export function redactByokSecrets(
 ): string {
   if (!text) return text;
   return redactBackendText(text, creds);
+}
+
+/**
+ * BYOK credentials plus shared server secrets, seeding the per-attempt stream
+ * redactors that scrub Provider output before it reaches `runLogs`.
+ */
+function collectExecutorSecrets(credentials?: ProviderCredentials): string[] {
+  return collectSecrets(credentials);
 }
 
 export { raceCreateWithDeadline };
@@ -222,6 +235,16 @@ export async function executeRunCandidates(
       let lastFlushAt = Date.now();
       let flushChain: Promise<void> = Promise.resolve();
 
+      // Separate cross-chunk redactors per attempt and stream: a secret split
+      // across consecutive chunks or ANSI-obfuscated never reaches `runLogs`.
+      const attemptSecrets = collectExecutorSecrets(args.credentials);
+      const stdoutRedactor = createStreamRedactor({
+        extraSecrets: attemptSecrets,
+      });
+      const stderrRedactor = createStreamRedactor({
+        extraSecrets: attemptSecrets,
+      });
+
       const drainPendingInSlices = async () => {
         while (pendingChunks.length > 0) {
           const batch = pendingChunks.splice(0, MAX_CHUNKS_PER_MUTATION);
@@ -246,8 +269,13 @@ export async function executeRunCandidates(
         await enqueueFlush();
       };
 
-      const pushLogChunk = (stream: "stdout" | "stderr", rawChunk: string) => {
-        const cleaned = redact(rawChunk.replace(/\n$/, ""));
+      const pushLogChunk = (
+        stream: "stdout" | "stderr",
+        redactedChunk: string,
+      ) => {
+        // Raw chunks were already scrubbed by the stream redactor; only the
+        // trailing newline is normalized here so stored chunks stay line-based.
+        const cleaned = redactedChunk.replace(/\n$/, "");
         const chunkBytes = textEncoder.encode(cleaned).byteLength;
         if (
           totalLogChunks >= MAX_RUN_LOG_CHUNKS ||
@@ -279,6 +307,30 @@ export async function executeRunCandidates(
         ) {
           void enqueueFlush().catch(() => {});
         }
+      };
+
+      /** Releases each redactor's held-back tail so no non-secret text is dropped. */
+      const flushStreamRedactors = () => {
+        const stdoutTail = stdoutRedactor.flush();
+        if (stdoutTail !== "") {
+          pushLogChunk("stdout", stdoutTail);
+        }
+        const stderrTail = stderrRedactor.flush();
+        if (stderrTail !== "") {
+          pushLogChunk("stderr", stderrTail);
+        }
+      };
+
+      const pushRedactedChunk = (
+        stream: "stdout" | "stderr",
+        rawChunk: string,
+      ) => {
+        const redactor = stream === "stdout" ? stdoutRedactor : stderrRedactor;
+        const safeChunk = redactor.push(rawChunk);
+        if (safeChunk === "") {
+          return;
+        }
+        pushLogChunk(stream, safeChunk);
       };
 
       let shouldFailover = false;
@@ -360,10 +412,11 @@ export async function executeRunCandidates(
           handle,
           run.command,
           timeoutSeconds,
-          (chunk) => pushLogChunk("stdout", chunk),
-          (chunk) => pushLogChunk("stderr", chunk),
+          (chunk) => pushRedactedChunk("stdout", chunk),
+          (chunk) => pushRedactedChunk("stderr", chunk),
         );
 
+        flushStreamRedactors();
         await flushLogs();
 
         const totalMs = bootMs + execResult.durationMs;
@@ -391,6 +444,7 @@ export async function executeRunCandidates(
           faultInjected: faultDoc.faultMode !== "none",
         });
       } catch (error) {
+        flushStreamRedactors();
         await flushLogs().catch(() => {});
         if (error instanceof RunCancelledError) {
           cancelledMidExec = true;

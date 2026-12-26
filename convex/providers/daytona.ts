@@ -2,6 +2,7 @@ import {
   classifyDaytonaError,
   createDaytonaAdapter as createBaseDaytonaAdapter,
   DAYTONA_DESCRIPTOR,
+  type DaytonaAdapterOptions,
   type DaytonaClientFactory,
   type DaytonaClientLike,
   type DaytonaFsLike,
@@ -39,6 +40,7 @@ async function convexDaytonaClientFactory(
 
 export function createDaytonaAdapter(
   clientFactory: DaytonaClientFactory = convexDaytonaClientFactory,
+  opts?: DaytonaAdapterOptions,
 ): SandboxProviderAdapter {
-  return createBaseDaytonaAdapter(clientFactory, env);
+  return createBaseDaytonaAdapter(clientFactory, env, opts);
 }

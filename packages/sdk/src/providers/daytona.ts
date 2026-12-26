@@ -299,6 +299,67 @@ function wrapCommandWithCwd(command: string, cwd?: string): string {
   return `cd ${shellQuote(safeCwd)} && (\n${command}\n)`;
 }
 
+const DAYTONA_PGID_FILE_PREFIX = "/tmp/.kubik-pgid-";
+
+/** Derives the remote process-group PID file path for a session token. */
+function daytonaPgidFile(token: string): string {
+  const safeToken = token.replace(/[^a-zA-Z0-9_-]/g, "");
+  return `${DAYTONA_PGID_FILE_PREFIX}${safeToken}`;
+}
+
+/**
+ * Wraps `command` so the remote POSIX shell records the process-group leader
+ * PID into `pgidFile` before running it, removes the file on normal exit, and
+ * propagates the command's exact exit code. `setsid` runs the command as a new
+ * session leader when available; without it the wrapper shell's own PID is
+ * recorded so the direct-PID kill fallback still reaches the command.
+ */
+export function wrapWithProcessGroup(
+  command: string,
+  pgidFile: string,
+): string {
+  const file = shellQuote(pgidFile);
+  return `(
+__kubik_pgid_file=${file}
+if command -v setsid >/dev/null 2>&1; then
+  setsid sh -c 'printf "%s\\n" "$$" > "$1"; shift; eval "$1"' kubik "$__kubik_pgid_file" ${shellQuote(command)}
+else
+  printf '%s\\n' "$$" > "$__kubik_pgid_file"
+  (
+${command}
+  )
+fi
+__kubik_status=$?
+rm -f "$__kubik_pgid_file"
+exit "$__kubik_status"
+)`;
+}
+
+/**
+ * Terminates the remote process group recorded in `pgidFile` with `TERM` and
+ * then `KILL`, and always removes the file. Bounded to 5 seconds and
+ * error-swallowed so a dead sandbox never masks the original timeout error.
+ */
+async function killProcessGroup(
+  sbx: DaytonaSandboxLike,
+  pgidFile: string,
+): Promise<void> {
+  const file = shellQuote(pgidFile);
+  const killScript = `pid=$(cat ${file} 2>/dev/null || true)
+case "$pid" in
+  ''|*[!0-9]*) ;;
+  *)
+    kill -TERM -- -"$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
+    sleep 0.2
+    kill -KILL -- -"$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null
+    ;;
+esac
+rm -f ${file}`;
+  await sbx.process
+    .executeCommand(killScript, undefined, undefined, 5)
+    .catch(() => {});
+}
+
 function buildDaytonaSessionHandle(
   sandbox: DaytonaSandboxLike,
 ): SessionSandboxHandle {
@@ -345,6 +406,7 @@ function buildDaytonaSessionHandle(
         .replace(/[^a-zA-Z0-9_-]/g, "")
         .slice(0, 24);
       const daytonaSessId = `kubik-${token}-${globalThis.crypto.randomUUID().slice(0, 8)}`;
+      const pgidFile = daytonaPgidFile(daytonaSessId);
 
       try {
         const wrappedCommand = wrapCommandWithCwd(command, opts?.cwd);
@@ -352,7 +414,7 @@ function buildDaytonaSessionHandle(
         const executed = await proc.executeSessionCommand(
           daytonaSessId,
           {
-            command: `(\n${wrappedCommand}\n)`,
+            command: wrapWithProcessGroup(wrappedCommand, pgidFile),
             runAsync: true,
           },
           0,
@@ -487,6 +549,7 @@ function buildDaytonaSessionHandle(
         sep > 0 ? remoteCommandRef.slice(0, sep) : remoteCommandRef;
       if (!daytonaSessId) return;
       try {
+        await killProcessGroup(sandbox, daytonaPgidFile(daytonaSessId));
         await sandbox.process.deleteSession?.(daytonaSessId);
       } catch (error) {
         const classified = classifyDaytonaError(error);
@@ -729,17 +792,66 @@ function buildDaytonaSessionHandle(
   };
 }
 
+/** Bounded delays before each orphan-list retry, matching Daytona's list-index lag. */
+const DAYTONA_DISCARD_RETRY_DELAYS_MS = [0, 500, 1_000] as const;
+const DAYTONA_DISCARD_MAX_ATTEMPTS = 3;
+
+/** Obvious setup failures: an orphan from this create cannot exist, so do not retry. */
+function isDaytonaSetupStatus(status: number | undefined): boolean {
+  return status === 400 || status === 401 || status === 403;
+}
+
+function defaultDaytonaSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+interface DaytonaDiscardOptions {
+  /** How many list attempts to make; 400/401/403 setup errors use 1. */
+  attempts?: number;
+  /** Injectable delay hook so unit tests run without real timers. */
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/**
+ * Deletes sandboxes tagged with this create's `kubik-create` label. Daytona's
+ * list index lags behind a failed create, so transient failures retry with
+ * bounded delays, stopping as soon as at least one tagged sandbox is found and
+ * deleted. Best-effort: the original creation error is reported either way.
+ */
 async function discardTaggedSandboxes(
   client: DaytonaClientLike,
   tag: string,
+  options: DaytonaDiscardOptions = {},
 ): Promise<void> {
-  try {
-    const listed = client.list({ labels: { "kubik-create": tag } });
-    for await (const sbx of listed) {
-      await sbx.delete().catch(() => {});
+  const sleep = options.sleep ?? defaultDaytonaSleep;
+  const maxAttempts = Math.min(
+    DAYTONA_DISCARD_MAX_ATTEMPTS,
+    Math.max(1, options.attempts ?? DAYTONA_DISCARD_MAX_ATTEMPTS),
+  );
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    if (attempt > 0) {
+      await sleep(
+        DAYTONA_DISCARD_RETRY_DELAYS_MS[
+          Math.min(attempt, DAYTONA_DISCARD_RETRY_DELAYS_MS.length - 1)
+        ] ?? 0,
+      );
     }
-  } catch {
-    // Best-effort cleanup; original creation error is reported.
+    let foundAny = false;
+    try {
+      const listed = client.list({ labels: { "kubik-create": tag } });
+      for await (const sbx of listed) {
+        foundAny = true;
+        await sbx.delete().catch(() => {});
+      }
+    } catch {
+      // Best-effort cleanup; original creation error is reported.
+    }
+    if (foundAny) {
+      return;
+    }
   }
 }
 
@@ -750,6 +862,7 @@ async function execViaSession(
 ): Promise<ExecResult> {
   const startedAt = Date.now();
   const sessionId = `kubik-${globalThis.crypto.randomUUID()}`;
+  const pgidFile = daytonaPgidFile(sessionId);
   const proc = sbx.process;
   let stdout = "";
   let stderr = "";
@@ -760,7 +873,7 @@ async function execViaSession(
     const executed = await proc.executeSessionCommand!(
       sessionId,
       {
-        command: `(\n${command}\n)`,
+        command: wrapWithProcessGroup(command, pgidFile),
         runAsync: true,
       },
       opts.timeoutSeconds,
@@ -789,6 +902,9 @@ async function execViaSession(
 
     if (timedOut) {
       logsPromise.catch(() => {});
+      // Kill the remote process group before the session is deleted so the
+      // timed-out command tree cannot keep running on the sandbox.
+      await killProcessGroup(sbx, pgidFile);
       throw new ProviderAdapterError(
         "daytona",
         "command",
@@ -870,9 +986,15 @@ async function execViaCommandFallback(
   }
 }
 
+export interface DaytonaAdapterOptions {
+  /** Injectable delay hook for orphan-cleanup retries, so tests avoid real timers. */
+  sleep?: (ms: number) => Promise<void>;
+}
+
 export function createDaytonaAdapter(
   clientFactory: DaytonaClientFactory = defaultDaytonaClientFactory,
   env: ProviderEnv = getDefaultProcessEnv(),
+  opts: DaytonaAdapterOptions = {},
 ): SandboxProviderAdapter {
   return {
     descriptor: DAYTONA_DESCRIPTOR,
@@ -916,7 +1038,10 @@ export function createDaytonaAdapter(
           ephemeral: true,
         });
       } catch (error) {
-        await discardTaggedSandboxes(client, createTag);
+        await discardTaggedSandboxes(client, createTag, {
+          attempts: isDaytonaSetupStatus(extractHttpStatus(error)) ? 1 : 3,
+          sleep: opts.sleep,
+        });
         throw reclassifySizeRejection(
           "daytona",
           classifyDaytonaError(error),
@@ -1044,7 +1169,10 @@ export function createDaytonaAdapter(
             })
           : await client.create(params);
       } catch (error) {
-        await discardTaggedSandboxes(client, createTag);
+        await discardTaggedSandboxes(client, createTag, {
+          attempts: isDaytonaSetupStatus(extractHttpStatus(error)) ? 1 : 3,
+          sleep: opts.sleep,
+        });
         throw reclassifySizeRejection(
           "daytona",
           classifyDaytonaError(error),

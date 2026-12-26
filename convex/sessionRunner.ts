@@ -1,6 +1,7 @@
 "use node";
 
 import { isProviderConfiguredWithEnv } from "@kubik-dev/sdk/providers/catalog";
+import { createStreamRedactor } from "@kubik-dev/sdk/providers/streamRedactor";
 import { ConvexError, v, type Value } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -37,6 +38,7 @@ import { PROVIDER_CATALOG } from "./providers/registry";
 import {
   redactBackendRecord,
   redactBackendText,
+  collectSecrets,
   reportBackendError,
 } from "./providers/sentry";
 import { storeRelayBlob } from "./relayStorage";
@@ -68,6 +70,16 @@ const MAX_CONSECUTIVE_POLL_FAILURES = 6;
  */
 const COST_RESETTLE_DELAYS_MS = [90_000, 180_000, 360_000] as const;
 const textEncoder = new TextEncoder();
+
+/**
+ * Scrubs one complete stdout/stderr text through a fresh stream redactor, so
+ * ANSI-obfuscated or token-shaped secrets and BYOK/server credential values
+ * never land in `sessionLogs` while plain output survives intact.
+ */
+function redactSessionStreamText(text: string, secrets: string[]): string {
+  const redactor = createStreamRedactor({ extraSecrets: secrets });
+  return redactor.push(text) + redactor.flush();
+}
 
 function previewErrorDetails(
   error: unknown,
@@ -762,8 +774,11 @@ async function executeExecInSession(
       cwd: args.cwd,
     });
 
-    const stdout = redact(result.stdout);
-    const stderr = redact(result.stderr);
+    // Separate stdout/stderr stream redactors, flushed before the command
+    // result is persisted or returned.
+    const attemptSecrets = collectSecrets(creds);
+    const stdout = redactSessionStreamText(result.stdout, attemptSecrets);
+    const stderr = redactSessionStreamText(result.stderr, attemptSecrets);
     const status = result.exitCode === 0 ? "succeeded" : "failed";
     const failureClass = result.exitCode === 0 ? null : "command";
     const errorMessage =
@@ -1128,8 +1143,17 @@ export const pollSessionCommand = internalAction({
         maxBytes: MAX_DETACHED_POLL_SLICE_BYTES,
       });
 
-      const stdoutChunk = redact(polled.stdoutChunk);
-      const stderrChunk = redact(polled.stderrChunk);
+      // Per poll batch: push + flush through fresh stream redactors so
+      // ANSI-interleaved and token-shaped secrets never reach `sessionLogs`.
+      const pollSecrets = collectSecrets(creds);
+      const stdoutChunk = redactSessionStreamText(
+        polled.stdoutChunk,
+        pollSecrets,
+      );
+      const stderrChunk = redactSessionStreamText(
+        polled.stderrChunk,
+        pollSecrets,
+      );
       const hadOutput =
         stdoutChunk.length > 0 ||
         stderrChunk.length > 0 ||

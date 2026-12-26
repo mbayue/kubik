@@ -7,6 +7,7 @@ import {
   type SandboxHandle,
 } from "../providers/adapter.js";
 import { raceCreateWithDeadline } from "../providers/deadline.js";
+import { createStreamRedactor } from "../providers/streamRedactor.js";
 import {
   computePlan,
   computeRoutePreview,
@@ -52,6 +53,7 @@ import {
   assertValidCapabilities,
   assertValidSandboxSize,
   capabilitiesUnsupportedError,
+  collectStandaloneSecrets,
   isTerminalRunStatus,
   MAX_STORED_LOGS,
   sizeUnsupportedError,
@@ -319,6 +321,7 @@ export function createStandaloneRunsOperations(
     onStderr?: (chunk: string) => void,
   ): Promise<void> {
     const pendingTimeoutKills: Array<Promise<void>> = [];
+    const runSecrets = collectStandaloneSecrets(state.credentials, state.env);
 
     try {
       for (let idx = 0; idx < candidates.length; idx++) {
@@ -383,6 +386,14 @@ export function createStandaloneRunsOperations(
         let bootMs = 0;
         let execStartedAt = 0;
         let shouldFailover = false;
+        // Separate cross-chunk redactors per attempt and stream, so a secret
+        // split across consecutive chunks never reaches run logs or callbacks.
+        const stdoutRedactor = createStreamRedactor({
+          extraSecrets: runSecrets,
+        });
+        const stderrRedactor = createStreamRedactor({
+          extraSecrets: runSecrets,
+        });
 
         try {
           handle = await raceCreateWithDeadline({
@@ -444,12 +455,16 @@ export function createStandaloneRunsOperations(
           const execRes = await handle.exec(stored.run.command, {
             timeoutSeconds,
             onStdout: (chunk) => {
-              appendRunLog(stored, "stdout", chunk, attemptId);
-              onStdout?.(chunk);
+              const safeChunk = stdoutRedactor.push(chunk);
+              if (safeChunk === "") return;
+              appendRunLog(stored, "stdout", safeChunk, attemptId);
+              onStdout?.(safeChunk);
             },
             onStderr: (chunk) => {
-              appendRunLog(stored, "stderr", chunk, attemptId);
-              onStderr?.(chunk);
+              const safeChunk = stderrRedactor.push(chunk);
+              if (safeChunk === "") return;
+              appendRunLog(stored, "stderr", safeChunk, attemptId);
+              onStderr?.(safeChunk);
             },
           });
 
@@ -555,6 +570,18 @@ export function createStandaloneRunsOperations(
             stored.run.completedAt = now;
           }
         } finally {
+          // Release each redactor's held-back tail before the attempt completes
+          // so plain output is preserved and split secrets stay scrubbed.
+          const stdoutTail = stdoutRedactor.flush();
+          if (stdoutTail !== "") {
+            appendRunLog(stored, "stdout", stdoutTail, attemptId);
+            onStdout?.(stdoutTail);
+          }
+          const stderrTail = stderrRedactor.flush();
+          if (stderrTail !== "") {
+            appendRunLog(stored, "stderr", stderrTail, attemptId);
+            onStderr?.(stderrTail);
+          }
           const shouldKillHere = stored.activeHandle === handle;
           if (shouldKillHere) {
             stored.activeHandle = null;

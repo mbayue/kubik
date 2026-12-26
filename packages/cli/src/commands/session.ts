@@ -1,5 +1,6 @@
 import { readFile, stat, writeFile } from "node:fs/promises";
 import {
+  createStreamRedactor,
   DEFAULT_POLL_INTERVAL_MS,
   DEFAULT_SESSION_WAIT_TIMEOUT_MS,
   DEFAULT_WAIT_TIMEOUT_MS,
@@ -563,7 +564,21 @@ async function sessionCmdWait(ctx: CliCommandContext): Promise<number> {
   const controller = new AbortController();
   const interrupt = createInterruptState();
 
-  const onChunk = (stream: "stdout" | "stderr", chunk: string): void => {
+  // Cross-chunk redaction per stream, so a secret split across consecutive
+  // chunks (or ANSI-obfuscated) never reaches the terminal or JSONL records.
+  const stdoutRedactor = createStreamRedactor({
+    extraSecrets: knownSecrets,
+  });
+  const stderrRedactor = createStreamRedactor({
+    extraSecrets: knownSecrets,
+  });
+
+  const onChunk = (stream: "stdout" | "stderr", rawChunk: string): void => {
+    const redactor = stream === "stdout" ? stdoutRedactor : stderrRedactor;
+    const chunk = redactor.push(rawChunk);
+    if (chunk === "") {
+      return;
+    }
     if (json) {
       writeJsonl(io, { type: "log", commandId, stream, chunk }, knownSecrets);
       return;
@@ -572,6 +587,32 @@ async function sessionCmdWait(ctx: CliCommandContext): Promise<number> {
       io.stdout.write(chunk);
     } else {
       io.stderr.write(chunk);
+    }
+  };
+
+  /** Emits each redactor's held-back tail before the summary or error report. */
+  const flushWaitStreams = (): void => {
+    for (const [stream, redactor] of [
+      ["stdout", stdoutRedactor],
+      ["stderr", stderrRedactor],
+    ] as const) {
+      const tail = redactor.flush();
+      if (tail === "") {
+        continue;
+      }
+      if (json) {
+        writeJsonl(
+          io,
+          { type: "log", commandId, stream, chunk: tail },
+          knownSecrets,
+        );
+        continue;
+      }
+      if (stream === "stdout") {
+        io.stdout.write(tail);
+      } else {
+        io.stderr.write(tail);
+      }
     }
   };
 
@@ -595,6 +636,9 @@ async function sessionCmdWait(ctx: CliCommandContext): Promise<number> {
   try {
     detail = await handle.waitCommand(commandId, waitOptions);
   } catch (error) {
+    // Release both redactor tails first so streamed output is not lost and
+    // no output ordering puts chunks after the error report.
+    flushWaitStreams();
     const signal = interrupt.signal;
     if (signal !== null && (isAbortError(error) || controller.signal.aborted)) {
       writeInterruptedError(
@@ -609,6 +653,9 @@ async function sessionCmdWait(ctx: CliCommandContext): Promise<number> {
     unregister?.();
   }
 
+  // Flush both stream redactors so their held-back tails print before the
+  // final summary/footer.
+  flushWaitStreams();
   const command = detail.command;
   const ok = command.status === "succeeded";
   const exitCode = command.exitCode ?? (ok ? 0 : 1);

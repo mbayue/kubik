@@ -25,6 +25,7 @@ import {
 } from "../providers/adapter.js";
 import { assertSafeSandboxPath } from "../providers/archive.js";
 import { raceCreateWithDeadline } from "../providers/deadline.js";
+import { createStreamRedactor } from "../providers/streamRedactor.js";
 import {
   computeRoutePreview,
   findCapabilitiesUnsupported,
@@ -70,6 +71,7 @@ import {
   assertValidCapabilities,
   assertValidSandboxSize,
   capabilitiesUnsupportedError,
+  collectStandaloneSecrets,
   imageUnsupportedError,
   isTerminalSessionStatus,
   MAX_STORED_LOGS,
@@ -202,6 +204,16 @@ function appendSessionLog(
   if (stored.logs.length > MAX_STORED_LOGS) {
     stored.logs.shift();
   }
+}
+
+/**
+ * Scrubs one complete stdout/stderr text through a fresh stream redactor, so
+ * ANSI-obfuscated or token-shaped secrets and BYOK or env credential values
+ * never reach session logs or exec results while plain output survives intact.
+ */
+function redactSessionStreamText(text: string, secrets: string[]): string {
+  const redactor = createStreamRedactor({ extraSecrets: secrets });
+  return redactor.push(text) + redactor.flush();
 }
 
 export function hasExplicitByokInput(byok?: SessionByokCredentials): boolean {
@@ -792,11 +804,19 @@ export function createStandaloneSessionsNamespace(
             timeoutSeconds,
             cwd: opts.cwd,
           });
-          if (res.stdout) {
-            appendSessionLog(stored, "stdout", res.stdout, cmdId);
+          // Separate stdout/stderr stream redactors, flushed before the result
+          // is persisted or returned.
+          const attemptSecrets = collectStandaloneSecrets(
+            stored.byok ?? state.credentials,
+            state.env,
+          );
+          const stdout = redactSessionStreamText(res.stdout, attemptSecrets);
+          const stderr = redactSessionStreamText(res.stderr, attemptSecrets);
+          if (stdout) {
+            appendSessionLog(stored, "stdout", stdout, cmdId);
           }
-          if (res.stderr) {
-            appendSessionLog(stored, "stderr", res.stderr, cmdId);
+          if (stderr) {
+            appendSessionLog(stored, "stderr", stderr, cmdId);
           }
           const status: SessionCommandStatus =
             res.exitCode === 0 ? "succeeded" : "failed";
@@ -817,8 +837,8 @@ export function createStandaloneSessionsNamespace(
             commandNumber,
             status,
             exitCode: res.exitCode,
-            stdout: res.stdout,
-            stderr: res.stderr,
+            stdout,
+            stderr,
             durationMs: res.durationMs,
             failureClass,
             errorMessage,

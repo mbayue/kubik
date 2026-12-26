@@ -1021,7 +1021,9 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     expect(done.run.selectedProvider).toBe("blaxel");
     expect(done.run.costUsd).toBeGreaterThan(0);
     expect(done.leases[0].status).toBe("released");
-    expect(out).toEqual(["chunk-1\n", "chunk-2\n"]);
+    // Stream redaction holds short chunks back, so both stdout chunks flush
+    // as one merged chunk before completion; plain output stays intact.
+    expect(out).toEqual(["chunk-1\nchunk-2\n"]);
     expect(err).toEqual(["warn-1\n"]);
     expect(killCalls).toContain(done.leases[0].sandboxRef);
 
@@ -1055,6 +1057,55 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     expect(killed.status).toBe("killed");
     expect(killed.alreadyTerminal).toBe(false);
     releaseSlowExec?.();
+  });
+
+  it("redacts a secret split across consecutive stdout chunks in standalone runs while plain output survives intact", async () => {
+    const byokSecret = "zq_NoPrefixSecret31";
+    const { adapters } = makeMockRegistry({
+      daytona: {
+        configured: true,
+        exec: async (_command, opts) => {
+          opts.onStdout?.(`leaking ${byokSecret.slice(0, 10)}`);
+          opts.onStdout?.(`${byokSecret.slice(10)} in clear text\n`);
+          opts.onStderr?.(`warn ${byokSecret}\n`);
+          return {
+            exitCode: 0,
+            stdout: `leaking ${byokSecret} in clear text\n`,
+            stderr: "",
+            durationMs: 5,
+          };
+        },
+      },
+    });
+
+    const kubik = createKubikClient({
+      adapters,
+      credentials: { daytonaApiKey: byokSecret },
+      policy: { strategy: "fastest" },
+    });
+
+    const out: string[] = [];
+    const err: string[] = [];
+    const detail = await kubik.run({
+      command: "echo leak",
+      onStdout: (c) => out.push(c),
+      onStderr: (c) => err.push(c),
+    });
+
+    expect(detail.run.status).toBe("succeeded");
+    const stdoutText = out.join("");
+    expect(stdoutText).not.toContain(byokSecret);
+    expect(stdoutText).not.toContain(byokSecret.slice(0, 10));
+    expect(stdoutText).toBe("leaking [REDACTED] in clear text\n");
+    expect(err.join("")).toBe("warn [REDACTED]\n");
+
+    const logText = detail.logs
+      .filter((l) => l.stream === "stdout")
+      .map((l) => l.text)
+      .join("");
+    expect(logText).not.toContain(byokSecret);
+    expect(logText).toContain("[REDACTED]");
+    expect(logText).toContain("in clear text");
   });
 
   it("enforces failover on infra errors, puts repeat-failing providers in 60s cooldown, and stops immediately on setup or command errors", async () => {

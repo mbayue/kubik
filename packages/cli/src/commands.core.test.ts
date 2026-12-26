@@ -578,6 +578,73 @@ describe("run command", () => {
     expect(io.stderrText()).toBe("");
   });
 
+  it("redacts a secret split across consecutive log chunks and ANSI-wrapped secrets in human and JSONL modes", async () => {
+    const LEAK_ENV = { KUBIK_API_KEY: "zq_PlainValueSecret42" };
+    const makeLeakDetail = () =>
+      makeRunDetail({
+        logs: [
+          {
+            _id: "log_s1",
+            _creationTime: 1,
+            runId: "run_1",
+            attemptId: "att_1",
+            seq: 1,
+            stream: "stdout",
+            text: `auth key ${LEAK_ENV.KUBIK_API_KEY.slice(0, 12)}`,
+            ts: 1,
+          },
+          {
+            _id: "log_s2",
+            _creationTime: 2,
+            runId: "run_1",
+            attemptId: "att_1",
+            seq: 2,
+            stream: "stdout",
+            text: `${LEAK_ENV.KUBIK_API_KEY.slice(12)} plain tail\n`,
+            ts: 2,
+          },
+          {
+            _id: "log_s3",
+            _creationTime: 3,
+            runId: "run_1",
+            attemptId: "att_1",
+            seq: 3,
+            stream: "stdout",
+            text: "\x1b[31mdtn_ansi_secret_9x\x1b[0m after\n",
+            ts: 3,
+          },
+        ],
+        nextAfterSeq: 3,
+      });
+    const expectedChunk = "auth key [REDACTED] plain tail\n[REDACTED] after\n";
+
+    const humanIo = makeMockCliIo(LEAK_ENV);
+    const human = remoteDeps({ getRun: async () => makeLeakDetail() });
+    expect(await runCli(["run", "echo", "hi"], humanIo, human.deps)).toBe(0);
+    expect(humanIo.stdoutText()).toBe(expectedChunk);
+    expect(humanIo.stdoutText()).not.toContain(LEAK_ENV.KUBIK_API_KEY);
+    expect(humanIo.stderrText()).toContain("run run_1 succeeded");
+
+    const jsonIo = makeMockCliIo(LEAK_ENV);
+    const json = remoteDeps({ getRun: async () => makeLeakDetail() });
+    expect(
+      await runCli(["--json", "run", "echo", "hi"], jsonIo, json.deps),
+    ).toBe(0);
+    const records = parseJsonLines(jsonIo.stdoutText()) as Array<
+      Record<string, unknown>
+    >;
+    // Plain output flushes completely before the final summary record.
+    expect(records.map((r) => r.type)).toEqual(["started", "log", "summary"]);
+    expect(records[1]).toMatchObject({
+      type: "log",
+      seq: 1,
+      stream: "stdout",
+      chunk: expectedChunk,
+    });
+    expect(jsonIo.stdoutText()).not.toContain(LEAK_ENV.KUBIK_API_KEY);
+    expect(jsonIo.stderrText()).toBe("");
+  });
+
   it("returns the sandbox exit code when the Run succeeded", async () => {
     const io = makeMockCliIo(REMOTE_ENV);
     const detail = makeRunDetail({

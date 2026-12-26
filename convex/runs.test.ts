@@ -4,6 +4,7 @@ import { api, internal } from "./_generated/api";
 import {
   ProviderAdapterError,
   reclassifySizeRejection,
+  type ExecOptions,
   type SandboxCreateSpec,
 } from "./providers/adapter";
 import {
@@ -456,5 +457,70 @@ describe("Mission Control tracer bullet", () => {
       status: "failed",
       failureClass: "infra",
     });
+  });
+
+  it("redacts a BYOK secret split across consecutive stdout chunks and preserves plain tail text on flush", async () => {
+    const byokSecret = "zq_byok_crosschunk_77";
+    const blaxelDesc = PROVIDER_CATALOG.find((p) => p.id === "blaxel")!;
+
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        adapters: {
+          blaxel: {
+            descriptor: blaxelDesc,
+            configured: () => true,
+            async create() {
+              return {
+                nativeId: "bl-split-1",
+                async exec(_command: string, execOpts: ExecOptions) {
+                  execOpts.onStdout?.(`leak ${byokSecret.slice(0, 11)}`);
+                  execOpts.onStdout?.(`${byokSecret.slice(11)} tail intact\n`);
+                  return {
+                    exitCode: 0,
+                    stdout: `leak ${byokSecret} tail intact\n`,
+                    stderr: "",
+                    durationMs: 4,
+                  };
+                },
+                async kill() {},
+              };
+            },
+            async killByRef() {},
+          },
+        },
+      }),
+    );
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    const ownerSecret = "byok-crosschunk-owner-1";
+    const runId = await t.action(api.byok.executeRunWithByok, {
+      command: "echo leak",
+      runtime: "bash",
+      providerId: "blaxel",
+      ownerSecret,
+      credentials: {
+        blaxelApiKey: byokSecret,
+        blaxelWorkspace: "ws-split",
+      },
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    const detail = await t.query(api.runs.getRunDetail, {
+      runId,
+      ownerSecret,
+    });
+    expect(detail?.run.status).toBe("succeeded");
+    expect(detail?.run.isByok).toBe(true);
+
+    const logText = detail!.logs.map((l) => l.text).join("\n");
+    expect(logText).not.toContain(byokSecret);
+    // Chunk-wise redaction would leak both halves; the cross-chunk redactor
+    // scrubs the whole secret while the plain tail survives.
+    expect(logText).not.toContain(byokSecret.slice(0, 11));
+    expect(logText).not.toContain(byokSecret.slice(11));
+    expect(logText).toContain("[REDACTED]");
+    expect(logText).toContain("tail intact");
   });
 });

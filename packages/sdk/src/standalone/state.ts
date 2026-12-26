@@ -49,6 +49,32 @@ export const MAX_STORED_RACES = 100;
 export const MAX_STORED_SESSIONS = 100;
 export const MAX_STORED_LOGS = 2_000;
 
+/**
+ * BYOK credentials plus configured provider env keys used by the standalone
+ * client, seeding the stream redactors that scrub sandbox output.
+ */
+export function collectStandaloneSecrets(
+  credentials?: ProviderCredentials,
+  env: ProviderEnv = getDefaultProcessEnv(),
+): string[] {
+  return [
+    credentials?.daytonaApiKey,
+    credentials?.blaxelApiKey,
+    credentials?.blaxelWorkspace,
+    credentials?.instaboxApiKey,
+    credentials?.boxdApiKey,
+    credentials?.luxorApiKey,
+    env.DAYTONA_API_KEY,
+    env.BL_API_KEY,
+    env.BL_WORKSPACE,
+    env.INSTABOX_API_KEY,
+    env.BOXD_API_KEY,
+    env.LUXOR_API_KEY,
+  ]
+    .map((entry) => entry?.trim() ?? "")
+    .filter((entry) => entry.length >= 4);
+}
+
 /** Validates a requested Sandbox Size against the supported catalog sizes. */
 export function assertValidSandboxSize(size?: SandboxSize): void {
   if (

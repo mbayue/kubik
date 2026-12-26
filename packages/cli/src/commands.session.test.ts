@@ -944,15 +944,22 @@ describe("kubik session start and cmd", () => {
     const records = parseJsonLines(io.stdoutText()) as Array<
       Record<string, unknown>
     >;
-    expect(records).toHaveLength(4);
+    // Stream redaction holds short chunks back, so the three stream chunks are
+    // emitted as one merged stdout tail plus one stderr tail before the summary.
+    expect(records).toHaveLength(3);
     expect(records[0]).toMatchObject({
       type: "log",
       commandId: "cmd_wait",
       stream: "stdout",
-      chunk: "a\n",
+      chunk: "a\nc\n",
     });
-    expect(records[1]).toMatchObject({ type: "log", stream: "stderr" });
-    const summary = records[3] as { type: string; [key: string]: unknown };
+    expect(records[1]).toMatchObject({
+      type: "log",
+      commandId: "cmd_wait",
+      stream: "stderr",
+      chunk: "b\n",
+    });
+    const summary = records[2] as { type: string; [key: string]: unknown };
     expect(summary.type).toBe("summary");
     expect(summary).toMatchObject({
       ok: true,
