@@ -619,4 +619,180 @@ describe("kubik-mcp server (redaction, bounds, hardening)", () => {
       await abortConn.close();
     }
   });
+
+  it("never echoes passed Session secret values in output, progress, or error text", async () => {
+    const sessionSecret = "session-secret-value-4b2e";
+    const commandSecret = "command-secret-value-8d17";
+    const notifications: string[] = [];
+    const mock = makeMockKubikClient({
+      sessionStartCommand: async (sessionId, command) => {
+        return {
+          id: "cmd_env_secret",
+          sessionId,
+          commandNumber: 1,
+          status: "running",
+          deduplicated: false,
+          get: async () => ({
+            command: {
+              _id: "cmd_env_secret",
+              _creationTime: 1,
+              sessionId,
+              commandNumber: 1,
+              mode: "detached",
+              command,
+              runtime: "bash",
+              status: "running",
+              remoteCommandRef: "remote_cmd_env_secret",
+              stdoutOffset: 0,
+              stderrOffset: 0,
+              exitCode: null,
+              failureClass: null,
+              errorMessage: `failed while using ${commandSecret}`,
+              cancelRequestedAt: null,
+              pollFailures: 0,
+              pollIntervalMs: 200,
+              startedAt: 1,
+              completedAt: null,
+            },
+            logs: [
+              {
+                _id: "log_env_secret",
+                _creationTime: 2,
+                sessionId,
+                commandId: "cmd_env_secret",
+                seq: 1,
+                stream: "stdout",
+                text: "printed [REDACTED]\n",
+                ts: 2,
+              },
+            ],
+            nextAfterSeq: 1,
+          }),
+          wait: async () => {
+            throw new Error("unused");
+          },
+          kill: async () => ({
+            commandId: "cmd_env_secret",
+            status: "killed",
+            alreadyTerminal: false,
+          }),
+        };
+      },
+      sessionExec: async () => {
+        throw new SdkKubikError(
+          500,
+          "internal_error",
+          `sandbox failed with ${commandSecret}`,
+          false,
+        );
+      },
+      sessionGetCommand: async (sessionId) => ({
+        command: {
+          _id: "cmd_env_secret",
+          _creationTime: 1,
+          sessionId,
+          commandNumber: 1,
+          mode: "detached",
+          command: "npm run build",
+          runtime: "bash",
+          status: "running",
+          remoteCommandRef: "remote_cmd_env_secret",
+          stdoutOffset: 0,
+          stderrOffset: 0,
+          exitCode: null,
+          failureClass: null,
+          errorMessage: null,
+          cancelRequestedAt: null,
+          pollFailures: 0,
+          pollIntervalMs: 200,
+          startedAt: 1,
+          completedAt: null,
+        },
+        logs: [
+          {
+            _id: "log_env_secret",
+            _creationTime: 2,
+            sessionId,
+            commandId: "cmd_env_secret",
+            seq: 1,
+            stream: "stdout",
+            text: "printed [REDACTED]\n",
+            ts: 2,
+          },
+        ],
+        nextAfterSeq: 1,
+      }),
+    });
+    const { client, close } = await connectTestClient({
+      client: mock,
+      mode: "remote",
+    });
+
+    try {
+      const created = await client.callTool({
+        name: "kubik_create_session",
+        arguments: { secrets: { OPENAI_API_KEY: sessionSecret } },
+      });
+      expect(created.isError).not.toBe(true);
+      expect((created.content[0] as { text: string }).text).not.toContain(
+        sessionSecret,
+      );
+
+      const execFailed = await client.callTool({
+        name: "kubik_exec_session",
+        arguments: {
+          session_id: "sess_1",
+          command: "npm run deploy",
+          secrets: { DB_PASSWORD: commandSecret },
+        },
+      });
+      expect(execFailed.isError).toBe(true);
+      const execFailedText = (execFailed.content[0] as { text: string }).text;
+      expect(execFailedText).toContain("[REDACTED]");
+      expect(execFailedText).not.toContain(commandSecret);
+
+      const started = await client.callTool(
+        {
+          name: "kubik_start_session_command",
+          arguments: {
+            session_id: "sess_1",
+            command: "npm run build",
+            secrets: { DB_PASSWORD: commandSecret },
+          },
+        },
+        {
+          onprogress: (progress) => {
+            if (progress.message) {
+              notifications.push(progress.message);
+            }
+          },
+        },
+      );
+      expect(started.isError).not.toBe(true);
+      expect((started.content[0] as { text: string }).text).not.toContain(
+        commandSecret,
+      );
+
+      const detail = await client.callTool({
+        name: "kubik_get_session_command",
+        arguments: { session_id: "sess_1", command_id: "cmd_env_secret" },
+      });
+      const detailText = (detail.content[0] as { text: string }).text;
+      expect(detailText).toContain("printed [REDACTED]");
+      expect(detailText).not.toContain(commandSecret);
+
+      const invalid = await client.callTool({
+        name: "kubik_create_session",
+        arguments: { secrets: { LD_AUDIT: "libevil.so" } },
+      });
+      expect(invalid.isError).toBe(true);
+      const invalidText = (invalid.content[0] as { text: string }).text;
+      expect(invalidText).toContain("LD_AUDIT");
+      expect(invalidText).toContain("reserved");
+      expect(invalidText).not.toContain("libevil.so");
+      expect(notifications.every((m) => !m.includes(commandSecret))).toBe(true);
+    } finally {
+      await close();
+    }
+  });
 });

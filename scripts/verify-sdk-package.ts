@@ -3,7 +3,10 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { assertCleanSdkDist } from "./sdkDistCheck.js";
+import {
+  assertCleanSdkDist,
+  assertSdkSubpathIsolation,
+} from "./sdkDistCheck.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const SDK_DIR = path.join(REPO_ROOT, "packages/sdk");
@@ -59,6 +62,7 @@ if (!fs.existsSync(SDK_DIST)) {
 }
 
 assertCleanSdkDist(SDK_DIST);
+assertSdkSubpathIsolation(SDK_DIST);
 
 const npmCmd = "npm";
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kubik-sdk-verify-"));

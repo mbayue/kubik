@@ -722,4 +722,300 @@ describe("kubik-mcp server (sessions, commands, files)", () => {
       await close();
     }
   });
+
+  it("validates Session env and secrets, forwards them, and never echoes secret values", async () => {
+    const sessionSecret = "openai-secret-value-9f3a";
+    const commandSecret = "postgres-password-77c1";
+    const seenCreates: SessionCreateOptions[] = [];
+    const seenExecs: Array<{
+      command: string;
+      env?: Record<string, string>;
+      secrets?: Record<string, string>;
+    }> = [];
+    const mock = makeMockKubikClient({
+      sessionCreate: async (opts) => {
+        seenCreates.push(opts ?? {});
+        return makeSessionDetail({
+          session: makeSessionInfo({
+            _id: "sess_env",
+            envNames: Object.keys(opts?.env ?? {}).sort(),
+            secretNames: Object.keys(opts?.secrets ?? {}).sort(),
+          }),
+        });
+      },
+      sessionExec: async (_sessionId, command, opts) => {
+        seenExecs.push({ command, env: opts?.env, secrets: opts?.secrets });
+        return {
+          commandId: "cmd_fg_env",
+          commandNumber: 1,
+          status: "succeeded",
+          exitCode: 0,
+          stdout: `${commandSecret} leaked to stdout\n`,
+          stderr: `warn: ${sessionSecret}\n`,
+          durationMs: 12,
+          failureClass: null,
+          errorMessage: null,
+        };
+      },
+      sessionGetCommand: async (sessionId, commandId) => ({
+        command: {
+          _id: commandId,
+          _creationTime: 1,
+          sessionId,
+          commandNumber: 1,
+          mode: "detached",
+          command: "npm run build",
+          runtime: "bash",
+          status: "running",
+          remoteCommandRef: "remote_cmd_bg_1",
+          stdoutOffset: 0,
+          stderrOffset: 0,
+          exitCode: null,
+          failureClass: null,
+          errorMessage: null,
+          cancelRequestedAt: null,
+          pollFailures: 0,
+          pollIntervalMs: 200,
+          startedAt: 1,
+          completedAt: null,
+          envNames: ["NODE_ENV"],
+          secretNames: ["DB_PASSWORD"],
+        },
+        logs: [],
+        nextAfterSeq: 0,
+      }),
+    });
+    const { client, close } = await connectTestClient({
+      client: mock,
+      mode: "remote",
+    });
+
+    try {
+      const created = await client.callTool({
+        name: "kubik_create_session",
+        arguments: {
+          env: { LOG_LEVEL: "debug", NODE_ENV: "production" },
+          secrets: { OPENAI_API_KEY: sessionSecret },
+          response_format: "json",
+        },
+      });
+      expect(created.isError).not.toBe(true);
+      expect(seenCreates[0].env).toEqual({
+        LOG_LEVEL: "debug",
+        NODE_ENV: "production",
+      });
+      expect(seenCreates[0].secrets).toEqual({ OPENAI_API_KEY: sessionSecret });
+      expect(created.structuredContent).toMatchObject({
+        session: {
+          envNames: ["LOG_LEVEL", "NODE_ENV"],
+          secretNames: ["OPENAI_API_KEY"],
+        },
+      });
+      expect((created.content[0] as { text: string }).text).not.toContain(
+        sessionSecret,
+      );
+
+      const createdMarkdown = await client.callTool({
+        name: "kubik_create_session",
+        arguments: {
+          env: { NODE_ENV: "production" },
+          secrets: { OPENAI_API_KEY: sessionSecret },
+        },
+      });
+      const createdText = (createdMarkdown.content[0] as { text: string }).text;
+      expect(createdText).toContain("- Env vars: `NODE_ENV`");
+      expect(createdText).toContain("- Secret names: `OPENAI_API_KEY`");
+      expect(createdText).not.toContain(sessionSecret);
+
+      const execRes = await client.callTool({
+        name: "kubik_exec_session",
+        arguments: {
+          session_id: "sess_env",
+          command: "printenv DB_PASSWORD",
+          env: { NODE_ENV: "test" },
+          secrets: { DB_PASSWORD: commandSecret },
+        },
+      });
+      expect(execRes.isError).not.toBe(true);
+      expect(seenExecs[0].env).toEqual({ NODE_ENV: "test" });
+      expect(seenExecs[0].secrets).toEqual({ DB_PASSWORD: commandSecret });
+      const execText = (execRes.content[0] as { text: string }).text;
+      expect(execText).toContain("[REDACTED]");
+      expect(execText).not.toContain(commandSecret);
+      expect(execText).toContain("- Env vars: `NODE_ENV`");
+      expect(execText).toContain("- Secret names: `DB_PASSWORD`");
+
+      const started = await client.callTool({
+        name: "kubik_start_session_command",
+        arguments: {
+          session_id: "sess_env",
+          command: "npm run build",
+          env: { NODE_ENV: "production" },
+          secrets: { DB_PASSWORD: commandSecret },
+          response_format: "json",
+        },
+      });
+      expect(started.isError).not.toBe(true);
+      expect(started.structuredContent).toMatchObject({
+        sessionId: "sess_env",
+        envNames: ["NODE_ENV"],
+        secretNames: ["DB_PASSWORD"],
+      });
+      expect((started.content[0] as { text: string }).text).not.toContain(
+        commandSecret,
+      );
+
+      const startedMarkdown = await client.callTool({
+        name: "kubik_start_session_command",
+        arguments: {
+          session_id: "sess_env",
+          command: "npm run test",
+          secrets: { DB_PASSWORD: commandSecret },
+        },
+      });
+      const startedMdText = (startedMarkdown.content[0] as { text: string })
+        .text;
+      expect(startedMdText).toContain("- Secret names: `DB_PASSWORD`");
+      expect(startedMdText).not.toContain(commandSecret);
+
+      const startedCommandId = (
+        started.structuredContent as { commandId: string }
+      ).commandId;
+      const commandDetail = await client.callTool({
+        name: "kubik_get_session_command",
+        arguments: {
+          session_id: "sess_env",
+          command_id: startedCommandId,
+          response_format: "json",
+        },
+      });
+      expect(commandDetail.structuredContent).toMatchObject({
+        command: { envNames: ["NODE_ENV"], secretNames: ["DB_PASSWORD"] },
+      });
+      expect((commandDetail.content[0] as { text: string }).text).not.toContain(
+        commandSecret,
+      );
+
+      const commandDetailMarkdown = await client.callTool({
+        name: "kubik_get_session_command",
+        arguments: { session_id: "sess_env", command_id: startedCommandId },
+      });
+      const commandDetailText = (
+        commandDetailMarkdown.content[0] as { text: string }
+      ).text;
+      expect(commandDetailText).toContain("- Env vars: `NODE_ENV`");
+      expect(commandDetailText).toContain("- Secret names: `DB_PASSWORD`");
+
+      // The stateful mock records names (never values) on detached commands.
+      const directHandle = await mock.sessions.attach("sess_env");
+      const directCommand = await directHandle.startCommand("echo direct", {
+        env: { NODE_ENV: "production" },
+        secrets: { DB_PASSWORD: commandSecret },
+      });
+      const directDetail = await directCommand.get();
+      expect(directDetail.command.envNames).toEqual(["NODE_ENV"]);
+      expect(directDetail.command.secretNames).toEqual(["DB_PASSWORD"]);
+      expect(JSON.stringify(directDetail)).not.toContain(commandSecret);
+
+      const reserved = await client.callTool({
+        name: "kubik_create_session",
+        arguments: { env: { LD_PRELOAD: "/tmp/evil.so" } },
+      });
+      expect(reserved.isError).toBe(true);
+      const reservedText = (reserved.content[0] as { text: string }).text;
+      expect(reservedText).toContain("bad_request");
+      expect(reservedText).toContain("LD_PRELOAD");
+      expect(reservedText).toContain("reserved");
+
+      const kubikReserved = await client.callTool({
+        name: "kubik_start_session_command",
+        arguments: {
+          session_id: "sess_env",
+          command: "echo hi",
+          secrets: { KUBIK_API_KEY: commandSecret },
+        },
+      });
+      expect(kubikReserved.isError).toBe(true);
+      expect((kubikReserved.content[0] as { text: string }).text).not.toContain(
+        commandSecret,
+      );
+
+      const overlap = await client.callTool({
+        name: "kubik_exec_session",
+        arguments: {
+          session_id: "sess_env",
+          command: "echo hi",
+          env: { DB_PASSWORD: "plain" },
+          secrets: { DB_PASSWORD: commandSecret },
+        },
+      });
+      expect(overlap.isError).toBe(true);
+      const overlapText = (overlap.content[0] as { text: string }).text;
+      expect(overlapText).toContain("both env and secrets");
+      expect(overlapText).not.toContain(commandSecret);
+      expect(overlapText).not.toContain("plain");
+
+      const tooMany = await client.callTool({
+        name: "kubik_exec_session",
+        arguments: {
+          session_id: "sess_env",
+          command: "echo hi",
+          env: Object.fromEntries(
+            Array.from({ length: 65 }, (_, index) => [`VAR_${index}`, "1"]),
+          ),
+        },
+      });
+      expect(tooMany.isError).toBe(true);
+      expect((tooMany.content[0] as { text: string }).text).toContain(
+        "Too many environment variables",
+      );
+
+      const badName = await client.callTool({
+        name: "kubik_exec_session",
+        arguments: {
+          session_id: "sess_env",
+          command: "echo hi",
+          env: { "1BAD-NAME": "1" },
+        },
+      });
+      expect(badName.isError).toBe(true);
+      expect((badName.content[0] as { text: string }).text).toContain(
+        "Invalid env variable name",
+      );
+    } finally {
+      await close();
+    }
+  });
+
+  it("surfaces idempotent replays with different Session secrets as idempotency_conflict", async () => {
+    const mock = makeMockKubikClient();
+    const { client, close } = await connectTestClient({
+      client: mock,
+      mode: "remote",
+    });
+    try {
+      const first = await client.callTool({
+        name: "kubik_create_session",
+        arguments: {
+          idempotency_key: "idem_env_1",
+          secrets: { OPENAI_API_KEY: "first-secret-value" },
+        },
+      });
+      expect(first.isError).not.toBe(true);
+
+      const replay = await client.callTool({
+        name: "kubik_create_session",
+        arguments: {
+          idempotency_key: "idem_env_1",
+          secrets: { OPENAI_API_KEY: "second-secret-value" },
+        },
+      });
+      expect(replay.isError).toBe(true);
+      const replayText = (replay.content[0] as { text: string }).text;
+      expect(replayText).toContain("Conflict");
+      expect(replayText).not.toContain("second-secret-value");
+    } finally {
+      await close();
+    }
+  });
 });

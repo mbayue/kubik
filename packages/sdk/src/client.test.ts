@@ -1051,3 +1051,244 @@ describe("@kubik-dev/sdk createKubikClient", () => {
     expect(bodyAbortErr.status).toBe(499);
   });
 });
+
+describe("@kubik-dev/sdk remote session env and secrets", () => {
+  function makeSessionDetailBody(overrides: Record<string, unknown> = {}) {
+    return {
+      session: makeSessionInfo({ _id: "sess_env", ...overrides }),
+      commands: [],
+      logs: [],
+      leases: [],
+      nextAfterSeq: 0,
+    };
+  }
+
+  it("forwards env and secrets on sessions.create()", async () => {
+    const { fetchMock, requests } = makeFetchMock(() =>
+      jsonRes(makeSessionDetailBody(), 201),
+    );
+    const kubik = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_env",
+      fetch: fetchMock,
+    });
+
+    const session = await kubik.sessions.create({
+      env: { PUBLIC_VAR: "visible" },
+      secrets: { API_TOKEN: "super-secret-value" },
+    });
+    expect(requests[0].method).toBe("POST");
+    expect(requests[0].url).toBe("https://kubik.example/v1/sessions");
+    expect(requests[0].body).toMatchObject({
+      env: { PUBLIC_VAR: "visible" },
+      secrets: { API_TOKEN: "super-secret-value" },
+    });
+    await session.close();
+  });
+
+  it("omits env and secrets from the create body when not provided", async () => {
+    const { fetchMock, requests } = makeFetchMock(() =>
+      jsonRes(makeSessionDetailBody(), 201),
+    );
+    const kubik = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_env",
+      fetch: fetchMock,
+    });
+    const session = await kubik.sessions.create();
+    expect(requests[0].body).not.toHaveProperty("env");
+    expect(requests[0].body).not.toHaveProperty("secrets");
+    await session.close();
+  });
+
+  it("rejects invalid env client-side with 400 bad_request before any network call", async () => {
+    const { fetchMock, requests } = makeFetchMock(() =>
+      jsonRes(makeSessionDetailBody(), 201),
+    );
+    const kubik = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_env",
+      fetch: fetchMock,
+    });
+
+    const createErr = await captureKubikError(() =>
+      kubik.sessions.create({ secrets: { LD_PRELOAD: "evil.so" } }),
+    );
+    expect(createErr.status).toBe(400);
+    expect(createErr.code).toBe("bad_request");
+    expect(createErr.message).toContain("LD_PRELOAD");
+    expect(createErr.message).not.toContain("evil.so");
+
+    const overlapErr = await captureKubikError(() =>
+      kubik.sessions.create({
+        env: { SHARED: "a" },
+        secrets: { SHARED: "b" },
+      }),
+    );
+    expect(overlapErr.status).toBe(400);
+    expect(overlapErr.code).toBe("bad_request");
+    expect(requests).toHaveLength(0);
+  });
+
+  it("forwards env and secrets on exec and startCommand, and rejects invalid input client-side", async () => {
+    const { fetchMock, requests } = makeFetchMock((req) => {
+      if (req.method === "POST" && req.url.endsWith("/v1/sessions")) {
+        return jsonRes(makeSessionDetailBody(), 201);
+      }
+      if (req.url.endsWith("/exec")) {
+        return jsonRes({
+          commandId: "cmd_1",
+          commandNumber: 1,
+          status: "succeeded",
+          exitCode: 0,
+          stdout: "ok",
+          stderr: "",
+          durationMs: 5,
+          failureClass: null,
+          errorMessage: null,
+        });
+      }
+      if (req.url.endsWith("/commands")) {
+        return jsonRes({
+          commandId: "cmd_2",
+          commandNumber: 2,
+          status: "running",
+          deduplicated: false,
+        });
+      }
+      if (req.url.endsWith("/close") || req.url.endsWith("/kill")) {
+        return jsonRes({
+          sessionId: "sess_env",
+          status: "closed",
+          alreadyTerminal: false,
+          costUsd: 0,
+          settledCostUsd: null,
+          costSettled: false,
+        });
+      }
+      return jsonRes({ session: makeSessionInfo() });
+    });
+    const kubik = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_env",
+      fetch: fetchMock,
+    });
+    const session = await kubik.sessions.create();
+
+    await session.exec("echo hi", {
+      env: { A: "1" },
+      secrets: { TOKEN: "exec-secret" },
+    });
+    const execReq = requests.find((r) => r.url.endsWith("/exec"))!;
+    expect(execReq.body).toMatchObject({
+      command: "echo hi",
+      env: { A: "1" },
+      secrets: { TOKEN: "exec-secret" },
+    });
+
+    await session.startCommand("sleep 1", {
+      secrets: { TOKEN: "cmd-secret" },
+    });
+    const cmdReq = requests.find((r) => r.url.endsWith("/commands"))!;
+    expect(cmdReq.body).toMatchObject({
+      command: "sleep 1",
+      secrets: { TOKEN: "cmd-secret" },
+    });
+    expect(cmdReq.body).not.toHaveProperty("env");
+
+    const before = requests.length;
+    const execErr = await captureKubikError(() =>
+      session.exec("echo hi", { env: { "BAD-NAME": "x" } }),
+    );
+    expect(execErr.status).toBe(400);
+    expect(execErr.code).toBe("bad_request");
+    const cmdErr = await captureKubikError(() =>
+      session.startCommand("echo hi", { secrets: { KUBIK_INTERNAL: "x" } }),
+    );
+    expect(cmdErr.status).toBe(400);
+    expect(cmdErr.code).toBe("bad_request");
+    expect(requests.length).toBe(before);
+
+    await session.close();
+  });
+
+  it("scrubs secret values from thrown KubikError messages", async () => {
+    const secretValue = "super-secret-value-123";
+    const { fetchMock } = makeFetchMock((req) => {
+      if (req.method === "POST" && req.url.endsWith("/v1/sessions")) {
+        return jsonRes(makeSessionDetailBody(), 201);
+      }
+      if (req.url.endsWith("/close") || req.url.endsWith("/kill")) {
+        return jsonRes({
+          sessionId: "sess_env",
+          status: "closed",
+          alreadyTerminal: false,
+          costUsd: 0,
+          settledCostUsd: null,
+          costSettled: false,
+        });
+      }
+      return jsonRes(
+        {
+          error: {
+            code: "provider_infra_error",
+            message: `provider echoed the credential ${secretValue} in its failure`,
+            retryable: true,
+          },
+        },
+        503,
+      );
+    });
+    const kubik = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_env",
+      fetch: fetchMock,
+    });
+    const session = await kubik.sessions.create({
+      secrets: { API_TOKEN: secretValue },
+    });
+
+    const err = await captureKubikError(() => session.exec("echo hi"));
+    expect(err.status).toBe(503);
+    expect(err.message).not.toContain(secretValue);
+    expect(err.message).toContain("[REDACTED]");
+    await session.close();
+  });
+
+  it("does not scrub error messages when no secrets were passed", async () => {
+    const { fetchMock } = makeFetchMock((req) => {
+      if (req.method === "POST" && req.url.endsWith("/v1/sessions")) {
+        return jsonRes(makeSessionDetailBody(), 201);
+      }
+      if (req.url.endsWith("/close") || req.url.endsWith("/kill")) {
+        return jsonRes({
+          sessionId: "sess_env",
+          status: "closed",
+          alreadyTerminal: false,
+          costUsd: 0,
+          settledCostUsd: null,
+          costSettled: false,
+        });
+      }
+      return jsonRes(
+        {
+          error: {
+            code: "bad_request",
+            message: "plain failure text",
+            retryable: false,
+          },
+        },
+        400,
+      );
+    });
+    const kubik = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_env",
+      fetch: fetchMock,
+    });
+    const session = await kubik.sessions.create();
+    const err = await captureKubikError(() => session.exec("echo hi"));
+    expect(err.message).toBe("plain failure text");
+    await session.close();
+  });
+});

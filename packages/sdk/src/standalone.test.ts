@@ -3526,3 +3526,540 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     });
   });
 });
+
+describe("@kubik-dev/sdk standalone session env and secrets", () => {
+  interface GuestExecResult {
+    stdout?: string;
+    stderr?: string;
+    exitCode?: number;
+  }
+
+  interface GuestPollStep {
+    status: "running" | "exited" | "lost";
+    exitCode?: number;
+    stdoutChunk?: string;
+    stderrChunk?: string;
+    /** When set, pollDetached throws this error instead of returning. */
+    error?: Error;
+  }
+
+  function makeGuestSessionHandle(
+    nativeId: string,
+    opts: {
+      onExec?: (command: string) => GuestExecResult | Error | undefined;
+      pollScript?: GuestPollStep[];
+    } = {},
+  ) {
+    const decoder = new TextDecoder();
+    const files = new Map<string, Uint8Array>();
+    const execCommands: string[] = [];
+    const writtenFiles: Array<{ path: string; content: string }> = [];
+    const readPaths: string[] = [];
+    const detachedCommands: string[] = [];
+    let killCount = 0;
+    let killDetachedCount = 0;
+    let pollIndex = 0;
+
+    const handle: SessionSandboxHandle = {
+      nativeId,
+      async exec(command) {
+        execCommands.push(command);
+        const result = opts.onExec?.(command);
+        if (result instanceof Error) {
+          throw result;
+        }
+        return {
+          exitCode: result?.exitCode ?? 0,
+          stdout: result?.stdout ?? "",
+          stderr: result?.stderr ?? "",
+          durationMs: 1,
+        };
+      },
+      async kill() {
+        killCount += 1;
+      },
+      async startDetached(command) {
+        detachedCommands.push(command);
+        return { remoteCommandRef: `ref:${nativeId}` };
+      },
+      async pollDetached(_ref, pollOpts) {
+        const step: GuestPollStep = opts.pollScript?.[pollIndex] ?? {
+          status: "exited",
+          exitCode: 0,
+        };
+        pollIndex += 1;
+        if (step.error) {
+          throw step.error;
+        }
+        const stdoutChunk = step.stdoutChunk ?? "";
+        const stderrChunk = step.stderrChunk ?? "";
+        return {
+          status: step.status,
+          exitCode: step.exitCode,
+          stdoutChunk,
+          stderrChunk,
+          nextStdoutOffset: pollOpts.stdoutOffset + stdoutChunk.length,
+          nextStderrOffset: pollOpts.stderrOffset + stderrChunk.length,
+        };
+      },
+      async killDetached() {
+        killDetachedCount += 1;
+      },
+      async writeFile(path, bytes) {
+        files.set(path, bytes);
+        writtenFiles.push({ path, content: decoder.decode(bytes) });
+      },
+      async readFile(path) {
+        readPaths.push(path);
+        const bytes = files.get(path);
+        if (!bytes) {
+          throw new Error(`missing guest file: ${path}`);
+        }
+        return bytes;
+      },
+      async uploadArchive() {},
+      async downloadArchive() {
+        return new Uint8Array(0);
+      },
+      async renewTtl() {
+        return { providerRenewed: true };
+      },
+    };
+
+    return {
+      handle,
+      execCommands,
+      writtenFiles,
+      readPaths,
+      detachedCommands,
+      get killCount() {
+        return killCount;
+      },
+      get killDetachedCount() {
+        return killDetachedCount;
+      },
+    };
+  }
+
+  function makeEnvClient(guest: ReturnType<typeof makeGuestSessionHandle>) {
+    const { adapters } = makeMockRegistry({
+      blaxel: {
+        configured: true,
+        createSessionSandbox: async () => guest.handle,
+      },
+    });
+    return createKubikClient({ adapters, env: {}, pollIntervalMs: 1 });
+  }
+
+  it("rejects invalid env and secrets with 400 bad_request before booting", async () => {
+    const guest = makeGuestSessionHandle("bl_sess_invalid");
+    const kubik = makeEnvClient(guest);
+
+    const createErr = await captureKubikError(() =>
+      kubik.sessions.create({ secrets: { LD_PRELOAD: "evil.so" } }),
+    );
+    expect(createErr.status).toBe(400);
+    expect(createErr.code).toBe("bad_request");
+    expect(createErr.message).toContain("LD_PRELOAD");
+    expect(createErr.message).not.toContain("evil.so");
+
+    const overlapErr = await captureKubikError(() =>
+      kubik.sessions.create({
+        env: { SHARED: "plain" },
+        secrets: { SHARED: "hidden-value" },
+      }),
+    );
+    expect(overlapErr.status).toBe(400);
+    expect(overlapErr.message).not.toContain("hidden-value");
+    expect(guest.execCommands).toEqual([]);
+  });
+
+  it("writes 0700 directory and 0600 env files at boot, and stores only names on SessionInfo", async () => {
+    const guest = makeGuestSessionHandle("bl_sess_boot");
+    const kubik = makeEnvClient(guest);
+
+    const session = await kubik.sessions.create({
+      env: { PUBLIC_VAR: "visible-value" },
+      secrets: { API_TOKEN: "super-secret-value" },
+    });
+
+    expect(guest.execCommands[0]).toBe(
+      "mkdir -p '/tmp/.kubik' && chmod 700 '/tmp/.kubik'",
+    );
+    expect(guest.writtenFiles.map((f) => f.path)).toEqual([
+      "/tmp/.kubik/env.sh",
+      "/tmp/.kubik/secret-names.json",
+    ]);
+    expect(guest.writtenFiles[0].content).toBe(
+      "export API_TOKEN='super-secret-value'\nexport PUBLIC_VAR='visible-value'\n",
+    );
+    expect(JSON.parse(guest.writtenFiles[1].content)).toEqual(["API_TOKEN"]);
+    expect(guest.execCommands[1]).toBe(
+      "chmod 700 '/tmp/.kubik' && chmod 600 '/tmp/.kubik/env.sh' '/tmp/.kubik/secret-names.json'",
+    );
+
+    expect(session.info.envNames).toEqual(["PUBLIC_VAR"]);
+    expect(session.info.secretNames).toEqual(["API_TOKEN"]);
+    const serialized = JSON.stringify(session.info);
+    expect(serialized).not.toContain("super-secret-value");
+    expect(serialized).not.toContain("visible-value");
+
+    const detail = await session.refresh();
+    const serializedDetail = JSON.stringify(detail);
+    expect(serializedDetail).not.toContain("super-secret-value");
+    expect(serializedDetail).not.toContain("visible-value");
+    await session.close();
+  });
+
+  it("does not touch the guest when no env or secrets are provided", async () => {
+    const guest = makeGuestSessionHandle("bl_sess_plain");
+    const kubik = makeEnvClient(guest);
+    const session = await kubik.sessions.create();
+    expect(guest.execCommands).toEqual([]);
+    expect(guest.writtenFiles).toEqual([]);
+    expect(session.info.envNames).toBeUndefined();
+    expect(session.info.secretNames).toBeUndefined();
+    await session.close();
+  });
+
+  it("tears down the sandbox and scrubs secrets when the boot env write fails", async () => {
+    const guest = makeGuestSessionHandle("bl_sess_bootfail", {
+      onExec: (command) =>
+        command.includes("mkdir")
+          ? new Error("disk failure while writing super-secret-value")
+          : undefined,
+    });
+    const kubik = makeEnvClient(guest);
+
+    const err = await captureKubikError(() =>
+      kubik.sessions.create({ secrets: { API_TOKEN: "super-secret-value" } }),
+    );
+    expect(err.message).not.toContain("super-secret-value");
+    expect(err.message).toContain("[REDACTED]");
+    expect(guest.killCount).toBe(1);
+  });
+
+  it("enforces 409 idempotency_conflict when a session idempotencyKey replays with different env or secrets", async () => {
+    const guest = makeGuestSessionHandle("bl_sess_idem");
+    const kubik = makeEnvClient(guest);
+
+    const first = await kubik.sessions.create({
+      idempotencyKey: "session-key-1",
+      env: { A: "1", B: "2" },
+      secrets: { TOKEN: "value-1" },
+    });
+
+    // Key order does not matter: the hash is computed over sorted entries.
+    const replay = await kubik.sessions.create({
+      idempotencyKey: "session-key-1",
+      env: { B: "2", A: "1" },
+      secrets: { TOKEN: "value-1" },
+    });
+    expect(replay.id).toBe(first.id);
+
+    const changedEnv = await captureKubikError(() =>
+      kubik.sessions.create({
+        idempotencyKey: "session-key-1",
+        env: { A: "1", B: "changed" },
+        secrets: { TOKEN: "value-1" },
+      }),
+    );
+    expect(changedEnv.status).toBe(409);
+    expect(changedEnv.code).toBe("idempotency_conflict");
+    expect(changedEnv.message).not.toContain("value-1");
+
+    const changedSecrets = await captureKubikError(() =>
+      kubik.sessions.create({
+        idempotencyKey: "session-key-1",
+        env: { A: "1", B: "2" },
+        secrets: { TOKEN: "value-2" },
+      }),
+    );
+    expect(changedSecrets.status).toBe(409);
+    expect(changedSecrets.code).toBe("idempotency_conflict");
+
+    const droppedEnv = await captureKubikError(() =>
+      kubik.sessions.create({ idempotencyKey: "session-key-1" }),
+    );
+    expect(droppedEnv.status).toBe(409);
+    expect(droppedEnv.code).toBe("idempotency_conflict");
+    await first.close();
+  });
+
+  it("wraps exec commands, recovers session secrets from the guest, and redacts session and per-command secrets", async () => {
+    const guest = makeGuestSessionHandle("bl_sess_exec", {
+      onExec: (command) => {
+        if (command.includes("mkdir") || command.includes("chmod")) {
+          return undefined;
+        }
+        return {
+          stdout: "leaked session-secret-value and cmd-secret-value here",
+        };
+      },
+    });
+    const kubik = makeEnvClient(guest);
+    const session = await kubik.sessions.create({
+      env: { PUBLIC_VAR: "visible" },
+      secrets: { SESSION_SECRET: "session-secret-value" },
+    });
+
+    const result = await session.exec("echo hi", {
+      secrets: { CMD_SECRET: "cmd-secret-value" },
+    });
+
+    // The guest received the session load line plus per-command exports.
+    const execCommand = guest.execCommands.find(
+      (c) => !c.includes("mkdir") && !c.includes("chmod"),
+    )!;
+    expect(execCommand).toBe(
+      "[ -r '/tmp/.kubik/env.sh' ] && . '/tmp/.kubik/env.sh'\n" +
+        "export CMD_SECRET='cmd-secret-value'\n" +
+        "echo hi",
+    );
+
+    // Both the recovered session secret and the per-command secret are scrubbed.
+    expect(result.stdout).not.toContain("session-secret-value");
+    expect(result.stdout).not.toContain("cmd-secret-value");
+    expect(result.stdout).toContain("[REDACTED]");
+
+    // Stored command records carry names only, never values.
+    const detail = await session.refresh();
+    const cmdInfo = detail.commands.find((c) => c._id === result.commandId)!;
+    expect(cmdInfo.secretNames).toEqual(["CMD_SECRET"]);
+    expect(cmdInfo.envNames).toBeUndefined();
+    expect(cmdInfo.command).toBe("echo hi");
+    const serialized = JSON.stringify(detail);
+    expect(serialized).not.toContain("session-secret-value");
+    expect(serialized).not.toContain("cmd-secret-value");
+    await session.close();
+  });
+
+  it("rejects invalid per-command env on exec and startCommand with 400 bad_request", async () => {
+    const guest = makeGuestSessionHandle("bl_sess_badcmd");
+    const kubik = makeEnvClient(guest);
+    const session = await kubik.sessions.create();
+
+    const execErr = await captureKubikError(() =>
+      session.exec("echo hi", { env: { "BAD-NAME": "x" } }),
+    );
+    expect(execErr.status).toBe(400);
+    expect(execErr.code).toBe("bad_request");
+
+    const cmdErr = await captureKubikError(() =>
+      session.startCommand("echo hi", {
+        secrets: { "ALSO-BAD": "secret-value-x" },
+      }),
+    );
+    expect(cmdErr.status).toBe(400);
+    expect(cmdErr.message).not.toContain("secret-value-x");
+    expect(guest.detachedCommands).toEqual([]);
+    await session.close();
+  });
+
+  it("leaves the command unwrapped when the session has no env", async () => {
+    const guest = makeGuestSessionHandle("bl_sess_nowrap", {
+      onExec: () => ({ stdout: "ok" }),
+    });
+    const kubik = makeEnvClient(guest);
+    const session = await kubik.sessions.create();
+    await session.exec("echo raw");
+    expect(guest.execCommands).toEqual(["echo raw"]);
+    await session.close();
+  });
+
+  it("skips guest secret recovery when recoverSecrets is false", async () => {
+    const guest = makeGuestSessionHandle("bl_sess_optout", {
+      onExec: (command) => {
+        if (command.includes("mkdir") || command.includes("chmod")) {
+          return undefined;
+        }
+        return {
+          stdout: "session-secret-value and cmd-secret-value",
+        };
+      },
+    });
+    const kubik = makeEnvClient(guest);
+    const session = await kubik.sessions.create({
+      secrets: { SESSION_SECRET: "session-secret-value" },
+    });
+
+    const result = await session.exec("echo hi", {
+      secrets: { CMD_SECRET: "cmd-secret-value" },
+      recoverSecrets: false,
+    });
+
+    // No guest env files were read for recovery.
+    expect(guest.readPaths).not.toContain("/tmp/.kubik/secret-names.json");
+    expect(guest.readPaths).not.toContain("/tmp/.kubik/env.sh");
+    // Per-command secrets are still scrubbed from memory.
+    expect(result.stdout).not.toContain("cmd-secret-value");
+    // Session secrets are not recovered, so they pass through (opted out).
+    expect(result.stdout).toContain("session-secret-value");
+    await session.close();
+  });
+
+  it("redacts detached command output across chunk boundaries and cleans up the secrets file on exit", async () => {
+    const guest = makeGuestSessionHandle("bl_sess_detached", {
+      pollScript: [
+        {
+          status: "running",
+          stdoutChunk: "partial cmd-se",
+        },
+        {
+          status: "exited",
+          exitCode: 0,
+          stdoutChunk: "cret-value and session-secret-value done",
+        },
+      ],
+    });
+    const kubik = makeEnvClient(guest);
+    const session = await kubik.sessions.create({
+      secrets: { SESSION_SECRET: "session-secret-value" },
+    });
+
+    const cmd = await session.startCommand("run job", {
+      secrets: { CMD_SECRET: "cmd-secret-value" },
+    });
+
+    // Per-command secrets were persisted for poll-time recovery before start.
+    const cmdSecretsPath = `/tmp/.kubik/cmd-${cmd.id}.secrets.json`;
+    const secretsWrite = guest.writtenFiles.find(
+      (f) => f.path === cmdSecretsPath,
+    );
+    expect(secretsWrite).toBeDefined();
+    expect(JSON.parse(secretsWrite!.content)).toEqual({
+      CMD_SECRET: "cmd-secret-value",
+    });
+    expect(guest.execCommands).toContain(
+      `chmod 700 '/tmp/.kubik' && chmod 600 '${cmdSecretsPath}'`,
+    );
+
+    // The detached command received the session load line plus exports.
+    expect(guest.detachedCommands[0]).toBe(
+      "[ -r '/tmp/.kubik/env.sh' ] && . '/tmp/.kubik/env.sh'\n" +
+        "export CMD_SECRET='cmd-secret-value'\n" +
+        "run job",
+    );
+
+    const detail = await cmd.wait();
+    expect(detail.command.status).toBe("succeeded");
+    const logText = detail.logs.map((l) => l.text).join("");
+    expect(logText).not.toContain("cmd-secret-value");
+    expect(logText).not.toContain("session-secret-value");
+    expect(logText).toContain("[REDACTED]");
+    expect(logText).toContain("partial");
+    expect(logText).toContain("done");
+
+    // The per-command secrets file was removed on terminal status.
+    expect(guest.execCommands).toContain(`rm -f '${cmdSecretsPath}'`);
+
+    // Stored command record carries names only.
+    expect(detail.command.secretNames).toEqual(["CMD_SECRET"]);
+    expect(JSON.stringify(detail)).not.toContain("cmd-secret-value");
+    await session.close();
+  });
+
+  it("scrubs detached poll errors with the recovered secrets and flushes held-back tails", async () => {
+    const cmdSecret = "cmd-secret-value";
+    const sessionSecret = "session-secret-value";
+    const guest = makeGuestSessionHandle("bl_sess_pollerr", {
+      pollScript: [
+        // Shorter than the redactor lookahead, so the whole chunk is held back.
+        { status: "running", stdoutChunk: "worker output before failure" },
+        {
+          status: "running",
+          error: new Error(
+            `poll broke while ${cmdSecret} and ${sessionSecret} were live`,
+          ),
+        },
+        { status: "exited", exitCode: 0, stdoutChunk: "final line" },
+      ],
+    });
+    const kubik = makeEnvClient(guest);
+    const session = await kubik.sessions.create({
+      secrets: { SESSION_SECRET: sessionSecret },
+    });
+
+    const cmd = await session.startCommand("run job", {
+      secrets: { CMD_SECRET: cmdSecret },
+    });
+
+    // First poll succeeds; the short chunk is entirely held back.
+    const first = await cmd.get();
+    expect(first.command.status).toBe("running");
+    expect(first.logs).toEqual([]);
+
+    // Second poll throws: the error must be scrubbed of both secret values.
+    const pollErr = await captureKubikError(() => cmd.get());
+    expect(pollErr.code).toBe("internal_error");
+    expect(pollErr.message).not.toContain(cmdSecret);
+    expect(pollErr.message).not.toContain(sessionSecret);
+    expect(pollErr.message).toContain("[REDACTED]");
+
+    // The held-back tail was flushed into the logs on the error, not lost,
+    // and the redactor keeps scrubbing later chunks.
+    const final = await cmd.get();
+    expect(final.command.status).toBe("succeeded");
+    const logText = final.logs.map((l) => l.text).join("");
+    expect(logText).toContain("worker output before failure");
+    expect(logText).toContain("final line");
+    expect(logText).not.toContain(cmdSecret);
+    expect(logText).not.toContain(sessionSecret);
+    await session.close();
+  });
+
+  it("cleans up the detached secrets file on kill", async () => {
+    const guest = makeGuestSessionHandle("bl_sess_kill", {
+      pollScript: [{ status: "running", stdoutChunk: "still running" }],
+    });
+    const kubik = makeEnvClient(guest);
+    const session = await kubik.sessions.create({
+      secrets: { SESSION_SECRET: "session-secret-value" },
+    });
+
+    const cmd = await session.startCommand("long job", {
+      secrets: { CMD_SECRET: "cmd-secret-value" },
+    });
+    const cmdSecretsPath = `/tmp/.kubik/cmd-${cmd.id}.secrets.json`;
+    expect(guest.writtenFiles.some((f) => f.path === cmdSecretsPath)).toBe(
+      true,
+    );
+
+    const killResult = await cmd.kill();
+    expect(killResult.status).toBe("killed");
+    expect(guest.killDetachedCount).toBe(1);
+    expect(guest.execCommands).toContain(`rm -f '${cmdSecretsPath}'`);
+    await session.close();
+  });
+
+  it("enforces 409 idempotency_conflict when a command idempotencyKey replays with different secrets", async () => {
+    const guest = makeGuestSessionHandle("bl_sess_cmdidem", {
+      pollScript: [{ status: "exited", exitCode: 0 }],
+    });
+    const kubik = makeEnvClient(guest);
+    const session = await kubik.sessions.create();
+
+    const first = await session.startCommand("job", {
+      idempotencyKey: "cmd-key-1",
+      secrets: { TOKEN: "value-1" },
+    });
+    const replay = await session.startCommand("job", {
+      idempotencyKey: "cmd-key-1",
+      secrets: { TOKEN: "value-1" },
+    });
+    expect(replay.deduplicated).toBe(true);
+    expect(replay.id).toBe(first.id);
+
+    const conflict = await captureKubikError(() =>
+      session.startCommand("job", {
+        idempotencyKey: "cmd-key-1",
+        secrets: { TOKEN: "value-2" },
+      }),
+    );
+    expect(conflict.status).toBe(409);
+    expect(conflict.code).toBe("idempotency_conflict");
+    expect(conflict.message).not.toContain("value-1");
+    expect(conflict.message).not.toContain("value-2");
+    await session.close();
+  });
+});

@@ -88,6 +88,10 @@ export interface SessionInfo {
   createdAt: number;
   readyAt: number | null;
   closedAt: number | null;
+  /** Sorted names of non-secret environment variables set at boot. */
+  envNames?: string[];
+  /** Sorted names of secret environment variables set at boot (values never stored). */
+  secretNames?: string[];
 }
 
 /** Command executed inside a stateful session. */
@@ -112,6 +116,10 @@ export interface SessionCommandInfo {
   pollIntervalMs: number;
   startedAt: number;
   completedAt: number | null;
+  /** Sorted names of non-secret environment variables applied to this command. */
+  envNames?: string[];
+  /** Sorted names of secret environment variables applied to this command (values never stored). */
+  secretNames?: string[];
 }
 
 /** Ordered log entry for a session or command. */
@@ -217,12 +225,28 @@ export interface SessionCreateOptions {
   visibility?: ResourceVisibility;
   idempotencyKey?: string;
   byok?: SessionByokCredentials;
+  /** Non-secret environment variables injected into the session at boot. */
+  env?: Record<string, string>;
+  /** Secret environment variables injected at boot; values are never persisted. */
+  secrets?: Record<string, string>;
+  /**
+   * Recover session secrets from the guest for output redaction (default
+   * true). Standalone mode only: Remote mode always recovers secrets
+   * server-side in Convex actions, so this option has no effect there.
+   */
+  recoverSecrets?: boolean;
   signal?: AbortSignal;
 }
 
 /** Options for attaching to an existing session. */
 export interface SessionAttachOptions {
   byok?: SessionByokCredentials;
+  /**
+   * Recover session secrets from the guest for output redaction (default
+   * true). Standalone mode only: Remote mode always recovers secrets
+   * server-side in Convex actions, so this option has no effect there.
+   */
+  recoverSecrets?: boolean;
   signal?: AbortSignal;
 }
 
@@ -231,6 +255,16 @@ export interface SessionExecOptions {
   runtime?: Runtime;
   cwd?: string;
   timeoutSeconds?: number;
+  /** Non-secret environment variables applied to this command only. */
+  env?: Record<string, string>;
+  /** Secret environment variables applied to this command only; values are never persisted. */
+  secrets?: Record<string, string>;
+  /**
+   * Recover session secrets from the guest for output redaction (default
+   * true). Standalone mode only: Remote mode always recovers secrets
+   * server-side in Convex actions, so this option has no effect there.
+   */
+  recoverSecrets?: boolean;
   signal?: AbortSignal;
 }
 
@@ -238,6 +272,10 @@ export interface SessionExecOptions {
 export interface SessionStartCommandOptions {
   runtime?: Runtime;
   cwd?: string;
+  /** Non-secret environment variables applied to this command only. */
+  env?: Record<string, string>;
+  /** Secret environment variables applied to this command only; values are never persisted. */
+  secrets?: Record<string, string>;
   idempotencyKey?: string;
   signal?: AbortSignal;
 }

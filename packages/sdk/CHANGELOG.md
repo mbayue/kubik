@@ -2,6 +2,12 @@
 
 All notable changes to `@kubik-dev/sdk` are documented in this file.
 
+## Unreleased
+
+### Added
+
+- **Session env & secrets:** `SessionCreateOptions`, `SessionExecOptions` and `SessionStartCommandOptions` accept optional `env` and `secrets` records in Remote and Standalone mode. `SessionInfo` and `SessionCommandInfo` expose `envNames` and `secretNames` (sorted arrays); secret values are never persisted. Validation (name regex, reserved names, NUL-free values, no env/secrets overlap, 64 variables / 65,536 UTF-8 bytes cap) is shared via `parseSessionEnvPayload`, with `MAX_SESSION_ENV_VARS`, `MAX_SESSION_ENV_BYTES`, `hashSessionEnvPayload`, `wrapCommandWithEnv`, `writeSessionEnvToSandbox`, `recoverSessionSecrets` and related guest-file helpers exported from `@kubik-dev/sdk/providers/sessionEnv`. Reusing an `idempotencyKey` with a different `env`/`secrets` payload throws `409 idempotency_conflict`. See ADR-0012 for the zero-persistence names-record model.
+
 ## 0.7.0 - 2026-12-26
 
 ### Added

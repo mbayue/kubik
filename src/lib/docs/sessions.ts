@@ -83,6 +83,37 @@ export function getSessionsDocPage(_base: string): DocPage {
         ],
       },
       {
+        id: "env-and-secrets",
+        title: "Session env & secrets (zero-persistence)",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "sessions.create(), session.exec() and session.startCommand() accept optional env (non-secret variables) and secrets (sensitive credentials) maps, across the HTTP API, SDK (Remote and Standalone), MCP and CLI. Secret values are never persisted: Convex tables store only envNames and secretNames (sorted string arrays) plus an internal envHash used solely for idempotency replay comparison, and responses expose names only. Values live in memory for one action call and inside the guest sandbox under /tmp/.kubik (env.sh with POSIX export entries, secret-names.json, and per-command cmd-<id>.secrets.json for detached commands), all removed when the Session closes.",
+          },
+          {
+            kind: "bullets",
+            items: [
+              {
+                label: "Validation",
+                text: "Names must match /^[A-Za-z_][A-Za-z0-9_]*$/. Reserved shell and loader names (LD_PRELOAD, LD_LIBRARY_PATH, BASH_ENV, ENV, IFS, SHELLOPTS, PROMPT_COMMAND and others, plus any DYLD_* or KUBIK_* prefix) are rejected. Values must be NUL-free strings, env and secrets keys must not overlap, and the combined payload is capped at 64 variables and 65,536 UTF-8 bytes (64 KiB). Rejections are 400 bad_request and name only the offending variable, never a value.",
+              },
+              {
+                label: "Command wrapping",
+                text: "Every command sources /tmp/.kubik/env.sh when readable, then applies per-command exports in the same shell, so $MY_TOKEN references work naturally and positional parameters, cwd and exit codes are preserved. Detached command polls recover secret values from the guest at tick time to keep redacting streamed output, so reconnecting clients stay protected.",
+              },
+              {
+                label: "Idempotency",
+                text: "Replaying an Idempotency-Key with a different env or secrets payload returns 409 idempotency_conflict, detected by comparing the stored envHash without ever needing the values.",
+              },
+              {
+                label: "CLI safety",
+                text: "kubik session create, exec and start accept repeatable --env KEY=VAL for non-secret variables and --secret-env KEY, which reads the value from the process environment. Secret values must never appear in argv or shell history; --secret-env KEY=VAL is rejected with a hint.",
+              },
+            ],
+          },
+        ],
+      },
+      {
         id: "preview-urls",
         title: "Preview URLs for listening ports",
         blocks: [

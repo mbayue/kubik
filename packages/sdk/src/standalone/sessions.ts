@@ -25,7 +25,20 @@ import {
 } from "../providers/adapter.js";
 import { assertSafeSandboxPath } from "../providers/archive.js";
 import { raceCreateWithDeadline } from "../providers/deadline.js";
-import { redactStreamText } from "../providers/streamRedactor.js";
+import {
+  cleanupDetachedCommandSecrets,
+  hashSessionEnvPayload,
+  parseSessionEnvPayload,
+  recoverSessionSecrets,
+  scrubKubikError,
+  wrapCommandWithEnv,
+  writeDetachedCommandSecretsToSandbox,
+  writeSessionEnvToSandbox,
+} from "../providers/sessionEnv.js";
+import {
+  createStreamRedactor,
+  redactStreamText,
+} from "../providers/streamRedactor.js";
 import {
   computeRoutePreview,
   findCapabilitiesUnsupported,
@@ -489,7 +502,31 @@ export function createStandaloneSessionsNamespace(
     stored: StoredSession,
     cmdInfo: SessionCommandInfo,
     deduplicated = false,
+    recoverSecretsEnabled = true,
   ): SessionCommandHandle {
+    /**
+     * Flushes held-back redacted output, drops the redactor state, and removes
+     * the per-command secrets file once a detached command reaches a terminal
+     * status or is killed.
+     */
+    async function finalizeCommandSecrets(
+      sandbox: SessionSandboxHandle,
+    ): Promise<void> {
+      const redaction = stored.commandRedactors.get(cmdInfo._id);
+      if (redaction) {
+        const stdoutTail = redaction.stdout.flush();
+        const stderrTail = redaction.stderr.flush();
+        if (stdoutTail) {
+          appendSessionLog(stored, "stdout", stdoutTail, cmdInfo._id);
+        }
+        if (stderrTail) {
+          appendSessionLog(stored, "stderr", stderrTail, cmdInfo._id);
+        }
+        stored.commandRedactors.delete(cmdInfo._id);
+      }
+      await cleanupDetachedCommandSecrets(sandbox, cmdInfo._id);
+    }
+
     async function pollAndReadDetail(opts?: {
       afterSeq?: number;
       signal?: AbortSignal;
@@ -500,9 +537,34 @@ export function createStandaloneSessionsNamespace(
         cmdInfo.remoteCommandRef &&
         stored.sandbox
       ) {
+        const sandbox = stored.sandbox;
+        // Lazily build cross-chunk redactors when this command carries session
+        // or per-command secrets, recovering the values from the guest files.
+        if (
+          recoverSecretsEnabled &&
+          !stored.commandRedactors.has(cmdInfo._id) &&
+          (stored.info.secretNames?.length || cmdInfo.secretNames?.length)
+        ) {
+          const recovered = await recoverSessionSecrets(sandbox, {
+            commandId: cmdInfo._id,
+            readCommandSecrets: true,
+          });
+          const extraSecrets = [
+            ...recovered,
+            ...collectStandaloneSecrets(
+              stored.byok ?? state.credentials,
+              state.env,
+            ),
+          ];
+          stored.commandRedactors.set(cmdInfo._id, {
+            stdout: createStreamRedactor({ extraSecrets }),
+            stderr: createStreamRedactor({ extraSecrets }),
+            secrets: extraSecrets,
+          });
+        }
         try {
           const poll = await raceWithAbort(
-            stored.sandbox.pollDetached(cmdInfo.remoteCommandRef, {
+            sandbox.pollDetached(cmdInfo.remoteCommandRef, {
               stdoutOffset: cmdInfo.stdoutOffset,
               stderrOffset: cmdInfo.stderrOffset,
               maxBytes: MAX_DETACHED_POLL_SLICE_BYTES,
@@ -522,11 +584,18 @@ export function createStandaloneSessionsNamespace(
               nextAfterSeq: stored.nextSeq - 1,
             };
           }
-          if (poll.stdoutChunk) {
-            appendSessionLog(stored, "stdout", poll.stdoutChunk, cmdInfo._id);
+          const redaction = stored.commandRedactors.get(cmdInfo._id);
+          const stdoutText = redaction
+            ? redaction.stdout.push(poll.stdoutChunk)
+            : poll.stdoutChunk;
+          const stderrText = redaction
+            ? redaction.stderr.push(poll.stderrChunk)
+            : poll.stderrChunk;
+          if (stdoutText) {
+            appendSessionLog(stored, "stdout", stdoutText, cmdInfo._id);
           }
-          if (poll.stderrChunk) {
-            appendSessionLog(stored, "stderr", poll.stderrChunk, cmdInfo._id);
+          if (stderrText) {
+            appendSessionLog(stored, "stderr", stderrText, cmdInfo._id);
           }
           cmdInfo.stdoutOffset = poll.nextStdoutOffset;
           cmdInfo.stderrOffset = poll.nextStderrOffset;
@@ -538,17 +607,33 @@ export function createStandaloneSessionsNamespace(
             cmdInfo.errorMessage =
               exitCode === 0 ? null : `Process exited with code ${exitCode}`;
             cmdInfo.completedAt = Date.now();
+            await finalizeCommandSecrets(sandbox);
           } else if (poll.status === "lost") {
             cmdInfo.status = "lost";
             cmdInfo.failureClass = "infra";
             cmdInfo.errorMessage = "Detached command state lost on provider";
             cmdInfo.completedAt = Date.now();
+            await finalizeCommandSecrets(sandbox);
           }
         } catch (error) {
           if (opts?.signal?.aborted || isAbortError(error)) {
             throw createAbortError();
           }
-          throw toKubikError(error);
+          // A failed poll must not lose held-back output: flush the redactor
+          // tails into the logs, then scrub the error with the same secret
+          // values before it reaches the caller (ADR-0012).
+          const redaction = stored.commandRedactors.get(cmdInfo._id);
+          if (redaction) {
+            const stdoutTail = redaction.stdout.flush();
+            const stderrTail = redaction.stderr.flush();
+            if (stdoutTail) {
+              appendSessionLog(stored, "stdout", stdoutTail, cmdInfo._id);
+            }
+            if (stderrTail) {
+              appendSessionLog(stored, "stderr", stderrTail, cmdInfo._id);
+            }
+          }
+          throw scrubKubikError(toKubikError(error), redaction?.secrets ?? []);
         }
       }
 
@@ -600,6 +685,11 @@ export function createStandaloneSessionsNamespace(
         }
         cmdInfo.status = "killed";
         cmdInfo.completedAt = Date.now();
+        if (stored.sandbox) {
+          await finalizeCommandSecrets(stored.sandbox);
+        } else {
+          stored.commandRedactors.delete(cmdInfo._id);
+        }
         return {
           commandId: cmdInfo._id,
           status: "killed",
@@ -648,7 +738,11 @@ export function createStandaloneSessionsNamespace(
     return cmdInfo;
   }
 
-  function buildSessionHandle(stored: StoredSession): SessionHandle {
+  function buildSessionHandle(
+    stored: StoredSession,
+    opts?: { recoverSecrets?: boolean },
+  ): SessionHandle {
+    const handleRecoverSecrets = opts?.recoverSecrets !== false;
     let cachedInfo: SessionInfo = { ...stored.info };
 
     const files: SessionFilesClient = {
@@ -750,6 +844,10 @@ export function createStandaloneSessionsNamespace(
       ): Promise<SessionExecResult> {
         throwIfAborted(opts.signal);
         const { sandbox } = requireReadySession(stored);
+        const envPayload = parseSessionEnvPayload(opts.env, opts.secrets);
+        if (!envPayload.ok) {
+          throw new KubikError(400, "bad_request", envPayload.message, false);
+        }
         const timeoutSeconds =
           opts.timeoutSeconds !== undefined &&
           Number.isFinite(opts.timeoutSeconds)
@@ -773,6 +871,12 @@ export function createStandaloneSessionsNamespace(
           command,
           runtime: opts.runtime ?? "bash",
           ...(opts.cwd ? { cwd: opts.cwd } : {}),
+          ...(envPayload.value.envNames.length > 0
+            ? { envNames: envPayload.value.envNames }
+            : {}),
+          ...(envPayload.value.secretNames.length > 0
+            ? { secretNames: envPayload.value.secretNames }
+            : {}),
           status: "running",
           remoteCommandRef: null,
           stdoutOffset: 0,
@@ -789,23 +893,43 @@ export function createStandaloneSessionsNamespace(
         stored.commands.push(cmdInfo);
         stored.commandIndex.set(cmdId, cmdInfo);
 
+        // Secret values for redaction: session secrets recovered from the
+        // guest, per-command secrets, and standalone provider credentials.
+        const recoverEnabled = opts.recoverSecrets ?? handleRecoverSecrets;
+        let recoveredSecrets: string[] = [];
+        if (recoverEnabled && stored.info.secretNames?.length) {
+          recoveredSecrets = await recoverSessionSecrets(sandbox);
+        }
+        const extraSecrets = [
+          ...recoveredSecrets,
+          ...Object.values(envPayload.value.secrets ?? {}),
+          ...collectStandaloneSecrets(
+            stored.byok ?? state.credentials,
+            state.env,
+          ),
+        ];
+        const loadSessionEnv = Boolean(
+          stored.info.envNames?.length || stored.info.secretNames?.length,
+        );
+        const wrappedCommand = wrapCommandWithEnv(command, {
+          loadSessionEnv,
+          env: envPayload.value.env,
+          secrets: envPayload.value.secrets,
+        });
+
         try {
-          const res = await sandbox.exec(command, {
+          const res = await sandbox.exec(wrappedCommand, {
             timeoutSeconds,
             cwd: opts.cwd,
           });
           // A single pass over each completed stream: no emit cut means no secret
           // can be split by a chunk boundary, and plain ANSI colours survive when
           // the text carries no secret.
-          const attemptSecrets = collectStandaloneSecrets(
-            stored.byok ?? state.credentials,
-            state.env,
-          );
           const stdout = redactStreamText(res.stdout, {
-            extraSecrets: attemptSecrets,
+            extraSecrets,
           });
           const stderr = redactStreamText(res.stderr, {
-            extraSecrets: attemptSecrets,
+            extraSecrets,
           });
           if (stdout) {
             appendSessionLog(stored, "stdout", stdout, cmdId);
@@ -847,9 +971,9 @@ export function createStandaloneSessionsNamespace(
             error instanceof Error ? error.message : "Session exec failed";
           cmdInfo.status = "failed";
           cmdInfo.failureClass = failureClass;
-          cmdInfo.errorMessage = message;
+          cmdInfo.errorMessage = redactStreamText(message, { extraSecrets });
           cmdInfo.completedAt = Date.now();
-          throw toKubikError(error);
+          throw scrubKubikError(toKubikError(error), extraSecrets);
         }
       },
 
@@ -858,6 +982,14 @@ export function createStandaloneSessionsNamespace(
         opts: SessionStartCommandOptions = {},
       ): Promise<SessionCommandHandle> {
         throwIfAborted(opts.signal);
+        const envPayload = parseSessionEnvPayload(opts.env, opts.secrets);
+        if (!envPayload.ok) {
+          throw new KubikError(400, "bad_request", envPayload.message, false);
+        }
+        const commandEnvHash = await hashSessionEnvPayload({
+          env: envPayload.value.env,
+          secrets: envPayload.value.secrets,
+        });
         const trimmedKey = opts.idempotencyKey?.trim();
         if (trimmedKey) {
           const existingCmdId = state.idempotency.get(
@@ -867,7 +999,21 @@ export function createStandaloneSessionsNamespace(
             ? stored.commandIndex.get(existingCmdId)
             : undefined;
           if (existingCmd) {
-            return createCommandHandle(stored, existingCmd, true);
+            const existingHash = stored.commandEnvHashes.get(existingCmd._id);
+            if ((existingHash ?? undefined) !== (commandEnvHash ?? undefined)) {
+              throw new KubikError(
+                409,
+                "idempotency_conflict",
+                `Idempotency key "${trimmedKey}" was already used with different env or secrets`,
+                false,
+              );
+            }
+            return createCommandHandle(
+              stored,
+              existingCmd,
+              true,
+              handleRecoverSecrets,
+            );
           }
         }
 
@@ -899,6 +1045,12 @@ export function createStandaloneSessionsNamespace(
           command,
           runtime: opts.runtime ?? "bash",
           ...(opts.cwd ? { cwd: opts.cwd } : {}),
+          ...(envPayload.value.envNames.length > 0
+            ? { envNames: envPayload.value.envNames }
+            : {}),
+          ...(envPayload.value.secretNames.length > 0
+            ? { secretNames: envPayload.value.secretNames }
+            : {}),
           status: "running",
           remoteCommandRef: null,
           stdoutOffset: 0,
@@ -913,9 +1065,27 @@ export function createStandaloneSessionsNamespace(
           completedAt: null,
         };
 
+        const loadSessionEnv = Boolean(
+          stored.info.envNames?.length || stored.info.secretNames?.length,
+        );
+        const wrappedCommand = wrapCommandWithEnv(command, {
+          loadSessionEnv,
+          env: envPayload.value.env,
+          secrets: envPayload.value.secrets,
+        });
+
         const activeSandbox = sandbox;
         try {
-          const launched = await activeSandbox.startDetached(command, {
+          // Persist per-command secrets before starting so later polls can
+          // recover the values in memory for stream redaction.
+          if (envPayload.value.secrets) {
+            await writeDetachedCommandSecretsToSandbox(
+              activeSandbox,
+              cmdId,
+              envPayload.value.secrets,
+            );
+          }
+          const launched = await activeSandbox.startDetached(wrappedCommand, {
             cwd: opts.cwd,
             cmdId,
           });
@@ -927,6 +1097,7 @@ export function createStandaloneSessionsNamespace(
             await activeSandbox
               .killDetached(launched.remoteCommandRef)
               .catch(() => {});
+            await cleanupDetachedCommandSecrets(activeSandbox, cmdId);
             if (opts.signal?.aborted) {
               throw createAbortError();
             }
@@ -942,15 +1113,29 @@ export function createStandaloneSessionsNamespace(
           if (opts.signal?.aborted || isAbortError(error)) {
             throw createAbortError();
           }
-          throw toKubikError(error);
+          if (envPayload.value.secretNames.length > 0) {
+            await cleanupDetachedCommandSecrets(activeSandbox, cmdId);
+          }
+          throw scrubKubikError(
+            toKubikError(error),
+            Object.values(envPayload.value.secrets ?? {}),
+          );
         }
 
         stored.commands.push(cmdInfo);
         stored.commandIndex.set(cmdId, cmdInfo);
+        if (commandEnvHash !== undefined) {
+          stored.commandEnvHashes.set(cmdId, commandEnvHash);
+        }
         if (trimmedKey) {
           state.idempotency.set(`cmd:${stored.info._id}:${trimmedKey}`, cmdId);
         }
-        return createCommandHandle(stored, cmdInfo, false);
+        return createCommandHandle(
+          stored,
+          cmdInfo,
+          false,
+          handleRecoverSecrets,
+        );
       },
 
       async getCommand(
@@ -959,7 +1144,12 @@ export function createStandaloneSessionsNamespace(
       ): Promise<SessionCommandDetail> {
         throwIfAborted(opts?.signal);
         const cmdInfo = requireStoredCommand(stored, commandId);
-        return await createCommandHandle(stored, cmdInfo).get(opts);
+        return await createCommandHandle(
+          stored,
+          cmdInfo,
+          false,
+          handleRecoverSecrets,
+        ).get(opts);
       },
 
       async waitCommand(
@@ -968,7 +1158,12 @@ export function createStandaloneSessionsNamespace(
       ): Promise<SessionCommandDetail> {
         throwIfAborted(opts?.signal);
         const cmdInfo = requireStoredCommand(stored, commandId);
-        return await createCommandHandle(stored, cmdInfo).wait(opts);
+        return await createCommandHandle(
+          stored,
+          cmdInfo,
+          false,
+          handleRecoverSecrets,
+        ).wait(opts);
       },
 
       async killCommand(
@@ -977,7 +1172,12 @@ export function createStandaloneSessionsNamespace(
       ): Promise<SessionCommandKillResult> {
         throwIfAborted(opts?.signal);
         const cmdInfo = requireStoredCommand(stored, commandId);
-        return await createCommandHandle(stored, cmdInfo).kill(opts);
+        return await createCommandHandle(
+          stored,
+          cmdInfo,
+          false,
+          handleRecoverSecrets,
+        ).kill(opts);
       },
 
       files,
@@ -1181,6 +1381,14 @@ export function createStandaloneSessionsNamespace(
           throw new KubikError(400, "bad_request", parsedImage.message, false);
         }
       }
+      const envPayload = parseSessionEnvPayload(opts.env, opts.secrets);
+      if (!envPayload.ok) {
+        throw new KubikError(400, "bad_request", envPayload.message, false);
+      }
+      const envHash = await hashSessionEnvPayload({
+        env: envPayload.value.env,
+        secrets: envPayload.value.secrets,
+      });
       const trimmedKey = opts.idempotencyKey?.trim();
       if (trimmedKey) {
         const existingId = state.idempotency.get(`session:${trimmedKey}`);
@@ -1212,7 +1420,17 @@ export function createStandaloneSessionsNamespace(
               false,
             );
           }
-          return buildSessionHandle(existing);
+          if ((existing.envHash ?? undefined) !== (envHash ?? undefined)) {
+            throw new KubikError(
+              409,
+              "idempotency_conflict",
+              `Idempotency key "${trimmedKey}" was already used with different env or secrets`,
+              false,
+            );
+          }
+          return buildSessionHandle(existing, {
+            recoverSecrets: opts.recoverSecrets,
+          });
         }
       }
 
@@ -1320,6 +1538,12 @@ export function createStandaloneSessionsNamespace(
             ? { require: normalizeRequire(require) }
             : {}),
           ...(opts.image ? { image: opts.image } : {}),
+          ...(envPayload.value.envNames.length > 0
+            ? { envNames: envPayload.value.envNames }
+            : {}),
+          ...(envPayload.value.secretNames.length > 0
+            ? { secretNames: envPayload.value.secretNames }
+            : {}),
           status: "booting",
           policyUsed: opts.provider
             ? `pinned:${opts.provider}`
@@ -1351,6 +1575,9 @@ export function createStandaloneSessionsNamespace(
         sandbox: null,
         reapTimer: null,
         inFlightClose: null,
+        ...(envHash !== undefined ? { envHash } : {}),
+        commandEnvHashes: new Map(),
+        commandRedactors: new Map(),
       };
 
       let lastFailure: KubikError | null = null;
@@ -1449,6 +1676,37 @@ export function createStandaloneSessionsNamespace(
               await verifyImageSessionTools({ handle: sandbox, providerId });
             }
 
+            if (
+              envPayload.value.envNames.length > 0 ||
+              envPayload.value.secretNames.length > 0
+            ) {
+              try {
+                await writeSessionEnvToSandbox(sandbox, envPayload.value);
+              } catch (error) {
+                // Tear the sandbox down and fail the boot attempt; the boot
+                // loop classifies this as infra and can fail over.
+                await sandbox.kill().catch(() => {});
+                await sandbox.dispose?.().catch(() => {});
+                const secretValues = Object.values(
+                  envPayload.value.secrets ?? {},
+                );
+                if (error instanceof Error && secretValues.length > 0) {
+                  const scrubbed = redactStreamText(error.message, {
+                    extraSecrets: secretValues,
+                  });
+                  if (scrubbed !== error.message) {
+                    throw new ProviderAdapterError(
+                      providerId,
+                      "infra",
+                      scrubbed,
+                      500,
+                    );
+                  }
+                }
+                throw error;
+              }
+            }
+
             const readyAt = Date.now();
             const bootMs = Math.max(1, readyAt - bootStartedAt);
             const lease: SandboxLeaseInfo = {
@@ -1489,7 +1747,9 @@ export function createStandaloneSessionsNamespace(
               "system",
               `Session ready on ${adapter.descriptor.name}`,
             );
-            return buildSessionHandle(stored);
+            return buildSessionHandle(stored, {
+              recoverSecrets: opts.recoverSecrets,
+            });
           } catch (error) {
             if (
               bootController.signal.aborted ||
@@ -1565,7 +1825,9 @@ export function createStandaloneSessionsNamespace(
     ): Promise<SessionHandle> {
       throwIfAborted(opts?.signal);
       const stored = requireStoredSession(sessionId);
-      return buildSessionHandle(stored);
+      return buildSessionHandle(stored, {
+        recoverSecrets: opts?.recoverSecrets,
+      });
     },
 
     async list(opts?: {

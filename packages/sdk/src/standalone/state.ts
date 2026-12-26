@@ -10,6 +10,7 @@ import {
   type SessionSandboxHandle,
 } from "../providers/adapter.js";
 import { getDefaultProcessEnv, type ProviderEnv } from "../providers/env.js";
+import type { StreamRedactor } from "../providers/streamRedactor.js";
 import {
   parseRequiredCapabilities,
   resolveProviderCapabilities,
@@ -183,6 +184,17 @@ export interface StoredRace {
   race: RaceInfo;
 }
 
+/**
+ * Cross-chunk redactors for one detached command's output streams. Held in a
+ * side map so secret-derived state never reaches stored command records.
+ */
+export interface StoredCommandRedaction {
+  stdout: StreamRedactor;
+  stderr: StreamRedactor;
+  /** Secret values the redactors scrub, reused for poll error scrubbing. */
+  secrets: readonly string[];
+}
+
 export interface StoredSession {
   info: SessionInfo;
   commands: SessionCommandInfo[];
@@ -195,6 +207,12 @@ export interface StoredSession {
   sandbox: SessionSandboxHandle | null;
   reapTimer: ReturnType<typeof setTimeout> | null;
   inFlightClose: Promise<SessionCloseResult> | null;
+  /** SHA-256 of the canonical session env/secrets payload, for idempotency replays. */
+  envHash?: string;
+  /** Per-command env payload hashes keyed by command id, for idempotency replays. */
+  commandEnvHashes: Map<string, string>;
+  /** Per-command stream redactors keyed by command id, created lazily at poll time. */
+  commandRedactors: Map<string, StoredCommandRedaction>;
 }
 
 export interface StandaloneState {

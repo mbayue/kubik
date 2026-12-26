@@ -1,6 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import { assertCleanSdkDist } from "./sdkDistCheck.js";
+import {
+  assertCleanSdkDist,
+  assertSdkSubpathIsolation,
+} from "./sdkDistCheck.js";
 
 const distDir = path.resolve(import.meta.dirname, "../dist");
 const assetsDir = path.join(distDir, "assets");
@@ -198,31 +201,10 @@ const sdkDistDir = path.resolve(import.meta.dirname, "../packages/sdk/dist");
 let sdkSummary = "";
 if (fs.existsSync(sdkDistDir)) {
   assertCleanSdkDist(sdkDistDir);
+  assertSdkSubpathIsolation(sdkDistDir);
 
   const remoteEntry = path.join(sdkDistDir, "remote.js");
   const standaloneEntry = path.join(sdkDistDir, "standalone/index.js");
-  if (!fs.existsSync(remoteEntry) || !fs.existsSync(standaloneEntry)) {
-    throw new Error(
-      "Missing built @kubik-dev/sdk subpath bundles (remote.js / standalone/index.js)",
-    );
-  }
-
-  const remoteCode = fs.readFileSync(remoteEntry, "utf8");
-  for (const forbidden of ["./standalone/", "./providers/", "./routing/"]) {
-    if (remoteCode.includes(forbidden)) {
-      throw new Error(
-        `SDK subpath regression: packages/sdk/dist/remote.js imports "${forbidden}"`,
-      );
-    }
-  }
-
-  const standaloneCode = fs.readFileSync(standaloneEntry, "utf8");
-  if (standaloneCode.includes("../transport.js")) {
-    throw new Error(
-      'SDK subpath regression: packages/sdk/dist/standalone/index.js imports "../transport.js"',
-    );
-  }
-
   const remoteKiB = (fs.statSync(remoteEntry).size / 1024).toFixed(2);
   const standaloneKiB = (fs.statSync(standaloneEntry).size / 1024).toFixed(2);
   sdkSummary = `, remote.js (${remoteKiB} KiB), standalone/index.js (${standaloneKiB} KiB), 0 .ts specifiers`;

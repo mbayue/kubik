@@ -75,6 +75,22 @@ export const ResponseFormatSchema = z
     "Output format: 'markdown' (concise human-readable text) or 'json' (machine-readable structured data)",
   );
 
+/** Shared optional non-secret environment variables for Session payloads. */
+export const SessionEnvSchema = z
+  .record(z.string(), z.string())
+  .optional()
+  .describe(
+    'Optional non-secret environment variables as a name to value map (for example {"NODE_ENV":"production"}). Validated before any call; values are never persisted server side, and the variable names are echoed back on the Session or Session Command.',
+  );
+
+/** Shared optional secret environment variables for Session payloads. */
+export const SessionSecretsSchema = z
+  .record(z.string(), z.string())
+  .optional()
+  .describe(
+    'Optional secret environment variables as a name to value map (for example {"OPENAI_API_KEY":"..."}). Values are never persisted server side, are written only inside the sandbox, are redacted from tool output and streamed logs, and only the names are echoed back.',
+  );
+
 /** Safe sandbox file path rejecting NUL bytes and `..` traversal segments. */
 export const SandboxPathSchema = z
   .string()

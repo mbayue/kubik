@@ -145,7 +145,6 @@ export {
   DEFAULT_SESSION_WAIT_TIMEOUT_MS,
   DEFAULT_WAIT_TIMEOUT_MS,
 };
-
 export type { KubikClient };
 
 /** Creates a lightweight zero-dependency HTTPS client backed by Kubik's Convex control plane. */

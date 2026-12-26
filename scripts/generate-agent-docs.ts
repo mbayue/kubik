@@ -223,6 +223,24 @@ function buildSchemas(): Json {
       description:
         "Capabilities every routed Provider must offer. Unknown values return 400 bad_request; no qualifying Provider returns 422 capabilities_unsupported.",
     },
+    EnvVars: {
+      type: "object",
+      additionalProperties: { type: "string" },
+      description:
+        "Environment variable map. Names must match /^[A-Za-z_][A-Za-z0-9_]*$/; reserved names (LD_PRELOAD, BASH_ENV, ENV, IFS, DYLD_*, KUBIK_* and others) are rejected; values must be NUL-free strings. Combined env + secrets payload is capped at 64 variables and 65,536 UTF-8 bytes; violations return 400 bad_request naming only the variable, never a value.",
+    },
+    EnvNames: {
+      type: "array",
+      items: { type: "string" },
+      description:
+        "Sorted names of the non-secret environment variables set on this resource. Values are never persisted or returned.",
+    },
+    SecretNames: {
+      type: "array",
+      items: { type: "string" },
+      description:
+        "Sorted names of the secret environment variables set on this resource. Values are never persisted or returned.",
+    },
     Error: {
       type: "object",
       required: ["error"],
@@ -560,20 +578,47 @@ function buildSchemas(): Json {
         require: ref("Require"),
         ttlSeconds: { type: "number", exclusiveMinimum: 0 },
         visibility: ref("Visibility"),
+        env: ref("EnvVars"),
+        secrets: ref("EnvVars"),
       },
     },
+    SessionInfo: looseObject(
+      "A stateful Session. Exposes envNames and secretNames (sorted variable name arrays) but never secret values; an internal envHash used for idempotency replay comparison is stripped from all public responses.",
+      {
+        _id: { type: "string" },
+        status: { type: "string" },
+        providerId: ref("ProviderId"),
+        size: ref("SandboxSize"),
+        image: { type: "string" },
+        ttlSeconds: { type: "number" },
+        envNames: ref("EnvNames"),
+        secretNames: ref("SecretNames"),
+      },
+    ),
+    SessionCommandInfo: looseObject(
+      "A Session Command. Exposes envNames and secretNames (sorted variable name arrays) but never secret values.",
+      {
+        _id: { type: "string" },
+        sessionId: { type: "string" },
+        commandNumber: { type: "number" },
+        status: { type: "string" },
+        exitCode: { oneOf: [{ type: "number" }, { type: "null" }] },
+        envNames: ref("EnvNames"),
+        secretNames: ref("SecretNames"),
+      },
+    ),
     SessionDetail: looseObject(
       "Session record with Session Commands, Sandbox Leases and ordered logs.",
       {
-        session: { type: "object", additionalProperties: true },
-        commands: { type: "array", items: { type: "object" } },
+        session: ref("SessionInfo"),
+        commands: { type: "array", items: ref("SessionCommandInfo") },
         logs: { type: "array", items: { type: "object" } },
         leases: { type: "array", items: { type: "object" } },
         nextAfterSeq: { type: "number" },
       },
     ),
     SessionList: looseObject("The caller's Sessions.", {
-      sessions: { type: "array", items: { type: "object" } },
+      sessions: { type: "array", items: ref("SessionInfo") },
     }),
     RenewRequest: {
       type: "object",
@@ -620,6 +665,8 @@ function buildSchemas(): Json {
           type: "number",
           description: "Foreground limit, at most 300 seconds.",
         },
+        env: ref("EnvVars"),
+        secrets: ref("EnvVars"),
       },
     },
     ExecResult: looseObject(
@@ -632,6 +679,8 @@ function buildSchemas(): Json {
         command: { type: "string", minLength: 1 },
         runtime: ref("Runtime"),
         cwd: { type: "string" },
+        env: ref("EnvVars"),
+        secrets: ref("EnvVars"),
       },
     },
     SessionCommandStarted: {
@@ -646,6 +695,11 @@ function buildSchemas(): Json {
     },
     CommandDetail: looseObject(
       "Detached Session Command with status, exit code and incremental output.",
+      {
+        command: ref("SessionCommandInfo"),
+        logs: { type: "array", items: { type: "object" } },
+        nextAfterSeq: { type: "number" },
+      },
     ),
   };
 }

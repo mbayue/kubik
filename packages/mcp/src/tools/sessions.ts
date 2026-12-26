@@ -1,11 +1,16 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
   createAbortError,
+  KubikError,
   type KubikClient,
   type SessionByokCredentials,
   type SessionDetail,
   type SessionHandle,
 } from "@kubik-dev/sdk/remote";
+import {
+  type EnvRecord,
+  parseSessionEnvPayload,
+} from "@kubik-dev/sdk/providers/sessionEnv";
 import * as z from "zod/v4";
 import { MAX_INLINE_FILE_WRITE_BYTES } from "../constants.js";
 import { redactSensitiveText } from "../redact.js";
@@ -24,6 +29,7 @@ import {
   formatSessionPreviewResult,
   formatSessionRenewMarkdown,
   paginateAndBoundList,
+  type SessionEnvNames,
 } from "../formatting.js";
 import { createProgressReporter } from "../progress.js";
 import {
@@ -36,6 +42,8 @@ import {
   SandboxPathSchema,
   RequireSchema,
   SandboxSizeSchema,
+  SessionEnvSchema,
+  SessionSecretsSchema,
   VisibilitySchema,
 } from "../schemas.js";
 
@@ -44,6 +52,52 @@ export interface SessionToolDeps {
   client: KubikClient;
   remoteByok?: SessionByokCredentials;
   knownSecrets?: readonly string[];
+}
+
+/**
+ * Extends the server-wide redaction list with the secret values a caller passed
+ * to this tool call, so no secret can echo back through output, progress
+ * updates, or error text.
+ */
+function withSessionSecrets(
+  knownSecrets: readonly string[] | undefined,
+  secrets: EnvRecord | undefined,
+): readonly string[] | undefined {
+  if (secrets === undefined) {
+    return knownSecrets;
+  }
+  const values = Object.values(secrets);
+  if (values.length === 0) {
+    return knownSecrets;
+  }
+  return [...(knownSecrets ?? []), ...values];
+}
+
+/**
+ * Validates `env` and `secrets` before any SDK call. Mirrors the Remote,
+ * Standalone, and HTTP rules: name syntax, reserved names, overlap, and the
+ * variable count and byte limits. Messages name variables only, never values.
+ */
+function resolveSessionEnvPayload(
+  env: EnvRecord | undefined,
+  secrets: EnvRecord | undefined,
+): { env?: EnvRecord; secrets?: EnvRecord; names: SessionEnvNames } {
+  const parsed = parseSessionEnvPayload(env, secrets);
+  if (!parsed.ok) {
+    throw new KubikError(400, "bad_request", parsed.message, false);
+  }
+  return {
+    ...(parsed.value.env ? { env: parsed.value.env } : {}),
+    ...(parsed.value.secrets ? { secrets: parsed.value.secrets } : {}),
+    names: {
+      ...(parsed.value.envNames.length > 0
+        ? { envNames: parsed.value.envNames }
+        : {}),
+      ...(parsed.value.secretNames.length > 0
+        ? { secretNames: parsed.value.secretNames }
+        : {}),
+    },
+  };
 }
 
 function decodeInlinePayload(
@@ -92,7 +146,9 @@ export function registerSessionTools(
       title: "Create Stateful Kubik Session",
       description: `Provision a long-lived stateful sandbox Session backed by a single Sandbox Lease across multiple commands and file operations until closed, killed, or TTL-reaped.
 
-Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portable across Providers such as InstaBox. Close the Session with kubik_close_session when finished.`,
+Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portable across Providers such as InstaBox. Close the Session with kubik_close_session when finished.
+
+Pass env for non-secret variables and secrets for credentials. Secret values are never persisted, are redacted from logs and tool output, and only their names come back on the Session.`,
       inputSchema: z.strictObject({
         provider: ProviderIdSchema.optional().describe(
           "Optional pinned Provider instead of Routing Policy selection",
@@ -124,6 +180,8 @@ Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portabl
         visibility: VisibilitySchema.optional().describe(
           "Optional Session visibility ('private' default or 'public')",
         ),
+        env: SessionEnvSchema,
+        secrets: SessionSecretsSchema,
         idempotency_key: IdempotencyKeySchema,
         response_format: ResponseFormatSchema,
       }),
@@ -134,8 +192,10 @@ Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portabl
         openWorldHint: true,
       },
     },
-    async (args, ctx) =>
-      executeTool(deps.knownSecrets, async () => {
+    async (args, ctx) => {
+      const toolSecrets = withSessionSecrets(deps.knownSecrets, args.secrets);
+      return await executeTool(toolSecrets, async () => {
+        const envPayload = resolveSessionEnvPayload(args.env, args.secrets);
         const session = await deps.client.sessions.create({
           ...(args.provider !== undefined ? { provider: args.provider } : {}),
           ...(args.policy !== undefined ? { policy: args.policy } : {}),
@@ -148,6 +208,8 @@ Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portabl
           ...(args.visibility !== undefined
             ? { visibility: args.visibility }
             : {}),
+          ...(envPayload.env ? { env: envPayload.env } : {}),
+          ...(envPayload.secrets ? { secrets: envPayload.secrets } : {}),
           ...(args.idempotency_key !== undefined
             ? { idempotencyKey: args.idempotency_key }
             : {}),
@@ -177,9 +239,10 @@ Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portabl
         return formatSessionDetailResult(
           detail,
           args.response_format,
-          deps.knownSecrets,
+          toolSecrets,
         );
-      }),
+      });
+    },
   );
 
   server.registerTool(
@@ -409,7 +472,9 @@ Write workspace files under /tmp/... (e.g. /tmp/app) so workflows remain portabl
       title: "Execute Foreground Session Command",
       description: `Run a bounded foreground command (up to 300 seconds) inside an active ready Session and return exit code, stdout, and stderr directly.
 
-For long-running (>300s) processes, dev servers, or background builds, use kubik_start_session_command instead.`,
+For long-running (>300s) processes, dev servers, or background builds, use kubik_start_session_command instead.
+
+Pass env for non-secret variables and secrets for credentials scoped to this command only. Secret values are never persisted and are redacted from the returned output.`,
       inputSchema: z.strictObject({
         session_id: z.string().min(1).describe("Active ready Session ID"),
         command: z.string().min(1).describe("Command to run synchronously"),
@@ -428,6 +493,8 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
           .max(300)
           .optional()
           .describe("Foreground timeout in seconds (1..300)"),
+        env: SessionEnvSchema,
+        secrets: SessionSecretsSchema,
         response_format: ResponseFormatSchema,
       }),
       annotations: {
@@ -438,10 +505,21 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
       },
     },
     async (
-      { session_id, command, runtime, cwd, timeout_seconds, response_format },
+      {
+        session_id,
+        command,
+        runtime,
+        cwd,
+        timeout_seconds,
+        env,
+        secrets,
+        response_format,
+      },
       ctx,
-    ) =>
-      executeTool(deps.knownSecrets, async () => {
+    ) => {
+      const toolSecrets = withSessionSecrets(deps.knownSecrets, secrets);
+      return await executeTool(toolSecrets, async () => {
+        const envPayload = resolveSessionEnvPayload(env, secrets);
         const session = await attachSession(
           deps,
           session_id,
@@ -453,15 +531,19 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
           ...(timeout_seconds !== undefined
             ? { timeoutSeconds: timeout_seconds }
             : {}),
+          ...(envPayload.env ? { env: envPayload.env } : {}),
+          ...(envPayload.secrets ? { secrets: envPayload.secrets } : {}),
           signal: ctx.mcpReq.signal,
         });
         return formatSessionExecResult(
           session_id,
           result,
           response_format,
-          deps.knownSecrets,
+          toolSecrets,
+          envPayload.names,
         );
-      }),
+      });
+    },
   );
 
   server.registerTool(
@@ -469,7 +551,7 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
     {
       title: "Start Detached Session Command",
       description:
-        "Launch a detached background Session Command (supports 1h+ builds, test suites, and servers; max 4 concurrent active commands per Session). Returns immediately with commandId; poll or await completion via kubik_get_session_command.",
+        "Launch a detached background Session Command (supports 1h+ builds, test suites, and servers; max 4 concurrent active commands per Session). Returns immediately with commandId; poll or await completion via kubik_get_session_command. Pass env for non-secret variables and secrets for credentials scoped to this command only; secret values are never persisted and are redacted from streamed and stored logs.",
       inputSchema: z.strictObject({
         session_id: z.string().min(1).describe("Active ready Session ID"),
         command: z
@@ -484,6 +566,8 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
           .describe(
             "Optional working directory inside the sandbox (prefer /tmp/...)",
           ),
+        env: SessionEnvSchema,
+        secrets: SessionSecretsSchema,
         idempotency_key: IdempotencyKeySchema,
         response_format: ResponseFormatSchema,
       }),
@@ -495,10 +579,21 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
       },
     },
     async (
-      { session_id, command, runtime, cwd, idempotency_key, response_format },
+      {
+        session_id,
+        command,
+        runtime,
+        cwd,
+        env,
+        secrets,
+        idempotency_key,
+        response_format,
+      },
       ctx,
-    ) =>
-      executeTool(deps.knownSecrets, async () => {
+    ) => {
+      const toolSecrets = withSessionSecrets(deps.knownSecrets, secrets);
+      return await executeTool(toolSecrets, async () => {
+        const envPayload = resolveSessionEnvPayload(env, secrets);
         const session = await attachSession(
           deps,
           session_id,
@@ -507,6 +602,8 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
         const handle = await session.startCommand(command, {
           ...(runtime !== undefined ? { runtime } : {}),
           ...(cwd !== undefined ? { cwd } : {}),
+          ...(envPayload.env ? { env: envPayload.env } : {}),
+          ...(envPayload.secrets ? { secrets: envPayload.secrets } : {}),
           ...(idempotency_key !== undefined
             ? { idempotencyKey: idempotency_key }
             : {}),
@@ -520,11 +617,17 @@ For long-running (>300s) processes, dev servers, or background builds, use kubik
         };
         return buildToolResponse(
           response_format,
-          { sessionId: handle.sessionId, ...started },
-          (safe) => formatSessionCommandStartedMarkdown(safe.sessionId, safe),
-          deps.knownSecrets,
+          { sessionId: handle.sessionId, ...started, ...envPayload.names },
+          (safe) =>
+            formatSessionCommandStartedMarkdown(
+              safe.sessionId,
+              safe,
+              envPayload.names,
+            ),
+          toolSecrets,
         );
-      }),
+      });
+    },
   );
 
   server.registerTool(

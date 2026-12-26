@@ -2,6 +2,12 @@
 
 All notable changes to `@kubik-dev/mcp` (`kubik-mcp-server`) are documented in this file.
 
+## Unreleased
+
+### Added
+
+- **Session env & secrets:** `kubik_create_session`, `kubik_exec_session` and `kubik_start_session_command` accept optional `env` and `secrets` objects. Secret values are never persisted (only `envNames`/`secretNames` come back) and are added to the redaction list for the duration of the tool call so they cannot leak through output, progress notifications, or error logs. Shared validation with the SDK: name regex, reserved names, NUL-free values, no overlap, 64 variables / 64 KiB cap. See ADR-0012.
+
 ## 0.4.1 - 2026-12-26
 
 ### Changed

@@ -311,7 +311,7 @@ npx cf deploy
               [
                 "Sessions & Commands (10)",
                 "kubik_create_session, kubik_list_sessions, kubik_get_session, kubik_get_session_preview, kubik_renew_session_ttl, kubik_close_session, kubik_exec_session, kubik_start_session_command, kubik_get_session_command, kubik_kill_session_command",
-                "Stateful Sessions with optional size, Preview URLs, <= 300s foreground exec, detached Session Commands, TTL renewal (default max 14400s, hard ceiling 86400s), and settlement",
+                "Stateful Sessions with optional size, Preview URLs, <= 300s foreground exec, detached Session Commands, TTL renewal (default max 14400s, hard ceiling 86400s), settlement, and optional env/secrets injection (names only are persisted)",
               ],
               [
                 "Inline Files (2)",
@@ -330,6 +330,10 @@ npx cf deploy
               {
                 label: "Required capabilities",
                 text: "kubik_create_run, kubik_create_race, kubik_create_session and kubik_plan accept an optional require array of capabilities (ports, pause, background, gpu, fault-injection, custom-image). Providers missing any are skipped; if none qualify the tool reports Capabilities unsupported with the capabilities each Provider offers. Call kubik_plan first to see why each Provider was eligible or skipped.",
+              },
+              {
+                label: "Session env & secrets",
+                text: "kubik_create_session, kubik_exec_session and kubik_start_session_command accept optional env and secrets objects mapping variable names to string values. Names must match /^[A-Za-z_][A-Za-z0-9_]*$/, reserved names (LD_PRELOAD, BASH_ENV, ENV, IFS, DYLD_*, KUBIK_* and others) are rejected, values must be NUL-free strings, env and secrets keys must not overlap, and the combined payload is capped at 64 variables and 65,536 UTF-8 bytes. Secret values are never persisted or echoed back: only envNames and secretNames come back on the Session and Command, and secret values passed to a tool call are added to the redaction list so they cannot leak through output, progress notifications, or error logs.",
               },
               {
                 label: "Preview URLs",

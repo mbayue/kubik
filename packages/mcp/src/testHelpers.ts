@@ -304,9 +304,68 @@ function mockProviderName(providerId: string): string {
   return PROVIDER_CATALOG.find((d) => d.id === providerId)?.name ?? providerId;
 }
 
+/**
+ * Sorted names-only view of an `env` / `secrets` payload, matching what the real
+ * server persists and echoes back on a Session or Session Command.
+ */
+function sessionEnvNames(
+  env?: Record<string, string>,
+  secrets?: Record<string, string>,
+): { envNames?: string[]; secretNames?: string[] } {
+  const envNames = Object.keys(env ?? {}).sort();
+  const secretNames = Object.keys(secrets ?? {}).sort();
+  return {
+    ...(envNames.length > 0 ? { envNames } : {}),
+    ...(secretNames.length > 0 ? { secretNames } : {}),
+  };
+}
+
+/** Canonical `env` + `secrets` signature used to detect idempotency conflicts. */
+function sessionEnvSignature(opts?: {
+  env?: Record<string, string>;
+  secrets?: Record<string, string>;
+}): string {
+  const sorted = (
+    record: Record<string, string> | undefined,
+  ): Array<[string, string]> =>
+    Object.entries(record ?? {}).sort(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0,
+    );
+  return JSON.stringify([sorted(opts?.env), sorted(opts?.secrets)]);
+}
+
 export function makeMockKubikClient(
   overrides: MockKubikOverrides = {},
 ): KubikClient {
+  // Mirrors server replay semantics: the same idempotency key with a different
+  // env or secrets payload is a 409 instead of silently reusing the Session.
+  const createReplays = new Map<string, string>();
+  const commandReplays = new Map<string, string>();
+
+  const assertReplayMatches = (
+    replays: Map<string, string>,
+    idempotencyKey: string | undefined,
+    signature: string,
+    scope: string,
+  ): void => {
+    if (idempotencyKey === undefined) {
+      return;
+    }
+    const seen = replays.get(idempotencyKey);
+    if (seen === undefined) {
+      replays.set(idempotencyKey, signature);
+      return;
+    }
+    if (seen !== signature) {
+      throw new KubikError(
+        409,
+        "idempotency_conflict",
+        `Idempotency key "${idempotencyKey}" was already used with different ${scope}`,
+        false,
+      );
+    }
+  };
+
   const buildSessionHandle = (detail: SessionDetail): SessionHandle => {
     const id = detail.session._id;
     let currentInfo: SessionInfo = { ...detail.session };
@@ -354,6 +413,12 @@ export function makeMockKubikClient(
         };
       },
       startCommand: async (command, opts) => {
+        assertReplayMatches(
+          commandReplays,
+          opts?.idempotencyKey,
+          sessionEnvSignature(opts),
+          "env or secrets",
+        );
         if (overrides.sessionStartCommand) {
           return await overrides.sessionStartCommand(id, command, opts);
         }
@@ -368,6 +433,7 @@ export function makeMockKubikClient(
           command,
           runtime: opts?.runtime ?? "bash",
           ...(opts?.cwd ? { cwd: opts.cwd } : {}),
+          ...sessionEnvNames(opts?.env, opts?.secrets),
           status: "running",
           remoteCommandRef: `remote_${commandId}`,
           stdoutOffset: 0,
@@ -729,9 +795,19 @@ export function makeMockKubikClient(
           },
     sessions: {
       create: async (opts) => {
+        assertReplayMatches(
+          createReplays,
+          opts?.idempotencyKey,
+          sessionEnvSignature(opts),
+          "env or secrets",
+        );
         const detail = overrides.sessionCreate
           ? await overrides.sessionCreate(opts)
-          : makeSessionDetail();
+          : makeSessionDetail({
+              session: makeSessionInfo(
+                sessionEnvNames(opts?.env, opts?.secrets),
+              ),
+            });
         return buildSessionHandle(detail);
       },
       get: async (sessionId, opts) =>

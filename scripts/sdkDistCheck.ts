@@ -14,10 +14,10 @@ function collectDistFiles(dir: string): string[] {
   return out;
 }
 
-/** Ensures built SDK output contains zero leaked test artifacts and zero relative `.ts` specifiers. */
-export function assertCleanSdkDist(sdkDistDir: string): void {
-  for (const distFile of collectDistFiles(sdkDistDir)) {
-    const rel = path.relative(sdkDistDir, distFile).replace(/\\/g, "/");
+/** Ensures a built workspace package `dist/` contains zero leaked test artifacts and zero relative `.ts` specifiers. */
+export function assertCleanSdkDist(distDir: string): void {
+  for (const distFile of collectDistFiles(distDir)) {
+    const rel = path.relative(distDir, distFile).replace(/\\/g, "/");
     if (/\.test\.|testHelpers/.test(rel)) {
       throw new Error(
         `SDK build regression: test artifact leaked into dist/${rel}`,
@@ -35,5 +35,36 @@ export function assertCleanSdkDist(sdkDistDir: string): void {
         );
       }
     }
+  }
+}
+
+/**
+ * Ensures `@kubik-dev/sdk` subpath boundaries remain intact (`remote.js` never
+ * pulls in `./standalone/`, `./providers/`, or `./routing/`;
+ * `standalone/index.js` never pulls in `../transport.js`).
+ */
+export function assertSdkSubpathIsolation(sdkDistDir: string): void {
+  const remoteEntry = path.join(sdkDistDir, "remote.js");
+  const standaloneEntry = path.join(sdkDistDir, "standalone/index.js");
+  if (!fs.existsSync(remoteEntry) || !fs.existsSync(standaloneEntry)) {
+    throw new Error(
+      "Missing built @kubik-dev/sdk subpath bundles (remote.js / standalone/index.js)",
+    );
+  }
+
+  const remoteCode = fs.readFileSync(remoteEntry, "utf8");
+  for (const forbidden of ["./standalone/", "./providers/", "./routing/"]) {
+    if (remoteCode.includes(forbidden)) {
+      throw new Error(
+        `SDK subpath regression: packages/sdk/dist/remote.js imports "${forbidden}"`,
+      );
+    }
+  }
+
+  const standaloneCode = fs.readFileSync(standaloneEntry, "utf8");
+  if (standaloneCode.includes("../transport.js")) {
+    throw new Error(
+      'SDK subpath regression: packages/sdk/dist/standalone/index.js imports "../transport.js"',
+    );
   }
 }

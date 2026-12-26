@@ -697,6 +697,32 @@ describe("repoGuardrails", () => {
       ).toBe(reference.literal);
     }
   });
+  it("never passes env or secrets into ctx.scheduler.runAfter for pollSessionCommand", () => {
+    const runnerSrc = readRepoFile("convex/sessionRunner.ts");
+    // Find every ctx.scheduler.runAfter call that targets pollSessionCommand
+    // and assert its args object carries only identifiers, never env/secrets.
+    const runAfterCalls = Array.from(
+      runnerSrc.matchAll(
+        /ctx\.scheduler\.runAfter\(\s*[\w.]+,\s*internal\.sessionRunner\.pollSessionCommand,\s*\{([^}]*)\}/g,
+      ),
+    );
+    expect(
+      runAfterCalls.length,
+      "expected at least one pollSessionCommand runAfter call",
+    ).toBeGreaterThan(0);
+    for (const call of runAfterCalls) {
+      const argsBody = call[1];
+      expect(
+        argsBody,
+        "pollSessionCommand scheduled args must not contain env",
+      ).not.toMatch(/\benv\b/);
+      expect(
+        argsBody,
+        "pollSessionCommand scheduled args must not contain secrets",
+      ).not.toMatch(/\bsecrets\b/);
+    }
+  });
+
   it("keeps Preview token redaction patterns in every telemetry and HTTP helper", () => {
     const sources = [
       "convex/providers/sentry.ts",
@@ -1083,6 +1109,61 @@ describe("repoGuardrails", () => {
         ).toContain("429");
       }
     });
+    it("documents env/secrets on Session endpoints and envNames/secretNames on Session and Command schemas in OpenAPI", () => {
+      const doc = JSON.parse(readRepoFile("public/openapi.json")) as {
+        paths: Record<
+          string,
+          Record<
+            string,
+            {
+              requestBody?: {
+                content: Record<string, { schema: { $ref?: string } }>;
+              };
+            }
+          >
+        >;
+        components: {
+          schemas: Record<string, { properties?: Record<string, unknown> }>;
+        };
+      };
+
+      // env and secrets must be documented on the 3 Session endpoints.
+      const endpointSchemas: Array<[string, string]> = [
+        ["/v1/sessions", "SessionRequest"],
+        ["/v1/sessions/{id}/exec", "ExecRequest"],
+        ["/v1/sessions/{id}/commands", "CommandRequest"],
+      ];
+      for (const [routePath, schemaName] of endpointSchemas) {
+        const operation = doc.paths[routePath]?.post;
+        expect(
+          operation,
+          `openapi.json is missing POST ${routePath}`,
+        ).toBeDefined();
+        const bodyRef =
+          operation?.requestBody?.content["application/json"]?.schema?.$ref;
+        expect(bodyRef, `POST ${routePath} must reference ${schemaName}`).toBe(
+          `#/components/schemas/${schemaName}`,
+        );
+        const props = doc.components.schemas[schemaName]?.properties ?? {};
+        expect(props, `${schemaName} must document env`).toHaveProperty("env");
+        expect(props, `${schemaName} must document secrets`).toHaveProperty(
+          "secrets",
+        );
+      }
+
+      // envNames and secretNames must be documented on SessionInfo and
+      // SessionCommandInfo.
+      for (const schemaName of ["SessionInfo", "SessionCommandInfo"]) {
+        const props = doc.components.schemas[schemaName]?.properties ?? {};
+        expect(props, `${schemaName} must document envNames`).toHaveProperty(
+          "envNames",
+        );
+        expect(props, `${schemaName} must document secretNames`).toHaveProperty(
+          "secretNames",
+        );
+      }
+    });
+
     it("keeps generated agent docs free of em dashes and banned internal terms", () => {
       for (const relPath of [
         ...generated.map((file) => file.path),
@@ -1218,5 +1299,33 @@ describe("repoGuardrails", () => {
         );
       }
     });
+  });
+
+  it("keeps workspace runtime version constants and @kubik-dev/sdk dependency ranges aligned", () => {
+    const sdkPkg = JSON.parse(readRepoFile("packages/sdk/package.json")) as {
+      version: string;
+    };
+    const mcpPkg = JSON.parse(readRepoFile("packages/mcp/package.json")) as {
+      version: string;
+      dependencies: Record<string, string>;
+    };
+    const cliPkg = JSON.parse(readRepoFile("packages/cli/package.json")) as {
+      version: string;
+      dependencies: Record<string, string>;
+    };
+
+    const mcpConstants = readRepoFile("packages/mcp/src/constants.ts");
+    const cliConstants = readRepoFile("packages/cli/src/constants.ts");
+
+    expect(mcpConstants).toContain(
+      `export const SERVER_VERSION = "${mcpPkg.version}";`,
+    );
+    expect(cliConstants).toContain(
+      `export const CLI_VERSION = "${cliPkg.version}";`,
+    );
+
+    const expectedSdkRange = `^${sdkPkg.version}`;
+    expect(mcpPkg.dependencies["@kubik-dev/sdk"]).toBe(expectedSdkRange);
+    expect(cliPkg.dependencies["@kubik-dev/sdk"]).toBe(expectedSdkRange);
   });
 });

@@ -27,6 +27,33 @@ import { redactDeep, redactSensitiveText } from "./redact.js";
 /** Supported tool output formats. */
 export type ResponseFormat = "markdown" | "json";
 
+/** Names-only view of a Session or Session Command `env` / `secrets` payload. */
+export interface SessionEnvNames {
+  envNames?: readonly string[];
+  secretNames?: readonly string[];
+}
+
+/**
+ * Render variable names (never values) for a Session or Session Command.
+ * Returns no lines when the payload carried neither `env` nor `secrets`.
+ */
+export function formatSessionEnvNamesLines(
+  names: SessionEnvNames | undefined,
+): string[] {
+  const envNames = names?.envNames ?? [];
+  const secretNames = names?.secretNames ?? [];
+  return [
+    ...(envNames.length > 0
+      ? [`- Env vars: ${envNames.map((name) => `\`${name}\``).join(", ")}`]
+      : []),
+    ...(secretNames.length > 0
+      ? [
+          `- Secret names: ${secretNames.map((name) => `\`${name}\``).join(", ")}`,
+        ]
+      : []),
+  ];
+}
+
 /** MCP tool text result (plus optional structuredContent in JSON mode). */
 export type FormattedToolResult =
   | {
@@ -679,6 +706,25 @@ export function formatRaceDetailResult(
   });
 }
 
+/**
+ * Render an inline names-only suffix for a Session Command table row or list
+ * entry, so per-command `env` / `secrets` stay visible without their values.
+ */
+function formatSessionEnvNamesSuffix(
+  names: SessionEnvNames | undefined,
+): string {
+  const envNames = names?.envNames ?? [];
+  const secretNames = names?.secretNames ?? [];
+  if (envNames.length === 0 && secretNames.length === 0) {
+    return "";
+  }
+  const parts = [
+    ...(envNames.length > 0 ? [`env=${envNames.join(",")}`] : []),
+    ...(secretNames.length > 0 ? [`secrets=${secretNames.join(",")}`] : []),
+  ];
+  return ` [${parts.join(" ")}]`;
+}
+
 /** Format a paginated list of Sessions as Markdown. */
 export function formatSessionListMarkdown(
   sessions: SessionInfo[],
@@ -739,6 +785,7 @@ export function formatSessionDetailResult(
       `- Sandbox ref: ${s.sandboxRef ? `\`${s.sandboxRef}\`` : "n/a"}`,
       `- TTL: ${s.ttlSeconds}s (expires ${formatTs(s.ttlDeadlineAt)})`,
       `- Cost: ${formatUsd(s.settledCostUsd ?? s.costUsd)} (settled: ${s.costSettled})`,
+      ...formatSessionEnvNamesLines(s),
       ...(s.errorMessage ? [`- Error: ${s.errorMessage}`] : []),
       `- Next log cursor (\`after_seq\`): ${nextAfterSeq}`,
       ...(leases.length > 0
@@ -752,7 +799,7 @@ export function formatSessionDetailResult(
             "## Session Commands",
             ...cmds.map(
               (c) =>
-                `- #${c.commandNumber} \`${c._id}\` (${c.mode}, \`${c.status}\`, exit=${c.exitCode ?? "n/a"}): \`${c.command}\``,
+                `- #${c.commandNumber} \`${c._id}\` (${c.mode}, \`${c.status}\`, exit=${c.exitCode ?? "n/a"}): \`${c.command}\`${formatSessionEnvNamesSuffix(c)}`,
             ),
           ]
         : []),
@@ -814,8 +861,15 @@ export function formatSessionExecResult(
   result: SessionExecResult,
   format: ResponseFormat,
   knownSecrets?: readonly string[],
+  names?: SessionEnvNames,
 ): FormattedToolResult {
   const safeResult = redactDeep(result, knownSecrets);
+  const envNames = names?.envNames ?? [];
+  const secretNames = names?.secretNames ?? [];
+  const namesPayload = {
+    ...(envNames.length > 0 ? { envNames } : {}),
+    ...(secretNames.length > 0 ? { secretNames } : {}),
+  };
   const halfBudget = Math.floor((CHARACTER_LIMIT - 2_000) / 2);
   let stdoutText: string;
   let stderrText: string;
@@ -823,7 +877,11 @@ export function formatSessionExecResult(
   let payload: Record<string, unknown>;
 
   if (format === "json") {
-    const initial: Record<string, unknown> = { sessionId, ...safeResult };
+    const initial: Record<string, unknown> = {
+      sessionId,
+      ...safeResult,
+      ...namesPayload,
+    };
     if (JSON.stringify(initial, null, 2).length <= CHARACTER_LIMIT) {
       stdoutText = safeResult.stdout;
       stderrText = safeResult.stderr;
@@ -834,6 +892,7 @@ export function formatSessionExecResult(
         (text, trunc) => ({
           sessionId,
           ...safeResult,
+          ...namesPayload,
           stdout: "",
           stderr: text,
           ...(trunc ? { outputTruncated: true } : {}),
@@ -846,6 +905,7 @@ export function formatSessionExecResult(
         (text, trunc) => ({
           sessionId,
           ...safeResult,
+          ...namesPayload,
           stdout: text,
           stderr: stderrFit.text,
           ...(trunc || stderrFit.truncated ? { outputTruncated: true } : {}),
@@ -868,6 +928,7 @@ export function formatSessionExecResult(
     payload = {
       sessionId,
       ...safeResult,
+      ...namesPayload,
       stdout: stdoutText,
       stderr: stderrText,
       ...(truncated ? { outputTruncated: true } : {}),
@@ -880,6 +941,7 @@ export function formatSessionExecResult(
       `- Status: \`${safeResult.status}\``,
       `- Exit code: ${safeResult.exitCode ?? "n/a"}`,
       `- Duration: ${safeResult.durationMs}ms`,
+      ...formatSessionEnvNamesLines(names),
       ...(safeResult.failureClass
         ? [`- Failure class: \`${safeResult.failureClass}\``]
         : []),
@@ -907,6 +969,7 @@ export function formatSessionExecResult(
 export function formatSessionCommandStartedMarkdown(
   sessionId: string,
   started: SessionCommandStarted,
+  names?: SessionEnvNames,
 ): string {
   return [
     "# Detached Session Command started",
@@ -915,6 +978,7 @@ export function formatSessionCommandStartedMarkdown(
     `- Command #: ${started.commandNumber}`,
     `- Status: \`${started.status}\``,
     `- Deduplicated: ${started.deduplicated}`,
+    ...formatSessionEnvNamesLines(names),
     "",
     `Call \`kubik_get_session_command\` with \`session_id="${sessionId}"\` and \`command_id="${started.commandId}"\` (pass \`wait=true\` to wait for completion).`,
   ].join("\n");
@@ -941,6 +1005,7 @@ export function formatSessionCommandDetailResult(
       `- Status: \`${c.status}\` (${c.mode}, runtime \`${c.runtime}\`)`,
       `- Command: \`${c.command}\``,
       ...(c.cwd ? [`- CWD: \`${c.cwd}\``] : []),
+      ...formatSessionEnvNamesLines(c),
       `- Exit code: ${c.exitCode ?? "n/a"}`,
       ...(c.failureClass ? [`- Failure class: \`${c.failureClass}\``] : []),
       ...(c.errorMessage ? [`- Error: ${c.errorMessage}`] : []),

@@ -85,6 +85,10 @@ export interface CliCommandFlags {
   inPath?: string;
   /** Byte cap enforced by `session read --max-bytes`. */
   maxBytes?: number;
+  /** Repeatable `--env KEY=VALUE` pairs applied to a Session or Session Command. */
+  env?: string[];
+  /** Repeatable `--secret-env KEY` names read from the process environment. */
+  secretEnv?: string[];
 }
 
 /** Result of strict CLI argument parsing. */
@@ -146,6 +150,8 @@ const PARSE_OPTIONS = {
   out: { type: "string" },
   in: { type: "string" },
   "max-bytes": { type: "string" },
+  env: { type: "string", multiple: true },
+  "secret-env": { type: "string", multiple: true },
 } as const;
 
 const GLOBAL_OPTION_NAMES = new Set([
@@ -236,11 +242,20 @@ const SESSION_OPTIONS_BY_SUBCOMMAND: Record<
     "wait",
     "wait-timeout-ms",
     "wait-timeout",
+    "env",
+    "secret-env",
   ],
   list: ["status", "limit"],
   get: [],
-  exec: ["cwd", "timeout", "timeout-seconds"],
-  start: ["cwd", "idempotency-key", "timeout", "timeout-seconds"],
+  exec: ["cwd", "timeout", "timeout-seconds", "env", "secret-env"],
+  start: [
+    "cwd",
+    "idempotency-key",
+    "timeout",
+    "timeout-seconds",
+    "env",
+    "secret-env",
+  ],
   cmd: ["wait-timeout-ms", "wait-timeout"],
   preview: ["port", "access", "ttl", "ttl-seconds"],
   read: ["out", "max-bytes"],
@@ -373,6 +388,33 @@ function parseListFlag<T extends string>(
   }
   if (out.length === 0) {
     throw badRequest(`Option ${displayFlag} must include at least one value.`);
+  }
+  return out;
+}
+
+/**
+ * Reads a repeatable string flag, preserving each occurrence verbatim so callers
+ * can validate `KEY=VALUE` syntax and duplicates themselves.
+ */
+function readRepeatableStrings(
+  values: Record<string, unknown>,
+  key: string,
+  displayFlag: string,
+): string[] | undefined {
+  if (!(key in values) || values[key] === undefined) {
+    return undefined;
+  }
+  const raw = values[key];
+  const entries = Array.isArray(raw) ? raw : [raw];
+  const out: string[] = [];
+  for (const entry of entries) {
+    if (typeof entry !== "string") {
+      throw badRequest(`Option ${displayFlag} requires a value.`);
+    }
+    out.push(entry);
+  }
+  if (out.length === 0) {
+    throw badRequest(`Option ${displayFlag} must be passed at least once.`);
   }
   return out;
 }
@@ -543,6 +585,12 @@ function parseFlags(
     "--max-bytes",
   );
   if (maxBytes !== undefined) flags.maxBytes = maxBytes;
+
+  const env = readRepeatableStrings(values, "env", "--env");
+  if (env !== undefined) flags.env = env;
+
+  const secretEnv = readRepeatableStrings(values, "secret-env", "--secret-env");
+  if (secretEnv !== undefined) flags.secretEnv = secretEnv;
 
   return flags;
 }
@@ -930,11 +978,11 @@ Use \`--\` to separate kubik flags from sandbox commands starting with \`-\` or 
 const SESSION_HELP = `Usage: kubik session <subcommand> [flags] [args]
 
 Subcommands:
-  create                              Create a Session (--provider, --policy, --size, --image, --require, --ttl, --visibility, --idempotency-key, --no-wait, --wait-timeout-ms)
+  create                              Create a Session (--provider, --policy, --size, --image, --require, --ttl, --visibility, --idempotency-key, --no-wait, --wait-timeout-ms, --env, --secret-env)
   list                                List Sessions (--status, --limit)
   get <sessionId>                     Get Session details
-  exec <sessionId> <command...>       Execute a command synchronously inside a Session (--cwd, --timeout-seconds)
-  start <sessionId> <command...>      Start a detached Session Command (--cwd, --idempotency-key)
+  exec <sessionId> <command...>       Execute a command synchronously inside a Session (--cwd, --timeout-seconds, --env, --secret-env)
+  start <sessionId> <command...>      Start a detached Session Command (--cwd, --idempotency-key, --env, --secret-env)
   cmd get <sessionId> <commandId>     Inspect a detached Session Command
   cmd wait <sessionId> <commandId>    Stream and await a Session Command (--wait-timeout-ms)
   cmd kill <sessionId> <commandId>    Cancel a Session Command
@@ -950,6 +998,13 @@ Notes:
   Preview URLs are printed intact on success; errors always redact tokens.
   write rejects input larger than 25 MiB before uploading, and needs --in when stdin is a terminal.
   exec exits with the command exit code; --json still prints {"ok":true,"result":{...}}.
+  --env KEY=VALUE (repeatable) sets a non-secret variable; split on the first "=".
+  --secret-env KEY (repeatable) reads the value from the process environment, so secret values never reach argv or shell history.
+  Secret values are redacted from CLI output, streams, and error envelopes; only their names are shown.
+
+Session env flags:
+  --env KEY=VALUE      Non-secret variable applied to create, exec, or start (repeatable)
+  --secret-env KEY     Secret variable name read from the environment (repeatable, no "=")
 `;
 
 const HELP_BY_TOPIC: Record<string, string> = {
@@ -1055,12 +1110,12 @@ export function formatHelp(topic?: string): string {
 
 const SESSION_SUBCOMMAND_DESCRIPTIONS: Record<SessionSubcommand, string> = {
   create:
-    "Creates a stateful Session. Supports --provider, --policy, --size, --image, --require, --ttl, --visibility, --idempotency-key, --no-wait, and --wait-timeout-ms.",
+    "Creates a stateful Session. Supports --provider, --policy, --size, --image, --require, --ttl, --visibility, --idempotency-key, --no-wait, --wait-timeout-ms, --env, and --secret-env.",
   list: "Lists Sessions. Supports --status (applied client side) and --limit.",
   get: "Fetches a Session by ID: kubik session get <sessionId>.",
-  exec: "Runs a foreground command in a Session and exits with its exit code: kubik session exec <sessionId> <command...> (--cwd, --timeout-seconds).",
+  exec: "Runs a foreground command in a Session and exits with its exit code: kubik session exec <sessionId> <command...> (--cwd, --timeout-seconds, --env, --secret-env).",
   start:
-    "Starts a detached Session Command: kubik session start <sessionId> <command...> (--cwd, --idempotency-key).",
+    "Starts a detached Session Command: kubik session start <sessionId> <command...> (--cwd, --idempotency-key, --env, --secret-env).",
   cmd: "Manages a Session Command: kubik session cmd <get|wait|kill> <sessionId> <commandId> (wait supports --wait-timeout-ms).",
   preview:
     "Returns a Preview URL for a Session port: kubik session preview <sessionId> <port> (--access auto|public|signed, --ttl).",

@@ -1,4 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ConvexError } from "convex/values";
+import {
+  detachedCommandSecretsFile,
+  SESSION_ENV_FILE,
+  SESSION_SECRET_NAMES_FILE,
+} from "@kubik-dev/sdk/providers/sessionEnv";
 import { api, internal } from "./_generated/api";
 import {
   MAX_SESSION_TRANSFER_BYTES,
@@ -6,6 +12,7 @@ import {
 } from "./guardrails";
 import type {
   ProviderRegistry,
+  SandboxProviderAdapter,
   SessionSandboxHandle,
 } from "./providers/adapter";
 import {
@@ -1438,5 +1445,590 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
       selectedProvider: "instabox",
       status: "ready",
     });
+  });
+});
+
+describe("Session env and secrets zero-persistence (ADR-0012)", () => {
+  beforeEach(() => {
+    setProviderRegistryForTests(createHttpTestRegistry());
+  });
+
+  afterEach(() => {
+    resetProviderRegistryForTests();
+    vi.useRealTimers();
+  });
+
+  type KubikHttpTest = ReturnType<typeof createKubikConvexTest>;
+
+  /** Serialized sessions, commands, logs, idempotency records and scheduled functions. */
+  async function dumpPersistence(t: KubikHttpTest): Promise<string> {
+    return await t.run(async (ctx) => {
+      const [sessions, sessionCommands, sessionLogs, idempotency, scheduled] =
+        await Promise.all([
+          ctx.db.query("sessions").collect(),
+          ctx.db.query("sessionCommands").collect(),
+          ctx.db.query("sessionLogs").collect(),
+          ctx.db.query("idempotencyRecords").collect(),
+          ctx.db.system.query("_scheduled_functions").collect(),
+        ]);
+      return JSON.stringify({
+        sessions,
+        sessionCommands,
+        sessionLogs,
+        idempotency,
+        scheduled,
+      });
+    });
+  }
+
+  async function createOperatorHeaders(t: KubikHttpTest, name: string) {
+    const { rawKey } = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name,
+    });
+    return {
+      Authorization: `Bearer ${rawKey}`,
+      "Content-Type": "application/json",
+    };
+  }
+
+  it("validates env and secrets on create, exec and commands with 400 and zero value leakage", async () => {
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const headers = await createOperatorHeaders(t, "env-validation");
+
+    const secretValue = "sk_validation_secret_canary_4242";
+    const badCreatePayloads = [
+      { env: { "2LEADING_DIGIT": "x" } },
+      { env: { LD_PRELOAD: "evil.so" } },
+      { env: { DYLD_INSERT_LIBRARIES: "evil.dylib" } },
+      { env: { KUBIK_INTERNAL: "x" } },
+      { secrets: { BASH_ENV: "/tmp/evil" } },
+      { env: { SHARED_KEY: "a" }, secrets: { SHARED_KEY: secretValue } },
+      { env: { NOT_A_STRING: 42 } },
+      { env: { NULL_BYTE: "a\u0000b" } },
+      {
+        env: Object.fromEntries(
+          Array.from({ length: 65 }, (_, i) => [`TOO_MANY_${i}`, "x"]),
+        ),
+      },
+      { env: { TOO_BIG: "x".repeat(70_000) } },
+      { env: "not-an-object" },
+    ];
+    for (const payload of badCreatePayloads) {
+      const res = await t.fetch("/v1/sessions", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ provider: "instabox", ...payload }),
+      });
+      expect(res.status).toBe(400);
+      const text = await res.text();
+      expect(text).not.toContain(secretValue);
+      expect(JSON.parse(text).error.code).toBe("bad_request");
+    }
+
+    // A valid session boots cleanly once the payload is well formed.
+    const created = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        provider: "instabox",
+        ttlSeconds: 600,
+        env: { APP_FLAG: "on" },
+        secrets: { SESSION_TOKEN: secretValue },
+      }),
+    });
+    expect(created.status).toBe(201);
+    const { session } = await created.json();
+    const sessionId = session._id;
+
+    const badCommandPayloads = [
+      { env: { LD_LIBRARY_PATH: "/evil" } },
+      { secrets: { "bad name": secretValue } },
+      { env: { OVERLAP: "1" }, secrets: { OVERLAP: secretValue } },
+    ];
+    for (const endpoint of ["exec", "commands"] as const) {
+      for (const payload of badCommandPayloads) {
+        const res = await t.fetch(`/v1/sessions/${sessionId}/${endpoint}`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ command: "echo hi", ...payload }),
+        });
+        expect(res.status).toBe(400);
+        const text = await res.text();
+        expect(text).not.toContain(secretValue);
+        expect(JSON.parse(text).error.code).toBe("bad_request");
+      }
+    }
+
+    // Rejected exec/commands never created a Session Command row.
+    const commands = await t.run(async (ctx) =>
+      ctx.db.query("sessionCommands").collect(),
+    );
+    expect(commands).toHaveLength(0);
+  });
+
+  it("boots a Session with env and secrets, persists names only, and keeps envHash internal", async () => {
+    const instabox = createMockProviderAdapter("instabox", {
+      configured: true,
+    });
+    setProviderRegistryForTests(
+      createHttpTestRegistry({ instabox: instabox.adapter }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const headers = await createOperatorHeaders(t, "env-boot");
+
+    const sessionSecret = "st_live_boot_canary_884422";
+    const created = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        provider: "instabox",
+        ttlSeconds: 600,
+        env: { APP_FLAG: "on", VERBOSE: "true" },
+        secrets: { SESSION_TOKEN: sessionSecret },
+      }),
+    });
+    expect(created.status).toBe(201);
+    const createdText = await created.text();
+    const createdBody = JSON.parse(createdText);
+    expect(createdBody.session.envNames).toEqual(["APP_FLAG", "VERBOSE"]);
+    expect(createdBody.session.secretNames).toEqual(["SESSION_TOKEN"]);
+    expect(createdText).not.toContain("envHash");
+    expect(createdText).not.toContain(sessionSecret);
+
+    // Guest layout (ADR-0012): env.sh holds every export, secret-names.json
+    // lists only the secret names, both inside the 0700 /tmp/.kubik directory.
+    const decoder = new TextDecoder();
+    const files = instabox.getFiles(createdBody.session.sandboxRef);
+    expect(files).toBeDefined();
+    const envSh = decoder.decode(files!.get(SESSION_ENV_FILE));
+    expect(envSh).toBe(
+      "export APP_FLAG='on'\nexport SESSION_TOKEN='st_live_boot_canary_884422'\nexport VERBOSE='true'\n",
+    );
+    expect(
+      JSON.parse(decoder.decode(files!.get(SESSION_SECRET_NAMES_FILE))),
+    ).toEqual(["SESSION_TOKEN"]);
+
+    // Convex persists names plus the internal envHash, never values.
+    const sessionRow = await t.run(async (ctx) => {
+      const rows = await ctx.db.query("sessions").collect();
+      return rows[0];
+    });
+    expect(sessionRow).toMatchObject({
+      envNames: ["APP_FLAG", "VERBOSE"],
+      secretNames: ["SESSION_TOKEN"],
+      envHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
+    expect(await dumpPersistence(t)).not.toContain(sessionSecret);
+
+    // Detail and list responses strip envHash everywhere.
+    const detail = await t.fetch(`/v1/sessions/${createdBody.session._id}`, {
+      headers,
+    });
+    expect(detail.status).toBe(200);
+    expect(await detail.text()).not.toContain("envHash");
+    const list = await t.fetch("/v1/sessions?limit=5", {
+      headers: { Authorization: headers.Authorization },
+    });
+    expect(list.status).toBe(200);
+    expect(await list.text()).not.toContain("envHash");
+  });
+
+  it("rejects Idempotency-Key replays with different env or secrets on create and detached commands", async () => {
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const headers = await createOperatorHeaders(t, "env-idempotency");
+
+    const create = (payload: Record<string, unknown>) =>
+      t.fetch("/v1/sessions", {
+        method: "POST",
+        headers: { ...headers, "Idempotency-Key": "env-create-idem" },
+        body: JSON.stringify({
+          provider: "instabox",
+          ttlSeconds: 600,
+          ...payload,
+        }),
+      });
+
+    const first = await create({
+      env: { REGION: "eu" },
+      secrets: { TOKEN_A: "sk_idem_canary_aaa_111" },
+    });
+    expect(first.status).toBe(201);
+    const { session } = await first.json();
+
+    const replaySame = await create({
+      env: { REGION: "eu" },
+      secrets: { TOKEN_A: "sk_idem_canary_aaa_111" },
+    });
+    expect(replaySame.status).toBe(200);
+    expect((await replaySame.json()).deduplicated).toBe(true);
+
+    const differentSecrets = await create({
+      env: { REGION: "eu" },
+      secrets: { TOKEN_A: "sk_idem_canary_bbb_222" },
+    });
+    expect(differentSecrets.status).toBe(409);
+    const conflictText = await differentSecrets.text();
+    expect(JSON.parse(conflictText).error.code).toBe("idempotency_conflict");
+    expect(conflictText).not.toContain("sk_idem_canary_bbb_222");
+
+    const differentEnv = await create({
+      env: { REGION: "us" },
+      secrets: { TOKEN_A: "sk_idem_canary_aaa_111" },
+    });
+    expect(differentEnv.status).toBe(409);
+
+    const noEnvAtAll = await create({});
+    expect(noEnvAtAll.status).toBe(409);
+
+    // Detached command replay: same secrets deduplicate, different secrets 409.
+    const startCommand = (secrets: Record<string, string>) =>
+      t.fetch(`/v1/sessions/${session._id}/commands`, {
+        method: "POST",
+        headers: { ...headers, "Idempotency-Key": "env-cmd-idem" },
+        body: JSON.stringify({ command: "echo bg", secrets }),
+      });
+    const started = await startCommand({ CMD_TOKEN: "sk_cmd_canary_ccc_333" });
+    expect(started.status).toBe(202);
+    const replayCmd = await startCommand({
+      CMD_TOKEN: "sk_cmd_canary_ccc_333",
+    });
+    expect(replayCmd.status).toBe(200);
+    expect((await replayCmd.json()).deduplicated).toBe(true);
+    const conflictCmd = await startCommand({
+      CMD_TOKEN: "sk_cmd_canary_ddd_444",
+    });
+    expect(conflictCmd.status).toBe(409);
+    const conflictCmdText = await conflictCmd.text();
+    expect(JSON.parse(conflictCmdText).error.code).toBe("idempotency_conflict");
+    expect(conflictCmdText).not.toContain("sk_cmd_canary_ddd_444");
+
+    // Replays created no new rows and leaked no values.
+    const dump = await dumpPersistence(t);
+    expect(dump).not.toContain("sk_cmd_canary_ddd_444");
+    expect(dump).not.toContain("sk_idem_canary_bbb_222");
+  });
+
+  it("scrubs per-command secrets from foreground exec output, responses, and stored logs", async () => {
+    const instabox = createMockProviderAdapter("instabox", {
+      configured: true,
+    });
+    setProviderRegistryForTests(
+      createHttpTestRegistry({ instabox: instabox.adapter }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const headers = await createOperatorHeaders(t, "env-exec");
+
+    const created = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ provider: "instabox", ttlSeconds: 600 }),
+    });
+    expect(created.status).toBe(201);
+    const { session } = await created.json();
+
+    const cmdSecret = "sk_exec_canary_eee_555";
+    const execRes = await t.fetch(`/v1/sessions/${session._id}/exec`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        command: "echo run-with-secrets",
+        env: { CMD_FLAG: "on" },
+        secrets: { CMD_TOKEN: cmdSecret },
+      }),
+    });
+    expect(execRes.status).toBe(200);
+    const execText = await execRes.text();
+    const execJson = JSON.parse(execText);
+    expect(execJson.status).toBe("succeeded");
+    // The mock echoes the wrapper it received; the secret value is scrubbed.
+    expect(execJson.stdout).toContain("export CMD_TOKEN='[REDACTED]'");
+    expect(execText).not.toContain(cmdSecret);
+
+    const cmdDetail = await t.fetch(
+      `/v1/sessions/${session._id}/commands/${execJson.commandId}`,
+      { headers },
+    );
+    expect(cmdDetail.status).toBe(200);
+    const cmdDetailText = await cmdDetail.text();
+    const cmdDetailJson = JSON.parse(cmdDetailText);
+    expect(cmdDetailJson.command.envNames).toEqual(["CMD_FLAG"]);
+    expect(cmdDetailJson.command.secretNames).toEqual(["CMD_TOKEN"]);
+    expect(cmdDetailText).not.toContain("envHash");
+    expect(cmdDetailText).not.toContain(cmdSecret);
+
+    expect(await dumpPersistence(t)).not.toContain(cmdSecret);
+  });
+
+  it("recovers session secrets from the guest for foreground exec redaction", async () => {
+    const sessionSecret = "st_live_recovery_canary_661100";
+    const instabox = createMockProviderAdapter("instabox", {
+      configured: true,
+      emittedStdoutLine: `token=${sessionSecret} boom\n`,
+    });
+    setProviderRegistryForTests(
+      createHttpTestRegistry({ instabox: instabox.adapter }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const headers = await createOperatorHeaders(t, "env-recovery");
+
+    const created = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        provider: "instabox",
+        ttlSeconds: 600,
+        secrets: { SESSION_TOKEN: sessionSecret },
+      }),
+    });
+    expect(created.status).toBe(201);
+    const { session } = await created.json();
+
+    // A fresh action call reconnects and must recover the session secret from
+    // the guest env files before redacting (ADR-0012).
+    const execRes = await t.fetch(`/v1/sessions/${session._id}/exec`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ command: "printenv SESSION_TOKEN" }),
+    });
+    expect(execRes.status).toBe(200);
+    const execText = await execRes.text();
+    expect(execText).toContain("[REDACTED]");
+    expect(execText).not.toContain(sessionSecret);
+    expect(await dumpPersistence(t)).not.toContain(sessionSecret);
+  });
+
+  it("writes detached command secrets to the guest, redacts scheduled poll chunks, and cleans up on exit", async () => {
+    vi.useFakeTimers();
+    const instabox = createMockProviderAdapter("instabox", {
+      configured: true,
+    });
+    setProviderRegistryForTests(
+      createHttpTestRegistry({ instabox: instabox.adapter }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const headers = await createOperatorHeaders(t, "env-detached");
+
+    const created = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ provider: "instabox", ttlSeconds: 600 }),
+    });
+    expect(created.status).toBe(201);
+    const { session } = await created.json();
+
+    const cmdSecret = "sk_detach_canary_fff_666";
+    const start = await t.fetch(`/v1/sessions/${session._id}/commands`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        command: "echo bg-with-secrets",
+        secrets: { BG_TOKEN: cmdSecret },
+      }),
+    });
+    expect(start.status).toBe(202);
+    const started = await start.json();
+
+    const secretsPath = detachedCommandSecretsFile(started.commandId);
+    const filesWhileRunning = instabox.getFiles(session.sandboxRef);
+    expect(filesWhileRunning?.has(secretsPath)).toBe(true);
+
+    // Step the scheduler poll by poll so the lease reaper never races the
+    // detached polling cycle (the mock exits on the second tick).
+    await vi.advanceTimersByTimeAsync(2_100);
+    await t.finishInProgressScheduledFunctions();
+    await vi.advanceTimersByTimeAsync(2_100);
+    await t.finishInProgressScheduledFunctions();
+
+    const cmdDetail = await t.fetch(
+      `/v1/sessions/${session._id}/commands/${started.commandId}`,
+      { headers },
+    );
+    const cmdDetailText = await cmdDetail.text();
+    const cmdDetailJson = JSON.parse(cmdDetailText);
+    expect(cmdDetailJson.command.status).toBe("succeeded");
+    expect(cmdDetailJson.command.secretNames).toEqual(["BG_TOKEN"]);
+    expect(cmdDetailText).not.toContain("envHash");
+    expect(cmdDetailText).not.toContain(cmdSecret);
+
+    // Terminal status removed the per-command guest secrets file.
+    expect(instabox.getFiles(session.sandboxRef)?.has(secretsPath)).toBe(false);
+
+    // Scheduled poll chunks echoed the wrapped command; stored slices scrub it.
+    const logs = await t.run(async (ctx) =>
+      ctx.db.query("sessionLogs").collect(),
+    );
+    const logsText = JSON.stringify(logs);
+    expect(logsText).not.toContain(cmdSecret);
+    expect(logs.some((entry) => entry.text.includes("[REDACTED]"))).toBe(true);
+
+    expect(await dumpPersistence(t)).not.toContain(cmdSecret);
+  });
+
+  it("recovers session secrets on every scheduled poll tick for detached output redaction", async () => {
+    vi.useFakeTimers();
+    const sessionSecret = "st_live_poll_canary_778899";
+    const base = createMockProviderAdapter("instabox", { configured: true });
+    const adapter: SandboxProviderAdapter = {
+      ...base.adapter,
+      async connectSessionSandbox(ref, creds) {
+        const handle = await base.adapter.connectSessionSandbox!(ref, creds);
+        return {
+          ...handle,
+          async pollDetached(remoteCommandRef, pollOpts) {
+            const polled = await handle.pollDetached(
+              remoteCommandRef,
+              pollOpts,
+            );
+            return {
+              ...polled,
+              stdoutChunk: `${polled.stdoutChunk}leak=${sessionSecret}\n`,
+            };
+          },
+        };
+      },
+    };
+    setProviderRegistryForTests(createHttpTestRegistry({ instabox: adapter }));
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const headers = await createOperatorHeaders(t, "env-poll-recovery");
+
+    const created = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        provider: "instabox",
+        ttlSeconds: 600,
+        secrets: { SESSION_TOKEN: sessionSecret },
+      }),
+    });
+    expect(created.status).toBe(201);
+    const { session } = await created.json();
+
+    const start = await t.fetch(`/v1/sessions/${session._id}/commands`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ command: "echo bg-no-secrets" }),
+    });
+    expect(start.status).toBe(202);
+
+    // Two stepwise ticks: each scheduled poll reconnects, recovers the
+    // session secret from the guest files, and redacts its chunk in memory.
+    await vi.advanceTimersByTimeAsync(2_100);
+    await t.finishInProgressScheduledFunctions();
+    await vi.advanceTimersByTimeAsync(2_100);
+    await t.finishInProgressScheduledFunctions();
+
+    const logs = await t.run(async (ctx) =>
+      ctx.db.query("sessionLogs").collect(),
+    );
+    const logsText = JSON.stringify(logs);
+    expect(logsText).not.toContain(sessionSecret);
+    expect(logs.some((entry) => entry.text.includes("[REDACTED]"))).toBe(true);
+    expect(await dumpPersistence(t)).not.toContain(sessionSecret);
+  });
+
+  it("removes detached command secrets from the guest when the command is killed", async () => {
+    const instabox = createMockProviderAdapter("instabox", {
+      configured: true,
+    });
+    setProviderRegistryForTests(
+      createHttpTestRegistry({ instabox: instabox.adapter }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const headers = await createOperatorHeaders(t, "env-kill");
+
+    const created = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ provider: "instabox", ttlSeconds: 600 }),
+    });
+    expect(created.status).toBe(201);
+    const { session } = await created.json();
+
+    const cmdSecret = "sk_kill_canary_ggg_777";
+    const start = await t.fetch(`/v1/sessions/${session._id}/commands`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        command: "echo bg-killed",
+        secrets: { KILL_TOKEN: cmdSecret },
+      }),
+    });
+    expect(start.status).toBe(202);
+    const started = await start.json();
+    const secretsPath = detachedCommandSecretsFile(started.commandId);
+    expect(instabox.getFiles(session.sandboxRef)?.has(secretsPath)).toBe(true);
+
+    const kill = await t.fetch(
+      `/v1/sessions/${session._id}/commands/${started.commandId}/kill`,
+      { method: "POST", headers },
+    );
+    expect(kill.status).toBe(200);
+    expect((await kill.json()).status).toBe("killed");
+    expect(instabox.getFiles(session.sandboxRef)?.has(secretsPath)).toBe(false);
+    expect(await dumpPersistence(t)).not.toContain(cmdSecret);
+  });
+
+  it("scrubs request secret values from any HTTP error body", async () => {
+    const secretValue = "sk_http_scrub_canary_777333";
+    const bootable = createMockProviderAdapter("instabox", {
+      configured: true,
+    });
+    setProviderRegistryForTests(
+      createHttpTestRegistry({ instabox: bootable.adapter }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const headers = await createOperatorHeaders(t, "env-error-scrub");
+
+    const created = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ provider: "instabox", ttlSeconds: 600 }),
+    });
+    expect(created.status).toBe(201);
+    const { session } = await created.json();
+    const sessionId = session._id;
+
+    // Swap in an adapter whose connect throws a ConvexError echoing the
+    // request secret. The runner passes ConvexError through unscrubbed, so
+    // only the HTTP boundary can keep the value out of the error body.
+    const throwing: SandboxProviderAdapter = {
+      ...bootable.adapter,
+      async connectSessionSandbox() {
+        throw new ConvexError({
+          code: "internal_error",
+          message: `session handshake failed for ${secretValue}`,
+        });
+      },
+    };
+    setProviderRegistryForTests(createHttpTestRegistry({ instabox: throwing }));
+
+    for (const endpoint of ["exec", "commands"] as const) {
+      const res = await t.fetch(`/v1/sessions/${sessionId}/${endpoint}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          command: "echo hi",
+          secrets: { CMD_TOKEN: secretValue },
+        }),
+      });
+      expect(res.status).toBe(500);
+      const text = await res.text();
+      expect(text).not.toContain(secretValue);
+      const body = JSON.parse(text);
+      expect(body.error.code).toBe("internal_error");
+      expect(body.error.message).not.toContain(secretValue);
+    }
+
+    // Nothing about the failed requests persisted the secret either.
+    expect(await dumpPersistence(t)).not.toContain(secretValue);
   });
 });
