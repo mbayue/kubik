@@ -9,7 +9,11 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
+const PKG_JSON_PATH = path.resolve(import.meta.dirname, "..", "package.json");
 const BIN_PATH = path.resolve(import.meta.dirname, "..", "dist", "index.js");
+const EXPECTED_VERSION = (
+  JSON.parse(fs.readFileSync(PKG_JSON_PATH, "utf8")) as { version: string }
+).version;
 
 /** Provider credential env vars the CLI reads in Standalone mode. */
 const PROVIDER_ENV_KEYS = [
@@ -67,7 +71,7 @@ if (!fs.existsSync(BIN_PATH)) {
 // 1. `--version` prints the package version and exits 0.
 const version = runBuiltCli(["--version"], "kubik --version");
 assert.equal(version.status, 0, `--version stdout: ${version.stdout}`);
-assert.equal(version.stdout.trim(), "0.1.0");
+assert.equal(version.stdout.trim(), EXPECTED_VERSION);
 
 // 2. `--help` exits 0 and lists every top-level command.
 const help = runBuiltCli(["--help"], "kubik --help");

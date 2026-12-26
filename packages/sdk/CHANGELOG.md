@@ -2,11 +2,16 @@
 
 All notable changes to `@kubik-dev/sdk` are documented in this file.
 
-## Unreleased
+## 0.8.0 - 2026-12-26
 
 ### Added
 
 - **Session env & secrets:** `SessionCreateOptions`, `SessionExecOptions` and `SessionStartCommandOptions` accept optional `env` and `secrets` records in Remote and Standalone mode. `SessionInfo` and `SessionCommandInfo` expose `envNames` and `secretNames` (sorted arrays); secret values are never persisted. Validation (name regex, reserved names, NUL-free values, no env/secrets overlap, 64 variables / 65,536 UTF-8 bytes cap) is shared via `parseSessionEnvPayload`, with `MAX_SESSION_ENV_VARS`, `MAX_SESSION_ENV_BYTES`, `hashSessionEnvPayload`, `wrapCommandWithEnv`, `writeSessionEnvToSandbox`, `recoverSessionSecrets` and related guest-file helpers exported from `@kubik-dev/sdk/providers/sessionEnv`. Reusing an `idempotencyKey` with a different `env`/`secrets` payload throws `409 idempotency_conflict`. See ADR-0012 for the zero-persistence names-record model.
+
+### Fixed
+
+- **Fail-closed remote file & archive size probes:** Daytona, Blaxel, and Boxd `readFile` now run `buildRemoteRegularFileSizeProbeCommand` + `assertRemoteRegularFileProbeWithinLimit`, rejecting non-regular files (FIFOs, devices, sockets, symlinks to `/dev/zero`) with `400` and failing closed (`502`) on probe errors, non-zero exits, or malformed stdout before buffering downloads. `assertRemoteByteCountWithinLimit` likewise fails closed (`502`) on empty or malformed `wc -c` stdout during `downloadArchive` across Daytona, Blaxel, Boxd, and Luxor.
+- **Guest-side bounded detached log slicing (Daytona & Blaxel):** `startDetached` redirects stdout and stderr to `/tmp/.kubik-logs/<token>` and `pollDetached` queries process status first and slices at most `maxBytes` via `dd` (with a POSIX/BusyBox `tail -c`/`head -c` fallback for Alpine custom images), failing closed (`502`) on probe errors without deleting unread logs while preserving legacy in-flight ref fallback.
 
 ## 0.7.0 - 2026-12-26
 
