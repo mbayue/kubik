@@ -508,33 +508,57 @@ describe("Blaxel adapter (Ticket 06)", () => {
     const killProcessMock = vi.fn(async () => ({}));
     let procDone = false;
 
+    const logsMock = vi.fn(async (_id: string, type?: string) => {
+      if (type === "stderr") return procDone ? "err1\n" : "";
+      return procDone ? "out1\nout2\n" : "out1\n";
+    });
     const fakeSandbox = {
       metadata: { name: "kubik-bx-sess-1" },
       process: {
-        exec: vi.fn(async (req: { name?: string; command?: string }) =>
-          req.command?.includes("wc -c")
-            ? {
-                name: req.name,
-                exitCode: 0,
-                stdout: "12\n",
-                stderr: "",
-                status: "completed",
-              }
-            : {
-                name: req.name,
-                pid: "4242",
-                status: "running",
-              },
-        ),
+        exec: vi.fn(async (req: { name?: string; command?: string }) => {
+          const cmd = req.command ?? "";
+          if (cmd.includes("wc -c") && cmd.includes("NONREGULAR")) {
+            return {
+              name: req.name,
+              exitCode: 0,
+              stdout: "12\n",
+              stderr: "",
+              status: "completed",
+            };
+          }
+          if (cmd.includes('echo "OUT $osz $ob64"')) {
+            const outAll = Buffer.from(
+              procDone ? "out1\nout2\n" : "out1\n",
+              "utf8",
+            );
+            const errAll = Buffer.from(procDone ? "err1\n" : "", "utf8");
+            const skipMatch = [...cmd.matchAll(/skip=(\d+)/g)].map((m) =>
+              Number(m[1]),
+            );
+            const outSkip = skipMatch[0] ?? 0;
+            const errSkip = skipMatch[1] ?? 0;
+            const outSlice = outAll.subarray(outSkip).toString("base64");
+            const errSlice = errAll.subarray(errSkip).toString("base64");
+            return {
+              name: req.name,
+              exitCode: 0,
+              stdout: `OUT ${outAll.length} ${outSlice}\nERR ${errAll.length} ${errSlice}\n`,
+              stderr: "",
+              status: "completed",
+            };
+          }
+          return {
+            name: req.name,
+            pid: "4242",
+            status: "running",
+          };
+        }),
         wait: vi.fn(),
         get: vi.fn(async () => ({
           status: procDone ? "completed" : "running",
           exitCode: procDone ? 0 : null,
         })),
-        logs: vi.fn(async (_id: string, type?: string) => {
-          if (type === "stderr") return procDone ? "err1\n" : "";
-          return procDone ? "out1\nout2\n" : "out1\n";
-        }),
+        logs: logsMock,
         kill: killProcessMock,
       },
       fs: {
@@ -601,8 +625,11 @@ describe("Blaxel adapter (Ticket 06)", () => {
     expect(poll2.stdoutChunk).toBe("out2\n");
     expect(poll2.stderrChunk).toBe("err1\n");
 
+    expect(logsMock).not.toHaveBeenCalled();
     await connected.killDetached(detached.remoteCommandRef);
-    expect(killProcessMock).toHaveBeenCalledWith(detached.remoteCommandRef);
+    expect(killProcessMock).toHaveBeenCalledWith(
+      detached.remoteCommandRef.split("::")[0],
+    );
 
     const renewed = await connected.renewTtl(3600, Date.now() - 600_000);
     expect(renewed.providerRenewed).toBe(true);

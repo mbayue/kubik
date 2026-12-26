@@ -506,9 +506,16 @@ export function assertRemoteByteCountWithinLimit(
       400,
     );
   }
-  if (!/^\d+$/.test(trimmed)) return;
+  if (!/^\d+$/.test(trimmed)) {
+    throw new ProviderAdapterError(
+      providerId,
+      "infra",
+      `Unable to verify ${label.toLowerCase()} size before download`,
+      502,
+    );
+  }
   const byteSize = Number.parseInt(trimmed, 10);
-  if (Number.isSafeInteger(byteSize) && byteSize > maxBytes) {
+  if (!Number.isSafeInteger(byteSize) || byteSize > maxBytes) {
     throw new ProviderAdapterError(
       providerId,
       "setup",

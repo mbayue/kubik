@@ -276,6 +276,7 @@ describe("repoGuardrails", () => {
 
     for (const readmeRel of [
       "README.md",
+      "CODING_STANDARDS.md",
       "hackathon.md",
       "packages/sdk/README.md",
       "packages/sdk/CHANGELOG.md",
@@ -696,6 +697,24 @@ describe("repoGuardrails", () => {
         `${relPath} key-prefix redaction regex must match ${reference.relPath}`,
       ).toBe(reference.literal);
     }
+  });
+
+  it("keeps the full string redaction chain identical between convex/providers/sentry.ts and src/lib/sentry.ts", () => {
+    const extractChain = (relPath: string): string => {
+      const src = readRepoFile(relPath).replace(/\r\n/g, "\n");
+      const match =
+        /scrubbed = scrubbed\.replace\(\n\s*\/Bearer[\s\S]*?\n\s*return scrubbed;/.exec(
+          src,
+        );
+      expect(
+        match,
+        `${relPath} must contain the shared scrubbed.replace chain`,
+      ).not.toBeNull();
+      return match![0];
+    };
+    expect(extractChain("src/lib/sentry.ts")).toBe(
+      extractChain("convex/providers/sentry.ts"),
+    );
   });
   it("never passes env or secrets into ctx.scheduler.runAfter for pollSessionCommand", () => {
     const runnerSrc = readRepoFile("convex/sessionRunner.ts");

@@ -32,6 +32,14 @@ import {
   extractTarGz,
   shellQuote,
 } from "./archive.js";
+import {
+  buildBoundedLogSlicePollCommand,
+  buildDetachedLogCleanupCommand,
+  detachedLogDirForToken,
+  parseBoundedLogSliceOutput,
+  sanitizeDetachedLogToken,
+  wrapDetachedCommandWithLogFiles,
+} from "./detachedLogs.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
 import {
   getDefaultProcessEnv,
@@ -450,12 +458,19 @@ function buildBlaxelSessionHandle(
       const safeWorkingDir = opts?.cwd?.trim()
         ? assertSafeSandboxPath(opts.cwd)
         : undefined;
+      const logToken = sanitizeDetachedLogToken(
+        opts?.cmdId
+          ? `${opts.cmdId}-${globalThis.crypto.randomUUID().slice(0, 8)}`
+          : undefined,
+      );
+      const logDir = detachedLogDirForToken(logToken);
+      const wrappedCommand = wrapDetachedCommandWithLogFiles(command, logDir);
 
       try {
         const res = await withBlaxelCredentials(sdk, resolved, env, () =>
           sandbox.process.exec({
             name: procName,
-            command,
+            command: wrappedCommand,
             ...(safeWorkingDir ? { workingDir: safeWorkingDir } : {}),
             keepAlive: true,
             timeout: 0,
@@ -465,7 +480,7 @@ function buildBlaxelSessionHandle(
         const ref = res.name?.trim() || res.pid?.trim() || procName;
         const parsedPid = res.pid ? Number.parseInt(res.pid, 10) : NaN;
         return {
-          remoteCommandRef: ref,
+          remoteCommandRef: `${ref}::${logToken}`,
           ...(Number.isSafeInteger(parsedPid) && parsedPid > 0
             ? { pid: parsedPid }
             : {}),
@@ -479,9 +494,14 @@ function buildBlaxelSessionHandle(
       remoteCommandRef: string,
       opts: DetachedPollOptions,
     ): Promise<DetachedPollResult> {
+      const sep = remoteCommandRef.indexOf("::");
+      const procRef =
+        sep > 0 ? remoteCommandRef.slice(0, sep) : remoteCommandRef;
+      const logToken = sep > 0 ? remoteCommandRef.slice(sep + 2) : "";
+
       if (
         typeof sandbox.process.get !== "function" ||
-        typeof sandbox.process.logs !== "function"
+        (!logToken && typeof sandbox.process.logs !== "function")
       ) {
         throw new ProviderAdapterError(
           "blaxel",
@@ -492,15 +512,88 @@ function buildBlaxelSessionHandle(
       }
 
       try {
+        if (logToken) {
+          const logDir = detachedLogDirForToken(logToken);
+          // Query status before slicing logs so an exit observed here
+          // guarantees the log file already holds all final bytes.
+          const proc = await withBlaxelCredentials(sdk, resolved, env, () =>
+            sandbox.process.get!(procRef),
+          );
+          const sliceRes = await execForeground(
+            buildBoundedLogSlicePollCommand(
+              logDir,
+              opts.stdoutOffset,
+              opts.stderrOffset,
+              opts.maxBytes,
+            ),
+            { timeoutSeconds: 15 },
+          );
+          if (sliceRes.exitCode !== 0) {
+            throw new ProviderAdapterError(
+              "blaxel",
+              "infra",
+              "Failed to read detached command logs",
+              502,
+            );
+          }
+          const procEnded =
+            proc.status !== undefined && proc.status !== "running";
+          let parsed: ReturnType<typeof parseBoundedLogSliceOutput>;
+          try {
+            parsed = parseBoundedLogSliceOutput(sliceRes.stdout ?? "", {
+              stdoutOffset: opts.stdoutOffset,
+              stderrOffset: opts.stderrOffset,
+              cmdExited: procEnded,
+            });
+          } catch (parseErr) {
+            throw new ProviderAdapterError(
+              "blaxel",
+              "infra",
+              parseErr instanceof Error
+                ? parseErr.message
+                : "Failed to parse detached command logs",
+              502,
+            );
+          }
+          if (!parsed.fullyDrained) {
+            return {
+              status: "running",
+              stdoutChunk: parsed.stdoutChunk,
+              stderrChunk: parsed.stderrChunk,
+              nextStdoutOffset: parsed.nextStdoutOffset,
+              nextStderrOffset: parsed.nextStderrOffset,
+            };
+          }
+          await execForeground(buildDetachedLogCleanupCommand(logDir), {
+            timeoutSeconds: 15,
+          }).catch(() => {});
+          const exitCode =
+            proc.exitCode !== undefined && proc.exitCode !== null
+              ? proc.exitCode
+              : proc.status === "completed"
+                ? 0
+                : proc.status === "killed" || proc.status === "stopped"
+                  ? 137
+                  : 1;
+          return {
+            status: "exited",
+            exitCode,
+            stdoutChunk: parsed.stdoutChunk,
+            stderrChunk: parsed.stderrChunk,
+            nextStdoutOffset: parsed.nextStdoutOffset,
+            nextStderrOffset: parsed.nextStderrOffset,
+          };
+        }
+
         const [proc, rawStdout, rawStderr] = await withBlaxelCredentials(
           sdk,
           resolved,
           env,
           () =>
             Promise.all([
-              sandbox.process.get!(remoteCommandRef),
-              sandbox.process.logs!(remoteCommandRef, "stdout"),
-              sandbox.process.logs!(remoteCommandRef, "stderr"),
+              sandbox.process.get!(procRef),
+              sandbox.process.logs!(procRef, "stdout"),
+              sandbox.process.logs!(procRef, "stderr"),
             ]),
         );
 
@@ -590,15 +683,32 @@ function buildBlaxelSessionHandle(
     },
 
     async killDetached(remoteCommandRef: string): Promise<void> {
-      if (typeof sandbox.process.kill !== "function") return;
+      const sep = remoteCommandRef.indexOf("::");
+      const procRef =
+        sep > 0 ? remoteCommandRef.slice(0, sep) : remoteCommandRef;
+      const logToken = sep > 0 ? remoteCommandRef.slice(sep + 2) : "";
+      const cleanupLogs = async () => {
+        if (!logToken) return;
+        await execForeground(
+          buildDetachedLogCleanupCommand(detachedLogDirForToken(logToken)),
+          { timeoutSeconds: 15 },
+        ).catch(() => {});
+      };
+      if (typeof sandbox.process.kill !== "function") {
+        await cleanupLogs();
+        return;
+      }
       try {
         await withBlaxelCredentials(sdk, resolved, env, () =>
-          sandbox.process.kill!(remoteCommandRef),
+          sandbox.process.kill!(procRef),
         );
       } catch (error) {
         const classified = classifyBlaxelError(error);
-        if (classified.status === 404) return;
-        throw classified;
+        if (classified.status !== 404) {
+          throw classified;
+        }
+      } finally {
+        await cleanupLogs();
       }
     },
 

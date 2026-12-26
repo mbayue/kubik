@@ -295,13 +295,14 @@ describe("Backend redacted Sentry reporter", () => {
       "-H 'X-Auth-Token: opaque-auth-token-02'",
       "-H 'x-goog-api-key: opaque-goog-key-08'",
       "-H 'Private-Token: opaque-gitlab-tok-09'",
-      "-H 'Cookie: session_opaque_10'",
+      "-H 'Cookie: sid=session_opaque_10; theme=secret_cookie_14'",
+      "-H 'Set-Cookie: auth=set_cookie_15; HttpOnly; Path=/'",
       '-H "Authorization: Basic dXNlcjpzZWNyZXQtMDM="',
       '-H "Authorization: Bearer opaque-bearer-04"',
       "-u alice:opaque-basic-05",
       "-ualice2:opaque-attached-11",
       "--user=bob:opaque-basic-06",
-      '{"x-api-key":"opaque-json-key-12","private-token":"opaque-json-pt-13"}',
+      '{"x-api-key":"opaque-json-key-12","private-token":"opaque-json-pt-13","set-cookie":"json_set_cookie_16"}',
       "https://carol:opaque-url-07@api.example.com:8443/v1/items",
       "https://public.example.com:8443/users/alice@example.com",
     ].join(" ");
@@ -312,6 +313,9 @@ describe("Backend redacted Sentry reporter", () => {
     expect(scrubbed).not.toContain("opaque-goog-key-08");
     expect(scrubbed).not.toContain("opaque-gitlab-tok-09");
     expect(scrubbed).not.toContain("session_opaque_10");
+    expect(scrubbed).not.toContain("secret_cookie_14");
+    expect(scrubbed).not.toContain("set_cookie_15");
+    expect(scrubbed).not.toContain("json_set_cookie_16");
     expect(scrubbed).not.toContain("dXNlcjpzZWNyZXQtMDM=");
     expect(scrubbed).not.toContain("opaque-bearer-04");
     expect(scrubbed).not.toContain("opaque-basic-05");
@@ -326,13 +330,14 @@ describe("Backend redacted Sentry reporter", () => {
     expect(scrubbed).toContain("'x-goog-api-key: [REDACTED]'");
     expect(scrubbed).toContain("'Private-Token: [REDACTED]'");
     expect(scrubbed).toContain("'Cookie: [REDACTED]'");
+    expect(scrubbed).toContain("'Set-Cookie: [REDACTED]'");
     expect(scrubbed).toContain('"Authorization: Basic [REDACTED]"');
     expect(scrubbed).toContain('"Authorization: Bearer [REDACTED]"');
     expect(scrubbed).toContain("-u alice:[REDACTED]");
     expect(scrubbed).toContain("-ualice2:[REDACTED]");
     expect(scrubbed).toContain("--user=bob:[REDACTED]");
     expect(scrubbed).toContain(
-      '{"x-api-key":"[REDACTED]","private-token":"[REDACTED]"}',
+      '{"x-api-key":"[REDACTED]","private-token":"[REDACTED]","set-cookie":"[REDACTED]"}',
     );
     expect(scrubbed).toContain(
       "https://carol:[REDACTED]@api.example.com:8443/v1/items",

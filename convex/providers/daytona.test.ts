@@ -469,20 +469,41 @@ describe("Daytona adapter (Ticket 05)", () => {
     );
 
     let cmdDone = false;
+    const getSessionCommandLogsMock = vi.fn(async () => ({
+      stdout: cmdDone ? "step1 🚀\nstep2 ok\n" : "step1 🚀",
+      stderr: cmdDone ? "warn\n" : "",
+    }));
     const fakeSandbox: DaytonaSandboxLike = {
       id: "dt-sess-1",
       process: {
-        executeCommand: vi.fn(async (cmd: string) => ({
-          exitCode: 0,
-          result: cmd.includes("wc -c") ? "10\n" : "",
-        })),
+        executeCommand: vi.fn(async (cmd: string) => {
+          if (cmd.includes("wc -c") && cmd.includes("NONREGULAR")) {
+            return { exitCode: 0, result: "10\n" };
+          }
+          if (cmd.includes('echo "OUT $osz $ob64"')) {
+            const outAll = Buffer.from(
+              cmdDone ? "step1 🚀\nstep2 ok\n" : "step1 🚀",
+              "utf8",
+            );
+            const errAll = Buffer.from(cmdDone ? "warn\n" : "", "utf8");
+            const skipMatch = [...cmd.matchAll(/skip=(\d+)/g)].map((m) =>
+              Number(m[1]),
+            );
+            const outSkip = skipMatch[0] ?? 0;
+            const errSkip = skipMatch[1] ?? 0;
+            const outSlice = outAll.subarray(outSkip).toString("base64");
+            const errSlice = errAll.subarray(errSkip).toString("base64");
+            return {
+              exitCode: 0,
+              result: `OUT ${outAll.length} ${outSlice}\nERR ${errAll.length} ${errSlice}\n`,
+            };
+          }
+          return { exitCode: 0, result: "" };
+        }),
         createSession: vi.fn(async () => {}),
         executeSessionCommand: executeSessionCommandMock,
         getSessionCommand: vi.fn(async () => (cmdDone ? { exitCode: 0 } : {})),
-        getSessionCommandLogs: vi.fn(async () => ({
-          stdout: cmdDone ? "step1 🚀\nstep2 ok\n" : "step1 🚀",
-          stderr: cmdDone ? "warn\n" : "",
-        })),
+        getSessionCommandLogs: getSessionCommandLogsMock,
         deleteSession: deleteSessionMock,
       },
       fs: {
