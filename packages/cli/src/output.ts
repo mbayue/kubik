@@ -12,6 +12,17 @@ export interface CliWritable {
   write(chunk: string): unknown;
 }
 
+/** Process signals the CLI handles during active waits. */
+export type CliSignal = "SIGINT" | "SIGTERM";
+
+/**
+ * Injectable signal source so unit tests can trigger cancellation deterministically
+ * without sending real OS signals. `register` returns an unregister function.
+ */
+export interface CliSignalRegistrar {
+  register(handler: (signal: CliSignal) => void): () => void;
+}
+
 /** Injectable I/O boundary so every command is unit-testable without touching process stdio. */
 export interface CliIo {
   stdout: CliWritable;
@@ -19,6 +30,23 @@ export interface CliIo {
   stdin: NodeJS.ReadableStream;
   isTTY: boolean;
   env: CliEnvMap;
+  signals?: CliSignalRegistrar;
+}
+
+/** Default `CliSignalRegistrar` backed by Node process signal events. */
+export function createProcessSignalRegistrar(): CliSignalRegistrar {
+  return {
+    register(handler) {
+      const onSigint = () => handler("SIGINT");
+      const onSigterm = () => handler("SIGTERM");
+      process.on("SIGINT", onSigint);
+      process.on("SIGTERM", onSigterm);
+      return () => {
+        process.off("SIGINT", onSigint);
+        process.off("SIGTERM", onSigterm);
+      };
+    },
+  };
 }
 
 /** Create the default `CliIo` backed by the current Node process streams and environment. */
@@ -29,6 +57,7 @@ export function createDefaultCliIo(): CliIo {
     stdin: process.stdin,
     isTTY: Boolean(process.stdout.isTTY),
     env: process.env,
+    signals: createProcessSignalRegistrar(),
   };
 }
 
@@ -83,6 +112,21 @@ export function writeError(
 
   io.stderr.write(stringifyLine(envelope));
   return envelope;
+}
+
+/** Render a closed error envelope as compact human-readable stderr lines (redacted). */
+export function formatCliErrorForHuman(
+  envelope: CliErrorEnvelope,
+  knownSecrets?: readonly string[],
+): string {
+  const { code, message, hint } = envelope.error;
+  const lines = [
+    `kubik: error ${redactSensitiveText(code, knownSecrets)}: ${redactSensitiveText(message, knownSecrets)}`,
+  ];
+  if (hint) {
+    lines.push(`hint: ${redactSensitiveText(hint, knownSecrets)}`);
+  }
+  return `${lines.join("\n")}\n`;
 }
 
 type CellValue = string | number | boolean | bigint | null | undefined;

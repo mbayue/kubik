@@ -1,0 +1,931 @@
+// @vitest-environment node
+import { describe, expect, it } from "vitest";
+import { KubikError, type PlanOptions, type RunOptions } from "@kubik-dev/sdk";
+import { runCli, type CliDeps } from "./cli.js";
+import { CLI_VERSION } from "./constants.js";
+import type { CliErrorEnvelope } from "./errors.js";
+import {
+  makeMockCliIo,
+  makeMockKubikClient,
+  makePlan,
+  makeProviderInfo,
+  makeRaceDetail,
+  makeRunDetail,
+  type MockCliIo,
+  type MockKubikClientOverrides,
+} from "./testHelpers.js";
+
+const REMOTE_ENV = { KUBIK_API_KEY: "kbk_test_secret_123" };
+const STANDALONE_ENV = { DAYTONA_API_KEY: "dtn_test_secret_456" };
+
+function remoteDeps(
+  overrides: MockKubikClientOverrides = {},
+  extra: Partial<CliDeps> = {},
+): { deps: CliDeps; client: ReturnType<typeof makeMockKubikClient> } {
+  const client = makeMockKubikClient(overrides);
+  return {
+    client,
+    deps: { clientFactory: () => client, pollIntervalMs: 1, ...extra },
+  };
+}
+
+function parseJsonLines(text: string): unknown[] {
+  return text
+    .trim()
+    .split("\n")
+    .filter((line) => line.length > 0)
+    .map((line) => JSON.parse(line) as unknown);
+}
+
+function lastEnvelope(io: MockCliIo): CliErrorEnvelope {
+  const lines = parseJsonLines(io.stderrText());
+  const last = lines[lines.length - 1] as CliErrorEnvelope;
+  expect(last.ok).toBe(false);
+  return last;
+}
+
+describe("runCli meta commands", () => {
+  it("prints the version and exits 0 for --version", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps();
+    const code = await runCli(["--version"], io, deps);
+    expect(code).toBe(0);
+    expect(io.stdoutText()).toBe(`${CLI_VERSION}\n`);
+  });
+
+  it("prints root help and exits 0 for --help and bare invocation", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps();
+    expect(await runCli(["--help"], io, deps)).toBe(0);
+    expect(io.stdoutText()).toContain("Usage: kubik");
+    const io2 = makeMockCliIo(REMOTE_ENV);
+    expect(await runCli([], io2, deps)).toBe(0);
+    expect(io2.stdoutText()).toContain("Usage: kubik");
+  });
+
+  it("rejects unknown commands with a bad_request envelope", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps();
+    const code = await runCli(["--json", "bogus"], io, deps);
+    expect(code).toBe(1);
+    expect(lastEnvelope(io).error.code).toBe("bad_request");
+  });
+
+  it("returns a clean not-yet-implemented placeholder for session", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps();
+    const code = await runCli(["--json", "session", "list"], io, deps);
+    expect(code).toBe(1);
+    const envelope = lastEnvelope(io);
+    expect(envelope.error.code).toBe("bad_request");
+    expect(envelope.error.message).toContain("not yet implemented");
+  });
+
+  it("fails with no_credentials when no mode is configured", async () => {
+    const io = makeMockCliIo({});
+    const { deps } = remoteDeps();
+    const code = await runCli(["--json", "status"], io, deps);
+    expect(code).toBe(1);
+    expect(lastEnvelope(io).error.code).toBe("no_credentials");
+  });
+
+  it("redacts known secrets from error envelopes", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps({
+      providers: async () => {
+        throw new KubikError(
+          401,
+          "unauthenticated",
+          `request failed with key ${REMOTE_ENV.KUBIK_API_KEY}`,
+          false,
+        );
+      },
+    });
+    const code = await runCli(["--json", "status"], io, deps);
+    expect(code).toBe(1);
+    const envelope = lastEnvelope(io);
+    expect(envelope.error.code).toBe("unauthenticated");
+    expect(io.stderrText()).not.toContain(REMOTE_ENV.KUBIK_API_KEY);
+    expect(envelope.error.message).toContain("[REDACTED]");
+  });
+});
+
+describe("status command", () => {
+  it("reports mode, baseUrl, provider counts, and plan readiness in --json mode", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps({
+      providers: async () => [
+        makeProviderInfo({ providerId: "daytona", status: "healthy" }),
+        makeProviderInfo({ providerId: "instabox", status: "degraded" }),
+        makeProviderInfo({ providerId: "boxd", status: "unconfigured" }),
+      ],
+    });
+    const code = await runCli(["--json", "status"], io, deps);
+    expect(code).toBe(0);
+    const payload = JSON.parse(io.stdoutText()) as Record<string, unknown>;
+    expect(payload.ok).toBe(true);
+    expect(payload.mode).toBe("remote");
+    expect(payload.baseUrl).toBe("https://api.kubik.my.id");
+    expect(payload.byokProviders).toEqual([]);
+    expect(payload.providers).toEqual({ total: 3, configured: 2, healthy: 1 });
+    expect(payload.ready).toBe(true);
+    const plan = payload.plan as Record<string, unknown>;
+    expect(plan.ok).toBe(true);
+  });
+
+  it("lists active BYOK Provider names without secret values", async () => {
+    const io = makeMockCliIo({
+      ...REMOTE_ENV,
+      KUBIK_BYOK_DAYTONA_API_KEY: "dtn_byok_secret",
+      KUBIK_BYOK_LUXOR_API_KEY: "lx_byok_secret",
+    });
+    const { deps } = remoteDeps();
+    const code = await runCli(["--json", "status"], io, deps);
+    expect(code).toBe(0);
+    const payload = JSON.parse(io.stdoutText()) as Record<string, unknown>;
+    expect(payload.byokProviders).toEqual(["daytona", "luxor"]);
+    expect(io.stdoutText()).not.toContain("dtn_byok_secret");
+    expect(io.stdoutText()).not.toContain("lx_byok_secret");
+  });
+
+  it("prints a human report and exits 0 even when the plan is not ready (no --check)", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps({
+      plan: async () =>
+        makePlan({
+          ok: false,
+          reason: "no_provider",
+          message: "No Provider is configured",
+          placement: null,
+        }),
+    });
+    const code = await runCli(["status"], io, deps);
+    expect(code).toBe(0);
+    expect(io.stdoutText()).toContain("mode");
+    expect(io.stdoutText()).toContain("remote");
+    expect(io.stdoutText()).toContain("not ready");
+    expect(io.stderrText()).toBe("");
+  });
+
+  it("exits 0 with --check when the plan is ready", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps();
+    expect(await runCli(["--json", "status", "--check"], io, deps)).toBe(0);
+  });
+
+  it("exits 1 with a mapped error envelope under --check when the plan is not ready", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps({
+      plan: async () =>
+        makePlan({
+          ok: false,
+          reason: "all_in_cooldown",
+          message: "All Providers are in Cooldown",
+          placement: null,
+        }),
+    });
+    const code = await runCli(["--json", "status", "--check"], io, deps);
+    expect(code).toBe(1);
+    const envelope = lastEnvelope(io);
+    expect(envelope.error.code).toBe("no_eligible_provider");
+    expect(envelope.error.message).toContain("Cooldown");
+  });
+
+  it("works in Standalone mode and omits baseUrl", async () => {
+    const io = makeMockCliIo(STANDALONE_ENV);
+    const { deps } = remoteDeps();
+    const code = await runCli(["--json", "status"], io, deps);
+    expect(code).toBe(0);
+    const payload = JSON.parse(io.stdoutText()) as Record<string, unknown>;
+    expect(payload.mode).toBe("standalone");
+    expect(payload.baseUrl).toBeUndefined();
+  });
+});
+
+describe("providers command", () => {
+  it("writes { ok: true, providers } in --json mode", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps({
+      providers: async () => [
+        makeProviderInfo({ providerId: "daytona" }),
+        makeProviderInfo({ providerId: "blaxel" }),
+      ],
+    });
+    const code = await runCli(["--json", "providers"], io, deps);
+    expect(code).toBe(0);
+    const payload = JSON.parse(io.stdoutText()) as {
+      ok: boolean;
+      providers: Array<{ providerId: string }>;
+    };
+    expect(payload.ok).toBe(true);
+    expect(payload.providers.map((p) => p.providerId)).toEqual([
+      "daytona",
+      "blaxel",
+    ]);
+  });
+
+  it("renders a table with all required columns in human mode", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps();
+    const code = await runCli(["providers"], io, deps);
+    expect(code).toBe(0);
+    const out = io.stdoutText();
+    for (const header of [
+      "Provider ID",
+      "Status",
+      "Boot ms",
+      "Exec ms",
+      "Hourly USD",
+      "Image Kind",
+      "Sizes",
+      "Capabilities",
+    ]) {
+      expect(out).toContain(header);
+    }
+    expect(out).toContain("daytona");
+    expect(out).toContain("healthy");
+  });
+});
+
+describe("plan command", () => {
+  it("prints the full Plan with ok at the top level and exits 0 when ready", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps();
+    const code = await runCli(
+      ["--json", "plan", "run", "echo", "hi"],
+      io,
+      deps,
+    );
+    expect(code).toBe(0);
+    const plan = JSON.parse(io.stdoutText()) as Record<string, unknown>;
+    expect(plan.ok).toBe(true);
+    expect(plan.reason).toBe("ok");
+    expect(plan.kind).toBe("run");
+    expect(plan).toHaveProperty("placement");
+    expect(plan).toHaveProperty("walk");
+    expect(io.stderrText()).toBe("");
+  });
+
+  it("exits 1 when plan.ok is false while still printing the Plan to stdout", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps({
+      plan: async () =>
+        makePlan({
+          ok: false,
+          reason: "size_unsupported",
+          message: "No Provider supports size xlarge",
+          placement: null,
+        }),
+    });
+    const code = await runCli(
+      ["--json", "plan", "run", "--size", "xlarge"],
+      io,
+      deps,
+    );
+    expect(code).toBe(1);
+    const plan = JSON.parse(io.stdoutText()) as Record<string, unknown>;
+    expect(plan.ok).toBe(false);
+    expect(plan.reason).toBe("size_unsupported");
+    expect(io.stderrText()).toBe("");
+  });
+
+  it("forwards placement flags to client.plan", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    let captured: PlanOptions | undefined;
+    const { deps } = remoteDeps({
+      plan: async (opts) => {
+        captured = opts;
+        return makePlan();
+      },
+    });
+    const code = await runCli(
+      [
+        "--json",
+        "plan",
+        "run",
+        "--provider",
+        "instabox",
+        "--policy",
+        "cheapest",
+        "--size",
+        "medium",
+        "--require",
+        "ports,gpu",
+        "--timeout-seconds",
+        "60",
+        "echo",
+        "hi",
+      ],
+      io,
+      deps,
+    );
+    expect(code).toBe(0);
+    expect(captured).toMatchObject({
+      kind: "run",
+      provider: "instabox",
+      policy: "cheapest",
+      size: "medium",
+      require: ["ports", "gpu"],
+    });
+  });
+
+  it("requires 2 to 4 --providers for plan race", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps();
+    const missing = await runCli(["--json", "plan", "race"], io, deps);
+    expect(missing).toBe(1);
+    expect(lastEnvelope(io).error.code).toBe("bad_request");
+
+    const io2 = makeMockCliIo(REMOTE_ENV);
+    const tooFew = await runCli(
+      ["--json", "plan", "race", "--providers", "daytona"],
+      io2,
+      deps,
+    );
+    expect(tooFew).toBe(1);
+    expect(lastEnvelope(io2).error.code).toBe("bad_request");
+  });
+
+  it("forwards providers for plan race", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    let captured: PlanOptions | undefined;
+    const { deps } = remoteDeps({
+      plan: async (opts) => {
+        captured = opts;
+        return makePlan({ kind: "race", strategy: "race" });
+      },
+    });
+    const code = await runCli(
+      ["--json", "plan", "race", "--providers", "daytona,instabox"],
+      io,
+      deps,
+    );
+    expect(code).toBe(0);
+    expect(captured).toMatchObject({
+      kind: "race",
+      providers: ["daytona", "instabox"],
+    });
+  });
+
+  it("sends configured Remote BYOK credentials for plan session", async () => {
+    const io = makeMockCliIo({
+      ...REMOTE_ENV,
+      KUBIK_BYOK_DAYTONA_API_KEY: "dtn_byok_secret",
+    });
+    let captured: PlanOptions | undefined;
+    const { deps } = remoteDeps({
+      plan: async (opts) => {
+        captured = opts;
+        return makePlan({ kind: "session" });
+      },
+    });
+    const code = await runCli(
+      ["--json", "plan", "session", "--ttl-seconds", "600"],
+      io,
+      deps,
+    );
+    expect(code).toBe(0);
+    expect(captured?.kind).toBe("session");
+    expect(captured?.ttlSeconds).toBe(600);
+    expect(captured?.byok?.daytonaApiKey).toBe("dtn_byok_secret");
+    // The raw secret must never appear in CLI output.
+    expect(io.stdoutText()).not.toContain("dtn_byok_secret");
+  });
+
+  it("fails cleanly when --byok is passed without configured credentials", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps();
+    const code = await runCli(
+      ["--json", "plan", "session", "--byok"],
+      io,
+      deps,
+    );
+    expect(code).toBe(1);
+    expect(lastEnvelope(io).error.code).toBe("no_credentials");
+  });
+
+  it("rejects --byok for non-session plan kinds", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps();
+    const code = await runCli(["--json", "plan", "run", "--byok"], io, deps);
+    expect(code).toBe(1);
+    expect(lastEnvelope(io).error.code).toBe("bad_request");
+  });
+
+  it("renders a human-readable plan", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps();
+    const code = await runCli(["plan", "run"], io, deps);
+    expect(code).toBe(0);
+    const out = io.stdoutText();
+    expect(out).toContain("ok");
+    expect(out).toContain("reason");
+    expect(out).toContain("placement");
+    expect(out).toContain("walk:");
+  });
+});
+
+describe("run command", () => {
+  it("submits with --no-wait, prints { ok: true, run }, exits 0, and skips closeAll", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    let closeAllCalls = 0;
+    let captured: RunOptions | undefined;
+    const { deps } = remoteDeps({
+      run: async (opts) => {
+        captured = opts;
+        return { runId: "run_9", status: "queued", deduplicated: false };
+      },
+      closeAll: async () => {
+        closeAllCalls += 1;
+        return { closedSessions: 0, killedRuns: 0, errors: [] };
+      },
+    });
+    const code = await runCli(
+      [
+        "--json",
+        "run",
+        "--no-wait",
+        "--runtime",
+        "python",
+        "--size",
+        "small",
+        "--timeout-seconds",
+        "30",
+        "--idempotency-key",
+        "idem-1",
+        "--visibility",
+        "private",
+        "echo",
+        "hi",
+      ],
+      io,
+      deps,
+    );
+    expect(code).toBe(0);
+    const payload = JSON.parse(io.stdoutText()) as {
+      ok: boolean;
+      run: { runId: string };
+    };
+    expect(payload.ok).toBe(true);
+    expect(payload.run.runId).toBe("run_9");
+    expect(captured).toMatchObject({
+      command: "echo hi",
+      runtime: "python",
+      size: "small",
+      timeoutSeconds: 30,
+      idempotencyKey: "idem-1",
+      visibility: "private",
+      wait: false,
+    });
+    expect(closeAllCalls).toBe(0);
+  });
+
+  it("falls back to KUBIK_DEFAULT_TIMEOUT_SECONDS when --timeout is absent", async () => {
+    const io = makeMockCliIo({
+      ...REMOTE_ENV,
+      KUBIK_DEFAULT_TIMEOUT_SECONDS: "45",
+    });
+    let captured: RunOptions | undefined;
+    const { deps } = remoteDeps({
+      run: async (opts) => {
+        captured = opts;
+        return { runId: "run_1", status: "queued", deduplicated: false };
+      },
+    });
+    const code = await runCli(
+      ["--json", "run", "--no-wait", "echo", "hi"],
+      io,
+      deps,
+    );
+    expect(code).toBe(0);
+    expect(captured?.timeoutSeconds).toBe(45);
+  });
+
+  it("streams human output to stdout and keeps the footer on stderr", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const detail = makeRunDetail({
+      logs: [
+        {
+          _id: "log_1",
+          _creationTime: 1,
+          runId: "run_1",
+          attemptId: "att_1",
+          seq: 1,
+          stream: "stdout",
+          text: "hello\n",
+          ts: 1,
+        },
+        {
+          _id: "log_2",
+          _creationTime: 2,
+          runId: "run_1",
+          attemptId: "att_1",
+          seq: 2,
+          stream: "stderr",
+          text: "warn\n",
+          ts: 2,
+        },
+      ],
+      nextAfterSeq: 2,
+    });
+    const { deps } = remoteDeps({ getRun: async () => detail });
+    const code = await runCli(["run", "echo", "hi"], io, deps);
+    expect(code).toBe(0);
+    expect(io.stdoutText()).toBe("hello\n");
+    expect(io.stderrText()).toContain("warn\n");
+    expect(io.stderrText()).toContain("run run_1 succeeded");
+    expect(io.stderrText()).toContain("provider=daytona");
+  });
+
+  it("emits JSONL started, log, and summary records in --json mode", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const detail = makeRunDetail({
+      logs: [
+        {
+          _id: "log_1",
+          _creationTime: 1,
+          runId: "run_1",
+          attemptId: "att_1",
+          seq: 1,
+          stream: "stdout",
+          text: "hello\n",
+          ts: 1,
+        },
+      ],
+      nextAfterSeq: 1,
+    });
+    const { deps } = remoteDeps({ getRun: async () => detail });
+    const code = await runCli(["--json", "run", "echo", "hi"], io, deps);
+    expect(code).toBe(0);
+    const records = parseJsonLines(io.stdoutText()) as Array<
+      Record<string, unknown>
+    >;
+    expect(records.map((r) => r.type)).toEqual(["started", "log", "summary"]);
+    expect(records[0]).toMatchObject({
+      type: "started",
+      runId: "run_1",
+      providerId: "daytona",
+      deduplicated: false,
+    });
+    expect(records[1]).toMatchObject({
+      type: "log",
+      seq: 1,
+      stream: "stdout",
+      chunk: "hello\n",
+    });
+    expect(records[2]).toMatchObject({
+      type: "summary",
+      ok: true,
+      runId: "run_1",
+      status: "succeeded",
+      providerId: "daytona",
+      exitCode: 0,
+      bootMs: 310,
+      execMs: 25,
+      totalMs: 335,
+      failureClass: null,
+    });
+    expect(io.stderrText()).toBe("");
+  });
+
+  it("returns the sandbox exit code when the Run succeeded", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const detail = makeRunDetail({
+      run: { ...makeRunDetail().run, exitCode: 3 },
+    });
+    const { deps } = remoteDeps({ getRun: async () => detail });
+    const code = await runCli(["--json", "run", "exit", "3"], io, deps);
+    expect(code).toBe(3);
+  });
+
+  it("returns 1 when the Run failed and marks the summary not ok", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const detail = makeRunDetail({
+      run: {
+        ...makeRunDetail().run,
+        status: "failed",
+        exitCode: 1,
+        failureClass: "command",
+      },
+    });
+    const { deps } = remoteDeps({ getRun: async () => detail });
+    const code = await runCli(["--json", "run", "false"], io, deps);
+    expect(code).toBe(1);
+    const records = parseJsonLines(io.stdoutText()) as Array<
+      Record<string, unknown>
+    >;
+    const summary = records[records.length - 1];
+    expect(summary).toMatchObject({
+      type: "summary",
+      ok: false,
+      status: "failed",
+      failureClass: "command",
+    });
+  });
+
+  it("supports the -- escape for commands starting with get or kill", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    let captured: RunOptions | undefined;
+    const { deps } = remoteDeps({
+      run: async (opts) => {
+        captured = opts;
+        return { runId: "run_1", status: "queued", deduplicated: false };
+      },
+    });
+    const code = await runCli(
+      ["--json", "run", "--no-wait", "--", "get", "foo"],
+      io,
+      deps,
+    );
+    expect(code).toBe(0);
+    expect(captured?.command).toBe("get foo");
+  });
+
+  it("kills the active Run on SIGINT and exits 130", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const killed: string[] = [];
+    let polls = 0;
+    const running = makeRunDetail({
+      run: { ...makeRunDetail().run, status: "running", completedAt: null },
+      logs: [],
+      nextAfterSeq: 0,
+    });
+    const { deps } = remoteDeps({
+      getRun: async () => {
+        polls += 1;
+        if (polls === 2) {
+          io.triggerSignal("SIGINT");
+        }
+        return running;
+      },
+      kill: async (runId) => {
+        killed.push(runId);
+        return { runId, status: "killed", alreadyTerminal: false };
+      },
+    });
+    const code = await runCli(["--json", "run", "sleep", "100"], io, deps);
+    expect(code).toBe(130);
+    expect(killed).toEqual(["run_1"]);
+    const envelope = lastEnvelope(io);
+    expect(envelope.error.code).toBe("aborted");
+    expect(envelope.error.message).toContain("SIGINT");
+  });
+
+  it("exits 143 on SIGTERM", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    let polls = 0;
+    const running = makeRunDetail({
+      run: { ...makeRunDetail().run, status: "running", completedAt: null },
+      logs: [],
+      nextAfterSeq: 0,
+    });
+    const { deps } = remoteDeps({
+      getRun: async () => {
+        polls += 1;
+        if (polls === 2) {
+          io.triggerSignal("SIGTERM");
+        }
+        return running;
+      },
+    });
+    const code = await runCli(["--json", "run", "sleep", "100"], io, deps);
+    expect(code).toBe(143);
+    expect(lastEnvelope(io).error.code).toBe("aborted");
+  });
+
+  it("exits 1 with a timeout envelope when the wait timeout elapses", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const running = makeRunDetail({
+      run: { ...makeRunDetail().run, status: "running", completedAt: null },
+      logs: [],
+      nextAfterSeq: 0,
+    });
+    const { deps } = remoteDeps({ getRun: async () => running });
+    const code = await runCli(
+      ["--json", "run", "--wait-timeout-ms", "1", "sleep", "100"],
+      io,
+      deps,
+    );
+    expect(code).toBe(1);
+    expect(lastEnvelope(io).error.code).toBe("timeout");
+  });
+
+  it("run get works in Remote mode", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps();
+    const code = await runCli(["--json", "run", "get", "run_1"], io, deps);
+    expect(code).toBe(0);
+    const payload = JSON.parse(io.stdoutText()) as {
+      ok: boolean;
+      run: { run: { _id: string } };
+    };
+    expect(payload.ok).toBe(true);
+    expect(payload.run.run._id).toBe("run_1");
+  });
+
+  it("run get fails with unsupported_in_standalone in Standalone mode", async () => {
+    const io = makeMockCliIo(STANDALONE_ENV);
+    const { deps } = remoteDeps();
+    const code = await runCli(["--json", "run", "get", "run_1"], io, deps);
+    expect(code).toBe(1);
+    expect(lastEnvelope(io).error.code).toBe("unsupported_in_standalone");
+  });
+
+  it("run kill works in Remote mode", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps();
+    const code = await runCli(["--json", "run", "kill", "run_1"], io, deps);
+    expect(code).toBe(0);
+    const payload = JSON.parse(io.stdoutText()) as {
+      ok: boolean;
+      kill: { runId: string; status: string };
+    };
+    expect(payload.ok).toBe(true);
+    expect(payload.kill.runId).toBe("run_1");
+    expect(payload.kill.status).toBe("killed");
+  });
+
+  it("run kill fails with unsupported_in_standalone in Standalone mode", async () => {
+    const io = makeMockCliIo(STANDALONE_ENV);
+    const { deps } = remoteDeps();
+    const code = await runCli(["--json", "run", "kill", "run_1"], io, deps);
+    expect(code).toBe(1);
+    expect(lastEnvelope(io).error.code).toBe("unsupported_in_standalone");
+  });
+});
+
+describe("race command", () => {
+  it("requires --providers with 2 to 4 IDs", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps();
+    const missing = await runCli(
+      ["--json", "race", "--", "uname", "-a"],
+      io,
+      deps,
+    );
+    expect(missing).toBe(1);
+    expect(lastEnvelope(io).error.code).toBe("bad_request");
+
+    const io2 = makeMockCliIo(REMOTE_ENV);
+    const tooFew = await runCli(
+      ["--json", "race", "--providers", "daytona", "--", "uname", "-a"],
+      io2,
+      deps,
+    );
+    expect(tooFew).toBe(1);
+    expect(lastEnvelope(io2).error.code).toBe("bad_request");
+  });
+
+  it("submits with --no-wait, prints { ok: true, race }, and skips closeAll", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    let closeAllCalls = 0;
+    const { deps } = remoteDeps({
+      closeAll: async () => {
+        closeAllCalls += 1;
+        return { closedSessions: 0, killedRuns: 0, errors: [] };
+      },
+    });
+    const code = await runCli(
+      [
+        "--json",
+        "race",
+        "--no-wait",
+        "--providers",
+        "daytona,instabox",
+        "--",
+        "uname",
+        "-a",
+      ],
+      io,
+      deps,
+    );
+    expect(code).toBe(0);
+    const payload = JSON.parse(io.stdoutText()) as {
+      ok: boolean;
+      race: { raceId: string; runIds: string[] };
+    };
+    expect(payload.ok).toBe(true);
+    expect(payload.race.raceId).toBe("race_1");
+    expect(payload.race.runIds).toHaveLength(2);
+    expect(closeAllCalls).toBe(0);
+  });
+
+  it("awaits completion and prints { ok: true, race } in --json mode", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps({
+      getRace: async () => makeRaceDetail(),
+    });
+    const code = await runCli(
+      [
+        "--json",
+        "race",
+        "--providers",
+        "daytona,instabox",
+        "--",
+        "uname",
+        "-a",
+      ],
+      io,
+      deps,
+    );
+    expect(code).toBe(0);
+    const payload = JSON.parse(io.stdoutText()) as {
+      ok: boolean;
+      race: { status: string; fastestProviderId: string };
+    };
+    expect(payload.ok).toBe(true);
+    expect(payload.race.status).toBe("completed");
+    expect(payload.race.fastestProviderId).toBe("instabox");
+  });
+
+  it("renders the lane table with Fastest and Cheapest winners in human mode", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps({
+      getRace: async () => makeRaceDetail(),
+    });
+    const code = await runCli(
+      ["race", "--providers", "daytona,instabox", "--", "uname", "-a"],
+      io,
+      deps,
+    );
+    expect(code).toBe(0);
+    const out = io.stdoutText();
+    expect(out).toContain("raceId");
+    expect(out).toContain("fastest");
+    expect(out).toContain("cheapest");
+    expect(out).toContain("instabox");
+    expect(out).toContain("Provider");
+    expect(out).toContain("run_lane_1");
+  });
+
+  it("exits 1 when the race failed", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps({
+      getRace: async () => makeRaceDetail({ status: "failed" }),
+    });
+    const code = await runCli(
+      [
+        "--json",
+        "race",
+        "--providers",
+        "daytona,instabox",
+        "--",
+        "uname",
+        "-a",
+      ],
+      io,
+      deps,
+    );
+    expect(code).toBe(1);
+  });
+
+  it("race get works in Remote mode", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps();
+    const code = await runCli(["--json", "race", "get", "race_1"], io, deps);
+    expect(code).toBe(0);
+    const payload = JSON.parse(io.stdoutText()) as {
+      ok: boolean;
+      race: { race: { _id: string } };
+    };
+    expect(payload.ok).toBe(true);
+    expect(payload.race.race._id).toBe("race_1");
+  });
+
+  it("race get fails with unsupported_in_standalone in Standalone mode", async () => {
+    const io = makeMockCliIo(STANDALONE_ENV);
+    const { deps } = remoteDeps();
+    const code = await runCli(["--json", "race", "get", "race_1"], io, deps);
+    expect(code).toBe(1);
+    expect(lastEnvelope(io).error.code).toBe("unsupported_in_standalone");
+  });
+
+  it("exits 130 when interrupted while awaiting a race", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    let polls = 0;
+    const { deps } = remoteDeps({
+      getRace: async () => {
+        polls += 1;
+        if (polls === 2) {
+          io.triggerSignal("SIGINT");
+        }
+        return makeRaceDetail({ status: "running" });
+      },
+    });
+    const code = await runCli(
+      [
+        "--json",
+        "race",
+        "--providers",
+        "daytona,instabox",
+        "--",
+        "uname",
+        "-a",
+      ],
+      io,
+      deps,
+    );
+    expect(code).toBe(130);
+    expect(lastEnvelope(io).error.code).toBe("aborted");
+  });
+});

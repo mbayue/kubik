@@ -73,6 +73,7 @@ export interface CliCommandFlags {
   waitTimeoutMs?: number;
   idempotencyKey?: string;
   visibility?: ResourceVisibility;
+  byok?: boolean;
 }
 
 /** Result of strict CLI argument parsing. */
@@ -126,8 +127,10 @@ const PARSE_OPTIONS = {
   limit: { type: "string" },
   cursor: { type: "string" },
   "wait-timeout-ms": { type: "string" },
+  "wait-timeout": { type: "string" },
   "idempotency-key": { type: "string" },
   visibility: { type: "string" },
+  byok: { type: "boolean" },
 } as const;
 
 const GLOBAL_OPTION_NAMES = new Set([
@@ -150,6 +153,7 @@ const PLACEMENT_OPTIONS = [
   "timeout-seconds",
   "ttl",
   "ttl-seconds",
+  "byok",
 ];
 
 const OPTIONS_BY_COMMAND: Record<TopLevelCommand, readonly string[]> = {
@@ -166,6 +170,8 @@ const OPTIONS_BY_COMMAND: Record<TopLevelCommand, readonly string[]> = {
     "timeout-seconds",
     "no-wait",
     "wait",
+    "wait-timeout-ms",
+    "wait-timeout",
     "idempotency-key",
     "visibility",
   ],
@@ -176,6 +182,10 @@ const OPTIONS_BY_COMMAND: Record<TopLevelCommand, readonly string[]> = {
     "require",
     "timeout",
     "timeout-seconds",
+    "no-wait",
+    "wait",
+    "wait-timeout-ms",
+    "wait-timeout",
     "idempotency-key",
     "visibility",
   ],
@@ -436,7 +446,8 @@ function parseFlags(
   if (cursor !== undefined) flags.cursor = cursor;
 
   const waitTimeoutMs = readPositiveIntValue(
-    readStringValue(values, "wait-timeout-ms", "--wait-timeout-ms"),
+    readStringValue(values, "wait-timeout-ms", "--wait-timeout-ms") ??
+      readStringValue(values, "wait-timeout", "--wait-timeout"),
     "--wait-timeout-ms",
   );
   if (waitTimeoutMs !== undefined) flags.waitTimeoutMs = waitTimeoutMs;
@@ -456,6 +467,10 @@ function parseFlags(
       );
     }
     flags.visibility = visibilityRaw;
+  }
+
+  if (values.byok === true) {
+    flags.byok = true;
   }
 
   return flags;
@@ -859,6 +874,7 @@ Flags:
   --providers <ids>        Providers for race plans, repeatable or comma-separated
   --timeout-seconds <n>    Timeout in seconds
   --ttl-seconds <n>        Requested Session TTL in seconds
+  --byok                   Send configured Remote BYOK credentials (session plans)
   --json                   Print structured Plan JSON to stdout
 `,
   run: `Usage: kubik run [flags] <command...>
@@ -876,6 +892,7 @@ Flags:
   --require <caps>         Required capabilities, repeatable or comma-separated
   --timeout-seconds <n>    Command timeout in seconds
   --no-wait                Submit and return immediately without waiting
+  --wait-timeout-ms <n>    Max milliseconds to wait for completion
   --json                   Emit JSONL (started, log, summary) or a JSON object for get/kill
 
 Use \`kubik run -- get ...\` to execute a shell command that begins with "get" or "kill".
@@ -891,6 +908,8 @@ Flags:
   --runtime <runtime>      Runtime (bash, python, node)
   --require <caps>         Required capabilities, repeatable or comma-separated
   --timeout-seconds <n>    Command timeout in seconds
+  --no-wait                Submit and return immediately without waiting
+  --wait-timeout-ms <n>    Max milliseconds to wait for completion
   --json                   Emit JSON to stdout
 `,
   session: SESSION_HELP,
