@@ -28,10 +28,19 @@ export type PublicRaceDoc = Omit<Doc<"races">, "ownerId" | "apiKeyId"> & {
   isOwner: boolean;
 };
 
-export type PublicSessionDoc = Omit<Doc<"sessions">, "ownerId" | "apiKeyId"> & {
+export type PublicSessionDoc = Omit<
+  Doc<"sessions">,
+  "ownerId" | "apiKeyId" | "envHash"
+> & {
   visibility: ResourceVisibility;
   isOwner: boolean;
 };
+
+/**
+ * Session Command view for public queries. `envHash` is strictly internal
+ * (ADR-0012): only `envNames` and `secretNames` are ever exposed.
+ */
+export type PublicSessionCommandDoc = Omit<Doc<"sessionCommands">, "envHash">;
 
 /** Compute lowercase SHA-256 hex digest using Web Crypto (safe in V8 + Node). */
 export async function sha256Hex(input: string): Promise<string> {
@@ -173,10 +182,23 @@ export function toPublicSession(
   doc: Doc<"sessions">,
   viewerOwnerId: string | null,
 ): PublicSessionDoc {
-  const { ownerId: _ownerId, apiKeyId: _apiKeyId, ...rest } = doc;
+  const {
+    ownerId: _ownerId,
+    apiKeyId: _apiKeyId,
+    envHash: _envHash,
+    ...rest
+  } = doc;
   return {
     ...rest,
     visibility: effectiveVisibility(doc),
     isOwner: canControlResource(doc, viewerOwnerId),
   };
+}
+
+/** Strips the internal `envHash` from a Session Command for public queries. */
+export function toPublicSessionCommand(
+  doc: Doc<"sessionCommands">,
+): PublicSessionCommandDoc {
+  const { envHash: _envHash, ...rest } = doc;
+  return rest;
 }

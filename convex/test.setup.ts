@@ -119,6 +119,13 @@ function evaluateMockCommand(
     };
   }
 
+  // `rm -f '<path>'` as issued by the session env helpers (ADR-0012 cleanup).
+  const rmMatch = /^rm\s+(?:-[a-zA-Z]+\s+)?'([^']+)'$/.exec(trimmed);
+  if (rmMatch) {
+    files.delete(assertSafeSandboxPath(rmMatch[1]));
+    return { exitCode: 0, stdout: "", stderr: "" };
+  }
+
   const lsMatch = /^ls(?:\s+([^\s;|&]+))?$/.exec(trimmed);
   if (lsMatch) {
     const targetDir = lsMatch[1] ? assertSafeSandboxPath(lsMatch[1]) : "/";

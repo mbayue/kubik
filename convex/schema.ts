@@ -211,6 +211,12 @@ export default defineSchema({
     require: v.optional(requireValidator),
     image: v.optional(v.string()),
     resources: v.optional(sandboxResourcesValidator),
+    /** Variable names only; values never persist (ADR-0012). */
+    envNames: v.optional(v.array(v.string())),
+    /** Secret variable names only; values never persist (ADR-0012). */
+    secretNames: v.optional(v.array(v.string())),
+    /** Internal SHA-256 of the canonical env+secrets payload, never returned. */
+    envHash: v.optional(v.string()),
     status: sessionStatusValidator,
     policyUsed: v.string(),
     pinnedProvider: v.union(providerIdValidator, v.null()),
@@ -243,6 +249,12 @@ export default defineSchema({
     command: v.string(),
     runtime: runtimeValidator,
     cwd: v.optional(v.string()),
+    /** Variable names only; values never persist (ADR-0012). */
+    envNames: v.optional(v.array(v.string())),
+    /** Secret variable names only; values never persist (ADR-0012). */
+    secretNames: v.optional(v.array(v.string())),
+    /** Internal SHA-256 of the canonical env+secrets payload, never returned. */
+    envHash: v.optional(v.string()),
     status: sessionCommandStatusValidator,
     remoteCommandRef: v.union(v.string(), v.null()),
     stdoutOffset: v.number(),

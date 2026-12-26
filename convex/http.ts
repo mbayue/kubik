@@ -1,4 +1,9 @@
 import { httpRouter } from "convex/server";
+import {
+  hashSessionEnvPayload,
+  parseSessionEnvPayload,
+  type EnvRecord,
+} from "@kubik-dev/sdk/providers/sessionEnv";
 import { ConvexError } from "convex/values";
 import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -623,10 +628,60 @@ function parseOptionalImage(
   return { ok: true, value: parsed.image };
 }
 
+/** Validated in-memory env/secrets payload for one Session HTTP request. */
+interface SessionEnvRequestPayload {
+  env?: EnvRecord;
+  secrets?: EnvRecord;
+  envNames: string[];
+  secretNames: string[];
+  envHash?: string;
+}
+
+/**
+ * Validates optional `body.env` / `body.secrets` and hashes the payload. Values
+ * stay in memory for the Node action call only (ADR-0012): just sorted names
+ * and the internal `envHash` reach Convex tables.
+ */
+async function parseSessionEnvRequest(
+  body: Record<string, unknown>,
+): Promise<
+  | { ok: true; value: SessionEnvRequestPayload }
+  | { ok: false; response: Response }
+> {
+  const parsed = parseSessionEnvPayload(body.env, body.secrets);
+  if (!parsed.ok) {
+    // parseSessionEnvPayload messages name variables and limits, never values.
+    return {
+      ok: false,
+      response: errorResponse(400, "bad_request", parsed.message, false),
+    };
+  }
+  const envHash = await hashSessionEnvPayload(parsed.value);
+  return {
+    ok: true,
+    value: {
+      ...(parsed.value.env ? { env: parsed.value.env } : {}),
+      ...(parsed.value.secrets ? { secrets: parsed.value.secrets } : {}),
+      envNames: parsed.value.envNames,
+      secretNames: parsed.value.secretNames,
+      ...(envHash ? { envHash } : {}),
+    },
+  };
+}
+
+/**
+ * Strips `ownerId`, `apiKeyId`, and the internal `envHash` (ADR-0012) from a
+ * doc before it leaves the HTTP boundary. `envNames` and `secretNames` stay.
+ */
 function sanitizeHttpDoc<T extends Record<string, unknown>>(
   doc: T,
-): Omit<T, "ownerId" | "apiKeyId"> {
-  const { ownerId: _ownerId, apiKeyId: _apiKeyId, ...rest } = doc;
+): Omit<T, "ownerId" | "apiKeyId" | "envHash"> {
+  const {
+    ownerId: _ownerId,
+    apiKeyId: _apiKeyId,
+    envHash: _envHash,
+    ...rest
+  } = doc;
   return rest;
 }
 
@@ -656,11 +711,29 @@ function sanitizeHttpRaceDetail<
 }
 
 function sanitizeHttpSessionDetail<
-  T extends { session: Record<string, unknown> },
+  T extends {
+    session: Record<string, unknown>;
+    commands?: Array<Record<string, unknown>>;
+  },
 >(detail: T): T {
   return {
     ...detail,
     session: sanitizeHttpDoc(detail.session),
+    ...(detail.commands
+      ? {
+          commands: detail.commands.map((command) => sanitizeHttpDoc(command)),
+        }
+      : {}),
+  };
+}
+
+/** Sanitizes the `command` doc of a Session Command detail response. */
+function sanitizeHttpCommandDetail<
+  T extends { command: Record<string, unknown> },
+>(detail: T): T {
+  return {
+    ...detail,
+    command: sanitizeHttpDoc(detail.command),
   };
 }
 
@@ -1481,6 +1554,9 @@ http.route({
       const requireRes = parseOptionalRequire(body.require);
       if (!requireRes.ok) return requireRes.response;
 
+      const envRes = await parseSessionEnvRequest(body);
+      if (!envRes.ok) return envRes.response;
+
       const byok = extractByokHeaders(request);
       if (byok.hasAnyHeader && byok.byokProviders.length === 0) {
         return errorResponse(
@@ -1531,6 +1607,9 @@ http.route({
           byokProviders: useByok ? byok.byokProviders : undefined,
           isByok: useByok,
           demoOnly,
+          envNames: envRes.value.envNames,
+          secretNames: envRes.value.secretNames,
+          ...(envRes.value.envHash ? { envHash: envRes.value.envHash } : {}),
         },
       );
 
@@ -1560,6 +1639,8 @@ http.route({
           ttlSeconds: plan.ttlSeconds,
           maxTtlSeconds: getSessionMaxTtlSeconds(),
           credentials: useByok ? byok.credentials : undefined,
+          env: envRes.value.env,
+          secrets: envRes.value.secrets,
         },
       );
 
@@ -1745,11 +1826,11 @@ http.route({
             },
           );
           if (refreshed) {
-            return jsonResponse(refreshed, 200);
+            return jsonResponse(sanitizeHttpCommandDetail(refreshed), 200);
           }
         }
 
-        return jsonResponse(beforeDetail, 200);
+        return jsonResponse(sanitizeHttpCommandDetail(beforeDetail), 200);
       }
 
       const filesMatch = /^\/v1\/sessions\/([^/]+)\/(files|archive)$/.exec(
@@ -2232,6 +2313,9 @@ http.route({
       const cwd =
         typeof body.cwd === "string" ? body.cwd.trim() || undefined : undefined;
 
+      const envRes = await parseSessionEnvRequest(body);
+      if (!envRes.ok) return envRes.response;
+
       if (actionName === "exec") {
         const timeoutSeconds =
           typeof body.timeoutSeconds === "number" &&
@@ -2247,6 +2331,10 @@ http.route({
             cwd,
             timeoutSeconds,
             credentials: session.isByok ? byok.credentials : undefined,
+            env: envRes.value.env,
+            secrets: envRes.value.secrets,
+            envNames: envRes.value.envNames,
+            secretNames: envRes.value.secretNames,
           },
         );
         return jsonResponse(execResult, 200);
@@ -2265,6 +2353,11 @@ http.route({
           runtime: runtimeRaw as "bash" | "python" | "node",
           cwd,
           credentials: session.isByok ? byok.credentials : undefined,
+          env: envRes.value.env,
+          secrets: envRes.value.secrets,
+          envNames: envRes.value.envNames,
+          secretNames: envRes.value.secretNames,
+          ...(envRes.value.envHash ? { envHash: envRes.value.envHash } : {}),
         },
       );
       return jsonResponse(started, started.deduplicated ? 200 : 202);

@@ -1,5 +1,9 @@
 import type { ConvexError } from "convex/values";
 import {
+  SESSION_ENV_FILE,
+  SESSION_SECRET_NAMES_FILE,
+} from "@kubik-dev/sdk/providers/sessionEnv";
+import {
   afterEach,
   beforeEach,
   describe,
@@ -2757,5 +2761,222 @@ describe("Session Preview URLs (Ticket 03)", () => {
     expect(serialized).not.toContain("preview.example.test");
     expect(serialized).not.toContain("test-only-preview-token");
     expect(serialized).not.toContain("fixture-ui-boxd-key");
+  });
+});
+
+describe("Session env and secrets wiring (ADR-0012 zero-persistence)", () => {
+  afterEach(() => {
+    resetProviderRegistryForTests();
+    vi.useRealTimers();
+  });
+
+  async function planSession(
+    t: KubikTest,
+    args: {
+      envNames?: string[];
+      secretNames?: string[];
+      envHash?: string;
+    },
+  ) {
+    return await t.mutation(internal.sessions.internalPlanAndCreateSession, {
+      source: "sdk",
+      providerId: "instabox",
+      ttlSeconds: 600,
+      isByok: false,
+      demoOnly: false,
+      ...(args.envNames ? { envNames: args.envNames } : {}),
+      ...(args.secretNames ? { secretNames: args.secretNames } : {}),
+      ...(args.envHash ? { envHash: args.envHash } : {}),
+    });
+  }
+
+  it("bootSession writes guest env files and persists names plus the internal envHash", async () => {
+    const instabox = createMockProviderAdapter("instabox", {
+      configured: true,
+    });
+    setProviderRegistryForTests(
+      createTestRegistry({ instabox: instabox.adapter }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const sessionSecret = "st_runner_boot_canary_909090";
+    const plan = await planSession(t, {
+      envNames: ["APP_FLAG", "SESSION_TOKEN"],
+      secretNames: ["SESSION_TOKEN"],
+      envHash: "a".repeat(64),
+    });
+    const boot = await t.action(internal.sessionRunner.bootSession, {
+      sessionId: plan.sessionId,
+      candidateProviders: ["instabox"],
+      quickFallbackMs: null,
+      ttlSeconds: 600,
+      maxTtlSeconds: 14400,
+      skipReaper: true,
+      env: { APP_FLAG: "on" },
+      secrets: { SESSION_TOKEN: sessionSecret },
+    });
+    expect(boot.status).toBe("ready");
+
+    const session = await t.query(internal.sessions.internalGetSession, {
+      sessionId: plan.sessionId,
+    });
+    expect(session).toMatchObject({
+      status: "ready",
+      envNames: ["APP_FLAG", "SESSION_TOKEN"],
+      secretNames: ["SESSION_TOKEN"],
+      envHash: "a".repeat(64),
+    });
+
+    const decoder = new TextDecoder();
+    const files = instabox.getFiles(session!.sandboxRef!);
+    expect(files).toBeDefined();
+    const envSh = decoder.decode(files!.get(SESSION_ENV_FILE));
+    expect(envSh).toBe(
+      "export APP_FLAG='on'\nexport SESSION_TOKEN='st_runner_boot_canary_909090'\n",
+    );
+    const names = decoder.decode(files!.get(SESSION_SECRET_NAMES_FILE));
+    expect(JSON.parse(names)).toEqual(["SESSION_TOKEN"]);
+
+    const dump = await t.run(async (ctx) => {
+      const [sessions, sessionLogs, scheduled] = await Promise.all([
+        ctx.db.query("sessions").collect(),
+        ctx.db.query("sessionLogs").collect(),
+        ctx.db.system.query("_scheduled_functions").collect(),
+      ]);
+      return JSON.stringify({ sessions, sessionLogs, scheduled });
+    });
+    expect(dump).not.toContain(sessionSecret);
+  });
+
+  it("kills the sandbox, fails the Session, and scrubs secret values when guest env writing fails", async () => {
+    const base = createMockProviderAdapter("instabox", { configured: true });
+    const decoder = new TextDecoder();
+    const failGuestEnvWrites = (handle: SessionSandboxHandle) => ({
+      ...handle,
+      async writeFile(path: string, bytes: Uint8Array) {
+        if (path.startsWith("/tmp/.kubik")) {
+          throw new ProviderAdapterError(
+            "instabox",
+            "infra",
+            `upload rejected payload: ${decoder.decode(bytes)}`,
+            500,
+          );
+        }
+        return handle.writeFile(path, bytes);
+      },
+    });
+    const adapter: SandboxProviderAdapter = {
+      ...base.adapter,
+      async createSessionSandbox(spec, creds) {
+        return failGuestEnvWrites(
+          await base.adapter.createSessionSandbox!(spec, creds),
+        );
+      },
+      async connectSessionSandbox(ref, creds) {
+        return failGuestEnvWrites(
+          await base.adapter.connectSessionSandbox!(ref, creds),
+        );
+      },
+    };
+    setProviderRegistryForTests(createTestRegistry({ instabox: adapter }));
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const sessionSecret = "st_runner_bootfail_canary_121212";
+    const plan = await planSession(t, {
+      envNames: ["SESSION_TOKEN"],
+      secretNames: ["SESSION_TOKEN"],
+    });
+    const boot = await t.action(internal.sessionRunner.bootSession, {
+      sessionId: plan.sessionId,
+      candidateProviders: ["instabox"],
+      quickFallbackMs: null,
+      ttlSeconds: 600,
+      maxTtlSeconds: 14400,
+      skipReaper: true,
+      env: { APP_FLAG: "on" },
+      secrets: { SESSION_TOKEN: sessionSecret },
+    });
+    expect(boot.status).toBe("failed");
+    expect(boot.failureClass).toBe("infra");
+    expect(boot.errorMessage).toContain("Failed to write session env files");
+    expect(boot.errorMessage).not.toContain(sessionSecret);
+    expect(boot.errorMessage).toContain("[REDACTED]");
+    expect(base.handleKillCalls).toHaveLength(1);
+
+    const dump = await t.run(async (ctx) => {
+      const [sessions, sessionLogs, scheduled] = await Promise.all([
+        ctx.db.query("sessions").collect(),
+        ctx.db.query("sessionLogs").collect(),
+        ctx.db.system.query("_scheduled_functions").collect(),
+      ]);
+      return JSON.stringify({ sessions, sessionLogs, scheduled });
+    });
+    expect(dump).not.toContain(sessionSecret);
+  });
+
+  it("execInSession wraps commands with the session env loader and persists per-command names only", async () => {
+    const instabox = createMockProviderAdapter("instabox", {
+      configured: true,
+    });
+    setProviderRegistryForTests(
+      createTestRegistry({ instabox: instabox.adapter }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const plan = await planSession(t, {
+      envNames: ["APP_FLAG", "SESSION_TOKEN"],
+      secretNames: ["SESSION_TOKEN"],
+    });
+    await t.action(internal.sessionRunner.bootSession, {
+      sessionId: plan.sessionId,
+      candidateProviders: ["instabox"],
+      quickFallbackMs: null,
+      ttlSeconds: 600,
+      maxTtlSeconds: 14400,
+      skipReaper: true,
+      env: { APP_FLAG: "on" },
+      secrets: { SESSION_TOKEN: "st_exec_wrap_canary_343434" },
+    });
+
+    const cmdSecret = "sk_exec_wrap_canary_565656";
+    const execResult = await t.action(internal.sessionRunner.execInSession, {
+      sessionId: plan.sessionId,
+      command: "echo hi",
+      runtime: "bash",
+      timeoutSeconds: 30,
+      env: { CMD_FLAG: "on" },
+      secrets: { CMD_TOKEN: cmdSecret },
+      envNames: ["CMD_FLAG"],
+      secretNames: ["CMD_TOKEN"],
+    });
+    expect(execResult.status).toBe("succeeded");
+    // The mock echoes the exact command it received: the wrapper must source
+    // the session env file, apply per-command exports, and stay scrubbed.
+    expect(execResult.stdout).toContain(
+      "[ -r '/tmp/.kubik/env.sh' ] && . '/tmp/.kubik/env.sh'",
+    );
+    expect(execResult.stdout).toContain("export CMD_FLAG='on'");
+    expect(execResult.stdout).toContain("export CMD_TOKEN='[REDACTED]'");
+    expect(execResult.stdout).not.toContain(cmdSecret);
+
+    const dump = await t.run(async (ctx) => {
+      const [commands, logs, scheduled] = await Promise.all([
+        ctx.db.query("sessionCommands").collect(),
+        ctx.db.query("sessionLogs").collect(),
+        ctx.db.system.query("_scheduled_functions").collect(),
+      ]);
+      return JSON.stringify({ commands, logs, scheduled });
+    });
+    expect(dump).not.toContain(cmdSecret);
+    expect(dump).not.toContain("st_exec_wrap_canary_343434");
+    const command = await t.run(async (ctx) => {
+      const rows = await ctx.db.query("sessionCommands").collect();
+      return rows[0];
+    });
+    expect(command).toMatchObject({
+      envNames: ["CMD_FLAG"],
+      secretNames: ["CMD_TOKEN"],
+    });
+    expect(command?.envHash).toBeUndefined();
   });
 });

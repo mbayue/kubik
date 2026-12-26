@@ -185,6 +185,12 @@ export const providerCredentialsArgValidator = v.object({
   byokOnly: v.optional(v.boolean()),
 });
 
+/**
+ * In-memory `env`/`secrets` record for Node action arguments ONLY (ADR-0012).
+ * Values must NEVER be stored in a table or passed to `ctx.scheduler.runAfter`.
+ */
+export const envRecordArgValidator = v.record(v.string(), v.string());
+
 export const providerDocValidator = v.object({
   _id: v.id("providers"),
   _creationTime: v.number(),
@@ -585,6 +591,9 @@ export const sessionDocValidator = v.object({
   require: v.optional(requireValidator),
   image: v.optional(v.string()),
   resources: v.optional(sandboxResourcesValidator),
+  envNames: v.optional(v.array(v.string())),
+  secretNames: v.optional(v.array(v.string())),
+  envHash: v.optional(v.string()),
   status: sessionStatusValidator,
   policyUsed: v.string(),
   pinnedProvider: v.union(providerIdValidator, v.null()),
@@ -615,6 +624,8 @@ export const publicSessionDocValidator = v.object({
   require: v.optional(requireValidator),
   image: v.optional(v.string()),
   resources: v.optional(sandboxResourcesValidator),
+  envNames: v.optional(v.array(v.string())),
+  secretNames: v.optional(v.array(v.string())),
   status: sessionStatusValidator,
   policyUsed: v.string(),
   pinnedProvider: v.union(providerIdValidator, v.null()),
@@ -644,6 +655,9 @@ export const sessionCommandDocValidator = v.object({
   command: v.string(),
   runtime: runtimeValidator,
   cwd: v.optional(v.string()),
+  envNames: v.optional(v.array(v.string())),
+  secretNames: v.optional(v.array(v.string())),
+  envHash: v.optional(v.string()),
   status: sessionCommandStatusValidator,
   remoteCommandRef: v.union(v.string(), v.null()),
   stdoutOffset: v.number(),

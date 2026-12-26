@@ -34,6 +34,7 @@ import {
   resolveOwnerId,
   resolveWorkspaceKey,
   toPublicSession,
+  toPublicSessionCommand,
   type ResourceVisibility,
 } from "./ownership";
 import { recordProviderAttemptOutcome } from "./providers";
@@ -291,6 +292,12 @@ async function planAndCreateSessionInternal(
     byokProviders?: ProviderId[];
     isByok: boolean;
     demoOnly: boolean;
+    /** Sorted env variable names; values never persist (ADR-0012). */
+    envNames?: string[];
+    /** Sorted secret variable names; values never persist (ADR-0012). */
+    secretNames?: string[];
+    /** SHA-256 of the canonical env+secrets payload, internal only. */
+    envHash?: string;
   },
 ) {
   const now = Date.now();
@@ -349,6 +356,12 @@ async function planAndCreateSessionInternal(
           throw new ConvexError({
             code: "idempotency_conflict",
             message: `Idempotency key "${trimmedKey}" was already used with different required capabilities`,
+          });
+        }
+        if ((existingSession.envHash ?? null) !== (args.envHash ?? null)) {
+          throw new ConvexError({
+            code: "idempotency_conflict",
+            message: `Idempotency key "${trimmedKey}" was already used with different env or secrets`,
           });
         }
         return {
@@ -541,6 +554,13 @@ async function planAndCreateSessionInternal(
       : {}),
     ...(args.image ? { image: args.image } : {}),
     resources: primary.resources,
+    ...(args.envNames && args.envNames.length > 0
+      ? { envNames: [...args.envNames].sort() }
+      : {}),
+    ...(args.secretNames && args.secretNames.length > 0
+      ? { secretNames: [...args.secretNames].sort() }
+      : {}),
+    ...(args.envHash ? { envHash: args.envHash } : {}),
     status: "queued",
     policyUsed,
     pinnedProvider: args.providerId,
@@ -611,6 +631,9 @@ export const internalPlanAndCreateSession = internalMutation({
     byokProviders: v.optional(v.array(providerIdValidator)),
     isByok: v.boolean(),
     demoOnly: v.boolean(),
+    envNames: v.optional(v.array(v.string())),
+    secretNames: v.optional(v.array(v.string())),
+    envHash: v.optional(v.string()),
   },
   returns: v.object({
     sessionId: v.id("sessions"),
@@ -640,6 +663,9 @@ export const internalPlanAndCreateSession = internalMutation({
       byokProviders: args.byokProviders,
       isByok: args.isByok,
       demoOnly: args.demoOnly,
+      envNames: args.envNames,
+      secretNames: args.secretNames,
+      envHash: args.envHash,
     });
   },
 });
@@ -914,6 +940,9 @@ export const internalStartSessionCommand = internalMutation({
     command: v.string(),
     runtime: runtimeValidator,
     cwd: v.optional(v.string()),
+    envNames: v.optional(v.array(v.string())),
+    secretNames: v.optional(v.array(v.string())),
+    envHash: v.optional(v.string()),
   },
   returns: v.object({
     commandId: v.id("sessionCommands"),
@@ -965,6 +994,12 @@ export const internalStartSessionCommand = internalMutation({
           ? await ctx.db.get("sessionCommands", existingCmdId)
           : null;
         if (existingCmdId && existingCmd) {
+          if ((existingCmd.envHash ?? null) !== (args.envHash ?? null)) {
+            throw new ConvexError({
+              code: "idempotency_conflict",
+              message: `Idempotency key "${trimmedKey}" was already used with different env or secrets`,
+            });
+          }
           return {
             commandId: existingCmdId,
             commandNumber: existingCmd.commandNumber,
@@ -1018,6 +1053,13 @@ export const internalStartSessionCommand = internalMutation({
       command,
       runtime: args.runtime,
       cwd: args.cwd,
+      ...(args.envNames && args.envNames.length > 0
+        ? { envNames: [...args.envNames].sort() }
+        : {}),
+      ...(args.secretNames && args.secretNames.length > 0
+        ? { secretNames: [...args.secretNames].sort() }
+        : {}),
+      ...(args.envHash ? { envHash: args.envHash } : {}),
       status: initialStatus,
       remoteCommandRef: null,
       stdoutOffset: 0,
@@ -1288,6 +1330,7 @@ export const internalRequestKillCommand = internalMutation({
     alreadyTerminal: v.boolean(),
     status: sessionCommandStatusValidator,
     remoteCommandRef: v.union(v.string(), v.null()),
+    hasCommandSecrets: v.boolean(),
   }),
   handler: async (ctx, args) => {
     const [session, cmd] = await Promise.all([
@@ -1306,6 +1349,7 @@ export const internalRequestKillCommand = internalMutation({
         alreadyTerminal: true,
         status: cmd.status,
         remoteCommandRef: cmd.remoteCommandRef,
+        hasCommandSecrets: (cmd.secretNames?.length ?? 0) > 0,
       };
     }
 
@@ -1336,6 +1380,7 @@ export const internalRequestKillCommand = internalMutation({
       alreadyTerminal: false,
       status: shouldFinalize ? ("killed" as const) : cmd.status,
       remoteCommandRef: cmd.remoteCommandRef,
+      hasCommandSecrets: (cmd.secretNames?.length ?? 0) > 0,
     };
   },
 });
@@ -1916,7 +1961,7 @@ export const getSessionDetail = query({
     }
     return {
       session: toPublicSession(detail.session, viewerOwnerId),
-      commands: detail.commands,
+      commands: detail.commands.map(toPublicSessionCommand),
       logs: detail.logs,
       leases: detail.leases,
       nextAfterSeq: detail.nextAfterSeq,

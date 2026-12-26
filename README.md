@@ -302,3 +302,4 @@ vercel domains add kubik.my.id
   - [ADR 0009](docs/adr/0009-sandbox-sizes-as-named-minimums-with-per-provider-size-tables.md): Sandbox Sizes are named minimums routed through per-Provider size tables
   - [ADR 0010](docs/adr/0010-session-preview-urls.md): Session Preview URLs use Provider port exposure
   - [ADR 0011](docs/adr/0011-kubik-cli-machine-first-interface.md): Kubik CLI (`@kubik-dev/cli`) machine-first interface
+  - [ADR 0012](docs/adr/0012-session-env-and-secrets-zero-persistence.md): Session env and secrets use a zero-persistence names-record pattern
