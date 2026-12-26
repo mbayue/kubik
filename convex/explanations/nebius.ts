@@ -39,6 +39,10 @@ const FALLBACK_PRICE: TokenPrice = {
   outputPerMillionUsd: 3.0,
 };
 
+function roundUsd(value: number): number {
+  return Number(value.toFixed(8));
+}
+
 export function explanationCostUsd(
   model: string,
   promptTokens: number,
@@ -49,7 +53,7 @@ export function explanationCostUsd(
     (promptTokens * price.inputPerMillionUsd +
       completionTokens * price.outputPerMillionUsd) /
     1_000_000;
-  return Number(cost.toFixed(8));
+  return roundUsd(cost);
 }
 
 /**
@@ -158,21 +162,19 @@ export async function streamNebiusChat(args: {
         );
         return {
           ...retryResult,
-          priorAttemptsCostUsd: Number(
-            (retryResult.priorAttemptsCostUsd + firstAttemptCost).toFixed(8),
+          priorAttemptsCostUsd: roundUsd(
+            retryResult.priorAttemptsCostUsd + firstAttemptCost,
           ),
         };
       } catch (retryError) {
-        if (retryError instanceof NebiusStallError) {
-          throw new NebiusCallError(
-            `Nebius did not start answering on two tries (${NEBIUS_FIRST_TOKEN_TIMEOUT_MS / 1000} s each)`,
-            Number((firstAttemptCost + retryError.incurredCostUsd).toFixed(8)),
-          );
-        }
         if (retryError instanceof NebiusCallError) {
+          const message =
+            retryError instanceof NebiusStallError
+              ? `Nebius did not start answering on two tries (${NEBIUS_FIRST_TOKEN_TIMEOUT_MS / 1000} s each)`
+              : retryError.message;
           throw new NebiusCallError(
-            retryError.message,
-            Number((firstAttemptCost + retryError.incurredCostUsd).toFixed(8)),
+            message,
+            roundUsd(firstAttemptCost + retryError.incurredCostUsd),
           );
         }
         throw retryError;

@@ -449,6 +449,48 @@ export function buildRemoteRegularFileSizeProbeCommand(
   return `if [ ! -e ${quotedPath} ]; then printf 'MISSING\\n'; elif [ ! -f ${quotedPath} ]; then printf 'NONREGULAR\\n'; else wc -c < ${quotedPath}; fi`;
 }
 
+export function assertRemoteRegularFileProbeWithinLimit(
+  probe: { exitCode: number; stdout: string | undefined },
+  maxBytes: number,
+  providerId: ProviderId,
+): void {
+  if (probe.exitCode !== 0) {
+    throw new ProviderAdapterError(
+      providerId,
+      "infra",
+      "Unable to verify remote file size before download",
+      502,
+    );
+  }
+  const trimmed = probe.stdout?.trim() ?? "";
+  if (trimmed === "MISSING") return;
+  if (trimmed === "NONREGULAR") {
+    throw new ProviderAdapterError(
+      providerId,
+      "command",
+      "Remote file path is not a regular file",
+      400,
+    );
+  }
+  if (!/^\d+$/.test(trimmed)) {
+    throw new ProviderAdapterError(
+      providerId,
+      "infra",
+      "Unable to verify remote file size before download",
+      502,
+    );
+  }
+  const byteSize = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(byteSize) || byteSize > maxBytes) {
+    throw new ProviderAdapterError(
+      providerId,
+      "setup",
+      `Remote file exceeds ${maxBytes} bytes limit`,
+      413,
+    );
+  }
+}
+
 export function assertRemoteByteCountWithinLimit(
   rawStdout: string | undefined,
   maxBytes: number,

@@ -472,7 +472,10 @@ describe("Daytona adapter (Ticket 05)", () => {
     const fakeSandbox: DaytonaSandboxLike = {
       id: "dt-sess-1",
       process: {
-        executeCommand: vi.fn(async () => ({ exitCode: 0, result: "" })),
+        executeCommand: vi.fn(async (cmd: string) => ({
+          exitCode: 0,
+          result: cmd.includes("wc -c") ? "10\n" : "",
+        })),
         createSession: vi.fn(async () => {}),
         executeSessionCommand: executeSessionCommandMock,
         getSessionCommand: vi.fn(async () => (cmdDone ? { exitCode: 0 } : {})),

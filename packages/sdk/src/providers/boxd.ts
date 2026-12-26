@@ -1,6 +1,7 @@
 import {
   assertHttpsPreviewUrl,
   assertRemoteByteCountWithinLimit,
+  assertRemoteRegularFileProbeWithinLimit,
   buildRemoteRegularFileSizeProbeCommand,
   IMAGE_SESSION_CREATE_DEADLINE_MS,
   assertPreviewPort,
@@ -809,27 +810,11 @@ function buildBoxdSessionHandle(
       }
       const safePath = assertSafeSandboxPath(path);
       try {
-        try {
-          const sizeRes = await execForeground(
-            buildRemoteRegularFileSizeProbeCommand(shellQuote(safePath)),
-            { timeoutSeconds: 15 },
-          );
-          if (sizeRes.exitCode === 0) {
-            assertRemoteByteCountWithinLimit(
-              sizeRes.stdout,
-              maxBytes,
-              "boxd",
-              "Remote file",
-            );
-          }
-        } catch (err) {
-          if (
-            err instanceof ProviderAdapterError &&
-            (err.status === 413 || err.status === 400)
-          ) {
-            throw err;
-          }
-        }
+        const sizeRes = await execForeground(
+          buildRemoteRegularFileSizeProbeCommand(shellQuote(safePath)),
+          { timeoutSeconds: 15 },
+        );
+        assertRemoteRegularFileProbeWithinLimit(sizeRes, maxBytes, "boxd");
         const bytes = await client.machines.fs.read(machineId, safePath);
         if (bytes.byteLength > maxBytes) {
           throw new ProviderAdapterError(

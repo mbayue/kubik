@@ -601,7 +601,8 @@ async function executeBootSession(
 
         const killOrEnqueueRetry = async (
           targetHandle: SessionSandboxHandle,
-          phase: string,
+          phase:
+            "env_write_failure" | "mark_ready_adoption_error" | "aborted_boot",
         ) => {
           try {
             await targetHandle.kill();
@@ -612,7 +613,15 @@ async function executeBootSession(
                   providerId,
                   sandboxRef: targetHandle.nativeId,
                 })
-                .catch(() => {});
+                .catch(async (enqueueErr) => {
+                  await reportBackendError({
+                    error: enqueueErr,
+                    message: `Failed to enqueue kill retry during ${phase}`,
+                    level: "error",
+                    credentials: creds,
+                    tags: { providerId, phase: `${phase}_enqueue` },
+                  }).catch(() => {});
+                });
             }
             await reportBackendError({
               error: killErr,

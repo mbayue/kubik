@@ -511,11 +511,21 @@ describe("Blaxel adapter (Ticket 06)", () => {
     const fakeSandbox = {
       metadata: { name: "kubik-bx-sess-1" },
       process: {
-        exec: vi.fn(async (req: { name?: string }) => ({
-          name: req.name,
-          pid: "4242",
-          status: "running",
-        })),
+        exec: vi.fn(async (req: { name?: string; command?: string }) =>
+          req.command?.includes("wc -c")
+            ? {
+                name: req.name,
+                exitCode: 0,
+                stdout: "12\n",
+                stderr: "",
+                status: "completed",
+              }
+            : {
+                name: req.name,
+                pid: "4242",
+                status: "running",
+              },
+        ),
         wait: vi.fn(),
         get: vi.fn(async () => ({
           status: procDone ? "completed" : "running",
