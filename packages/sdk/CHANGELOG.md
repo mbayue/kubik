@@ -2,6 +2,12 @@
 
 All notable changes to `@kubik-dev/sdk` are documented in this file.
 
+## Unreleased
+
+### Added
+
+- The Standalone SDK now supports `createKubikClient({ docker: true })` or `KUBIK_DOCKER_ENABLED=1`. The zero-dependency Docker Engine adapter runs containers sharing the host kernel without VM isolation. `ProviderKind` now includes `"local"`. Docker supports all four Sandbox Sizes at `$0`, OCI Custom Images and detached Session Commands.
+
 ## 0.8.0 - 2026-12-26
 
 ### Added

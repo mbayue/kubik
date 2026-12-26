@@ -38,7 +38,7 @@
       "get": {
         "operationId": "listProviders",
         "summary": "List Providers",
-        "description": "Providers with health, default and per-size pricing, size tables, image kind, capabilities and Cooldown state.",
+        "description": "Visible Providers with health, default and per-size pricing, size tables, image kind, capabilities and Cooldown state. Unconfigured local Providers are omitted.",
         "tags": [
           "Routing"
         ],
@@ -1881,7 +1881,8 @@
           "instabox",
           "boxd",
           "luxor"
-        ]
+        ],
+        "description": "Hosted kubik.my.id supports the cloud IDs listed here. Self-hosted deployments can also enable docker for $0 containers that share the host kernel without VM isolation. Docker has no BYOK header."
       },
       "SandboxSize": {
         "type": "string",
@@ -2443,6 +2444,10 @@
           },
           "name": {
             "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "const": "real"
           },
           "status": {
             "type": "string",

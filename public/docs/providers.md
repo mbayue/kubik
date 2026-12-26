@@ -1,28 +1,38 @@
 # Providers & BYOK
 
-Five real cloud sandbox Providers behind SandboxProviderAdapter plus zero-persistence sessionStorage BYOK and HTTP header passthrough.
+Compare cloud Providers and opt-in local Docker containers, then configure cloud credentials in the browser or over HTTP.
 
 Guide 03 (Getting started). Canonical page: https://kubik.my.id/docs/providers
 
-## Supported cloud providers
+## Supported Providers
 
-Kubik ships zero simulators in production code: every run and session executes on real cloud infrastructure from Daytona, Blaxel, InstaBox, Boxd, or Luxor.
+Hosted Kubik offers Daytona, Blaxel, InstaBox, Boxd and Luxor (kind real). Standalone clients and self-hosted Convex deployments can also enable Docker (kind local).
 
 **Verified provider size tables from packages/sdk/src/providers/catalog.ts**
 
-| Provider ID | SDK package | Sandbox Sizes | Default rate & billing model | Capabilities |
+| Provider ID | SDK or API | Sandbox Sizes | Default rate & billing model | Capabilities |
 | --- | --- | --- | --- | --- |
 | daytona | @daytonaio/sdk | small to large | $0.0666/hr (allocated) | ports, pause, background |
 | blaxel | @blaxel/core | small to medium | $0.0830/hr (allocated) | ports, background |
 | instabox | @insforge/instabox-sdk | small to large | $0.0340/hr (allocated) | ports, pause, background, gpu |
 | boxd | @boxd-sh/sdk | small to xlarge | $0.2060/hr (active-cpu) | ports, pause, background |
 | luxor | @luxorai/sandbox | small to xlarge | $0.0666/hr (allocated) | ports, pause, background |
+| docker | Docker Engine API | small to xlarge | $0/hr (allocated) | background |
 
 Every Run, Race and Session can request a minimum Sandbox Size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). Each Provider's size table lists the vCPU, memory and hourly price it gives at each size, and routing uses only Providers that meet the request. Without a size, a Provider uses its default entry. GET /v1/providers returns each Provider's sizeTable and imageKind (oci, provider-template or none).
 
-imageKind says how a Provider boots images. Daytona and Boxd are oci: they boot public pinned OCI images, so they serve Custom Image Sessions (the image option on POST /v1/sessions). Blaxel, InstaBox and Luxor are provider-template: they use Provider-managed templates and are skipped for Custom Images. Blaxel cannot run a generic public image without a template built from its sandbox base image. A Custom Image Session routes only to oci Providers, combined with any size filter, and returns 422 image_unsupported when none is available.
+imageKind says how a Provider boots images. Daytona, Boxd and opt-in Docker have imageKind oci and can boot Custom Image Sessions from pinned public images. Blaxel, InstaBox and Luxor are provider-template: they use Provider-managed templates and are skipped for Custom Images. Blaxel cannot run a generic public image without a template built from its sandbox base image. A Custom Image Session routes only to oci Providers, combined with any size filter, and returns 422 image_unsupported when none is available.
 
 A Luxor workspace that has never purchased credits can only reach common developer services, so commands that download from other hosts fail there.
+
+## Local Docker
+
+> **Warning: Use Docker for trusted workloads**
+> Each container shares the Docker host kernel and lacks VM isolation. Pin the Provider to docker to keep execution local. Automatic routing can send unpinned requests to paid cloud Providers.
+
+Set KUBIK_DOCKER_ENABLED=1 in the Standalone process or self-hosted Convex deployment. The Standalone SDK also accepts createKubikClient({ docker: true }). DOCKER_HOST overrides the daemon endpoint and KUBIK_DOCKER_IMAGE overrides the default image. Neither enables Docker on its own. Docker has no BYOK header.
+
+Docker defaults to small (1 vCPU and 2 GB). Bash Runs and Sessions use debian:bookworm-slim, Python Runs use python:3.12-slim and Node Runs use node:22-slim. An explicit Session image takes priority over the default. The Engine pulls missing images on first use.
 
 ## Provider keys (BYOK)
 
@@ -64,6 +74,7 @@ The Kubik HTTP API sends Cache-Control: no-store on 200 preview responses.
 - **InstaBox:** Auto uses signed access and rotates the port token with rotateToken: true, invalidating earlier signed links for that port. A signed link returns a 303 redirect with a cookie. Browsers handle it automatically. Programmatic clients must retain the cookie across the redirect. Ports below 1024 and reserved desktop or Orca control ports return 422 preview_unsupported.
 - **Boxd:** Preview URLs are public. After creation, proxy DNS can take about 18 seconds to resolve.
 - **Luxor:** Preview URLs are public and have native expiry. The ports capability is available on newly created Sessions.
+- **Docker:** Docker publishes no host ports and has no Preview URLs. Require ports when you need a link.
 
 ## Run Explanations
 

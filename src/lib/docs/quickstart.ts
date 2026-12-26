@@ -8,7 +8,7 @@ export function getQuickstartDocPage(base: string): DocPage {
     title: "Quickstart",
     group: "Getting started",
     summary:
-      "Route ephemeral Runs and Sessions across Daytona, Blaxel, InstaBox, Boxd, and Luxor.",
+      "Route Runs and Sessions on hosted Kubik or try Docker in Standalone mode.",
     sections: [
       {
         id: "what-kubik-routes",
@@ -23,7 +23,7 @@ export function getQuickstartDocPage(base: string): DocPage {
             items: [
               {
                 label: "Runs & Races",
-                text: "Use ephemeral Runs for stateless script grading, untrusted code execution, and side-by-side latency/cost races across 2 to 4 providers.",
+                text: "Use ephemeral Runs for stateless commands and compare latency and cost in Races across 2 to 4 Providers.",
               },
               {
                 label: "Stateful Sessions",
@@ -161,7 +161,7 @@ KUBIK_API_KEY=kbk_... npx -y @kubik-dev/cli run \\
             kind: "callout",
             tone: "note",
             title: "Provider keys and BYOK headers",
-            text: "Shared deployment keys live in Convex env vars (DAYTONA_API_KEY, BL_API_KEY + BL_WORKSPACE, INSTABOX_API_KEY, BOXD_API_KEY, LUXOR_API_KEY). Per-request BYOK uses X-Kubik-Daytona-Key, X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace, X-Kubik-Instabox-Key, X-Kubik-Boxd-Key, or X-Kubik-Luxor-Key. Standalone mode installs the matching SDK package, including @luxorai/sandbox for Luxor.",
+            text: "Shared deployment keys live in Convex env vars (DAYTONA_API_KEY, BL_API_KEY + BL_WORKSPACE, INSTABOX_API_KEY, BOXD_API_KEY, LUXOR_API_KEY). Per-request BYOK uses X-Kubik-Daytona-Key, X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace, X-Kubik-Instabox-Key, X-Kubik-Boxd-Key, or X-Kubik-Luxor-Key. Standalone mode needs the matching SDK package for each cloud Provider, including @luxorai/sandbox for Luxor. For trusted local commands, createKubikClient({ docker: true }) uses Docker Engine directly. Pin the Run to docker to avoid cloud failover. Containers share the host kernel and lack VM isolation.",
           },
           {
             kind: "code",

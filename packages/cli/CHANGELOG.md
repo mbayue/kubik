@@ -2,6 +2,12 @@
 
 All notable changes to `@kubik-dev/cli` (`kubik`) are documented in this file.
 
+## Unreleased
+
+### Added
+
+- Standalone mode recognizes `KUBIK_DOCKER_ENABLED=1` without cloud keys. Use `--provider docker` for local Plans and Runs or include Docker in a Race. Provider output identifies local containers, which share the host kernel without VM isolation. Docker costs `$0`. Session commands still require Remote mode.
+
 ## 0.2.0 - 2026-12-26
 
 ### Added

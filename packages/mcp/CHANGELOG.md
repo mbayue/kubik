@@ -2,6 +2,12 @@
 
 All notable changes to `@kubik-dev/mcp` (`kubik-mcp-server`) are documented in this file.
 
+## Unreleased
+
+### Added
+
+- Set `KUBIK_DOCKER_ENABLED=1` to run Standalone MCP with Docker Engine alone. Provider tools accept `docker` and disclose that local containers share the host kernel without VM isolation. Docker costs `$0` and has no Remote BYOK header.
+
 ## 0.5.0 - 2026-12-26
 
 ### Added

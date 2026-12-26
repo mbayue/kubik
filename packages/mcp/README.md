@@ -2,12 +2,12 @@
 
 Official Model Context Protocol (MCP) server for [Kubik](https://kubik.my.id): multi-**Provider** cloud sandbox routing, parallel **Races**, ephemeral **Runs**, and 1h+ stateful **Sessions** across Daytona, Blaxel, InstaBox, Boxd, and Luxor.
 
-Works identically with:
+## Execution modes
 
 - **Hosted Kubik MCP** (`https://mcp.kubik.my.id`, Streamable HTTP over Bearer `KUBIK_API_KEY`)
 - **Hosted Kubik (`stdio`)** (`https://api.kubik.my.id`)
 - **Self-Hosted Kubik** (any `https://` deployment or loopback `http://` server via `KUBIK_BASE_URL`)
-- **Standalone Mode** (no Kubik control plane required; routes directly via installed Provider SDKs)
+- **Standalone Mode** (no Kubik control plane required; uses cloud Provider SDKs or opt-in Docker Engine)
 
 ---
 
@@ -28,7 +28,7 @@ Connect any Streamable HTTP MCP client directly to **`https://mcp.kubik.my.id`**
 }
 ```
 
-Pass optional per-request `X-Kubik-*` BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key`, `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Boxd-Region`, `X-Kubik-Luxor-Key`) alongside `Authorization` when creating non-demo remote Sessions with a self-serve key. In Remote mode, BYOK covers Sessions only; Runs and Races always use Kubik's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
+Pass optional per-request `X-Kubik-*` BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key`, `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Boxd-Region`, `X-Kubik-Luxor-Key`) alongside `Authorization` when creating non-demo remote Sessions with a self-serve key. In Remote mode, BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
 
 ---
 
@@ -52,6 +52,18 @@ Standalone mode loads the optional Provider SDK you enable, including `@luxorai/
 > A Luxor workspace that has never purchased credits can only reach common developer services, so commands that download from other hosts fail there.
 
 ---
+
+## Local Docker over stdio
+
+For trusted workloads, start Docker Engine and run the server without cloud keys or additional Provider packages.
+
+```bash
+KUBIK_MODE=standalone KUBIK_DOCKER_ENABLED=1 npx -y @kubik-dev/mcp
+```
+
+Use `kubik_list_providers` to inspect Docker (`kind: "local"`, `$0`). Pin `provider: "docker"` on `kubik_create_run` or `kubik_create_session` to avoid cloud failover. The container shares the Docker host kernel and lacks VM isolation. Docker supports detached Session Commands and OCI Custom Images, with no Preview URLs.
+
+Hosted MCP does not offer Docker. Only a trusted operator can set the daemon endpoint. Remote BYOK has no Docker header.
 
 ## Client Configurations
 
@@ -152,7 +164,7 @@ npx -y -p @kubik-dev/mcp -p @daytonaio/sdk kubik-mcp-server
 
 | Variable                            | Default                                | Purpose                                                                                                                                                                                                                          |
 | ----------------------------------- | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `KUBIK_MODE`                        | Auto                                   | `"remote"` or `"standalone"`. Auto-selects `"remote"` when `KUBIK_API_KEY` is set (or on HTTP without Provider keys), otherwise `"standalone"`.                                                                                  |
+| `KUBIK_MODE`                        | Auto                                   | `"remote"` or `"standalone"`. Auto-selects `"remote"` when `KUBIK_API_KEY` is set (or on HTTP without a configured Standalone Provider), otherwise `"standalone"`.                                                               |
 | `KUBIK_API_KEY`                     | Unset                                  | Kubik `kbk_...` API key for Remote mode (required for `stdio`; optional on HTTP when callers send per-request `Authorization: Bearer kbk_...`).                                                                                  |
 | `KUBIK_BASE_URL` / `KUBIK_HTTP_URL` | `https://api.kubik.my.id`              | Remote Kubik HTTP origin (`KUBIK_BASE_URL` takes precedence; non-loopback URLs must use `https://`).                                                                                                                             |
 | `TRANSPORT`                         | `stdio`                                | `"stdio"` or `"http"`.                                                                                                                                                                                                           |
@@ -161,8 +173,11 @@ npx -y -p @kubik-dev/mcp -p @daytonaio/sdk kubik-mcp-server
 | `ALLOWED_ORIGINS`                   | `ALLOWED_HOSTS` (or loopback)          | Optional comma-separated Origin hostname allowlist for non-loopback browser/extension CORS/CSRF checks (defaults to `ALLOWED_HOSTS` when `ALLOWED_HOSTS` is set).                                                                |
 | `MCP_AUTH_TOKEN`                    | Unset                                  | Static bearer token required on `/` when gating a shared-key Remote or non-loopback Standalone HTTP server.                                                                                                                      |
 | `KUBIK_CLOSE_ON_EXIT`               | `true` (Standalone) / `false` (Remote) | Call `closeAll()` on `SIGINT`/`SIGTERM`/stdin close. Keeps Remote Convex-managed **Sessions** alive across reconnects while ensuring zero Standalone Sandbox Lease leaks.                                                        |
+| `KUBIK_DOCKER_ENABLED`              | Off                                    | Set to `1` or `true` to enable Docker in Standalone mode.                                                                                                                                                                        |
+| `DOCKER_HOST`                       | Platform default                       | Override the Docker Engine endpoint only after opt-in.                                                                                                                                                                           |
+| `KUBIK_DOCKER_IMAGE`                | Runtime default                        | Override the default image only after opt-in.                                                                                                                                                                                    |
 | `KUBIK_ROUTING_POLICY`              | `fastest`                              | Standalone **Routing Policy**: `"fastest"`, `"cheapest"`, or `"failover_chain"`.                                                                                                                                                 |
-| `KUBIK_ROUTING_CHAIN`               | `daytona,blaxel,instabox,boxd,luxor`   | Comma-separated Standalone Provider failover order.                                                                                                                                                                              |
+| `KUBIK_ROUTING_CHAIN`               | Catalog order                          | Comma-separated Standalone Provider failover order (`daytona,blaxel,instabox,boxd,luxor,docker`).                                                                                                                                |
 | `KUBIK_QUICK_FALLBACK_MS`           | `2000`                                 | Standalone `failover_chain` boot stall deadline in ms.                                                                                                                                                                           |
 | `KUBIK_BYOK_*`                      | Unset                                  | Explicit Remote BYOK headers (`KUBIK_BYOK_DAYTONA_API_KEY`, `KUBIK_BYOK_BL_API_KEY`, `KUBIK_BYOK_BL_WORKSPACE`, `KUBIK_BYOK_INSTABOX_API_KEY`, `KUBIK_BYOK_BOXD_API_KEY`, `KUBIK_BYOK_BOXD_REGION`, `KUBIK_BYOK_LUXOR_API_KEY`). |
 | `KUBIK_REMOTE_BYOK`                 | `false`                                | Set `"true"` to forward ambient Provider env vars (`DAYTONA_API_KEY`, etc.) as Remote BYOK headers when `KUBIK_BYOK_*` is unset.                                                                                                 |
@@ -179,7 +194,7 @@ All tools accept `response_format`: `"markdown"` (default) or `"json"` (returns 
 
 `kubik_create_session`, `kubik_exec_session` and `kubik_start_session_command` accept optional `env` and `secrets` objects mapping variable names to string values. Names must match `/^[A-Za-z_][A-Za-z0-9_]*$/`, reserved names (`LD_PRELOAD`, `BASH_ENV`, `ENV`, `IFS`, `DYLD_*`, `KUBIK_*` and others) are rejected, values must be NUL-free strings, `env` and `secrets` keys must not overlap, and the combined payload is capped at 64 variables and 65,536 UTF-8 bytes. Secret values are never persisted or echoed back: only `envNames` and `secretNames` come back on the Session and Command, and secret values passed to a tool call are added to the redaction list so they cannot leak through output, progress notifications, or error logs. See [ADR-0012](https://github.com/mbayue/kubik/blob/main/docs/adr/0012-session-env-and-secrets-zero-persistence.md) for the zero-persistence names-record model.
 
-`kubik_create_session` also accepts an optional `image`: a **Custom Image**, a public OCI reference pinned to an explicit non-`latest` tag or an `@sha256` digest. Only **Providers** with image kind `oci` (Daytona and Boxd) can boot it, while Blaxel, InstaBox and Luxor use Provider-managed templates (`provider-template`) and are skipped, and it needs a `sessions`-scoped API key or BYOK credentials. The image must include `bash`, `setsid`, `tar`, `base64`, `stat` and `dd`, boot gets a shared 5 minute deadline across candidate Providers, and a missing tool fails the Session without failing over. Debian and Ubuntu base images work out of the box, while minimal images like Alpine need `bash`, `coreutils`, `util-linux` and `tar` installed (`RUN apk add --no-cache bash coreutils util-linux tar`) and the image pushed to a public registry under an explicit tag (not `latest`) or an `@sha256` digest. If no Provider can serve it, the tool reports `image_unsupported` and lists the `oci` Providers.
+`kubik_create_session` also accepts an optional `image`: a **Custom Image**, a public OCI reference pinned to an explicit non-`latest` tag or an `@sha256` digest. Only **Providers** with image kind `oci` (Daytona, Boxd and opt-in Docker) can boot it. Blaxel, InstaBox and Luxor use Provider-managed templates (`provider-template`) and are skipped. Remote Sessions require a `sessions`-scoped API key or cloud BYOK credentials. The image must include `bash`, `setsid`, `tar`, `base64`, `stat` and `dd`, boot gets a shared 5 minute deadline across candidate Providers, and a missing tool fails the Session without failing over. Debian and Ubuntu base images work out of the box, while minimal images like Alpine need `bash`, `coreutils`, `util-linux` and `tar` installed (`RUN apk add --no-cache bash coreutils util-linux tar`) and the image pushed to a public registry under an explicit tag (not `latest`) or an `@sha256` digest. If no Provider can serve it, the tool reports `image_unsupported` and lists the `oci` Providers.
 
 ### Providers & Routing (3)
 

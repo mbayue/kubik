@@ -4,11 +4,11 @@ Machine-first CLI for [Kubik](https://kubik.my.id): multi-**Provider** cloud san
 
 Zero framework on Node 20+ (`node:util` `parseArgs`), `@kubik-dev/sdk` as the only runtime dependency, and the same optional peer Provider SDKs as the SDK for Standalone mode.
 
-Works identically with:
+## Execution modes
 
 - **Hosted Kubik** (`https://api.kubik.my.id` via `KUBIK_API_KEY`)
 - **Self-Hosted Kubik** (any `https://` deployment or loopback `http://` origin via `KUBIK_BASE_URL`)
-- **Standalone Mode** (no Kubik control plane required; routes directly through installed Provider SDKs)
+- **Standalone Mode** (no Kubik control plane required; uses cloud Provider SDKs or opt-in Docker Engine)
 
 ---
 
@@ -32,22 +32,40 @@ DAYTONA_API_KEY=dtn_... INSTABOX_API_KEY=ibk_... \
 
 ## Remote vs. Standalone
 
-`kubik` auto-detects its execution mode: `remote` when `KUBIK_API_KEY` or `KUBIK_BASE_URL`/`KUBIK_HTTP_URL` is set, `standalone` when a Provider key is set. Force either mode with `KUBIK_MODE` or `--mode`.
+`kubik` selects `remote` when `KUBIK_API_KEY`, `KUBIK_BASE_URL` or `KUBIK_HTTP_URL` is set. Otherwise it selects `standalone` when a cloud Provider is configured or Docker is enabled. Force either mode with `KUBIK_MODE` or `--mode`.
 
 | Variable                            | Default                   | Purpose                                                                                                                                                          |
 | ----------------------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `KUBIK_API_KEY`                     | Unset                     | Kubik `kbk_...` API key for Remote mode. Required by `run get`/`run kill`, `race get`, and every `session` subcommand.                                           |
 | `KUBIK_BASE_URL` / `KUBIK_HTTP_URL` | `https://api.kubik.my.id` | Remote Kubik origin. `https://` is required outside loopback (`localhost`, `127.0.0.1`, `::1`); embedded credentials, query strings, and fragments are rejected. |
 | `KUBIK_MODE`                        | Auto                      | `remote` or `standalone`.                                                                                                                                        |
+| `KUBIK_DOCKER_ENABLED`              | Off                       | Set to `1` or `true` to enable Docker in Standalone mode.                                                                                                        |
+| `DOCKER_HOST`                       | Platform default          | Override the Docker Engine endpoint only after opt-in.                                                                                                           |
+| `KUBIK_DOCKER_IMAGE`                | Runtime default           | Override the default image only after opt-in.                                                                                                                    |
 | `KUBIK_ROUTING_POLICY`              | `fastest`                 | Standalone **Routing Policy**: `fastest`, `cheapest`, or `failover_chain`.                                                                                       |
-| `KUBIK_ROUTING_CHAIN`               | All 5 Providers           | Comma-separated Standalone Provider failover order (`daytona,blaxel,instabox,boxd,luxor`).                                                                       |
+| `KUBIK_ROUTING_CHAIN`               | Catalog order             | Comma-separated Standalone Provider failover order (`daytona,blaxel,instabox,boxd,luxor,docker`).                                                                |
 | `KUBIK_QUICK_FALLBACK_MS`           | `2000`                    | Standalone `failover_chain` boot stall deadline in ms.                                                                                                           |
 | `KUBIK_DEFAULT_TIMEOUT_SECONDS`     | Unset                     | Default `--timeout-seconds` for `kubik run` when the flag is omitted.                                                                                            |
 | Provider keys                       | Unset                     | Standalone credentials: `DAYTONA_API_KEY`, `BL_API_KEY` + `BL_WORKSPACE`, `INSTABOX_API_KEY`, `BOXD_API_KEY` (+ `BOXD_REGION`), `LUXOR_API_KEY`.                 |
 
+### Local Docker
+
+For trusted workloads, start Docker Engine and use the installed CLI. No cloud key or extra Provider package is required.
+
+```bash
+export KUBIK_MODE=standalone KUBIK_DOCKER_ENABLED=1
+kubik providers
+kubik plan run --provider docker 'echo hello'
+kubik run --provider docker -- echo hello
+```
+
+Docker runs containers sharing the Engine host kernel without VM isolation. Pin `--provider docker` to prevent cloud failover. Docker reports `kind: "local"` and `$0` at every size. It can join a Race with another configured Provider. Session Plans can request OCI Custom Images, but Docker has no Preview URLs. All `kubik session` commands require Remote mode.
+
+Hosted Kubik omits Docker. Self-hosted operators can enable it on the server. There is no Docker BYOK header.
+
 ### Explicit Remote BYOK (`KUBIK_BYOK_*`)
 
-Ambient Provider keys are never forwarded to a Remote deployment unless you explicitly allow it. In Remote mode, BYOK covers **Sessions** only; **Runs** and **Races** always use Kubik's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
+Ambient Provider keys are never forwarded to a Remote deployment unless you explicitly allow it. In Remote mode, BYOK covers **Sessions** only; cloud **Runs** and **Races** use the deployment's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
 
 | Variable                                               | Purpose                                                                                 |
 | ------------------------------------------------------ | --------------------------------------------------------------------------------------- |
@@ -177,7 +195,7 @@ kubik session exec "$SESSION_ID" --env EXTRA=1 --secret-env DB_PASSWORD -- 'echo
     "message": "No Kubik credentials are configured for Remote or Standalone mode.",
     "httpStatus": null,
     "retryable": false,
-    "hint": "Set KUBIK_API_KEY for Remote mode, or set Provider API keys (for example DAYTONA_API_KEY) for Standalone mode."
+    "hint": "Set KUBIK_API_KEY for Remote mode. For Standalone mode, set Provider keys or KUBIK_DOCKER_ENABLED=1 for a local container (not a VM) sharing the host kernel."
   }
 }
 ```

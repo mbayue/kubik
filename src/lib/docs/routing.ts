@@ -20,7 +20,13 @@ export function getRoutingDocPage(): DocPage {
           },
           {
             kind: "paragraph",
-            text: "Candidates include luxor (@luxorai/sandbox), appended last to the default failover chain. Stored chains that omit luxor gain it at the end, and fastest or cheapest policies can select it when it ranks first. Shared credentials come from Convex env vars such as LUXOR_API_KEY; per-request BYOK uses X-Kubik-* headers including X-Kubik-Luxor-Key.",
+            text: "Docker comes last in the default chain and is eligible only after opt-in. At $0 for every size, it ranks first under cheapest when eligible. Under fastest it competes on latency. Hosted Kubik skips Docker.",
+          },
+          {
+            kind: "callout",
+            tone: "warning",
+            title: "Pin docker for local execution",
+            text: "Docker containers share the host kernel and lack VM isolation. If the daemon is unavailable during boot, an unpinned request can fail over to a paid cloud Provider. Pin docker to keep commands, Session env and secrets on your chosen Engine. An invalid image stops failover. Requiring ports excludes Docker even when pinned.",
           },
           {
             kind: "table",
@@ -43,7 +49,7 @@ export function getRoutingDocPage(): DocPage {
               ],
               [
                 "failover_chain",
-                "Explicit ordered chain (default: daytona, blaxel, instabox, boxd, luxor)",
+                "Explicit ordered chain (default: daytona, blaxel, instabox, boxd, luxor, docker)",
                 "Boots the first candidate that fits the requested Sandbox Size with a quickFallbackMs timer (clamped 1500ms to 30000ms, default 2000ms). Late creates abort and clean up.",
               ],
             ],
@@ -67,7 +73,7 @@ export function getRoutingDocPage(): DocPage {
               },
               {
                 label: "Refusals",
-                text: "If no Provider can meet the size, the request fails with 422 size_unsupported and details { size, providers: [{ id, sizes }] }. Website visitors without BYOK keys can request up to large; xlarge returns 403 size_requires_byok. Reusing an idempotency key with a different size returns 409 idempotency_conflict.",
+                text: "If no Provider can meet the size, the request fails with 422 size_unsupported and details { size, providers: [{ id, sizes }] }. On kubik.my.id, website visitors without BYOK keys can request up to large. A configured self-hosted Docker Provider can also serve xlarge without BYOK. Reusing an idempotency key with a different size returns 409 idempotency_conflict.",
               },
               {
                 label: "Failover",
@@ -160,7 +166,7 @@ export function getRoutingDocPage(): DocPage {
             kind: "callout",
             tone: "warning",
             title: "Session failover stops after boot",
-            text: "Once a stateful Session marks ready, Kubik never fails over mid-session to a second provider because filesystem state on the original VM cannot be transparently cloned after commands begin.",
+            text: "Once a stateful Session marks ready, Kubik never fails over mid-session to a second provider because filesystem state on the original sandbox cannot be transparently cloned after commands begin.",
           },
         ],
       },

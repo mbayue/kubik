@@ -52,7 +52,7 @@ curl -sS -X POST https://mcp.kubik.my.id \\
             kind: "callout",
             tone: "note",
             title: "Optional per-request BYOK headers",
-            text: "Self-serve API keys with sessions:demo scope can pass X-Kubik-Daytona-Key, X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace, X-Kubik-Instabox-Key, X-Kubik-Boxd-Key (+ optional X-Kubik-Boxd-Region), or X-Kubik-Luxor-Key headers to provision real-provider Sessions without persisting keys on the server. In Remote mode, BYOK covers Sessions only; Runs and Races always use Kubik's shared keys and limits (see Security & self-hosting).",
+            text: "Self-serve API keys with sessions:demo scope can pass X-Kubik-Daytona-Key, X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace, X-Kubik-Instabox-Key, X-Kubik-Boxd-Key (+ optional X-Kubik-Boxd-Region), or X-Kubik-Luxor-Key headers to provision real-provider Sessions without persisting keys on the server. In Remote mode, BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits (see Security & self-hosting).",
           },
           {
             kind: "actions",
@@ -116,6 +116,21 @@ curl -sS -X POST https://mcp.kubik.my.id \\
 }`,
               },
               {
+                label: "Local Docker",
+                code: `{
+  "mcpServers": {
+    "kubik": {
+      "command": "npx",
+      "args": ["-y", "@kubik-dev/mcp"],
+      "env": {
+        "KUBIK_MODE": "standalone",
+        "KUBIK_DOCKER_ENABLED": "1"
+      }
+    }
+  }
+}`,
+              },
+              {
                 label: "Standalone",
                 code: `{
   "mcpServers": {
@@ -142,6 +157,12 @@ curl -sS -X POST https://mcp.kubik.my.id \\
 }`,
               },
             ],
+          },
+          {
+            kind: "callout",
+            tone: "warning",
+            title: "Local Docker over stdio",
+            text: 'Use a running Docker Engine for trusted workloads. Each container shares the host kernel and lacks VM isolation. Set provider to "docker" on kubik_create_run or kubik_create_session to prevent cloud failover. Docker costs $0, supports OCI Custom Images and has no Preview URLs. Hosted MCP has no Docker Provider or Docker BYOK header.',
           },
           {
             kind: "callout",
@@ -262,13 +283,23 @@ npx cf deploy
               ],
               [
                 "KUBIK_ROUTING_CHAIN",
-                "daytona,blaxel,instabox,boxd,luxor",
+                "daytona,blaxel,instabox,boxd,luxor,docker",
                 "Comma-separated Standalone Provider failover order",
               ],
               [
                 "KUBIK_QUICK_FALLBACK_MS",
                 "2000",
                 "Standalone failover_chain stall deadline in milliseconds",
+              ],
+              [
+                "KUBIK_DOCKER_ENABLED",
+                "Off",
+                "Set to 1 or true to opt in to Docker in Standalone mode",
+              ],
+              [
+                "DOCKER_HOST / KUBIK_DOCKER_IMAGE",
+                "Unset",
+                "Override the daemon endpoint or default image only after opt-in",
               ],
               [
                 "KUBIK_BYOK_*",

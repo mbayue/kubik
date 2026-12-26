@@ -42,7 +42,7 @@ export function getApiDocPage(base: string): DocPage {
           },
           {
             kind: "paragraph",
-            text: "In Remote mode, BYOK covers Sessions only; Runs and Races always use Kubik's shared keys and limits (see Security & self-hosting).",
+            text: "In Remote mode, BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits (see Security & self-hosting).",
           },
           {
             kind: "actions",
@@ -80,7 +80,7 @@ export function getApiDocPage(base: string): DocPage {
                 path: "/v1/providers",
                 scope: "any valid kbk_ key",
                 summary:
-                  "List all 5 configured cloud providers, default and per-Sandbox-Size pricing, size tables, image kind, median latencies, and cooldown state.",
+                  "List visible Providers, their kind, default and per-size pricing, size tables, image kind, median latencies and Cooldown state.",
               },
               {
                 method: "POST",
@@ -143,11 +143,15 @@ export function getApiDocPage(base: string): DocPage {
           },
           {
             kind: "paragraph",
+            text: 'Hosted kubik.my.id lists only cloud Providers (kind: "real"). A self-hosted operator can opt in to docker (kind: "local", imageKind: "oci", $0). Its containers share the Docker host kernel and lack VM isolation. Check GET /v1/providers before pinning docker. Docker Sessions require sessions scope without BYOK. No request header or body field configures the daemon. Docker cannot issue Preview URLs.',
+          },
+          {
+            kind: "paragraph",
             text: "POST /v1/route-preview, POST /v1/runs, POST /v1/races and POST /v1/sessions accept an optional size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). A size is a minimum. Responses include the requested size and resources: { vcpu, memoryGb } actually given. Providers that cannot meet the size are skipped; if none fits, the request returns 422 size_unsupported with details: { size, providers: [{ id, sizes }] }. Reusing an Idempotency-Key with a different size returns 409 idempotency_conflict.",
           },
           {
             kind: "paragraph",
-            text: "POST /v1/sessions also accepts an optional image: a pinned public OCI reference with an explicit tag other than latest, or an @sha256 digest (at most 512 characters). It needs a sessions-scoped key or BYOK headers, and only Providers with image kind oci (Daytona and Boxd) can serve it. A malformed or unpinned image returns 400 bad_request; if no configured Provider takes images, or the pinned Provider does not, the request returns 422 image_unsupported with details: { image, providers } listing the oci Providers. Size and image filters combine. Reusing an Idempotency-Key with a different image returns 409 idempotency_conflict. The Session response includes image.",
+            text: "POST /v1/sessions also accepts an optional image: a pinned public OCI reference with an explicit tag other than latest, or an @sha256 digest (at most 512 characters). It needs a sessions-scoped key or BYOK headers, and only Providers with image kind oci (Daytona, Boxd and opt-in self-hosted Docker) can serve it. A malformed or unpinned image returns 400 bad_request; if no configured Provider takes images, or the pinned Provider does not, the request returns 422 image_unsupported with details: { image, providers } listing the oci Providers. Size and image filters combine. Reusing an Idempotency-Key with a different image returns 409 idempotency_conflict. The Session response includes image.",
           },
           {
             kind: "paragraph",

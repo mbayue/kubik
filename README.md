@@ -17,7 +17,7 @@ _One command. Any sandbox. Real-time sandbox router, race playground, 1h+ statef
 
 <br />
 
-Kubik is a multi-provider cloud sandbox router and operational console built on [Convex](https://www.convex.dev/). It routes ephemeral commands (`Runs`), parallel multi-provider `Races`, and 1h+ stateful workspaces (`Sessions`) across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), [Boxd](https://boxd.sh/), and [Luxor](https://luxor.ai/), with redacted error telemetry via [Sentry](https://sentry.io/).
+Kubik is a multi-provider sandbox router and operational console built on [Convex](https://www.convex.dev/). It routes ephemeral commands (`Runs`), parallel multi-provider `Races`, and 1h+ stateful workspaces (`Sessions`) across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), [Boxd](https://boxd.sh/), and [Luxor](https://luxor.ai/), with redacted error telemetry via [Sentry](https://sentry.io/).
 
 > [!NOTE]
 > Kubik opens in zero-login workspace isolation: each browser workspace holds a SHA-256-hashed `kubik_owner_secret` so private runs, BYOK credentials, fault toggles, Routing Policies, and API keys stay isolated while public UI demos remain inspectable read-only. Shared deployment keys are protected by `@convex-dev/rate-limiter` (per-visitor Run limits plus global ceilings), `5s` to `60s` timeout clamping, and separate daily USD circuit breakers (`$2.00/day` for Runs, `$5.00/day` for Sessions, and a `$2.00/day` sub-cap with up to 3 active UI demo sessions that never take the slot reserved for operator Sessions).
@@ -29,7 +29,7 @@ Kubik is a multi-provider cloud sandbox router and operational console built on 
 | Route      | View              | Purpose                                                                                                                    |
 | ---------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `/`        | Landing Workbench | Hero command prompt, live reactive Route Preview, collapsible stream output with Run Explanation, and halftone sculpture   |
-| `/console` | Mission Control   | 5-provider fleet grid, `$0` pre-call fault toggles, Routing Policy bar, live Runs/Sessions inspector, and Run Explanations |
+| `/console` | Mission Control   | Provider fleet grid, `$0` pre-call fault toggles, Routing Policy bar, live Runs/Sessions inspector, and Run Explanations   |
 | `/race`    | Race Playground   | Parallel 2-to-4 provider command races with boot-vs-command timing bars and 1-click policy promotion                       |
 | `/routing` | Routing & SDK     | Live candidate ranking readout, `kbk_` API key manager, operator CLI snippet, and `@kubik-dev/sdk` quickstarts             |
 | `/docs/*`  | Developer Docs    | Searchable 8-guide reference covering Quickstart, Routing, Providers & BYOK, Sessions, `/v1/*` API, SDK, MCP, and Security |
@@ -54,6 +54,7 @@ flowchart LR
   AD --> IB["InstaBox (@insforge/instabox-sdk)"]
   AD --> BX["Boxd (@boxd-sh/sdk)"]
   AD --> LX["Luxor (@luxorai/sandbox)"]
+  AD -.->|"Self-hosted opt-in"| DK["Docker Engine (local containers)"]
   UI -.->|"Redacted error events"| SN["Sentry (optional)"]
   CX -.->|"Scrubbed Envelopes"| SN
 ```
@@ -71,19 +72,36 @@ flowchart LR
 
 ## Providers
 
-Kubik ships zero runtime simulators; every Run, Race, and Session executes on live cloud infrastructure behind `SandboxProviderAdapter`:
+Hosted Kubik uses the five cloud Providers below. Standalone clients and self-hosted Convex deployments can also enable Docker through the same `SandboxProviderAdapter` interface.
 
-| Provider ID | Official SDK             | Sandbox Sizes       | Default rate & billing model | Capabilities                          | Adapter                                       |
+| Provider ID | SDK or API               | Sandbox Sizes       | Default rate & billing model | Capabilities                          | Adapter                                       |
 | ----------- | ------------------------ | ------------------- | ---------------------------- | ------------------------------------- | --------------------------------------------- |
 | `daytona`   | `@daytonaio/sdk`         | `small` to `large`  | `$0.0666/hr` (allocated)     | `ports`, `pause`, `background`        | [`daytona.ts`](convex/providers/daytona.ts)   |
 | `blaxel`    | `@blaxel/core`           | `small` to `medium` | `$0.0830/hr` (allocated)     | `ports`, `background`                 | [`blaxel.ts`](convex/providers/blaxel.ts)     |
 | `instabox`  | `@insforge/instabox-sdk` | `small` to `large`  | `$0.0340/hr` (allocated)     | `ports`, `pause`, `background`, `gpu` | [`instabox.ts`](convex/providers/instabox.ts) |
 | `boxd`      | `@boxd-sh/sdk`           | `small` to `xlarge` | `$0.2060/hr` (active-cpu)    | `ports`, `pause`, `background`        | [`boxd.ts`](convex/providers/boxd.ts)         |
 | `luxor`     | `@luxorai/sandbox`       | `small` to `xlarge` | `$0.0666/hr` (allocated)     | `ports`, `pause`, `background`        | [`luxor.ts`](convex/providers/luxor.ts)       |
+| `docker`    | Docker Engine API        | `small` to `xlarge` | `$0/hr` (allocated)          | `background`                          | [`docker.ts`](convex/providers/docker.ts)     |
 
 Every Run, Race and Session can ask for a Sandbox Size: `small` (1 vCPU / 2 GB), `medium` (2 / 4), `large` (4 / 8) or `xlarge` (8 / 16). A size is a minimum. Kubik routes only to Providers that can meet it, returns the `size` and `resources` actually given, and lists each Provider's size table and prices on `GET /v1/providers`. Without a size, each Provider uses its default entry. On kubik.my.id, shared keys can request up to `large`; `xlarge` needs BYOK keys.
 
 A Luxor workspace that has never purchased credits can only reach common developer services, so commands that download from other hosts fail there.
+
+### Local Docker
+
+Run trusted code on a running Docker Engine with no cloud keys or extra Provider SDK. **Each sandbox is a container sharing the Docker host kernel. It has no separate VM boundary.** Hosted kubik.my.id leaves Docker disabled.
+
+```ts
+import { createKubikClient } from "@kubik-dev/sdk";
+
+const kubik = createKubikClient({ docker: true });
+const result = await kubik.run({ provider: "docker", command: "echo hello" });
+console.log(result.run.status, result.run.costUsd);
+```
+
+For Standalone SDK, CLI or MCP, set `KUBIK_DOCKER_ENABLED=1` in the process environment to opt in. For self-hosted Convex, set it on the deployment, give Node actions access to the daemon and run `bun run seed`. Only the operator can set the endpoint. Docker has no BYOK header.
+
+Docker supports OCI Custom Images and detached Session Commands. It publishes no ports or Preview URLs. Kubik records `$0` at every size outside cloud budgets. Pin `docker` to keep execution local, since unpinned requests can fail over to a paid cloud Provider. See [ADR 0013](docs/adr/0013-local-docker-provider-and-host-isolation.md).
 
 ### Zero-persistence BYOK & `$0` fault injection
 
@@ -104,7 +122,7 @@ bun install
 cp .env.example .env.local
 ```
 
-Start Convex dev and the Vite server, then seed the 5 Providers in another terminal:
+Start Convex dev and the Vite server, then seed the Provider catalog in another terminal:
 
 ```bash
 bun run dev
@@ -125,6 +143,8 @@ bun run codegen
 # Runs prettier --check -> sdk:build -> mcp:build -> typecheck -> typecheck:convex -> eslint --max-warnings 0 -> Vitest suite -> vite build -> verify-build
 bun run check
 ```
+
+With Docker Engine running, `KUBIK_DOCKER_ENABLED=1 bun run smoke:docker` creates a local container, checks stdout and stderr, then removes it.
 
 Run live cloud verification across configured Providers (env-gated; tests skip cleanly when credentials are unset):
 
@@ -152,7 +172,7 @@ All 23 `/v1/*` routes on `https://api.kubik.my.id` (backed by the stateless `kub
 npx convex run apiKeys:internalCreateApiKey '{"name":"ops-cli","scopes":["runs","sessions"]}'
 ```
 
-- **Remote BYOK scope:** In Remote mode, BYOK covers Sessions only; Runs and Races always use Kubik's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
+- **Remote BYOK scope:** In Remote mode, BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
 
 > [!TIP]
 > Write multi-provider session files and scripts under `/tmp/...` (for example `/tmp/hello.txt`), because Providers such as InstaBox run sandboxes as non-root `uid=1000(user)` without a writable `/workspace` directory.
@@ -239,7 +259,7 @@ See [`packages/cli/README.md`](packages/cli/README.md) for all commands (`status
 
 ## Configuration
 
-See [`.env.example`](.env.example) (frontend) and [`.env.convex.example`](.env.convex.example) (Convex server environment).
+See [`.env.example`](.env.example) and [`.env.convex.example`](.env.convex.example). Set Docker variables only in the Standalone process or self-hosted Convex environment.
 
 | Variable                                  | Scope      | Required | Default / Purpose                                                                |
 | ----------------------------------------- | ---------- | -------- | -------------------------------------------------------------------------------- |
@@ -252,6 +272,9 @@ See [`.env.example`](.env.example) (frontend) and [`.env.convex.example`](.env.c
 | `INSTABOX_API_KEY`                        | Convex env | Optional | Shared server credential for InstaBox                                            |
 | `BOXD_API_KEY`, `BOXD_REGION`             | Convex env | Optional | Shared server credentials for Boxd (`region` optional)                           |
 | `LUXOR_API_KEY`                           | Convex env | Optional | Shared server credential for Luxor (per-request BYOK header `X-Kubik-Luxor-Key`) |
+| `KUBIK_DOCKER_ENABLED`                    | Process    | Optional | Disabled by default. Set to `1` or `true` to enable Docker                       |
+| `DOCKER_HOST`                             | Process    | Optional | Engine endpoint override only. Defaults to the OS socket or named pipe           |
+| `KUBIK_DOCKER_IMAGE`                      | Process    | Optional | Override the default image. An explicit Session image takes priority             |
 | `DAILY_BUDGET_CAP_USD`                    | Convex env | Optional | `2.00`: shared daily USD cap for ephemeral Runs                                  |
 | `SESSION_DAILY_BUDGET_CAP_USD`            | Convex env | Optional | `5.00`: shared daily USD cap for stateful Sessions                               |
 | `SESSION_MAX_TTL_SECONDS`                 | Convex env | Optional | `14400` (4h): Session TTL clamp ceiling (hard cap `86400`s)                      |
@@ -304,3 +327,4 @@ vercel domains add kubik.my.id
   - [ADR 0010](docs/adr/0010-session-preview-urls.md): Session Preview URLs use Provider port exposure
   - [ADR 0011](docs/adr/0011-kubik-cli-machine-first-interface.md): Kubik CLI (`@kubik-dev/cli`) machine-first interface
   - [ADR 0012](docs/adr/0012-session-env-and-secrets-zero-persistence.md): Session env and secrets use a zero-persistence names-record pattern
+  - [ADR 0013](docs/adr/0013-local-docker-provider-and-host-isolation.md) covers the Local Docker Provider and host isolation

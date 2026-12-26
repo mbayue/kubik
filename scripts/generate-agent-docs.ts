@@ -108,7 +108,7 @@ function renderLlmsTxt(pages: DocPage[]): string {
   const lines = [
     "# Kubik",
     "",
-    "> Kubik routes commands to cloud sandboxes across Providers (Daytona, Blaxel, InstaBox, Boxd, Luxor) with Routing Policies, failover, Races, stateful Sessions, an HTTP API, a TypeScript SDK and an MCP server.",
+    "> Hosted Kubik routes commands to Daytona, Blaxel, InstaBox, Boxd and Luxor. Standalone and self-hosted users can opt in to Docker for trusted workloads. Local containers share the host kernel and lack VM isolation.",
     "",
     "Use Plan (`POST /v1/plan`, `kubik.plan()`, `kubik_plan`) to check whether a Run, Race or Session can be placed before creating it, and `require` to route only to Providers with the capabilities you need.",
     "",
@@ -197,7 +197,12 @@ function buildSchemas(): Json {
   };
 
   return {
-    ProviderId: { type: "string", enum: PROVIDER_IDS },
+    ProviderId: {
+      type: "string",
+      enum: PROVIDER_IDS,
+      description:
+        "Hosted kubik.my.id supports the cloud IDs listed here. Self-hosted deployments can also enable docker for $0 containers that share the host kernel without VM isolation. Docker has no BYOK header.",
+    },
     SandboxSize: {
       type: "string",
       enum: [...SANDBOX_SIZES],
@@ -486,6 +491,7 @@ function buildSchemas(): Json {
       {
         providerId: ref("ProviderId"),
         name: { type: "string" },
+        kind: { type: "string", const: "real" },
         status: {
           type: "string",
           enum: ["healthy", "degraded", "cooldown", "unconfigured"],
@@ -784,7 +790,7 @@ function buildOperations(): OperationSpec[] {
       operationId: "listProviders",
       summary: "List Providers",
       description:
-        "Providers with health, default and per-size pricing, size tables, image kind, capabilities and Cooldown state.",
+        "Visible Providers with health, default and per-size pricing, size tables, image kind, capabilities and Cooldown state. Unconfigured local Providers are omitted.",
       tag: "Routing",
       responses: {
         "200": {

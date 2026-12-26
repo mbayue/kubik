@@ -27,7 +27,7 @@ export function getSessionsDocPage(_base: string): DocPage {
               },
               {
                 label: "Custom Image",
-                text: "sessions.create() accepts an optional image: a public OCI reference pinned to an explicit tag other than latest, or to an @sha256 digest. Custom Images need a sessions-scoped API key or BYOK credentials; demo Sessions can't use them. Only Providers with image kind oci (Daytona and Boxd) can serve one, and Blaxel, InstaBox and Luxor are skipped. Like size, the image is fixed for the Session's whole life and returned on the Session. If no Provider takes images, create fails with 422 image_unsupported.",
+                text: "sessions.create() accepts an optional image: a public OCI reference pinned to an explicit tag other than latest, or to an @sha256 digest. Remote Custom Images need a sessions-scoped API key or cloud BYOK credentials. Demo Sessions cannot use them. Daytona, Boxd and opt-in Docker have image kind oci. Docker Sessions run in containers sharing the host kernel without VM isolation. Like size, the image is fixed for the Session's whole life and returned on the Session. If no Provider takes images, create fails with 422 image_unsupported.",
               },
               {
                 label: "Create deadline",
@@ -119,7 +119,7 @@ export function getSessionsDocPage(_base: string): DocPage {
         blocks: [
           {
             kind: "paragraph",
-            text: "Start a server inside a ready Session and request its listening port with session.getPreviewUrl(port), POST /v1/sessions/:id/preview, or kubik_get_session_preview. In Mission Control, the Session owner can get, open and copy the link. For BYOK Sessions, load the matching Provider credentials. The console clears the link when you switch Sessions or the Session leaves ready.",
+            text: "Require ports when creating a Session for a Preview URL. This excludes Docker, which publishes no host ports. Start a server inside a ready Session and request its listening port with session.getPreviewUrl(port), POST /v1/sessions/:id/preview, or kubik_get_session_preview. In Mission Control, the Session owner can get, open and copy the link. For BYOK Sessions, load the matching Provider credentials. The console clears the link when you switch Sessions or the Session leaves ready.",
           },
           {
             kind: "paragraph",

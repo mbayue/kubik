@@ -38,6 +38,30 @@ export function getSecurityDocPage(): DocPage {
         ],
       },
       {
+        id: "docker-host-isolation",
+        title: "Local Docker and host access",
+        blocks: [
+          {
+            kind: "callout",
+            tone: "warning",
+            title: "Restrict Docker to trusted callers and images",
+            text: "Docker containers share the Engine host kernel and lack VM isolation. The daemon can access guest files, including Session secrets. Keep the daemon private. Pin docker if the workload must stay on this Engine because automatic routing can fail over to the cloud.",
+          },
+          {
+            kind: "paragraph",
+            text: "Kubik drops all Linux capabilities, enables no-new-privileges, limits each container to 256 processes and applies CPU and memory limits. It creates no host bind mounts and publishes no host ports. These settings still allow outbound traffic by default.",
+          },
+          {
+            kind: "paragraph",
+            text: "Only the Standalone process or self-hosted operator can configure the Engine. To prevent server-side request forgery, Kubik never uses HTTP request data to choose the daemon. There is no Docker BYOK header. After configuring self-hosted Convex, run providers:seedProviders to refresh availability. Hosted kubik.my.id omits Docker.",
+          },
+          {
+            kind: "paragraph",
+            text: "Docker usage costs $0 in Kubik and consumes no cloud budget. Shared Run and Session rate limits, Sandbox Leases and Session slots still apply. Local xlarge needs no BYOK. A cloud Provider in the same Race must independently meet all cloud limits.",
+          },
+        ],
+      },
+      {
         id: "guardrails-and-quotas",
         title: "Rate limits & daily spend caps",
         blocks: [
@@ -50,7 +74,7 @@ export function getSecurityDocPage(): DocPage {
               [
                 "Daily Runs USD cap",
                 "$2.00 / UTC day",
-                "Trips shared real Runs until UTC midnight; only website (browser) BYOK Runs and Standalone mode bypass it, never Remote HTTP/SDK/MCP Runs or Races",
+                "Blocks shared cloud Runs until UTC midnight. Local Docker, browser BYOK and Standalone Runs consume no shared cloud budget",
               ],
               [
                 "Daily Sessions USD cap",
@@ -70,7 +94,7 @@ export function getSecurityDocPage(): DocPage {
               [
                 "Website Sandbox Size limit",
                 "Up to large on shared keys",
-                "Browser Runs and Sessions can request small to large on shared keys; xlarge needs BYOK keys and returns 403 size_requires_byok otherwise. Website Races always use shared keys, so they stop at large. API keys with runs, sessions or sessions:demo scope can use every size",
+                "On kubik.my.id, browser Runs and Sessions can request small to large on shared keys; xlarge needs BYOK keys and returns 403 size_requires_byok otherwise. Website Races always use shared keys, so they stop at large. API keys with runs, sessions or sessions:demo scope can use every size",
               ],
               [
                 "Shared Runs rate limits",
@@ -116,7 +140,7 @@ export function getSecurityDocPage(): DocPage {
           },
           {
             kind: "paragraph",
-            text: "In Remote mode (HTTP API, SDK remote, MCP), stateless BYOK covers Sessions only. Runs and Races always use Kubik's shared deployment keys: each real-provider Run Attempt, and each real-provider Race lane, counts against 10/min and 200/day per API key, the global 60/min and 2,000/day rate limits, and the $2.00/day Runs budget cap.",
+            text: "In Remote mode (HTTP API, SDK remote, MCP), stateless BYOK covers Sessions only. Shared Run limits apply to Docker and cloud Providers. Only cloud usage counts against the $2.00/day Runs budget.",
           },
         ],
       },
@@ -206,6 +230,24 @@ export function getSecurityDocPage(): DocPage {
                 "Convex env",
                 "Optional",
                 "Shared server credential for Luxor (@luxorai/sandbox); per-request BYOK uses X-Kubik-Luxor-Key",
+              ],
+              [
+                "KUBIK_DOCKER_ENABLED",
+                "Standalone or self-hosted Convex",
+                "Optional",
+                "Set to 1 or true to enable local Docker containers",
+              ],
+              [
+                "DOCKER_HOST",
+                "Standalone or self-hosted Convex",
+                "Optional",
+                "Override the Docker socket, named pipe or network endpoint after opt-in",
+              ],
+              [
+                "KUBIK_DOCKER_IMAGE",
+                "Standalone or self-hosted Convex",
+                "Optional",
+                "Override the runtime default image after opt-in",
               ],
               [
                 "DAILY_BUDGET_CAP_USD",

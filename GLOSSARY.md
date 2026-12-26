@@ -5,8 +5,14 @@ Real-time sandbox routing, side-by-side provider racing, and live execution Miss
 ## Language
 
 **Provider**:
-A cloud sandbox backend capable of creating an isolated execution environment, running commands, streaming output, and tearing the environment down (`daytona`, `blaxel`, `instabox`, `boxd`, or `luxor`), with optional per-workspace `$0` pre-call fault injection (`providerFaults`) for failover testing.
+A service that creates a sandbox, runs commands, streams output and tears the sandbox down. Kubik supports cloud Providers (`daytona`, `blaxel`, `instabox`, `boxd`, `luxor`) and the opt-in Local Docker Provider (`docker`). Per-workspace `$0` pre-call fault injection (`providerFaults`) supports failover testing.
 _Avoid_: Backend, vendor, runner, lane (except when referring to a Race's visual column)
+
+**ProviderKind**:
+The catalog classification `"real" | "local"`. Cloud Providers use `real` and have positive hourly prices. A `local` Provider uses operator-managed infrastructure and can have a zero hourly price.
+
+**Local Docker Provider**:
+The opt-in `docker` Provider runs containers on an operator's Docker Engine. Containers share the host kernel and lack VM isolation. Kubik records `$0` usage outside cloud budgets. Docker supports OCI Custom Images and detached Session Commands, with no Preview URLs or BYOK header.
 
 **Run**:
 A single logical command execution request submitted from Mission Control or the SDK, tracking its overall lifecycle (`queued`, `booting`, `running`, `succeeded`, `failed`, `killed`, `timed_out`), aggregated cost, output, and optional parent Race.
@@ -33,7 +39,7 @@ A temporary quarantine window applied to a Provider after consecutive infrastruc
 _Avoid_: Ban, backoff, pause, mute
 
 **Sandbox Lease**:
-The tracked lifecycle record of a concrete remote sandbox instance created for an Attempt or a Session, recording its provider-issued reference, expiry deadline, and cleanup state (`active`, `released`, `reaped`, `killed`) to guarantee zero leaked sandboxes.
+The tracked lifecycle record of a concrete sandbox created for an Attempt or a Session, recording its provider-issued reference, expiry deadline, and cleanup state (`active`, `released`, `reaped`, `killed`) to guarantee zero leaked sandboxes.
 _Avoid_: Container, instance, ledger row, orphan
 
 **Session**:
