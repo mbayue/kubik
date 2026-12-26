@@ -17,16 +17,14 @@ import {
 } from "@kubik-dev/sdk";
 import type { SessionSubcommand } from "../args.js";
 import { MAX_SESSION_TRANSFER_BYTES } from "../constants.js";
-import { CliError, toCliError } from "../errors.js";
+import { CliError } from "../errors.js";
 import {
-  formatCliErrorForHuman,
   formatDurationMs,
   formatEpochMs,
   formatKeyValue,
   formatTable,
   formatUsd,
   readStreamBytes,
-  writeError,
   writeJson,
   writeJsonVerbatim,
   writeJsonl,
@@ -37,7 +35,8 @@ import type { CliCommandContext } from "./context.js";
 import {
   createInterruptState,
   exitCodeForSignal,
-  sleepWithSignal,
+  pollUntilDeadline,
+  writeInterruptedError,
 } from "./shared.js";
 
 /**
@@ -137,50 +136,43 @@ function writeSessionLogEntry(
   }
 }
 
-function writeSessionInterruptedError(
-  ctx: CliCommandContext,
-  message: string,
-  hint: string,
-): void {
-  const envelope = toCliError(
-    new CliError("aborted", message, { hint }),
-    ctx.config.knownSecrets,
-  );
-  if (ctx.json) {
-    writeError(ctx.io, envelope, ctx.config.knownSecrets);
-  } else {
-    ctx.io.stderr.write(
-      formatCliErrorForHuman(envelope, ctx.config.knownSecrets),
-    );
-  }
-}
-
-/** Poll a freshly created Session until it reports `ready` or leaves the boot phase. */
+/**
+ * Poll a freshly created Session until it reports `ready` or leaves the boot
+ * phase. Uses the shared `pollUntilDeadline` helper so transient refresh errors
+ * are tolerated and `signal` aborts the wait immediately (SIGINT during boot).
+ */
 async function waitForSessionReady(
   ctx: CliCommandContext,
   handle: SessionHandle,
   waitTimeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<SessionInfo> {
   const pollIntervalMs = ctx.deps.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
-  const deadline = Date.now() + waitTimeoutMs;
   let info = handle.info;
-  while (info.status === "queued" || info.status === "booting") {
-    const remainingMs = deadline - Date.now();
-    if (remainingMs <= 0) {
-      throw new CliError(
+  if (info.status !== "queued" && info.status !== "booting") {
+    return info;
+  }
+  return await pollUntilDeadline<SessionInfo>({
+    signal,
+    waitTimeoutMs,
+    pollIntervalMs,
+    poll: async (pollSignal) => {
+      const detail = await handle.refresh({ signal: pollSignal });
+      info = detail.session;
+      return detail.session;
+    },
+    isDone: (session) =>
+      session.status !== "queued" && session.status !== "booting",
+    timeoutError: () =>
+      new CliError(
         "timeout",
         `Timed out after ${waitTimeoutMs}ms waiting for session ${handle.id} to become ready (status: ${info.status}).`,
         {
           hint: "Increase --wait-timeout-ms, or inspect it later with `kubik session get <sessionId>`.",
           details: { sessionId: handle.id, waitTimeoutMs, status: info.status },
         },
-      );
-    }
-    await sleepWithSignal(Math.min(pollIntervalMs, remainingMs));
-    const detail = await handle.refresh();
-    info = detail.session;
-  }
-  return info;
+      ),
+  });
 }
 
 /**
@@ -209,10 +201,42 @@ async function sessionCreate(ctx: CliCommandContext): Promise<number> {
 
   const waitTimeoutMs =
     flags.waitTimeoutMs ?? deps.waitTimeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS;
-  const session =
-    flags.wait === false
-      ? handle.info
-      : await waitForSessionReady(ctx, handle, waitTimeoutMs);
+
+  const controller = new AbortController();
+  const interrupt = createInterruptState();
+  const unregister = io.signals?.register((signal) => {
+    if (interrupt.signal !== null) {
+      return;
+    }
+    interrupt.signal = signal;
+    controller.abort();
+  });
+
+  let session: SessionInfo;
+  try {
+    session =
+      flags.wait === false
+        ? handle.info
+        : await waitForSessionReady(
+            ctx,
+            handle,
+            waitTimeoutMs,
+            controller.signal,
+          );
+  } catch (error) {
+    const signal = interrupt.signal;
+    if (signal !== null && (isAbortError(error) || controller.signal.aborted)) {
+      writeInterruptedError(
+        ctx,
+        `Interrupted by ${signal} while waiting for session ${handle.id} to become ready.`,
+        `The Session keeps booting server-side. Inspect it with \`kubik session get ${handle.id}\` or close it with \`kubik session close ${handle.id}\`.`,
+      );
+      return exitCodeForSignal(signal);
+    }
+    throw error;
+  } finally {
+    unregister?.();
+  }
 
   if (json) {
     writeJson(io, { ok: true, session }, knownSecrets);
@@ -573,7 +597,7 @@ async function sessionCmdWait(ctx: CliCommandContext): Promise<number> {
   } catch (error) {
     const signal = interrupt.signal;
     if (signal !== null && (isAbortError(error) || controller.signal.aborted)) {
-      writeSessionInterruptedError(
+      writeInterruptedError(
         ctx,
         `Interrupted by ${signal}; stopped waiting for command ${commandId}.`,
         `The detached command keeps running. Inspect it with \`kubik session cmd get ${sessionId} ${commandId}\` or cancel it with \`kubik session cmd kill ${sessionId} ${commandId}\`.`,

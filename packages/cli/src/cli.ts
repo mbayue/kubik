@@ -71,7 +71,13 @@ export async function runCli(
 ): Promise<number> {
   const env = deps.env ?? io.env;
   let knownSecrets = collectKnownSecrets(env);
-  let jsonMode = argv.includes("--json");
+  // Detect --json only among tokens before the `--` terminator so
+  // `kubik -- echo --json` (where --json belongs to the sandbox command) does
+  // not falsely emit a JSON error envelope.
+  const dashDashIndex = argv.indexOf("--");
+  const beforeDashDash =
+    dashDashIndex === -1 ? argv : argv.slice(0, dashDashIndex);
+  let jsonMode = beforeDashDash.includes("--json");
 
   try {
     const parsed = parseCliArgs(argv);

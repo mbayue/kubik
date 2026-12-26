@@ -24,6 +24,7 @@ import type { CliCommandContext } from "./context.js";
 import {
   createInterruptState,
   exitCodeForSignal,
+  pollUntilDeadline,
   requireRemoteMode,
   sleepWithSignal,
   writeInterruptedError,
@@ -40,6 +41,16 @@ function isTerminalRunStatus(status: RunStatus): boolean {
   return TERMINAL_RUN_STATUSES.has(status);
 }
 
+/**
+ * Log page size at which a terminal Run may still hold undrained trailing log
+ * entries, mirroring the SDK `TERMINAL_DRAIN_PAGE_SIZE` in polling.ts.
+ */
+const LOG_DRAIN_PAGE_SIZE = 500;
+/** Maximum extra log pages drained after a terminal status before giving up. */
+const MAX_LOG_DRAIN_PAGES = 20;
+/** Upper bound for awaiting the best-effort kill after a signal interrupt. */
+const KILL_AWAIT_TIMEOUT_MS = 5_000;
+
 interface WaitForRunOptions {
   signal?: AbortSignal;
   waitTimeoutMs: number;
@@ -50,33 +61,24 @@ interface WaitForRunOptions {
 
 /**
  * Polls `client.getRun` with incremental `afterSeq` cursors until the Run reaches a
- * terminal status, streaming each new log entry exactly once. Mirrors the SDK
- * `pollUntilTerminal` cursor semantics without submitting a second Run.
+ * terminal status, streaming each new log entry exactly once. Uses the shared
+ * `pollUntilDeadline` helper for transient-error tolerance and signal handling,
+ * then drains trailing log pages so Runs emitting more than one page of logs
+ * never lose trailing entries. Mirrors the SDK `pollUntilTerminal` cursor
+ * semantics without submitting a second Run.
  */
 async function waitForRunDetail(
   client: KubikClient,
   runId: string,
   opts: WaitForRunOptions,
 ): Promise<RunDetail> {
-  const deadline = Date.now() + opts.waitTimeoutMs;
   const seenSeqs = new Set<number>();
   const accumulatedLogs: RunLogEntry[] = [];
   let cursor = 0;
   let firstDetail = true;
 
-  for (;;) {
-    if (opts.signal?.aborted) {
-      throw createAbortError();
-    }
-    const detail = await client.getRun(runId, {
-      afterSeq: cursor,
-      signal: opts.signal,
-    });
-    if (firstDetail) {
-      firstDetail = false;
-      opts.onFirstDetail?.(detail);
-    }
-    const ordered = [...detail.logs].sort((a, b) => a.seq - b.seq);
+  const ingestLogs = (entries: RunLogEntry[]): void => {
+    const ordered = [...entries].sort((a, b) => a.seq - b.seq);
     for (const entry of ordered) {
       if (seenSeqs.has(entry.seq)) {
         continue;
@@ -85,28 +87,67 @@ async function waitForRunDetail(
       accumulatedLogs.push(entry);
       opts.onLog?.(entry);
     }
-    if (typeof detail.nextAfterSeq === "number") {
-      cursor = detail.nextAfterSeq;
-    }
-    if (isTerminalRunStatus(detail.run.status)) {
-      return { ...detail, logs: accumulatedLogs };
-    }
-    const remainingMs = deadline - Date.now();
-    if (remainingMs <= 0) {
-      throw new CliError(
+  };
+
+  const terminal = await pollUntilDeadline<RunDetail>({
+    signal: opts.signal,
+    waitTimeoutMs: opts.waitTimeoutMs,
+    pollIntervalMs: opts.pollIntervalMs,
+    poll: async (signal) => {
+      const detail = await client.getRun(runId, {
+        afterSeq: cursor,
+        signal,
+      });
+      if (firstDetail) {
+        firstDetail = false;
+        opts.onFirstDetail?.(detail);
+      }
+      ingestLogs(detail.logs);
+      if (typeof detail.nextAfterSeq === "number") {
+        cursor = detail.nextAfterSeq;
+      }
+      return detail;
+    },
+    isDone: (detail) => isTerminalRunStatus(detail.run.status),
+    timeoutError: () =>
+      new CliError(
         "timeout",
         `Timed out after ${opts.waitTimeoutMs}ms waiting for run ${runId} to reach a terminal status.`,
         {
           hint: "Increase --wait-timeout-ms, or submit with --no-wait and poll with `kubik run get <runId>` (Remote mode).",
           details: { runId, waitTimeoutMs: opts.waitTimeoutMs },
         },
-      );
+      ),
+  });
+
+  // Drain trailing log pages: a terminal Run whose last page still holds a full
+  // page of entries may have more logs beyond the cursor. Keep fetching while
+  // pages stay full and the cursor strictly advances, bounded to avoid an
+  // infinite loop on a misbehaving server.
+  let detail = terminal;
+  for (let drain = 0; drain < MAX_LOG_DRAIN_PAGES; drain += 1) {
+    if (detail.logs.length < LOG_DRAIN_PAGE_SIZE) {
+      break;
     }
-    await sleepWithSignal(
-      Math.min(opts.pollIntervalMs, remainingMs),
-      opts.signal,
-    );
+    if (opts.signal?.aborted) {
+      throw createAbortError();
+    }
+    const prevCursor = cursor;
+    const nextPage = await client.getRun(runId, {
+      afterSeq: cursor,
+      signal: opts.signal,
+    });
+    ingestLogs(nextPage.logs);
+    if (typeof nextPage.nextAfterSeq === "number") {
+      cursor = nextPage.nextAfterSeq;
+    }
+    detail = nextPage;
+    if (cursor <= prevCursor) {
+      break;
+    }
   }
+
+  return { ...detail, logs: accumulatedLogs };
 }
 
 /** Compact one-line Run footer for human mode (written to stderr, keeping stdout pure). */
@@ -261,6 +302,7 @@ async function runCreate(ctx: CliCommandContext): Promise<number> {
   const controller = new AbortController();
   const interrupt = createInterruptState();
   let startedEmitted = false;
+  let killPromise: Promise<unknown> | null = null;
 
   const emitStarted = (detail: RunDetail): void => {
     if (startedEmitted) {
@@ -308,8 +350,10 @@ async function runCreate(ctx: CliCommandContext): Promise<number> {
     }
     interrupt.signal = signal;
     controller.abort();
-    // Best-effort kill of the Run started by this CLI invocation only.
-    void client.kill(submitted.runId).catch(() => {});
+    // Best-effort kill of the Run started by this CLI invocation only. The
+    // promise is awaited (bounded) in the catch path below so the kill never
+    // races the cli.ts closeAll() teardown.
+    killPromise = client.kill(submitted.runId).catch(() => {});
   });
 
   let detail: RunDetail;
@@ -324,6 +368,15 @@ async function runCreate(ctx: CliCommandContext): Promise<number> {
   } catch (error) {
     const signal = interrupt.signal;
     if (signal !== null && (isAbortError(error) || controller.signal.aborted)) {
+      if (killPromise !== null) {
+        // Await the best-effort kill (bounded) before returning so it never
+        // races the cli.ts closeAll() teardown that runs after this command.
+        const pendingKill: Promise<unknown> = killPromise;
+        await Promise.race([
+          pendingKill,
+          sleepWithSignal(KILL_AWAIT_TIMEOUT_MS).catch(() => {}),
+        ]);
+      }
       writeInterruptedError(
         ctx,
         `Interrupted by ${signal}; best-effort kill requested for run ${submitted.runId}.`,

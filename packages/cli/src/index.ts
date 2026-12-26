@@ -8,7 +8,24 @@ export * from "./constants.js";
 export * from "./redact.js";
 export * from "./errors.js";
 export * from "./config.js";
-export * from "./output.js";
+export {
+  createDefaultCliIo,
+  createProcessSignalRegistrar,
+  formatCliErrorForHuman,
+  formatDurationMs,
+  formatEpochMs,
+  formatKeyValue,
+  formatTable,
+  formatUsd,
+  readStreamBytes,
+  writeError,
+  writeJson,
+  writeJsonl,
+  type CliIo,
+  type CliSignal,
+  type CliSignalRegistrar,
+  type CliWritable,
+} from "./output.js";
 export * from "./args.js";
 export * from "./cli.js";
 export * from "./commands/context.js";

@@ -919,3 +919,348 @@ describe("race command", () => {
     expect(lastEnvelope(io).error.code).toBe("aborted");
   });
 });
+
+describe("resilient polling", () => {
+  it("recovers from transient 503 poll errors during run", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    let polls = 0;
+    const running = makeRunDetail({
+      run: { ...makeRunDetail().run, status: "running", completedAt: null },
+      logs: [],
+      nextAfterSeq: 0,
+    });
+    const succeeded = makeRunDetail({
+      logs: [
+        {
+          _id: "log_1",
+          _creationTime: 1,
+          runId: "run_1",
+          attemptId: "att_1",
+          seq: 1,
+          stream: "stdout",
+          text: "done\n",
+          ts: 1,
+        },
+      ],
+      nextAfterSeq: 1,
+    });
+    const { deps } = remoteDeps({
+      getRun: async () => {
+        polls += 1;
+        // First two polls fail with transient 503, third succeeds (running),
+        // fourth returns terminal.
+        if (polls <= 2) {
+          throw new KubikError(503, "server_error", "temporary outage", true);
+        }
+        if (polls === 3) {
+          return running;
+        }
+        return succeeded;
+      },
+    });
+    const code = await runCli(["--json", "run", "echo", "hi"], io, deps);
+    expect(code).toBe(0);
+    expect(polls).toBeGreaterThanOrEqual(4);
+    const records = parseJsonLines(io.stdoutText()) as Array<
+      Record<string, unknown>
+    >;
+    expect(records[records.length - 1]).toMatchObject({
+      type: "summary",
+      ok: true,
+      status: "succeeded",
+    });
+  });
+
+  it("recovers from transient 503 poll errors during race", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    let polls = 0;
+    const { deps } = remoteDeps({
+      getRace: async () => {
+        polls += 1;
+        if (polls <= 2) {
+          throw new KubikError(503, "server_error", "temporary outage", true);
+        }
+        if (polls === 3) {
+          return makeRaceDetail({ status: "running" });
+        }
+        return makeRaceDetail({ status: "completed" });
+      },
+    });
+    const code = await runCli(
+      [
+        "--json",
+        "race",
+        "--providers",
+        "daytona,instabox",
+        "--",
+        "uname",
+        "-a",
+      ],
+      io,
+      deps,
+    );
+    expect(code).toBe(0);
+    expect(polls).toBeGreaterThanOrEqual(4);
+    const payload = JSON.parse(io.stdoutText()) as {
+      ok: boolean;
+      race: { status: string };
+    };
+    expect(payload.race.status).toBe("completed");
+  });
+
+  it("rethrows non-retryable poll errors immediately during run", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    let polls = 0;
+    const { deps } = remoteDeps({
+      getRun: async () => {
+        polls += 1;
+        throw new KubikError(404, "not_found", "run not found", false);
+      },
+    });
+    const code = await runCli(["--json", "run", "echo", "hi"], io, deps);
+    expect(code).toBe(1);
+    expect(polls).toBe(1);
+    expect(lastEnvelope(io).error.code).toBe("not_found");
+  });
+
+  it("drains trailing log pages beyond 500 entries after terminal status", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    // Build a first page with exactly 500 logs (full page) and a terminal status.
+    const firstPageLogs = Array.from({ length: 500 }, (_, i) => ({
+      _id: `log_${i + 1}`,
+      _creationTime: i + 1,
+      runId: "run_1",
+      attemptId: "att_1",
+      seq: i + 1,
+      stream: "stdout" as const,
+      text: `line ${i + 1}\n`,
+      ts: i + 1,
+    }));
+    // Second page has the trailing logs (seq 501+).
+    const trailingLogs = Array.from({ length: 3 }, (_, i) => ({
+      _id: `log_${501 + i}`,
+      _creationTime: 501 + i,
+      runId: "run_1",
+      attemptId: "att_1",
+      seq: 501 + i,
+      stream: "stdout" as const,
+      text: `trailing ${i + 1}\n`,
+      ts: 501 + i,
+    }));
+    let getRunCalls = 0;
+    const { deps } = remoteDeps({
+      getRun: async (_runId, opts) => {
+        getRunCalls += 1;
+        const afterSeq = opts?.afterSeq ?? 0;
+        if (afterSeq === 0) {
+          // First poll: terminal with a full 500-entry page.
+          return makeRunDetail({
+            logs: firstPageLogs,
+            nextAfterSeq: 500,
+          });
+        }
+        // Drain poll: return the trailing entries, then an empty page.
+        if (afterSeq === 500) {
+          return makeRunDetail({
+            logs: trailingLogs,
+            nextAfterSeq: 503,
+          });
+        }
+        return makeRunDetail({ logs: [], nextAfterSeq: 503 });
+      },
+    });
+    const code = await runCli(["run", "echo", "hi"], io, deps);
+    expect(code).toBe(0);
+    // The drain loop must have fetched at least one extra page.
+    expect(getRunCalls).toBeGreaterThanOrEqual(2);
+    // All 503 log lines must appear on stdout.
+    const stdout = io.stdoutText();
+    expect(stdout).toContain("line 500\n");
+    expect(stdout).toContain("trailing 1\n");
+    expect(stdout).toContain("trailing 3\n");
+  });
+
+  it("does not drain when the terminal page has fewer than 500 logs", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    let getRunCalls = 0;
+    const { deps } = remoteDeps({
+      getRun: async () => {
+        getRunCalls += 1;
+        return makeRunDetail({
+          logs: [
+            {
+              _id: "log_1",
+              _creationTime: 1,
+              runId: "run_1",
+              attemptId: "att_1",
+              seq: 1,
+              stream: "stdout",
+              text: "ok\n",
+              ts: 1,
+            },
+          ],
+          nextAfterSeq: 1,
+        });
+      },
+    });
+    const code = await runCli(["run", "echo", "hi"], io, deps);
+    expect(code).toBe(0);
+    // Only one getRun call: no drain needed for a partial page.
+    expect(getRunCalls).toBe(1);
+  });
+});
+
+describe("SIGINT teardown ordering", () => {
+  it("awaits client.kill(runId) before returning 130 on SIGINT", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const events: string[] = [];
+    let polls = 0;
+    const running = makeRunDetail({
+      run: { ...makeRunDetail().run, status: "running", completedAt: null },
+      logs: [],
+      nextAfterSeq: 0,
+    });
+    const { deps } = remoteDeps({
+      getRun: async () => {
+        polls += 1;
+        if (polls === 2) {
+          io.triggerSignal("SIGINT");
+        }
+        return running;
+      },
+      kill: async (runId) => {
+        events.push("kill:start");
+        // Simulate a slow kill to prove the CLI awaits it.
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        events.push("kill:end");
+        return { runId, status: "killed", alreadyTerminal: false };
+      },
+      closeAll: async () => {
+        events.push("closeAll");
+        return { closedSessions: 0, killedRuns: 0, errors: [] };
+      },
+    });
+    const code = await runCli(["--json", "run", "sleep", "100"], io, deps);
+    expect(code).toBe(130);
+    // kill must complete before closeAll is called by cli.ts teardown.
+    const killEndIndex = events.indexOf("kill:end");
+    const closeAllIndex = events.indexOf("closeAll");
+    expect(killEndIndex).toBeGreaterThanOrEqual(0);
+    expect(closeAllIndex).toBeGreaterThanOrEqual(0);
+    expect(killEndIndex).toBeLessThan(closeAllIndex);
+  });
+});
+
+describe("--json detection before -- terminator", () => {
+  it("does not emit a JSON error envelope when --json appears after --", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps({
+      run: async () => {
+        throw new KubikError(400, "bad_request", "sandbox rejected", false);
+      },
+    });
+    // `kubik run -- echo --json`: the --json after -- belongs to the sandbox
+    // command, so the error must be human-readable, not a JSON envelope.
+    const code = await runCli(["run", "--", "echo", "--json"], io, deps);
+    expect(code).toBe(1);
+    const stderr = io.stderrText();
+    // Human mode: "kubik: error <code>: <message>" format, not JSON.
+    expect(stderr).toContain("kubik: error");
+    expect(stderr).not.toContain('"ok":false');
+    // stdout must not contain a JSON error envelope either.
+    expect(io.stdoutText()).not.toContain('"ok":false');
+  });
+
+  it("emits a JSON error envelope when --json appears before --", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps({
+      run: async () => {
+        throw new KubikError(400, "bad_request", "sandbox rejected", false);
+      },
+    });
+    const code = await runCli(["--json", "run", "--", "echo", "hi"], io, deps);
+    expect(code).toBe(1);
+    const envelope = lastEnvelope(io);
+    expect(envelope.error.code).toBe("bad_request");
+  });
+});
+
+describe("race SIGINT mode-aware teardown", () => {
+  it("sets detached in Remote mode so closeAll is skipped and lanes keep running", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const events: string[] = [];
+    let polls = 0;
+    const { deps } = remoteDeps({
+      getRace: async () => {
+        polls += 1;
+        if (polls === 2) {
+          io.triggerSignal("SIGINT");
+        }
+        return makeRaceDetail({ status: "running" });
+      },
+      closeAll: async () => {
+        events.push("closeAll");
+        return { closedSessions: 0, killedRuns: 0, errors: [] };
+      },
+    });
+    const code = await runCli(
+      [
+        "--json",
+        "race",
+        "--providers",
+        "daytona,instabox",
+        "--",
+        "uname",
+        "-a",
+      ],
+      io,
+      deps,
+    );
+    expect(code).toBe(130);
+    // Remote mode: ctx.detached = true means closeAll is never called.
+    expect(events).not.toContain("closeAll");
+    const envelope = lastEnvelope(io);
+    expect(envelope.error.code).toBe("aborted");
+    expect(envelope.error.hint).toContain("keep running");
+  });
+
+  it("lets closeAll tear down Standalone lanes and emits the Standalone hint", async () => {
+    const io = makeMockCliIo(STANDALONE_ENV);
+    const events: string[] = [];
+    let polls = 0;
+    const { deps } = remoteDeps({
+      getRace: async () => {
+        polls += 1;
+        if (polls === 2) {
+          io.triggerSignal("SIGINT");
+        }
+        return makeRaceDetail({ status: "running" });
+      },
+      closeAll: async () => {
+        events.push("closeAll");
+        return { closedSessions: 0, killedRuns: 0, errors: [] };
+      },
+    });
+    const code = await runCli(
+      [
+        "--json",
+        "race",
+        "--providers",
+        "daytona,instabox",
+        "--",
+        "uname",
+        "-a",
+      ],
+      io,
+      deps,
+    );
+    expect(code).toBe(130);
+    // Standalone mode: ctx.detached stays false so closeAll tears down lanes.
+    expect(events).toContain("closeAll");
+    const envelope = lastEnvelope(io);
+    expect(envelope.error.code).toBe("aborted");
+    expect(envelope.error.hint).toContain(
+      "Standalone Race lanes are closed on interrupt.",
+    );
+  });
+});

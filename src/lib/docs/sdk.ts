@@ -282,7 +282,7 @@ console.log("Completed status:", finished.command.status);`,
         blocks: [
           {
             kind: "paragraph",
-            text: "The same Providers, Plans, Runs, Races, and Sessions are scriptable from any shell through @kubik-dev/cli (binary kubik), which is built for coding agents: --json prints exactly one object to stdout, streaming Runs and session cmd wait emit JSON Lines (started, log, summary), and every failure writes one closed error envelope to stderr. Remote and Standalone env vars match the SDK (KUBIK_API_KEY, KUBIK_BASE_URL, KUBIK_MODE, Provider keys) with explicit KUBIK_BYOK_* credentials for Remote BYOK, and secrets never come from argv.",
+            text: "The same Providers, Plans, Runs, Races, and Sessions are scriptable from any shell through @kubik-dev/cli (binary kubik), which is built for coding agents: --json prints exactly one object to stdout, streaming Runs emit JSON Lines (started, log, summary) while session cmd wait emits JSON Lines (log, summary), and every failure writes one closed error envelope to stderr. Remote and Standalone env vars match the SDK (KUBIK_API_KEY, KUBIK_BASE_URL, KUBIK_MODE, Provider keys) with explicit KUBIK_BYOK_* credentials for Remote BYOK, and secrets never come from argv.",
           },
           {
             kind: "code",

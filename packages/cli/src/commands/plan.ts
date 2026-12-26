@@ -78,6 +78,10 @@ export async function planCommand(ctx: CliCommandContext): Promise<number> {
     }
   }
 
+  // For kind "session", configured Remote BYOK credentials are sent
+  // automatically. --byok asserts that requirement explicitly and fails with
+  // no_credentials when none are configured. Run and Race plans never send
+  // BYOK credentials.
   let byok: SessionByokCredentials | undefined;
   if (flags.byok === true) {
     if (kind !== "session") {

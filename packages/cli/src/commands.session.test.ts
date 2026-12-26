@@ -300,6 +300,89 @@ describe("kubik session create", () => {
     expect(envelope.error.details).toMatchObject({ sessionId: "sess_boot" });
   });
 
+  it("aborts the readiness wait on SIGINT during session create boot", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    let refreshes = 0;
+    const { deps } = remoteDeps({
+      sessionOptions: { sessions: [] },
+      sessions: {
+        create: async () =>
+          makeSessionInfo({
+            _id: "sess_boot",
+            status: "booting",
+            readyAt: null,
+          }),
+        refresh: async (sessionId, opts) => {
+          refreshes += 1;
+          if (refreshes === 1) {
+            // First refresh: still booting, return immediately.
+            return makeSessionDetail({
+              session: makeSessionInfo({
+                _id: sessionId,
+                status: "booting",
+                readyAt: null,
+              }),
+            });
+          }
+          // Second refresh: fire SIGINT, then hang until the signal aborts.
+          io.triggerSignal("SIGINT");
+          await new Promise<void>((_resolve, reject) => {
+            if (opts?.signal?.aborted) {
+              reject(createAbortError());
+              return;
+            }
+            opts?.signal?.addEventListener("abort", () =>
+              reject(createAbortError()),
+            );
+          });
+          return makeSessionDetail({
+            session: makeSessionInfo({ _id: sessionId, status: "booting" }),
+          });
+        },
+      },
+    });
+    const code = await runCli(["--json", "session", "create"], io, deps);
+
+    expect(code).toBe(130);
+    const envelope = lastEnvelope(io);
+    expect(envelope.error.code).toBe("aborted");
+    expect(envelope.error.message).toContain("SIGINT");
+    expect(envelope.error.hint).toContain("keeps booting");
+  });
+
+  it("recovers from transient refresh errors during session create readiness", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    let refreshes = 0;
+    const { deps } = remoteDeps({
+      sessionOptions: { sessions: [] },
+      sessions: {
+        create: async () =>
+          makeSessionInfo({
+            _id: "sess_boot",
+            status: "booting",
+            readyAt: null,
+          }),
+        refresh: async (sessionId) => {
+          refreshes += 1;
+          if (refreshes <= 2) {
+            throw new KubikError(503, "server_error", "temporary outage", true);
+          }
+          return makeSessionDetail({
+            session: makeSessionInfo({ _id: sessionId, status: "ready" }),
+          });
+        },
+      },
+    });
+    const code = await runCli(["--json", "session", "create"], io, deps);
+
+    expect(code).toBe(0);
+    expect(refreshes).toBeGreaterThanOrEqual(3);
+    const payload = JSON.parse(io.stdoutText()) as {
+      session: { status: string };
+    };
+    expect(payload.session.status).toBe("ready");
+  });
+
   it("renders key-value Session detail in human mode", async () => {
     const io = makeMockCliIo(REMOTE_ENV);
     const { deps } = remoteDeps({

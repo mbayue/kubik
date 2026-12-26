@@ -1,5 +1,4 @@
 import {
-  createAbortError,
   DEFAULT_POLL_INTERVAL_MS,
   DEFAULT_WAIT_TIMEOUT_MS,
   isAbortError,
@@ -19,48 +18,41 @@ import type { CliCommandContext } from "./context.js";
 import {
   createInterruptState,
   exitCodeForSignal,
+  pollUntilDeadline,
   requireRemoteMode,
-  sleepWithSignal,
   writeInterruptedError,
 } from "./shared.js";
 
-interface WaitForRaceOptions {
-  signal?: AbortSignal;
-  waitTimeoutMs: number;
-  pollIntervalMs: number;
-}
-
-/** Polls `client.getRace` until the Race leaves the `running` status. */
+/**
+ * Polls `client.getRace` until the Race leaves the `running` status, using the
+ * shared `pollUntilDeadline` helper for transient-error tolerance, deadline
+ * enforcement, and signal handling.
+ */
 async function waitForRaceDetail(
   client: KubikClient,
   raceId: string,
-  opts: WaitForRaceOptions,
+  opts: {
+    signal?: AbortSignal;
+    waitTimeoutMs: number;
+    pollIntervalMs: number;
+  },
 ): Promise<RaceDetail> {
-  const deadline = Date.now() + opts.waitTimeoutMs;
-  for (;;) {
-    if (opts.signal?.aborted) {
-      throw createAbortError();
-    }
-    const detail = await client.getRace(raceId, { signal: opts.signal });
-    if (detail.status !== "running") {
-      return detail;
-    }
-    const remainingMs = deadline - Date.now();
-    if (remainingMs <= 0) {
-      throw new CliError(
+  return await pollUntilDeadline<RaceDetail>({
+    signal: opts.signal,
+    waitTimeoutMs: opts.waitTimeoutMs,
+    pollIntervalMs: opts.pollIntervalMs,
+    poll: async (signal) => await client.getRace(raceId, { signal }),
+    isDone: (detail) => detail.status !== "running",
+    timeoutError: () =>
+      new CliError(
         "timeout",
         `Timed out after ${opts.waitTimeoutMs}ms waiting for race ${raceId} to complete.`,
         {
           hint: "Increase --wait-timeout-ms, or submit with --no-wait and poll with `kubik race get <raceId>` (Remote mode).",
           details: { raceId, waitTimeoutMs: opts.waitTimeoutMs },
         },
-      );
-    }
-    await sleepWithSignal(
-      Math.min(opts.pollIntervalMs, remainingMs),
-      opts.signal,
-    );
-  }
+      ),
+  });
 }
 
 /** Human rendering of a Race detail: summary, lane table, and Fastest/Cheapest winners. */
@@ -178,6 +170,7 @@ async function raceCreate(ctx: CliCommandContext): Promise<number> {
   const pollIntervalMs = deps.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   const controller = new AbortController();
   const interrupt = createInterruptState();
+  const isRemote = config.mode === "remote";
 
   const unregister = io.signals?.register((signal) => {
     if (interrupt.signal !== null) {
@@ -185,6 +178,14 @@ async function raceCreate(ctx: CliCommandContext): Promise<number> {
     }
     interrupt.signal = signal;
     controller.abort();
+    if (isRemote) {
+      // Remote Race lanes keep running server-side after an interrupt, so skip
+      // the cli.ts closeAll() teardown (which would kill Runs the client still
+      // tracks) and keep the "lanes keep running" hint accurate.
+      ctx.detached = true;
+    }
+    // Standalone mode intentionally leaves ctx.detached false: closeAll() tears
+    // down the in-process lanes, so the interrupt hint says they are closed.
   });
 
   let detail: RaceDetail;
@@ -199,7 +200,10 @@ async function raceCreate(ctx: CliCommandContext): Promise<number> {
     if (signal !== null && (isAbortError(error) || controller.signal.aborted)) {
       writeInterruptedError(
         ctx,
-        `Interrupted by ${signal} while waiting for race ${created.raceId}; lanes keep running server-side.`,
+        `Interrupted by ${signal} while waiting for race ${created.raceId}.`,
+        isRemote
+          ? "Remote Race lanes keep running server-side; inspect them with `kubik race get <raceId>`."
+          : "Standalone Race lanes are closed on interrupt.",
       );
       return exitCodeForSignal(signal);
     }

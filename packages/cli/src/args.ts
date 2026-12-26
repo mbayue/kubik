@@ -156,6 +156,17 @@ const GLOBAL_OPTION_NAMES = new Set([
   "version",
 ]);
 
+/** Boolean flags that reject an attached `=value` (for example `--json=foo`). */
+const BOOLEAN_OPTION_NAMES = new Set([
+  "json",
+  "help",
+  "version",
+  "check",
+  "no-wait",
+  "wait",
+  "byok",
+]);
+
 const PLACEMENT_OPTIONS = [
   "provider",
   "policy",
@@ -171,40 +182,47 @@ const PLACEMENT_OPTIONS = [
   "byok",
 ];
 
-const OPTIONS_BY_COMMAND: Record<TopLevelCommand, readonly string[]> = {
-  status: ["check"],
-  providers: [],
-  plan: PLACEMENT_OPTIONS,
-  run: [
-    "provider",
-    "policy",
-    "size",
-    "runtime",
-    "require",
-    "timeout",
-    "timeout-seconds",
-    "no-wait",
-    "wait",
-    "wait-timeout-ms",
-    "wait-timeout",
-    "idempotency-key",
-    "visibility",
-  ],
-  race: [
-    "providers",
-    "size",
-    "runtime",
-    "require",
-    "timeout",
-    "timeout-seconds",
-    "no-wait",
-    "wait",
-    "wait-timeout-ms",
-    "wait-timeout",
-    "idempotency-key",
-    "visibility",
-  ],
-  session: [
+const RUN_CREATE_OPTIONS = [
+  "provider",
+  "policy",
+  "size",
+  "runtime",
+  "require",
+  "timeout",
+  "timeout-seconds",
+  "no-wait",
+  "wait",
+  "wait-timeout-ms",
+  "wait-timeout",
+  "idempotency-key",
+  "visibility",
+];
+
+const RACE_CREATE_OPTIONS = [
+  "providers",
+  "size",
+  "runtime",
+  "require",
+  "timeout",
+  "timeout-seconds",
+  "no-wait",
+  "wait",
+  "wait-timeout-ms",
+  "wait-timeout",
+  "idempotency-key",
+  "visibility",
+];
+
+/**
+ * Per-subcommand flag allowlist for `kubik session <subcommand>`. Each entry
+ * lists only the flags meaningful for that subcommand; anything else is a
+ * `bad_request` instead of being silently accepted and ignored.
+ */
+const SESSION_OPTIONS_BY_SUBCOMMAND: Record<
+  SessionSubcommand,
+  readonly string[]
+> = {
+  create: [
     "provider",
     "policy",
     "size",
@@ -212,23 +230,33 @@ const OPTIONS_BY_COMMAND: Record<TopLevelCommand, readonly string[]> = {
     "require",
     "ttl",
     "ttl-seconds",
-    "timeout",
-    "timeout-seconds",
     "idempotency-key",
     "visibility",
-    "limit",
-    "wait-timeout-ms",
-    "wait-timeout",
     "no-wait",
     "wait",
-    "port",
-    "access",
-    "cwd",
-    "status",
-    "out",
-    "in",
-    "max-bytes",
+    "wait-timeout-ms",
+    "wait-timeout",
   ],
+  list: ["status", "limit"],
+  get: [],
+  exec: ["cwd", "timeout", "timeout-seconds"],
+  start: ["cwd", "idempotency-key", "timeout", "timeout-seconds"],
+  cmd: ["wait-timeout-ms", "wait-timeout"],
+  preview: ["port", "access", "ttl", "ttl-seconds"],
+  read: ["out", "max-bytes"],
+  write: ["in"],
+  renew: ["ttl", "ttl-seconds"],
+  close: [],
+  kill: [],
+};
+
+const OPTIONS_BY_COMMAND: Record<TopLevelCommand, readonly string[]> = {
+  status: ["check"],
+  providers: [],
+  plan: PLACEMENT_OPTIONS,
+  run: RUN_CREATE_OPTIONS,
+  race: RACE_CREATE_OPTIONS,
+  session: [],
 };
 
 const PROVIDER_SET = new Set<string>(PROVIDER_IDS);
@@ -559,6 +587,18 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   const postTokens =
     terminator !== undefined ? argv.slice(terminator.index + 1) : [];
 
+  // Boolean flags never take a value: reject `--json=foo`, `--check=foo`,
+  // `--byok=0`, `--no-wait=true`, `--help=1` instead of silently ignoring the
+  // attached value.
+  for (const token of optionTokens) {
+    if (BOOLEAN_OPTION_NAMES.has(token.name) && token.inlineValue === true) {
+      throw badRequest(
+        `Option "${token.rawName}" is a boolean flag and does not accept an attached value.`,
+        `Use "${token.rawName}" alone, without "=<value>".`,
+      );
+    }
+  }
+
   const json = values.json === true;
   let help = values.help === true;
   const version = values.version === true;
@@ -697,6 +737,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
         : subName === "get";
 
     if (isSubAction) {
+      // run get/kill and race get accept only global flags; placement flags
+      // like --size, --require, or --provider are rejected here.
       validateOptionTokens([]);
       const ids = restPre.slice(1);
       if (postTokens.length > 0) {
@@ -720,6 +762,10 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     }
 
     validateOptionTokens(OPTIONS_BY_COMMAND[command]);
+    // Validate flag values before the empty-command check so `kubik run
+    // --provider` or `kubik run --require bad` surfaces the option error
+    // rather than "Missing command to run".
+    const flags = parseFlags(values, command, "create");
     const commandTokens = [...restPre, ...postTokens];
     if (commandTokens.length === 0) {
       throw badRequest(
@@ -727,7 +773,6 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
         "Run `kubik --help` for examples, or use `--` before commands starting with `-`.",
       );
     }
-    const flags = parseFlags(values, command, "create");
     return {
       ...baseResult,
       command,
@@ -748,7 +793,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       `Expected one of: ${SESSION_SUBCOMMANDS.join(", ")}.`,
     );
   }
-  validateOptionTokens(OPTIONS_BY_COMMAND.session);
+  const sessionSubcommand = sessionSub as SessionSubcommand;
+  validateOptionTokens(SESSION_OPTIONS_BY_SUBCOMMAND[sessionSubcommand]);
   const afterSub = restPre.slice(1);
 
   let action: SessionCmdAction | undefined;
@@ -934,9 +980,13 @@ Flags:
   --providers <ids>        Providers for race plans, repeatable or comma-separated
   --timeout-seconds <n>    Timeout in seconds
   --ttl-seconds <n>        Requested Session TTL in seconds
-  --byok                   Send configured Remote BYOK credentials (session plans)
+  --byok                   Require Remote BYOK credentials for session plans (see below)
   --json                   Print structured Plan JSON to stdout
-`,
+
+BYOK on plan: for kind "session", configured Remote BYOK credentials (KUBIK_BYOK_*
+or KUBIK_REMOTE_BYOK=true) are sent automatically. --byok asserts that requirement
+explicitly and fails with no_credentials when none are configured. Run and Race
+plans never send BYOK credentials.`,
   run: `Usage: kubik run [flags] <command...>
        kubik run get <runId>
        kubik run kill <runId>
@@ -951,6 +1001,8 @@ Flags:
   --runtime <runtime>      Runtime (bash, python, node)
   --require <caps>         Required capabilities, repeatable or comma-separated
   --timeout-seconds <n>    Command timeout in seconds
+  --idempotency-key <key>  Idempotency key for safe retries
+  --visibility <level>     Resource visibility (public, private)
   --no-wait                Submit and return immediately without waiting
   --wait-timeout-ms <n>    Max milliseconds to wait for completion
   --json                   Emit JSONL (started, log, summary) or a JSON object for get/kill
@@ -968,6 +1020,8 @@ Flags:
   --runtime <runtime>      Runtime (bash, python, node)
   --require <caps>         Required capabilities, repeatable or comma-separated
   --timeout-seconds <n>    Command timeout in seconds
+  --idempotency-key <key>  Idempotency key for safe retries
+  --visibility <level>     Resource visibility (public, private)
   --no-wait                Submit and return immediately without waiting
   --wait-timeout-ms <n>    Max milliseconds to wait for completion
   --json                   Emit JSON to stdout

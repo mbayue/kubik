@@ -87,7 +87,9 @@ kubik plan race --providers daytona,luxor --size large 'bun test'
 kubik plan session --image ubuntu:24.04 --ttl 3600
 ```
 
-Flags: `--provider`, `--policy`, `--size`, `--image`, `--runtime`, `--require`, `--providers` (race plans), `--ttl`/`--ttl-seconds` (session plans), `--timeout-seconds`, `--byok` (send configured Remote BYOK credentials for session plans).
+Flags: `--provider`, `--policy`, `--size`, `--image`, `--runtime`, `--require`, `--providers` (race plans), `--ttl`/`--ttl-seconds` (session plans), `--timeout-seconds`, `--byok` (assert Remote BYOK credentials for session plans).
+
+For `kind: "session"` plans, configured Remote BYOK credentials (`KUBIK_BYOK_*` or `KUBIK_REMOTE_BYOK=true`) are sent automatically. `--byok` makes that requirement explicit and fails with `no_credentials` when no Remote BYOK credentials are configured. Run and Race plans never send BYOK credentials.
 
 ### `kubik run [flags] <command...>`
 
