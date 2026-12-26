@@ -944,15 +944,22 @@ describe("kubik session start and cmd", () => {
     const records = parseJsonLines(io.stdoutText()) as Array<
       Record<string, unknown>
     >;
-    expect(records).toHaveLength(4);
+    // Streams are only flushed on completion so cross-chunk redaction is never
+    // broken when stdout and stderr interleave.
+    expect(records).toHaveLength(3);
     expect(records[0]).toMatchObject({
       type: "log",
       commandId: "cmd_wait",
       stream: "stdout",
-      chunk: "a\n",
+      chunk: "a\nc\n",
     });
-    expect(records[1]).toMatchObject({ type: "log", stream: "stderr" });
-    const summary = records[3] as { type: string; [key: string]: unknown };
+    expect(records[1]).toMatchObject({
+      type: "log",
+      commandId: "cmd_wait",
+      stream: "stderr",
+      chunk: "b\n",
+    });
+    const summary = records[2] as { type: string; [key: string]: unknown };
     expect(summary.type).toBe("summary");
     expect(summary).toMatchObject({
       ok: true,
@@ -963,6 +970,49 @@ describe("kubik session start and cmd", () => {
       durationMs: 1250,
     });
     expect(io.stderrText()).toBe("");
+  });
+
+  it("redacts a stdout secret split across an interleaved stderr chunk while waiting", async () => {
+    const secret = "workspace-Q7X2mZ9pLk4T";
+    const io = makeMockCliIo({
+      ...REMOTE_ENV,
+      KUBIK_API_KEY: secret,
+    });
+    const { deps } = remoteDeps({
+      sessionOptions: {
+        commands: [makeSessionCommandInfo({ _id: "cmd_split_secret" })],
+        waitChunks: [
+          { stream: "stdout", text: "k=workspace-Q7X2" },
+          { stream: "stderr", text: "warn\n" },
+          { stream: "stdout", text: "mZ9pLk4T\n" },
+        ],
+      },
+    });
+    const code = await runCli(
+      ["--json", "session", "cmd", "wait", "sess_1", "cmd_split_secret"],
+      io,
+      deps,
+    );
+
+    expect(code).toBe(0);
+    const records = parseJsonLines(io.stdoutText()) as Array<
+      Record<string, unknown>
+    >;
+    const logRecords = records.filter((record) => record.type === "log");
+    const stdoutText = logRecords
+      .filter((record) => record.stream === "stdout")
+      .map((record) => String(record.chunk))
+      .join("");
+    const stderrText = logRecords
+      .filter((record) => record.stream === "stderr")
+      .map((record) => String(record.chunk))
+      .join("");
+
+    expect(stdoutText).toBe("k=[REDACTED]\n");
+    expect(stderrText).toBe("warn\n");
+    expect(io.stdoutText()).not.toContain(secret);
+    expect(io.stdoutText()).not.toContain("workspace-Q7X2");
+    expect(io.stdoutText()).not.toContain("mZ9pLk4T");
   });
 
   it("streams detached command output to stdout/stderr in human mode", async () => {

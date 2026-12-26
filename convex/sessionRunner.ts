@@ -1,6 +1,7 @@
 "use node";
 
 import { isProviderConfiguredWithEnv } from "@kubik-dev/sdk/providers/catalog";
+import { redactStreamText } from "@kubik-dev/sdk/providers/streamRedactor";
 import { ConvexError, v, type Value } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -37,6 +38,7 @@ import { PROVIDER_CATALOG } from "./providers/registry";
 import {
   redactBackendRecord,
   redactBackendText,
+  collectSecrets,
   reportBackendError,
 } from "./providers/sentry";
 import { storeRelayBlob } from "./relayStorage";
@@ -762,8 +764,15 @@ async function executeExecInSession(
       cwd: args.cwd,
     });
 
-    const stdout = redact(result.stdout);
-    const stderr = redact(result.stderr);
+    // A single pass over each completed stream: no emit cut means no secret can be
+    // split by a chunk boundary, and plain ANSI colours survive when none is found.
+    const attemptSecrets = collectSecrets(creds);
+    const stdout = redactStreamText(result.stdout, {
+      extraSecrets: attemptSecrets,
+    });
+    const stderr = redactStreamText(result.stderr, {
+      extraSecrets: attemptSecrets,
+    });
     const status = result.exitCode === 0 ? "succeeded" : "failed";
     const failureClass = result.exitCode === 0 ? null : "command";
     const errorMessage =
@@ -1128,8 +1137,17 @@ export const pollSessionCommand = internalAction({
         maxBytes: MAX_DETACHED_POLL_SLICE_BYTES,
       });
 
-      const stdoutChunk = redact(polled.stdoutChunk);
-      const stderrChunk = redact(polled.stderrChunk);
+      // Each scheduled poll action invocation redacts only its own batch: a Convex
+      // action is stateless across scheduled invocations, so a secret split between
+      // two poll batches is not tracked here. Per batch, the single-pass redactor
+      // still catches ANSI-interleaved and token-shaped secrets.
+      const pollSecrets = collectSecrets(creds);
+      const stdoutChunk = redactStreamText(polled.stdoutChunk, {
+        extraSecrets: pollSecrets,
+      });
+      const stderrChunk = redactStreamText(polled.stderrChunk, {
+        extraSecrets: pollSecrets,
+      });
       const hadOutput =
         stdoutChunk.length > 0 ||
         stderrChunk.length > 0 ||

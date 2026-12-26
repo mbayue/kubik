@@ -53,7 +53,8 @@ export function parseSentryDsn(dsn: string): ParsedSentryDsn | null {
   }
 }
 
-function collectSecrets(credentials?: ProviderCredentials): string[] {
+/** BYOK credential values plus shared server secrets, for exact-value redaction. */
+export function collectSecrets(credentials?: ProviderCredentials): string[] {
   return [
     credentials?.daytonaApiKey,
     credentials?.blaxelApiKey,

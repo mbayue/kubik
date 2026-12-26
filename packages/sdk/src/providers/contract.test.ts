@@ -1,0 +1,508 @@
+// @vitest-environment node
+/// <reference types="node" />
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  CAPABILITIES,
+  type ProviderCredentials,
+  type ProviderDescriptor,
+  type ProviderId,
+  type SandboxProviderAdapter,
+  type SessionSandboxHandle,
+} from "./adapter.js";
+import {
+  ADAPTER_METHOD_CAPABILITIES,
+  PROVIDER_CATALOG,
+  PROVIDER_METADATA_CAPABILITIES,
+  validateProviderAdapterContract,
+} from "./catalog.js";
+import {
+  createBlaxelAdapter,
+  type BlaxelSandboxLike,
+  type BlaxelSdkLike,
+} from "./blaxel.js";
+import { createBoxdAdapter, type BoxdClientLike } from "./boxd.js";
+import {
+  createDaytonaAdapter,
+  type DaytonaClientLike,
+  type DaytonaSandboxLike,
+} from "./daytona.js";
+import {
+  createInstaboxAdapter,
+  type InstaboxClientLike,
+  type InstaboxSandboxLike,
+} from "./instabox.js";
+import {
+  createLuxorAdapter,
+  type LuxorClientLike,
+  type LuxorSessionLike,
+} from "./luxor.js";
+
+function catalogDescriptor(id: ProviderId): ProviderDescriptor {
+  const descriptor = PROVIDER_CATALOG.find((entry) => entry.id === id);
+  if (!descriptor) {
+    throw new Error(`No catalog entry for ${id}`);
+  }
+  return descriptor;
+}
+
+/** A complete, conforming Session handle used by the negative tests. */
+function makeMockSessionHandle(): SessionSandboxHandle {
+  return {
+    nativeId: "mock-session",
+    exec: async () => ({ exitCode: 0, stdout: "", stderr: "", durationMs: 1 }),
+    kill: async () => {},
+    startDetached: async () => ({ remoteCommandRef: "mock-cmd" }),
+    pollDetached: async () => ({
+      status: "exited",
+      exitCode: 0,
+      stdoutChunk: "",
+      stderrChunk: "",
+      nextStdoutOffset: 0,
+      nextStderrOffset: 0,
+    }),
+    killDetached: async () => {},
+    writeFile: async () => {},
+    readFile: async () => new Uint8Array(),
+    uploadArchive: async () => {},
+    downloadArchive: async () => new Uint8Array(),
+    renewTtl: async () => ({ providerRenewed: true }),
+    getPreviewUrl: async () => ({
+      url: "https://preview.example.test",
+      expiresAt: null,
+      access: "public",
+      port: 8080,
+    }),
+  };
+}
+
+/** Removes methods at runtime to simulate a handle that violates the contract. */
+function removeMethods(
+  handle: SessionSandboxHandle,
+  methods: string[],
+): SessionSandboxHandle {
+  const record = handle as unknown as Record<string, unknown>;
+  for (const method of methods) {
+    delete record[method];
+  }
+  return record as unknown as SessionSandboxHandle;
+}
+
+function makeStubAdapter(
+  descriptor: ProviderDescriptor,
+  options: { sessionCreate?: boolean } = {},
+): SandboxProviderAdapter {
+  return {
+    descriptor,
+    configured: () => true,
+    create: async () => {
+      throw new Error("stub adapter create is not implemented");
+    },
+    killByRef: async () => {},
+    ...(options.sessionCreate
+      ? { createSessionSandbox: async () => makeMockSessionHandle() }
+      : {}),
+  };
+}
+
+interface RealAdapterCase {
+  id: ProviderId;
+  adapter: SandboxProviderAdapter;
+  handle: SessionSandboxHandle;
+}
+
+async function connectHandle(
+  adapter: SandboxProviderAdapter,
+  sandboxRef: string,
+  creds: ProviderCredentials,
+): Promise<SessionSandboxHandle> {
+  const connect = adapter.connectSessionSandbox?.bind(adapter);
+  if (!connect) {
+    throw new Error(
+      `Adapter ${adapter.descriptor.id} does not implement connectSessionSandbox`,
+    );
+  }
+  return await connect(sandboxRef, creds);
+}
+
+async function buildDaytonaCase(): Promise<RealAdapterCase> {
+  const sandbox: DaytonaSandboxLike = {
+    id: "dt-contract-session",
+    process: {
+      executeCommand: async () => ({ exitCode: 0, result: "" }),
+    },
+    fs: { downloadFile: async () => "" },
+    delete: async () => {},
+  };
+  const client: DaytonaClientLike = {
+    create: async () => sandbox,
+    get: async () => sandbox,
+    list: async function* () {},
+  };
+  const adapter = createDaytonaAdapter(async () => client, {});
+  const handle = await connectHandle(adapter, sandbox.id, {
+    daytonaApiKey: "dt_contract_test",
+  });
+  return { id: "daytona", adapter, handle };
+}
+
+async function buildBlaxelCase(): Promise<RealAdapterCase> {
+  const sandbox: BlaxelSandboxLike = {
+    metadata: { name: "bl-contract-session" },
+    process: {
+      exec: async () => ({ exitCode: 0, status: "done" }),
+      wait: async () => ({ exitCode: 0, status: "done" }),
+    },
+    delete: async () => {},
+  };
+  const sdk: BlaxelSdkLike = {
+    initialize: () => {},
+    clearCredentials: () => {},
+    SandboxInstance: {
+      create: async () => sandbox,
+      get: async () => sandbox,
+      delete: async () => {},
+    },
+  };
+  const adapter = createBlaxelAdapter(async () => sdk, {});
+  const handle = await connectHandle(adapter, "bl-contract-session", {
+    blaxelApiKey: "bl_contract_test",
+    blaxelWorkspace: "ws_contract_test",
+  });
+  return { id: "blaxel", adapter, handle };
+}
+
+async function buildInstaboxCase(): Promise<RealAdapterCase> {
+  const sandbox: InstaboxSandboxLike = {
+    sandboxId: "ib-contract-session",
+    commands: {
+      run: async () => ({
+        stdout: "",
+        stderr: "",
+        exitCode: 0,
+        timedOut: false,
+      }),
+    },
+    kill: async () => true,
+  };
+  const client: InstaboxClientLike = {
+    createMachine: async () => {
+      throw new Error("not implemented in mock");
+    },
+    getOperation: async () => {
+      throw new Error("not implemented in mock");
+    },
+    connectSandbox: async () => sandbox,
+    createSandboxFallback: async () => {
+      throw new Error("not implemented in mock");
+    },
+    killById: async () => true,
+  };
+  const adapter = createInstaboxAdapter(async () => client, {});
+  const handle = await connectHandle(adapter, sandbox.sandboxId, {
+    instaboxApiKey: "ibk_contract_test",
+  });
+  return { id: "instabox", adapter, handle };
+}
+
+async function buildBoxdCase(): Promise<RealAdapterCase> {
+  const client: BoxdClientLike = {
+    machines: {
+      create: async () => {
+        throw new Error("not implemented in mock");
+      },
+      waitUntilReady: async () => {},
+      exec: async () => {
+        throw new Error("not implemented in mock");
+      },
+      delete: async () => {},
+    },
+    close: async () => {},
+  };
+  const adapter = createBoxdAdapter(async () => client, {});
+  const handle = await connectHandle(adapter, "bxd-contract-session", {
+    boxdApiKey: "bxd_contract_test",
+  });
+  return { id: "boxd", adapter, handle };
+}
+
+async function buildLuxorCase(): Promise<RealAdapterCase> {
+  const session: LuxorSessionLike = {
+    id: "lx-contract-session",
+    timeoutAt: new Date("2026-12-26T01:00:00Z"),
+    exec: async () => {
+      throw new Error("not implemented in mock");
+    },
+    writeFile: async () => {},
+    readFile: async () => {
+      throw new Error("not implemented in mock");
+    },
+    stat: async () => {
+      throw new Error("not implemented in mock");
+    },
+    extend: async () => {},
+    refresh: async () => {},
+    release: () => {},
+    close: async () => {},
+  };
+  const client: LuxorClientLike = {
+    create: async () => {
+      throw new Error("not implemented in mock");
+    },
+    get: async () => session,
+    getSessionCost: async () => {
+      throw new Error("not implemented in mock");
+    },
+    close: () => {},
+  };
+  const adapter = createLuxorAdapter(async () => client, {});
+  const handle = await connectHandle(adapter, session.id, {
+    luxorApiKey: "lx_contract_test",
+  });
+  return { id: "luxor", adapter, handle };
+}
+
+describe("capability partition", () => {
+  it("splits CAPABILITIES into adapter-method and metadata classes with no overlap and no omission", () => {
+    const methodSet = new Set<string>(ADAPTER_METHOD_CAPABILITIES);
+    const metadataSet = new Set<string>(PROVIDER_METADATA_CAPABILITIES);
+    expect([...methodSet].filter((c) => metadataSet.has(c))).toEqual([]);
+    expect([...methodSet].sort()).toEqual([
+      "background",
+      "custom-image",
+      "ports",
+    ]);
+    expect([...metadataSet].sort()).toEqual([
+      "fault-injection",
+      "gpu",
+      "pause",
+    ]);
+    const union = new Set([...methodSet, ...metadataSet]);
+    expect(union.size).toBe(CAPABILITIES.length);
+    for (const capability of CAPABILITIES) {
+      expect(union.has(capability), `capability ${capability}`).toBe(true);
+    }
+  });
+});
+
+describe("validateProviderAdapterContract with real adapters", () => {
+  it("accepts all five real adapters and the Session handles they build", async () => {
+    const cases: RealAdapterCase[] = [
+      await buildDaytonaCase(),
+      await buildBlaxelCase(),
+      await buildInstaboxCase(),
+      await buildBoxdCase(),
+      await buildLuxorCase(),
+    ];
+    expect(cases.map((c) => c.id).sort()).toEqual([
+      "blaxel",
+      "boxd",
+      "daytona",
+      "instabox",
+      "luxor",
+    ]);
+    for (const { id, adapter, handle } of cases) {
+      expect(typeof handle.getPreviewUrl, `${id} getPreviewUrl`).toBe(
+        "function",
+      );
+      expect(typeof handle.startDetached, `${id} startDetached`).toBe(
+        "function",
+      );
+      expect(typeof handle.pollDetached, `${id} pollDetached`).toBe("function");
+      expect(typeof handle.killDetached, `${id} killDetached`).toBe("function");
+      expect(
+        () => validateProviderAdapterContract(adapter),
+        `${id} adapter alone`,
+      ).not.toThrow();
+      expect(
+        () => validateProviderAdapterContract(adapter, handle),
+        `${id} adapter with handle`,
+      ).not.toThrow();
+    }
+  });
+});
+
+describe("validateProviderAdapterContract rejections", () => {
+  it("throws when the descriptor id is not in the catalog", () => {
+    const descriptor = {
+      ...catalogDescriptor("daytona"),
+      id: "unknown-provider" as ProviderId,
+    };
+    expect(() =>
+      validateProviderAdapterContract(makeStubAdapter(descriptor)),
+    ).toThrow(/not present in PROVIDER_CATALOG/);
+  });
+
+  it.each([
+    ["name", (d: ProviderDescriptor) => ({ ...d, name: "Daytona Impostor" })],
+    [
+      "imageKind",
+      (d: ProviderDescriptor) => ({
+        ...d,
+        imageKind: "provider-template" as const,
+      }),
+    ],
+    [
+      "defaultSize",
+      (d: ProviderDescriptor) => ({
+        ...d,
+        defaultSize: { vcpu: 99, memoryGb: 99 },
+      }),
+    ],
+    [
+      "pricing.hourlyUsd",
+      (d: ProviderDescriptor) => ({
+        ...d,
+        pricing: { ...d.pricing, hourlyUsd: 999 },
+      }),
+    ],
+  ])(
+    "throws when the descriptor %s diverges from the catalog",
+    (_field, mutate) => {
+      const descriptor = mutate(catalogDescriptor("daytona"));
+      expect(() =>
+        validateProviderAdapterContract(makeStubAdapter(descriptor)),
+      ).toThrow(/diverges from PROVIDER_CATALOG/);
+    },
+  );
+
+  it("throws when sizeTable.default diverges from defaultSize and pricing.hourlyUsd", () => {
+    const base = catalogDescriptor("daytona");
+    const descriptor: ProviderDescriptor = {
+      ...base,
+      sizeTable: {
+        ...base.sizeTable,
+        default: { ...base.sizeTable.default, vcpu: 3, memoryGb: 5 },
+      },
+    };
+    expect(() =>
+      validateProviderAdapterContract(makeStubAdapter(descriptor)),
+    ).toThrow(/sizeTable\.default 3vCPU\/5GB != defaultSize/);
+  });
+
+  it("throws when sizeTable.default.hourlyUsd diverges from pricing.hourlyUsd", () => {
+    const base = catalogDescriptor("blaxel");
+    const descriptor: ProviderDescriptor = {
+      ...base,
+      sizeTable: {
+        ...base.sizeTable,
+        default: { ...base.sizeTable.default, hourlyUsd: 0.5 },
+      },
+      pricing: { ...base.pricing, hourlyUsd: 0.5 },
+    };
+    expect(() =>
+      validateProviderAdapterContract(makeStubAdapter(descriptor)),
+    ).toThrow(
+      /sizeTable\.default 1vCPU\/2GB\/0\.5USD != catalog 1vCPU\/2GB\/0\.083USD/,
+    );
+  });
+
+  it("throws when descriptor capabilities diverge from the catalog", () => {
+    const base = catalogDescriptor("daytona");
+    const descriptor: ProviderDescriptor = {
+      ...base,
+      capabilities: [...base.capabilities, "fault-injection"],
+    };
+    expect(() =>
+      validateProviderAdapterContract(makeStubAdapter(descriptor)),
+    ).toThrow(
+      /capabilities \["background", "fault-injection", "pause", "ports"\] != catalog/,
+    );
+  });
+
+  it("throws when descriptor capabilities drop a catalog capability", () => {
+    const base = catalogDescriptor("instabox");
+    const descriptor: ProviderDescriptor = {
+      ...base,
+      capabilities: base.capabilities.filter((c) => c !== "gpu"),
+    };
+    expect(() =>
+      validateProviderAdapterContract(makeStubAdapter(descriptor)),
+    ).toThrow(/capabilities \["background", "pause", "ports"\] != catalog/);
+  });
+
+  it("throws when an oci adapter does not implement createSessionSandbox", () => {
+    const adapter = makeStubAdapter(catalogDescriptor("daytona"));
+    expect(() => validateProviderAdapterContract(adapter)).toThrow(
+      /createSessionSandbox/,
+    );
+  });
+
+  it("throws when custom-image is declared on a provider-template adapter", () => {
+    const base = catalogDescriptor("blaxel");
+    const descriptor = {
+      ...base,
+      capabilities: [...base.capabilities, "custom-image" as const],
+    };
+    expect(() =>
+      validateProviderAdapterContract(makeStubAdapter(descriptor)),
+    ).toThrow(/custom-image/);
+  });
+
+  it("throws when ports is declared but the handle lacks getPreviewUrl", () => {
+    const adapter = makeStubAdapter(catalogDescriptor("daytona"), {
+      sessionCreate: true,
+    });
+    const handle = makeMockSessionHandle();
+    delete handle.getPreviewUrl;
+    expect(() => validateProviderAdapterContract(adapter, handle)).toThrow(
+      /getPreviewUrl/,
+    );
+  });
+
+  it("throws when the handle implements getPreviewUrl but ports is not declared", () => {
+    const base = catalogDescriptor("daytona");
+    const descriptor = {
+      ...base,
+      capabilities: base.capabilities.filter((c) => c !== "ports"),
+    };
+    const adapter = makeStubAdapter(descriptor, { sessionCreate: true });
+    expect(() =>
+      validateProviderAdapterContract(adapter, makeMockSessionHandle()),
+    ).toThrow(/"ports"/);
+  });
+
+  it("throws when background is declared but the detached methods are missing", () => {
+    const adapter = makeStubAdapter(catalogDescriptor("daytona"), {
+      sessionCreate: true,
+    });
+    const handle = removeMethods(makeMockSessionHandle(), [
+      "startDetached",
+      "pollDetached",
+      "killDetached",
+    ]);
+    expect(() => validateProviderAdapterContract(adapter, handle)).toThrow(
+      /startDetached, pollDetached, killDetached/,
+    );
+  });
+});
+
+describe("provider boundary isolation", () => {
+  it("keeps every non-test provider module free of Convex imports", () => {
+    const providersDir = import.meta.dirname;
+    const files = fs
+      .readdirSync(providersDir, { withFileTypes: true })
+      .filter(
+        (entry) =>
+          entry.isFile() &&
+          entry.name.endsWith(".ts") &&
+          !entry.name.endsWith(".test.ts"),
+      )
+      .map((entry) => entry.name);
+    expect(files.length).toBeGreaterThan(0);
+    const importSpecifier = /(?:\bfrom|\bimport)\s*\(?\s*["']([^"']+)["']/g;
+    for (const file of files) {
+      const source = fs.readFileSync(path.join(providersDir, file), "utf8");
+      for (const match of source.matchAll(importSpecifier)) {
+        const specifier = match[1] ?? "";
+        const isConvex =
+          specifier === "convex" ||
+          specifier.startsWith("convex/") ||
+          specifier.startsWith("@convex-dev/") ||
+          specifier.includes("../convex");
+        expect(isConvex, `${file} imports ${specifier}`).toBe(false);
+      }
+    }
+  });
+});

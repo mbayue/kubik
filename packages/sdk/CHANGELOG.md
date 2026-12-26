@@ -2,6 +2,18 @@
 
 All notable changes to `@kubik-dev/sdk` are documented in this file.
 
+## Unreleased
+
+### Added
+
+- **Cross-chunk stream redaction:** `createStreamRedactor` and `stripAnsiSequences`, exported from `@kubik-dev/sdk` and `@kubik-dev/sdk/providers/streamRedactor`, scrub secrets split across consecutive stdout/stderr chunks and ANSI-obfuscated output via a stateful escape stripper, a bounded holdback, and a fail-closed `[REDACTED]` fallback. Wired into the Convex executor and session runner, Standalone runs and sessions, and the CLI `run`/`session` commands, and proven by a deterministic 2,000-case seeded fuzz suite.
+- **Adapter contract validation:** `validateProviderAdapterContract(adapter, sampleSessionHandle?)` checks a Provider adapter's descriptor against its `PROVIDER_CATALOG` entry and verifies every declared adapter-method capability against real methods, bidirectionally for `ports` (`getPreviewUrl` present if and only if declared). `ADAPTER_METHOD_CAPABILITIES` (`ports`, `background`, `custom-image`) and `PROVIDER_METADATA_CAPABILITIES` (`pause`, `gpu`, `fault-injection`) partition `CAPABILITIES` with no overlap and no omission, pinned by `packages/sdk/src/providers/contract.test.ts`, which validates all 5 real adapters and mechanically asserts zero Convex imports inside `packages/sdk/src/providers/`.
+
+### Fixed
+
+- **Daytona process-group teardown:** `execViaSession` timeouts and aborts, and `killDetached`, now read the remote process-group PID file and send bounded `TERM`/`KILL` signals to the whole group before `deleteSession`, so timed-out commands no longer keep running on the sandbox.
+- **Orphan sandbox recovery:** `discardTaggedSandboxes` retries up to 3 attempts with bounded backoff on transient create failures, so Daytona's list-index lag does not leave orphaned sandboxes behind.
+
 ## 0.6.0 - 2026-12-24
 
 ### Added

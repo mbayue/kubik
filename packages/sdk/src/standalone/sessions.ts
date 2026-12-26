@@ -25,6 +25,7 @@ import {
 } from "../providers/adapter.js";
 import { assertSafeSandboxPath } from "../providers/archive.js";
 import { raceCreateWithDeadline } from "../providers/deadline.js";
+import { redactStreamText } from "../providers/streamRedactor.js";
 import {
   computeRoutePreview,
   findCapabilitiesUnsupported,
@@ -70,6 +71,7 @@ import {
   assertValidCapabilities,
   assertValidSandboxSize,
   capabilitiesUnsupportedError,
+  collectStandaloneSecrets,
   imageUnsupportedError,
   isTerminalSessionStatus,
   MAX_STORED_LOGS,
@@ -792,11 +794,24 @@ export function createStandaloneSessionsNamespace(
             timeoutSeconds,
             cwd: opts.cwd,
           });
-          if (res.stdout) {
-            appendSessionLog(stored, "stdout", res.stdout, cmdId);
+          // A single pass over each completed stream: no emit cut means no secret
+          // can be split by a chunk boundary, and plain ANSI colours survive when
+          // the text carries no secret.
+          const attemptSecrets = collectStandaloneSecrets(
+            stored.byok ?? state.credentials,
+            state.env,
+          );
+          const stdout = redactStreamText(res.stdout, {
+            extraSecrets: attemptSecrets,
+          });
+          const stderr = redactStreamText(res.stderr, {
+            extraSecrets: attemptSecrets,
+          });
+          if (stdout) {
+            appendSessionLog(stored, "stdout", stdout, cmdId);
           }
-          if (res.stderr) {
-            appendSessionLog(stored, "stderr", res.stderr, cmdId);
+          if (stderr) {
+            appendSessionLog(stored, "stderr", stderr, cmdId);
           }
           const status: SessionCommandStatus =
             res.exitCode === 0 ? "succeeded" : "failed";
@@ -817,8 +832,8 @@ export function createStandaloneSessionsNamespace(
             commandNumber,
             status,
             exitCode: res.exitCode,
-            stdout: res.stdout,
-            stderr: res.stderr,
+            stdout,
+            stderr,
             durationMs: res.durationMs,
             failureClass,
             errorMessage,

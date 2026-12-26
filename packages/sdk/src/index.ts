@@ -137,10 +137,20 @@ export {
   type SizeTableEntry,
 } from "./providers/adapter.js";
 export {
+  ADAPTER_METHOD_CAPABILITIES,
   findProviderCatalogProblems,
   PROVIDER_CATALOG,
+  PROVIDER_METADATA_CAPABILITIES,
+  validateProviderAdapterContract,
 } from "./providers/catalog.js";
 export type { ProviderEnv } from "./providers/env.js";
+export {
+  createStreamRedactor,
+  redactStreamText,
+  stripAnsiSequences,
+  type StreamRedactor,
+  type StreamRedactorOptions,
+} from "./providers/streamRedactor.js";
 export {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,

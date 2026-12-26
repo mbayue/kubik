@@ -679,6 +679,7 @@ describe("repoGuardrails", () => {
       "packages/mcp/src/redact.ts",
       "packages/cli/src/redact.ts",
       "packages/sdk/src/providers/adapter.ts",
+      "packages/sdk/src/providers/streamRedactor.ts",
     ].map((relPath) => {
       const literal = keyPrefixLiteral.exec(readRepoFile(relPath))?.[0];
       expect(
@@ -704,6 +705,7 @@ describe("repoGuardrails", () => {
       "packages/mcp/src/redact.ts",
       "packages/cli/src/redact.ts",
       "packages/sdk/src/providers/adapter.ts",
+      "packages/sdk/src/providers/streamRedactor.ts",
     ];
     const requiredPatterns = [
       String.raw`/((?:bl_preview_token|_token)=)([^&#\s"']+)/gi`,
