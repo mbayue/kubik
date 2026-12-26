@@ -20,6 +20,7 @@ import { planCommand } from "./commands/plan.js";
 import { providersCommand } from "./commands/providers.js";
 import { raceCommand } from "./commands/race.js";
 import { runCommand } from "./commands/run.js";
+import { sessionCommand } from "./commands/session.js";
 import { statusCommand } from "./commands/status.js";
 
 /** Injectable dependencies for `runCli` (unit tests and embedders). */
@@ -47,13 +48,7 @@ async function dispatchCommand(
     case "race":
       return await raceCommand(ctx);
     case "session":
-      throw new CliError(
-        "bad_request",
-        "The `session` command is not yet implemented.",
-        {
-          hint: "Session subcommands (create, list, get, exec, start, cmd, preview, read, write, renew, close, kill) are wired in Ticket 03.",
-        },
-      );
+      return await sessionCommand(ctx);
     default: {
       const exhaustive: never = command;
       throw new CliError(

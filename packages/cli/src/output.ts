@@ -1,4 +1,5 @@
 import type { CliEnvMap } from "./config.js";
+import { MAX_SESSION_TRANSFER_BYTES } from "./constants.js";
 import {
   CliError,
   isCliErrorEnvelope,
@@ -28,9 +29,97 @@ export interface CliIo {
   stdout: CliWritable;
   stderr: CliWritable;
   stdin: NodeJS.ReadableStream;
+  /** True when stdout is an interactive terminal. */
   isTTY: boolean;
   env: CliEnvMap;
   signals?: CliSignalRegistrar;
+  /**
+   * True when stdin is an interactive terminal, which means a command that reads
+   * piped content would block on a human. Defaults to reading stdin as content.
+   */
+  stdinIsTTY?: boolean;
+  /**
+   * Reads all piped stdin as bytes, bounded by the caller's cap. Injectable so
+   * tests never touch `process.stdin`; defaults to `readStreamBytes(process.stdin)`.
+   */
+  readStdin?: () => Promise<Uint8Array>;
+}
+
+/** Concatenate byte chunks into one `Uint8Array`. */
+function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
+  const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+function toBytes(chunk: unknown): Uint8Array {
+  if (typeof chunk === "string") {
+    return new TextEncoder().encode(chunk);
+  }
+  if (chunk instanceof Uint8Array) {
+    return new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+  }
+  if (chunk instanceof ArrayBuffer) {
+    return new Uint8Array(chunk);
+  }
+  return new TextEncoder().encode(String(chunk));
+}
+
+/**
+ * Read a readable stream into memory, stopping once `maxBytes` have arrived so a
+ * huge pipe never buffers unbounded. Callers compare the result length against
+ * their own cap to detect an overflow (read one byte past the cap to see it).
+ */
+export function readStreamBytes(
+  stream: NodeJS.ReadableStream,
+  maxBytes: number,
+): Promise<Uint8Array> {
+  const limit = Math.max(1, Math.floor(maxBytes));
+  return new Promise((resolve, reject) => {
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    let settled = false;
+
+    const cleanup = (): void => {
+      stream.removeListener("data", onData);
+      stream.removeListener("end", onEnd);
+      stream.removeListener("error", onError);
+    };
+    const settle = (run: () => void): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      run();
+    };
+    const onData = (chunk: unknown): void => {
+      const bytes = toBytes(chunk);
+      chunks.push(bytes);
+      total += bytes.byteLength;
+      if (total >= limit) {
+        settle(() => resolve(concatBytes(chunks)));
+        stream.pause();
+      }
+    };
+    const onEnd = (): void => {
+      settle(() => resolve(concatBytes(chunks)));
+    };
+    const onError = (error: unknown): void => {
+      settle(() =>
+        reject(error instanceof Error ? error : new Error(String(error))),
+      );
+    };
+
+    stream.on("data", onData);
+    stream.on("end", onEnd);
+    stream.on("error", onError);
+  });
 }
 
 /** Default `CliSignalRegistrar` backed by Node process signal events. */
@@ -56,8 +145,11 @@ export function createDefaultCliIo(): CliIo {
     stderr: process.stderr,
     stdin: process.stdin,
     isTTY: Boolean(process.stdout.isTTY),
+    stdinIsTTY: Boolean(process.stdin.isTTY),
     env: process.env,
     signals: createProcessSignalRegistrar(),
+    readStdin: () =>
+      readStreamBytes(process.stdin, MAX_SESSION_TRANSFER_BYTES + 1),
   };
 }
 
@@ -81,6 +173,15 @@ export function writeJsonl(
   knownSecrets?: readonly string[],
 ): void {
   io.stdout.write(stringifyLine(redactDeep(value, knownSecrets)));
+}
+
+/**
+ * Write one JSON document to `io.stdout` without redaction. Reserved for
+ * successful `kubik session preview` output, where the signed Preview URL must
+ * stay usable; every error path still redacts tokens.
+ */
+export function writeJsonVerbatim(io: CliIo, value: unknown): void {
+  io.stdout.write(stringifyLine(value));
 }
 
 /**
@@ -269,4 +370,12 @@ export function formatUsd(amount: number | null | undefined): string {
     return `$${amount.toFixed(4)}`;
   }
   return `$${amount.toFixed(2)}`;
+}
+
+/** Format an epoch-millisecond timestamp as ISO 8601, or `-` when unset. */
+export function formatEpochMs(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms)) {
+    return "-";
+  }
+  return new Date(ms).toISOString();
 }

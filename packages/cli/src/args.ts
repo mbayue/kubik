@@ -7,6 +7,7 @@ import type {
   RoutingStrategy,
   Runtime,
   SandboxSize,
+  SessionStatus,
 } from "@kubik-dev/sdk";
 import {
   CAPABILITIES,
@@ -15,6 +16,7 @@ import {
   ROUTING_POLICIES,
   RUNTIMES,
   SANDBOX_SIZES,
+  SESSION_STATUSES,
 } from "./constants.js";
 import type { KubikCliMode } from "./config.js";
 import { CliError } from "./errors.js";
@@ -69,11 +71,20 @@ export interface CliCommandFlags {
   port?: number;
   access?: PreviewAccessRequest;
   limit?: number;
-  cursor?: string;
   waitTimeoutMs?: number;
   idempotencyKey?: string;
   visibility?: ResourceVisibility;
   byok?: boolean;
+  /** Working directory for a Session Command. */
+  cwd?: string;
+  /** Session status filter for `session list` (applied client side). */
+  status?: SessionStatus;
+  /** Local path written by `session read --out`. */
+  outPath?: string;
+  /** Local path read by `session write --in`. */
+  inPath?: string;
+  /** Byte cap enforced by `session read --max-bytes`. */
+  maxBytes?: number;
 }
 
 /** Result of strict CLI argument parsing. */
@@ -125,12 +136,16 @@ const PARSE_OPTIONS = {
   port: { type: "string" },
   access: { type: "string" },
   limit: { type: "string" },
-  cursor: { type: "string" },
   "wait-timeout-ms": { type: "string" },
   "wait-timeout": { type: "string" },
   "idempotency-key": { type: "string" },
   visibility: { type: "string" },
   byok: { type: "boolean" },
+  cwd: { type: "string" },
+  status: { type: "string" },
+  out: { type: "string" },
+  in: { type: "string" },
+  "max-bytes": { type: "string" },
 } as const;
 
 const GLOBAL_OPTION_NAMES = new Set([
@@ -202,10 +217,17 @@ const OPTIONS_BY_COMMAND: Record<TopLevelCommand, readonly string[]> = {
     "idempotency-key",
     "visibility",
     "limit",
-    "cursor",
     "wait-timeout-ms",
+    "wait-timeout",
+    "no-wait",
+    "wait",
     "port",
     "access",
+    "cwd",
+    "status",
+    "out",
+    "in",
+    "max-bytes",
   ],
 };
 
@@ -215,6 +237,7 @@ const SIZE_SET = new Set<string>(SANDBOX_SIZES);
 const RUNTIME_SET = new Set<string>(RUNTIMES);
 const CAPABILITY_SET = new Set<string>(CAPABILITIES);
 const ACCESS_SET = new Set<string>(PREVIEW_ACCESS_REQUESTS);
+const SESSION_STATUS_SET = new Set<string>(SESSION_STATUSES);
 const TOP_LEVEL_SET = new Set<string>(TOP_LEVEL_COMMANDS);
 const SESSION_SUBCOMMAND_SET = new Set<string>(SESSION_SUBCOMMANDS);
 const SESSION_CMD_ACTION_SET = new Set<string>(SESSION_CMD_ACTIONS);
@@ -442,9 +465,6 @@ function parseFlags(
   );
   if (limit !== undefined) flags.limit = limit;
 
-  const cursor = readStringValue(values, "cursor", "--cursor");
-  if (cursor !== undefined) flags.cursor = cursor;
-
   const waitTimeoutMs = readPositiveIntValue(
     readStringValue(values, "wait-timeout-ms", "--wait-timeout-ms") ??
       readStringValue(values, "wait-timeout", "--wait-timeout"),
@@ -472,6 +492,29 @@ function parseFlags(
   if (values.byok === true) {
     flags.byok = true;
   }
+
+  const cwd = readStringValue(values, "cwd", "--cwd");
+  if (cwd !== undefined) flags.cwd = cwd;
+
+  const status = parseEnumValue(
+    readStringValue(values, "status", "--status"),
+    "--status",
+    SESSION_STATUSES,
+    SESSION_STATUS_SET,
+  );
+  if (status !== undefined) flags.status = status;
+
+  const outPath = readStringValue(values, "out", "--out");
+  if (outPath !== undefined) flags.outPath = outPath;
+
+  const inPath = readStringValue(values, "in", "--in");
+  if (inPath !== undefined) flags.inPath = inPath;
+
+  const maxBytes = readPositiveIntValue(
+    readStringValue(values, "max-bytes", "--max-bytes"),
+    "--max-bytes",
+  );
+  if (maxBytes !== undefined) flags.maxBytes = maxBytes;
 
   return flags;
 }
@@ -751,9 +794,9 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       );
     }
   } else if (sessionSub === "write") {
-    if (positionals.length < 2 || positionals.length > 3) {
+    if (positionals.length !== 2) {
       throw badRequest(
-        "session write expects <sessionId> <path> [content] (or pass content via stdin).",
+        "session write expects <sessionId> <path>; pass content with --in <file> or pipe it on stdin.",
       );
     }
   } else if (sessionSub === "exec" || sessionSub === "start") {
@@ -762,10 +805,16 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
         `session ${sessionSub} expects <sessionId> <command...>, got ${positionals.length} argument(s).`,
       );
     }
+  } else if (sessionSub === "cmd") {
+    if (positionals.length !== 2) {
+      throw badRequest(
+        `session cmd ${action ?? "<action>"} expects <sessionId> <commandId>, got ${positionals.length} argument(s).`,
+      );
+    }
   } else if (sessionSub === "preview") {
     if (positionals.length < 1 || positionals.length > 2) {
       throw badRequest(
-        "session preview expects <sessionId> [port] (or --port <port>).",
+        "session preview expects <sessionId> <port> (or --port <port>).",
       );
     }
     if (positionals.length === 2) {
@@ -777,6 +826,12 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       if (positionalPort !== undefined && flags.port === undefined) {
         flags.port = positionalPort;
       }
+    }
+    if (flags.port === undefined) {
+      throw badRequest(
+        "session preview requires a port between 1 and 65535.",
+        "Pass it positionally, for example `kubik session preview <sessionId> 8080`, or with --port 8080.",
+      );
     }
   }
 
@@ -829,21 +884,26 @@ Use \`--\` to separate kubik flags from sandbox commands starting with \`-\` or 
 const SESSION_HELP = `Usage: kubik session <subcommand> [flags] [args]
 
 Subcommands:
-  create                              Create a Session (--provider, --size, --image, --require, --ttl-seconds)
-  list                                List Sessions (--limit, --cursor)
+  create                              Create a Session (--provider, --policy, --size, --image, --require, --ttl, --visibility, --idempotency-key, --no-wait, --wait-timeout-ms)
+  list                                List Sessions (--status, --limit)
   get <sessionId>                     Get Session details
-  exec <sessionId> <command...>       Execute a command synchronously inside a Session
-  start <sessionId> <command...>      Start a detached Session Command
-  cmd <get|wait|kill> <commandId>     Inspect, await, or cancel a Session Command
-  preview <sessionId> [port]          Get a Preview URL (--port, --access auto|public|signed, --ttl-seconds)
-  read <sessionId> <path>             Read a file from the Session
-  write <sessionId> <path> [content]  Write a file to the Session (reads stdin when content omitted)
-  renew <sessionId>                   Renew Session TTL
+  exec <sessionId> <command...>       Execute a command synchronously inside a Session (--cwd, --timeout-seconds)
+  start <sessionId> <command...>      Start a detached Session Command (--cwd, --idempotency-key)
+  cmd get <sessionId> <commandId>     Inspect a detached Session Command
+  cmd wait <sessionId> <commandId>    Stream and await a Session Command (--wait-timeout-ms)
+  cmd kill <sessionId> <commandId>    Cancel a Session Command
+  preview <sessionId> <port>          Get a Preview URL (--access auto|public|signed, --ttl)
+  read <sessionId> <path>             Read a file (--out <localPath>, --max-bytes <n>)
+  write <sessionId> <path>            Write a file (--in <localPath>, or pipe content on stdin)
+  renew <sessionId>                   Renew Session TTL (--ttl, required)
   close <sessionId>                   Close and tear down a Session cleanly
   kill <sessionId>                    Force-kill a Session
 
-Note: Session commands require Remote mode (KUBIK_API_KEY).
-Preview URLs are printed intact on success in human output; errors always redact tokens.
+Notes:
+  Session commands require Remote mode (KUBIK_API_KEY).
+  Preview URLs are printed intact on success; errors always redact tokens.
+  write rejects input larger than 25 MiB before uploading, and needs --in when stdin is a terminal.
+  exec exits with the command exit code; --json still prints {"ok":true,"result":{...}}.
 `;
 
 const HELP_BY_TOPIC: Record<string, string> = {
@@ -941,19 +1001,20 @@ export function formatHelp(topic?: string): string {
 
 const SESSION_SUBCOMMAND_DESCRIPTIONS: Record<SessionSubcommand, string> = {
   create:
-    "Creates a stateful Session. Supports --provider, --policy, --size, --image, --require, --ttl-seconds, and --idempotency-key.",
-  list: "Lists Sessions. Supports --limit and --cursor.",
+    "Creates a stateful Session. Supports --provider, --policy, --size, --image, --require, --ttl, --visibility, --idempotency-key, --no-wait, and --wait-timeout-ms.",
+  list: "Lists Sessions. Supports --status (applied client side) and --limit.",
   get: "Fetches a Session by ID: kubik session get <sessionId>.",
-  exec: "Runs a foreground command in a Session: kubik session exec <sessionId> <command...>.",
+  exec: "Runs a foreground command in a Session and exits with its exit code: kubik session exec <sessionId> <command...> (--cwd, --timeout-seconds).",
   start:
-    "Starts a detached Session Command: kubik session start <sessionId> <command...>.",
-  cmd: "Manages a Session Command: kubik session cmd <get|wait|kill> ... (wait supports --wait-timeout-ms and --cursor).",
+    "Starts a detached Session Command: kubik session start <sessionId> <command...> (--cwd, --idempotency-key).",
+  cmd: "Manages a Session Command: kubik session cmd <get|wait|kill> <sessionId> <commandId> (wait supports --wait-timeout-ms).",
   preview:
-    "Returns a Preview URL for a Session port: kubik session preview <sessionId> [port] (--access auto|public|signed, --ttl-seconds).",
-  read: "Reads a UTF-8 file from a Session: kubik session read <sessionId> <path>.",
+    "Returns a Preview URL for a Session port: kubik session preview <sessionId> <port> (--access auto|public|signed, --ttl).",
+  read: "Reads a file from a Session: kubik session read <sessionId> <path> (--out <localPath>, --max-bytes <n>).",
   write:
-    "Writes a file to a Session: kubik session write <sessionId> <path> [content] (stdin used when content is omitted).",
-  renew: "Renews a Session TTL: kubik session renew <sessionId>.",
+    "Writes a file to a Session: kubik session write <sessionId> <path> (--in <localPath>, or piped stdin, up to 25 MiB).",
+  renew:
+    "Renews a Session TTL: kubik session renew <sessionId> --ttl <seconds>.",
   close:
     "Closes and releases a Session cleanly: kubik session close <sessionId>.",
   kill: "Force-terminates a Session: kubik session kill <sessionId>.",

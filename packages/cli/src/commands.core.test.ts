@@ -71,16 +71,6 @@ describe("runCli meta commands", () => {
     expect(lastEnvelope(io).error.code).toBe("bad_request");
   });
 
-  it("returns a clean not-yet-implemented placeholder for session", async () => {
-    const io = makeMockCliIo(REMOTE_ENV);
-    const { deps } = remoteDeps();
-    const code = await runCli(["--json", "session", "list"], io, deps);
-    expect(code).toBe(1);
-    const envelope = lastEnvelope(io);
-    expect(envelope.error.code).toBe("bad_request");
-    expect(envelope.error.message).toContain("not yet implemented");
-  });
-
   it("fails with no_credentials when no mode is configured", async () => {
     const io = makeMockCliIo({});
     const { deps } = remoteDeps();

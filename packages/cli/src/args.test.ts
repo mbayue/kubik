@@ -223,10 +223,10 @@ describe("parseCliArgs flag validation and command surface", () => {
         get: ["s1"],
         exec: ["s1", "echo", "hi"],
         start: ["s1", "echo", "hi"],
-        cmd: ["get", "c1"],
-        preview: ["s1"],
+        cmd: ["get", "s1", "c1"],
+        preview: ["s1", "8080"],
         read: ["s1", "/tmp/a.txt"],
-        write: ["s1", "/tmp/a.txt", "hello"],
+        write: ["s1", "/tmp/a.txt"],
         renew: ["s1"],
         close: ["s1"],
         kill: ["s1"],
@@ -256,6 +256,54 @@ describe("parseCliArgs flag validation and command surface", () => {
     expect(parseCliArgs(["session", "preview", "s1", "8080"]).flags.port).toBe(
       8080,
     );
+    expect(
+      parseCliArgs([
+        "session",
+        "exec",
+        "s1",
+        "node",
+        "app.js",
+        "--cwd",
+        "/tmp/app",
+        "--timeout",
+        "120",
+      ]).flags,
+    ).toMatchObject({ cwd: "/tmp/app", timeoutSeconds: 120 });
+    expect(
+      parseCliArgs([
+        "session",
+        "cmd",
+        "wait",
+        "s1",
+        "c1",
+        "--wait-timeout",
+        "9000",
+      ]).flags.waitTimeoutMs,
+    ).toBe(9000);
+    expect(
+      parseCliArgs(["session", "list", "--status", "ready", "--limit", "5"])
+        .flags,
+    ).toMatchObject({ status: "ready", limit: 5 });
+    expect(
+      parseCliArgs([
+        "session",
+        "read",
+        "s1",
+        "/tmp/out.bin",
+        "--out",
+        "out.bin",
+        "--max-bytes",
+        "2048",
+      ]).flags,
+    ).toMatchObject({ outPath: "out.bin", maxBytes: 2048 });
+    expect(
+      parseCliArgs(["session", "write", "s1", "/tmp/in.bin", "--in", "in.bin"])
+        .flags.inPath,
+    ).toBe("in.bin");
+    expect(
+      parseCliArgs(["session", "create", "--no-wait", "--visibility", "public"])
+        .flags,
+    ).toMatchObject({ wait: false, visibility: "public" });
 
     expectBadRequest(["session"]);
     expectBadRequest(["session", "unknown"]);
@@ -265,6 +313,15 @@ describe("parseCliArgs flag validation and command surface", () => {
     expectBadRequest(["session", "get", "a", "b"]);
     expectBadRequest(["session", "create", "unexpected"]);
     expectBadRequest(["session", "exec", "only-session-id"]);
+    expectBadRequest(["session", "preview", "s1"]);
+    expectBadRequest(["session", "preview", "s1", "0"]);
+    expectBadRequest(["session", "cmd", "get", "s1"]);
+    expectBadRequest(["session", "cmd", "get", "s1", "c1", "extra"]);
+    expectBadRequest(["session", "write", "s1"]);
+    expectBadRequest(["session", "write", "s1", "/tmp/a", "inline content"]);
+    expectBadRequest(["session", "list", "--status", "bogus"]);
+    expectBadRequest(["session", "read", "s1", "/tmp/a", "--max-bytes", "0"]);
+    expectBadRequest(["session", "list", "--cursor", "abc"]);
   });
 });
 

@@ -30,3 +30,21 @@ export const RUNTIMES = ["bash", "python", "node"] as const;
 
 /** Supported access requests for a Session Preview URL. */
 export const PREVIEW_ACCESS_REQUESTS = ["auto", "public", "signed"] as const;
+
+/** Lifecycle statuses a Session can report (`kubik session list --status`). */
+export const SESSION_STATUSES = [
+  "queued",
+  "booting",
+  "ready",
+  "closing",
+  "closed",
+  "failed",
+  "killed",
+  "timed_out",
+] as const;
+
+/**
+ * Maximum bytes for a Session file transfer, matching the server-side
+ * `MAX_SESSION_TRANSFER_BYTES` cap enforced by `PUT /v1/sessions/:id/files`.
+ */
+export const MAX_SESSION_TRANSFER_BYTES = 25 * 1024 * 1024;
