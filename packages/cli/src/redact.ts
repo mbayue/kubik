@@ -1,0 +1,90 @@
+const SENSITIVE_FIELD_PATTERN =
+  /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken|bl_preview_token|_token|x-[a-z0-9-]*-preview-token)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi;
+
+const SENSITIVE_KEY_PATTERN =
+  /^(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken|bl_preview_token|_token|x-[a-z0-9-]*-preview-token)$/i;
+
+const SENSITIVE_PARAM_PATTERN =
+  /((?:api[-_]?key|token|secret|authorization|ownerSecret)=)([^&\s"']+)/gi;
+
+const PREVIEW_TOKEN_HEADER_PATTERN =
+  /(x-[a-z0-9-]*-preview-token\s*[:=]\s*)([^\s,;"'}]+)/gi;
+
+const PREVIEW_TOKEN_PARAM_PATTERN =
+  /((?:bl_preview_token|_token)=)([^&#\s"']+)/gi;
+
+const PREVIEW_HOST_PATTERN =
+  /(\b\d+-)[A-Za-z0-9_-]{8,}(\.(?:daytonaproxy\d+\.net|instabox\.tech)\b)/gi;
+
+const BEARER_PATTERN = /Bearer\s+[A-Za-z0-9._~+/=-]+/gi;
+
+const KEY_PREFIX_PATTERN =
+  /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,})/g;
+
+function normalizeSecrets(extraSecrets?: readonly string[]): string[] {
+  if (!extraSecrets || extraSecrets.length === 0) {
+    return [];
+  }
+  const unique = new Set<string>();
+  for (const raw of extraSecrets) {
+    const trimmed = raw.trim();
+    if (trimmed.length >= 4) {
+      unique.add(trimmed);
+    }
+  }
+  return [...unique].sort((a, b) => b.length - a.length);
+}
+
+/** Redact API keys, Bearer tokens, BYOK secrets, and runtime secret values from text. */
+export function redactSensitiveText(
+  value: string,
+  extraSecrets?: readonly string[],
+): string {
+  let scrubbed = value;
+
+  for (const secret of normalizeSecrets(extraSecrets)) {
+    if (scrubbed.includes(secret)) {
+      scrubbed = scrubbed.split(secret).join("[REDACTED]");
+    }
+  }
+
+  scrubbed = scrubbed.replace(BEARER_PATTERN, "Bearer [REDACTED]");
+  scrubbed = scrubbed.replace(KEY_PREFIX_PATTERN, "[REDACTED]");
+  scrubbed = scrubbed.replace(PREVIEW_TOKEN_HEADER_PATTERN, "$1[REDACTED]");
+  scrubbed = scrubbed.replace(PREVIEW_TOKEN_PARAM_PATTERN, "$1[REDACTED]");
+  scrubbed = scrubbed.replace(PREVIEW_HOST_PATTERN, "$1[REDACTED]$2");
+  scrubbed = scrubbed.replace(SENSITIVE_FIELD_PATTERN, "$1[REDACTED]$3");
+  scrubbed = scrubbed.replace(SENSITIVE_PARAM_PATTERN, "$1[REDACTED]");
+
+  return scrubbed;
+}
+
+/** Recursively clone a value and redact secrets inside all strings and nested objects/arrays. */
+export function redactDeep<T>(value: T, extraSecrets?: readonly string[]): T {
+  if (typeof value === "string") {
+    return redactSensitiveText(value, extraSecrets) as unknown as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => redactDeep(item, extraSecrets)) as unknown as T;
+  }
+  if (value !== null && typeof value === "object") {
+    const proto = Object.getPrototypeOf(value) as object | null;
+    if (proto === Object.prototype || proto === null) {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value)) {
+        if (
+          SENSITIVE_KEY_PATTERN.test(k) &&
+          v !== null &&
+          v !== undefined &&
+          v !== ""
+        ) {
+          out[k] = "[REDACTED]";
+        } else {
+          out[k] = redactDeep(v, extraSecrets);
+        }
+      }
+      return out as T;
+    }
+  }
+  return value;
+}
