@@ -137,8 +137,11 @@ export {
   type SizeTableEntry,
 } from "./providers/adapter.js";
 export {
+  ADAPTER_METHOD_CAPABILITIES,
   findProviderCatalogProblems,
   PROVIDER_CATALOG,
+  PROVIDER_METADATA_CAPABILITIES,
+  validateProviderAdapterContract,
 } from "./providers/catalog.js";
 export type { ProviderEnv } from "./providers/env.js";
 export {

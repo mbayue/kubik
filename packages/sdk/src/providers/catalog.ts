@@ -1,17 +1,71 @@
 import {
+  CAPABILITIES,
   SANDBOX_SIZE_MINIMUMS,
   SANDBOX_SIZES,
   type ImageKind,
   type ProviderCredentials,
   type ProviderDescriptor,
   type ProviderId,
+  type SandboxProviderAdapter,
   type SandboxSize,
+  type SessionSandboxHandle,
   type SizeTableEntry,
 } from "./adapter.js";
 import { getDefaultProcessEnv, type ProviderEnv } from "./env.js";
 
 /** Date the current default sizes and prices were last verified against each Provider. */
 const DEFAULT_ENTRY_PROBED_AT = "2026-12-20";
+
+/**
+ * Capabilities backed by concrete adapter methods, checked against a live
+ * Session handle by `validateProviderAdapterContract`.
+ */
+export const ADAPTER_METHOD_CAPABILITIES = [
+  "ports",
+  "background",
+  "custom-image",
+] as const;
+
+/** Capabilities that only describe Provider metadata, with no adapter method. */
+export const PROVIDER_METADATA_CAPABILITIES = [
+  "pause",
+  "gpu",
+  "fault-injection",
+] as const;
+
+/**
+ * Module-load guard: the two capability classes must partition `CAPABILITIES`
+ * with no overlap and no omission, so a future capability cannot silently
+ * escape contract validation.
+ */
+function assertCapabilityPartition(): void {
+  const methodSet = new Set<string>(ADAPTER_METHOD_CAPABILITIES);
+  const metadataSet = new Set<string>(PROVIDER_METADATA_CAPABILITIES);
+  for (const capability of ADAPTER_METHOD_CAPABILITIES) {
+    if (metadataSet.has(capability)) {
+      throw new Error(
+        `Capability "${capability}" is declared in both ADAPTER_METHOD_CAPABILITIES and PROVIDER_METADATA_CAPABILITIES`,
+      );
+    }
+  }
+  for (const capability of CAPABILITIES) {
+    if (!methodSet.has(capability) && !metadataSet.has(capability)) {
+      throw new Error(
+        `Capability "${capability}" is missing from ADAPTER_METHOD_CAPABILITIES and PROVIDER_METADATA_CAPABILITIES`,
+      );
+    }
+  }
+  for (const capability of [
+    ...ADAPTER_METHOD_CAPABILITIES,
+    ...PROVIDER_METADATA_CAPABILITIES,
+  ]) {
+    if (!(CAPABILITIES as readonly string[]).includes(capability)) {
+      throw new Error(`Capability "${capability}" is not part of CAPABILITIES`);
+    }
+  }
+}
+
+assertCapabilityPartition();
 
 type ProviderDescriptorInput = Omit<
   ProviderDescriptor,
@@ -254,6 +308,108 @@ export const PROVIDER_CATALOG_BY_ID: ReadonlyMap<
   ProviderId,
   ProviderDescriptor
 > = new Map(PROVIDER_CATALOG.map((descriptor) => [descriptor.id, descriptor]));
+
+const DETACHED_METHODS = [
+  "startDetached",
+  "pollDetached",
+  "killDetached",
+] as const;
+
+/**
+ * Validates that a Provider adapter honors its catalog entry and that every
+ * declared adapter-method capability is backed by real methods on the adapter
+ * and, when supplied, on a sample Session handle. Throws a descriptive `Error`
+ * on the first divergence found; returns silently when the contract holds.
+ */
+export function validateProviderAdapterContract(
+  adapter: SandboxProviderAdapter,
+  sampleSessionHandle?: SessionSandboxHandle,
+): void {
+  const descriptor = adapter.descriptor;
+  const catalogEntry = PROVIDER_CATALOG_BY_ID.get(descriptor.id);
+  if (!catalogEntry) {
+    throw new Error(
+      `Provider adapter descriptor id "${descriptor.id}" is not present in PROVIDER_CATALOG`,
+    );
+  }
+
+  const divergences: string[] = [];
+  if (descriptor.name !== catalogEntry.name) {
+    divergences.push(
+      `name "${descriptor.name}" != catalog "${catalogEntry.name}"`,
+    );
+  }
+  // `ProviderKind` is currently a single literal, so widen to `string` to keep
+  // the runtime divergence check reachable for untyped (for example remote) data.
+  const adapterKind: string = descriptor.kind;
+  const catalogKind: string = catalogEntry.kind;
+  if (adapterKind !== catalogKind) {
+    divergences.push(`kind "${adapterKind}" != catalog "${catalogKind}"`);
+  }
+  if (descriptor.imageKind !== catalogEntry.imageKind) {
+    divergences.push(
+      `imageKind "${descriptor.imageKind}" != catalog "${catalogEntry.imageKind}"`,
+    );
+  }
+  if (
+    descriptor.defaultSize.vcpu !== catalogEntry.defaultSize.vcpu ||
+    descriptor.defaultSize.memoryGb !== catalogEntry.defaultSize.memoryGb
+  ) {
+    divergences.push(
+      `defaultSize ${descriptor.defaultSize.vcpu}vCPU/${descriptor.defaultSize.memoryGb}GB != catalog ${catalogEntry.defaultSize.vcpu}vCPU/${catalogEntry.defaultSize.memoryGb}GB`,
+    );
+  }
+  if (descriptor.pricing.hourlyUsd !== catalogEntry.pricing.hourlyUsd) {
+    divergences.push(
+      `pricing.hourlyUsd ${descriptor.pricing.hourlyUsd} != catalog ${catalogEntry.pricing.hourlyUsd}`,
+    );
+  }
+  if (divergences.length > 0) {
+    throw new Error(
+      `Provider adapter "${descriptor.id}" descriptor diverges from PROVIDER_CATALOG: ${divergences.join("; ")}`,
+    );
+  }
+
+  const capabilities = new Set<string>(descriptor.capabilities);
+  if (
+    descriptor.imageKind === "oci" &&
+    typeof adapter.createSessionSandbox !== "function"
+  ) {
+    throw new Error(
+      `Provider adapter "${descriptor.id}" has imageKind "oci" but does not implement createSessionSandbox`,
+    );
+  }
+  if (capabilities.has("custom-image") && descriptor.imageKind !== "oci") {
+    throw new Error(
+      `Provider adapter "${descriptor.id}" declares the "custom-image" capability but its imageKind is "${descriptor.imageKind}" (custom images require "oci")`,
+    );
+  }
+
+  if (!sampleSessionHandle) {
+    return;
+  }
+  if (capabilities.has("ports")) {
+    if (typeof sampleSessionHandle.getPreviewUrl !== "function") {
+      throw new Error(
+        `Provider adapter "${descriptor.id}" declares the "ports" capability but the Session handle does not implement getPreviewUrl`,
+      );
+    }
+  } else if (sampleSessionHandle.getPreviewUrl !== undefined) {
+    throw new Error(
+      `Provider adapter "${descriptor.id}" does not declare the "ports" capability but the Session handle implements getPreviewUrl`,
+    );
+  }
+  if (capabilities.has("background")) {
+    const missing = DETACHED_METHODS.filter(
+      (method) => typeof sampleSessionHandle[method] !== "function",
+    );
+    if (missing.length > 0) {
+      throw new Error(
+        `Provider adapter "${descriptor.id}" declares the "background" capability but the Session handle is missing: ${missing.join(", ")}`,
+      );
+    }
+  }
+}
 
 const IMAGE_KINDS: readonly ImageKind[] = ["oci", "provider-template", "none"];
 
