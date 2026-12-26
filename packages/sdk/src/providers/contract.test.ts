@@ -32,6 +32,12 @@ import {
   type DaytonaSandboxLike,
 } from "./daytona.js";
 import {
+  buildBoundedLogSlicePollCommand,
+  parseBoundedLogSliceOutput,
+  sanitizeDetachedLogToken,
+  wrapDetachedCommandWithLogFiles,
+} from "./detachedLogs.js";
+import {
   createInstaboxAdapter,
   type InstaboxClientLike,
   type InstaboxSandboxLike,
@@ -518,23 +524,16 @@ describe("remote file regular-file size probe guard", () => {
     expect(cmd).toContain("wc -c < '/tmp/kubik-fifo'");
 
     expect(() =>
-      assertRemoteByteCountWithinLimit(
-        "MISSING\n",
-        1024,
-        "daytona",
-        "Remote file",
-      ),
+      assertRemoteByteCountWithinLimit("MISSING\n", 1024, "daytona", "Archive"),
+    ).toThrow(/Unable to verify archive size/);
+    expect(() =>
+      assertRemoteByteCountWithinLimit("", 1024, "daytona", "Archive"),
+    ).toThrow(/Unable to verify archive size/);
+    expect(() =>
+      assertRemoteByteCountWithinLimit("512\n", 1024, "daytona", "Archive"),
     ).not.toThrow();
     expect(() =>
-      assertRemoteByteCountWithinLimit("512\n", 1024, "daytona", "Remote file"),
-    ).not.toThrow();
-    expect(() =>
-      assertRemoteByteCountWithinLimit(
-        "2048\n",
-        1024,
-        "daytona",
-        "Remote file",
-      ),
+      assertRemoteByteCountWithinLimit("2048\n", 1024, "daytona", "Archive"),
     ).toThrow(/exceeds 1024 bytes limit/);
     expect(() =>
       assertRemoteByteCountWithinLimit(
@@ -724,5 +723,164 @@ describe("remote file regular-file size probe guard", () => {
       );
       expect(boxdDownloaded, `boxd ${testCase.name}`).toBe(false);
     }
+  });
+});
+
+describe("bounded detached log slicing (Daytona & Blaxel)", () => {
+  it("sanitizes empty tokens safely, wraps commands with file redirection, and decodes split UTF-8 cleanly", () => {
+    const emptyFallback = sanitizeDetachedLogToken("///");
+    expect(emptyFallback).toMatch(/^[a-zA-Z0-9_-]{4,48}$/);
+
+    const wrapped = wrapDetachedCommandWithLogFiles(
+      "echo hi; exit 7",
+      "/tmp/.kubik-logs/job-1",
+    );
+    expect(wrapped).toContain(
+      "mkdir -p -- '/tmp/.kubik-logs/job-1' || exit 1;",
+    );
+    expect(wrapped).toContain(
+      "exec >'/tmp/.kubik-logs/job-1'/out 2>'/tmp/.kubik-logs/job-1'/err; echo hi; exit 7",
+    );
+
+    const pollCmd = buildBoundedLogSlicePollCommand(
+      "/tmp/.kubik-logs/job-1",
+      128,
+      64,
+      262144,
+    );
+    expect(pollCmd).toContain(
+      "dd iflag=skip_bytes,count_bytes skip=128 count=262144",
+    );
+    expect(pollCmd).toContain(
+      "dd iflag=skip_bytes,count_bytes skip=64 count=262144",
+    );
+
+    const full = Buffer.from("hi🚀ok", "utf8");
+    const firstSlice = full.subarray(0, 4);
+    const res1 = parseBoundedLogSliceOutput(
+      `OUT ${full.length} ${firstSlice.toString("base64")}\nERR 0 \n`,
+      { stdoutOffset: 0, stderrOffset: 0, cmdExited: false },
+    );
+    expect(res1.stdoutChunk).toBe("hi");
+    expect(res1.nextStdoutOffset).toBe(2);
+    expect(res1.fullyDrained).toBe(false);
+
+    const restSlice = full.subarray(res1.nextStdoutOffset);
+    const res2 = parseBoundedLogSliceOutput(
+      `OUT ${full.length} ${restSlice.toString("base64")}\nERR 0 \n`,
+      { stdoutOffset: res1.nextStdoutOffset, stderrOffset: 0, cmdExited: true },
+    );
+    expect(res2.stdoutChunk).toBe("🚀ok");
+    expect(res2.nextStdoutOffset).toBe(full.length);
+    expect(res2.fullyDrained).toBe(true);
+  });
+
+  it("polls Daytona and Blaxel detached commands via guest dd without invoking getSessionCommandLogs or process.logs", async () => {
+    // Daytona
+    let daytonaLegacyLogsCalled = false;
+    const daytonaSandbox: DaytonaSandboxLike = {
+      id: "dt-dd-1",
+      process: {
+        executeCommand: async (cmd) => {
+          if (cmd.includes('echo "OUT $osz $ob64"')) {
+            const payload = Buffer.from("bounded-daytona\n", "utf8");
+            return {
+              exitCode: 0,
+              result: `OUT ${payload.length} ${payload.toString("base64")}\nERR 0 \n`,
+            };
+          }
+          return { exitCode: 0, result: "" };
+        },
+        createSession: async () => {},
+        executeSessionCommand: async () => ({ cmdId: "cmd-dd-1" }),
+        getSessionCommand: async () => ({ exitCode: 0 }),
+        getSessionCommandLogs: async () => {
+          daytonaLegacyLogsCalled = true;
+          return { stdout: "should-not-be-called", stderr: "" };
+        },
+        deleteSession: async () => {},
+      },
+      fs: { downloadFile: async () => new Uint8Array() },
+      delete: async () => {},
+    };
+    const daytonaAdapter = createDaytonaAdapter(async () => ({
+      create: async () => daytonaSandbox,
+      get: async () => daytonaSandbox,
+      list: async function* () {},
+    }));
+    const dtHandle = await daytonaAdapter.connectSessionSandbox!("dt-dd-1", {
+      daytonaApiKey: "dtn_test",
+    });
+    const dtStart = await dtHandle.startDetached("echo bounded-daytona", {
+      cmdId: "c1",
+    });
+    const dtPoll = await dtHandle.pollDetached(dtStart.remoteCommandRef, {
+      stdoutOffset: 0,
+      stderrOffset: 0,
+      maxBytes: 256 * 1024,
+    });
+    expect(dtPoll).toMatchObject({
+      status: "exited",
+      exitCode: 0,
+      stdoutChunk: "bounded-daytona\n",
+    });
+    expect(daytonaLegacyLogsCalled).toBe(false);
+
+    // Blaxel
+    let blaxelLegacyLogsCalled = false;
+    const blaxelSandbox: BlaxelSandboxLike = {
+      metadata: { name: "bl-dd-1" },
+      process: {
+        exec: async (req) => {
+          if (req.command.includes('echo "OUT $osz $ob64"')) {
+            const payload = Buffer.from("bounded-blaxel\n", "utf8");
+            return {
+              exitCode: 0,
+              stdout: `OUT ${payload.length} ${payload.toString("base64")}\nERR 0 \n`,
+              stderr: "",
+            };
+          }
+          return { name: "proc-dd-1", pid: "99", status: "running" };
+        },
+        wait: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+        get: async () => ({ status: "completed", exitCode: 0 }),
+        logs: async () => {
+          blaxelLegacyLogsCalled = true;
+          return "should-not-be-called";
+        },
+      },
+      fs: {
+        writeBinary: async () => {},
+        readBinary: async () => new Uint8Array(),
+      },
+      delete: async () => {},
+    };
+    const blaxelSdk: BlaxelSdkLike = {
+      initialize: () => {},
+      SandboxInstance: {
+        create: async () => blaxelSandbox,
+        get: async () => blaxelSandbox,
+        delete: async () => {},
+      },
+    };
+    const blaxelAdapter = createBlaxelAdapter(async () => blaxelSdk);
+    const blHandle = await blaxelAdapter.connectSessionSandbox!("bl-dd-1", {
+      blaxelApiKey: "bl_test",
+      blaxelWorkspace: "ws",
+    });
+    const blStart = await blHandle.startDetached("echo bounded-blaxel", {
+      cmdId: "b1",
+    });
+    const blPoll = await blHandle.pollDetached(blStart.remoteCommandRef, {
+      stdoutOffset: 0,
+      stderrOffset: 0,
+      maxBytes: 256 * 1024,
+    });
+    expect(blPoll).toMatchObject({
+      status: "exited",
+      exitCode: 0,
+      stdoutChunk: "bounded-blaxel\n",
+    });
+    expect(blaxelLegacyLogsCalled).toBe(false);
   });
 });

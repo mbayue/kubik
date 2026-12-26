@@ -33,6 +33,14 @@ import {
   extractTarGz,
   shellQuote,
 } from "./archive.js";
+import {
+  buildBoundedLogSlicePollCommand,
+  buildDetachedLogCleanupCommand,
+  detachedLogDirForToken,
+  parseBoundedLogSliceOutput,
+  sanitizeDetachedLogToken,
+  wrapDetachedCommandWithLogFiles,
+} from "./detachedLogs.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
 import {
   getDefaultProcessEnv,
@@ -347,8 +355,12 @@ exit "$__kubik_status"
 async function killProcessGroup(
   sbx: DaytonaSandboxLike,
   pgidFile: string,
+  logDir?: string,
 ): Promise<void> {
   const file = shellQuote(pgidFile);
+  const cleanupLog = logDir
+    ? `\n${buildDetachedLogCleanupCommand(logDir)}`
+    : "";
   const killScript = `pid=$(cat ${file} 2>/dev/null || true)
 case "$pid" in
   ''|*[!0-9]*) ;;
@@ -362,7 +374,7 @@ case "$pid" in
     kill -KILL "$pid" 2>/dev/null || true
     ;;
 esac
-rm -f ${file}`;
+rm -f ${file}${cleanupLog}`;
   await sbx.process
     .executeCommand(killScript, undefined, undefined, 5)
     .catch(() => {});
@@ -417,7 +429,16 @@ function buildDaytonaSessionHandle(
       const pgidFile = daytonaPgidFile(daytonaSessId);
 
       try {
-        const wrappedCommand = wrapCommandWithCwd(command, opts?.cwd);
+        const logToken = sanitizeDetachedLogToken(
+          opts?.cmdId
+            ? `${opts.cmdId}-${globalThis.crypto.randomUUID().slice(0, 8)}`
+            : undefined,
+        );
+        const logDir = detachedLogDirForToken(logToken);
+        const wrappedCommand = wrapDetachedCommandWithLogFiles(
+          wrapCommandWithCwd(command, opts?.cwd),
+          logDir,
+        );
         await proc.createSession(daytonaSessId);
         const executed = await proc.executeSessionCommand(
           daytonaSessId,
@@ -437,7 +458,7 @@ function buildDaytonaSessionHandle(
           );
         }
         return {
-          remoteCommandRef: `${daytonaSessId}::${cmdId}`,
+          remoteCommandRef: `${daytonaSessId}::${cmdId}::${logToken}`,
         };
       } catch (error) {
         await proc.deleteSession?.(daytonaSessId).catch(() => {});
@@ -449,8 +470,11 @@ function buildDaytonaSessionHandle(
       remoteCommandRef: string,
       opts: DetachedPollOptions,
     ): Promise<DetachedPollResult> {
-      const sep = remoteCommandRef.indexOf("::");
-      if (sep <= 0) {
+      const parts = remoteCommandRef.split("::");
+      const daytonaSessId = parts[0] ?? "";
+      const cmdId = parts[1] ?? "";
+      const logToken = parts[2] ?? "";
+      if (!daytonaSessId || !cmdId) {
         return {
           status: "lost",
           stdoutChunk: "",
@@ -459,11 +483,62 @@ function buildDaytonaSessionHandle(
           nextStderrOffset: opts.stderrOffset,
         };
       }
-      const daytonaSessId = remoteCommandRef.slice(0, sep);
-      const cmdId = remoteCommandRef.slice(sep + 2);
       const proc = sandbox.process;
 
       try {
+        if (logToken) {
+          const logDir = detachedLogDirForToken(logToken);
+          const [cmdInfo, sliceRes] = await Promise.all([
+            proc.getSessionCommand!(daytonaSessId, cmdId),
+            proc.executeCommand(
+              buildBoundedLogSlicePollCommand(
+                logDir,
+                opts.stdoutOffset,
+                opts.stderrOffset,
+                opts.maxBytes,
+              ),
+              undefined,
+              undefined,
+              15,
+            ),
+          ]);
+          const cmdExited = cmdInfo.exitCode !== undefined;
+          const parsed = parseBoundedLogSliceOutput(
+            sliceRes.result ?? sliceRes.artifacts?.stdout ?? "",
+            {
+              stdoutOffset: opts.stdoutOffset,
+              stderrOffset: opts.stderrOffset,
+              cmdExited,
+            },
+          );
+          if (parsed.fullyDrained) {
+            await Promise.allSettled([
+              proc.deleteSession?.(daytonaSessId),
+              proc.executeCommand(
+                buildDetachedLogCleanupCommand(logDir),
+                undefined,
+                undefined,
+                15,
+              ),
+            ]);
+            return {
+              status: "exited",
+              exitCode: cmdInfo.exitCode ?? 0,
+              stdoutChunk: parsed.stdoutChunk,
+              stderrChunk: parsed.stderrChunk,
+              nextStdoutOffset: parsed.nextStdoutOffset,
+              nextStderrOffset: parsed.nextStderrOffset,
+            };
+          }
+          return {
+            status: "running",
+            stdoutChunk: parsed.stdoutChunk,
+            stderrChunk: parsed.stderrChunk,
+            nextStdoutOffset: parsed.nextStdoutOffset,
+            nextStderrOffset: parsed.nextStderrOffset,
+          };
+        }
+
         const [cmdInfo, logsRaw] = await Promise.all([
           proc.getSessionCommand!(daytonaSessId, cmdId),
           (
@@ -552,12 +627,16 @@ function buildDaytonaSessionHandle(
     },
 
     async killDetached(remoteCommandRef: string): Promise<void> {
-      const sep = remoteCommandRef.indexOf("::");
-      const daytonaSessId =
-        sep > 0 ? remoteCommandRef.slice(0, sep) : remoteCommandRef;
+      const parts = remoteCommandRef.split("::");
+      const daytonaSessId = parts[0] ?? "";
+      const logToken = parts[2] ?? "";
       if (!daytonaSessId) return;
       try {
-        await killProcessGroup(sandbox, daytonaPgidFile(daytonaSessId));
+        await killProcessGroup(
+          sandbox,
+          daytonaPgidFile(daytonaSessId),
+          logToken ? detachedLogDirForToken(logToken) : undefined,
+        );
         await sandbox.process.deleteSession?.(daytonaSessId);
       } catch (error) {
         const classified = classifyDaytonaError(error);

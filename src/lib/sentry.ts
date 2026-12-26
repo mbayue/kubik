@@ -8,7 +8,7 @@ export const SENSITIVE_KEY_PATTERN =
   /api[-_]?key|token|secret|password|authorization|cookie|credential|byok|blaxel|daytona|instabox|boxd|luxor/i;
 
 const HEADER_REDACT_PATTERN =
-  /^(?:authorization|cookie|set-cookie|x-api-key|x-daytona-.*|x-blaxel-.*|x-instabox-.*|x-boxd-.*|x-luxor-.*|x-kubik-.*)$/i;
+  /^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-access-token|x-secret-key|x-goog-api-key|private-token|x-daytona-.*|x-blaxel-.*|x-instabox-.*|x-boxd-.*|x-luxor-.*|x-kubik-.*)$/i;
 
 function getActiveSessionSecrets(): string[] {
   const creds = readSessionByok();
@@ -75,12 +75,28 @@ export function scrubSentryString(
     "$1[REDACTED]$2",
   );
   scrubbed = scrubbed.replace(
-    /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|ownerSecret|apiKey|authorization|token|secret|bl_preview_token|_token|x-[a-z0-9-]*-preview-token)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
+    /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|ownerSecret|apiKey|authorization|token|secret|bl_preview_token|_token|x-[a-z0-9-]*-preview-token|x-api-key|api-key|x-auth-token|x-access-token|x-secret-key|x-goog-api-key|private-token|proxy-authorization|set-cookie|cookie)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
     "$1[REDACTED]$3",
   );
   scrubbed = scrubbed.replace(
     /((?:api[-_]?key|token|secret|authorization|ownerSecret)=)([^&\s"']+)/gi,
     "$1[REDACTED]",
+  );
+  scrubbed = scrubbed.replace(
+    /((?:^|[\s'"({,;])(?:x-api-key|api[-_]?key|x-auth-token|x-access-token|x-secret-key|x-goog-api-key|private-token|proxy-authorization|authorization)\s*:\s*(?:(?:Bearer|Basic|Token|ApiKey|Digest)\s+)?)([^\s,'"`};)]+)/gi,
+    "$1[REDACTED]",
+  );
+  scrubbed = scrubbed.replace(
+    /((?:^|[\s'"({,])(?:set-cookie|cookie)\s*:\s*)([^'"\r\n}]+)/gi,
+    "$1[REDACTED]",
+  );
+  scrubbed = scrubbed.replace(
+    /((?:^|\s)(?:-u(?:\s+|=)?|--user(?:\s+|=))['"]?[A-Za-z0-9._][^:\s'"]*:)([^\s'"]+)/g,
+    "$1[REDACTED]",
+  );
+  scrubbed = scrubbed.replace(
+    /(https?:\/\/[^/\s:@'"]+:)([^@\s/'"]+)(@)/gi,
+    "$1[REDACTED]$3",
   );
 
   return scrubbed;

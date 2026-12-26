@@ -184,6 +184,35 @@ describe("Frontend Sentry BYOK & API key scrubbing", () => {
     expect(
       scrubSentryString("https://kubik.my.id/?ownerSecret=secret_owner_123"),
     ).toBe("https://kubik.my.id/?ownerSecret=[REDACTED]");
+
+    const multiHeader = [
+      "curl -H 'x-api-key: client_key_1'",
+      "-H 'x-goog-api-key: client_goog_2'",
+      "-H 'Private-Token: client_pt_3'",
+      "-H 'Cookie: sid=c_tok_4; theme=c_val_5'",
+      "-H 'Set-Cookie: auth=c_set_6; HttpOnly'",
+      "-uuser:client_basic_7",
+      '{"x-api-key":"client_json_8","set-cookie":"client_json_9"}',
+      "https://svc:client_url_10@example.com:8443/users/alice@example.com",
+    ].join(" ");
+    const scrubbedMulti = scrubSentryString(multiHeader);
+    for (const secret of [
+      "client_key_1",
+      "client_goog_2",
+      "client_pt_3",
+      "c_tok_4",
+      "c_val_5",
+      "c_set_6",
+      "client_basic_7",
+      "client_json_8",
+      "client_json_9",
+      "client_url_10",
+    ]) {
+      expect(scrubbedMulti).not.toContain(secret);
+    }
+    expect(scrubbedMulti).toContain(
+      "https://svc:[REDACTED]@example.com:8443/users/alice@example.com",
+    );
   });
 
   it("defers Sentry initialization cleanly when VITE_SENTRY_DSN is unset", async () => {
