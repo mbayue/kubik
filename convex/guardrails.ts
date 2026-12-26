@@ -118,21 +118,32 @@ export function sessionRateScopeKey(args: {
     : uiRunRateKey(args.ownerId);
 }
 
+/** Parses a USD daily cap env var where `0` disables the cap (unlimited) and negative/invalid values fall back to `fallback`. */
+function parseDailyBudgetCapUsd(
+  raw: string | undefined,
+  fallback: number,
+): number {
+  const trimmed = raw?.trim();
+  if (!trimmed) return fallback;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return fallback;
+  }
+  if (parsed === 0) return 0;
+  return Number(parsed.toFixed(2));
+}
+
 export function getDemoSessionDailyBudgetCapUsd(): number {
-  return Math.min(
-    DEFAULT_DEMO_SESSION_DAILY_BUDGET_CAP_USD,
-    getSessionDailyBudgetCapUsd(),
-  );
+  const sessionCap = getSessionDailyBudgetCapUsd();
+  if (sessionCap === 0) return 0;
+  return Math.min(DEFAULT_DEMO_SESSION_DAILY_BUDGET_CAP_USD, sessionCap);
 }
 
 export function getSessionDailyBudgetCapUsd(): number {
-  const raw = env.SESSION_DAILY_BUDGET_CAP_USD?.trim();
-  if (!raw) return DEFAULT_SESSION_DAILY_BUDGET_CAP_USD;
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
-    return DEFAULT_SESSION_DAILY_BUDGET_CAP_USD;
-  }
-  return Number(parsed.toFixed(2));
+  return parseDailyBudgetCapUsd(
+    env.SESSION_DAILY_BUDGET_CAP_USD,
+    DEFAULT_SESSION_DAILY_BUDGET_CAP_USD,
+  );
 }
 
 export function clampTimeoutSeconds(timeoutSeconds?: number): number {
@@ -146,23 +157,17 @@ export function clampTimeoutSeconds(timeoutSeconds?: number): number {
 }
 
 export function getDailyBudgetCapUsd(): number {
-  const raw = env.DAILY_BUDGET_CAP_USD?.trim();
-  if (!raw) return DEFAULT_DAILY_BUDGET_CAP_USD;
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
-    return DEFAULT_DAILY_BUDGET_CAP_USD;
-  }
-  return Number(parsed.toFixed(2));
+  return parseDailyBudgetCapUsd(
+    env.DAILY_BUDGET_CAP_USD,
+    DEFAULT_DAILY_BUDGET_CAP_USD,
+  );
 }
 
 export function getExplanationDailyBudgetCapUsd(): number {
-  const raw = env.EXPLANATION_DAILY_BUDGET_CAP_USD?.trim();
-  if (!raw) return DEFAULT_EXPLANATION_DAILY_BUDGET_CAP_USD;
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
-    return DEFAULT_EXPLANATION_DAILY_BUDGET_CAP_USD;
-  }
-  return Number(parsed.toFixed(2));
+  return parseDailyBudgetCapUsd(
+    env.EXPLANATION_DAILY_BUDGET_CAP_USD,
+    DEFAULT_EXPLANATION_DAILY_BUDGET_CAP_USD,
+  );
 }
 
 export function getUtcDayKey(nowMs: number): string {
@@ -311,8 +316,9 @@ export async function readBudgetTrippedInQuery(
   ctx: QueryCtx,
   dayKey?: string,
 ): Promise<boolean> {
-  const doc = await readBudgetLedgerDoc(ctx, dayKey);
   const effectiveCap = getDailyBudgetCapUsd();
+  if (effectiveCap === 0) return false;
+  const doc = await readBudgetLedgerDoc(ctx, dayKey);
   const resolvedDayKey = dayKey ?? doc?.dayKey;
   if (!resolvedDayKey) return false;
   const totalMicroUsd = await shardedCounter.count(
@@ -343,9 +349,10 @@ export async function readBudgetTrippedInMutation(
   ctx: MutationCtx,
   nowMs: number,
 ): Promise<boolean> {
+  const capUsd = getDailyBudgetCapUsd();
+  if (capUsd === 0) return false;
   const doc = await readBudgetLedgerDoc(ctx, getUtcDayKey(nowMs));
   if (!doc) return false;
-  const capUsd = getDailyBudgetCapUsd();
   // Same cap as when the row was written: trust the latch, no shard reads. A
   // changed cap (env raised or lowered mid-day) is judged on stored spend.
   if (doc.capUsd === capUsd) return doc.tripped || doc.spentUsd >= capUsd;
@@ -518,7 +525,7 @@ export async function recordRealProviderSpend(
     shardedCounter.add(ctx, runBudgetCountKey(dayKey), 1),
   ]);
 
-  if (args.syncCapImmediately || increment >= capUsd) {
+  if (args.syncCapImmediately || (capUsd > 0 && increment >= capUsd)) {
     return await syncRunBudgetCap(ctx, { dayKey, now: args.now, capUsd });
   }
   await ctx.scheduler.runAfter(
@@ -541,7 +548,12 @@ export async function syncRunBudgetCap(
   const capUsd = args.capUsd ?? getDailyBudgetCapUsd();
   const existing = await readBudgetLedgerDoc(ctx, args.dayKey);
   // Already latched at this cap: skip the shard scan.
-  if (existing && existing.tripped && existing.capUsd === capUsd) {
+  if (
+    existing &&
+    capUsd > 0 &&
+    existing.tripped &&
+    existing.capUsd === capUsd
+  ) {
     return { spentUsd: existing.spentUsd, capUsd, tripped: true };
   }
 
@@ -550,7 +562,7 @@ export async function syncRunBudgetCap(
     shardedCounter.count(ctx, runBudgetCountKey(args.dayKey)),
   ]);
   const spentUsd = microUsdToUsd(totalMicroUsd);
-  const tripped = spentUsd >= capUsd;
+  const tripped = capUsd > 0 && spentUsd >= capUsd;
 
   if (!existing) {
     await ctx.db.insert("budgetLedger", {
@@ -657,11 +669,15 @@ export const getBudgetStatus = query({
       dayKey: resolvedDayKey,
       spentUsd,
       capUsd: effectiveCap,
-      remainingUsd: Math.max(0, Number((effectiveCap - spentUsd).toFixed(6))),
+      remainingUsd:
+        effectiveCap === 0
+          ? 0
+          : Math.max(0, Number((effectiveCap - spentUsd).toFixed(6))),
       realRunsCount: Math.max(0, realRunsCount),
       tripped:
-        spentUsd >= effectiveCap ||
-        (doc?.tripped === true && doc.capUsd === effectiveCap),
+        effectiveCap > 0 &&
+        (spentUsd >= effectiveCap ||
+          (doc?.tripped === true && doc.capUsd === effectiveCap)),
     };
   },
 });
@@ -669,6 +685,8 @@ export async function readSessionBudgetTrippedInQuery(
   ctx: QueryCtx,
   dayKey?: string,
 ): Promise<boolean> {
+  const configuredCapUsd = getSessionDailyBudgetCapUsd();
+  if (configuredCapUsd === 0) return false;
   const doc = dayKey
     ? await ctx.db
         .query("sessionBudgetLedger")
@@ -681,7 +699,9 @@ export async function readSessionBudgetTrippedInQuery(
         .first();
 
   if (!doc) return false;
-  return doc.tripped || doc.spentUsd >= doc.capUsd;
+  const capUsd =
+    doc.capUsd > 0 ? Math.min(configuredCapUsd, doc.capUsd) : configuredCapUsd;
+  return (doc.tripped && doc.capUsd === capUsd) || doc.spentUsd >= capUsd;
 }
 
 export async function canAffordSessionBudget(
@@ -692,16 +712,20 @@ export async function canAffordSessionBudget(
     isDemoUi?: boolean;
   },
 ): Promise<boolean> {
+  const configuredCapUsd = getSessionDailyBudgetCapUsd();
+  if (configuredCapUsd === 0) return true;
   const dayKey = getUtcDayKey(args.now);
   const ledger = await ctx.db
     .query("sessionBudgetLedger")
     .withIndex("by_dayKey", (q) => q.eq("dayKey", dayKey))
     .first();
-  const configuredCapUsd = getSessionDailyBudgetCapUsd();
-  const capUsd = Math.min(configuredCapUsd, ledger?.capUsd ?? configuredCapUsd);
+  const capUsd =
+    ledger && ledger.capUsd > 0
+      ? Math.min(configuredCapUsd, ledger.capUsd)
+      : configuredCapUsd;
   const spentUsd = ledger?.spentUsd ?? 0;
   if (
-    ledger?.tripped ||
+    (ledger?.tripped && ledger.capUsd === capUsd) ||
     spentUsd >= capUsd ||
     spentUsd + args.estimatedCostUsd > capUsd
   ) {
@@ -711,8 +735,9 @@ export async function canAffordSessionBudget(
     const demoCapUsd = getDemoSessionDailyBudgetCapUsd();
     const demoSpentUsd = ledger?.demoSpentUsd ?? 0;
     if (
-      demoSpentUsd >= demoCapUsd ||
-      demoSpentUsd + args.estimatedCostUsd > demoCapUsd
+      demoCapUsd > 0 &&
+      (demoSpentUsd >= demoCapUsd ||
+        demoSpentUsd + args.estimatedCostUsd > demoCapUsd)
     ) {
       return false;
     }
@@ -789,16 +814,20 @@ export async function enforceSessionBudget(
     estimatedCostUsd: number;
   },
 ): Promise<void> {
+  const configuredCapUsd = getSessionDailyBudgetCapUsd();
+  if (configuredCapUsd === 0) return;
   const dayKey = getUtcDayKey(args.now);
   const ledger = await ctx.db
     .query("sessionBudgetLedger")
     .withIndex("by_dayKey", (q) => q.eq("dayKey", dayKey))
     .first();
-  const configuredCapUsd = getSessionDailyBudgetCapUsd();
-  const capUsd = Math.min(configuredCapUsd, ledger?.capUsd ?? configuredCapUsd);
+  const capUsd =
+    ledger && ledger.capUsd > 0
+      ? Math.min(configuredCapUsd, ledger.capUsd)
+      : configuredCapUsd;
   const spentUsd = ledger?.spentUsd ?? 0;
   if (
-    ledger?.tripped ||
+    (ledger?.tripped && ledger.capUsd === capUsd) ||
     spentUsd >= capUsd ||
     spentUsd + args.estimatedCostUsd > capUsd
   ) {
@@ -812,8 +841,9 @@ export async function enforceSessionBudget(
     const demoCapUsd = getDemoSessionDailyBudgetCapUsd();
     const demoSpentUsd = ledger?.demoSpentUsd ?? 0;
     if (
-      demoSpentUsd >= demoCapUsd ||
-      demoSpentUsd + args.estimatedCostUsd > demoCapUsd
+      demoCapUsd > 0 &&
+      (demoSpentUsd >= demoCapUsd ||
+        demoSpentUsd + args.estimatedCostUsd > demoCapUsd)
     ) {
       throw new ConvexError({
         code: "budget_exceeded",
@@ -976,7 +1006,7 @@ export async function recordRealSessionSpend(
     const demoSpentUsd = Number(
       ((existing.demoSpentUsd ?? 0) + demoIncrement).toFixed(6),
     );
-    const tripped = spentUsd >= capUsd;
+    const tripped = capUsd > 0 && spentUsd >= capUsd;
     await ctx.db.patch("sessionBudgetLedger", existing._id, {
       spentUsd,
       demoSpentUsd,
@@ -990,7 +1020,7 @@ export async function recordRealSessionSpend(
 
   const spentUsd = Number(increment.toFixed(6));
   const demoSpentUsd = Number(demoIncrement.toFixed(6));
-  const tripped = spentUsd >= capUsd;
+  const tripped = capUsd > 0 && spentUsd >= capUsd;
   await ctx.db.insert("sessionBudgetLedger", {
     dayKey,
     spentUsd,
@@ -1052,14 +1082,21 @@ export const getSessionBudgetStatus = query({
     }
 
     const spentUsd = doc.spentUsd;
-    const effectiveCap = doc.capUsd || capUsd;
+    const effectiveCap =
+      capUsd === 0 ? 0 : doc.capUsd > 0 ? Math.min(capUsd, doc.capUsd) : capUsd;
     return {
       dayKey: doc.dayKey,
       spentUsd,
       capUsd: effectiveCap,
-      remainingUsd: Math.max(0, Number((effectiveCap - spentUsd).toFixed(6))),
+      remainingUsd:
+        effectiveCap === 0
+          ? 0
+          : Math.max(0, Number((effectiveCap - spentUsd).toFixed(6))),
       realSessionsCount: doc.realSessionsCount,
-      tripped: doc.tripped || spentUsd >= effectiveCap,
+      tripped:
+        effectiveCap > 0 &&
+        ((doc.tripped && doc.capUsd === effectiveCap) ||
+          spentUsd >= effectiveCap),
     };
   },
 });
@@ -1075,17 +1112,25 @@ export async function enforceExplanationGuardrails(
   args: { ownerKey: string; now: number },
 ): Promise<void> {
   const capUsd = getExplanationDailyBudgetCapUsd();
-  const ledger = await ctx.db
-    .query("explanationBudgetLedger")
-    .withIndex("by_dayKey", (q) => q.eq("dayKey", getUtcDayKey(args.now)))
-    .first();
-  if (ledger && (ledger.tripped || ledger.spentUsd >= ledger.capUsd)) {
-    throw new ConvexError({
-      code: "budget_exceeded",
-      message: `Explanations paused until tomorrow: the daily explanation budget ($${capUsd.toFixed(2)}/day) is used up.`,
-      retryAfterMs: msUntilNextUtcDay(args.now),
-      window: "day",
-    });
+  if (capUsd > 0) {
+    const ledger = await ctx.db
+      .query("explanationBudgetLedger")
+      .withIndex("by_dayKey", (q) => q.eq("dayKey", getUtcDayKey(args.now)))
+      .first();
+    const effectiveCap =
+      ledger && ledger.capUsd > 0 ? Math.min(capUsd, ledger.capUsd) : capUsd;
+    if (
+      ledger &&
+      ((ledger.tripped && ledger.capUsd === effectiveCap) ||
+        ledger.spentUsd >= effectiveCap)
+    ) {
+      throw new ConvexError({
+        code: "budget_exceeded",
+        message: `Explanations paused until tomorrow: the daily explanation budget ($${effectiveCap.toFixed(2)}/day) is used up.`,
+        retryAfterMs: msUntilNextUtcDay(args.now),
+        window: "day",
+      });
+    }
   }
 
   const [ownerHour, ownerDay, globalDay] = await Promise.all([
@@ -1136,7 +1181,7 @@ export async function recordExplanationSpend(
 
   if (existing) {
     const spentUsd = Number((existing.spentUsd + increment).toFixed(8));
-    const tripped = spentUsd >= capUsd;
+    const tripped = capUsd > 0 && spentUsd >= capUsd;
     await ctx.db.patch("explanationBudgetLedger", existing._id, {
       spentUsd,
       capUsd,
@@ -1148,7 +1193,7 @@ export async function recordExplanationSpend(
   }
 
   const spentUsd = Number(increment.toFixed(8));
-  const tripped = spentUsd >= capUsd;
+  const tripped = capUsd > 0 && spentUsd >= capUsd;
   await ctx.db.insert("explanationBudgetLedger", {
     dayKey,
     spentUsd,

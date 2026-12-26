@@ -684,26 +684,28 @@ export function MissionControl({
               <span className="whitespace-nowrap text-[var(--core-mute)]">
                 Shared-key spend today
               </span>
-              <div
-                role="progressbar"
-                aria-label="Shared-key spend today usage"
-                aria-valuemin={0}
-                aria-valuemax={budgetStatus.capUsd}
-                aria-valuenow={budgetStatus.spentUsd}
-                className="h-2 w-18 shrink-0 overflow-hidden rounded-[2px] border border-[var(--core-line)] bg-[var(--core-paper)]"
-              >
+              {budgetStatus.capUsd > 0 && (
                 <div
-                  className="h-full w-full origin-left transition-transform duration-300"
-                  style={{
-                    transform: `scaleX(${Math.max(0, Math.min(1, budgetPct / 100))})`,
-                    backgroundColor: budgetStatus.tripped
-                      ? "var(--status-err)"
-                      : budgetPct >= 75
-                        ? "var(--status-warn)"
-                        : "var(--status-ok)",
-                  }}
-                />
-              </div>
+                  role="progressbar"
+                  aria-label="Shared-key spend today usage"
+                  aria-valuemin={0}
+                  aria-valuemax={budgetStatus.capUsd}
+                  aria-valuenow={budgetStatus.spentUsd}
+                  className="h-2 w-18 shrink-0 overflow-hidden rounded-[2px] border border-[var(--core-line)] bg-[var(--core-paper)]"
+                >
+                  <div
+                    className="h-full w-full origin-left transition-transform duration-300"
+                    style={{
+                      transform: `scaleX(${Math.max(0, Math.min(1, budgetPct / 100))})`,
+                      backgroundColor: budgetStatus.tripped
+                        ? "var(--status-err)"
+                        : budgetPct >= 75
+                          ? "var(--status-warn)"
+                          : "var(--status-ok)",
+                    }}
+                  />
+                </div>
+              )}
               <span
                 className="font-semibold whitespace-nowrap"
                 style={{
@@ -713,7 +715,9 @@ export function MissionControl({
                 }}
               >
                 {formatUsd(budgetStatus.spentUsd, 4)} /{" "}
-                {formatUsd(budgetStatus.capUsd, 2)}
+                {budgetStatus.capUsd === 0
+                  ? "Unlimited"
+                  : formatUsd(budgetStatus.capUsd, 2)}
               </span>
             </div>
           ) : (
@@ -892,8 +896,10 @@ export function MissionControl({
             {sessionBudgetStatus && (
               <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
                 Session spend today:{" "}
-                {formatUsd(sessionBudgetStatus.spentUsd, 4)} of{" "}
-                {formatUsd(sessionBudgetStatus.capUsd, 2)}
+                {formatUsd(sessionBudgetStatus.spentUsd, 4)}{" "}
+                {sessionBudgetStatus.capUsd === 0
+                  ? "(unlimited)"
+                  : `of ${formatUsd(sessionBudgetStatus.capUsd, 2)}`}
               </span>
             )}
             <div className="w-full sm:w-52">
