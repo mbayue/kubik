@@ -2,13 +2,15 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import {
   createAbortError,
   KubikError,
-  type EnvRecord,
   type KubikClient,
-  parseSessionEnvPayload,
   type SessionByokCredentials,
   type SessionDetail,
   type SessionHandle,
 } from "@kubik-dev/sdk/remote";
+import {
+  type EnvRecord,
+  parseSessionEnvPayload,
+} from "@kubik-dev/sdk/providers/sessionEnv";
 import * as z from "zod/v4";
 import { MAX_INLINE_FILE_WRITE_BYTES } from "../constants.js";
 import { redactSensitiveText } from "../redact.js";

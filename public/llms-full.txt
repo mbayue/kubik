@@ -342,6 +342,15 @@ Sessions follow queued -> booting -> ready -> closing -> closed | killed | timed
 | Foreground exec cap | 300s (MAX_FOREGROUND_EXEC_SECONDS) | Use detached startCommand for longer Session Commands |
 | Concurrent detached commands | 4 active commands per Session | 5th concurrent start returns 429 concurrency_limit |
 
+## Session env & secrets (zero-persistence)
+
+sessions.create(), session.exec() and session.startCommand() accept optional env (non-secret variables) and secrets (sensitive credentials) maps, across the HTTP API, SDK (Remote and Standalone), MCP and CLI. Secret values are never persisted: Convex tables store only envNames and secretNames (sorted string arrays) plus an internal envHash used solely for idempotency replay comparison, and responses expose names only. Values live in memory for one action call and inside the guest sandbox under /tmp/.kubik (env.sh with POSIX export entries, secret-names.json, and per-command cmd-<id>.secrets.json for detached commands), all removed when the Session closes.
+
+- **Validation:** Names must match /^[A-Za-z_][A-Za-z0-9_]*$/. Reserved shell and loader names (LD_PRELOAD, LD_LIBRARY_PATH, BASH_ENV, ENV, IFS, SHELLOPTS, PROMPT_COMMAND and others, plus any DYLD_* or KUBIK_* prefix) are rejected. Values must be NUL-free strings, env and secrets keys must not overlap, and the combined payload is capped at 64 variables and 65,536 UTF-8 bytes (64 KiB). Rejections are 400 bad_request and name only the offending variable, never a value.
+- **Command wrapping:** Every command sources /tmp/.kubik/env.sh when readable, then applies per-command exports in the same shell, so $MY_TOKEN references work naturally and positional parameters, cwd and exit codes are preserved. Detached command polls recover secret values from the guest at tick time to keep redacting streamed output, so reconnecting clients stay protected.
+- **Idempotency:** Replaying an Idempotency-Key with a different env or secrets payload returns 409 idempotency_conflict, detected by comparing the stored envHash without ever needing the values.
+- **CLI safety:** kubik session create, exec and start accept repeatable --env KEY=VAL for non-secret variables and --secret-env KEY, which reads the value from the process environment. Secret values must never appear in argv or shell history; --secret-env KEY=VAL is rejected with a hint.
+
 ## Preview URLs for listening ports
 
 Start a server inside a ready Session and request its listening port with session.getPreviewUrl(port), POST /v1/sessions/:id/preview, or kubik_get_session_preview. In Mission Control, the Session owner can get, open and copy the link. For BYOK Sessions, load the matching Provider credentials. The console clears the link when you switch Sessions or the Session leaves ready.
@@ -416,21 +425,23 @@ POST /v1/sessions also accepts an optional image: a pinned public OCI reference 
 
 POST /v1/runs, POST /v1/races and POST /v1/sessions also accept an optional require: an array of capabilities (ports, pause, background, gpu, fault-injection, custom-image) that every routed Provider must offer. Providers missing any are skipped, including pinned Providers and every Race lane. An unknown capability or a non-array value returns 400 bad_request. If no Provider qualifies, the request returns 422 capabilities_unsupported with details: { require, providers: [{ id, capabilities }] }. custom-image is offered by Providers with image kind oci. Route Preview ignores require; use POST /v1/plan to check it.
 
+POST /v1/sessions, POST /v1/sessions/:id/exec and POST /v1/sessions/:id/commands also accept optional env and secrets objects mapping variable names to string values. Names must match /^[A-Za-z_][A-Za-z0-9_]*$/; reserved names (LD_PRELOAD, BASH_ENV, ENV, IFS, DYLD_*, KUBIK_* and others) are rejected; values must be NUL-free strings; env and secrets keys must not overlap; and the combined payload is capped at 64 variables and 65,536 UTF-8 bytes. Violations return 400 bad_request naming only the variable, never a value. Convex persists only envNames, secretNames and an internal envHash, so responses and logs never contain secret values. Reusing an Idempotency-Key with a different env or secrets payload returns 409 idempotency_conflict.
+
 POST /v1/plan takes the same inputs as a create and answers without creating anything. ok is true when the request can be placed. reason is ok, no_provider, budget_exceeded, size_unsupported, image_unsupported, capabilities_unsupported, ttl_unsupported (ttlSeconds above the Session maximum, where POST /v1/sessions clamps instead), byok_required (a Session request that needs BYOK headers, for example from a sessions:demo key) or all_in_cooldown, so a plan that fails reports the same reason the matching create would return as a 422 where one exists. A runs-only key planning a Session gets 403 forbidden, like POST /v1/sessions. placement is the Provider that would take the request, fallbacks are the next candidates in order, and walk lists every Provider with verdict eligible or skipped plus the skip reason (unconfigured, budget_exceeded, byok_required, size_unsupported, image_unsupported, capabilities_unsupported, cooldown, not_pinned, not_in_race, not_in_chain). For kind race, pass providers (2 to 4 distinct IDs); the plan is placeable only when every lane is.
 
 ## Stateful Sessions endpoints
 
 | Method | Path | Scope | Summary | Notes |
 | --- | --- | --- | --- | --- |
-| POST | `/v1/sessions` | sessions (or sessions:demo + BYOK) | Provision and wait for a stateful Session sandbox, tracking TTL lease and initial state. An optional size and an optional Custom Image (image) are fixed for the Session's whole life, and an optional require lists capabilities every routed Provider must offer. | Header: Idempotency-Key? · Body: { provider?, policy?, size?, image?, require?, ttlSeconds?, visibility? } |
+| POST | `/v1/sessions` | sessions (or sessions:demo + BYOK) | Provision and wait for a stateful Session sandbox, tracking TTL lease and initial state. An optional size and an optional Custom Image (image) are fixed for the Session's whole life, and an optional require lists capabilities every routed Provider must offer. Optional env and secrets maps inject environment variables; only their names (envNames, secretNames) are persisted. | Header: Idempotency-Key? · Body: { provider?, policy?, size?, image?, require?, ttlSeconds?, visibility?, env?, secrets? } · env/secrets: max 64 vars and 64 KiB combined, reserved names rejected, values never persisted (see ADR-0012) |
 | GET | `/v1/sessions` | sessions \| sessions:demo | List Sessions belonging to the authenticated apiKeyId (supports ?limit=N, default 25, max 100). |  |
 | GET | `/v1/sessions/:id` | sessions \| sessions:demo | Get Session detail, active commands, Leases, and ordered logs (?afterSeq=N). |  |
 | POST | `/v1/sessions/:id/preview` | sessions \| sessions:demo | Return 200 with { url, expiresAt, access, port } for a listening port on a ready Session. Requires the owning API key and matching BYOK headers for BYOK Sessions. Sends Cache-Control: no-store. | Body: { port, access?, ttlSeconds? }. Port must be an integer from 1 to 65535. Auto prefers signed access and uses public access on Luxor and Boxd. Explicit signed access fails with 422 preview_unsupported when unavailable. The limit is 20 preview requests per minute per API key. HTTP 429 rate_limited includes details.retryAfterMs. |
 | POST | `/v1/sessions/:id/renew` | sessions \| sessions:demo | Extend TTL from now up to HARD_SESSION_MAX_TTL_SECONDS (86400s from createdAt). | Body: { ttlSeconds } |
 | POST | `/v1/sessions/:id/close` | sessions \| sessions:demo | Gracefully tear down the sandbox, settle final USD usage, and release the Sandbox Lease. |  |
 | POST | `/v1/sessions/:id/kill` | sessions \| sessions:demo | Force-kill the sandbox and cancel active leases (guarded against close-during-boot races). |  |
-| POST | `/v1/sessions/:id/exec` | sessions \| sessions:demo | Run a synchronous foreground command bounded to <= 300s inside the Session. | Body: { command, runtime?, cwd?, timeoutSeconds? } |
-| POST | `/v1/sessions/:id/commands` | sessions \| sessions:demo | Start a detached Session Command (max 4 concurrent active commands per Session). | Header: Idempotency-Key? · Body: { command, runtime?, cwd? } |
+| POST | `/v1/sessions/:id/exec` | sessions \| sessions:demo | Run a synchronous foreground command bounded to <= 300s inside the Session. Optional per-command env and secrets apply to this command only. | Body: { command, runtime?, cwd?, timeoutSeconds?, env?, secrets? } · Same env/secrets validation as Session create |
+| POST | `/v1/sessions/:id/commands` | sessions \| sessions:demo | Start a detached Session Command (max 4 concurrent active commands per Session). Optional per-command env and secrets apply to this command only; detached secrets are recovered from the guest at poll time for redaction. | Header: Idempotency-Key? · Body: { command, runtime?, cwd?, env?, secrets? } · Same env/secrets validation as Session create |
 | GET | `/v1/sessions/:id/commands/:commandId` | sessions \| sessions:demo | Poll detached command status, exit code, and incremental stdout/stderr (?afterSeq=N). |  |
 | POST | `/v1/sessions/:id/commands/:commandId/kill` | sessions \| sessions:demo | Terminate a running detached process inside the Session. |  |
 | PUT | `/v1/sessions/:id/files?path=...` | sessions \| sessions:demo | Stream raw file bytes (<= 25 MiB) into the Session sandbox via ephemeral File Storage. |  |
@@ -657,6 +668,32 @@ const finished = await cmd.wait({
 console.log("Completed status:", finished.command.status);
 ```
 
+## Session env & secrets
+
+kubik.sessions.create(), session.exec() and session.startCommand() accept optional env and secrets records mapping variable names to string values, in both Remote and Standalone mode. Secret values are never persisted: SessionInfo and SessionCommandInfo expose only envNames and secretNames (sorted arrays), and an internal envHash on the server handles idempotency replay comparison. Values live in memory and inside the guest under /tmp/.kubik, and reconnecting clients recover them from the guest (recoverSecrets, default true) to keep redacting streamed output.
+
+**Inject env vars and secrets into a Session**
+
+```
+await using session = await kubik.sessions.create({
+  ttlSeconds: 3600,
+  env: { NODE_ENV: "production" },
+  secrets: { API_TOKEN: process.env.MY_API_TOKEN! },
+});
+
+// Per-command overrides on exec and startCommand
+const result = await session.exec("echo $NODE_ENV", {
+  env: { EXTRA: "1" },
+  secrets: { DB_PASSWORD: process.env.DB_PASSWORD! },
+});
+
+// Names only come back; values never do
+console.log(session.info.envNames, session.info.secretNames);
+```
+
+- **Validation:** Names must match /^[A-Za-z_][A-Za-z0-9_]*$/; reserved names (LD_PRELOAD, BASH_ENV, ENV, IFS, DYLD_*, KUBIK_* and others) are rejected; values must be NUL-free strings; env and secrets keys must not overlap; and the combined payload is capped at 64 variables and 65,536 UTF-8 bytes. Violations throw KubikError 400 bad_request naming only the variable, never a value. parseSessionEnvPayload, MAX_SESSION_ENV_VARS and MAX_SESSION_ENV_BYTES are exported for pre-checking.
+- **Idempotency:** Reusing an idempotencyKey with a different env or secrets payload throws 409 idempotency_conflict.
+
 ## Get a Session Preview URL
 
 On a ready Session, session.getPreviewUrl(port, options?) exposes a listening port in both Remote and Standalone mode. It returns a PreviewUrl with url, access, port and expiresAt (epoch milliseconds or null for the Session lifetime). Remote mode sends the owning API key and the Session handle's BYOK credentials when applicable.
@@ -675,7 +712,7 @@ Auto prefers signed access and uses public access on Boxd and Luxor. Use explici
 
 ## Machine-first CLI (kubik)
 
-The same Providers, Plans, Runs, Races, and Sessions are scriptable from any shell through @kubik-dev/cli (binary kubik), which is built for coding agents: --json prints exactly one object to stdout, streaming Runs emit JSON Lines (started, log, summary) while session cmd wait emits JSON Lines (log, summary), and every failure writes one closed error envelope to stderr. Remote and Standalone env vars match the SDK (KUBIK_API_KEY, KUBIK_BASE_URL, KUBIK_MODE, Provider keys) with explicit KUBIK_BYOK_* credentials for Remote BYOK, and secrets never come from argv.
+The same Providers, Plans, Runs, Races, and Sessions are scriptable from any shell through @kubik-dev/cli (binary kubik), which is built for coding agents: --json prints exactly one object to stdout, streaming Runs emit JSON Lines (started, log, summary) while session cmd wait emits JSON Lines (log, summary), and every failure writes one closed error envelope to stderr. Remote and Standalone env vars match the SDK (KUBIK_API_KEY, KUBIK_BASE_URL, KUBIK_MODE, Provider keys) with explicit KUBIK_BYOK_* credentials for Remote BYOK, and secrets never come from argv. kubik session create, exec and start accept repeatable --env KEY=VAL for non-secret variables and --secret-env KEY, which reads the secret value from the process environment so it never appears in argv or shell history.
 
 **Agent examples with --json**
 
@@ -921,11 +958,12 @@ npx cf deploy
 | Providers & Routing (3) | kubik_list_providers, kubik_route_preview, kubik_plan | Inspect health, default and per-Sandbox-Size pricing, size tables, Cooldown state, compute a read-only Route Preview for an optional size, and plan whether a Run, Race or Session can be placed (with require, size, image and TTL) without creating anything |
 | Ephemeral Runs (3) | kubik_create_run, kubik_get_run, kubik_kill_run | Routed single-command Runs with optional size, progress streaming, after_seq log pagination, and kill |
 | Parallel Races (2) | kubik_create_race, kubik_get_race | Simultaneous 2-to-4 Provider Races with optional size for every lane, comparing boot, command time, and USD cost |
-| Sessions & Commands (10) | kubik_create_session, kubik_list_sessions, kubik_get_session, kubik_get_session_preview, kubik_renew_session_ttl, kubik_close_session, kubik_exec_session, kubik_start_session_command, kubik_get_session_command, kubik_kill_session_command | Stateful Sessions with optional size, Preview URLs, <= 300s foreground exec, detached Session Commands, TTL renewal (default max 14400s, hard ceiling 86400s), and settlement |
+| Sessions & Commands (10) | kubik_create_session, kubik_list_sessions, kubik_get_session, kubik_get_session_preview, kubik_renew_session_ttl, kubik_close_session, kubik_exec_session, kubik_start_session_command, kubik_get_session_command, kubik_kill_session_command | Stateful Sessions with optional size, Preview URLs, <= 300s foreground exec, detached Session Commands, TTL renewal (default max 14400s, hard ceiling 86400s), settlement, and optional env/secrets injection (names only are persisted) |
 | Inline Files (2) | kubik_write_session_file, kubik_read_session_file | Inline UTF-8 or base64 single-file read/write under /tmp/... (<= 1 MiB decoded write limit) |
 
 - **Sandbox Size:** kubik_create_run, kubik_create_race, kubik_create_session and kubik_route_preview accept an optional size: small (1 vCPU / 2 GB), medium (2 / 4), large (4 / 8) or xlarge (8 / 16). A size is a minimum; results include the size and resources given, and kubik_list_providers shows each Provider's sizes and prices.
 - **Required capabilities:** kubik_create_run, kubik_create_race, kubik_create_session and kubik_plan accept an optional require array of capabilities (ports, pause, background, gpu, fault-injection, custom-image). Providers missing any are skipped; if none qualify the tool reports Capabilities unsupported with the capabilities each Provider offers. Call kubik_plan first to see why each Provider was eligible or skipped.
+- **Session env & secrets:** kubik_create_session, kubik_exec_session and kubik_start_session_command accept optional env and secrets objects mapping variable names to string values. Names must match /^[A-Za-z_][A-Za-z0-9_]*$/, reserved names (LD_PRELOAD, BASH_ENV, ENV, IFS, DYLD_*, KUBIK_* and others) are rejected, values must be NUL-free strings, env and secrets keys must not overlap, and the combined payload is capped at 64 variables and 65,536 UTF-8 bytes. Secret values are never persisted or echoed back: only envNames and secretNames come back on the Session and Command, and secret values passed to a tool call are added to the redaction list so they cannot leak through output, progress notifications, or error logs.
 - **Preview URLs:** kubik_get_session_preview takes sessionId, port (1 to 65535), optional access and optional ttlSeconds. Auto prefers signed links and uses public links on Luxor and Boxd. Explicit signed access on those Providers returns 422 preview_unsupported. The tool returns the HTTPS URL, access mode and expiry (or Session lifetime). Treat signed URLs as credentials. InstaBox signed links need cookies across the redirect. Boxd proxy DNS can take about 18 seconds to resolve.
 - **4 read-only JSON Resources:** Read kubik://providers, kubik://runs/{runId}, kubik://races/{raceId}, and kubik://sessions/{sessionId} with automatic secret scrubbing.
 - **2 workflow Prompts:** Use kubik_race_and_recommend (with runtime autocompletion) to compare Providers and recommend a Routing Policy, or kubik_debug_in_session (with Provider autocompletion) to iterate under /tmp/... and close cleanly.
@@ -984,6 +1022,7 @@ In Remote mode (HTTP API, SDK remote, MCP), stateless BYOK covers Sessions only.
 ## Telemetry redaction & bundle security
 
 - **Sentry BYOK & ownerSecret scrubbing:** Frontend beforeSend/beforeBreadcrumb (src/lib/sentry.ts) and Convex server Envelopes (convex/providers/sentry.ts) strip kbk_*, dtn_*, bl_*, ibk_*, bxd_*, lx_*, tk_*, Authorization: Bearer headers, BYOK keys, and ownerSecret values while preserving safe metadata tags.
+- **Session env & secrets zero-persistence:** Sessions and Session Commands accept caller-supplied env and secrets maps (ADR-0012). Convex persists only envNames, secretNames and an internal envHash (SHA-256 of the canonical payload, stripped from every public response); no table, _scheduled_functions entry, sessionLogs row, HTTP response, or Sentry event ever stores a raw secret value. Values live in memory for one action call and inside the guest under /tmp/.kubik (0700 directory, 0600 files), and scheduled poll ticks recover them from the guest at tick time for stream redaction. Validation rejects reserved names (LD_PRELOAD, BASH_ENV, ENV, IFS, DYLD_*, KUBIK_* and others), NUL bytes, env/secrets key overlap, and payloads above 64 variables or 65,536 UTF-8 bytes, with 400 bad_request messages that name only the variable, never a value. The CLI reads secret values from the process environment via --secret-env KEY, never from argv or shell history.
 - **HTTP & CSP headers:** vercel.json sets frozen-lockfile installs, Strict-Transport-Security, X-Content-Type-Options: nosniff, Referrer-Policy, and Content-Security-Policy, whose frame-ancestors allows embedding only from https://app.merryshipmas.com. The same origin is allowed in script-src and connect-src for the Merry Shipmas user counter (u.js), which reads only its own ms_uid_v1 storage key (localStorage, falling back to sessionStorage, then memory) and sends the random visitor id stored there, the project slug kubik, channel web, tester_tag when the page URL has ?tester_tag=, and role when the tag sets data-role. It sends with navigator.sendBeacon, falling back to a POST fetch with credentials: include; the browser adds its usual User-Agent and Origin headers, and Merry Shipmas's server sees the request's source IP. Because u.js runs on the kubik.my.id origin it could read kubik_owner_secret and session BYOK keys; that risk is accepted in ADR 0006.
 
 ## Environment variables

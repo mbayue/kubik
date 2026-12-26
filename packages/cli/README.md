@@ -120,20 +120,20 @@ Flags: `--providers` (2 to 4, repeatable or comma-separated), `--size`, `--runti
 
 Stateful **Sessions** backed by a single **Sandbox Lease** across commands, file transfers, and **Preview URLs** until closed, killed, or reaped on TTL expiry.
 
-| Subcommand                                      | Purpose                                                                                                                                                           |
-| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `create`                                        | Create a **Session** (`--provider`, `--policy`, `--size`, `--image`, `--require`, `--ttl`, `--visibility`, `--idempotency-key`, `--no-wait`, `--wait-timeout-ms`) |
-| `list`                                          | List **Sessions** (`--status`, `--limit`)                                                                                                                         |
-| `get <sessionId>`                               | **Session** details (provider, status, size, image, TTL, cost, leases)                                                                                            |
-| `exec <sessionId> <command...>`                 | Foreground **Session Command** (`--cwd`, `--timeout-seconds`); exits with the command's exit code                                                                 |
-| `start <sessionId> <command...>`                | Detached **Session Command** (`--cwd`, `--idempotency-key`)                                                                                                       |
-| `cmd <get\|wait\|kill> <sessionId> <commandId>` | Inspect, stream, or cancel a detached **Session Command** (`--wait-timeout-ms` on `wait`)                                                                         |
-| `preview <sessionId> <port>`                    | **Preview URL** for a listening port (`--access auto\|public\|signed`, `--ttl`)                                                                                   |
-| `read <sessionId> <path>`                       | Read a file (`--out <localPath>`, `--max-bytes <n>`)                                                                                                              |
-| `write <sessionId> <path>`                      | Write a file (`--in <localPath>` or piped stdin, up to 25 MiB)                                                                                                    |
-| `renew <sessionId>`                             | Extend TTL (`--ttl <seconds>`, required)                                                                                                                          |
-| `close <sessionId>`                             | Clean close and teardown                                                                                                                                          |
-| `kill <sessionId>`                              | Force-kill                                                                                                                                                        |
+| Subcommand                                      | Purpose                                                                                                                                                                                                |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `create`                                        | Create a **Session** (`--provider`, `--policy`, `--size`, `--image`, `--require`, `--ttl`, `--visibility`, `--idempotency-key`, `--env KEY=VAL`, `--secret-env KEY`, `--no-wait`, `--wait-timeout-ms`) |
+| `list`                                          | List **Sessions** (`--status`, `--limit`)                                                                                                                                                              |
+| `get <sessionId>`                               | **Session** details (provider, status, size, image, TTL, cost, leases, `envNames`, `secretNames`)                                                                                                      |
+| `exec <sessionId> <command...>`                 | Foreground **Session Command** (`--cwd`, `--timeout-seconds`, `--env KEY=VAL`, `--secret-env KEY`); exits with the command's exit code                                                                 |
+| `start <sessionId> <command...>`                | Detached **Session Command** (`--cwd`, `--idempotency-key`, `--env KEY=VAL`, `--secret-env KEY`)                                                                                                       |
+| `cmd <get\|wait\|kill> <sessionId> <commandId>` | Inspect, stream, or cancel a detached **Session Command** (`--wait-timeout-ms` on `wait`)                                                                                                              |
+| `preview <sessionId> <port>`                    | **Preview URL** for a listening port (`--access auto\|public\|signed`, `--ttl`)                                                                                                                        |
+| `read <sessionId> <path>`                       | Read a file (`--out <localPath>`, `--max-bytes <n>`)                                                                                                                                                   |
+| `write <sessionId> <path>`                      | Write a file (`--in <localPath>` or piped stdin, up to 25 MiB)                                                                                                                                         |
+| `renew <sessionId>`                             | Extend TTL (`--ttl <seconds>`, required)                                                                                                                                                               |
+| `close <sessionId>`                             | Clean close and teardown                                                                                                                                                                               |
+| `kill <sessionId>`                              | Force-kill                                                                                                                                                                                             |
 
 ```bash
 # Create, work inside, and tear down a Session (operator key or KUBIK_BYOK_* credentials)
@@ -149,6 +149,17 @@ kubik session close "$SESSION_ID"
 `session preview` prints the raw HTTPS **Preview URL** intact on success (in human and `--json` mode) so signed links stay usable; every error path still redacts tokens. Treat signed URLs as credentials ([Preview URLs](https://kubik.my.id/docs/sessions)).
 
 > **Multi-process attach requires Remote mode:** `run get`/`run kill`, `race get`, and every `session` subcommand track state in the Kubik control plane, so Standalone mode fails them with `unsupported_in_standalone` and an actionable hint.
+
+### Session env & secrets flags
+
+`kubik session create`, `exec` and `start` accept repeatable `--env KEY=VAL` pairs for non-secret variables and `--secret-env KEY` for credentials. `--secret-env` reads the value from the process environment (`io.env[KEY]`), so secret values never appear in argv or shell history; passing `--secret-env KEY=VAL` is rejected with `bad_request` and a hint explaining the env-ref-only rule, and a missing `KEY` in the process environment fails with `bad_request` naming the missing variable. Secret values read via `--secret-env` are also appended to the CLI's redaction list for stream and error output. The same validation as the SDK applies: names must match `/^[A-Za-z_][A-Za-z0-9_]*$/`, reserved names (`LD_PRELOAD`, `BASH_ENV`, `ENV`, `IFS`, `DYLD_*`, `KUBIK_*` and others) are rejected, and the combined payload is capped at 64 variables and 64 KiB. Only variable names (`envNames`, `secretNames`) are persisted; values never are.
+
+```bash
+# Non-secret vars inline, secrets from the process environment
+export DB_PASSWORD='s3cret'
+kubik session create --env NODE_ENV=production --secret-env DB_PASSWORD --ttl 3600
+kubik session exec "$SESSION_ID" --env EXTRA=1 --secret-env DB_PASSWORD -- 'echo $NODE_ENV'
+```
 
 ---
 

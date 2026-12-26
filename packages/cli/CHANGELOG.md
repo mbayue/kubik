@@ -2,6 +2,12 @@
 
 All notable changes to `@kubik-dev/cli` (`kubik`) are documented in this file.
 
+## Unreleased
+
+### Added
+
+- **Session env & secrets flags:** `kubik session create`, `exec` and `start` accept repeatable `--env KEY=VAL` for non-secret variables and `--secret-env KEY`, which reads the secret value from the process environment so it never appears in argv or shell history. `--secret-env KEY=VAL` is rejected with `bad_request` and a hint; a missing `KEY` fails with `bad_request` naming the variable. Secret values are appended to the CLI redaction list. Shared validation with the SDK: name regex, reserved names, 64 variables / 64 KiB cap. See ADR-0012.
+
 ## 0.1.0 - 2026-12-26
 
 ### Added

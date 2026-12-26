@@ -162,6 +162,32 @@ const finished = await cmd.wait({
 console.log("Completed status:", finished.command.status);
 ```
 
+## Session env & secrets
+
+kubik.sessions.create(), session.exec() and session.startCommand() accept optional env and secrets records mapping variable names to string values, in both Remote and Standalone mode. Secret values are never persisted: SessionInfo and SessionCommandInfo expose only envNames and secretNames (sorted arrays), and an internal envHash on the server handles idempotency replay comparison. Values live in memory and inside the guest under /tmp/.kubik, and reconnecting clients recover them from the guest (recoverSecrets, default true) to keep redacting streamed output.
+
+**Inject env vars and secrets into a Session**
+
+```
+await using session = await kubik.sessions.create({
+  ttlSeconds: 3600,
+  env: { NODE_ENV: "production" },
+  secrets: { API_TOKEN: process.env.MY_API_TOKEN! },
+});
+
+// Per-command overrides on exec and startCommand
+const result = await session.exec("echo $NODE_ENV", {
+  env: { EXTRA: "1" },
+  secrets: { DB_PASSWORD: process.env.DB_PASSWORD! },
+});
+
+// Names only come back; values never do
+console.log(session.info.envNames, session.info.secretNames);
+```
+
+- **Validation:** Names must match /^[A-Za-z_][A-Za-z0-9_]*$/; reserved names (LD_PRELOAD, BASH_ENV, ENV, IFS, DYLD_*, KUBIK_* and others) are rejected; values must be NUL-free strings; env and secrets keys must not overlap; and the combined payload is capped at 64 variables and 65,536 UTF-8 bytes. Violations throw KubikError 400 bad_request naming only the variable, never a value. parseSessionEnvPayload, MAX_SESSION_ENV_VARS and MAX_SESSION_ENV_BYTES are exported for pre-checking.
+- **Idempotency:** Reusing an idempotencyKey with a different env or secrets payload throws 409 idempotency_conflict.
+
 ## Get a Session Preview URL
 
 On a ready Session, session.getPreviewUrl(port, options?) exposes a listening port in both Remote and Standalone mode. It returns a PreviewUrl with url, access, port and expiresAt (epoch milliseconds or null for the Session lifetime). Remote mode sends the owning API key and the Session handle's BYOK credentials when applicable.
@@ -180,7 +206,7 @@ Auto prefers signed access and uses public access on Boxd and Luxor. Use explici
 
 ## Machine-first CLI (kubik)
 
-The same Providers, Plans, Runs, Races, and Sessions are scriptable from any shell through @kubik-dev/cli (binary kubik), which is built for coding agents: --json prints exactly one object to stdout, streaming Runs emit JSON Lines (started, log, summary) while session cmd wait emits JSON Lines (log, summary), and every failure writes one closed error envelope to stderr. Remote and Standalone env vars match the SDK (KUBIK_API_KEY, KUBIK_BASE_URL, KUBIK_MODE, Provider keys) with explicit KUBIK_BYOK_* credentials for Remote BYOK, and secrets never come from argv.
+The same Providers, Plans, Runs, Races, and Sessions are scriptable from any shell through @kubik-dev/cli (binary kubik), which is built for coding agents: --json prints exactly one object to stdout, streaming Runs emit JSON Lines (started, log, summary) while session cmd wait emits JSON Lines (log, summary), and every failure writes one closed error envelope to stderr. Remote and Standalone env vars match the SDK (KUBIK_API_KEY, KUBIK_BASE_URL, KUBIK_MODE, Provider keys) with explicit KUBIK_BYOK_* credentials for Remote BYOK, and secrets never come from argv. kubik session create, exec and start accept repeatable --env KEY=VAL for non-secret variables and --secret-env KEY, which reads the secret value from the process environment so it never appears in argv or shell history.
 
 **Agent examples with --json**
 

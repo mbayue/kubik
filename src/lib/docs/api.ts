@@ -155,6 +155,10 @@ export function getApiDocPage(base: string): DocPage {
           },
           {
             kind: "paragraph",
+            text: "POST /v1/sessions, POST /v1/sessions/:id/exec and POST /v1/sessions/:id/commands also accept optional env and secrets objects mapping variable names to string values. Names must match /^[A-Za-z_][A-Za-z0-9_]*$/; reserved names (LD_PRELOAD, BASH_ENV, ENV, IFS, DYLD_*, KUBIK_* and others) are rejected; values must be NUL-free strings; env and secrets keys must not overlap; and the combined payload is capped at 64 variables and 65,536 UTF-8 bytes. Violations return 400 bad_request naming only the variable, never a value. Convex persists only envNames, secretNames and an internal envHash, so responses and logs never contain secret values. Reusing an Idempotency-Key with a different env or secrets payload returns 409 idempotency_conflict.",
+          },
+          {
+            kind: "paragraph",
             text: "POST /v1/plan takes the same inputs as a create and answers without creating anything. ok is true when the request can be placed. reason is ok, no_provider, budget_exceeded, size_unsupported, image_unsupported, capabilities_unsupported, ttl_unsupported (ttlSeconds above the Session maximum, where POST /v1/sessions clamps instead), byok_required (a Session request that needs BYOK headers, for example from a sessions:demo key) or all_in_cooldown, so a plan that fails reports the same reason the matching create would return as a 422 where one exists. A runs-only key planning a Session gets 403 forbidden, like POST /v1/sessions. placement is the Provider that would take the request, fallbacks are the next candidates in order, and walk lists every Provider with verdict eligible or skipped plus the skip reason (unconfigured, budget_exceeded, byok_required, size_unsupported, image_unsupported, capabilities_unsupported, cooldown, not_pinned, not_in_race, not_in_chain). For kind race, pass providers (2 to 4 distinct IDs); the plan is placeable only when every lane is.",
           },
         ],
@@ -171,9 +175,9 @@ export function getApiDocPage(base: string): DocPage {
                 path: "/v1/sessions",
                 scope: "sessions (or sessions:demo + BYOK)",
                 summary:
-                  "Provision and wait for a stateful Session sandbox, tracking TTL lease and initial state. An optional size and an optional Custom Image (image) are fixed for the Session's whole life, and an optional require lists capabilities every routed Provider must offer.",
+                  "Provision and wait for a stateful Session sandbox, tracking TTL lease and initial state. An optional size and an optional Custom Image (image) are fixed for the Session's whole life, and an optional require lists capabilities every routed Provider must offer. Optional env and secrets maps inject environment variables; only their names (envNames, secretNames) are persisted.",
                 notes:
-                  "Header: Idempotency-Key? · Body: { provider?, policy?, size?, image?, require?, ttlSeconds?, visibility? }",
+                  "Header: Idempotency-Key? · Body: { provider?, policy?, size?, image?, require?, ttlSeconds?, visibility?, env?, secrets? } · env/secrets: max 64 vars and 64 KiB combined, reserved names rejected, values never persisted (see ADR-0012)",
               },
               {
                 method: "GET",
@@ -225,17 +229,18 @@ export function getApiDocPage(base: string): DocPage {
                 path: "/v1/sessions/:id/exec",
                 scope: "sessions | sessions:demo",
                 summary:
-                  "Run a synchronous foreground command bounded to <= 300s inside the Session.",
-                notes: "Body: { command, runtime?, cwd?, timeoutSeconds? }",
+                  "Run a synchronous foreground command bounded to <= 300s inside the Session. Optional per-command env and secrets apply to this command only.",
+                notes:
+                  "Body: { command, runtime?, cwd?, timeoutSeconds?, env?, secrets? } · Same env/secrets validation as Session create",
               },
               {
                 method: "POST",
                 path: "/v1/sessions/:id/commands",
                 scope: "sessions | sessions:demo",
                 summary:
-                  "Start a detached Session Command (max 4 concurrent active commands per Session).",
+                  "Start a detached Session Command (max 4 concurrent active commands per Session). Optional per-command env and secrets apply to this command only; detached secrets are recovered from the guest at poll time for redaction.",
                 notes:
-                  "Header: Idempotency-Key? · Body: { command, runtime?, cwd? }",
+                  "Header: Idempotency-Key? · Body: { command, runtime?, cwd?, env?, secrets? } · Same env/secrets validation as Session create",
               },
               {
                 method: "GET",

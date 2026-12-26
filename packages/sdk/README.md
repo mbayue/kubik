@@ -180,6 +180,32 @@ console.log(
 );
 ```
 
+## Session env & secrets
+
+`kubik.sessions.create()`, `session.exec()` and `session.startCommand()` accept optional `env` and `secrets` records mapping variable names to string values, in both Remote and Standalone mode. Secret values are never persisted: `SessionInfo` and `SessionCommandInfo` expose only `envNames` and `secretNames` (sorted arrays), and the server keeps an internal `envHash` (SHA-256 of the canonical payload, stripped from every response) solely for idempotency replay comparison. Values live in memory for one call and inside the guest sandbox under `/tmp/.kubik` (`0700` directory, `0600` files), and reconnecting clients recover them from the guest (`recoverSecrets`, default `true`) to keep redacting streamed output.
+
+```ts
+await using session = await kubik.sessions.create({
+  ttlSeconds: 3600,
+  env: { NODE_ENV: "production" },
+  secrets: { API_TOKEN: process.env.MY_API_TOKEN! },
+});
+
+// Per-command overrides on exec and startCommand
+const result = await session.exec("echo $NODE_ENV", {
+  env: { EXTRA: "1" },
+  secrets: { DB_PASSWORD: process.env.DB_PASSWORD! },
+});
+
+// Names only come back; values never do
+console.log(session.info.envNames, session.info.secretNames);
+```
+
+- **Validation:** Names must match `/^[A-Za-z_][A-Za-z0-9_]*$/`. Reserved shell and loader names (`LD_PRELOAD`, `LD_LIBRARY_PATH`, `BASH_ENV`, `ENV`, `IFS`, `SHELLOPTS`, `PROMPT_COMMAND` and others, plus any `DYLD_*` or `KUBIK_*` prefix) are rejected. Values must be NUL-free strings, `env` and `secrets` keys must not overlap, and the combined payload is capped at 64 variables and 65,536 UTF-8 bytes (64 KiB). Violations throw `KubikError` `400 bad_request` naming only the offending variable, never a value. `parseSessionEnvPayload`, `MAX_SESSION_ENV_VARS` and `MAX_SESSION_ENV_BYTES` are exported for pre-checking.
+- **Command wrapping:** Every command sources `/tmp/.kubik/env.sh` when readable, then applies per-command exports in the same shell, so `$MY_TOKEN` references work naturally and positional parameters, `cwd` and exit codes are preserved.
+- **Idempotency:** Reusing an `idempotencyKey` with a different `env` or `secrets` payload throws `409 idempotency_conflict`.
+- **Guest lifecycle:** Session files are ephemeral with the sandbox; Session close or kill destroys them, so secrets never outlive their Session. If user code deletes `/tmp/.kubik`, recovery degrades gracefully to an empty list.
+
 ## Session Preview URLs
 
 Once a server is listening inside a ready Session, request its HTTPS Preview URL in Remote or Standalone mode.
