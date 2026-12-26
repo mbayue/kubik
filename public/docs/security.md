@@ -69,15 +69,39 @@ In Remote mode (HTTP API, SDK remote, MCP), stateless BYOK covers Sessions only.
 | KUBIK_DOCKER_ENABLED | Standalone or self-hosted Convex | Optional | Set to 1 or true to enable local Docker containers |
 | DOCKER_HOST | Standalone or self-hosted Convex | Optional | Override the Docker socket, named pipe or network endpoint after opt-in |
 | KUBIK_DOCKER_IMAGE | Standalone or self-hosted Convex | Optional | Override the runtime default image after opt-in |
-| DAILY_BUDGET_CAP_USD | Convex env | Optional | Overrides shared Runs USD cap (default 2.00) |
-| SESSION_DAILY_BUDGET_CAP_USD | Convex env | Optional | Overrides shared Sessions USD cap (default 5.00) |
+| DAILY_BUDGET_CAP_USD | Convex env | Optional | Overrides shared Runs USD cap (default 2.00; 0 disables the daily USD cap while keeping rate limits) |
+| SESSION_DAILY_BUDGET_CAP_USD | Convex env | Optional | Overrides shared Sessions USD cap (default 5.00; 0 disables both total and demo daily USD caps) |
 | SESSION_MAX_TTL_SECONDS | Convex env | Optional | Max session TTL clamp (default 14400, max 86400) |
 | MAX_ACTIVE_REAL_SESSIONS | Convex env | Optional | Concurrent shared real sessions limit (default 6, max 50; 1 slot reserved for operator and API-key Sessions) |
 | SENTRY_DSN / SENTRY_ENVIRONMENT | Convex env | Optional | Enables scrubbed Node action Envelope error reports |
 | NEBIUS_API_KEY / NEBIUS_MODEL_ID | Convex env | Optional | Run Explanations on Nebius Token Factory; Explain is hidden unless both are set. The key is redacted by exact value |
 | NEBIUS_FALLBACK_MODEL_ID | Convex env | Optional | Model for the one retry after a first-token stall (default: the same model) |
-| EXPLANATION_DAILY_BUDGET_CAP_USD | Convex env | Optional | Overrides the shared Run Explanations USD cap (default 2.00) |
+| EXPLANATION_DAILY_BUDGET_CAP_USD | Convex env | Optional | Overrides the shared Run Explanations USD cap (default 2.00; 0 disables the daily USD cap) |
 | RETENTION_DAYS | Convex env | Optional | Days to keep finished Runs, Races, Sessions and idempotency records (default 30, max 3650). 0 disables the daily prune |
+
+## One-command self-hosting (Docker Compose)
+
+Run Kubik on your own machine or private server with docker-compose.yml (open-source Convex backend + hardened non-root web console on 127.0.0.1:3000). Optional profiles add the Convex dashboard (--profile dashboard on 127.0.0.1:6791) and Streamable HTTP MCP server (--profile mcp on 127.0.0.1:3333). Copy .env.selfhost.example to .env.selfhost for unlimited daily budgets (DAILY_BUDGET_CAP_USD=0, SESSION_DAILY_BUDGET_CAP_USD=0, EXPLANATION_DAILY_BUDGET_CAP_USD=0) while keeping rate limits active.
+
+**Self-host with Docker Compose and bootstrap script**
+
+```
+# 1. Configure self-hosted env (defaults to 0 = unlimited USD caps)
+cp .env.selfhost.example .env.selfhost
+
+# 2. Start self-hosted Convex backend + Kubik web console
+docker compose up -d
+# Optional: include MCP server and Convex dashboard
+# docker compose --profile mcp --profile dashboard up -d
+# Optional (trusted private hosts only): opt in to Local Docker Provider
+# docker compose -f docker-compose.yml -f docker-compose.local-docker.yml up -d
+
+# 3. Generate the self-hosted admin key and paste it into .env.selfhost
+docker compose exec backend ./generate_admin_key.sh
+
+# 4. Sync allowlisted env vars via stdin, deploy Convex functions, and seed Providers
+bun run selfhost:bootstrap
+```
 
 ## Local development & deployment
 

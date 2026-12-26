@@ -253,13 +253,13 @@ export function getSecurityDocPage(): DocPage {
                 "DAILY_BUDGET_CAP_USD",
                 "Convex env",
                 "Optional",
-                "Overrides shared Runs USD cap (default 2.00)",
+                "Overrides shared Runs USD cap (default 2.00; 0 disables the daily USD cap while keeping rate limits)",
               ],
               [
                 "SESSION_DAILY_BUDGET_CAP_USD",
                 "Convex env",
                 "Optional",
-                "Overrides shared Sessions USD cap (default 5.00)",
+                "Overrides shared Sessions USD cap (default 5.00; 0 disables both total and demo daily USD caps)",
               ],
               [
                 "SESSION_MAX_TTL_SECONDS",
@@ -295,7 +295,7 @@ export function getSecurityDocPage(): DocPage {
                 "EXPLANATION_DAILY_BUDGET_CAP_USD",
                 "Convex env",
                 "Optional",
-                "Overrides the shared Run Explanations USD cap (default 2.00)",
+                "Overrides the shared Run Explanations USD cap (default 2.00; 0 disables the daily USD cap)",
               ],
               [
                 "RETENTION_DAYS",
@@ -304,6 +304,35 @@ export function getSecurityDocPage(): DocPage {
                 "Days to keep finished Runs, Races, Sessions and idempotency records (default 30, max 3650). 0 disables the daily prune",
               ],
             ],
+          },
+        ],
+      },
+      {
+        id: "self-hosting-compose",
+        title: "One-command self-hosting (Docker Compose)",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "Run Kubik on your own machine or private server with docker-compose.yml (open-source Convex backend + hardened non-root web console on 127.0.0.1:3000). Optional profiles add the Convex dashboard (--profile dashboard on 127.0.0.1:6791) and Streamable HTTP MCP server (--profile mcp on 127.0.0.1:3333). Copy .env.selfhost.example to .env.selfhost for unlimited daily budgets (DAILY_BUDGET_CAP_USD=0, SESSION_DAILY_BUDGET_CAP_USD=0, EXPLANATION_DAILY_BUDGET_CAP_USD=0) while keeping rate limits active.",
+          },
+          {
+            kind: "code",
+            title: "Self-host with Docker Compose and bootstrap script",
+            code: `# 1. Configure self-hosted env (defaults to 0 = unlimited USD caps)
+cp .env.selfhost.example .env.selfhost
+
+# 2. Start self-hosted Convex backend + Kubik web console
+docker compose up -d
+# Optional: include MCP server and Convex dashboard
+# docker compose --profile mcp --profile dashboard up -d
+# Optional (trusted private hosts only): opt in to Local Docker Provider
+# docker compose -f docker-compose.yml -f docker-compose.local-docker.yml up -d
+
+# 3. Generate the self-hosted admin key and paste it into .env.selfhost
+docker compose exec backend ./generate_admin_key.sh
+
+# 4. Sync allowlisted env vars via stdin, deploy Convex functions, and seed Providers
+bun run selfhost:bootstrap`,
           },
         ],
       },
