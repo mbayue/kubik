@@ -142,6 +142,12 @@ export {
 } from "./providers/catalog.js";
 export type { ProviderEnv } from "./providers/env.js";
 export {
+  createStreamRedactor,
+  stripAnsiSequences,
+  type StreamRedactor,
+  type StreamRedactorOptions,
+} from "./providers/streamRedactor.js";
+export {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
   IMAGE_SESSION_CREATE_DEADLINE_MS,

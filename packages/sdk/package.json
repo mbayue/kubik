@@ -65,6 +65,10 @@
       "types": "./dist/providers/archive.d.ts",
       "default": "./dist/providers/archive.js"
     },
+    "./providers/streamRedactor": {
+      "types": "./dist/providers/streamRedactor.d.ts",
+      "default": "./dist/providers/streamRedactor.js"
+    },
     "./providers/utf8": {
       "types": "./dist/providers/utf8.d.ts",
       "default": "./dist/providers/utf8.js"
