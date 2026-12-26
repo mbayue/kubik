@@ -10,14 +10,13 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import {
+  canAffordSessionBudget,
   clampSessionTtlSeconds,
   enforceSessionBudget,
   enforceSessionRealGuardrails,
-  getUtcDayKey,
   HARD_SESSION_MAX_TTL_SECONDS,
   isRealProvider,
   MAX_CONCURRENT_SESSION_COMMANDS,
-  readSessionBudgetTrippedInQuery,
   recordRealSessionSpend,
   SESSION_DEFAULT_TTL_SECONDS,
   sessionRateScopeKey,
@@ -507,21 +506,33 @@ async function planAndCreateSessionInternal(
   }
 
   if (!args.isByok) {
-    // A tripped cloud ledger can still leave a local route in the chain.
-    const local = candidates.filter((c) => !isRealProvider(c.providerId));
-    if (
-      local.length &&
-      local.length < candidates.length &&
-      (await readSessionBudgetTrippedInQuery(ctx, getUtcDayKey(now)))
-    ) {
-      candidates = local;
-    }
     const isDemoUi = args.source === "ui" && !args.apiKeyId;
     const scopeKey = sessionRateScopeKey({
       apiKeyId: args.apiKeyId,
       isDemoUi,
       ownerId: args.ownerId,
     });
+    // A tripped or nearly exhausted cloud ledger can still leave a local route in the chain.
+    const local = candidates.filter((c) => !isRealProvider(c.providerId));
+    if (local.length > 0 && local.length < candidates.length) {
+      const cloudHourlyUsd = Math.max(
+        ...candidates
+          .filter((c) => isRealProvider(c.providerId))
+          .map(
+            ({ providerId }) =>
+              resolveProviderSizeEntry({ providerId }, args.size)?.hourlyUsd ??
+              0,
+          ),
+      );
+      const cloudBudgetFits = await canAffordSessionBudget(ctx, {
+        now,
+        isDemoUi,
+        estimatedCostUsd: worstCaseSessionCostUsd(cloudHourlyUsd, ttlSeconds),
+      });
+      if (!cloudBudgetFits) {
+        candidates = local;
+      }
+    }
     const maxHourlyUsd = Math.max(
       ...candidates.map(
         ({ providerId }) =>

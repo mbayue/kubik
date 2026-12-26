@@ -684,6 +684,42 @@ export async function readSessionBudgetTrippedInQuery(
   return doc.tripped || doc.spentUsd >= doc.capUsd;
 }
 
+export async function canAffordSessionBudget(
+  ctx: QueryCtx,
+  args: {
+    now: number;
+    estimatedCostUsd: number;
+    isDemoUi?: boolean;
+  },
+): Promise<boolean> {
+  const dayKey = getUtcDayKey(args.now);
+  const ledger = await ctx.db
+    .query("sessionBudgetLedger")
+    .withIndex("by_dayKey", (q) => q.eq("dayKey", dayKey))
+    .first();
+  const configuredCapUsd = getSessionDailyBudgetCapUsd();
+  const capUsd = Math.min(configuredCapUsd, ledger?.capUsd ?? configuredCapUsd);
+  const spentUsd = ledger?.spentUsd ?? 0;
+  if (
+    ledger?.tripped ||
+    spentUsd >= capUsd ||
+    spentUsd + args.estimatedCostUsd > capUsd
+  ) {
+    return false;
+  }
+  if (args.isDemoUi) {
+    const demoCapUsd = getDemoSessionDailyBudgetCapUsd();
+    const demoSpentUsd = ledger?.demoSpentUsd ?? 0;
+    if (
+      demoSpentUsd >= demoCapUsd ||
+      demoSpentUsd + args.estimatedCostUsd > demoCapUsd
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export async function countActiveRealSessions(
   ctx: MutationCtx,
   excludeSessionId?: Id<"sessions">,

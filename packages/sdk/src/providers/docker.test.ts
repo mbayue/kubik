@@ -474,7 +474,10 @@ describe("Docker Session commands and transfers", () => {
     });
     expect(calls[1].body).toEqual({ Detach: false, Tty: false });
     expect(scripts[0]).toContain("setsid --wait");
-    expect(scripts[0]).toContain("else\n  setsid sh -c");
+    expect(scripts[0]).toContain("elif command -v setsid >/dev/null 2>&1;");
+    expect(scripts[0]).toContain("( setsid sh -c");
+    expect(scripts[0]).toContain("else\n  sh -c");
+    expect(scripts[0]).toContain("if command -v bash >/dev/null 2>&1;");
     expect(onStdout).toHaveBeenCalledWith("hi");
     expect(onStderr).toHaveBeenCalledWith("oops");
   });
@@ -611,6 +614,90 @@ describe("Docker Session commands and transfers", () => {
       out: script.includes("wc -c") ? "1" : "AP8=",
     })).connect();
     await expect(growing.readFile("/tmp/test", 1)).rejects.toMatchObject({
+      status: 413,
+    });
+  });
+
+  it("validates unix socket paths, upgrades tcp TLS, caps demux bytes, classifies pull errors, and preserves original errors on cleanup failure", async () => {
+    expect(() => parseDockerHost("unix:///")).toThrow(/Invalid Docker host/);
+    expect(() => parseDockerHost("unix:///var/run/a\nb.sock")).toThrow(
+      /Invalid Docker host/,
+    );
+    expect(parseDockerHost("tcp://127.0.0.1", "linux", true)).toEqual({
+      protocol: "https:",
+      hostname: "127.0.0.1",
+      port: 2376,
+    });
+
+    await expect(
+      demuxDockerStream(frame(1, "1234567890"), { maxBytes: 5 }),
+    ).rejects.toMatchObject({
+      failureClass: "infra",
+      message: "Oversized Docker stream output",
+    });
+
+    // Image named with "cpu" failing with manifest unknown must stay setup, not infra.
+    const cpuImageAdapter = createDockerAdapter(
+      {
+        transport: {
+          async request(req) {
+            if (req.path.startsWith("/images/") && req.method === "GET") {
+              return response(404, "no such image");
+            }
+            if (req.path.startsWith("/images/create")) {
+              return response(
+                200,
+                '{"status":"Pulling"}\n{"errorDetail":{"message":"manifest unknown: org/cpu-app:bad"}}\n',
+              );
+            }
+            return response(500, "unexpected");
+          },
+        },
+      },
+      { KUBIK_DOCKER_ENABLED: "1" },
+    );
+    await expect(
+      cpuImageAdapter.createSessionSandbox!({
+        sessionId: "sess-cpu-img",
+        ttlSeconds: 600,
+        maxTtlSeconds: 3600,
+        attemptNumber: 1,
+        image: "org/cpu-app:bad",
+      }),
+    ).rejects.toMatchObject({ failureClass: "setup", status: 422 });
+
+    // Docker Hub HTTP-200 JSON pull stream rate limit must classify as infra.
+    const rateLimitedAdapter = createDockerAdapter(
+      {
+        transport: {
+          async request(req) {
+            if (req.path.startsWith("/images/") && req.method === "GET") {
+              return response(404, "no such image");
+            }
+            return response(
+              200,
+              '{"error":"toomanyrequests: You have reached your pull rate limit"}\n',
+            );
+          },
+        },
+      },
+      { KUBIK_DOCKER_ENABLED: "1" },
+    );
+    await expect(
+      rateLimitedAdapter.create({
+        runId: "run-rl",
+        attemptNumber: 1,
+        timeoutSeconds: 30,
+      }),
+    ).rejects.toMatchObject({ failureClass: "infra" });
+
+    // Cleanup failure in finally must not mask original 413 error.
+    const masked = await engine((script) => {
+      if (script.includes("wc -c")) return { out: "100" };
+      if (script.includes("rm -f")) return { code: 1 };
+      return {};
+    }).connect();
+    await expect(masked.downloadArchive("/tmp/dir", 10)).rejects.toMatchObject({
       status: 413,
     });
   });

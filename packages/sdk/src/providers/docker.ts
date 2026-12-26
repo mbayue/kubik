@@ -53,6 +53,7 @@ type DockerEndpoint =
 export function parseDockerHost(
   host?: string,
   platform: string = process.platform,
+  tlsEnabled = false,
 ): DockerEndpoint {
   const value = host?.trim();
   if (!value) {
@@ -63,9 +64,23 @@ export function parseDockerHost(
           : "/var/run/docker.sock",
     };
   }
-  if (value.startsWith("unix:///"))
-    return { socketPath: value.slice("unix://".length) };
-  if (/^npipe:\/\/\/\/\.\/pipe\/[^/]+$/.test(value)) {
+  if (value.startsWith("unix://")) {
+    const socketPath = value.slice("unix://".length);
+    if (
+      !socketPath.startsWith("/") ||
+      socketPath.length < 2 ||
+      /[\0\r\n]/.test(socketPath)
+    ) {
+      throw new ProviderAdapterError(
+        "docker",
+        "setup",
+        "Invalid Docker host",
+        400,
+      );
+    }
+    return { socketPath };
+  }
+  if (/^npipe:\/\/\/\/\.\/pipe\/[^/\0\r\n]+$/.test(value)) {
     return { socketPath: value.slice("npipe://".length).replaceAll("/", "\\") };
   }
   let url: URL | undefined;
@@ -91,12 +106,20 @@ export function parseDockerHost(
       400,
     );
   }
-  const secure = url.protocol === "https:";
+  const secure =
+    url.protocol === "https:" || (url.protocol === "tcp:" && tlsEnabled);
   return {
     protocol: secure ? "https:" : "http:",
     hostname: url.hostname.replace(/^\[|\]$/g, ""),
     port: Number(
-      url.port || (secure ? 443 : url.protocol === "tcp:" ? 2375 : 80),
+      url.port ||
+        (url.protocol === "https:"
+          ? 443
+          : url.protocol === "tcp:"
+            ? secure
+              ? 2376
+              : 2375
+            : 80),
     ),
   };
 }
@@ -149,7 +172,7 @@ async function bounded<T>(
   ms: number,
   parent: AbortSignal | undefined,
   work: (signal: AbortSignal) => Promise<T>,
-  command = false,
+  mode: "infra" | "command" = "infra",
 ): Promise<T> {
   const controller = new AbortController();
   const { signal } = controller;
@@ -168,10 +191,13 @@ async function bounded<T>(
         },
       );
     });
-    return await Promise.race([work(signal), cancelled]);
+    const pending = work(signal);
+    // Prevent an unhandled rejection if `cancelled` settles before `work` rejects.
+    pending.catch(() => {});
+    return await Promise.race([pending, cancelled]);
   } catch (error) {
     if (signal.aborted) {
-      if (command)
+      if (mode === "command")
         throw new ProviderAdapterError(
           "docker",
           "command",
@@ -194,11 +220,18 @@ function chunks(body: DockerBody) {
   return body instanceof Uint8Array ? [body] : body;
 }
 
+/** Upper bound on accumulated Docker exec stream bytes (comfortably holds 25 MiB base64 transfers). */
+export const MAX_DOCKER_STREAM_BYTES = 40 * 1024 * 1024;
+const MAX_PULL_PROGRESS_LINE_BYTES = 1024 * 1024;
+
 /** Decode non-TTY Docker frames without assuming that packets, frames or UTF-8 characters align. */
 export async function demuxDockerStream(
   body: DockerBody,
-  opts: Pick<SessionExecOptions, "onStdout" | "onStderr"> = {},
+  opts: Pick<SessionExecOptions, "onStdout" | "onStderr"> & {
+    maxBytes?: number;
+  } = {},
 ): Promise<{ stdout: string; stderr: string }> {
+  const maxBytes = opts.maxBytes ?? MAX_DOCKER_STREAM_BYTES;
   const header = new Uint8Array(8);
   const decoders = {
     stdout: new TextDecoder("utf-8", { ignoreBOM: true }),
@@ -208,6 +241,7 @@ export async function demuxDockerStream(
   let stream: keyof typeof result = "stdout";
   let used = 0;
   let remaining = 0;
+  let totalBytes = 0;
   function emit(key: keyof typeof result, text: string) {
     if (!text) return;
     result[key] += text;
@@ -233,8 +267,15 @@ export async function demuxDockerStream(
         stream = header[0] === 1 ? "stdout" : "stderr";
         remaining = new DataView(header.buffer).getUint32(4);
         used = 0;
+        if (remaining > maxBytes - totalBytes) {
+          throw infra("Oversized Docker stream output");
+        }
       }
       const size = Math.min(remaining, chunk.length - offset);
+      totalBytes += size;
+      if (totalBytes > maxBytes) {
+        throw infra("Oversized Docker stream output");
+      }
       emit(
         stream,
         decoders[stream].decode(chunk.subarray(offset, offset + size), {
@@ -262,16 +303,39 @@ async function readText(body: DockerBody): Promise<string> {
   return text + decoder.decode();
 }
 
-function engineError(status: number, message: string) {
-  const resource =
-    /quota|capacity|resource|memory|cpu|no space|timeout|timed out|connection (refused|reset)|too many requests|network is unreachable|dial tcp|service unavailable|internal server error/i.test(
+type EngineErrorContext = "image" | "create" | "runtime";
+
+function engineError(
+  status: number,
+  message: string,
+  context: EngineErrorContext = "runtime",
+) {
+  const rateLimit = /toomanyrequests|too many requests|rate\s*limit/i.test(
+    message,
+  );
+  if (rateLimit || status === 429) {
+    return infra("Docker registry or Engine rate limited", status);
+  }
+  const imageRejected =
+    /manifest unknown|manifest.*not found|no matching manifest|invalid reference|pull access denied|unauthorized|no such image|repository does not exist/i.test(
       message,
     );
-  const image =
-    /manifest unknown|manifest.*not found|no matching manifest|invalid reference|pull access denied|unauthorized|no such image/i.test(
+  if (imageRejected) {
+    return new ProviderAdapterError(
+      "docker",
+      "setup",
+      "Docker rejected the image or container configuration",
+      status,
+    );
+  }
+  const resourceOrTransient =
+    /quota|capacity|resource|memory|cpu|no space|timeout|timed out|connection (refused|reset)|network is unreachable|dial tcp|service unavailable|internal server error/i.test(
       message,
     );
-  if (!resource && (image || [400, 401, 403, 404, 422].includes(status))) {
+  if (context === "runtime" && status === 404) {
+    return infra("Docker container is no longer available", 404);
+  }
+  if (!resourceOrTransient && [400, 401, 403, 404, 422].includes(status)) {
     return new ProviderAdapterError(
       "docker",
       "setup",
@@ -285,23 +349,24 @@ function engineError(status: number, message: string) {
 function request(
   transport: DockerTransport,
   req: DockerRequest,
+  opts?: { allowMissing?: false; context?: EngineErrorContext },
 ): Promise<DockerBody>;
 function request(
   transport: DockerTransport,
   req: DockerRequest,
-  allowMissing: true,
+  opts: { allowMissing: true; context?: EngineErrorContext },
 ): Promise<DockerBody | null>;
 async function request(
   transport: DockerTransport,
   req: DockerRequest,
-  allowMissing = false,
+  opts: { allowMissing?: boolean; context?: EngineErrorContext } = {},
 ) {
   req.signal.throwIfAborted();
   const { status, body } = await transport.request(req);
   if (status >= 200 && status < 300) return body;
   const text = await readText(body);
-  if (allowMissing && status === 404) return null;
-  throw engineError(status, text);
+  if (opts.allowMissing && status === 404) return null;
+  throw engineError(status, text, opts.context ?? "runtime");
 }
 
 async function ensureImage(
@@ -313,26 +378,54 @@ async function ensureImage(
   const found = await request(
     transport,
     { method: "GET", path: `/images/${ref}/json`, signal },
-    true,
+    { allowMissing: true, context: "image" },
   );
   if (found !== null) {
     await readText(found);
     return;
   }
-  const pull = await request(transport, {
-    method: "POST",
-    path: `/images/create?fromImage=${ref}`,
-    signal,
-  });
-  // Docker can report a failed pull in a progress record after HTTP 200.
-  const progress = await readText(pull);
-  for (const line of progress.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    const event = JSON.parse(line);
+  const pull = await request(
+    transport,
+    {
+      method: "POST",
+      path: `/images/create?fromImage=${ref}`,
+      signal,
+    },
+    { context: "image" },
+  );
+  // Docker can report a failed pull in a JSON-lines record after HTTP 200.
+  // Stream line by line so multi-layer pulls never hit a whole-response buffer cap.
+  const decoder = new TextDecoder();
+  let lineBuffer = "";
+  function inspectLine(raw: string) {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const event = JSON.parse(trimmed) as {
+      error?: string;
+      errorDetail?: { message?: string };
+    };
     if (event.error || event.errorDetail) {
-      throw engineError(422, event.errorDetail?.message ?? event.error);
+      throw engineError(
+        422,
+        String(event.errorDetail?.message ?? event.error ?? "Pull failed"),
+        "image",
+      );
     }
   }
+  for await (const chunk of chunks(pull)) {
+    lineBuffer += decoder.decode(chunk, { stream: true });
+    let newlineIndex = lineBuffer.indexOf("\n");
+    while (newlineIndex !== -1) {
+      inspectLine(lineBuffer.slice(0, newlineIndex));
+      lineBuffer = lineBuffer.slice(newlineIndex + 1);
+      newlineIndex = lineBuffer.indexOf("\n");
+    }
+    if (lineBuffer.length > MAX_PULL_PROGRESS_LINE_BYTES) {
+      throw infra("Oversized Docker image pull event");
+    }
+  }
+  lineBuffer += decoder.decode();
+  inspectLine(lineBuffer);
 }
 
 function requiredId(text: string): string {
@@ -351,7 +444,7 @@ async function remove(transport: DockerTransport, id: string) {
         path: `/containers/${encodeURIComponent(id)}?force=true&v=true`,
         signal,
       },
-      true,
+      { allowMissing: true },
     );
     if (body) await readText(body);
   });
@@ -458,18 +551,17 @@ function sessionHandle(
     nativeId: id,
     async exec(command, opts) {
       const file = `/tmp/.kubik-pgid-${crypto.randomUUID()}`;
-      const wrapped = wrapWithProcessGroup(
-        `exec bash -c ${shellQuote(command)}`,
-        file,
-        // Non-TTY sh forks a child without job control and waits to remove the PID file.
-        true,
-      );
+      // Use bash when available (preserving bashisms and leader PID via exec),
+      // and fall back to POSIX sh so custom-image tool checks run cleanly on
+      // images missing bash instead of exiting 127 early.
+      const shellCommand = `if command -v bash >/dev/null 2>&1; then exec bash -c ${shellQuote(command)}; else eval ${shellQuote(command)}; fi`;
+      const wrapped = wrapWithProcessGroup(shellCommand, file, true);
       try {
         return await bounded(
           opts.timeoutSeconds * 1000,
           opts.signal,
           (signal) => execute(wrapped, opts, signal),
-          true,
+          "command",
         );
       } catch (error) {
         await guest(killGroupScript(file), 5).catch(() => {});
@@ -511,12 +603,15 @@ export function createDockerAdapter(
       );
     }
     if (options.transport) return options.transport;
+    const hasTls = Boolean(options.tlsCa || options.tlsCert || options.tlsKey);
     const endpoint = options.socketPath
       ? { socketPath: options.socketPath }
       : parseDockerHost(
           options.host ??
             creds?.dockerHost ??
             (creds?.byokOnly ? undefined : env.DOCKER_HOST),
+          process.platform,
+          hasTls,
         );
     return nodeTransport(endpoint, options);
   }
@@ -529,8 +624,8 @@ export function createDockerAdapter(
     const session = "sessionId" in spec;
     const image =
       (session && spec.image) ||
-      options.defaultImage ||
-      creds?.dockerDefaultImage ||
+      options.defaultImage?.trim() ||
+      creds?.dockerDefaultImage?.trim() ||
       (!creds?.byokOnly && env.KUBIK_DOCKER_IMAGE?.trim()) ||
       images[session ? "bash" : (spec.runtime ?? "bash")];
     const nonce = crypto.randomUUID();
@@ -546,40 +641,44 @@ export function createDockerAdapter(
           await ensureImage(transport, image, signal);
           signal.throwIfAborted();
           creating = true;
-          const body = await request(transport, {
-            method: "POST",
-            path: "/containers/create",
-            signal,
-            body: {
-              Image: image,
-              Entrypoint: [""],
-              WorkingDir: "/workspace",
-              Cmd: [
-                "sh",
-                "-c",
-                "mkdir -p /workspace && while :; do sleep 3600; done",
-              ],
-              Labels: {
-                "kubik.managed": "true",
-                "kubik.create-nonce": nonce,
-                ...(session
-                  ? { "kubik.session-id": spec.sessionId }
-                  : { "kubik.run-id": spec.runId }),
-              },
-              HostConfig: {
-                CapDrop: ["ALL"],
-                SecurityOpt: ["no-new-privileges:true"],
-                PidsLimit: 256,
-                Binds: [],
-                NanoCpus: size.vcpu * 1e9,
-                Memory: memory,
-                MemorySwap: memory,
-                ...(options.networkMode
-                  ? { NetworkMode: options.networkMode }
-                  : {}),
+          const body = await request(
+            transport,
+            {
+              method: "POST",
+              path: "/containers/create",
+              signal,
+              body: {
+                Image: image,
+                Entrypoint: [""],
+                WorkingDir: "/workspace",
+                Cmd: [
+                  "sh",
+                  "-c",
+                  "mkdir -p /workspace && while :; do sleep 3600; done",
+                ],
+                Labels: {
+                  "kubik.managed": "true",
+                  "kubik.create-nonce": nonce,
+                  ...(session
+                    ? { "kubik.session-id": spec.sessionId }
+                    : { "kubik.run-id": spec.runId }),
+                },
+                HostConfig: {
+                  CapDrop: ["ALL"],
+                  SecurityOpt: ["no-new-privileges:true"],
+                  PidsLimit: 256,
+                  Binds: [],
+                  NanoCpus: size.vcpu * 1e9,
+                  Memory: memory,
+                  MemorySwap: memory,
+                  ...(options.networkMode
+                    ? { NetworkMode: options.networkMode }
+                    : {}),
+                },
               },
             },
-          });
+            { context: "create" },
+          );
           id = requiredId(await readText(body));
           // A transport can resolve even after the nonce sweep has finished.
           if (signal.aborted) {

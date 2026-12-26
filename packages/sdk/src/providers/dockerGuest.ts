@@ -36,18 +36,24 @@ function probeFailure() {
 
 export function killGroupScript(file: string): string {
   const quoted = shellQuote(file);
-  // Bash accepts negative process group IDs after -- even on dash-based images.
-  return `bash -c ${shellQuote(`for i in {1..10}; do
+  return `i=0
+while [ "$i" -lt 10 ]; do
   [ -s ${quoted} ] && break
+  i=$((i + 1))
   sleep 0.05
 done
 pid=$(cat ${quoted} 2>/dev/null || true)
-if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && (( pid > 1 )); then
-  kill -TERM -- -"$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
-  sleep 0.2
-  kill -KILL -- -"$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
-fi
-rm -f -- ${quoted}`)}`;
+case "$pid" in
+  ''|*[!0-9]*) ;;
+  *)
+    if [ "$pid" -gt 1 ]; then
+      kill -TERM -- -"$pid" 2>/dev/null || kill -TERM -"$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+      sleep 0.2
+      kill -KILL -- -"$pid" 2>/dev/null || kill -KILL -"$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+    fi
+    ;;
+esac
+rm -f -- ${quoted}`;
 }
 
 function logDir(ref: string) {
@@ -120,7 +126,7 @@ export function dockerGuestOperations(
     try {
       await guest(killGroupScript(`${dir}/pid`), 5);
     } finally {
-      await guest(buildDetachedLogCleanupCommand(dir));
+      await guest(buildDetachedLogCleanupCommand(dir)).catch(() => {});
     }
   }
 
@@ -229,7 +235,7 @@ else echo lost; fi`;
           60,
         );
       } finally {
-        await guest(`rm -f -- ${tmp}`);
+        await guest(`rm -f -- ${tmp}`).catch(() => {});
       }
     },
     async downloadArchive(dir, maxBytes) {
@@ -250,7 +256,7 @@ else echo lost; fi`;
         );
         return await download(tmp, limit, probe.stdout);
       } finally {
-        await guest(`rm -f -- ${tmp}`);
+        await guest(`rm -f -- ${tmp}`).catch(() => {});
       }
     },
   };

@@ -335,14 +335,19 @@ export function wrapWithProcessGroup(
   allowPlainSetsid = false,
 ): string {
   const file = shellQuote(pgidFile);
+  const runner = `sh -c 'echo $$ > "$1"; __kubik_cmd=$2; shift 2; eval "$__kubik_cmd"' _ "$__kubik_pgid_file" ${shellQuote(command)}`;
+  const busyboxBranch = allowPlainSetsid
+    ? `elif command -v setsid >/dev/null 2>&1; then\n  ( setsid ${runner} ); __kubik_status=$?\n`
+    : "";
   return `(
 __kubik_pgid_file=${file}
 if command -v setsid >/dev/null 2>&1 && setsid --wait true >/dev/null 2>&1; then
-  setsid --wait sh -c 'echo $$ > "$1"; __kubik_cmd=$2; shift 2; eval "$__kubik_cmd"' _ "$__kubik_pgid_file" ${shellQuote(command)}
-else
-  ${allowPlainSetsid ? "setsid " : ""}sh -c 'echo $$ > "$1"; __kubik_cmd=$2; shift 2; eval "$__kubik_cmd"' _ "$__kubik_pgid_file" ${shellQuote(command)}
+  setsid --wait ${runner}
+  __kubik_status=$?
+${busyboxBranch}else
+  ${runner}
+  __kubik_status=$?
 fi
-__kubik_status=$?
 rm -f "$__kubik_pgid_file"
 exit "$__kubik_status"
 )`;
