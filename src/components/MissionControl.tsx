@@ -896,10 +896,10 @@ export function MissionControl({
             {sessionBudgetStatus && (
               <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
                 Session spend today:{" "}
-                {formatUsd(sessionBudgetStatus.spentUsd, 4)}{" "}
+                {formatUsd(sessionBudgetStatus.spentUsd, 4)} /{" "}
                 {sessionBudgetStatus.capUsd === 0
-                  ? "(unlimited)"
-                  : `of ${formatUsd(sessionBudgetStatus.capUsd, 2)}`}
+                  ? "Unlimited"
+                  : formatUsd(sessionBudgetStatus.capUsd, 2)}
               </span>
             )}
             <div className="w-full sm:w-52">

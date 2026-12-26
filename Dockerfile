@@ -1,5 +1,7 @@
 # Multi-stage build for the Kubik web console (Vite SPA served by unprivileged nginx).
-FROM oven/bun:1.2.15-alpine AS builder
+FROM oven/bun:1.5.0-alpine AS builder
+
+RUN apk add --no-cache nodejs
 
 WORKDIR /app
 

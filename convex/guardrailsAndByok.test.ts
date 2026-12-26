@@ -915,7 +915,8 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
       }
     });
 
-    // Negative and non-numeric values fall back to safe positive defaults.
+    // Negative and non-numeric values fall back to safe positive defaults;
+    // sub-cent positive values clamp up to $0.01 instead of becoming unlimited.
     mutableEnv.DAILY_BUDGET_CAP_USD = "-5";
     mutableEnv.SESSION_DAILY_BUDGET_CAP_USD = "nope";
     mutableEnv.EXPLANATION_DAILY_BUDGET_CAP_USD = "-0.1";
@@ -926,6 +927,11 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
     expect(getExplanationDailyBudgetCapUsd()).toBe(
       DEFAULT_EXPLANATION_DAILY_BUDGET_CAP_USD,
     );
+    mutableEnv.DAILY_BUDGET_CAP_USD = "0.001";
+    expect(getDailyBudgetCapUsd()).toBe(0.01);
+    delete mutableEnv.DAILY_BUDGET_CAP_USD;
+    delete mutableEnv.SESSION_DAILY_BUDGET_CAP_USD;
+    delete mutableEnv.EXPLANATION_DAILY_BUDGET_CAP_USD;
 
     setProviderRegistryForTests(
       createRegistryWithMockDaytona({ daytonaConfigured: true }),
@@ -1011,6 +1017,37 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
         now,
       });
       expect(recordedExp.tripped).toBe(false);
+    });
+
+    // Switching caps back from 0 to a positive cap mid-day enforces existing spend immediately,
+    // and raising caps above existing spend unblocks immediately.
+    mutableEnv.DAILY_BUDGET_CAP_USD = "1.00";
+    mutableEnv.SESSION_DAILY_BUDGET_CAP_USD = "20.00";
+    mutableEnv.EXPLANATION_DAILY_BUDGET_CAP_USD = "10.00";
+    await expect(
+      t.mutation(api.runs.submitRun, {
+        command: "echo should-block",
+        runtime: "bash",
+        providerId: "daytona",
+        ownerSecret,
+      }),
+    ).rejects.toMatchObject({ data: { code: "budget_exceeded" } });
+    expect(
+      await t.query(api.guardrails.getSessionBudgetStatus, { dayKey }),
+    ).toMatchObject({
+      capUsd: 20,
+      tripped: false,
+    });
+    await t.run(async (ctx) => {
+      await expect(
+        enforceSessionBudget(ctx, { now, estimatedCostUsd: 2 }),
+      ).resolves.toBeUndefined();
+      await expect(
+        enforceExplanationGuardrails(ctx, {
+          ownerKey: "raised-cap-owner",
+          now,
+        }),
+      ).resolves.toBeUndefined();
     });
   });
 });
