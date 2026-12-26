@@ -140,6 +140,12 @@ assert.equal(
   "packages/cli/dist/index.js must begin with #!/usr/bin/env node",
 );
 
+const cliVersion = (
+  JSON.parse(fs.readFileSync(path.join(CLI_DIR, "package.json"), "utf8")) as {
+    version: string;
+  }
+).version;
+
 const npmCmd = "npm";
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kubik-cli-verify-"));
 
@@ -206,7 +212,7 @@ try {
 import assert from "node:assert/strict";
 const mod = await import("@kubik-dev/cli");
 assert.equal(typeof mod.runCli, "function");
-assert.equal(mod.CLI_VERSION, "0.1.0");
+assert.equal(mod.CLI_VERSION, ${JSON.stringify(cliVersion)});
 assert.equal(mod.CLI_NAME, "kubik");
 assert.equal(typeof mod.resolveCliConfig, "function");
 assert.equal(typeof mod.parseCliArgs, "function");
@@ -264,7 +270,7 @@ console.log("Clean-room CLI ESM OK");
     "Installed kubik --version",
   );
   assert.equal(version.status, 0, `kubik --version stderr: ${version.stderr}`);
-  assert.equal(version.stdout, "0.1.0");
+  assert.equal(version.stdout, cliVersion);
 
   const help = runInstalledCli(
     installedBin,

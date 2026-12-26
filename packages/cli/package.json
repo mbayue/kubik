@@ -1,6 +1,6 @@
 {
   "name": "@kubik-dev/cli",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Machine-first CLI for Kubik: multi-provider cloud sandbox routing, runs, races, and stateful sessions across Daytona, Blaxel, InstaBox, Boxd, and Luxor.",
   "license": "Apache-2.0",
   "type": "module",
@@ -50,7 +50,7 @@
     }
   },
   "dependencies": {
-    "@kubik-dev/sdk": "^0.7.0"
+    "@kubik-dev/sdk": "^0.8.0"
   },
   "peerDependencies": {
     "@blaxel/core": "^0.3.47",
