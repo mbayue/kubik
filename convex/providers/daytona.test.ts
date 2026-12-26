@@ -1,3 +1,4 @@
+import { wrapWithProcessGroup } from "@kubik-dev/sdk/providers/daytona";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { env } from "../_generated/server";
 import { estimateRunCostUsd, ProviderAdapterError } from "./adapter";
@@ -944,6 +945,7 @@ describe("Daytona process-group kill and orphan recovery (Ticket 02)", () => {
       expect(wrappedCommand.runAsync).toBe(true);
       expect(wrappedCommand.command).toContain("sleep 999");
       expect(wrappedCommand.command).toContain("setsid");
+      expect(wrappedCommand.command).toContain("shift 2; eval");
       expect(wrappedCommand.command).toContain("/tmp/.kubik-pgid-kubik-");
       expect(deleteSessionMock).toHaveBeenCalledTimes(1);
     } finally {
@@ -1237,5 +1239,18 @@ describe("Daytona process-group kill and orphan recovery (Ticket 02)", () => {
     expect((thrown as ProviderAdapterError).status).toBe(401);
     expect(listMock).toHaveBeenCalledTimes(1);
     expect(sleepMock).not.toHaveBeenCalled();
+  });
+
+  it("clears positional parameters in wrapWithProcessGroup before evaluating the user command", () => {
+    const wrapped = wrapWithProcessGroup(
+      'echo "[$#:$1:$2]"',
+      "/tmp/.kubik-pgid-test",
+    );
+    const shiftMatches = wrapped.match(
+      /sh -c 'echo \$\$ > "\$1"; __kubik_cmd=\$2; shift 2; eval "\$__kubik_cmd"'/g,
+    );
+    expect(shiftMatches).toHaveLength(2);
+    expect(wrapped).toContain("/tmp/.kubik-pgid-test");
+    expect(wrapped).toContain('echo "[$#:$1:$2]"');
   });
 });

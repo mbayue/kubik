@@ -568,6 +568,33 @@ describe("redactStreamText", () => {
     expect(redactStreamText(PLAIN_TEXT)).toBe(PLAIN_TEXT);
     expect(redactStreamText("")).toBe("");
   });
+
+  it("scrubs secrets buried inside OSC payloads and trailing ESC stubs", () => {
+    const oscTitle = "\x1b]0;kbk_abc123456\x07";
+    const oscHyperlink = "\x1b]8;;https://x/?token=kbk_abc123456\x07";
+    const oscExtra = "ok \x1b]0;workspace-Q7X2mZ9pLk4T\x07done";
+    const oscUnterminated = "ok \x1b]0;workspace-Q7X2mZ9pLk4T";
+
+    expect(redactStreamText(oscTitle)).not.toContain("kbk_abc123456");
+    expect(redactStreamText(oscHyperlink)).not.toContain("kbk_abc123456");
+    const extraOut = redactStreamText(oscExtra, {
+      extraSecrets: ["workspace-Q7X2mZ9pLk4T"],
+    });
+    expect(extraOut).toBe("ok done");
+    expect(extraOut).not.toContain("workspace-Q7X2mZ9pLk4T");
+
+    const stubOut = redactStreamText(oscUnterminated, {
+      extraSecrets: ["workspace-Q7X2mZ9pLk4T"],
+    });
+    expect(stubOut).toBe("ok ");
+    expect(stubOut).not.toContain("workspace-Q7X2mZ9pLk4T");
+
+    // Ordinary SGR colour text without any secret still passes through untouched.
+    const colored = "\x1b[32mhello\x1b[0m";
+    expect(
+      redactStreamText(colored, { extraSecrets: ["workspace-Q7X2mZ9pLk4T"] }),
+    ).toBe(colored);
+  });
 });
 
 describe("createStreamRedactor fail closed holdback", () => {
@@ -599,6 +626,39 @@ describe("createStreamRedactor fail closed holdback", () => {
   it("keeps short plain output intact under a small ceiling", () => {
     const text = "tiny log line\n".repeat(3);
     expect(stream(slices(text, [7, 20]), { maxHoldbackBytes: 32 })).toBe(text);
+  });
+
+  it("suppresses the trailing suffix of a split extraSecret after a fail-closed reset", () => {
+    const secret = "workspace-Q7X2mZ9pLk4T";
+    const redactor = createStreamRedactor({
+      extraSecrets: [secret],
+      maxHoldbackBytes: 16,
+    });
+    let out = redactor.push(`${"A".repeat(100)}workspace-Q7X2`);
+    out += redactor.push("mZ9pLk4T\nplain tail\n");
+    out += redactor.flush();
+
+    expect(out).toContain("[REDACTED]");
+    expect(out).not.toContain("workspace-Q7X2");
+    expect(out).not.toContain("mZ9pLk4T");
+    expect(out).toContain("\nplain tail\n");
+  });
+
+  it("suppresses split extraSecrets containing punctuation after a fail-closed reset", () => {
+    const secret = "my:secret$value99";
+    const redactor = createStreamRedactor({
+      extraSecrets: [secret],
+      maxHoldbackBytes: 12,
+    });
+    let out = redactor.push(`${"A".repeat(80)}my:sec`);
+    out += redactor.push("ret$value99 next\n");
+    out += redactor.flush();
+
+    expect(out).toContain("[REDACTED]");
+    expect(out).not.toContain("my:sec");
+    expect(out).not.toContain("ret$value99");
+    expect(out).not.toContain("$value99");
+    expect(out).toContain(" next\n");
   });
 });
 

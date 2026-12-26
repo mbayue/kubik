@@ -305,12 +305,14 @@ async function runCreate(ctx: CliCommandContext): Promise<number> {
   const interrupt = createInterruptState();
   let startedEmitted = false;
   let killPromise: Promise<unknown> | null = null;
+  let maxEmittedSeq = 0;
 
   /**
    * Cross-chunk redaction per stream: a secret split across consecutive log
-   * chunks (or ANSI-obfuscated) never reaches the terminal or JSONL records,
-   * while plain output is flushed intact. The emitted `seq` labels the first
-   * log entry folded into the chunk.
+   * chunks (even when another stream or a system log arrives in between) never
+   * reaches the terminal or JSONL records. Neither stream is flushed mid-run,
+   * and emitted JSONL `seq` values are clamped to stay monotonically
+   * non-decreasing.
    */
   const makeLogStreamSink = (stream: "stdout" | "stderr") => {
     const redactor: StreamRedactor = createStreamRedactor({
@@ -319,8 +321,12 @@ async function runCreate(ctx: CliCommandContext): Promise<number> {
     let heldSeq: number | null = null;
     let lastSeq: number | null = null;
 
-    const emit = (chunk: string, seq: number | null): void => {
+    const emit = (chunk: string, rawSeq: number | null): void => {
       if (json) {
+        const seq = rawSeq === null ? null : Math.max(rawSeq, maxEmittedSeq);
+        if (seq !== null) {
+          maxEmittedSeq = seq;
+        }
         writeJsonl(
           io,
           {
@@ -341,6 +347,9 @@ async function runCreate(ctx: CliCommandContext): Promise<number> {
     };
 
     return {
+      earliestHeldSeq(): number | null {
+        return heldSeq ?? lastSeq;
+      },
       push(entry: RunLogEntry): void {
         lastSeq = entry.seq;
         const chunk = redactor.push(entry.text);
@@ -354,6 +363,7 @@ async function runCreate(ctx: CliCommandContext): Promise<number> {
       flush(): void {
         const tail = redactor.flush();
         if (tail === "") {
+          heldSeq = null;
           return;
         }
         emit(tail, heldSeq ?? lastSeq);
@@ -364,29 +374,15 @@ async function runCreate(ctx: CliCommandContext): Promise<number> {
 
   const stdoutSink = makeLogStreamSink("stdout");
   const stderrSink = makeLogStreamSink("stderr");
-  let activeStream: "stdout" | "stderr" | null = null;
-
-  /**
-   * Flushes the stream that was emitting before another stream or a system log
-   * takes over. Each flushed tail carries that stream's own last observed `seq`,
-   * so a held-back tail never prints after a record with a higher `seq`. Chunks
-   * that stay on one stream are never flushed between each other, which keeps
-   * cross-chunk redaction intact.
-   */
-  const activateStream = (stream: "stdout" | "stderr" | null): void => {
-    if (activeStream === stream) {
-      return;
-    }
-    if (activeStream === "stdout") {
-      stdoutSink.flush();
-    } else if (activeStream === "stderr") {
-      stderrSink.flush();
-    }
-    activeStream = stream;
-  };
 
   const flushLogStreams = (): void => {
-    activeStream = null;
+    const stdoutSeq = stdoutSink.earliestHeldSeq() ?? Number.POSITIVE_INFINITY;
+    const stderrSeq = stderrSink.earliestHeldSeq() ?? Number.POSITIVE_INFINITY;
+    if (stderrSeq < stdoutSeq) {
+      stderrSink.flush();
+      stdoutSink.flush();
+      return;
+    }
     stdoutSink.flush();
     stderrSink.flush();
   };
@@ -413,26 +409,24 @@ async function runCreate(ctx: CliCommandContext): Promise<number> {
   };
 
   const onLog = (entry: RunLogEntry): void => {
-    if (entry.stream === "stdout" || entry.stream === "stderr") {
-      activateStream(entry.stream);
-      if (entry.stream === "stdout") {
-        stdoutSink.push(entry);
-      } else {
-        stderrSink.push(entry);
-      }
+    if (entry.stream === "stdout") {
+      stdoutSink.push(entry);
       return;
     }
-    // A system log interrupts the streamed output, so the active stream is released
-    // first and its tail keeps its own lower `seq`.
-    activateStream(null);
+    if (entry.stream === "stderr") {
+      stderrSink.push(entry);
+      return;
+    }
     // System logs are not part of the streamed output; keep them redacted line by line.
     const text = redactSensitiveText(entry.text, knownSecrets);
     if (json) {
+      const seq = Math.max(entry.seq, maxEmittedSeq);
+      maxEmittedSeq = seq;
       writeJsonl(
         io,
         {
           type: "log",
-          seq: entry.seq,
+          seq,
           stream: entry.stream,
           chunk: text,
         },

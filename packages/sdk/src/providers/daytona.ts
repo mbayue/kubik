@@ -326,9 +326,9 @@ export function wrapWithProcessGroup(
   return `(
 __kubik_pgid_file=${file}
 if command -v setsid >/dev/null 2>&1 && setsid --wait true >/dev/null 2>&1; then
-  setsid --wait sh -c 'echo $$ > "$1"; eval "$2"' _ "$__kubik_pgid_file" ${shellQuote(command)}
+  setsid --wait sh -c 'echo $$ > "$1"; __kubik_cmd=$2; shift 2; eval "$__kubik_cmd"' _ "$__kubik_pgid_file" ${shellQuote(command)}
 else
-  sh -c 'echo $$ > "$1"; eval "$2"' _ "$__kubik_pgid_file" ${shellQuote(command)}
+  sh -c 'echo $$ > "$1"; __kubik_cmd=$2; shift 2; eval "$__kubik_cmd"' _ "$__kubik_pgid_file" ${shellQuote(command)}
 fi
 __kubik_status=$?
 rm -f "$__kubik_pgid_file"

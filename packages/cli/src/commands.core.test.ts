@@ -665,8 +665,8 @@ describe("run command", () => {
           runId: "run_1",
           attemptId: "att_1",
           seq: 2,
-          stream: "stdout",
-          text: `${LEAK_ENV.KUBIK_API_KEY.slice(12)} plain tail\n`,
+          stream: "stderr",
+          text: "warn\n",
           ts: 2,
         },
         {
@@ -675,8 +675,8 @@ describe("run command", () => {
           runId: "run_1",
           attemptId: "att_1",
           seq: 3,
-          stream: "stderr",
-          text: "warn\n",
+          stream: "system",
+          text: "system note\n",
           ts: 3,
         },
         {
@@ -686,31 +686,11 @@ describe("run command", () => {
           attemptId: "att_1",
           seq: 4,
           stream: "stdout",
-          text: "after\n",
+          text: `${LEAK_ENV.KUBIK_API_KEY.slice(12)} plain tail\n`,
           ts: 4,
         },
-        {
-          _id: "log_i5",
-          _creationTime: 5,
-          runId: "run_1",
-          attemptId: "att_1",
-          seq: 5,
-          stream: "system",
-          text: "system note\n",
-          ts: 5,
-        },
-        {
-          _id: "log_i6",
-          _creationTime: 6,
-          runId: "run_1",
-          attemptId: "att_1",
-          seq: 6,
-          stream: "stdout",
-          text: "final\n",
-          ts: 6,
-        },
       ],
-      nextAfterSeq: 6,
+      nextAfterSeq: 4,
     });
     const io = makeMockCliIo(LEAK_ENV);
     const { deps } = remoteDeps({ getRun: async () => detail });
@@ -719,37 +699,34 @@ describe("run command", () => {
     const records = parseJsonLines(io.stdoutText()) as Array<
       Record<string, unknown>
     >;
-    expect(records.map((record) => record.type)).toEqual([
-      "started",
-      "log",
-      "log",
-      "log",
-      "log",
-      "log",
-      "summary",
-    ]);
+    expect(records[0]?.type).toBe("started");
+    expect(records[records.length - 1]?.type).toBe("summary");
+
     const logRecords = records.filter((record) => record.type === "log");
     const seqs = logRecords.map((record) => record.seq as number);
-    expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
     for (let index = 1; index < seqs.length; index += 1) {
       expect(seqs[index]).toBeGreaterThanOrEqual(seqs[index - 1]);
     }
-    // Consecutive stdout chunks stay merged, so the split secret is scrubbed and the
-    // flushed tail keeps the first chunk's seq.
-    expect(logRecords[0]).toMatchObject({
-      seq: 1,
-      stream: "stdout",
-      chunk: "auth key [REDACTED] plain tail\n",
-    });
-    expect(logRecords[1]).toMatchObject({ seq: 3, stream: "stderr" });
-    expect(logRecords[2]).toMatchObject({ seq: 4, stream: "stdout" });
-    expect(logRecords[3]).toMatchObject({
-      seq: 5,
-      stream: "system",
-      chunk: "system note\n",
-    });
-    expect(logRecords[4]).toMatchObject({ seq: 6, stream: "stdout" });
+
+    const stdoutCombined = logRecords
+      .filter((record) => record.stream === "stdout")
+      .map((record) => String(record.chunk))
+      .join("");
+    const stderrCombined = logRecords
+      .filter((record) => record.stream === "stderr")
+      .map((record) => String(record.chunk))
+      .join("");
+    const systemCombined = logRecords
+      .filter((record) => record.stream === "system")
+      .map((record) => String(record.chunk))
+      .join("");
+
+    expect(stdoutCombined).toBe("auth key [REDACTED] plain tail\n");
+    expect(stderrCombined).toBe("warn\n");
+    expect(systemCombined).toBe("system note\n");
     expect(io.stdoutText()).not.toContain(LEAK_ENV.KUBIK_API_KEY);
+    expect(io.stdoutText()).not.toContain(LEAK_ENV.KUBIK_API_KEY.slice(0, 12));
+    expect(io.stdoutText()).not.toContain(LEAK_ENV.KUBIK_API_KEY.slice(12));
     expect(io.stderrText()).toBe("");
   });
 

@@ -564,15 +564,15 @@ async function sessionCmdWait(ctx: CliCommandContext): Promise<number> {
   const controller = new AbortController();
   const interrupt = createInterruptState();
 
-  // Cross-chunk redaction per stream, so a secret split across consecutive
-  // chunks (or ANSI-obfuscated) never reaches the terminal or JSONL records.
+  // Cross-chunk redaction per stream, so a secret split across chunks (even when
+  // stdout and stderr interleave) or ANSI-obfuscated never reaches the terminal
+  // or JSONL records. Streams are only flushed on completion, abort, or error.
   const stdoutRedactor = createStreamRedactor({
     extraSecrets: knownSecrets,
   });
   const stderrRedactor = createStreamRedactor({
     extraSecrets: knownSecrets,
   });
-  let activeStream: "stdout" | "stderr" | null = null;
 
   const emitLog = (stream: "stdout" | "stderr", chunk: string): void => {
     if (json) {
@@ -586,7 +586,6 @@ async function sessionCmdWait(ctx: CliCommandContext): Promise<number> {
     }
   };
 
-  /** Releases one stream's held-back tail before another stream takes over. */
   const flushStream = (stream: "stdout" | "stderr"): void => {
     const redactor = stream === "stdout" ? stdoutRedactor : stderrRedactor;
     const tail = redactor.flush();
@@ -596,15 +595,6 @@ async function sessionCmdWait(ctx: CliCommandContext): Promise<number> {
   };
 
   const onChunk = (stream: "stdout" | "stderr", rawChunk: string): void => {
-    // Switching streams flushes the previous one, so JSONL chunk order matches the
-    // observed interleaving. Same-stream chunks are never flushed between each
-    // other, which keeps a secret split across them redactable.
-    if (activeStream !== stream) {
-      if (activeStream !== null) {
-        flushStream(activeStream);
-      }
-      activeStream = stream;
-    }
     const redactor = stream === "stdout" ? stdoutRedactor : stderrRedactor;
     const chunk = redactor.push(rawChunk);
     if (chunk === "") {
@@ -615,7 +605,6 @@ async function sessionCmdWait(ctx: CliCommandContext): Promise<number> {
 
   /** Emits each redactor's held-back tail before the summary or error report. */
   const flushWaitStreams = (): void => {
-    activeStream = null;
     flushStream("stdout");
     flushStream("stderr");
   };

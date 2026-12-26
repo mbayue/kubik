@@ -263,14 +263,20 @@ function variantPrefixLengthEndingAt(
   variant: string,
 ): number {
   const limit = Math.min(variant.length - 1, end);
-  let length = 0;
-  while (
-    length < limit &&
-    text.charCodeAt(end - length - 1) === variant.charCodeAt(length)
-  ) {
-    length += 1;
+  for (let length = limit; length >= 1; length -= 1) {
+    let matched = true;
+    const start = end - length;
+    for (let offset = 0; offset < length; offset += 1) {
+      if (text.charCodeAt(start + offset) !== variant.charCodeAt(offset)) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) {
+      return length;
+    }
   }
-  return length;
+  return 0;
 }
 
 /**
@@ -365,6 +371,24 @@ function hasActiveTokenTail(buffer: string): boolean {
   return false;
 }
 
+/**
+ * Reports whether `buffer` ends with a non-empty proper prefix of any explicit
+ * secret variant, meaning the next chunk could carry the rest of that secret
+ * after a fail-closed reset.
+ */
+function hasSecretPrefixTail(
+  buffer: string,
+  variants: readonly string[],
+): boolean {
+  const end = buffer.length;
+  for (const variant of variants) {
+    if (variantPrefixLengthEndingAt(buffer, end, variant) > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Reports whether `text` still carries any secret the redactor would scrub. */
 function containsSecretMatch(
   text: string,
@@ -411,9 +435,9 @@ function createRedact(variants: readonly string[]): (text: string) => string {
  * Redacts one complete text in a single pass, with no emit cut, so no secret can be
  * split by a buffer boundary.
  *
- * Text with no detectable secret is returned unchanged, which keeps ordinary ANSI
- * colours intact. Text that does carry a secret is scrubbed after escapes are
- * stripped, so a secret buried inside escape codes is still caught.
+ * Text with no detectable secret in either its raw or ANSI-stripped form is returned
+ * unchanged, which keeps ordinary ANSI colours intact. Text that does carry a secret
+ * (including inside OSC/ESC payloads) is scrubbed after escapes are stripped.
  */
 export function redactStreamText(
   text: string,
@@ -424,7 +448,10 @@ export function redactStreamText(
   }
   const variants = deriveSecretVariants(options.extraSecrets);
   const scanned = options.stripAnsi === false ? text : stripAnsiSequences(text);
-  if (!containsSecretMatch(scanned, variants)) {
+  const hasSecret =
+    containsSecretMatch(scanned, variants) ||
+    (scanned !== text && containsSecretMatch(text, variants));
+  if (!hasSecret) {
     return text;
   }
   return createRedact(variants)(scanned);
@@ -459,6 +486,18 @@ export function createStreamRedactor(
     ),
   );
   const redact = createRedact(variants);
+  let suppressionChars = TOKEN_CONTINUATION_CHARS;
+  if (variants.length > 0) {
+    const merged = new Set(TOKEN_CONTINUATION_CHARS);
+    for (const variant of variants) {
+      for (const ch of variant) {
+        if (!/\s/.test(ch)) {
+          merged.add(ch);
+        }
+      }
+    }
+    suppressionChars = merged;
+  }
 
   let pending = "";
   let ansiCarry = "";
@@ -479,10 +518,7 @@ export function createStreamRedactor(
 
       if (suppressingActiveToken) {
         let resumed = 0;
-        while (
-          resumed < text.length &&
-          TOKEN_CONTINUATION_CHARS.has(text[resumed])
-        ) {
+        while (resumed < text.length && suppressionChars.has(text[resumed])) {
           resumed += 1;
         }
         if (resumed >= text.length) {
@@ -502,9 +538,11 @@ export function createStreamRedactor(
       if (utf8ByteLength(held) > maxHoldbackBytes) {
         // Fail closed: the held run may be a secret in progress, so it is replaced by
         // the marker instead of being emitted raw. A run that can still grow (a token
-        // shape reaching the end of the buffer) stays suppressed until a delimiter
-        // arrives, so its remaining tail can never arrive verbatim in a later chunk.
-        const suppress = hasActiveTokenTail(buffer);
+        // shape or an explicit secret prefix reaching the end of the buffer) stays
+        // suppressed until a delimiter arrives, so its remaining tail can never arrive
+        // verbatim in a later chunk.
+        const suppress =
+          hasActiveTokenTail(buffer) || hasSecretPrefixTail(buffer, variants);
         pending = "";
         suppressingActiveToken = suppress;
         return redact(buffer.slice(0, cut)) + REDACTED;
