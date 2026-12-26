@@ -37,8 +37,11 @@ type Env = {
   readonly BOXD_REGION: string | undefined;
   readonly DAILY_BUDGET_CAP_USD: string | undefined;
   readonly DAYTONA_API_KEY: string | undefined;
+  readonly DOCKER_HOST: string | undefined;
   readonly EXPLANATION_DAILY_BUDGET_CAP_USD: string | undefined;
   readonly INSTABOX_API_KEY: string | undefined;
+  readonly KUBIK_DOCKER_ENABLED: string | undefined;
+  readonly KUBIK_DOCKER_IMAGE: string | undefined;
   readonly LUXOR_API_KEY: string | undefined;
   readonly MAX_ACTIVE_REAL_SESSIONS: string | undefined;
   readonly NEBIUS_API_KEY: string | undefined;

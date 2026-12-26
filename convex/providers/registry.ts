@@ -3,7 +3,10 @@ import {
   PROVIDER_CATALOG,
   PROVIDER_CATALOG_BY_ID,
 } from "@kubik-dev/sdk/providers/catalog";
-import { resolveProviderCapabilities } from "@kubik-dev/sdk/routing";
+import {
+  resolveProviderCapabilities,
+  type RoutingProviderSnapshot,
+} from "@kubik-dev/sdk/routing";
 import { env } from "../_generated/server";
 import type {
   Capability,
@@ -15,6 +18,12 @@ import type {
 } from "./adapter";
 
 export { PROVIDER_CATALOG };
+
+export function isVisibleProvider(
+  provider: Pick<RoutingProviderSnapshot, "kind" | "status">,
+) {
+  return provider.kind !== "local" || provider.status !== "unconfigured";
+}
 
 /** Replaces stored Provider row prices with the code catalog's prices, size tables, image kinds, and capabilities. */
 export function withCatalogDescriptor<
@@ -64,6 +73,11 @@ export function isProviderConfigured(
   id: ProviderId,
   creds?: ProviderCredentials,
 ): boolean {
+  // Standalone Docker settings are never caller credentials on Convex.
+  if (id === "docker") {
+    if (creds?.byokOnly) return false;
+    creds = undefined;
+  }
   if (testOverrideRegistry) {
     return testOverrideRegistry[id].configured(creds);
   }

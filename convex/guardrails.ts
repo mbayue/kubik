@@ -1,3 +1,4 @@
+import { PROVIDER_CATALOG_BY_ID } from "@kubik-dev/sdk/providers/catalog";
 import { DAY, HOUR, MINUTE, RateLimiter } from "@convex-dev/rate-limiter";
 import { ConvexError, v } from "convex/values";
 import { components, internal } from "./_generated/api";
@@ -178,13 +179,7 @@ export function msUntilNextUtcDay(nowMs: number): number {
 }
 
 export function isRealProvider(providerId: ProviderId): boolean {
-  return (
-    providerId === "daytona" ||
-    providerId === "blaxel" ||
-    providerId === "instabox" ||
-    providerId === "boxd" ||
-    providerId === "luxor"
-  );
+  return PROVIDER_CATALOG_BY_ID.get(providerId)?.kind === "real";
 }
 
 export const rateLimiter = new RateLimiter(components.rateLimiter, {
@@ -357,20 +352,24 @@ export async function readBudgetTrippedInMutation(
   return doc.spentUsd >= capUsd;
 }
 
-export async function enforceSharedRealGuardrails(
+export async function enforceSharedRunGuardrails(
   ctx: MutationCtx,
   args: {
     /** `"ui"` uses the per-visitor limits, `"sdk"` the per-API-key limits. */
     source: "ui" | "sdk";
     scopeKey: string;
-    realRunCount: number;
+    providerIds: ProviderId[];
     now: number;
   },
 ): Promise<void> {
-  if (args.realRunCount <= 0) return;
+  // Local attempts consume the same rate limits, but never cloud spend.
+  const count = args.providerIds.length;
+  if (count <= 0) return;
 
   const capUsd = getDailyBudgetCapUsd();
-  const tripped = await readBudgetTrippedInMutation(ctx, args.now);
+  const tripped =
+    args.providerIds.some(isRealProvider) &&
+    (await readBudgetTrippedInMutation(ctx, args.now));
   if (tripped) {
     throw new ConvexError({
       code: "budget_exceeded",
@@ -386,9 +385,9 @@ export async function enforceSharedRealGuardrails(
   const scopeLimit = (name: typeof minuteName | typeof dayName) => ({
     name,
     key: args.scopeKey,
-    count: args.realRunCount,
+    count,
   });
-  const globalArgs = { key: "global", count: args.realRunCount } as const;
+  const globalArgs = { key: "global", count } as const;
   const okResult = { ok: true } as const;
 
   // All-or-nothing, touching as few shards as possible. The per-visitor/key
@@ -706,7 +705,7 @@ export async function countActiveRealSessions(
     for (const row of batch) {
       if (excludeSessionId && row._id === excludeSessionId) continue;
       const targetProvider = row.selectedProvider ?? row.pinnedProvider;
-      if (targetProvider && isRealProvider(targetProvider)) {
+      if (targetProvider) {
         count += 1;
       }
     }
@@ -735,7 +734,7 @@ export async function countActiveRealSessionBreakdown(
     for (const row of batch) {
       if (excludeSessionId && row._id === excludeSessionId) continue;
       const targetProvider = row.selectedProvider ?? row.pinnedProvider;
-      if (targetProvider && isRealProvider(targetProvider)) {
+      if (targetProvider) {
         total += 1;
         if (row.source === "ui" && !row.apiKeyId) {
           demoUi += 1;
@@ -797,10 +796,16 @@ export async function enforceSessionRealGuardrails(
     isDemoUi?: boolean;
     excludeSessionId?: Id<"sessions">;
     skipRateLimit?: boolean;
-    estimatedCostUsd: number;
+    /** null for local Sessions, which still take a shared slot and consume rate limits. */
+    estimatedCostUsd: number | null;
   },
 ): Promise<void> {
-  await enforceSessionBudget(ctx, args);
+  if (args.estimatedCostUsd !== null) {
+    await enforceSessionBudget(ctx, {
+      ...args,
+      estimatedCostUsd: args.estimatedCostUsd,
+    });
+  }
 
   const maxActive = getMaxActiveRealSessions();
   const active = await countActiveRealSessionBreakdown(

@@ -455,9 +455,10 @@ export function MissionControl({
   const [selectedTarget, setSelectedTarget] =
     useState<ProviderSelection>("auto");
   const [chosenRunSize, setChosenRunSize] = useState<SizeChoice>("default");
+  const hasLocal = providers?.some((provider) => provider.kind === "local");
   const runSize = resolveSizeChoice(
     chosenRunSize,
-    buildRunSizeItems(byokProviders.length > 0),
+    buildRunSizeItems(byokProviders.length > 0, hasLocal),
   );
   const { data: routePreview, isRefreshing: routePreviewRefreshing } =
     useStableQuery(api.routing.getRoutePreview, {
@@ -505,7 +506,9 @@ export function MissionControl({
     useState<Id<"sessions"> | null>(null);
   const [launchingDemoSession, setLaunchingDemoSession] = useState(false);
   const [demoSessionSize, setDemoSessionSize] = useState<SizeChoice>("default");
-  const demoSessionSizeItems = buildSharedSizeItems();
+  const demoSessionSizeItems = hasLocal
+    ? buildRunSizeItems(false, true)
+    : buildSharedSizeItems();
   const [killError, setKillError] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
   const runsTabRef = useRef<HTMLButtonElement | null>(null);
@@ -1533,7 +1536,8 @@ export function MissionControl({
                   {sessionDetail.session._id === activeSessionId &&
                     sessionDetail.session.isOwner &&
                     sessionDetail.session.status === "ready" &&
-                    sessionDetail.session.selectedProvider && (
+                    sessionDetail.session.selectedProvider &&
+                    sessionDetail.session.selectedProvider !== "docker" && (
                       <SessionPreviewControl
                         key={activeSessionId}
                         sessionId={activeSessionId}

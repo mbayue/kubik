@@ -70,7 +70,10 @@ export function QuickRunBar({
   budgetTripped,
   onSubmitRun,
 }: QuickRunBarProps) {
-  const sizeItems = buildRunSizeItems((byokProviders?.length ?? 0) > 0);
+  const sizeItems = buildRunSizeItems(
+    (byokProviders?.length ?? 0) > 0,
+    providers?.some((provider) => provider.kind === "local"),
+  );
   const [command, setCommand] = useState(COMMAND_PRESETS[0].command);
   const [runtime, setRuntime] = useState<PresetRuntime>(
     COMMAND_PRESETS[0].runtime,
@@ -94,6 +97,13 @@ export function QuickRunBar({
     },
     ...(providers ?? []).map((provider) => {
       const isByok = Boolean(byokProviders?.includes(provider.providerId));
+      if (provider.kind === "local") {
+        return {
+          label: `${provider.name} (Local container)`,
+          value: provider.providerId,
+          disabled: provider.status === "unconfigured",
+        };
+      }
       if (isByok) {
         return {
           label: `${provider.name} (BYOK)`,

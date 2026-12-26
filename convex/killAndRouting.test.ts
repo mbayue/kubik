@@ -7,6 +7,7 @@ import {
   type ProviderRegistry,
   type SandboxProviderAdapter,
 } from "./providers/adapter";
+import { createDockerAdapter } from "./providers/docker";
 import {
   PROVIDER_CATALOG,
   resetProviderRegistryForTests,
@@ -918,6 +919,48 @@ describe("Ticket 03: Routing Policy, Failover, Cooldown, and Route Preview", () 
     const daytona = providers.find((p) => p.providerId === "daytona")!;
     expect(daytona.consecutiveInfraFailures).toBe(0);
     expect(daytona.inCooldown).toBe(false);
+  });
+
+  it("tries the cheapest local container first and fails over on daemon failure", async () => {
+    vi.stubEnv("KUBIK_DOCKER_ENABLED", "1");
+    try {
+      const docker = createDockerAdapter({
+        async request() {
+          throw new Error("ECONNREFUSED");
+        },
+      });
+      setProviderRegistryForTests(createTestRegistry({ docker }));
+      const t = createKubikConvexTest();
+      await t.mutation(internal.providers.seedProviders, {});
+      const preview = await t.query(api.routing.getRoutePreview, {
+        policyOverride: "cheapest",
+      });
+      expect(preview).toMatchObject({
+        providerId: "docker",
+        estimatedCostUsd: 0,
+      });
+      const runId = await t.mutation(api.runs.submitRun, {
+        command: "uname",
+        runtime: "bash",
+        policyOverride: "cheapest",
+      });
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      const detail = await t.query(api.runs.getRunDetail, { runId });
+      expect(detail?.attempts).toMatchObject([
+        { providerId: "docker", failureClass: "infra", costUsd: 0 },
+        { providerId: "instabox", status: "succeeded" },
+      ]);
+      expect(detail?.run.costUsd).toBeGreaterThan(0);
+      expect(
+        (
+          await t.query(internal.providers.internalGetProvider, {
+            providerId: "docker",
+          })
+        )?.status,
+      ).toBe("degraded");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("routes the default chain to luxor last, fails over to it on a $0 injected fault, and refuses a faulted luxor at $0", async () => {

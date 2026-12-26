@@ -44,7 +44,7 @@ export interface LandingRunOptionsPanelProps {
   selectedTarget: ProviderSelection;
   selectItems: Array<LandingRunOptionsSelectItem>;
   selectedSize: SizeChoice;
-  hasByok: boolean;
+  hasLocal?: boolean;
   providersReady: boolean;
   routePreview:
     | {
@@ -73,7 +73,7 @@ export function LandingRunOptionsPanel({
   selectedTarget,
   selectItems,
   selectedSize,
-  hasByok,
+  hasLocal,
   providersReady,
   routePreview,
   byokProviders,
@@ -86,7 +86,7 @@ export function LandingRunOptionsPanel({
 }: LandingRunOptionsPanelProps) {
   const presetsLabelId = useId();
   const providerPinLabelId = useId();
-  const sizeItems = buildRunSizeItems(hasByok);
+  const sizeItems = buildRunSizeItems(byokProviders.length > 0, hasLocal);
   const previewSize = routePreview ? describePreviewSize(routePreview) : null;
   return (
     <div

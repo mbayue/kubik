@@ -15,6 +15,7 @@ import {
   API_KEY_REAL_RUNS_PER_MINUTE,
   GLOBAL_REAL_RUNS_PER_MINUTE,
   getUtcDayKey,
+  recordRealProviderSpend,
   VISITOR_REAL_RUNS_PER_MINUTE,
 } from "./guardrails";
 import type {
@@ -87,6 +88,103 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
     restoreLuxorEnv();
     resetProviderRegistryForTests();
     vi.useRealTimers();
+  });
+
+  it("keeps Docker Runs metered by rate and lease while the cloud budget is exhausted", async () => {
+    setProviderRegistryForTests(
+      createMockProviderRegistry({ configured: ["boxd", "docker"] }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const dayKey = getUtcDayKey(Date.now());
+    await t.run((ctx) =>
+      recordRealProviderSpend(ctx, { costUsd: 2, now: Date.now() }),
+    );
+    const budget = await t.query(api.guardrails.getBudgetStatus, { dayKey });
+    expect(budget.tripped).toBe(true);
+    const preview = await t.query(api.routing.getRoutePreview, {
+      size: "xlarge",
+      dayKey,
+    });
+    expect(preview).toMatchObject({
+      providerId: "docker",
+      estimatedCostUsd: 0,
+    });
+    const submit = () =>
+      t.mutation(api.runs.submitRun, {
+        command: "uname",
+        runtime: "bash",
+        size: "xlarge",
+      });
+    const runId = await submit();
+    for (let i = 1; i < VISITOR_REAL_RUNS_PER_MINUTE; i++) await submit();
+    await expect(submit()).rejects.toMatchObject({
+      data: { code: "rate_limited" },
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const detail = await t.query(api.runs.getRunDetail, { runId });
+    expect(detail?.run).toMatchObject({
+      selectedProvider: "docker",
+      status: "succeeded",
+      costUsd: 0,
+      resources: { vcpu: 8, memoryGb: 16 },
+    });
+    expect(detail?.leases).toMatchObject([
+      { providerId: "docker", status: "released" },
+    ]);
+    expect(await t.query(api.guardrails.getBudgetStatus, { dayKey })).toEqual(
+      budget,
+    );
+  });
+
+  it("charges both Race lanes to the rate limit and keeps cloud sizes restricted", async () => {
+    setProviderRegistryForTests(
+      createMockProviderRegistry({ configured: ["boxd", "docker"] }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const race = (size?: "xlarge") =>
+      t.mutation(api.races.submitRace, {
+        command: "uname",
+        runtime: "bash",
+        providerIds: ["docker", "boxd"],
+        size,
+      });
+    await expect(race("xlarge")).rejects.toMatchObject({
+      data: { code: "size_requires_byok" },
+    });
+    await race();
+    await race();
+    await expect(race()).rejects.toMatchObject({
+      data: { code: "rate_limited" },
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+  });
+
+  it("restricts BYOK Runs to the caller's cloud keys even when Docker is cheaper", async () => {
+    setProviderRegistryForTests(
+      createMockProviderRegistry({ configured: ["docker", "daytona"] }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const args = {
+      command: "uname",
+      runtime: "bash",
+      policyOverride: "cheapest",
+      ownerSecret: "docker-byok-test-owner",
+      credentials: { daytonaApiKey: "test" },
+    } as const;
+    await expect(
+      t.action(api.byok.executeRunWithByok, { ...args, providerId: "docker" }),
+    ).rejects.toThrow(/BYOK credentials/);
+    const runId = await t.action(api.byok.executeRunWithByok, args);
+    const detail = await t.query(api.runs.getRunDetail, {
+      runId,
+      ownerSecret: args.ownerSecret,
+    });
+    expect(detail?.attempts).toMatchObject([
+      { providerId: "daytona", status: "succeeded" },
+    ]);
   });
 
   it("clamps execution timeouts to 5s minimum, 30s default, and 60s maximum", async () => {

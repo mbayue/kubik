@@ -193,9 +193,10 @@ export function LandingPage({
   const [selectedTarget, setSelectedTarget] =
     useState<ProviderSelection>("auto");
   const [chosenRunSize, setChosenRunSize] = useState<SizeChoice>("default");
+  const hasLocal = providers?.some((provider) => provider.kind === "local");
   const runSize = resolveSizeChoice(
     chosenRunSize,
-    buildRunSizeItems(byokProviders.length > 0),
+    buildRunSizeItems(byokProviders.length > 0, hasLocal),
   );
 
   const activePolicy: RoutingStrategy =
@@ -331,6 +332,13 @@ export function LandingPage({
     },
     ...(providers ?? []).map((provider) => {
       const isByok = isByokTarget(provider.providerId, byokProviders);
+      if (provider.kind === "local") {
+        return {
+          label: `${provider.name} (Local container)`,
+          value: provider.providerId,
+          disabled: provider.status === "unconfigured",
+        };
+      }
       if (isByok) {
         return {
           label: `${provider.name} (BYOK)`,
@@ -853,7 +861,7 @@ const result = await kubik.run({
                     selectedTarget={selectedTarget}
                     selectItems={selectItems}
                     selectedSize={runSize}
-                    hasByok={byokProviders.length > 0}
+                    hasLocal={hasLocal}
                     onSelectSize={(value) => {
                       setChosenRunSize(value);
                       setSubmittedRunId(null);

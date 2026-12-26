@@ -12,6 +12,7 @@ import {
   type SizeTableEntry,
 } from "../packages/sdk/src/providers/adapter.js";
 import { createDaytonaAdapter } from "../packages/sdk/src/providers/daytona.js";
+import { createDockerAdapter } from "../packages/sdk/src/providers/docker.js";
 import { createInstaboxAdapter } from "../packages/sdk/src/providers/instabox.js";
 import { createLuxorAdapter } from "../packages/sdk/src/providers/luxor.js";
 import { PROVIDER_CATALOG } from "../packages/sdk/src/providers/catalog.js";
@@ -28,9 +29,14 @@ const PROVIDERS: ProviderId[] = [
   "instabox",
   "boxd",
   "luxor",
+  "docker",
 ];
 
 const CANDIDATES: Record<ProviderId, ProbeCandidate[]> = {
+  docker: SANDBOX_SIZES.map((size) => ({
+    size,
+    ...SANDBOX_SIZE_MINIMUMS[size],
+  })),
   daytona: [
     { size: "small", vcpu: 1, memoryGb: 2 },
     { size: "medium", vcpu: 2, memoryGb: 4 },
@@ -68,6 +74,19 @@ const SNAPSHOTS: Partial<Record<SandboxSize, string>> = {
 };
 
 const MEASURE_COMMAND = "nproc; awk '/^MemTotal:/ { print $2 }' /proc/meminfo";
+// Docker shares the host kernel, so nproc and MemTotal can report host
+// capacity. Read the enforced quota and memory limit from the container.
+const DOCKER_MEASURE_COMMAND = `set -eu
+if [ -f /sys/fs/cgroup/cpu.max ]; then
+  read -r quota period < /sys/fs/cgroup/cpu.max
+  read -r memory < /sys/fs/cgroup/memory.max
+else
+  read -r quota < /sys/fs/cgroup/cpu/cpu.cfs_quota_us
+  read -r period < /sys/fs/cgroup/cpu/cpu.cfs_period_us
+  read -r memory < /sys/fs/cgroup/memory/memory.limit_in_bytes
+fi
+echo "$((quota / period))"
+echo "$((memory / 1024))"`;
 const MEMORY_RESERVE_TOLERANCE = 0.1;
 
 interface ProbeCandidate {
@@ -129,6 +148,7 @@ const ADAPTERS: Record<ProviderId, SandboxProviderAdapter> = {
   instabox: createInstaboxAdapter(),
   boxd: createBoxdAdapter(),
   luxor: createLuxorAdapter(),
+  docker: createDockerAdapter(),
 };
 
 function today(): string {
@@ -261,6 +281,8 @@ function isSizeSpecificRejection(error: unknown): boolean {
 
 function requiredCredentials(providerId: ProviderId): string[] {
   switch (providerId) {
+    case "docker":
+      return ["KUBIK_DOCKER_ENABLED=1"];
     case "daytona":
       return [
         "DAYTONA_API_KEY (or DAYTONA_JWT_TOKEN + DAYTONA_ORGANIZATION_ID)",
@@ -346,11 +368,13 @@ function printReport(
         sample.rawMemoryGb >=
           sample.measuredMemoryGb * (1 - MEMORY_RESERVE_TOLERANCE);
       const sourceNote =
-        sample.allocationSource === "daytona-sdk"
-          ? `daytona API allocation; guest reports ${sample.guestVcpu} / ${sample.guestMemoryGb.toFixed(2)} GiB`
-          : reserveAccepted
-            ? `guest MemTotal ${sample.rawMemoryGb.toFixed(2)} GiB, reserve accepted`
-            : "guest nproc / MemTotal";
+        providerId === "docker"
+          ? "container cgroup limits"
+          : sample.allocationSource === "daytona-sdk"
+            ? `daytona API allocation; guest reports ${sample.guestVcpu} / ${sample.guestMemoryGb.toFixed(2)} GiB`
+            : reserveAccepted
+              ? `guest MemTotal ${sample.rawMemoryGb.toFixed(2)} GiB, reserve accepted`
+              : "guest nproc / MemTotal";
       console.log(
         `| ${sample.size} (${sample.vcpu}/${sample.memoryGb}) | ${formatSize(sample.measuredVcpu, sample.measuredMemoryGb)} | ${sample.mechanism}; ${sourceNote} | ${sample.hourlyUsd.toFixed(6)} | ${sample.elapsedSeconds.toFixed(1)} | ${qualifiesForRequest(sample) ? "meets minimum" : "below requested minimum"} |`,
       );
@@ -419,7 +443,10 @@ async function measureWithAdapter(
         probedAt,
       },
     });
-    const result = await handle.exec(MEASURE_COMMAND, { timeoutSeconds: 30 });
+    const result = await handle.exec(
+      providerId === "docker" ? DOCKER_MEASURE_COMMAND : MEASURE_COMMAND,
+      { timeoutSeconds: 30 },
+    );
     if (result.exitCode !== 0) {
       throw new Error(`measurement command exited ${result.exitCode}`);
     }

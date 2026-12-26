@@ -11,8 +11,7 @@ import {
 } from "./_generated/server";
 import {
   clampTimeoutSeconds,
-  enforceSharedRealGuardrails,
-  isRealProvider,
+  enforceSharedRunGuardrails,
   uiRunRateKey,
 } from "./guardrails";
 import {
@@ -179,13 +178,14 @@ async function submitRaceCore(
     return provider;
   });
 
-  // Website Races always use shared keys, so no BYOK Provider is left for
-  // sizes above SHARED_KEY_MAX_SIZE.
-  assertWebsiteSizeAllowed({
-    source: args.source,
-    size: args.size,
-    pool: laneProviders,
-  });
+  // Every Race lane must qualify. A local lane cannot unlock a larger cloud size.
+  for (const provider of laneProviders) {
+    assertWebsiteSizeAllowed({
+      source: args.source,
+      size: args.size,
+      pool: [provider],
+    });
+  }
   const unsupportedLane = findSizeUnsupported({
     pool: seededProviders,
     size: args.size,
@@ -206,15 +206,12 @@ async function submitRaceCore(
   }
 
   const now = Date.now();
-  const realCount = uniqueProviders.filter((id) => isRealProvider(id)).length;
-  if (realCount > 0) {
-    await enforceSharedRealGuardrails(ctx, {
-      source: args.source,
-      scopeKey: args.scopeKey,
-      realRunCount: realCount,
-      now,
-    });
-  }
+  await enforceSharedRunGuardrails(ctx, {
+    source: args.source,
+    scopeKey: args.scopeKey,
+    providerIds: uniqueProviders,
+    now,
+  });
 
   const timeoutMs = clampTimeoutSeconds(args.timeoutSeconds) * 1000;
   const requireField = normalizeRequire(args.require)

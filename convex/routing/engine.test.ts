@@ -80,6 +80,17 @@ function makeProvider(
       inCooldown: false,
       cooldownUntil: null,
     },
+    docker: {
+      providerId: "docker",
+      name: "Docker",
+      kind: "local",
+      status: "healthy",
+      hourlyUsd: 0,
+      medianBootMs: 350,
+      medianExecMs: 120,
+      inCooldown: false,
+      cooldownUntil: null,
+    },
     luxor: {
       providerId: "luxor",
       name: "Luxor",
@@ -306,6 +317,46 @@ describe("selectCandidates - failover_chain strategy", () => {
     });
 
     expect(candidates.map((c) => c.providerId)).toEqual(["boxd", "luxor"]);
+  });
+});
+
+describe("local container routing", () => {
+  const providers = [
+    makeProvider({ providerId: "daytona" }),
+    makeProvider({ providerId: "docker" }),
+  ];
+  const policy = makePolicy({ strategy: "cheapest" });
+  it("keeps cloud fallbacks unless the budget is exhausted and skips Docker for ports", () => {
+    expect(
+      selectCandidates({ providers, policy }).map((c) => c.providerId),
+    ).toEqual(["docker", "daytona"]);
+    expect(
+      selectCandidates({ providers, policy, budgetExhaustedForReal: true }).map(
+        (c) => c.providerId,
+      ),
+    ).toEqual(["docker"]);
+    expect(
+      selectCandidates({ providers, policy, require: ["ports"] }).map(
+        (c) => c.providerId,
+      ),
+    ).toEqual(["daytona"]);
+  });
+  it("never places a BYOK-only Session on a local container", () => {
+    const plan = computePlan({
+      kind: "session",
+      providers,
+      policy,
+      byokOnly: true,
+      byokProviders: ["daytona"],
+    });
+    expect(plan.placement?.providerId).toBe("daytona");
+    expect(plan.fallbacks).toEqual([]);
+    expect(plan.walk).toContainEqual(
+      expect.objectContaining({
+        providerId: "docker",
+        reason: "byok_required",
+      }),
+    );
   });
 });
 

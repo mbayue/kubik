@@ -255,6 +255,14 @@ export function ProviderFleetStrip({
                   <span className="text-[15px] font-semibold text-[var(--core-fg)]">
                     {provider.name}
                   </span>
+                  {provider.kind === "local" && (
+                    <span
+                      className="font-mono text-[12px] text-[var(--core-mute)]"
+                      title="Shares the host kernel"
+                    >
+                      Local container
+                    </span>
+                  )}
                   {isByok && (
                     <span className="font-mono text-[12px] text-[var(--core-mute)]">
                       BYOK

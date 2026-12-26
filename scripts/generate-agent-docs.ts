@@ -158,13 +158,17 @@ function byokHeaderId(providerId: string): string {
 
 /** The BYOK request headers a caller may send for Sessions. */
 export function byokHeaderNames(): string[] {
-  const names = PROVIDER_CATALOG.map(
+  const names = CLOUD_PROVIDERS.map(
     (provider) => `X-Kubik-${byokHeaderId(provider.id)}-Key`,
   );
   return [...names, "X-Kubik-Blaxel-Workspace", "X-Kubik-Boxd-Region"];
 }
 
-const PROVIDER_IDS = PROVIDER_CATALOG.map((provider) => provider.id);
+// Public API reference targets the hosted fleet. Local daemons never accept BYOK.
+const CLOUD_PROVIDERS = PROVIDER_CATALOG.filter(
+  (provider) => provider.kind === "real",
+);
+const PROVIDER_IDS = CLOUD_PROVIDERS.map((provider) => provider.id);
 
 const ref = (name: string): Json => ({ $ref: `#/components/schemas/${name}` });
 const responseRef = (name: string): Json => ({

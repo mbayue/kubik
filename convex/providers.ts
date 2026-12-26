@@ -15,7 +15,11 @@ import {
   resolveOwnerId,
 } from "./ownership";
 import type { ProviderId } from "./providers/adapter";
-import { isProviderConfigured, PROVIDER_CATALOG } from "./providers/registry";
+import {
+  isProviderConfigured,
+  isVisibleProvider,
+  PROVIDER_CATALOG,
+} from "./providers/registry";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
@@ -141,7 +145,9 @@ export const listProviders = query({
     ]);
     // `providers.activeLeases` is deprecated; live counts are sharded.
     const providers = await Promise.all(
-      providerRows.map((provider) => overlayActiveLeases(ctx, provider)),
+      providerRows
+        .filter(isVisibleProvider)
+        .map((provider) => overlayActiveLeases(ctx, provider)),
     );
 
     const faultByProvider = new Map<
