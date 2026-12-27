@@ -101,6 +101,8 @@ const FILE_EXEC_TIMEOUT_SECONDS = 120;
  * outlast the longest Session.
  */
 const SPRITES_USAGE_LOOKBACK_MS = 48 * 3_600_000;
+/** The API publishes usage about five minutes after it is recorded. */
+const SPRITES_USAGE_PUBLICATION_DELAY_MS = 5 * 60_000;
 
 /** List prices per hour that the catalog entries are priced at. */
 const SPRITES_CPU_HOUR_USD = 0.0385;
@@ -141,11 +143,32 @@ const EXEC_REQUEST_REJECTED_CODES: ReadonlySet<string> = new Set([
   "timeout_ms_too_large",
 ]);
 
-/** Platform failures after which the next Provider is tried instead. */
-const INFRA_ERROR_CODES: ReadonlySet<string> = new Set([
-  "image_build_timeout",
-  "org_limit_exceeded",
-  "rate_limited",
+/** Image and boot failures the caller has to fix, so no other Provider is tried. */
+const SETUP_ERROR_CODES: ReadonlySet<string> = new Set([
+  "image_auth_failed",
+  "image_not_found",
+  "image_pull_size_exceeded",
+  "image_unsupported",
+  "invalid_image_ref",
+  "invalid_registry_auth",
+  "max_disk_gb_smaller_than_image",
+  "system_init_failed",
+]);
+
+/**
+ * Platform failures after which the next Provider is tried instead, with the
+ * status each is reported as.
+ */
+const INFRA_ERROR_STATUSES: ReadonlyMap<string, number> = new Map([
+  ["concurrent_sprite_limit_exceeded", 429],
+  ["image_build_timeout", 504],
+  ["image_publish_failed", 502],
+  ["name_being_deleted", 409],
+  ["org_limit_exceeded", 429],
+  ["rate_limited", 429],
+  ["sprite_creation_rate_limited", 429],
+  // The organization's plan blocks the request, which the caller cannot fix.
+  ["sprite_spend_limit_reached", 403],
 ]);
 
 /** An API error or a failed request, before it is classified for Kubik. */
@@ -239,7 +262,10 @@ function joinedErrors(errors: unknown): string {
 }
 
 /** Reads the code, message and field out of every error body shape the API uses. */
-function spritesErrorFromJson(status: number, body: unknown): SpritesApiError {
+function spritesErrorFromJson(
+  status: number | undefined,
+  body: unknown,
+): SpritesApiError {
   const record = recordOf(body);
   const nested = recordOf(record.error);
   const code = stringField(nested, "code") || stringField(record, "code");
@@ -249,7 +275,7 @@ function spritesErrorFromJson(status: number, body: unknown): SpritesApiError {
     stringField(nested, "message") ||
     stringField(record, "message");
   if (!message) message = joinedErrors(record.errors);
-  if (!message) message = code || `Sprites API HTTP ${status}`;
+  if (!message) message = code || `Sprites API HTTP ${status ?? 200}`;
   return new SpritesApiError({
     status,
     code: code || undefined,
@@ -330,11 +356,16 @@ export function classifySpritesError(
   if (code === "network_error") return fail("infra", 502);
   // The server killed the command at its deadline.
   if (code === "exec_timeout") return fail("command", 408);
-  if (INFRA_ERROR_CODES.has(code)) {
-    return fail("infra", code === "image_build_timeout" ? 504 : 429);
+  const infraStatus = INFRA_ERROR_STATUSES.get(code);
+  if (infraStatus !== undefined) return fail("infra", infraStatus);
+  // Another attempt picks a fresh name, so a name collision is not final.
+  if (code === "already_exists" && opts.context === "create") {
+    return fail("infra", 409);
   }
-  // The organization's plan blocks the request, which the caller cannot fix.
-  if (code === "sprite_spend_limit_reached") return fail("infra", 403);
+  if (SETUP_ERROR_CODES.has(code)) {
+    const rejected = info.status ?? 400;
+    return fail("setup", rejected >= 400 && rejected < 500 ? rejected : 400);
+  }
   if (code === "invalid_config" && SIZE_CONFIG_FIELDS.has(info.field ?? "")) {
     return fail("infra", 400);
   }
@@ -345,9 +376,6 @@ export function classifySpritesError(
   if (status === 401 || status === 403) return fail("setup", status);
   if (status === 404) {
     return opts.context === "runtime" ? fail("infra", 404) : fail("setup", 404);
-  }
-  if (status === 409 && code === "name_being_deleted") {
-    return fail("infra", 409);
   }
   if (status === 402 || status === 408 || status === 429 || status >= 500) {
     return fail("infra", status);
@@ -447,6 +475,17 @@ async function readJson<T>(
   opts: { context?: "create" | "runtime" } = {},
 ): Promise<T> {
   const response = await spritesRequest(ctx, method, path, { json: body });
+  return parseJsonResponse<T>(response, opts);
+}
+
+/**
+ * Reads a JSON response, rejecting a non-2xx status and the error payload the
+ * API can also send with status 200 in place of a record.
+ */
+function parseJsonResponse<T>(
+  response: SpritesHttpResponse,
+  opts: { context?: "create" | "runtime" },
+): T {
   throwIfRejected(response, opts);
   const parsed = parseJson(response.text);
   if (parsed === undefined) {
@@ -456,6 +495,11 @@ async function readJson<T>(
       "Sprites API returned a response that is not JSON",
       502,
     );
+  }
+  const record = recordOf(parsed);
+  if (typeof record.error === "string" && record.error && !record.name) {
+    // No status: a 200 says nothing about the class, so the code decides.
+    throw classifySpritesError(spritesErrorFromJson(undefined, record), opts);
   }
   return parsed as T;
 }
@@ -524,7 +568,8 @@ function cancelledError(): ProviderAdapterError {
 /**
  * Creates a Sprite and returns once it is running. The create request itself
  * is never aborted: the API creates the Sprite whether or not anyone is still
- * listening, so a late answer is the only way to learn of it and delete it.
+ * listening. Every failure short of a 4xx rejection may have left a Sprite
+ * behind, so its name is deleted, and deleted again if the answer arrives late.
  */
 async function createSprite(
   ctx: SpritesRequestContext,
@@ -532,16 +577,21 @@ async function createSprite(
   opts: { deadlineMs?: number; signal?: AbortSignal } = {},
 ): Promise<SpritesSpriteRecord> {
   const name = body.name;
-  const pending = readJson<SpritesSpriteRecord>(
-    ctx,
-    "POST",
-    "/v1/sprites",
-    body,
-    { context: "create" },
-  );
-  const deleteLate = (): void => {
-    void pending.then(() => deleteSprite(ctx, name)).catch(() => {});
-  };
+  /** True once the API refused the request, so no Sprite was created. */
+  let rejected = false;
+  const pending = (async (): Promise<SpritesSpriteRecord> => {
+    const response = await spritesRequest(ctx, "POST", "/v1/sprites", {
+      json: body,
+    });
+    rejected =
+      response.status >= 400 &&
+      response.status < 500 &&
+      response.status !== 408;
+    return parseJsonResponse<SpritesSpriteRecord>(response, {
+      context: "create",
+    });
+  })();
+  const discard = (): Promise<void> => deleteSprite(ctx, name).catch(() => {});
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
   let cancelled = false;
@@ -582,14 +632,20 @@ async function createSprite(
       }),
     ]);
   } catch (error) {
-    if (timedOut || cancelled) deleteLate();
+    if (timedOut || cancelled) {
+      // The caller is told at once; neither delete is awaited.
+      void discard();
+      void pending.then(discard, () => (rejected ? undefined : discard()));
+    } else if (!rejected) {
+      await discard();
+    }
     throw classifySpritesError(error, { context: "create" });
   } finally {
     clearTimeout(timer);
     if (onAbort) opts.signal?.removeEventListener("abort", onAbort);
   }
   if (!sprite.name) {
-    await deleteSprite(ctx, name).catch(() => {});
+    await discard();
     throw new ProviderAdapterError(
       "sprites",
       "infra",
@@ -1436,6 +1492,31 @@ async function keepSpriteAwake(
   );
 }
 
+/**
+ * Time left on the active keep-awake lease. Zero when there is none or it
+ * cannot be read; the renewal that follows reports a Sprite that is gone.
+ */
+async function activeKeepAwakeMs(
+  ctx: SpritesRequestContext,
+  name: string,
+): Promise<number> {
+  try {
+    const lease = await readJson<unknown>(
+      ctx,
+      "GET",
+      `/v1/sprites/${encodePathSegment(name)}/keep-awake`,
+      undefined,
+      { context: "runtime" },
+    );
+    const until = recordOf(lease).keep_awake_until_ms;
+    return typeof until === "number" && Number.isFinite(until)
+      ? Math.max(0, Math.ceil(until - Date.now()))
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
 /** Keep-awake lease for a Session TTL: at least a minute, at most the API's one hour. */
 export function spritesKeepAwakeDurationMs(ttlSeconds: number): number {
   const seconds = Number.isFinite(ttlSeconds) ? Math.ceil(ttlSeconds) : 60;
@@ -1459,6 +1540,13 @@ function meter(bucket: Record<string, unknown>, key: string): number {
  * bucket records an observation yet.
  */
 export function spritesSettledUsageEndMs(body: unknown): number | null {
+  const lastMs = lastRecordedUsageMs(body);
+  if (lastMs === null) return null;
+  return Math.floor(lastMs / 60_000) * 60_000 + 60_000;
+}
+
+/** When the newest usage in a report was recorded, or null without any. */
+function lastRecordedUsageMs(body: unknown): number | null {
   const report = recordOf(body);
   if (!Array.isArray(report.usage)) return null;
   let lastMs = Number.NEGATIVE_INFINITY;
@@ -1468,8 +1556,7 @@ export function spritesSettledUsageEndMs(body: unknown): number | null {
     const ms = Date.parse(recordedAt);
     if (Number.isFinite(ms) && ms > lastMs) lastMs = ms;
   }
-  if (!Number.isFinite(lastMs)) return null;
-  return Math.floor(lastMs / 60_000) * 60_000 + 60_000;
+  return Number.isFinite(lastMs) ? lastMs : null;
 }
 
 function usagePath(sandboxRef: string, start: string, end?: string): string {
@@ -1663,7 +1750,9 @@ function buildSpritesSessionHandle(
       if (!Number.isSafeInteger(pid) || pid <= 0) return;
       try {
         await execInternal(
-          `kill -TERM -- -${pid} 2>/dev/null || true; sleep 0.2; kill -KILL -- -${pid} 2>/dev/null || true`,
+          // `/bin/sh` is dash, which rejects `-- -PID`. The bare PID covers a
+          // job that is not a process group leader.
+          `kill -TERM -${pid} ${pid} 2>/dev/null || true; sleep 0.2; kill -KILL -${pid} ${pid} 2>/dev/null || true`,
           { timeoutSeconds: 15 },
         );
       } catch (error) {
@@ -1763,12 +1852,24 @@ function buildSpritesSessionHandle(
     async renewTtl(
       ttlSeconds: number,
     ): Promise<{ providerRenewed: boolean; note?: string }> {
-      const durationMs = spritesKeepAwakeDurationMs(ttlSeconds);
+      // A new lease replaces the old one, so it must not end any sooner: a
+      // detached job may be relying on the longer lease it started with.
+      const durationMs = Math.min(
+        SPRITES_MAX_KEEP_AWAKE_MS,
+        Math.max(
+          spritesKeepAwakeDurationMs(ttlSeconds),
+          await activeKeepAwakeMs(ctx, name),
+        ),
+      );
       await keepSpriteAwake(ctx, name, durationMs);
-      return {
-        providerRenewed: true,
-        note: `Fly Sprites keep-awake renewed for ${Math.round(durationMs / 1000)}s`,
-      };
+      const renewed = `Fly Sprites keep-awake renewed for ${Math.round(durationMs / 1000)}s`;
+      if (ttlSeconds > SPRITES_MAX_KEEP_AWAKE_MS / 1000) {
+        return {
+          providerRenewed: false,
+          note: `${renewed}; one lease is capped at ${SPRITES_MAX_KEEP_AWAKE_MS / 1000}s, short of the requested ${Math.ceil(ttlSeconds)}s`,
+        };
+      }
+      return { providerRenewed: true, note: renewed };
     },
 
     async getPreviewUrl(
@@ -1947,7 +2048,8 @@ export function createSpritesAdapter(
             spec.image === undefined
               ? undefined
               : assertSpritesImageRef(spec.image),
-            spritesIdleTimeoutMs(spec.ttlSeconds),
+            // The idle window is fixed at create, so it covers every renewal.
+            spritesIdleTimeoutMs(spec.maxTtlSeconds),
           ),
           {
             deadlineMs:
@@ -2012,10 +2114,20 @@ export function createSpritesAdapter(
           undefined,
           { context: "runtime" },
         );
+        if (recordOf(live).partial === false) {
+          return spritesUsageFromResponse(live);
+        }
+        const lastMs = lastRecordedUsageMs(live);
         const settledEndMs = spritesSettledUsageEndMs(live);
-        // Nothing is recorded yet, or the minute holding the last usage is
-        // still open.
-        if (settledEndMs === null || settledEndMs > Date.now()) return null;
+        // Nothing is recorded yet, or later usage may still be unpublished, in
+        // which case a bounded report would settle only a prefix of the cost.
+        if (
+          lastMs === null ||
+          settledEndMs === null ||
+          Date.now() - lastMs < SPRITES_USAGE_PUBLICATION_DELAY_MS
+        ) {
+          return null;
+        }
         const report = await readJson<unknown>(
           ctx,
           "GET",

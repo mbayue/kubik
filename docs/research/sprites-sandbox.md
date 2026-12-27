@@ -34,10 +34,32 @@ Run against a Sprites 2 organization with a real organization token. Every Sprit
 | `smoke:sprites`                                  | **OK**: Run create, exec with stderr and close; abort and timeout both end in 408 with no process left in the guest; detached start, poll and kill; a second delete is a no-op.                                                                               |
 | Files                                            | A 20 MiB + 17 byte file (past the 16 MiB single-write cap) is written in chunks, owned by the Session user and read back byte-exact.                                                                                                                          |
 | Preview URL on port 3000                         | A dynamic public `kubik-3000--<sprite>--default--<org>.sprites.app` link served the caller's own server anonymously over HTTPS: `access: "public"`, `expiresAt: null`. `signed` access is rejected with 422.                                                  |
-| `renewTtl`                                       | Takes a native keep-awake lease and returns `providerRenewed: true`.                                                                                                                                                                                          |
+| `renewTtl`                                       | Takes a native keep-awake lease and returns `providerRenewed: true`. Since the review fixes it never shortens an active lease, and returns `false` for a TTL above one hour.                                                                                  |
 | Usage (`getUsageByRef`)                          | `null` right after close; the settled report is priced at list rates (`exact: false`) and came to `$0.000249`.                                                                                                                                                |
 | Leak check                                       | 0 leaked Sprites.                                                                                                                                                                                                                                             |
 | Catalog baselines                                | `baselineBootMs: 3300`, `baselineExecMs: 500`.                                                                                                                                                                                                                |
+
+---
+
+### Measured timings and the budgets they justify (2026-12-28)
+
+Recorded from the live `smoke:sprites`, image probe and file timing runs. The four per-size `probe-sizes.ts` runs confirmed sizes and prices, but their individual wall-clock times were not kept, so none are listed.
+
+| Live call                                           | Samples | Measured                                |
+| --------------------------------------------------- | ------- | --------------------------------------- |
+| Sprite create until running                         | 6       | 2.35, 2.42, 3.24, 3.40, 3.75, 3.80 s    |
+| Trivial exec                                        | several | 470 to 487 ms                           |
+| Custom image create (`node:22-bookworm-slim`)       | 1       | 5.1 s                                   |
+| Caller abort until the 408, guest kill included     | 1       | 0.7 s                                   |
+| 1 s exec timeout until the 408, guest kill included | 1       | 2.2 s                                   |
+| 20 MiB + 17 byte file write and read back           | 2       | 47 s, then 35.6 s with 4 parallel reads |
+| Four 4 MiB read slices in parallel                  | several | 14 to 23 s                              |
+| Two 4 MiB read slices in sequence                   | several | 23 to 29 s                              |
+
+- `GUEST_KILL_BUDGET_MS` (3 s): the kill is one trivial exec (under 0.5 s) plus a 0.2 s pause between `TERM` and `KILL`, which leaves about 4x headroom.
+- `EXEC_BACKSTOP_GRACE_MS` (5 s): a 1 s timeout settled 1.2 s past its deadline with the kill included, so the server's own deadline fires well before the client backstop.
+- `FILE_EXEC_TIMEOUT_SECONDS` (120 s): the slowest 4 MiB slice batch took 23 s (29 s for the sequential pair), which leaves at least 4x headroom.
+- `deleteSprite` retry (once, after 500 ms): not derived from a measurement. No delete failed in these runs; the retry is a precaution against one transient response, because a Sprite left behind keeps billing.
 
 ---
 

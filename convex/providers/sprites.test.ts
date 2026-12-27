@@ -211,7 +211,7 @@ describe("Sprites Convex provider adapter", () => {
     );
     expect(fake.creates().at(-1)!.json.config).toMatchObject({
       image_url: "node:22-bookworm-slim",
-      idle_timeout_ms: 300_000,
+      idle_timeout_ms: 3_600_000,
     });
 
     const before = fake.creates().length;
@@ -263,7 +263,7 @@ describe("Sprites Convex provider adapter", () => {
     });
 
     await session.killDetached(started.remoteCommandRef);
-    expect(fake.commands().at(-1)).toContain("kill -TERM -- -4242");
+    expect(fake.commands().at(-1)).toContain("kill -TERM -4242 4242");
   });
 
   it("writes files through a staging directory and reads them back in full", async () => {

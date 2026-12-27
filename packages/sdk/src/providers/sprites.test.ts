@@ -6,7 +6,7 @@ import {
   type SizeTableEntry,
 } from "./adapter.js";
 import { validateProviderAdapterContract } from "./catalog.js";
-import { createTarGz } from "./archive.js";
+import { createTarGz, extractTarGz } from "./archive.js";
 import {
   assertSpritesImageRef,
   buildSpriteName,
@@ -71,6 +71,7 @@ interface FakeHandlers {
   ) => ExecReply | Promise<ExecReply>;
   fsWrite: (name: string, path: string, bytes: Uint8Array) => FakeResult;
   keepAwake: (name: string, body: Record<string, unknown>) => FakeResult;
+  keepAwakeLease: (name: string) => FakeResult;
   service: (
     name: string,
     service: string,
@@ -186,6 +187,7 @@ function makeFakeSpritesApi() {
         max_keep_awake_ms: 3_600_000,
       },
     }),
+    keepAwakeLease: () => ({ body: {} }),
     service: () => ({
       contentType: "application/x-ndjson",
       text: `${JSON.stringify({ type: "sprite", name: "sprite", status: "running" })}\n`,
@@ -285,6 +287,9 @@ function makeFakeSpritesApi() {
           init?.body as Uint8Array,
         ),
       );
+    }
+    if (rest === "/keep-awake" && method === "GET") {
+      return toResponse(handlers.keepAwakeLease(name));
     }
     if (rest === "/keep-awake" && method === "POST") {
       return toResponse(handlers.keepAwake(name, bodyJson));
@@ -809,25 +814,168 @@ describe("Fly Sprites runs", () => {
     }
   });
 
-  it("reports a failed request as infra and never leaves a Sprite behind on a rejected create", async () => {
+  it("deletes the Sprite after any create failure that may have provisioned it", async () => {
+    const failures: Array<{
+      reply: () => FakeResult;
+      expected: Record<string, unknown>;
+    }> = [
+      {
+        reply: () => {
+          throw new TypeError("fetch failed", {
+            cause: { code: "ECONNRESET" },
+          });
+        },
+        expected: {
+          status: 502,
+          message: "Sprites request failed (ECONNRESET)",
+        },
+      },
+      {
+        reply: () => ({ status: 500, body: { error: "internal" } }),
+        expected: { status: 500 },
+      },
+      {
+        reply: () => ({ status: 408, body: { error: "request timeout" } }),
+        expected: { status: 408 },
+      },
+      {
+        reply: () => ({ text: "not json" }),
+        expected: { status: 502 },
+      },
+      {
+        reply: () => ({ body: { error: "boot failed" } }),
+        expected: { status: 502, message: "boot failed" },
+      },
+    ];
+    for (const { reply, expected } of failures) {
+      const api = makeFakeSpritesApi();
+      api.handlers.create = reply;
+      await expect(
+        makeAdapter(api).create(
+          { runId: "run-net", attemptNumber: 1, timeoutSeconds: 30 },
+          CREDS,
+        ),
+      ).rejects.toMatchObject({
+        providerId: "sprites",
+        failureClass: "infra",
+        ...expected,
+      });
+      const name = (api.requests[0].json as { name: string }).name;
+      expect(
+        requestsWhere(api, (request) => request.method === "DELETE").map(
+          (request) => request.path,
+        ),
+      ).toEqual([`/v1/sprites/${name}`]);
+    }
+  });
+
+  it("deletes nothing when the API refuses the create", async () => {
+    for (const status of [400, 401, 409, 422, 429]) {
+      const api = makeFakeSpritesApi();
+      api.handlers.create = () => ({ status, body: { error: "refused" } });
+      await expect(
+        makeAdapter(api).create(
+          { runId: "run-refused", attemptNumber: 1, timeoutSeconds: 30 },
+          CREDS,
+        ),
+      ).rejects.toMatchObject({ providerId: "sprites" });
+      expect(
+        requestsWhere(api, (request) => request.method === "DELETE"),
+      ).toEqual([]);
+    }
+  });
+
+  it("deletes the Sprite when a timed-out create never answers", async () => {
     const api = makeFakeSpritesApi();
-    api.handlers.create = () => {
-      throw new TypeError("fetch failed", { cause: { code: "ECONNRESET" } });
-    };
+    api.handlers.create = () => new Promise<FakeResult>(() => {});
     await expect(
-      makeAdapter(api).create(
-        { runId: "run-net", attemptNumber: 1, timeoutSeconds: 30 },
+      makeAdapter(api).createSessionSandbox!(
+        {
+          sessionId: "session-hung",
+          attemptNumber: 1,
+          ttlSeconds: 60,
+          maxTtlSeconds: 60,
+          createTimeoutMs: 20,
+        },
         CREDS,
       ),
+    ).rejects.toMatchObject({ failureClass: "infra", status: 504 });
+    const name = (api.requests[0].json as { name: string }).name;
+    expect(api.requests.at(-1)).toMatchObject({
+      method: "DELETE",
+      path: `/v1/sprites/${name}`,
+    });
+  });
+
+  it("classifies every documented image and create error on Runs and Sessions", async () => {
+    const codes: Array<[string, number, "setup" | "infra", number]> = [
+      ["invalid_image_ref", 400, "setup", 400],
+      ["invalid_registry_auth", 400, "setup", 400],
+      ["image_auth_failed", 422, "setup", 422],
+      ["image_not_found", 404, "setup", 404],
+      ["image_unsupported", 422, "setup", 422],
+      ["image_pull_size_exceeded", 422, "setup", 422],
+      ["max_disk_gb_smaller_than_image", 400, "setup", 400],
+      ["system_init_failed", 500, "setup", 400],
+      ["image_build_timeout", 504, "infra", 504],
+      ["image_publish_failed", 500, "infra", 502],
+      ["rate_limited", 429, "infra", 429],
+      ["org_limit_exceeded", 429, "infra", 429],
+      ["sprite_creation_rate_limited", 429, "infra", 429],
+      ["concurrent_sprite_limit_exceeded", 429, "infra", 429],
+      ["sprite_spend_limit_reached", 403, "infra", 403],
+      ["name_being_deleted", 409, "infra", 409],
+      ["already_exists", 409, "infra", 409],
+    ];
+    for (const [code, httpStatus, failureClass, status] of codes) {
+      // Once as a status code, once as an error payload sent with 200.
+      for (const reply of [
+        { status: httpStatus, body: { error: { code, message: "refused" } } },
+        { status: 200, body: { code, error: "refused" } },
+      ]) {
+        const api = makeFakeSpritesApi();
+        api.handlers.create = () => reply;
+        const adapter = makeAdapter(api);
+        const expected = {
+          providerId: "sprites",
+          failureClass,
+          // Without an HTTP status a setup failure is reported as a 400.
+          status:
+            reply.status === 200 && failureClass === "setup" ? 400 : status,
+        };
+        await expect(
+          adapter.create(
+            { runId: "run-matrix", attemptNumber: 1, timeoutSeconds: 30 },
+            CREDS,
+          ),
+        ).rejects.toMatchObject(expected);
+        await expect(
+          adapter.createSessionSandbox!(
+            {
+              sessionId: "session-matrix",
+              attemptNumber: 1,
+              ttlSeconds: 60,
+              maxTtlSeconds: 60,
+              image: "node:22-bookworm-slim",
+              size: SPRITES_DESCRIPTOR.sizeTable.sizes.medium,
+            },
+            CREDS,
+          ),
+        ).rejects.toMatchObject(expected);
+      }
+    }
+  });
+
+  it("rejects an error payload answered with 200 instead of a Sprite record", async () => {
+    const api = makeFakeSpritesApi();
+    api.handlers.get = () => ({ body: { error: "sprite unavailable" } });
+    await expect(
+      makeAdapter(api).connectSessionSandbox!("sprite-x", CREDS),
     ).rejects.toMatchObject({
-      providerId: "sprites",
       failureClass: "infra",
       status: 502,
-      message: "Sprites request failed (ECONNRESET)",
+      message: "sprite unavailable",
     });
-    expect(
-      requestsWhere(api, (request) => request.method === "DELETE"),
-    ).toEqual([]);
   });
 
   it("deletes a Sprite that finishes creating after the deadline or an abort", async () => {
@@ -864,10 +1012,11 @@ describe("Fly Sprites runs", () => {
       });
       const deletes = () =>
         requestsWhere(api, (request) => request.method === "DELETE");
-      expect(deletes()).toEqual([]);
+      // One delete at once, and another when the late answer arrives.
+      expect(deletes()).toHaveLength(1);
       gate.resolve();
       await sleep(30);
-      expect(deletes()).toHaveLength(1);
+      expect(deletes()).toHaveLength(2);
       expect(
         api.sprites.has(
           String((api.requests[0].json as { name: string }).name),
@@ -955,9 +1104,10 @@ describe("Fly Sprites exec streaming, abort and timeout", () => {
       failureClass: "command",
       status: 408,
     });
-    expect(
-      execCommands(api).some((command) => command.includes("kill -TERM")),
-    ).toBe(true);
+    const kill = execCommands(api).at(-1)!;
+    expect(kill).toContain('kill -TERM -"$pid" "$pid" 2>/dev/null || true');
+    expect(kill).toContain('kill -KILL -"$pid" "$pid" 2>/dev/null || true');
+    expect(kill).not.toContain("-- -");
   });
 
   it("fails closed on a malformed stream", async () => {
@@ -1116,7 +1266,7 @@ describe("Fly Sprites sessions and detached commands", () => {
       {
         sessionId: "session-image",
         attemptNumber: 1,
-        ttlSeconds: 90_000,
+        ttlSeconds: 60,
         maxTtlSeconds: 90_000,
         image: "node:22-bookworm-slim",
         size: SPRITES_DESCRIPTOR.sizeTable.sizes.large,
@@ -1275,7 +1425,9 @@ describe("Fly Sprites sessions and detached commands", () => {
 
     const before = execRequests(api).length;
     await handle.killDetached(started.remoteCommandRef);
-    expect(execCommands(api).at(-1)).toContain("kill -TERM -- -4242");
+    expect(execCommands(api).at(-1)).toBe(
+      "kill -TERM -4242 4242 2>/dev/null || true; sleep 0.2; kill -KILL -4242 4242 2>/dev/null || true",
+    );
     await handle.killDetached("token:notapid");
     expect(execRequests(api)).toHaveLength(before + 1);
   });
@@ -1574,7 +1726,11 @@ describe("Fly Sprites files and archives", () => {
     expect(unpack).toMatch(
       /\/tmp\/kubik-arc-[a-f0-9-]+\.tar\.gz' -C '\/tmp\/site'$/,
     );
-    expect(files.get("/tmp/site/unpacked.bin")).toEqual(archive);
+    // The adapter re-packs the archive with a fresh mtime, so compare what is
+    // in it rather than the gzip bytes.
+    expect(
+      await extractTarGz(files.get("/tmp/site/unpacked.bin")!, 1024 * 1024),
+    ).toEqual(await extractTarGz(archive, 1024 * 1024));
     expect(execCommands(api).at(-1)).toMatch(/^rm -f '\/tmp\/kubik-arc-/);
 
     const download = await handle.downloadArchive("/tmp/site", 1024 * 1024);
@@ -1653,13 +1809,9 @@ describe("Fly Sprites preview URLs", () => {
   it("refuses signed access, invalid ports and more ports than a Sprite can hold", async () => {
     const api = makeFakeSpritesApi();
     const handle = await connectedHandle(api);
-    let signed: unknown;
-    try {
-      await handle.getPreviewUrl!(3000, { access: "signed" });
-    } catch (error) {
-      signed = error;
-    }
-    expect(signed).toMatchObject({
+    await expect(
+      handle.getPreviewUrl!(3000, { access: "signed" }),
+    ).rejects.toMatchObject({
       providerId: "sprites",
       failureClass: "setup",
       status: 422,
@@ -1777,7 +1929,6 @@ describe("Fly Sprites keep-awake and usage", () => {
       [30, 60_000],
       [120, 120_000],
       [3600, 3_600_000],
-      [7200, 3_600_000],
       [Number.NaN, 60_000],
     ] as const) {
       const renewed = await handle.renewTtl(ttlSeconds);
@@ -1812,6 +1963,50 @@ describe("Fly Sprites keep-awake and usage", () => {
       failureClass: "setup",
       status: 400,
     });
+  });
+
+  it("reports a TTL past one lease as not renewed, holding the longest lease", async () => {
+    const api = makeFakeSpritesApi();
+    const handle = await connectedHandle(api);
+    expect(await handle.renewTtl(7200)).toEqual({
+      providerRenewed: false,
+      note: "Fly Sprites keep-awake renewed for 3600s; one lease is capped at 3600s, short of the requested 7200s",
+    });
+    expect(api.requests.at(-1)).toMatchObject({
+      method: "POST",
+      json: { duration_ms: 3_600_000 },
+    });
+  });
+
+  it("never shortens an active keep-awake lease", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const api = makeFakeSpritesApi();
+    const handle = await connectedHandle(api);
+    const leased = () =>
+      (api.requests.at(-1)!.json as { duration_ms: number }).duration_ms;
+    for (const [remainingMs, expectedMs] of [
+      [1_800_000, 1_800_000],
+      [30_000, 120_000],
+      [-5_000, 120_000],
+      [9_000_000, 3_600_000],
+    ]) {
+      api.handlers.keepAwakeLease = () => ({
+        body: { keep_awake_until_ms: Date.now() + remainingMs },
+      });
+      await handle.renewTtl(120);
+      expect(leased()).toBe(expectedMs);
+      expect(api.requests.at(-2)).toMatchObject({
+        method: "GET",
+        path: "/v1/sprites/sprite-test/keep-awake",
+      });
+    }
+    // An unreadable lease does not stop the renewal.
+    api.handlers.keepAwakeLease = () => ({
+      status: 503,
+      body: { error: "unavailable" },
+    });
+    await handle.renewTtl(120);
+    expect(leased()).toBe(120_000);
   });
 
   it("computes list-price cost from a final usage report and waits while it is partial", () => {
@@ -1868,6 +2063,44 @@ describe("Fly Sprites keep-awake and usage", () => {
     ).toBeNull();
     expect(spritesSettledUsageEndMs({ usage: [] })).toBeNull();
     expect(spritesSettledUsageEndMs({})).toBeNull();
+  });
+
+  it("waits out the publication delay before settling a partial report", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const api = makeFakeSpritesApi();
+    const adapter = makeAdapter(api);
+    const recordedAgo = (ms: number) => ({
+      last_recorded_at: new Date(Date.now() - ms).toISOString(),
+      cpu_time_sec: 3600,
+      reserved_memory_byte_sec: 0,
+      hot_storage_byte_sec: 0,
+      storage_byte_sec: 0,
+      storage_write_requests: 0,
+    });
+    for (const [ageMs, settled] of [
+      [90_000, false],
+      [299_000, false],
+      [301_000, true],
+    ] as const) {
+      const bucket = recordedAgo(ageMs);
+      api.requests.length = 0;
+      api.handlers.usage = (_name, query) => ({
+        body: { partial: !query.has("end"), usage: [bucket] },
+      });
+      const usage = await adapter.getUsageByRef!("sprite-delay", CREDS);
+      if (settled) expect(usage).toMatchObject({ costUsd: 0.0385 });
+      else expect(usage).toBeNull();
+      expect(api.requests).toHaveLength(settled ? 2 : 1);
+    }
+    // A report that is already final needs no second query.
+    api.requests.length = 0;
+    api.handlers.usage = () => ({
+      body: { partial: false, usage: [recordedAgo(90_000)] },
+    });
+    expect(await adapter.getUsageByRef!("sprite-final", CREDS)).toMatchObject({
+      costUsd: 0.0385,
+    });
+    expect(api.requests).toHaveLength(1);
   });
 
   it("reads usage over a window that ends after the last recorded minute", async () => {
