@@ -46,6 +46,7 @@ const BYOK_FIELD_PROVIDERS: ReadonlyArray<
   ["luxorApiKey", "luxor"],
   ["modalTokenId", "modal"],
   ["vercelToken", "vercel"],
+  ["spritesToken", "sprites"],
 ];
 
 /** Structured `kubik status` report (also the `--json` payload after `ok`). */

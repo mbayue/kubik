@@ -258,6 +258,40 @@ describe("resolveCliConfig", () => {
     },
   );
 
+  it("resolves Sprites Standalone, routing chain and explicit or ambient Remote BYOK", () => {
+    const spritesEnv = { SPRITES_TOKEN: "standalone-sprites-token" };
+    const standalone = resolveCliConfig({
+      ...spritesEnv,
+      KUBIK_ROUTING_CHAIN: "sprites,daytona",
+    });
+    expect(standalone.mode).toBe("standalone");
+    expect(standalone.providerEnv).toEqual(spritesEnv);
+    expect(standalone.standalonePolicy?.chain).toEqual(["sprites", "daytona"]);
+    expect(standalone.knownSecrets).toEqual(["standalone-sprites-token"]);
+
+    const explicit = resolveCliConfig({
+      KUBIK_API_KEY: "kbk_remote_123",
+      KUBIK_BYOK_SPRITES_KEY: "fm2_remoteSpritesTokenValue1",
+    });
+    expect(explicit.remoteByok).toEqual({
+      spritesToken: "fm2_remoteSpritesTokenValue1",
+    });
+    expect(explicit.knownSecrets).toContain("fm2_remoteSpritesTokenValue1");
+
+    const ambient = resolveCliConfig({
+      KUBIK_API_KEY: "kbk_remote_123",
+      KUBIK_REMOTE_BYOK: "true",
+      ...spritesEnv,
+    });
+    expect(ambient.remoteByok).toEqual({
+      spritesToken: "standalone-sprites-token",
+    });
+    expect(
+      resolveCliConfig({ KUBIK_API_KEY: "kbk_remote_123", ...spritesEnv })
+        .remoteByok,
+    ).toBeUndefined();
+  });
+
   it("throws no_credentials with a clear hint when neither Remote nor Standalone credentials exist", async () => {
     await expect(
       Promise.resolve().then(() => resolveCliConfig({})),

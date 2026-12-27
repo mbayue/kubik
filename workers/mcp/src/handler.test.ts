@@ -783,4 +783,75 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
       ]);
     }
   });
+
+  it("forwards the Sprites BYOK header, redacts the token, and advertises it in CORS preflight", async () => {
+    const preflight = await handleMcpWorkerRequest(
+      new Request("https://mcp.kubik.my.id/", {
+        method: "OPTIONS",
+        headers: {
+          Host: "mcp.kubik.my.id",
+          Origin: "https://kubik.my.id",
+        },
+      }),
+      {
+        apiOrigin: API_ORIGIN,
+        allowedHosts: "mcp.kubik.my.id",
+        allowedOrigins: "mcp.kubik.my.id,kubik.my.id",
+      },
+    );
+    expect(preflight.status).toBe(204);
+    const allowHeaders = preflight.headers.get("access-control-allow-headers");
+    expect(allowHeaders).toContain("X-Kubik-Sprites-Key");
+
+    const seenSpritesHeaders: Array<string | null> = [];
+    const fetcherMock = vi.fn(
+      async (_input: string | URL | Request, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        seenSpritesHeaders.push(headers.get("x-kubik-sprites-key"));
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: "bad_request",
+              message: "echo raw-sprites-worker-token",
+              retryable: false,
+            },
+          }),
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    ) as unknown as typeof fetch;
+
+    const res = await handleMcpWorkerRequest(
+      new Request("https://mcp.kubik.my.id/", {
+        method: "POST",
+        headers: {
+          Host: "mcp.kubik.my.id",
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-11-25",
+          Authorization: "Bearer kbk_worker_sprites",
+          "X-Kubik-Sprites-Key": "raw-sprites-worker-token",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "kubik_create_session",
+            arguments: { provider: "sprites", response_format: "json" },
+          },
+        }),
+      }),
+      { apiOrigin: API_ORIGIN, fetcher: fetcherMock },
+    );
+
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(body).toContain("echo [REDACTED]");
+    expect(body).not.toContain("raw-sprites-worker-token");
+    expect(seenSpritesHeaders.length).toBeGreaterThan(0);
+    for (const seen of seenSpritesHeaders) {
+      expect(seen).toBe("raw-sprites-worker-token");
+    }
+  });
 });
