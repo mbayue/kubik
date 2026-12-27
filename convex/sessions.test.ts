@@ -1244,6 +1244,20 @@ describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settle
     await expect(
       extractTarGz(await buildSyntheticTarGz("0", "/etc/passwd"), 1024 * 1024),
     ).rejects.toThrow(/Absolute archive entry path/i);
+    // GNU/BSD `tar -C dir .` emits root "." / "./" directory entries; allow those
+    // while continuing to reject absolute or traversal directory entries.
+    await expect(
+      extractTarGz(await buildSyntheticTarGz("5", "./"), 1024 * 1024),
+    ).resolves.toEqual([]);
+    await expect(
+      extractTarGz(await buildSyntheticTarGz("5", "."), 1024 * 1024),
+    ).resolves.toEqual([]);
+    await expect(
+      extractTarGz(await buildSyntheticTarGz("5", "../escape/"), 1024 * 1024),
+    ).rejects.toThrow(/Archive path traversal/i);
+    await expect(
+      extractTarGz(await buildSyntheticTarGz("5", "/etc/"), 1024 * 1024),
+    ).rejects.toThrow(/Absolute archive entry path/i);
   });
 
   it("packs massive multi-line and ultra-long outputs safely in packSessionOutputChunks", () => {

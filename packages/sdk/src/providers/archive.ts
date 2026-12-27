@@ -248,7 +248,12 @@ export async function extractTarGz(
       const safeRelPath = normalizeArchiveEntryPath(joined);
       entries.push({ path: safeRelPath, bytes: payload });
     } else if (typeFlag === "5") {
-      normalizeArchiveEntryPath(joined);
+      // GNU/BSD `tar -C dir .` emits a root "." / "./" directory entry; allow
+      // that root marker while still validating every other directory path.
+      const normalizedDir = joined.trim().replace(/\\/g, "/");
+      if (normalizedDir !== "." && normalizedDir !== "./") {
+        normalizeArchiveEntryPath(joined);
+      }
     } else {
       throw new Error(`Unsupported or unsafe tar entry type "${typeFlag}"`);
     }
