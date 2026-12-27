@@ -565,9 +565,9 @@ async function execModalCommand(
       `case "$pid" in`,
       `  ''|*[!0-9]*) ;;`,
       `  *)`,
-      `    kill -TERM -- -"$pid" 2>/dev/null || true`,
+      `    kill -TERM -"$pid" "$pid" 2>/dev/null || true`,
       `    sleep 0.2`,
-      `    kill -KILL -- -"$pid" 2>/dev/null || true`,
+      `    kill -KILL -"$pid" "$pid" 2>/dev/null || true`,
       `    ;;`,
       `esac`,
       `rm -f ${file}`,
@@ -673,7 +673,13 @@ async function execModalCommand(
   try {
     return await Promise.race([runPromise, guard]);
   } catch (error) {
-    throw classifyModalError(error);
+    const classified = classifyModalError(error);
+    // On SDK deadline timeouts (not already handled by abort/backstop), also
+    // terminate any orphaned grandchildren inside the setsid session.
+    if (!settled && classified.status === 408) {
+      killGuestProcessGroup();
+    }
+    throw classified;
   } finally {
     settled = true;
     clearBackstop();
