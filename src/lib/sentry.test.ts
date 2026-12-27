@@ -71,6 +71,21 @@ describe("Frontend Sentry BYOK & API key scrubbing", () => {
     ).toBe("saw [REDACTED] and [REDACTED]");
   });
 
+  it("scrubs Fly tokens, the Sprites credential field, and its BYOK header", () => {
+    // The field value has no known prefix, so only the field rule can catch it.
+    expect(scrubSentryString('{"spritesToken":"plain-secret-99"}')).toBe(
+      '{"spritesToken":"[REDACTED]"}',
+    );
+    expect(scrubSentryString("saw fm2_abcdefghij0123456789+/= here")).toBe(
+      "saw [REDACTED] here",
+    );
+    expect(
+      scrubSentryString(
+        "FlyV1 opaque-macaroon X-Kubik-Sprites-Key: plain-header-99",
+      ),
+    ).toBe("FlyV1 [REDACTED] X-Kubik-Sprites-Key: [REDACTED]");
+  });
+
   it("redacts BYOK keys, provider prefixes, and Bearer headers across Sentry events", () => {
     const customWorkspace = "ws_sensitive_alpha";
     const event = {

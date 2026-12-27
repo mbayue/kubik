@@ -1,7 +1,14 @@
 const SESSION_BYOK_STORAGE_KEY = "kubik.byok.v1";
 
 export type ByokProviderId =
-  "daytona" | "blaxel" | "instabox" | "boxd" | "luxor" | "modal" | "vercel";
+  | "daytona"
+  | "blaxel"
+  | "instabox"
+  | "boxd"
+  | "luxor"
+  | "modal"
+  | "vercel"
+  | "sprites";
 
 export interface SessionByokCredentials {
   daytonaApiKey?: string;
@@ -17,6 +24,7 @@ export interface SessionByokCredentials {
   vercelToken?: string;
   vercelTeamId?: string;
   vercelProjectId?: string;
+  spritesToken?: string;
 }
 
 function normalizeCredentials(
@@ -34,6 +42,7 @@ function normalizeCredentials(
   const vercelToken = creds.vercelToken?.trim();
   const vercelTeamId = creds.vercelTeamId?.trim();
   const vercelProjectId = creds.vercelProjectId?.trim();
+  const spritesToken = creds.spritesToken?.trim();
 
   const normalized: SessionByokCredentials = {};
   if (daytonaApiKey) {
@@ -70,6 +79,9 @@ function normalizeCredentials(
     normalized.vercelTeamId = vercelTeamId;
     normalized.vercelProjectId = vercelProjectId;
   }
+  if (spritesToken) {
+    normalized.spritesToken = spritesToken;
+  }
   return normalized;
 }
 
@@ -83,7 +95,8 @@ function hasAnyCredential(creds: SessionByokCredentials): boolean {
     creds.boxdRegion ||
     creds.luxorApiKey ||
     (creds.modalTokenId && creds.modalTokenSecret) ||
-    (creds.vercelToken && creds.vercelTeamId && creds.vercelProjectId),
+    (creds.vercelToken && creds.vercelTeamId && creds.vercelProjectId) ||
+    creds.spritesToken,
   );
 }
 
@@ -147,6 +160,10 @@ export function readSessionByok(): SessionByokCredentials {
         typeof record.vercelProjectId === "string"
           ? record.vercelProjectId
           : undefined,
+      spritesToken:
+        typeof record.spritesToken === "string"
+          ? record.spritesToken
+          : undefined,
     });
   } catch {
     return {};
@@ -206,6 +223,7 @@ const BYOK_FIELD_SET: Record<keyof SessionByokCredentials, true> = {
   vercelToken: true,
   vercelTeamId: true,
   vercelProjectId: true,
+  spritesToken: true,
 };
 
 export const BYOK_FIELDS = Object.keys(BYOK_FIELD_SET) as ReadonlyArray<
@@ -253,6 +271,9 @@ export function getActiveByokProviders(
     creds.vercelProjectId?.trim()
   ) {
     active.push("vercel");
+  }
+  if (creds.spritesToken?.trim()) {
+    active.push("sprites");
   }
   return active;
 }

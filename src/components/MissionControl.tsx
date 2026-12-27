@@ -304,7 +304,8 @@ function SessionPreviewControl({
       {access === "auto" &&
         (provider === "boxd" ||
           provider === "luxor" ||
-          provider === "vercel") && (
+          provider === "vercel" ||
+          provider === "sprites") && (
           <p className="text-[13px] text-[var(--core-mute)]">
             Auto uses public access on {formatProviderName(provider)}.
           </p>
@@ -314,11 +315,12 @@ function SessionPreviewControl({
           Modal preview URLs use signed access.
         </p>
       )}
-      {access === "signed" && provider === "vercel" && (
-        <p className="text-[13px] text-[var(--core-mute)]">
-          Vercel Sandbox preview URLs are public only.
-        </p>
-      )}
+      {access === "signed" &&
+        (provider === "vercel" || provider === "sprites") && (
+          <p className="text-[13px] text-[var(--core-mute)]">
+            {formatProviderName(provider)} preview URLs are public only.
+          </p>
+        )}
       {error && (
         <p role="alert" className="text-sm text-[var(--status-err)]">
           {error}
