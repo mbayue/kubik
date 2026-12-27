@@ -10,7 +10,7 @@
 
 services:
   backend:
-    image: ${CONVEX_BACKEND_IMAGE:-ghcr.io/get-convex/convex-backend:latest}
+    image: ${CONVEX_BACKEND_IMAGE:-ghcr.io/convex/convex-backend:latest}
     stop_grace_period: 10s
     stop_signal: SIGINT
     ports:
@@ -23,7 +23,8 @@ services:
       - INSTANCE_NAME=${INSTANCE_NAME:-kubik-self-hosted}
       - INSTANCE_SECRET=${INSTANCE_SECRET:-}
       - CONVEX_RELEASE_VERSION_DEV=${CONVEX_RELEASE_VERSION_DEV:-}
-      - ACTIONS_USER_TIMEOUT_SECS=${ACTIONS_USER_TIMEOUT_SECS:-300}
+      - NODE_ACTION_USER_TIMEOUT_SECS=${NODE_ACTION_USER_TIMEOUT_SECS:-300}
+      - V8_ACTION_USER_TIMEOUT_SECS=${V8_ACTION_USER_TIMEOUT_SECS:-300}
       - CONVEX_CLOUD_ORIGIN=${CONVEX_CLOUD_ORIGIN:-http://127.0.0.1:3210}
       - CONVEX_SITE_ORIGIN=${CONVEX_SITE_ORIGIN:-http://127.0.0.1:3211}
       - DO_NOT_REQUIRE_SSL=${DO_NOT_REQUIRE_SSL:-1}
@@ -63,7 +64,7 @@ services:
 
   dashboard:
     profiles: ["dashboard"]
-    image: ${CONVEX_DASHBOARD_IMAGE:-ghcr.io/get-convex/convex-dashboard:latest}
+    image: ${CONVEX_DASHBOARD_IMAGE:-ghcr.io/convex/convex-dashboard:latest}
     stop_grace_period: 10s
     stop_signal: SIGINT
     ports:

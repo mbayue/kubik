@@ -1383,6 +1383,8 @@ describe("repoGuardrails", () => {
 
     const compose = readRepoFile("docker-compose.yml");
     expect(compose).not.toContain("docker.sock");
+    expect(compose).not.toContain("ghcr.io/get-convex/");
+    expect(compose).toContain("ghcr.io/convex/convex-backend:");
     expect(compose).toContain("no-new-privileges:true");
     expect(compose).toContain("read_only: true");
     // Every published host port in base docker-compose.yml must bind to 127.0.0.1.

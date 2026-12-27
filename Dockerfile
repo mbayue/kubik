@@ -31,7 +31,7 @@ ENV VITE_CONVEX_URL=${VITE_CONVEX_URL} \
 
 RUN bun run sdk:build && bun run build:vite
 
-FROM nginxinc/nginx-unprivileged:1.27-alpine AS runtime
+FROM nginxinc/nginx-unprivileged:1-alpine AS runtime
 
 COPY --chown=101:101 docker/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=builder --chown=101:101 /app/dist /usr/share/nginx/html
