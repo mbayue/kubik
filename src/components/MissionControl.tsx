@@ -301,14 +301,22 @@ function SessionPreviewControl({
           Public access makes the entire Daytona sandbox public.
         </p>
       )}
-      {access === "auto" && (provider === "boxd" || provider === "luxor") && (
-        <p className="text-[13px] text-[var(--core-mute)]">
-          Auto uses public access on {formatProviderName(provider)}.
-        </p>
-      )}
+      {access === "auto" &&
+        (provider === "boxd" ||
+          provider === "luxor" ||
+          provider === "vercel") && (
+          <p className="text-[13px] text-[var(--core-mute)]">
+            Auto uses public access on {formatProviderName(provider)}.
+          </p>
+        )}
       {provider === "modal" && (
         <p className="text-[13px] text-[var(--core-mute)]">
           Modal preview URLs use signed access.
+        </p>
+      )}
+      {access === "signed" && provider === "vercel" && (
+        <p className="text-[13px] text-[var(--core-mute)]">
+          Vercel Sandbox preview URLs are public only.
         </p>
       )}
       {error && (

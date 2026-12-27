@@ -98,7 +98,7 @@ export function getApiDocPage(base: string): DocPage {
                 summary:
                   "Plan where a Run, Race or Session would be placed without creating anything. Always returns HTTP 200 with { ok, reason, message, kind, strategy, placement, fallbacks, estimatedCostUsd, quickFallbackMs, walk }, even when nothing can be placed.",
                 notes:
-                  "Body: { kind? (run, race or session), provider?, providers? (race), policy?, size?, require?, image? (session), ttlSeconds? (session), expectedSeconds? } · BYOK headers (X-Kubik-<Id>-Key, or X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret for modal) apply only when kind is session · Malformed input returns 400 bad_request",
+                  "Body: { kind? (run, race or session), provider?, providers? (race), policy?, size?, require?, image? (session), ttlSeconds? (session), expectedSeconds? } · BYOK headers (X-Kubik-<Id>-Key, X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret for modal, or X-Kubik-Vercel-Token + X-Kubik-Vercel-Team-Id + X-Kubik-Vercel-Project-Id for vercel) apply only when kind is session · Malformed input returns 400 bad_request",
               },
               {
                 method: "POST",
@@ -204,7 +204,7 @@ export function getApiDocPage(base: string): DocPage {
                 summary:
                   "Return 200 with { url, expiresAt, access, port } for a listening port on a ready Session. Requires the owning API key and matching BYOK headers for BYOK Sessions. Sends Cache-Control: no-store.",
                 notes:
-                  "Body: { port, access?, ttlSeconds? }. Port must be an integer from 1 to 65535. Auto prefers signed access and uses public access on Luxor and Boxd. Modal serves signed connect tokens on any port and rejects explicit public access with 422 preview_unsupported. Explicit signed access fails with 422 preview_unsupported when unavailable. The limit is 20 preview requests per minute per API key. HTTP 429 rate_limited includes details.retryAfterMs.",
+                  "Body: { port, access?, ttlSeconds? }. Port must be an integer from 1 to 65535. Auto prefers signed access and uses public access on Luxor, Boxd and Vercel Sandbox. Modal serves signed connect tokens on any port and rejects explicit public access with 422 preview_unsupported. Vercel Sandbox registers ports dynamically via sandbox.update({ ports }) for public *.vercel.run links (expiresAt: null) and rejects explicit signed access with 422 preview_unsupported. Explicit signed access fails with 422 preview_unsupported when unavailable. The limit is 20 preview requests per minute per API key. HTTP 429 rate_limited includes details.retryAfterMs.",
               },
               {
                 method: "POST",

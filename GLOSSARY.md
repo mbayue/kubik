@@ -5,7 +5,7 @@ Real-time sandbox routing, side-by-side provider racing, and live execution Miss
 ## Language
 
 **Provider**:
-A service that creates a sandbox, runs commands, streams output and tears the sandbox down. Kubik supports cloud Providers (`daytona`, `blaxel`, `instabox`, `boxd`, `luxor`, `modal`) and the opt-in Local Docker Provider (`docker`). Per-workspace `$0` pre-call fault injection (`providerFaults`) supports failover testing.
+A service that creates a sandbox, runs commands, streams output and tears the sandbox down. Kubik supports cloud Providers (`daytona`, `blaxel`, `instabox`, `boxd`, `luxor`, `modal`, `vercel`) and the opt-in Local Docker Provider (`docker`). Per-workspace `$0` pre-call fault injection (`providerFaults`) supports failover testing.
 _Avoid_: Backend, vendor, runner, lane (except when referring to a Race's visual column)
 
 **ProviderKind**:

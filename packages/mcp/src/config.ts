@@ -59,6 +59,9 @@ const REMOTE_BYOK_ENV_FIELDS: ReadonlyArray<
   ["modalTokenId", "KUBIK_BYOK_MODAL_TOKEN_ID", "MODAL_TOKEN_ID"],
   ["modalTokenSecret", "KUBIK_BYOK_MODAL_TOKEN_SECRET", "MODAL_TOKEN_SECRET"],
   ["modalEnvironment", "KUBIK_BYOK_MODAL_ENVIRONMENT", "MODAL_ENVIRONMENT"],
+  ["vercelToken", "KUBIK_BYOK_VERCEL_TOKEN", "VERCEL_TOKEN"],
+  ["vercelTeamId", "KUBIK_BYOK_VERCEL_TEAM_ID", "VERCEL_TEAM_ID"],
+  ["vercelProjectId", "KUBIK_BYOK_VERCEL_PROJECT_ID", "VERCEL_PROJECT_ID"],
 ];
 
 /** Canonical explicit Remote BYOK environment variable names supported by `@kubik-dev/mcp`. */
@@ -184,6 +187,9 @@ function collectProviderEnv(env: McpEnvMap): ProviderEnv {
     "MODAL_TOKEN_ID",
     "MODAL_TOKEN_SECRET",
     "MODAL_ENVIRONMENT",
+    "VERCEL_TOKEN",
+    "VERCEL_TEAM_ID",
+    "VERCEL_PROJECT_ID",
   ] as const) {
     const val = readTrimmed(env, key);
     if (val !== undefined) out[key] = val;
@@ -245,6 +251,19 @@ function resolveRemoteByok(env: McpEnvMap): SessionByokCredentials | undefined {
       : "KUBIK_BYOK_MODAL_TOKEN_ID and KUBIK_BYOK_MODAL_TOKEN_SECRET";
     throw new Error(
       `Incomplete Modal Remote BYOK configuration: ${vars} are required when Modal environment is set.`,
+    );
+  }
+  const vercelFields = [
+    byok.vercelToken,
+    byok.vercelTeamId,
+    byok.vercelProjectId,
+  ];
+  if (vercelFields.some(Boolean) && !vercelFields.every(Boolean)) {
+    const vars = allowAmbientFallback
+      ? "KUBIK_BYOK_VERCEL_TOKEN/VERCEL_TOKEN, KUBIK_BYOK_VERCEL_TEAM_ID/VERCEL_TEAM_ID and KUBIK_BYOK_VERCEL_PROJECT_ID/VERCEL_PROJECT_ID"
+      : "KUBIK_BYOK_VERCEL_TOKEN, KUBIK_BYOK_VERCEL_TEAM_ID and KUBIK_BYOK_VERCEL_PROJECT_ID";
+    throw new Error(
+      `Incomplete Vercel Remote BYOK configuration: ${vars} must be set together.`,
     );
   }
 
@@ -333,6 +352,7 @@ export function collectKnownSecrets(env: McpEnvMap = process.env): string[] {
     "LUXOR_API_KEY",
     "MODAL_TOKEN_ID",
     "MODAL_TOKEN_SECRET",
+    "VERCEL_TOKEN",
     "KUBIK_BYOK_DAYTONA_API_KEY",
     "KUBIK_BYOK_BL_API_KEY",
     "KUBIK_BYOK_INSTABOX_API_KEY",
@@ -340,6 +360,7 @@ export function collectKnownSecrets(env: McpEnvMap = process.env): string[] {
     "KUBIK_BYOK_LUXOR_API_KEY",
     "KUBIK_BYOK_MODAL_TOKEN_ID",
     "KUBIK_BYOK_MODAL_TOKEN_SECRET",
+    "KUBIK_BYOK_VERCEL_TOKEN",
   ];
   const secrets: string[] = [];
   for (const key of keys) {

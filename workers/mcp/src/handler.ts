@@ -37,6 +37,9 @@ const BYOK_HEADER_MAP: ReadonlyArray<
   ["modalTokenId", "X-Kubik-Modal-Token-Id", true],
   ["modalTokenSecret", "X-Kubik-Modal-Token-Secret", true],
   ["modalEnvironment", "X-Kubik-Modal-Environment", false],
+  ["vercelToken", "X-Kubik-Vercel-Token", true],
+  ["vercelTeamId", "X-Kubik-Vercel-Team-Id", false],
+  ["vercelProjectId", "X-Kubik-Vercel-Project-Id", false],
 ];
 
 const CORS_ALLOWED_HEADERS = [

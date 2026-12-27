@@ -39,6 +39,7 @@ import {
   type ResolvedLuxorCredentials,
 } from "./providers/luxor";
 import { createModalAdapter } from "./providers/modal";
+import { createVercelAdapter } from "./providers/vercel";
 import {
   PROVIDER_CATALOG,
   resetProviderRegistryForTests,
@@ -754,6 +755,131 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
       }),
     );
     expect(JSON.stringify(detail)).not.toMatch(/caller-id|caller-secret/);
+  });
+
+  it("treats Vercel as a real Provider and requires the whole triple for BYOK Runs", async () => {
+    const onCreateCreds = vi.fn();
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["vercel", "daytona"],
+        mockOptions: { vercel: { onCreateCreds }, daytona: { onCreateCreds } },
+      }),
+    );
+    expect(isRealProvider("vercel")).toBe(true);
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const args = {
+      command: "printf hello",
+      runtime: "bash",
+      providerId: "vercel",
+      ownerSecret: "vercel-run-byok-owner",
+    } as const;
+    await expect(
+      t.action(api.byok.executeRunWithByok, {
+        ...args,
+        credentials: {
+          vercelToken: "vcp_caller_token_0123456789abcd",
+          daytonaApiKey: "other-key",
+        },
+      }),
+    ).rejects.toThrow("Vercel BYOK requires");
+    expect(onCreateCreds).not.toHaveBeenCalled();
+
+    const runId = await t.action(api.byok.executeRunWithByok, {
+      ...args,
+      size: "large",
+      credentials: {
+        vercelToken: " vcp_caller_token_0123456789abcd ",
+        vercelTeamId: " team_caller ",
+        vercelProjectId: " prj_caller ",
+      },
+    });
+    const detail = await t.query(api.runs.getRunDetail, {
+      runId,
+      ownerSecret: args.ownerSecret,
+    });
+    expect(detail?.run).toMatchObject({
+      selectedProvider: "vercel",
+      status: "succeeded",
+      size: "large",
+    });
+    expect(onCreateCreds).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        vercelToken: "vcp_caller_token_0123456789abcd",
+        vercelTeamId: "team_caller",
+        vercelProjectId: "prj_caller",
+        byokOnly: true,
+      }),
+    );
+    expect(JSON.stringify(detail)).not.toMatch(
+      /vcp_caller_token_0123456789abcd|team_caller|prj_caller/,
+    );
+  });
+
+  it("refuses to boot a BYOK-only Vercel Session with deployment credentials", async () => {
+    const saved = {
+      VERCEL_TOKEN: mutableEnv.VERCEL_TOKEN,
+      VERCEL_TEAM_ID: mutableEnv.VERCEL_TEAM_ID,
+      VERCEL_PROJECT_ID: mutableEnv.VERCEL_PROJECT_ID,
+    };
+    onTestFinished(() => {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete mutableEnv[key];
+        else mutableEnv[key] = value;
+      }
+    });
+    mutableEnv.VERCEL_TOKEN = "vcp_deployment_token_0123456789";
+    mutableEnv.VERCEL_TEAM_ID = "team_deployment";
+    mutableEnv.VERCEL_PROJECT_ID = "prj_deployment";
+    const factory = vi.fn(() => {
+      throw new Error("Unexpected Vercel client");
+    });
+    const vercel = createVercelAdapter(factory);
+    expect(vercel.configured()).toBe(true);
+    setProviderRegistryForTests(
+      createMockProviderRegistry({ adapters: { vercel } }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const plan = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      {
+        source: "sdk",
+        providerId: "vercel",
+        ttlSeconds: 300,
+        isByok: true,
+        byokProviders: ["vercel"],
+        demoOnly: false,
+      },
+    );
+    const args = {
+      sessionId: plan.sessionId,
+      candidateProviders: plan.candidateProviders,
+      quickFallbackMs: plan.quickFallbackMs,
+      ttlSeconds: plan.ttlSeconds,
+      maxTtlSeconds: 3600,
+    };
+    await expect(
+      t.action(internal.sessionRunner.bootSession, {
+        ...args,
+        credentials: {
+          vercelToken: "vcp_caller_token_0123456789abcd",
+          byokOnly: true,
+        },
+      }),
+    ).rejects.toThrow("Vercel BYOK requires");
+    await expect(
+      t.action(internal.sessionRunner.bootSession, {
+        ...args,
+        credentials: { byokOnly: true },
+      }),
+    ).resolves.toMatchObject({
+      status: "failed",
+      failureClass: "setup",
+      errorMessage:
+        "VERCEL_TOKEN, VERCEL_TEAM_ID and VERCEL_PROJECT_ID are not all configured",
+    });
+    expect(factory).not.toHaveBeenCalled();
   });
 
   it("refuses to boot a BYOK-only Modal Session with deployment tokens", async () => {

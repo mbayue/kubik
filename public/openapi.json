@@ -142,6 +142,15 @@
             "$ref": "#/components/parameters/XKubikModalEnvironment"
           },
           {
+            "$ref": "#/components/parameters/XKubikVercelToken"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelTeamId"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelProjectId"
+          },
+          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -486,6 +495,15 @@
             "$ref": "#/components/parameters/XKubikModalEnvironment"
           },
           {
+            "$ref": "#/components/parameters/XKubikVercelToken"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelTeamId"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelProjectId"
+          },
+          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -643,6 +661,15 @@
             "$ref": "#/components/parameters/XKubikModalEnvironment"
           },
           {
+            "$ref": "#/components/parameters/XKubikVercelToken"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelTeamId"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelProjectId"
+          },
+          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -716,6 +743,15 @@
           },
           {
             "$ref": "#/components/parameters/XKubikModalEnvironment"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelToken"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelTeamId"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelProjectId"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -843,6 +879,15 @@
             "$ref": "#/components/parameters/XKubikModalEnvironment"
           },
           {
+            "$ref": "#/components/parameters/XKubikVercelToken"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelTeamId"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelProjectId"
+          },
+          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -933,6 +978,15 @@
             "$ref": "#/components/parameters/XKubikModalEnvironment"
           },
           {
+            "$ref": "#/components/parameters/XKubikVercelToken"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelTeamId"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelProjectId"
+          },
+          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -1010,6 +1064,15 @@
             "$ref": "#/components/parameters/XKubikModalEnvironment"
           },
           {
+            "$ref": "#/components/parameters/XKubikVercelToken"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelTeamId"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelProjectId"
+          },
+          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -1085,6 +1148,15 @@
           },
           {
             "$ref": "#/components/parameters/XKubikModalEnvironment"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelToken"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelTeamId"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelProjectId"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -1182,6 +1254,15 @@
           },
           {
             "$ref": "#/components/parameters/XKubikModalEnvironment"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelToken"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelTeamId"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelProjectId"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -1302,6 +1383,15 @@
             "$ref": "#/components/parameters/XKubikModalEnvironment"
           },
           {
+            "$ref": "#/components/parameters/XKubikVercelToken"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelTeamId"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelProjectId"
+          },
+          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -1383,6 +1473,15 @@
           },
           {
             "$ref": "#/components/parameters/XKubikModalEnvironment"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelToken"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelTeamId"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelProjectId"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -1470,6 +1569,15 @@
           },
           {
             "$ref": "#/components/parameters/XKubikModalEnvironment"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelToken"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelTeamId"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelProjectId"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -1575,6 +1683,15 @@
             "$ref": "#/components/parameters/XKubikModalEnvironment"
           },
           {
+            "$ref": "#/components/parameters/XKubikVercelToken"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelTeamId"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelProjectId"
+          },
+          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -1661,6 +1778,15 @@
           },
           {
             "$ref": "#/components/parameters/XKubikModalEnvironment"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelToken"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelTeamId"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelProjectId"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -1764,6 +1890,15 @@
           },
           {
             "$ref": "#/components/parameters/XKubikModalEnvironment"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelToken"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelTeamId"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelProjectId"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -1886,6 +2021,33 @@
       },
       "XKubikModalEnvironment": {
         "name": "X-Kubik-Modal-Environment",
+        "in": "header",
+        "required": false,
+        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "XKubikVercelToken": {
+        "name": "X-Kubik-Vercel-Token",
+        "in": "header",
+        "required": false,
+        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "XKubikVercelTeamId": {
+        "name": "X-Kubik-Vercel-Team-Id",
+        "in": "header",
+        "required": false,
+        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "XKubikVercelProjectId": {
+        "name": "X-Kubik-Vercel-Project-Id",
         "in": "header",
         "required": false,
         "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
@@ -2043,7 +2205,8 @@
           "instabox",
           "boxd",
           "luxor",
-          "modal"
+          "modal",
+          "vercel"
         ],
         "description": "Hosted kubik.my.id supports the cloud IDs listed here. Self-hosted deployments can also enable docker for $0 containers that share the host kernel without VM isolation. Docker has no BYOK header."
       },

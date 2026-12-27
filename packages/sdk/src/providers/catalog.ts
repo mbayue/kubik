@@ -385,6 +385,51 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     baselineBootMs: 1800,
     baselineExecMs: 400,
   }),
+  // RAM is fixed at 2 GB per vCPU and the adapter always passes
+  // `resources.vcpus`, so the default entry is the 1 vCPU step. The probe
+  // measured `small` to `large`; Hobby rejects 8 vCPUs, so `xlarge` is omitted.
+  defineProvider({
+    id: "vercel",
+    name: "Vercel Sandbox",
+    kind: "real",
+    capabilities: ["ports", "background"],
+    imageKind: "provider-template",
+    sizeTable: {
+      default: {
+        vcpu: 1,
+        memoryGb: 2,
+        hourlyUsd: 0.1704,
+        probedAt: "2026-12-27",
+      },
+      sizes: {
+        small: {
+          vcpu: 1,
+          memoryGb: 2,
+          hourlyUsd: 0.1704,
+          probedAt: "2026-12-27",
+        },
+        medium: {
+          vcpu: 2,
+          memoryGb: 4,
+          hourlyUsd: 0.3408,
+          probedAt: "2026-12-27",
+        },
+        large: {
+          vcpu: 4,
+          memoryGb: 8,
+          hourlyUsd: 0.6816,
+          probedAt: "2026-12-27",
+        },
+      },
+    },
+    pricing: {
+      vcpuHourUsd: 0.128,
+      gbHourUsd: 0.0212,
+      billingModel: "active-cpu",
+    },
+    baselineBootMs: 480,
+    baselineExecMs: 340,
+  }),
   DOCKER_PROVIDER_DESCRIPTOR,
 ];
 
@@ -681,6 +726,23 @@ export function isProviderConfiguredWithEnv(
       !creds?.byokOnly &&
       env.MODAL_TOKEN_ID?.trim() &&
       env.MODAL_TOKEN_SECRET?.trim(),
+    );
+  }
+  if (id === "vercel") {
+    const token = creds?.vercelToken?.trim();
+    const teamId = creds?.vercelTeamId?.trim();
+    const projectId = creds?.vercelProjectId?.trim();
+    // The SDK needs all three fields per call and would otherwise fill the
+    // missing ones from the operator's environment, so a partial set is
+    // never completed from env.
+    if (token || teamId || projectId) {
+      return Boolean(token && teamId && projectId);
+    }
+    return Boolean(
+      !creds?.byokOnly &&
+      env.VERCEL_TOKEN?.trim() &&
+      env.VERCEL_TEAM_ID?.trim() &&
+      env.VERCEL_PROJECT_ID?.trim(),
     );
   }
   return Boolean(

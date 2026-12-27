@@ -699,4 +699,88 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
       ),
     ).toBe(true);
   });
+
+  it("forwards Vercel BYOK headers, redacts the token, and advertises them in CORS preflight", async () => {
+    const preflight = await handleMcpWorkerRequest(
+      new Request("https://mcp.kubik.my.id/", {
+        method: "OPTIONS",
+        headers: {
+          Host: "mcp.kubik.my.id",
+          Origin: "https://kubik.my.id",
+        },
+      }),
+      {
+        apiOrigin: API_ORIGIN,
+        allowedHosts: "mcp.kubik.my.id",
+        allowedOrigins: "mcp.kubik.my.id,kubik.my.id",
+      },
+    );
+    expect(preflight.status).toBe(204);
+    const allowHeaders = preflight.headers.get("access-control-allow-headers");
+    expect(allowHeaders).toContain("X-Kubik-Vercel-Token");
+    expect(allowHeaders).toContain("X-Kubik-Vercel-Team-Id");
+    expect(allowHeaders).toContain("X-Kubik-Vercel-Project-Id");
+
+    const seenVercelHeaders: Array<Array<string | null>> = [];
+    const fetcherMock = vi.fn(
+      async (_input: string | URL | Request, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        seenVercelHeaders.push([
+          headers.get("x-kubik-vercel-token"),
+          headers.get("x-kubik-vercel-team-id"),
+          headers.get("x-kubik-vercel-project-id"),
+        ]);
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: "bad_request",
+              message: "echo raw-vercel-worker-token team_worker",
+              retryable: false,
+            },
+          }),
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    ) as unknown as typeof fetch;
+
+    const res = await handleMcpWorkerRequest(
+      new Request("https://mcp.kubik.my.id/", {
+        method: "POST",
+        headers: {
+          Host: "mcp.kubik.my.id",
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-11-25",
+          Authorization: "Bearer kbk_worker_vercel",
+          "X-Kubik-Vercel-Token": "raw-vercel-worker-token",
+          "X-Kubik-Vercel-Team-Id": "team_worker",
+          "X-Kubik-Vercel-Project-Id": "prj_worker",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "kubik_create_session",
+            arguments: { provider: "vercel", response_format: "json" },
+          },
+        }),
+      }),
+      { apiOrigin: API_ORIGIN, fetcher: fetcherMock },
+    );
+
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    // The team ID is a non-secret identifier, so only the token is scrubbed.
+    expect(body).toContain("echo [REDACTED] team_worker");
+    expect(body).not.toContain("raw-vercel-worker-token");
+    expect(seenVercelHeaders.length).toBeGreaterThan(0);
+    for (const seen of seenVercelHeaders) {
+      expect(seen).toEqual([
+        "raw-vercel-worker-token",
+        "team_worker",
+        "prj_worker",
+      ]);
+    }
+  });
 });

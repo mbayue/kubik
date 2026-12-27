@@ -1,5 +1,8 @@
 // Run with: bun --env-file=.env.convex scripts/probe-sizes.ts <provider> [size...]
 // Image probe: bun --env-file=.env.convex scripts/probe-sizes.ts <provider> --image <ref>
+// Vercel Sandbox needs Node 22.19+ (its SDK does not load under Bun), so probe
+// it with:
+//   node --env-file=.env.convex --import ./scripts/node-ts-resolve.mjs scripts/probe-sizes.ts vercel
 import { Daytona, type DaytonaConfig } from "@daytonaio/sdk";
 import { createBlaxelAdapter } from "../packages/sdk/src/providers/blaxel.js";
 import { createBoxdAdapter } from "../packages/sdk/src/providers/boxd.js";
@@ -16,6 +19,7 @@ import { createDockerAdapter } from "../packages/sdk/src/providers/docker.js";
 import { createInstaboxAdapter } from "../packages/sdk/src/providers/instabox.js";
 import { createLuxorAdapter } from "../packages/sdk/src/providers/luxor.js";
 import { createModalAdapter } from "../packages/sdk/src/providers/modal.js";
+import { createVercelAdapter } from "../packages/sdk/src/providers/vercel.js";
 import { PROVIDER_CATALOG } from "../packages/sdk/src/providers/catalog.js";
 import {
   parseCustomImageRef,
@@ -32,6 +36,7 @@ const PROVIDERS: ProviderId[] = [
   "luxor",
   "docker",
   "modal",
+  "vercel",
 ];
 
 const CANDIDATES: Record<ProviderId, ProbeCandidate[]> = {
@@ -71,6 +76,11 @@ const CANDIDATES: Record<ProviderId, ProbeCandidate[]> = {
     size,
     ...SANDBOX_SIZE_MINIMUMS[size],
   })),
+  // RAM is fixed at 2 GB per vCPU and Hobby rejects 8 vCPUs.
+  vercel: (["small", "medium", "large"] as const).map((size) => ({
+    size,
+    ...SANDBOX_SIZE_MINIMUMS[size],
+  })),
 };
 
 const SNAPSHOTS: Partial<Record<SandboxSize, string>> = {
@@ -95,6 +105,10 @@ fi
 echo "$((quota / period))"
 echo "$((memory / 1024))"`;
 const MEMORY_RESERVE_TOLERANCE = 0.1;
+// Vercel allocates and bills a fixed amount of RAM per vCPU. The guest's
+// MemTotal reports a little more than that, so the allocation is the catalog
+// value and the guest reading is only a note.
+const VERCEL_MB_PER_VCPU = 2048;
 
 interface ProbeCandidate {
   size: SandboxSize;
@@ -108,7 +122,8 @@ interface ProbeSample extends ProbeCandidate {
   rawMemoryGb: number;
   guestVcpu: number;
   guestMemoryGb: number;
-  allocationSource: "guest" | "daytona-sdk" | "cgroup-limit";
+  allocationSource:
+    "guest" | "daytona-sdk" | "cgroup-limit" | "provider-allocation";
   hourlyUsd: number;
   elapsedSeconds: number;
   mechanism: "adapter" | "resources" | "snapshot";
@@ -157,6 +172,7 @@ const ADAPTERS: Record<ProviderId, SandboxProviderAdapter> = {
   luxor: createLuxorAdapter(),
   docker: createDockerAdapter(),
   modal: createModalAdapter(),
+  vercel: createVercelAdapter(),
 };
 
 function today(): string {
@@ -306,6 +322,8 @@ function requiredCredentials(providerId: ProviderId): string[] {
       return ["LUXOR_API_KEY"];
     case "modal":
       return ["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"];
+    case "vercel":
+      return ["VERCEL_TOKEN", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID"];
   }
 }
 
@@ -385,9 +403,11 @@ function printReport(
             ? `enforced cgroup limits; guest reports ${sample.guestVcpu} / ${sample.guestMemoryGb.toFixed(2)} GiB`
             : sample.allocationSource === "daytona-sdk"
               ? `daytona API allocation; guest reports ${sample.guestVcpu} / ${sample.guestMemoryGb.toFixed(2)} GiB`
-              : reserveAccepted
-                ? `guest MemTotal ${sample.rawMemoryGb.toFixed(2)} GiB, reserve accepted`
-                : "guest nproc / MemTotal";
+              : sample.allocationSource === "provider-allocation"
+                ? `Provider allocation of ${VERCEL_MB_PER_VCPU} MB per vCPU; guest reports ${sample.guestVcpu} / ${sample.guestMemoryGb.toFixed(2)} GiB`
+                : reserveAccepted
+                  ? `guest MemTotal ${sample.rawMemoryGb.toFixed(2)} GiB, reserve accepted`
+                  : "guest nproc / MemTotal";
       console.log(
         `| ${sample.size} (${sample.vcpu}/${sample.memoryGb}) | ${formatSize(sample.measuredVcpu, sample.measuredMemoryGb)} | ${sample.mechanism}; ${sourceNote} | ${sample.hourlyUsd.toFixed(6)} | ${sample.elapsedSeconds.toFixed(1)} | ${qualifiesForRequest(sample) ? "meets minimum" : "below requested minimum"} |`,
       );
@@ -479,6 +499,16 @@ async function measureWithAdapter(
         guestVcpu: guest.guestVcpu,
         guestMemoryGb: guest.guestMemoryGb,
         allocationSource: "cgroup-limit",
+      };
+    }
+    if (providerId === "vercel") {
+      values = {
+        ...values,
+        measuredMemoryGb: catalogMemoryGb(
+          (values.measuredVcpu * VERCEL_MB_PER_VCPU) / 1024,
+          candidate.memoryGb,
+        ),
+        allocationSource: "provider-allocation",
       };
     }
   } finally {

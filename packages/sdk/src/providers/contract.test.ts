@@ -53,6 +53,12 @@ import {
   type ModalClientLike,
   type ModalSandboxLike,
 } from "./modal.js";
+import {
+  createVercelAdapter,
+  type VercelClientLike,
+  type VercelSandboxLike,
+  type VercelSessionLike,
+} from "./vercel.js";
 
 function catalogDescriptor(id: ProviderId): ProviderDescriptor {
   const descriptor = PROVIDER_CATALOG.find((entry) => entry.id === id);
@@ -325,6 +331,69 @@ async function buildModalCase(): Promise<RealAdapterCase> {
   return { id: "modal", adapter, handle };
 }
 
+function makeVercelSession(
+  overrides: Partial<VercelSessionLike> = {},
+): VercelSessionLike {
+  return {
+    status: "running",
+    vcpus: 1,
+    memory: 2048,
+    region: "iad1",
+    duration: undefined,
+    activeCpuUsageMs: undefined,
+    routes: [],
+    runCommand: async () => {
+      throw new Error("not implemented in mock");
+    },
+    extendTimeout: async () => {},
+    writeFiles: async () => {},
+    readFileToBuffer: async () => new Uint8Array(),
+    domain: (port) => `https://sb-${port}.vercel.run`,
+    ...overrides,
+  };
+}
+
+function makeVercelSandbox(
+  overrides: Partial<VercelSandboxLike> = {},
+): VercelSandboxLike {
+  const session = makeVercelSession();
+  return {
+    name: "kubik-session-contract",
+    status: "running",
+    expiresAt: new Date(Date.now() + 3_600_000),
+    totalActiveCpuDurationMs: undefined,
+    currentSession: () => session,
+    update: async () => {},
+    stop: async () => {},
+    ...overrides,
+  };
+}
+
+function makeVercelClient(sandbox: VercelSandboxLike): VercelClientLike {
+  return {
+    createSandbox: async () => sandbox,
+    getSandbox: async () => sandbox,
+    createLogSink: (onChunk) => ({ write: (chunk: string) => onChunk(chunk) }),
+  };
+}
+
+const VERCEL_CONTRACT_CREDS = {
+  vercelToken: "vcp_contract_test_token_0123456789",
+  vercelTeamId: "team_contract_test",
+  vercelProjectId: "prj_contract_test",
+};
+
+async function buildVercelCase(): Promise<RealAdapterCase> {
+  const client = makeVercelClient(makeVercelSandbox());
+  const adapter = createVercelAdapter(() => client, {});
+  const handle = await connectHandle(
+    adapter,
+    "kubik-session-contract",
+    VERCEL_CONTRACT_CREDS,
+  );
+  return { id: "vercel", adapter, handle };
+}
+
 describe("capability partition", () => {
   it("splits CAPABILITIES into adapter-method and metadata classes with no overlap and no omission", () => {
     const methodSet = new Set<string>(ADAPTER_METHOD_CAPABILITIES);
@@ -360,7 +429,7 @@ describe("validateProviderAdapterContract with catalog adapters", () => {
     ).not.toThrow();
   });
 
-  it("accepts all six real adapters and the Session handles they build", async () => {
+  it("accepts all seven real adapters and the Session handles they build", async () => {
     const cases: RealAdapterCase[] = [
       await buildDaytonaCase(),
       await buildBlaxelCase(),
@@ -368,6 +437,7 @@ describe("validateProviderAdapterContract with catalog adapters", () => {
       await buildBoxdCase(),
       await buildLuxorCase(),
       await buildModalCase(),
+      await buildVercelCase(),
     ];
     expect(cases.map((c) => c.id).sort()).toEqual([
       "blaxel",
@@ -376,6 +446,7 @@ describe("validateProviderAdapterContract with catalog adapters", () => {
       "instabox",
       "luxor",
       "modal",
+      "vercel",
     ]);
     for (const { id, adapter, handle } of cases) {
       expect(typeof handle.getPreviewUrl, `${id} getPreviewUrl`).toBe(
@@ -633,7 +704,7 @@ describe("remote file regular-file size probe guard", () => {
     ).not.toThrow();
   });
 
-  it("aborts Daytona, Blaxel, Boxd, and Modal readFile before downloading on NONREGULAR, non-zero exit, empty stdout, or probe throw", async () => {
+  it("aborts Daytona, Blaxel, Boxd, Modal, and Vercel readFile before downloading on NONREGULAR, non-zero exit, empty stdout, or probe throw", async () => {
     const cases: Array<{
       name: string;
       probe: () => Promise<{ exitCode: number; stdout: string }>;
@@ -827,6 +898,40 @@ describe("remote file regular-file size probe guard", () => {
           : { providerId: "modal" },
       );
       expect(modalDownloaded, `modal ${testCase.name}`).toBe(false);
+
+      // Vercel Sandbox
+      let vercelDownloaded = false;
+      const vercelSession = makeVercelSession({
+        runCommand: async (params) => {
+          const res = await testCase.probe();
+          params.stdout?.write(res.stdout);
+          return { exitCode: res.exitCode, durationMs: 1 };
+        },
+        readFileToBuffer: async () => {
+          vercelDownloaded = true;
+          return new Uint8Array([1, 2, 3]);
+        },
+      });
+      const vercelSandbox = makeVercelSandbox({
+        currentSession: () => vercelSession,
+      });
+      const vercelAdapter = createVercelAdapter(
+        () => makeVercelClient(vercelSandbox),
+        {},
+      );
+      const vercelHandle = await vercelAdapter.connectSessionSandbox!(
+        "kubik-probe-fail",
+        VERCEL_CONTRACT_CREDS,
+      );
+      await expect(
+        vercelHandle.readFile("/tmp/fifo", 1024),
+        `vercel ${testCase.name}`,
+      ).rejects.toMatchObject(
+        testCase.expectedStatus
+          ? { providerId: "vercel", status: testCase.expectedStatus }
+          : { providerId: "vercel" },
+      );
+      expect(vercelDownloaded, `vercel ${testCase.name}`).toBe(false);
     }
   });
 });

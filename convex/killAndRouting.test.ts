@@ -976,7 +976,7 @@ describe("Ticket 03: Routing Policy, Failover, Cooldown, and Route Preview", () 
     const ownerSecret = "modal-routing-owner-secret-17";
 
     const policy = await t.query(api.routing.getRoutingPolicy, { ownerSecret });
-    expect(policy.chain.at(-1)).toBe("modal");
+    expect(policy.chain.at(-1)).toBe("vercel");
     const preview = await t.query(api.routing.getRoutePreview, { ownerSecret });
     expect(preview.providerId).toBe("boxd");
     expect(preview.candidates.map((c) => c.providerId)).toEqual([
@@ -1185,5 +1185,156 @@ describe("Ticket 03: Routing Policy, Failover, Cooldown, and Route Preview", () 
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it("routes to Vercel Sandbox, fails over on an injected fault at $0, and cools it down after two infra failures", async () => {
+    const vercelMock = createMockProviderAdapter("vercel", {
+      configured: true,
+    });
+    const instaboxMock = createMockProviderAdapter("instabox", {
+      configured: true,
+    });
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        adapters: {
+          vercel: vercelMock.adapter,
+          instabox: instaboxMock.adapter,
+        },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const ownerSecret = "vercel-routing-owner-secret-20";
+
+    await t.mutation(api.routing.updateRoutingPolicy, {
+      strategy: "failover_chain",
+      chain: ["vercel", "instabox"],
+      quickFallbackMs: 2000,
+      ownerSecret,
+    });
+    const preview = await t.query(api.routing.getRoutePreview, { ownerSecret });
+    expect(preview.providerId).toBe("vercel");
+    expect(preview.candidates.map((c) => c.providerId)).toEqual([
+      "vercel",
+      "instabox",
+    ]);
+
+    // Pinned to Vercel Sandbox, the Run is placed there.
+    const pinnedRunId = await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      providerId: "vercel",
+      runtime: "bash",
+      ownerSecret,
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const pinned = await t.query(api.runs.getRunDetail, {
+      runId: pinnedRunId,
+      ownerSecret,
+    });
+    expect(pinned?.run.status).toBe("succeeded");
+    expect(pinned?.run.selectedProvider).toBe("vercel");
+    expect(pinned?.attempts).toMatchObject([
+      { providerId: "vercel", failureClass: null },
+    ]);
+    expect(vercelMock.createCalls).toBe(1);
+
+    // $0 pre-call guarantee: an injected boot fault fails the Attempt over
+    // without adapter.create ever being called.
+    await t.mutation(api.providers.toggleProviderFault, {
+      providerId: "vercel",
+      faultMode: "forceBootError",
+      ownerSecret,
+    });
+    const failoverRunId = await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      runtime: "bash",
+      ownerSecret,
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    expect(vercelMock.createCalls).toBe(1);
+    const failover = await t.query(api.runs.getRunDetail, {
+      runId: failoverRunId,
+      ownerSecret,
+    });
+    expect(failover?.run.status).toBe("succeeded");
+    expect(failover?.run.selectedProvider).toBe("instabox");
+    expect(failover?.attempts).toMatchObject([
+      { providerId: "vercel", failureClass: "infra", costUsd: 0 },
+      { providerId: "instabox", failureClass: null },
+    ]);
+    expect(instaboxMock.createCalls).toBe(1);
+
+    // A workspace's injected fault never degrades the shared Provider.
+    const afterFault = await t.query(api.providers.listProviders, {
+      ownerSecret,
+    });
+    const vercelAfterFault = afterFault.find((p) => p.providerId === "vercel")!;
+    expect(vercelAfterFault.consecutiveInfraFailures).toBe(0);
+    expect(vercelAfterFault.inCooldown).toBe(false);
+    expect(vercelAfterFault.status).toBe("healthy");
+
+    // Two real infra failures from the Provider put it into Cooldown.
+    const vercelDescriptor = PROVIDER_CATALOG.find((p) => p.id === "vercel")!;
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        adapters: {
+          vercel: {
+            descriptor: vercelDescriptor,
+            configured: () => true,
+            async create() {
+              throw new ProviderAdapterError(
+                "vercel",
+                "infra",
+                "Simulated Vercel Sandbox capacity 503",
+                503,
+              );
+            },
+            async killByRef() {},
+          },
+          instabox: instaboxMock.adapter,
+        },
+      }),
+    );
+    // Each failing Run spends 2 Attempts of a visitor's 5/min bucket, so a
+    // second visitor submits these.
+    const secondOwnerSecret = "vercel-routing-owner-secret-20-second";
+    for (let i = 0; i < 2; i += 1) {
+      await t.mutation(api.runs.submitRun, {
+        command: "uname -a",
+        providerId: "vercel",
+        runtime: "bash",
+        ownerSecret: secondOwnerSecret,
+      });
+      vi.advanceTimersByTime(100);
+      await t.finishInProgressScheduledFunctions();
+    }
+
+    const inCooldown = await t.query(api.providers.listProviders, {
+      ownerSecret,
+    });
+    const vercel = inCooldown.find((p) => p.providerId === "vercel")!;
+    expect(vercel.consecutiveInfraFailures).toBe(2);
+    expect(vercel.inCooldown).toBe(true);
+    expect(vercel.cooldownUntil).not.toBeNull();
+    expect(vercel.status).toBe("cooldown");
+
+    // Route Preview routes around the cooled-down Provider at once.
+    const previewDuringCooldown = await t.query(api.routing.getRoutePreview, {
+      ownerSecret,
+    });
+    expect(previewDuringCooldown.providerId).toBe("instabox");
+    expect(previewDuringCooldown.candidates.map((c) => c.providerId)).toEqual([
+      "instabox",
+    ]);
+
+    // The operator reset restores it to the head of the chain.
+    await t.mutation(internal.providers.internalResetProviderCooldown, {
+      providerId: "vercel",
+    });
+    const previewAfterReset = await t.query(api.routing.getRoutePreview, {
+      ownerSecret,
+    });
+    expect(previewAfterReset.providerId).toBe("vercel");
   });
 });

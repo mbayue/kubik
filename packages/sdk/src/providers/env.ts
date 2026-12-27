@@ -13,6 +13,9 @@ export interface ProviderEnv {
   MODAL_TOKEN_ID?: string;
   MODAL_TOKEN_SECRET?: string;
   MODAL_ENVIRONMENT?: string;
+  VERCEL_TOKEN?: string;
+  VERCEL_TEAM_ID?: string;
+  VERCEL_PROJECT_ID?: string;
   KUBIK_DOCKER_ENABLED?: string;
   DOCKER_HOST?: string;
   KUBIK_DOCKER_IMAGE?: string;

@@ -113,6 +113,17 @@ function makeProvider(
       inCooldown: false,
       cooldownUntil: null,
     },
+    vercel: {
+      providerId: "vercel",
+      name: "Vercel Sandbox",
+      kind: "real",
+      status: "healthy",
+      hourlyUsd: 0.1704,
+      medianBootMs: 480,
+      medianExecMs: 340,
+      inCooldown: false,
+      cooldownUntil: null,
+    },
   };
 
   return {

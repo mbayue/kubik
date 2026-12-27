@@ -1,8 +1,8 @@
 # `@kubik-dev/cli` (`kubik`)
 
-Machine-first CLI for [Kubik](https://kubik.my.id): multi-**Provider** cloud sandbox routing, parallel **Races**, ephemeral **Runs**, and 1h+ stateful **Sessions** across Daytona, Blaxel, InstaBox, Boxd, Luxor, and Modal. Built for coding agents, CI scripts, and humans who pipe stdout: deterministic JSON on stdout, one redacted JSON error line on stderr, and meaningful exit codes.
+Machine-first CLI for [Kubik](https://kubik.my.id): multi-**Provider** cloud sandbox routing, parallel **Races**, ephemeral **Runs**, and 1h+ stateful **Sessions** across Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, and Vercel Sandbox. Built for coding agents, CI scripts, and humans who pipe stdout: deterministic JSON on stdout, one redacted JSON error line on stderr, and meaningful exit codes.
 
-Zero framework on Node 20+ (`node:util` `parseArgs`), `@kubik-dev/sdk` as the only runtime dependency, and the same optional peer Provider SDKs as the SDK for Standalone mode. The optional peer `modal@^0.12.1` requires Node 22+ (or Bun) when you enable the Modal Provider.
+Zero framework on Node 20+ (`node:util` `parseArgs`), `@kubik-dev/sdk` as the only runtime dependency, and the same optional peer Provider SDKs as the SDK for Standalone mode. The optional peer `modal@^0.12.1` requires Node 22+ (or Bun), and `@vercel/sandbox@^5.4.1` requires Node 22.19+ (does not load under Bun's `undici` shim) when you enable those Providers.
 
 ## Execution modes
 
@@ -34,19 +34,19 @@ DAYTONA_API_KEY=dtn_... INSTABOX_API_KEY=ibk_... \
 
 `kubik` selects `remote` when `KUBIK_API_KEY`, `KUBIK_BASE_URL` or `KUBIK_HTTP_URL` is set. Otherwise it selects `standalone` when a cloud Provider is configured or Docker is enabled. Force either mode with `KUBIK_MODE` or `--mode`.
 
-| Variable                            | Default                   | Purpose                                                                                                                                                                                                           |
-| ----------------------------------- | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `KUBIK_API_KEY`                     | Unset                     | Kubik `kbk_...` API key for Remote mode. Required by `run get`/`run kill`, `race get`, and every `session` subcommand.                                                                                            |
-| `KUBIK_BASE_URL` / `KUBIK_HTTP_URL` | `https://api.kubik.my.id` | Remote Kubik origin. `https://` is required outside loopback (`localhost`, `127.0.0.1`, `::1`); embedded credentials, query strings, and fragments are rejected.                                                  |
-| `KUBIK_MODE`                        | Auto                      | `remote` or `standalone`.                                                                                                                                                                                         |
-| `KUBIK_DOCKER_ENABLED`              | Off                       | Set to `1` or `true` to enable Docker in Standalone mode.                                                                                                                                                         |
-| `DOCKER_HOST`                       | Platform default          | Override the Docker Engine endpoint only after opt-in.                                                                                                                                                            |
-| `KUBIK_DOCKER_IMAGE`                | Runtime default           | Override the default image only after opt-in.                                                                                                                                                                     |
-| `KUBIK_ROUTING_POLICY`              | `fastest`                 | Standalone **Routing Policy**: `fastest`, `cheapest`, or `failover_chain`.                                                                                                                                        |
-| `KUBIK_ROUTING_CHAIN`               | Catalog order             | Comma-separated Standalone Provider failover order (`daytona,blaxel,instabox,boxd,luxor,modal,docker`).                                                                                                           |
-| `KUBIK_QUICK_FALLBACK_MS`           | `2000`                    | Standalone `failover_chain` boot stall deadline in ms.                                                                                                                                                            |
-| `KUBIK_DEFAULT_TIMEOUT_SECONDS`     | Unset                     | Default `--timeout-seconds` for `kubik run` when the flag is omitted.                                                                                                                                             |
-| Provider keys                       | Unset                     | Standalone credentials: `DAYTONA_API_KEY`, `BL_API_KEY` + `BL_WORKSPACE`, `INSTABOX_API_KEY`, `BOXD_API_KEY` (+ `BOXD_REGION`), `LUXOR_API_KEY`, `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET` (+ `MODAL_ENVIRONMENT`). |
+| Variable                            | Default                   | Purpose                                                                                                                                                                                                                                                                                                  |
+| ----------------------------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `KUBIK_API_KEY`                     | Unset                     | Kubik `kbk_...` API key for Remote mode. Required by `run get`/`run kill`, `race get`, and every `session` subcommand.                                                                                                                                                                                   |
+| `KUBIK_BASE_URL` / `KUBIK_HTTP_URL` | `https://api.kubik.my.id` | Remote Kubik origin. `https://` is required outside loopback (`localhost`, `127.0.0.1`, `::1`); embedded credentials, query strings, and fragments are rejected.                                                                                                                                         |
+| `KUBIK_MODE`                        | Auto                      | `remote` or `standalone`.                                                                                                                                                                                                                                                                                |
+| `KUBIK_DOCKER_ENABLED`              | Off                       | Set to `1` or `true` to enable Docker in Standalone mode.                                                                                                                                                                                                                                                |
+| `DOCKER_HOST`                       | Platform default          | Override the Docker Engine endpoint only after opt-in.                                                                                                                                                                                                                                                   |
+| `KUBIK_DOCKER_IMAGE`                | Runtime default           | Override the default image only after opt-in.                                                                                                                                                                                                                                                            |
+| `KUBIK_ROUTING_POLICY`              | `fastest`                 | Standalone **Routing Policy**: `fastest`, `cheapest`, or `failover_chain`.                                                                                                                                                                                                                               |
+| `KUBIK_ROUTING_CHAIN`               | Catalog order             | Comma-separated Standalone Provider failover order (`daytona,blaxel,instabox,boxd,luxor,modal,vercel,docker`).                                                                                                                                                                                           |
+| `KUBIK_QUICK_FALLBACK_MS`           | `2000`                    | Standalone `failover_chain` boot stall deadline in ms.                                                                                                                                                                                                                                                   |
+| `KUBIK_DEFAULT_TIMEOUT_SECONDS`     | Unset                     | Default `--timeout-seconds` for `kubik run` when the flag is omitted.                                                                                                                                                                                                                                    |
+| Provider keys                       | Unset                     | Standalone credentials: `DAYTONA_API_KEY`, `BL_API_KEY` + `BL_WORKSPACE`, `INSTABOX_API_KEY`, `BOXD_API_KEY` (+ `BOXD_REGION`), `LUXOR_API_KEY`, `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET` (+ `MODAL_ENVIRONMENT`), `VERCEL_TOKEN` + `VERCEL_TEAM_ID` + `VERCEL_PROJECT_ID` (all three required together). |
 
 ### Local Docker
 
@@ -67,15 +67,16 @@ Hosted Kubik omits Docker. Self-hosted operators can enable it on the server. Th
 
 Ambient Provider keys are never forwarded to a Remote deployment unless you explicitly allow it. In Remote mode, BYOK covers **Sessions** only; cloud **Runs** and **Races** use the deployment's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
 
-| Variable                                                      | Purpose                                                                                    |
-| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `KUBIK_BYOK_DAYTONA_API_KEY`                                  | Daytona credential for Remote Sessions                                                     |
-| `KUBIK_BYOK_BL_API_KEY` + `KUBIK_BYOK_BL_WORKSPACE`           | Blaxel credential pair (both must be set together)                                         |
-| `KUBIK_BYOK_INSTABOX_API_KEY`                                 | InstaBox credential                                                                        |
-| `KUBIK_BYOK_BOXD_API_KEY` (+ `KUBIK_BYOK_BOXD_REGION`)        | Boxd credential (a region requires the key)                                                |
-| `KUBIK_BYOK_LUXOR_API_KEY`                                    | Luxor credential                                                                           |
-| `KUBIK_BYOK_MODAL_TOKEN_ID` + `KUBIK_BYOK_MODAL_TOKEN_SECRET` | Modal credential pair (both must be set together; optional `KUBIK_BYOK_MODAL_ENVIRONMENT`) |
-| `KUBIK_REMOTE_BYOK`                                           | Set `true` to forward ambient `DAYTONA_API_KEY`-style vars when `KUBIK_BYOK_*` is unset    |
+| Variable                                                                                 | Purpose                                                                                    |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `KUBIK_BYOK_DAYTONA_API_KEY`                                                             | Daytona credential for Remote Sessions                                                     |
+| `KUBIK_BYOK_BL_API_KEY` + `KUBIK_BYOK_BL_WORKSPACE`                                      | Blaxel credential pair (both must be set together)                                         |
+| `KUBIK_BYOK_INSTABOX_API_KEY`                                                            | InstaBox credential                                                                        |
+| `KUBIK_BYOK_BOXD_API_KEY` (+ `KUBIK_BYOK_BOXD_REGION`)                                   | Boxd credential (a region requires the key)                                                |
+| `KUBIK_BYOK_LUXOR_API_KEY`                                                               | Luxor credential                                                                           |
+| `KUBIK_BYOK_MODAL_TOKEN_ID` + `KUBIK_BYOK_MODAL_TOKEN_SECRET`                            | Modal credential pair (both must be set together; optional `KUBIK_BYOK_MODAL_ENVIRONMENT`) |
+| `KUBIK_BYOK_VERCEL_TOKEN` + `KUBIK_BYOK_VERCEL_TEAM_ID` + `KUBIK_BYOK_VERCEL_PROJECT_ID` | Vercel Sandbox credential triple (all three must be set together)                          |
+| `KUBIK_REMOTE_BYOK`                                                                      | Set `true` to forward ambient `DAYTONA_API_KEY`-style vars when `KUBIK_BYOK_*` is unset    |
 
 ---
 
@@ -225,7 +226,7 @@ kubik run --json -- bun test | jq -c 'select(.type == "summary")'
 ## Security boundaries
 
 - **Secrets never come from argv:** there is no `--api-key` flag; credentials are read from environment variables only.
-- **Redacted stderr, always:** error text redacts `kbk_*`, `dtn_*`, `bl_*`, `ibk_*`, `bxd_*`, `lx_*`, `tk_*` key prefixes, Modal `ak-`/`as-` token pairs, `Bearer` tokens, and preview tokens (headers, query params, and host-embedded subdomain tokens).
+- **Redacted stderr, always:** error text redacts `kbk_*`, `dtn_*`, `bl_*`, `ibk_*`, `bxd_*`, `lx_*`, `tk_*`, `vcp_*`, `vci_*`, `vca_*`, `vcr_*`, `vck_*` key prefixes, Modal `ak-`/`as-` token pairs, Vercel BYOK headers, `Bearer` tokens, and preview tokens (headers, query params, and host-embedded subdomain tokens).
 - **Strict Remote origins:** non-loopback `KUBIK_BASE_URL` must use `https://` and must not embed credentials, query strings, or fragments.
 - **Explicit Remote BYOK:** ambient Provider keys are forwarded to a Remote deployment only via `KUBIK_BYOK_*` or `KUBIK_REMOTE_BYOK=true`.
 

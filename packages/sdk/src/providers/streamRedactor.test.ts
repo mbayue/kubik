@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { redactPreviewErrorText } from "./adapter.js";
 import {
   createStreamRedactor,
   DEFAULT_STREAM_REDACTOR_MAX_HOLDBACK_BYTES,
@@ -126,6 +127,24 @@ it("scrubs Modal credentials and signed previews across chunk boundaries", () =>
   for (const parts of everyTwoWaySplit(raw)) {
     expect(stream(parts)).toBe(expected);
   }
+});
+
+it("scrubs Vercel credentials and every token prefix across chunk boundaries", () => {
+  const raw =
+    'vcp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123 vci_abcdefghijklmnopqrstuvwxyz01 vca_0123456789012345678901 vcr_abcdefghijklmnopqrstuvwxyz012 vck_0123456789abcdefghij X-Kubik-Vercel-Token: raw-header {"vercelToken":"raw-secret","vercelTeamId":"team_raw","vercelProjectId":"prj_raw"}';
+  const expected =
+    '[REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] X-Kubik-Vercel-Token: [REDACTED] {"vercelToken":"[REDACTED]","vercelTeamId":"[REDACTED]","vercelProjectId":"[REDACTED]"}';
+  expect(redactStreamText(raw)).toBe(expected);
+  for (const parts of everyTwoWaySplit(raw)) {
+    expect(stream(parts)).toBe(expected);
+  }
+});
+
+it("leaves short Vercel-prefixed identifiers that cannot be credentials alone", () => {
+  const plain = "vcp_count vci_note vca_1 vck_";
+  expect(redactStreamText(plain)).toBe(plain);
+  expect(stream(everyTwoWaySplit(plain)[3])).toBe(plain);
+  expect(redactPreviewErrorText(plain)).toBe(plain);
 });
 
 describe("stripAnsiSequences", () => {

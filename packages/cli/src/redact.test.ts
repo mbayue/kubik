@@ -73,6 +73,38 @@ describe("cli redaction parity", () => {
     );
   });
 
+  it("redacts Vercel token prefixes, prefix-less credential fields and BYOK headers", () => {
+    const prefixes = ["vcp", "vci", "vca", "vcr", "vck"].map(
+      (prefix) => `${prefix}_abcdefghij0123456789`,
+    );
+    expect(redactSensitiveText(prefixes.join(" "))).toBe(
+      prefixes.map(() => "[REDACTED]").join(" "),
+    );
+    expect(redactSensitiveText("vcp_count vci_note vca_1 vck_")).toBe(
+      "vcp_count vci_note vca_1 vck_",
+    );
+    expect(
+      redactSensitiveText(
+        'X-Kubik-Vercel-Token: plain-header-token x-kubik-vercel-team-id=plain-header-team X-Kubik-Vercel-Project-Id: plain-header-project {"vercelToken":"raw-token","vercelTeamId":"raw-team","vercelProjectId":"raw-project","x-kubik-vercel-token":"raw-json-header"}',
+      ),
+    ).toBe(
+      'X-Kubik-Vercel-Token: [REDACTED] x-kubik-vercel-team-id=[REDACTED] X-Kubik-Vercel-Project-Id: [REDACTED] {"vercelToken":"[REDACTED]","vercelTeamId":"[REDACTED]","vercelProjectId":"[REDACTED]","x-kubik-vercel-token":"[REDACTED]"}',
+    );
+    expect(
+      redactDeep({
+        vercelToken: "plain_token",
+        vercelTeamId: "plain_team",
+        vercelProjectId: "plain_project",
+        "x-kubik-vercel-token": "plain_header_token",
+      }),
+    ).toEqual({
+      vercelToken: "[REDACTED]",
+      vercelTeamId: "[REDACTED]",
+      vercelProjectId: "[REDACTED]",
+      "x-kubik-vercel-token": "[REDACTED]",
+    });
+  });
+
   it("redacts extraSecrets (length >= 4), ignores short ones, and replaces longest matches first", () => {
     const scrubbed = redactSensitiveText("prefix-abc123-suffix abc abcd", [
       "abc",

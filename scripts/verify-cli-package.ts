@@ -19,6 +19,7 @@ const OPTIONAL_PEERS = [
   "@boxd-sh/sdk",
   "@luxorai/sandbox",
   "modal",
+  "@vercel/sandbox",
 ];
 
 /** Provider credential env vars the CLI reads in Standalone mode. */
@@ -34,6 +35,9 @@ const PROVIDER_CREDENTIAL_ENV_KEYS = [
   "MODAL_TOKEN_ID",
   "MODAL_TOKEN_SECRET",
   "MODAL_ENVIRONMENT",
+  "VERCEL_TOKEN",
+  "VERCEL_TEAM_ID",
+  "VERCEL_PROJECT_ID",
   "KUBIK_DOCKER_ENABLED",
   "DOCKER_HOST",
   "KUBIK_DOCKER_IMAGE",

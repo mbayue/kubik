@@ -61,6 +61,9 @@ const BYOK_HEADERS: ReadonlyArray<
   ["modalTokenId", "X-Kubik-Modal-Token-Id"],
   ["modalTokenSecret", "X-Kubik-Modal-Token-Secret"],
   ["modalEnvironment", "X-Kubik-Modal-Environment"],
+  ["vercelToken", "X-Kubik-Vercel-Token"],
+  ["vercelTeamId", "X-Kubik-Vercel-Team-Id"],
+  ["vercelProjectId", "X-Kubik-Vercel-Project-Id"],
 ];
 
 export function buildByokHeaders(

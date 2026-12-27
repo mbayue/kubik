@@ -16,6 +16,7 @@ const BYOK_PROVIDER_LABELS: Record<ByokProviderId, string> = {
   boxd: "Boxd (BYOK)",
   luxor: "Luxor (BYOK)",
   modal: "Modal (BYOK)",
+  vercel: "Vercel (BYOK)",
 };
 
 export interface ByokDrawerProps {
@@ -40,6 +41,7 @@ function ByokDrawerPanel({
   const boxdRegionId = useId();
   const luxorKeyId = useId();
   const modalFieldId = useId();
+  const vercelFieldId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const firstInputRef = useRef<HTMLInputElement | null>(null);
   const discardPromptId = useId();
@@ -72,6 +74,13 @@ function ByokDrawerPanel({
   );
   const [modalEnvironment, setModalEnvironment] = useState(
     credentials.modalEnvironment ?? "",
+  );
+  const [vercelToken, setVercelToken] = useState(credentials.vercelToken ?? "");
+  const [vercelTeamId, setVercelTeamId] = useState(
+    credentials.vercelTeamId ?? "",
+  );
+  const [vercelProjectId, setVercelProjectId] = useState(
+    credentials.vercelProjectId ?? "",
   );
   const clearConfirm = useConfirmWindow<"clear">({
     resetMs: 5000,
@@ -162,6 +171,9 @@ function ByokDrawerPanel({
     modalTokenId: modalTokenId.trim() || undefined,
     modalTokenSecret: modalTokenSecret.trim() || undefined,
     modalEnvironment: modalEnvironment.trim() || undefined,
+    vercelToken: vercelToken.trim() || undefined,
+    vercelTeamId: vercelTeamId.trim() || undefined,
+    vercelProjectId: vercelProjectId.trim() || undefined,
   };
   const draftActive = getActiveByokProviders(draftCreds);
   const draftDirty = isByokDraftDirty(draftCreds, credentials);
@@ -186,6 +198,17 @@ function ByokDrawerPanel({
       draftCreds.modalTokenSecret ||
       draftCreds.modalEnvironment,
     ) && !(draftCreds.modalTokenId && draftCreds.modalTokenSecret);
+  const partialVercel =
+    Boolean(
+      draftCreds.vercelToken ||
+      draftCreds.vercelTeamId ||
+      draftCreds.vercelProjectId,
+    ) &&
+    !(
+      draftCreds.vercelToken &&
+      draftCreds.vercelTeamId &&
+      draftCreds.vercelProjectId
+    );
 
   function updateField(setter: (value: string) => void, value: string) {
     setter(value);
@@ -240,7 +263,7 @@ function ByokDrawerPanel({
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    if (partialModal) return;
+    if (partialModal || partialVercel) return;
     onSave(draftCreds);
   }
 
@@ -255,6 +278,9 @@ function ByokDrawerPanel({
     setModalTokenId("");
     setModalTokenSecret("");
     setModalEnvironment("");
+    setVercelToken("");
+    setVercelTeamId("");
+    setVercelProjectId("");
     clearConfirm.cancel();
     onClear();
   }
@@ -631,6 +657,85 @@ function ByokDrawerPanel({
                     : ""}
                 </p>
               </div>
+
+              <div className="flex flex-col gap-4 border-t border-[var(--core-line)] pt-4">
+                {[
+                  {
+                    name: "vercelToken",
+                    label: "Vercel token",
+                    env: "VERCEL_TOKEN",
+                    type: "password",
+                    placeholder: "vcp_…",
+                    value: vercelToken,
+                    setValue: setVercelToken,
+                  },
+                  {
+                    name: "vercelTeamId",
+                    label: "Vercel team ID",
+                    env: "VERCEL_TEAM_ID",
+                    type: "text",
+                    placeholder: "team_…",
+                    value: vercelTeamId,
+                    setValue: setVercelTeamId,
+                  },
+                  {
+                    name: "vercelProjectId",
+                    label: "Vercel project ID",
+                    env: "VERCEL_PROJECT_ID",
+                    type: "text",
+                    placeholder: "prj_…",
+                    value: vercelProjectId,
+                    setValue: setVercelProjectId,
+                  },
+                ].map(
+                  ({
+                    name,
+                    label,
+                    env,
+                    type,
+                    placeholder,
+                    value,
+                    setValue,
+                  }) => {
+                    const id = `${vercelFieldId}-${name}`;
+                    return (
+                      <div key={name} className="flex flex-col gap-1.5">
+                        <label
+                          htmlFor={id}
+                          className="flex items-center justify-between text-xs font-medium text-[var(--core-fg)]"
+                        >
+                          <span>{label}</span>
+                          <span className="font-mono text-[var(--core-mute)]">
+                            {env}
+                          </span>
+                        </label>
+                        <Input
+                          id={id}
+                          name={name}
+                          type={type}
+                          autoComplete="off"
+                          spellCheck={false}
+                          value={value}
+                          onChange={(event) =>
+                            updateField(setValue, event.target.value)
+                          }
+                          placeholder={placeholder}
+                          className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
+                        />
+                      </div>
+                    );
+                  },
+                )}
+                <p
+                  role="status"
+                  className={partialVercel ? "text-xs" : "sr-only"}
+                  style={{ color: "var(--status-warn)" }}
+                >
+                  {partialVercel
+                    ? "Enter VERCEL_TOKEN, VERCEL_TEAM_ID and VERCEL_PROJECT_ID together to use Vercel BYOK."
+                    : ""}
+                </p>
+              </div>
             </div>
           </div>
 
@@ -669,7 +774,11 @@ function ByokDrawerPanel({
               </button>
             )}
 
-            <button type="submit" className="core-cta" disabled={partialModal}>
+            <button
+              type="submit"
+              className="core-cta"
+              disabled={partialModal || partialVercel}
+            >
               Save session keys
             </button>
           </div>

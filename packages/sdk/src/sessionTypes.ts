@@ -59,6 +59,9 @@ export interface SessionByokCredentials {
   modalTokenId?: string;
   modalTokenSecret?: string;
   modalEnvironment?: string;
+  vercelToken?: string;
+  vercelTeamId?: string;
+  vercelProjectId?: string;
 }
 
 /** Persistent session record returned by `/v1/sessions` endpoints. */

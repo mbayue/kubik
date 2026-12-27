@@ -6,11 +6,12 @@ All notable changes to `@kubik-dev/cli` (`kubik`) are documented in this file.
 
 ### Added
 
+- **Vercel Sandbox Provider:** `vercel` is accepted by `--provider` and `--providers` and joins the default Standalone chain (after Modal, before Docker). Standalone mode recognizes `VERCEL_TOKEN` + `VERCEL_TEAM_ID` + `VERCEL_PROJECT_ID` together through the optional `@vercel/sandbox@^5.4.1` peer SDK (requires Node 22.19+; does not load under Bun's `undici` shim). Remote BYOK adds `KUBIK_BYOK_VERCEL_TOKEN`, `KUBIK_BYOK_VERCEL_TEAM_ID` and `KUBIK_BYOK_VERCEL_PROJECT_ID` (all three required together).
 - **Modal Provider:** `modal` is accepted by `--provider` and `--providers` and joins the default Standalone chain (before Docker). Standalone mode recognizes `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET` (with optional `MODAL_ENVIRONMENT`) through the optional `modal` peer SDK (Node 22+ or Bun). Remote BYOK adds `KUBIK_BYOK_MODAL_TOKEN_ID` + `KUBIK_BYOK_MODAL_TOKEN_SECRET` (both required together) with optional `KUBIK_BYOK_MODAL_ENVIRONMENT`.
 
 ### Changed
 
-- **Redaction:** error envelopes redact Modal `ak-`/`as-` token pairs and `X-Kubik-Modal-Token-Id`/`X-Kubik-Modal-Token-Secret` header values.
+- **Redaction:** error envelopes redact Vercel token prefixes (`vcp_`, `vci_`, `vca_`, `vcr_`, `vck_`), Vercel credential fields and `X-Kubik-Vercel-Token`/`X-Kubik-Vercel-Team-Id`/`X-Kubik-Vercel-Project-Id` header values, plus Modal `ak-`/`as-` token pairs and `X-Kubik-Modal-Token-Id`/`X-Kubik-Modal-Token-Secret` header values.
 
 ## 0.3.0 - 2026-12-27
 

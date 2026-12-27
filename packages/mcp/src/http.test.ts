@@ -239,8 +239,17 @@ describe("kubik-mcp Streamable HTTP transport", () => {
           sessionCreate: async (opts) => {
             seenByok.push(opts?.byok);
             seenProviders.push(opts?.provider);
+            const vercel = opts?.byok;
             return makeSessionDetail({
-              session: makeSessionInfo({ _id: "sess_mt" }),
+              session: makeSessionInfo({
+                _id: "sess_mt",
+                // Echoes the caller's token so response redaction is observable.
+                ...(vercel?.vercelToken
+                  ? {
+                      errorMessage: `echo ${vercel.vercelToken} ${vercel.vercelTeamId}`,
+                    }
+                  : {}),
+              }),
             });
           },
           sessionWriteFile: async (_sid, path, data) => {
@@ -407,6 +416,37 @@ describe("kubik-mcp Streamable HTTP transport", () => {
           modalEnvironment: "staging",
         },
       ]);
+
+      const vercelByokRes = await rawHttpPost(
+        srv.port,
+        {
+          Host: "mcp.example.com",
+          Authorization: "Bearer kbk_external_tenant",
+          "X-Kubik-Vercel-Token": "caller-vercel-token-value",
+          "X-Kubik-Vercel-Team-Id": "team_callerExplicit",
+          "X-Kubik-Vercel-Project-Id": "prj_callerExplicit",
+        },
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 23,
+          method: "tools/call",
+          params: {
+            name: "kubik_create_session",
+            arguments: { provider: "vercel", response_format: "json" },
+          },
+        }),
+      );
+      expect(vercelByokRes.status).toBe(200);
+      expect(vercelByokRes.body).not.toContain("caller-vercel-token-value");
+      // The team ID is a non-secret identifier, so only the token is scrubbed.
+      expect(vercelByokRes.body).toContain(
+        "echo [REDACTED] team_callerExplicit",
+      );
+      expect(seenByok.at(-1)).toEqual({
+        vercelToken: "caller-vercel-token-value",
+        vercelTeamId: "team_callerExplicit",
+        vercelProjectId: "prj_callerExplicit",
+      });
 
       // Escaped 1 MiB UTF-8 payload (>2 MiB JSON body) accepted under 6mb jsonLimit
       const oneMibNewlines = "\n".repeat(MAX_INLINE_FILE_WRITE_BYTES);

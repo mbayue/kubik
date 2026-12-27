@@ -17,7 +17,7 @@ _One command. Any sandbox. Real-time sandbox router, race playground, 1h+ statef
 
 <br />
 
-Kubik is a multi-provider sandbox router and operational console built on [Convex](https://www.convex.dev/). It routes ephemeral commands (`Runs`), parallel multi-provider `Races`, and 1h+ stateful workspaces (`Sessions`) across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), [Boxd](https://boxd.sh/), [Luxor](https://luxor.ai/), and [Modal](https://modal.com/), with redacted error telemetry via [Sentry](https://sentry.io/).
+Kubik is a multi-provider sandbox router and operational console built on [Convex](https://www.convex.dev/). It routes ephemeral commands (`Runs`), parallel multi-provider `Races`, and 1h+ stateful workspaces (`Sessions`) across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), [Boxd](https://boxd.sh/), [Luxor](https://luxor.ai/), [Modal](https://modal.com/), and [Vercel Sandbox](https://vercel.com/docs/sandbox), with redacted error telemetry via [Sentry](https://sentry.io/).
 
 > [!NOTE]
 > Kubik opens in zero-login workspace isolation: each browser workspace holds a SHA-256-hashed `kubik_owner_secret` so private runs, BYOK credentials, fault toggles, Routing Policies, and API keys stay isolated while public UI demos remain inspectable read-only. Shared deployment keys are protected by `@convex-dev/rate-limiter` (per-visitor Run limits plus global ceilings), `5s` to `60s` timeout clamping, and separate daily USD circuit breakers (`$2.00/day` for Runs, `$5.00/day` for Sessions, and a `$2.00/day` sub-cap with up to 3 active UI demo sessions that never take the slot reserved for operator Sessions).
@@ -55,6 +55,7 @@ flowchart LR
   AD --> BX["Boxd (@boxd-sh/sdk)"]
   AD --> LX["Luxor (@luxorai/sandbox)"]
   AD --> MD["Modal (modal)"]
+  AD --> VC["Vercel Sandbox (@vercel/sandbox)"]
   AD -.->|"Self-hosted opt-in"| DK["Docker Engine (local containers)"]
   UI -.->|"Redacted error events"| SN["Sentry (optional)"]
   CX -.->|"Scrubbed Envelopes"| SN
@@ -73,7 +74,7 @@ flowchart LR
 
 ## Providers
 
-Hosted Kubik uses the six cloud Providers below. Standalone clients and self-hosted Convex deployments can also enable Docker through the same `SandboxProviderAdapter` interface.
+Hosted Kubik uses the cloud Providers below. Standalone clients and self-hosted Convex deployments can also enable Docker through the same `SandboxProviderAdapter` interface.
 
 | Provider ID | SDK or API               | Sandbox Sizes       | Default rate & billing model | Capabilities                          | Adapter                                       |
 | ----------- | ------------------------ | ------------------- | ---------------------------- | ------------------------------------- | --------------------------------------------- |
@@ -83,6 +84,7 @@ Hosted Kubik uses the six cloud Providers below. Standalone clients and self-hos
 | `boxd`      | `@boxd-sh/sdk`           | `small` to `xlarge` | `$0.2060/hr` (active-cpu)    | `ports`, `pause`, `background`        | [`boxd.ts`](convex/providers/boxd.ts)         |
 | `luxor`     | `@luxorai/sandbox`       | `small` to `xlarge` | `$0.0666/hr` (allocated)     | `ports`, `pause`, `background`        | [`luxor.ts`](convex/providers/luxor.ts)       |
 | `modal`     | `modal`                  | `small` to `xlarge` | `$0.1659/hr` (allocated)     | `ports`, `background`, `gpu`          | [`modal.ts`](convex/providers/modal.ts)       |
+| `vercel`    | `@vercel/sandbox`        | `small` to `large`  | `$0.1704/hr` (active-cpu)    | `ports`, `background`                 | [`vercel.ts`](convex/providers/vercel.ts)     |
 | `docker`    | Docker Engine API        | `small` to `xlarge` | `$0/hr` (allocated)          | `background`                          | [`docker.ts`](convex/providers/docker.ts)     |
 
 Every Run, Race and Session can ask for a Sandbox Size: `small` (1 vCPU / 2 GB), `medium` (2 / 4), `large` (4 / 8) or `xlarge` (8 / 16). A size is a minimum. Kubik routes only to Providers that can meet it, returns the `size` and `resources` actually given, and lists each Provider's size table and prices on `GET /v1/providers`. Without a size, each Provider uses its default entry. On kubik.my.id, shared keys can request up to `large`; `xlarge` needs BYOK keys.
@@ -157,6 +159,8 @@ bun --env-file=.env.convex run scripts/smoke-instabox.ts
 bun --env-file=.env.convex run scripts/smoke-boxd.ts
 bun --env-file=.env.convex run scripts/smoke-luxor.ts
 bun --env-file=.env.convex run scripts/smoke-modal.ts
+# Vercel Sandbox requires Node 22.19+ (does not run under Bun's undici shim)
+node --env-file=.env.convex --import ./scripts/node-ts-resolve.mjs scripts/smoke-vercel.ts
 bun --env-file=.env.convex run scripts/smoke-sessions.ts
 ```
 
@@ -168,7 +172,7 @@ All 23 `/v1/*` routes on `https://api.kubik.my.id` (backed by the stateless `kub
 - **Agent-readable docs:** `https://kubik.my.id/llms.txt` (index), `/llms-full.txt` (all guides), `/docs/<slug>.md` (one guide as Markdown) and `/openapi.json` (OpenAPI 3.1 for every `/v1/*` route). Regenerate them with `bun run docs:generate` after editing `src/lib/docs/`.
 - **Stateful 1h+ Sessions (15 routes):** `POST /v1/sessions`, `GET /v1/sessions` (`?limit=N`, default `25`, max `100`), `GET /v1/sessions/:id`, `POST /v1/sessions/:id/preview`, `POST /v1/sessions/:id/renew`, `POST /v1/sessions/:id/close`, `POST /v1/sessions/:id/kill`, `POST /v1/sessions/:id/exec`, `POST /v1/sessions/:id/commands` (max 4 concurrent active commands per Session), `GET /v1/sessions/:id/commands/:commandId`, `POST /v1/sessions/:id/commands/:commandId/kill`, `PUT|GET /v1/sessions/:id/files?path=...`, `PUT|GET /v1/sessions/:id/archive?dir=...`.
 - **Session env & secrets (zero-persistence):** `POST /v1/sessions`, `POST /v1/sessions/:id/exec` and `POST /v1/sessions/:id/commands` accept optional `env` and `secrets` maps. Convex persists only `envNames`/`secretNames` (sorted arrays) plus an internal `envHash` for idempotency replay comparison; no table, scheduled-function argument, log, HTTP response, or Sentry event ever stores a raw value (see [ADR 0012](docs/adr/0012-session-env-and-secrets-zero-persistence.md)). Names must match `/^[A-Za-z_][A-Za-z0-9_]*$/`, reserved names (`LD_PRELOAD`, `BASH_ENV`, `ENV`, `IFS`, `DYLD_*`, `KUBIK_*` and others) are rejected, and the combined payload is capped at 64 variables and 64 KiB (65,536 UTF-8 bytes). The CLI injects them via repeatable `--env KEY=VAL` (non-secret) and `--secret-env KEY` (reads the value from the process environment, so secrets never appear in argv or shell history).
-- **Preview URLs:** Expose a listening port on a ready Session using Mission Control as the owner, `session.getPreviewUrl(port)` in the SDK, or `kubik_get_session_preview` in MCP. Auto prefers signed links and uses public links on Boxd and Luxor. Explicit signed access on those Providers returns `422 preview_unsupported`. Explicit public access on Daytona makes the entire sandbox public, and on Modal it returns `422 preview_unsupported` because Modal serves signed connect tokens only (no native expiry). See the [Sessions guide](https://kubik.my.id/docs/sessions#preview-urls).
+- **Preview URLs:** Expose a listening port on a ready Session using Mission Control as the owner, `session.getPreviewUrl(port)` in the SDK, or `kubik_get_session_preview` in MCP. Auto prefers signed links and uses public links on Boxd, Luxor and Vercel Sandbox. Explicit signed access on those Providers returns `422 preview_unsupported`. Explicit public access on Daytona makes the entire sandbox public, and on Modal it returns `422 preview_unsupported` because Modal serves signed connect tokens only (no native expiry). See the [Sessions guide](https://kubik.my.id/docs/sessions#preview-urls).
 - **API key scopes:** Self-serve keys created in `/routing` carry `["runs", "sessions:demo"]` and require stateless `X-Kubik-*` BYOK headers to create real Sessions. HTTP retries read only the `Idempotency-Key` request header (`@kubik-dev/sdk` sets it from `idempotencyKey`). Mint an operator CLI key with shared Session access via:
 
 ```bash
@@ -264,32 +268,33 @@ See [`packages/cli/README.md`](packages/cli/README.md) for all commands (`status
 
 See [`.env.example`](.env.example) and [`.env.convex.example`](.env.convex.example). Set Docker variables only in the Standalone process or self-hosted Convex environment.
 
-| Variable                                  | Scope      | Required | Default / Purpose                                                                                                                                                |
-| ----------------------------------------- | ---------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `VITE_CONVEX_URL`                         | Frontend   | Yes      | Convex WebSocket and query/mutation origin                                                                                                                       |
-| `VITE_CONVEX_SITE_URL`                    | Frontend   | Optional | Convex HTTP Actions origin (`/v1/*` snippets and `/docs` examples)                                                                                               |
-| `VITE_SENTRY_DSN`                         | Frontend   | Optional | Enables redacted `@sentry/react` error boundary capture                                                                                                          |
-| `VITE_SENTRY_ENVIRONMENT`                 | Frontend   | Optional | Frontend Sentry environment label                                                                                                                                |
-| `DAYTONA_API_KEY`                         | Convex env | Optional | Shared server credential for Daytona                                                                                                                             |
-| `BL_API_KEY`, `BL_WORKSPACE`, `BL_REGION` | Convex env | Optional | Shared server credentials for Blaxel (`region` optional)                                                                                                         |
-| `INSTABOX_API_KEY`                        | Convex env | Optional | Shared server credential for InstaBox                                                                                                                            |
-| `BOXD_API_KEY`, `BOXD_REGION`             | Convex env | Optional | Shared server credentials for Boxd (`region` optional)                                                                                                           |
-| `LUXOR_API_KEY`                           | Convex env | Optional | Shared server credential for Luxor (per-request BYOK header `X-Kubik-Luxor-Key`)                                                                                 |
-| `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`    | Convex env | Optional | Shared server credentials for Modal (both required together; optional `MODAL_ENVIRONMENT`; BYOK headers `X-Kubik-Modal-Token-Id` + `X-Kubik-Modal-Token-Secret`) |
-| `KUBIK_DOCKER_ENABLED`                    | Process    | Optional | Disabled by default. Set to `1` or `true` to enable Docker                                                                                                       |
-| `DOCKER_HOST`                             | Process    | Optional | Engine endpoint override only. Defaults to the OS socket or named pipe                                                                                           |
-| `KUBIK_DOCKER_IMAGE`                      | Process    | Optional | Override the default image. An explicit Session image takes priority                                                                                             |
-| `DAILY_BUDGET_CAP_USD`                    | Convex env | Optional | `2.00`: shared daily USD cap for ephemeral Runs (`0` disables the USD cap)                                                                                       |
-| `SESSION_DAILY_BUDGET_CAP_USD`            | Convex env | Optional | `5.00`: shared daily USD cap for stateful Sessions (`0` disables total/demo cap)                                                                                 |
-| `SESSION_MAX_TTL_SECONDS`                 | Convex env | Optional | `14400` (4h): Session TTL clamp ceiling (hard cap `86400`s)                                                                                                      |
-| `MAX_ACTIVE_REAL_SESSIONS`                | Convex env | Optional | `6` (max `50`): concurrent shared real Sessions; 1 kept for operator Sessions                                                                                    |
-| `SENTRY_DSN`, `SENTRY_ENVIRONMENT`        | Convex env | Optional | Enables scrubbed Node action Envelope telemetry                                                                                                                  |
-| `NEBIUS_API_KEY`, `NEBIUS_MODEL_ID`       | Convex env | Optional | Run Explanations on Nebius Token Factory; Explain is hidden unless both are set                                                                                  |
-| `NEBIUS_FALLBACK_MODEL_ID`                | Convex env | Optional | Model for the one retry after a first-token stall (default: same model)                                                                                          |
-| `EXPLANATION_DAILY_BUDGET_CAP_USD`        | Convex env | Optional | `2.00`: shared daily USD cap for Run Explanations (`0` disables the USD cap)                                                                                     |
+| Variable                                              | Scope      | Required | Default / Purpose                                                                                                                                                        |
+| ----------------------------------------------------- | ---------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `VITE_CONVEX_URL`                                     | Frontend   | Yes      | Convex WebSocket and query/mutation origin                                                                                                                               |
+| `VITE_CONVEX_SITE_URL`                                | Frontend   | Optional | Convex HTTP Actions origin (`/v1/*` snippets and `/docs` examples)                                                                                                       |
+| `VITE_SENTRY_DSN`                                     | Frontend   | Optional | Enables redacted `@sentry/react` error boundary capture                                                                                                                  |
+| `VITE_SENTRY_ENVIRONMENT`                             | Frontend   | Optional | Frontend Sentry environment label                                                                                                                                        |
+| `DAYTONA_API_KEY`                                     | Convex env | Optional | Shared server credential for Daytona                                                                                                                                     |
+| `BL_API_KEY`, `BL_WORKSPACE`, `BL_REGION`             | Convex env | Optional | Shared server credentials for Blaxel (`region` optional)                                                                                                                 |
+| `INSTABOX_API_KEY`                                    | Convex env | Optional | Shared server credential for InstaBox                                                                                                                                    |
+| `BOXD_API_KEY`, `BOXD_REGION`                         | Convex env | Optional | Shared server credentials for Boxd (`region` optional)                                                                                                                   |
+| `LUXOR_API_KEY`                                       | Convex env | Optional | Shared server credential for Luxor (per-request BYOK header `X-Kubik-Luxor-Key`)                                                                                         |
+| `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`                | Convex env | Optional | Shared server credentials for Modal (both required together; optional `MODAL_ENVIRONMENT`; BYOK headers `X-Kubik-Modal-Token-Id` + `X-Kubik-Modal-Token-Secret`)         |
+| `VERCEL_TOKEN`, `VERCEL_TEAM_ID`, `VERCEL_PROJECT_ID` | Convex env | Optional | Shared server credentials for Vercel Sandbox (all three required together; BYOK headers `X-Kubik-Vercel-Token` + `X-Kubik-Vercel-Team-Id` + `X-Kubik-Vercel-Project-Id`) |
+| `KUBIK_DOCKER_ENABLED`                                | Process    | Optional | Disabled by default. Set to `1` or `true` to enable Docker                                                                                                               |
+| `DOCKER_HOST`                                         | Process    | Optional | Engine endpoint override only. Defaults to the OS socket or named pipe                                                                                                   |
+| `KUBIK_DOCKER_IMAGE`                                  | Process    | Optional | Override the default image. An explicit Session image takes priority                                                                                                     |
+| `DAILY_BUDGET_CAP_USD`                                | Convex env | Optional | `2.00`: shared daily USD cap for ephemeral Runs (`0` disables the USD cap)                                                                                               |
+| `SESSION_DAILY_BUDGET_CAP_USD`                        | Convex env | Optional | `5.00`: shared daily USD cap for stateful Sessions (`0` disables total/demo cap)                                                                                         |
+| `SESSION_MAX_TTL_SECONDS`                             | Convex env | Optional | `14400` (4h): Session TTL clamp ceiling (hard cap `86400`s)                                                                                                              |
+| `MAX_ACTIVE_REAL_SESSIONS`                            | Convex env | Optional | `6` (max `50`): concurrent shared real Sessions; 1 kept for operator Sessions                                                                                            |
+| `SENTRY_DSN`, `SENTRY_ENVIRONMENT`                    | Convex env | Optional | Enables scrubbed Node action Envelope telemetry                                                                                                                          |
+| `NEBIUS_API_KEY`, `NEBIUS_MODEL_ID`                   | Convex env | Optional | Run Explanations on Nebius Token Factory; Explain is hidden unless both are set                                                                                          |
+| `NEBIUS_FALLBACK_MODEL_ID`                            | Convex env | Optional | Model for the one retry after a first-token stall (default: same model)                                                                                                  |
+| `EXPLANATION_DAILY_BUDGET_CAP_USD`                    | Convex env | Optional | `2.00`: shared daily USD cap for Run Explanations (`0` disables the USD cap)                                                                                             |
 
 > [!IMPORTANT]
-> Both frontend ([`src/lib/sentry.ts`](src/lib/sentry.ts)) and server ([`convex/providers/sentry.ts`](convex/providers/sentry.ts)) Sentry hooks scrub BYOK credentials, `ownerSecret`, `kbk_*`, `dtn_*`, `bl_*`, `ibk_*`, `bxd_*`, `lx_*`, `tk_*`, Modal `ak-`/`as-` token pairs, and `Authorization: Bearer ...` headers before events leave the process. The server hook, Run logs and HTTP errors also redact the exact `NEBIUS_API_KEY` value.
+> Both frontend ([`src/lib/sentry.ts`](src/lib/sentry.ts)) and server ([`convex/providers/sentry.ts`](convex/providers/sentry.ts)) Sentry hooks scrub BYOK credentials, `ownerSecret`, `kbk_*`, `dtn_*`, `bl_*`, `ibk_*`, `bxd_*`, `lx_*`, `tk_*`, `vcp_*`, `vci_*`, `vca_*`, `vcr_*`, `vck_*`, Modal `ak-`/`as-` token pairs, Vercel BYOK headers, and `Authorization: Bearer ...` headers before events leave the process. The server hook, Run logs and HTTP errors also redact the exact `NEBIUS_API_KEY` and `VERCEL_TOKEN` values.
 
 ## Self-Hosting (Docker Compose)
 

@@ -63,6 +63,7 @@ import { getDefaultProcessEnv, type ProviderEnv } from "../providers/env.js";
 import { createInstaboxAdapter } from "../providers/instabox.js";
 import { createLuxorAdapter } from "../providers/luxor.js";
 import { createModalAdapter } from "../providers/modal.js";
+import { createVercelAdapter } from "../providers/vercel.js";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
@@ -345,6 +346,7 @@ export function createStandaloneClient(
         env,
       ),
     modal: options.adapters?.modal ?? createModalAdapter(undefined, env),
+    vercel: options.adapters?.vercel ?? createVercelAdapter(undefined, env),
   };
 
   const policy: RoutingPolicyConfig = {

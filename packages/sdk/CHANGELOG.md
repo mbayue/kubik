@@ -6,6 +6,8 @@ All notable changes to `@kubik-dev/sdk` are documented in this file.
 
 ### Added
 
+- **Vercel Sandbox Provider:** New adapter at `@kubik-dev/sdk/providers/vercel` with the optional `@vercel/sandbox` peer dependency (Node 22.19+; it does not load under Bun). It supports `small`, `medium` and `large`, detached Session Commands and public Preview URLs registered on the running session. Sandboxes are created without persistence and stopped, not deleted, so usage stays readable. Standalone mode reads `VERCEL_TOKEN`, `VERCEL_TEAM_ID` and `VERCEL_PROJECT_ID` together. Remote BYOK adds `vercelToken`, `vercelTeamId` and `vercelProjectId`, sent as `X-Kubik-Vercel-Token`, `X-Kubik-Vercel-Team-Id` and `X-Kubik-Vercel-Project-Id`. Vercel Sandbox sits after Modal and before Docker in the default routing chain.
+- **Redaction:** Vercel credential fields, BYOK headers and the `vcp_`, `vci_`, `vca_`, `vcr_` and `vck_` token prefixes are scrubbed from stream and preview error text.
 - **Modal Provider:** New adapter at `@kubik-dev/sdk/providers/modal` with the optional `modal` peer dependency (Node 22+ or Bun). It supports all four Sandbox Sizes, OCI Custom Images, detached Session Commands, signed Preview URLs and the `gpu` metadata capability. Standalone mode reads `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET` and optional `MODAL_ENVIRONMENT`. Remote BYOK adds `modalTokenId`, `modalTokenSecret` and `modalEnvironment`, sent as `X-Kubik-Modal-Token-Id`, `X-Kubik-Modal-Token-Secret` and `X-Kubik-Modal-Environment`. Modal sits before Docker in the default routing chain.
 - **Redaction:** Modal credential fields and `_modal_connect_token` are scrubbed from stream and preview error text.
 
