@@ -1,6 +1,6 @@
 {
   "name": "@kubik-dev/cli",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Kubik CLI for sandbox routing, runs, races, and stateful sessions across Daytona, Blaxel, InstaBox, Boxd, Luxor, and opt-in Docker (local container sharing the host kernel, not a VM).",
   "license": "Apache-2.0",
   "type": "module",
@@ -51,7 +51,7 @@
     }
   },
   "dependencies": {
-    "@kubik-dev/sdk": "^0.8.0"
+    "@kubik-dev/sdk": "^0.9.0"
   },
   "peerDependencies": {
     "@blaxel/core": "^0.3.47",

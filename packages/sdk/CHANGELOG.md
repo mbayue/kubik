@@ -2,11 +2,15 @@
 
 All notable changes to `@kubik-dev/sdk` are documented in this file.
 
-## Unreleased
+## 0.9.0 - 2026-12-27
 
 ### Added
 
-- The Standalone SDK now supports `createKubikClient({ docker: true })` or `KUBIK_DOCKER_ENABLED=1`. The zero-dependency Docker Engine adapter runs containers sharing the host kernel without VM isolation. `ProviderKind` now includes `"local"`. Docker supports all four Sandbox Sizes at `$0`, OCI Custom Images and detached Session Commands.
+- **Local Docker Provider (`kind: "local"`):** The Standalone SDK now supports `createKubikClient({ docker: true })` or `KUBIK_DOCKER_ENABLED=1`. The zero-dependency Docker Engine adapter runs containers sharing the host kernel without VM isolation. `ProviderKind` now includes `"local"`. Docker supports all four Sandbox Sizes at `$0`, OCI Custom Images, and detached Session Commands. See ADR-0013.
+
+### Fixed
+
+- **GNU/BSD tar root directory extraction (`archive.ts`):** `extractTarGz` now permits benign root `"."` and `"./"` directory entries (`typeFlag === "5"`) emitted by `tar -C dir .` while continuing to reject absolute paths, path traversal, and non-root directory bypasses.
 
 ## 0.8.0 - 2026-12-26
 
