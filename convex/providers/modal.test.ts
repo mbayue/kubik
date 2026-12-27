@@ -113,7 +113,13 @@ describe("Modal Convex provider adapter", () => {
       exitCode: 7,
     });
     expect(sandbox.exec).toHaveBeenCalledWith(
-      ["sh", "-c", expect.stringContaining("exec bash"), "sh", command],
+      [
+        "sh",
+        "-c",
+        expect.stringContaining("exec bash"),
+        "sh",
+        expect.stringContaining(command),
+      ],
       { timeoutMs: 3000 },
     );
     expect(onStdout.mock.calls).toEqual([["line 1\n"], ["line 2\n"]]);

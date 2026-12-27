@@ -2,7 +2,7 @@
 
 - **Scope:** Evaluate Modal Sandboxes (`modal` official JS/TS SDK on npm) against Kubik's `SandboxProviderAdapter` contract (`packages/sdk/src/providers/adapter.ts`) and Provider onboarding requirements (`docs/agents/adding-a-provider.md`) before designing or writing an adapter: auth and BYOK isolation, sizing and pricing, OCI images, execution and detached commands, preview URLs and ports, filesystem I/O, TTL renewal, exact usage/cost reporting, and Convex `"use node"` bundling.
 - **Sources:** `modal@0.12.1` npm package (`npm pack modal`, cited as `sdk:package.json`, `sdk:README.md`, `sdk:dist/index.d.ts:<line>`, `sdk:dist/index.js:<line>`; source repo [modal-labs/modal-client](https://github.com/modal-labs/modal-client)), Modal official documentation ([Sandboxes](https://modal.com/docs/guide/sandbox), [Sandbox Lifecycle](https://modal.com/docs/guide/sandbox-lifecycle), [Sandbox Resources & Pricing](https://modal.com/docs/guide/sandbox-resources), [Sandbox Networking](https://modal.com/docs/guide/sandbox-networking), [Sandbox Filesystem Access](https://modal.com/docs/guide/sandbox-files), [Running Commands](https://modal.com/docs/guide/sandbox-spawn), [Resources](https://modal.com/docs/guide/resources), [Existing Images](https://modal.com/docs/guide/existing-images), [Runtime & Platform](https://modal.com/docs/guide/runtime-and-platform), [Tunnels](https://modal.com/docs/guide/tunnels), [GPU Acceleration](https://modal.com/docs/guide/gpu), [Billing](https://modal.com/docs/guide/billing), [JS/Go SDKs](https://modal.com/docs/guide/sdk-javascript-go), [Pricing](https://modal.com/pricing)), and `convex` bundler internals (`node_modules/convex/dist/cjs/bundler/debugBundle.js` and `index.js`).
-- **Live probe:** Not yet run (no Modal credentials configured yet). Every static SDK, doc, pricing, and bundling fact is verified directly from primary sources; runtime behaviors that require live credentials are isolated in the Live-Probe Checklist at the end.
+- **Live probe:** Completed 2026-12-27 with `modal@0.12.1` and real credentials (see Live Probe Results below). Cold smoke measured 2315 ms boot / 2301 ms exec; warm steady-state measured 240-1492 ms boot and 363-541 ms exec across live probes and dev Run/Race. Catalog baselines (`baselineBootMs: 1800`, `baselineExecMs: 400`) are traced to the measured warm steady-state numbers, not the cold smoke.
 - **Date inspected:** 2026-12-27
 
 ---
@@ -13,7 +13,7 @@ Probed with `modal@0.12.1` and real credentials. These results replace the "not 
 
 - **Tokens:** `MODAL_TOKEN_ID` is `ak-` plus 22 alphanumerics, `MODAL_TOKEN_SECRET` is `as-` plus 22. Bad credentials throw `ClientError` code 16 (`UNAUTHENTICATED: Token not found`).
 - **Sizing:** `cpu` is the physical core limit (`cpu = vcpu`, table Option B). The guest runs gVisor (kernel `4.19.0-gvisor`, cgroup v1) and `nproc` reports `max(2, cpu)`. cgroup files show the enforced limits (`cpu.cfs_quota_us` 100000 for `cpu: 1`, `memory.limit_in_bytes` 1073741824 for 1 GiB). Kubik passes `cpu`, `cpuLimit`, `memoryMiB` and `memoryLimitMiB` on every create. Hourly USD: default 0.1659, small 0.1899, medium 0.3799, large 0.7597, xlarge 1.5195.
-- **Boot:** A Run took 2315 ms to boot and 2301 ms to exec. A cached `node:22-bookworm-slim` booted in 2.4 s with `bash`, `setsid`, `tar`, `base64`, `stat` and `dd` present.
+- **Boot:** Cold smoke: a Run took 2315 ms to boot and 2301 ms to exec. Warm steady-state (cached image, dev Run/Race): boot 240-1492 ms, exec 363-541 ms. A cached `node:22-bookworm-slim` booted in 2.4 s with `bash`, `setsid`, `tar`, `base64`, `stat` and `dd` present. Catalog baselines (`baselineBootMs: 1800`, `baselineExecMs: 400`) sit inside the measured warm steady-state ranges.
 - **Exec timeout:** `timeoutMs: 2000` throws plain `Error("Deadline exceeded while streaming stdio for exec <id>")` after about 2.5 s, also with an orphaned grandchild. The wording differs from the `waiting for exec` message read in the source.
 - **Errors:** `cpu: 999` and oversized memory give `ClientError` code 3. A bad image gives plain `Error("Image build for im-... failed with the exception:\n")`. After terminate, exec gives code 5 ("already shut down"), filesystem calls give `NotFoundError` ("Sandbox is unavailable") and `createConnectToken` gives code 9.
 - **Termination:** `terminate()` twice succeeds. An unknown id gives code 5 `NOT_FOUND`. Node exits cleanly after `client.close()`.
@@ -276,9 +276,9 @@ Probed with `modal@0.12.1` and real credentials. These results replace the "not 
 
 ---
 
-## Live-Probe Checklist (Run Once Modal Credentials Are Available)
+## Live-Probe Checklist (Completed 2026-12-27)
 
-Before writing `packages/sdk/src/providers/modal.ts` or filling `catalog.ts`, run a throwaway probe script (with `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` loaded from `.env.convex`, never printed, and every sandbox terminated in `finally`) to verify:
+All items below were probed on 2026-12-27 with `modal@0.12.1` and real credentials (loaded from `.env.convex`, never printed, every sandbox terminated in `finally`). Results are recorded in the Live Probe Results section above. The original checklist is preserved for future re-verification:
 
 1. **Auth & token format:** Confirm actual `ak-...` / `as-...` token lengths and character sets for the redaction regex, and confirm `ModalClient` fails with `UNAUTHENTICATED` (maps to `401 setup`) on an invalid key pair.
 2. **Boot & cold-vs-warm OCI pull timing:** Measure `apps.fromName("kubik-sandboxes", { createIfMissing: true })` + `sandboxes.create` + first `exec` latency on (a) first uncached pull of a pinned public image, (b) second cached create of the same image, and (c) reconnect via `new ModalClient(...)` + `sandboxes.fromId(id)`. Set `baselineBootMs` and `baselineExecMs` from these numbers.

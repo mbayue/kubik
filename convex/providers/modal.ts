@@ -19,8 +19,9 @@ async function convexModalClientFactory(
     tokenSecret: creds.tokenSecret,
     environment: creds.environment,
   });
-  // A BYOK client without an explicit environment uses its workspace default.
-  if (creds.isByok && !creds.environment) {
+  // A BYOK client without an explicit environment uses its workspace default,
+  // never the operator's MODAL_ENVIRONMENT inherited by the SDK profile.
+  if (creds.isByok && !creds.environment && client.profile) {
     client.profile.environment = undefined;
   }
   return client;

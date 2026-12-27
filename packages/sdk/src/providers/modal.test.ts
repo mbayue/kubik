@@ -421,7 +421,9 @@ describe("Modal exec", () => {
     expect(stdout).toEqual(["a", "b"]);
     expect(stderr).toEqual(["e"]);
     expect(execs[0].argv.slice(0, 2)).toEqual(["sh", "-c"]);
-    expect(execs[0].argv[4]).toBe('echo "$HOME"');
+    // User commands are wrapped in a PID-file process group for abort kill.
+    expect(execs[0].argv[4]).toContain('echo "$HOME"');
+    expect(execs[0].argv[4]).toContain("__kubik_pgid_file");
     expect(execs[0].params).toEqual({ workdir: "/tmp/work", timeoutMs: 2000 });
   });
 
@@ -434,7 +436,7 @@ describe("Modal exec", () => {
     ).rejects.toMatchObject({ failureClass: "command", status: 408 });
   });
 
-  it("stops waiting when the caller aborts", async () => {
+  it("stops waiting when the caller aborts and kills the guest process group", async () => {
     const { handle, execs } = await sessionHandle(
       () => new Promise<ModalProcessLike>(() => {}),
     );
@@ -446,10 +448,21 @@ describe("Modal exec", () => {
     controller.abort();
     await expect(pending).rejects.toMatchObject({ status: 408 });
 
+    // The abort triggers a best-effort guest kill via a second exec.
+    await vi.waitFor(() => expect(execs.length).toBeGreaterThanOrEqual(2));
+    const killExec = execs.find((e) =>
+      (e.argv[e.argv.length - 1] ?? "").includes("kill -TERM"),
+    );
+    expect(killExec).toBeDefined();
+    expect(killExec!.argv[0]).toBe("sh");
+    expect(killExec!.params?.timeoutMs).toBe(3000);
+
+    // An already-aborted signal throws before any new sandbox exec.
+    const beforeCount = execs.length;
     await expect(
       handle.exec("true", { timeoutSeconds: 1, signal: controller.signal }),
     ).rejects.toMatchObject({ status: 408 });
-    expect(execs).toHaveLength(1);
+    expect(execs.length).toBe(beforeCount);
   });
 });
 
@@ -634,5 +647,188 @@ describe("classifyModalError", () => {
   it("rethrows an abort", () => {
     const abort = new DOMException("x", "AbortError");
     expect(() => classifyModalError(abort)).toThrow(abort);
+  });
+});
+
+describe("Modal exec hardening", () => {
+  it.each([
+    ["NaN", Number.NaN],
+    ["Infinity", Number.POSITIVE_INFINITY],
+    ["-Infinity", Number.NEGATIVE_INFINITY],
+    ["0", 0],
+    ["-5", -5],
+  ])(
+    "always passes a finite positive multiple-of-1000 timeoutMs for %s timeoutSeconds",
+    async (_label, timeoutSeconds) => {
+      const { handle, execs } = await sessionHandle(() => proc());
+      await handle.exec("true", { timeoutSeconds });
+      const timeoutMs = execs[0].params?.timeoutMs;
+      expect(timeoutMs).toBeDefined();
+      expect(Number.isFinite(timeoutMs)).toBe(true);
+      expect(timeoutMs!).toBeGreaterThan(0);
+      expect(timeoutMs! % 1000).toBe(0);
+    },
+  );
+
+  it("stops forwarding stdout/stderr chunks after the caller aborts", async () => {
+    let releaseExec!: (proc: ModalProcessLike) => void;
+    const { handle } = await sessionHandle(
+      () =>
+        new Promise<ModalProcessLike>((resolve) => {
+          releaseExec = resolve;
+        }),
+    );
+    const controller = new AbortController();
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const pending = handle.exec("sleep 9", {
+      timeoutSeconds: 30,
+      signal: controller.signal,
+      onStdout: (chunk) => stdout.push(chunk),
+      onStderr: (chunk) => stderr.push(chunk),
+    });
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ status: 408 });
+
+    // The late-resolving exec must not forward chunks or leak rejections.
+    releaseExec(proc(["late-out"], ["late-err"], 0));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(stdout).toEqual([]);
+    expect(stderr).toEqual([]);
+  });
+
+  it("kills the guest process group via PID file when aborted mid-exec", async () => {
+    const { handle, execs } = await sessionHandle((script) => {
+      if (script.includes("kill -TERM")) return proc();
+      return proc(["partial"], [], 0);
+    });
+    const controller = new AbortController();
+    const pending = handle.exec("sleep 9", {
+      timeoutSeconds: 30,
+      signal: controller.signal,
+    });
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ status: 408 });
+
+    await vi.waitFor(() => {
+      const killExec = execs.find((entry) =>
+        (entry.argv[entry.argv.length - 1] ?? "").includes("kill -TERM"),
+      );
+      expect(killExec).toBeDefined();
+    });
+    const killEntry = execs.find((entry) =>
+      (entry.argv[entry.argv.length - 1] ?? "").includes("kill -TERM"),
+    )!;
+    const killScript = killEntry.argv[killEntry.argv.length - 1];
+    expect(killScript).toContain("kill -KILL");
+    expect(killScript).toContain("rm -f");
+    expect(killScript).toContain("/tmp/.kubik-pgid-");
+  });
+
+  it("does not schedule a backstop timer after abort while exec is pending", async () => {
+    const { handle, execs } = await sessionHandle(
+      () => new Promise<ModalProcessLike>(() => {}),
+    );
+    const controller = new AbortController();
+    const pending = handle.exec("sleep 9", {
+      timeoutSeconds: 30,
+      signal: controller.signal,
+    });
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ status: 408 });
+
+    // Only the initial exec and the best-effort kill exec may exist; no
+    // backstop timer may fire later to trigger additional execs.
+    const countAfterAbort = execs.length;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(execs.length).toBe(countAfterAbort);
+  });
+});
+
+describe("Modal detached poll fail-closed", () => {
+  it("generates a BusyBox-safe poll script with tail/head fallback", async () => {
+    const { handle, execs } = await sessionHandle((script) => {
+      if (script.includes("STATUS")) {
+        return proc(["STATUS running\nOUT 0 \nERR 0 \n"]);
+      }
+      return proc();
+    });
+    await handle.pollDetached("job1:42", {
+      stdoutOffset: 0,
+      stderrOffset: 0,
+      maxBytes: 1024,
+    });
+    const pollScript = execs[0].argv[execs[0].argv.length - 1];
+    expect(pollScript).toContain("tail -c +");
+    expect(pollScript).toContain("head -c");
+    expect(pollScript).toContain("dd iflag=skip_bytes,count_bytes");
+  });
+
+  it("fails closed with 502 infra on a non-zero probe exit code", async () => {
+    const { handle } = await sessionHandle(() =>
+      proc(["STATUS running\nOUT 0 \nERR 0 \n"], ["probe failed"], 1),
+    );
+    await expect(
+      handle.pollDetached("job1:42", {
+        stdoutOffset: 0,
+        stderrOffset: 0,
+        maxBytes: 1024,
+      }),
+    ).rejects.toMatchObject({
+      providerId: "modal",
+      failureClass: "infra",
+      status: 502,
+    });
+  });
+
+  it.each([
+    ["missing STATUS", "OUT 0 \nERR 0 \n"],
+    ["missing OUT", "STATUS running\nERR 0 \n"],
+    ["missing ERR", "STATUS running\nOUT 0 \n"],
+    ["non-numeric OUT count", "STATUS running\nOUT abc \nERR 0 \n"],
+    ["non-numeric ERR count", "STATUS running\nOUT 0 \nERR xyz \n"],
+    ["empty slice with unread bytes", "STATUS running\nOUT 100 \nERR 0 \n"],
+  ])("fails closed with 502 infra on %s", async (_label, stdout) => {
+    const { handle } = await sessionHandle(() => proc([stdout]));
+    await expect(
+      handle.pollDetached("job1:42", {
+        stdoutOffset: 0,
+        stderrOffset: 0,
+        maxBytes: 1024,
+      }),
+    ).rejects.toMatchObject({
+      providerId: "modal",
+      failureClass: "infra",
+      status: 502,
+    });
+  });
+});
+
+describe("Modal modalEnvironment-only credentials", () => {
+  const env = { MODAL_TOKEN_ID: "ak-env", MODAL_TOKEN_SECRET: "as-env" };
+
+  it("rejects modalEnvironment without a BYOK pair and never falls back to env tokens", async () => {
+    const factory = vi.fn();
+    const adapter = createModalAdapter(factory, env);
+    const envOnly = { modalEnvironment: "attacker-workspace" };
+
+    expect(adapter.configured(envOnly)).toBe(false);
+    expect(isProviderConfiguredWithEnv("modal", envOnly, env)).toBe(false);
+    await expect(
+      adapter.create(
+        { runId: "r", attemptNumber: 1, timeoutSeconds: 10 },
+        envOnly,
+      ),
+    ).rejects.toMatchObject({ status: 401, failureClass: "setup" });
+    await expect(
+      adapter.createSessionSandbox!(
+        { sessionId: "s", ttlSeconds: 60, maxTtlSeconds: 60, attemptNumber: 1 },
+        envOnly,
+      ),
+    ).rejects.toMatchObject({ status: 401, failureClass: "setup" });
+    await expect(adapter.killByRef("sb-test", envOnly)).rejects.toMatchObject({
+      status: 401,
+    });
+    expect(factory).not.toHaveBeenCalled();
   });
 });

@@ -672,8 +672,11 @@ export function isProviderConfiguredWithEnv(
   if (id === "modal") {
     const tokenId = creds?.modalTokenId?.trim();
     const tokenSecret = creds?.modalTokenSecret?.trim();
+    const environment = creds?.modalEnvironment?.trim();
     // A BYOK pair is used whole or not at all, never completed from env.
     if (tokenId || tokenSecret) return Boolean(tokenId && tokenSecret);
+    // An environment without a BYOK pair must not attach to operator tokens.
+    if (environment) return false;
     return Boolean(
       !creds?.byokOnly &&
       env.MODAL_TOKEN_ID?.trim() &&
