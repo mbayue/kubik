@@ -123,7 +123,11 @@ function redactHttpErrorMessage(text: string): string {
     "[REDACTED]",
   );
   scrubbed = scrubbed.replace(
-    /((?:x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret|x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id)\s*[:=]\s*)([^\s,;"'}]+)/gi,
+    /((?:x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)\s*[:=]\s*)([^\s,;"'}]+)/gi,
+    "$1[REDACTED]",
+  );
+  scrubbed = scrubbed.replace(
+    /((?:x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id)\s*[:=]\s*)([^\s,;"'}]+)/gi,
     "$1[REDACTED]",
   );
   scrubbed = scrubbed.replace(
@@ -135,7 +139,7 @@ function redactHttpErrorMessage(text: string): string {
     "$1[REDACTED]$2",
   );
   scrubbed = scrubbed.replace(
-    /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|vercelToken|vercelTeamId|vercelProjectId|ownerSecret|apiKey|authorization|token|secret|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
+    /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|vercelToken|vercelTeamId|vercelProjectId|ownerSecret|apiKey|authorization|token|secret|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret|x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
     "$1[REDACTED]$3",
   );
   scrubbed = scrubbed.replace(

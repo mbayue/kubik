@@ -81,7 +81,7 @@ export function redactPreviewErrorText(text: string): string {
       "$1[REDACTED]",
     )
     .replace(
-      /("(?:modalTokenId|modalTokenSecret|vercelToken|vercelTeamId|vercelProjectId|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
+      /("(?:modalTokenId|modalTokenSecret|vercelToken|vercelTeamId|vercelProjectId|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret|x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
       "$1[REDACTED]$3",
     )
     .replace(

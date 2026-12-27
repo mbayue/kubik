@@ -647,7 +647,8 @@ describe("repoGuardrails", () => {
     /**
      * The BYOK header contract one Provider exposes over HTTP. Single-key
      * Providers accept `x-kubik-<id>-key`; modal authenticates with a
-     * two-header token pair plus an optional, non-secret environment header.
+     * two-header token pair plus an optional, non-secret environment header;
+     * vercel authenticates with a token plus required team and project IDs.
      */
     const byokHeaderContract = (
       id: string,
@@ -670,7 +671,31 @@ describe("repoGuardrails", () => {
               secret: false,
             },
           ]
-        : [{ field: `${id}ApiKey`, header: `x-kubik-${id}-key`, secret: true }];
+        : id === "vercel"
+          ? [
+              {
+                field: "vercelToken",
+                header: "x-kubik-vercel-token",
+                secret: true,
+              },
+              {
+                field: "vercelTeamId",
+                header: "x-kubik-vercel-team-id",
+                secret: false,
+              },
+              {
+                field: "vercelProjectId",
+                header: "x-kubik-vercel-project-id",
+                secret: false,
+              },
+            ]
+          : [
+              {
+                field: `${id}ApiKey`,
+                header: `x-kubik-${id}-key`,
+                secret: true,
+              },
+            ];
 
     const httpSource = readRepoFile("convex/http.ts");
     const headerMapSources = [
@@ -798,7 +823,9 @@ describe("repoGuardrails", () => {
     const requiredPatterns = [
       String.raw`/((?:bl_preview_token|_modal_connect_token|_token)=)([^&#\s"']+)/gi`,
       String.raw`/((?:x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)\s*[:=]\s*)([^\s,;"'}]+)/gi`,
+      String.raw`/((?:x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id)\s*[:=]\s*)([^\s,;"'}]+)/gi`,
       String.raw`/(\b\d+-)[A-Za-z0-9_-]{8,}(\.(?:daytonaproxy\d+\.net|instabox\.tech)\b)/gi`,
+      "x-kubik-modal-token-id|x-kubik-modal-token-secret|x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id",
     ];
 
     for (const relPath of sources) {

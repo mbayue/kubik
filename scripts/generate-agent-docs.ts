@@ -108,7 +108,7 @@ function renderLlmsTxt(pages: DocPage[]): string {
   const lines = [
     "# Kubik",
     "",
-    "> Hosted Kubik routes commands to Daytona, Blaxel, InstaBox, Boxd, Luxor and Modal. Standalone and self-hosted users can opt in to Docker for trusted workloads. Local containers share the host kernel and lack VM isolation.",
+    "> Hosted Kubik routes commands to Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal and Vercel Sandbox. Standalone and self-hosted users can opt in to Docker for trusted workloads. Local containers share the host kernel and lack VM isolation.",
     "",
     "Use Plan (`POST /v1/plan`, `kubik.plan()`, `kubik_plan`) to check whether a Run, Race or Session can be placed before creating it, and `require` to route only to Providers with the capabilities you need.",
     "",
@@ -158,8 +158,7 @@ function byokHeaderId(providerId: string): string {
 
 /**
  * The BYOK headers one Provider accepts. Every single-key Provider takes
- * `X-Kubik-<Id>-Key`; modal instead authenticates with a two-header token
- * pair plus an optional environment header.
+ * `X-Kubik-<Id>-Key`; modal and vercel authenticate with multi-header sets.
  */
 export function providerByokHeaderNames(providerId: string): string[] {
   if (providerId === "modal") {
@@ -167,6 +166,13 @@ export function providerByokHeaderNames(providerId: string): string[] {
       "X-Kubik-Modal-Token-Id",
       "X-Kubik-Modal-Token-Secret",
       "X-Kubik-Modal-Environment",
+    ];
+  }
+  if (providerId === "vercel") {
+    return [
+      "X-Kubik-Vercel-Token",
+      "X-Kubik-Vercel-Team-Id",
+      "X-Kubik-Vercel-Project-Id",
     ];
   }
   return [`X-Kubik-${byokHeaderId(providerId)}-Key`];

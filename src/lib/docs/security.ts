@@ -153,7 +153,7 @@ export function getSecurityDocPage(): DocPage {
             items: [
               {
                 label: "Sentry BYOK & ownerSecret scrubbing",
-                text: "Frontend beforeSend/beforeBreadcrumb (src/lib/sentry.ts) and Convex server Envelopes (convex/providers/sentry.ts) strip kbk_*, dtn_*, bl_*, ibk_*, bxd_*, lx_*, tk_*, Modal ak-*/as- token pairs, Authorization: Bearer headers, BYOK keys, and ownerSecret values while preserving safe metadata tags.",
+                text: "Frontend beforeSend/beforeBreadcrumb (src/lib/sentry.ts) and Convex server Envelopes (convex/providers/sentry.ts) strip kbk_*, dtn_*, bl_*, ibk_*, bxd_*, lx_*, tk_*, vcp_*, vci_*, vca_*, vcr_*, vck_*, Modal ak-*/as- token pairs, Vercel BYOK headers, Authorization: Bearer headers, BYOK keys, and ownerSecret values while preserving safe metadata tags.",
               },
               {
                 label: "Session env & secrets zero-persistence",
@@ -236,6 +236,12 @@ export function getSecurityDocPage(): DocPage {
                 "Convex env",
                 "Optional",
                 "Shared server credentials for Modal (both tokens required together; environment optional); per-request BYOK uses X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret",
+              ],
+              [
+                "VERCEL_TOKEN / VERCEL_TEAM_ID / VERCEL_PROJECT_ID",
+                "Convex env",
+                "Optional",
+                "Shared server credentials for Vercel Sandbox (all three required together); per-request BYOK uses X-Kubik-Vercel-Token + X-Kubik-Vercel-Team-Id + X-Kubik-Vercel-Project-Id",
               ],
               [
                 "KUBIK_DOCKER_ENABLED",

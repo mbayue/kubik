@@ -52,7 +52,7 @@ curl -sS -X POST https://mcp.kubik.my.id \\
             kind: "callout",
             tone: "note",
             title: "Optional per-request BYOK headers",
-            text: "Self-serve API keys with sessions:demo scope can pass X-Kubik-Daytona-Key, X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace, X-Kubik-Instabox-Key, X-Kubik-Boxd-Key (+ optional X-Kubik-Boxd-Region), X-Kubik-Luxor-Key, or X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret (+ optional X-Kubik-Modal-Environment) headers to provision real-provider Sessions without persisting keys on the server. In Remote mode, BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits (see Security & self-hosting).",
+            text: "Self-serve API keys with sessions:demo scope can pass X-Kubik-Daytona-Key, X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace, X-Kubik-Instabox-Key, X-Kubik-Boxd-Key (+ optional X-Kubik-Boxd-Region), X-Kubik-Luxor-Key, X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret (+ optional X-Kubik-Modal-Environment), or X-Kubik-Vercel-Token + X-Kubik-Vercel-Team-Id + X-Kubik-Vercel-Project-Id (all three required together) headers to provision real-provider Sessions without persisting keys on the server. In Remote mode, BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits (see Security & self-hosting).",
           },
           {
             kind: "actions",
@@ -168,7 +168,7 @@ curl -sS -X POST https://mcp.kubik.my.id \\
             kind: "callout",
             tone: "note",
             title: "Optional peer Provider packages",
-            text: "Remote modes install zero cloud Provider SDKs. Only Standalone mode loads @daytonaio/sdk, @blaxel/core, @insforge/instabox-sdk, @boxd-sh/sdk, @luxorai/sandbox, or modal for the Providers you enable (Luxor and Modal require Node 22+ or Bun). Shared credentials use env vars such as LUXOR_API_KEY and MODAL_TOKEN_ID + MODAL_TOKEN_SECRET; per-request BYOK uses X-Kubik-Luxor-Key or the X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret pair.",
+            text: "Remote modes install zero cloud Provider SDKs. Only Standalone mode loads @daytonaio/sdk, @blaxel/core, @insforge/instabox-sdk, @boxd-sh/sdk, @luxorai/sandbox, modal, or @vercel/sandbox for the Providers you enable (Luxor and Modal require Node 22+ or Bun; Vercel Sandbox requires Node 22.19+ and does not load under Bun's undici shim). Shared credentials use env vars such as LUXOR_API_KEY, MODAL_TOKEN_ID + MODAL_TOKEN_SECRET, and VERCEL_TOKEN + VERCEL_TEAM_ID + VERCEL_PROJECT_ID; per-request BYOK uses X-Kubik-Luxor-Key, the X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret pair, or the X-Kubik-Vercel-Token + X-Kubik-Vercel-Team-Id + X-Kubik-Vercel-Project-Id triple.",
           },
         ],
       },
@@ -283,7 +283,7 @@ npx cf deploy
               ],
               [
                 "KUBIK_ROUTING_CHAIN",
-                "daytona,blaxel,instabox,boxd,luxor,modal,docker",
+                "daytona,blaxel,instabox,boxd,luxor,modal,vercel,docker",
                 "Comma-separated Standalone Provider failover order",
               ],
               [
@@ -304,7 +304,7 @@ npx cf deploy
               [
                 "KUBIK_BYOK_*",
                 "Unset",
-                "Explicit Remote BYOK secrets (KUBIK_BYOK_DAYTONA_API_KEY, KUBIK_BYOK_BL_API_KEY, KUBIK_BYOK_BL_WORKSPACE, KUBIK_BYOK_INSTABOX_API_KEY, KUBIK_BYOK_BOXD_API_KEY, KUBIK_BYOK_BOXD_REGION, KUBIK_BYOK_LUXOR_API_KEY, KUBIK_BYOK_MODAL_TOKEN_ID, KUBIK_BYOK_MODAL_TOKEN_SECRET, KUBIK_BYOK_MODAL_ENVIRONMENT)",
+                "Explicit Remote BYOK secrets (KUBIK_BYOK_DAYTONA_API_KEY, KUBIK_BYOK_BL_API_KEY, KUBIK_BYOK_BL_WORKSPACE, KUBIK_BYOK_INSTABOX_API_KEY, KUBIK_BYOK_BOXD_API_KEY, KUBIK_BYOK_BOXD_REGION, KUBIK_BYOK_LUXOR_API_KEY, KUBIK_BYOK_MODAL_TOKEN_ID, KUBIK_BYOK_MODAL_TOKEN_SECRET, KUBIK_BYOK_MODAL_ENVIRONMENT, KUBIK_BYOK_VERCEL_TOKEN, KUBIK_BYOK_VERCEL_TEAM_ID, KUBIK_BYOK_VERCEL_PROJECT_ID)",
               ],
               [
                 "KUBIK_REMOTE_BYOK",
@@ -368,7 +368,7 @@ npx cf deploy
               },
               {
                 label: "Preview URLs",
-                text: "kubik_get_session_preview takes sessionId, port (1 to 65535), optional access and optional ttlSeconds. Auto prefers signed links and uses public links on Luxor and Boxd. Explicit signed access on those Providers returns 422 preview_unsupported. Modal serves signed connect tokens for any port; explicit public access on Modal returns 422 preview_unsupported, and its links have no native expiry (they last for the Session lifetime). The tool returns the HTTPS URL, access mode and expiry (or Session lifetime). Treat signed URLs as credentials. InstaBox signed links need cookies across the redirect. Boxd proxy DNS can take about 18 seconds to resolve.",
+                text: "kubik_get_session_preview takes sessionId, port (1 to 65535), optional access and optional ttlSeconds. Auto prefers signed links and uses public links on Luxor, Boxd and Vercel Sandbox. Explicit signed access on those Providers returns 422 preview_unsupported. Modal serves signed connect tokens for any port; explicit public access on Modal returns 422 preview_unsupported, and its links have no native expiry (they last for the Session lifetime). Vercel Sandbox registers ports dynamically via sandbox.update({ ports }) and returns public *.vercel.run links (expiresAt: null). The tool returns the HTTPS URL, access mode and expiry (or Session lifetime). Treat signed URLs as credentials. InstaBox signed links need cookies across the redirect. Boxd proxy DNS can take about 18 seconds to resolve.",
               },
               {
                 label: "4 read-only JSON Resources",
@@ -405,7 +405,7 @@ npx cf deploy
               },
               {
                 label: "25,000-character budget & redaction",
-                text: "All tool and Resource payloads stay within 25,000 characters (CHARACTER_LIMIT = 25000) with clean log, list, and file truncation while scrubbing kbk_*, dtn_*, bl_*, ibk_*, bxd_*, lx_*, tk_*, Modal ak-*/as- token pairs, Bearer tokens, and configured secrets from tools, Resources, progress notifications, and server error logs.",
+                text: "All tool and Resource payloads stay within 25,000 characters (CHARACTER_LIMIT = 25000) with clean log, list, and file truncation while scrubbing kbk_*, dtn_*, bl_*, ibk_*, bxd_*, lx_*, tk_*, vcp_*, vci_*, vca_*, vcr_*, vck_*, Modal ak-*/as- token pairs, Vercel BYOK headers, Bearer tokens, and configured secrets from tools, Resources, progress notifications, and server error logs.",
               },
               {
                 label: "Exit teardown (KUBIK_CLOSE_ON_EXIT)",
