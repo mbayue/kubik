@@ -97,7 +97,14 @@ export type CapabilitiesUnsupportedDetails = {
 
 /** Supported sandbox provider identifiers. */
 export type ProviderId =
-  "daytona" | "blaxel" | "instabox" | "boxd" | "luxor" | "docker" | "modal";
+  | "daytona"
+  | "blaxel"
+  | "instabox"
+  | "boxd"
+  | "luxor"
+  | "docker"
+  | "modal"
+  | "vercel";
 
 /** Supported workspace routing strategies. */
 export type RoutingStrategy = "fastest" | "cheapest" | "failover_chain";

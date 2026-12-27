@@ -14,13 +14,16 @@
  */
 
 const SENSITIVE_FIELD_PATTERN =
-  /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi;
+  /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|vercelToken|vercelTeamId|vercelProjectId|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi;
 
 const SENSITIVE_PARAM_PATTERN =
   /((?:api[-_]?key|token|secret|authorization|ownerSecret)=)([^&\s"']+)/gi;
 
 const PREVIEW_TOKEN_HEADER_PATTERN =
   /((?:x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)\s*[:=]\s*)([^\s,;"'}]+)/gi;
+
+const VERCEL_CREDENTIAL_HEADER_PATTERN =
+  /((?:x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id)\s*[:=]\s*)([^\s,;"'}]+)/gi;
 
 const PREVIEW_TOKEN_PARAM_PATTERN =
   /((?:bl_preview_token|_modal_connect_token|_token)=)([^&#\s"']+)/gi;
@@ -31,7 +34,7 @@ const PREVIEW_HOST_PATTERN =
 const BEARER_PATTERN = /Bearer\s+[A-Za-z0-9._~+/=-]+/gi;
 
 const KEY_PREFIX_PATTERN =
-  /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,}|(?:ak|as)-[A-Za-z0-9]{16,})/g;
+  /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,}|(?:ak|as)-[A-Za-z0-9]{16,}|(?:vcp|vci|vca|vcr|vck)_[A-Za-z0-9_-]{20,})/g;
 
 /** Marker written in place of every scrubbed secret. */
 const REDACTED = "[REDACTED]";
@@ -41,6 +44,7 @@ const MATCH_SCAN_PATTERNS: readonly RegExp[] = [
   BEARER_PATTERN,
   KEY_PREFIX_PATTERN,
   PREVIEW_TOKEN_HEADER_PATTERN,
+  VERCEL_CREDENTIAL_HEADER_PATTERN,
   PREVIEW_TOKEN_PARAM_PATTERN,
   PREVIEW_HOST_PATTERN,
   SENSITIVE_FIELD_PATTERN,
@@ -57,11 +61,13 @@ const ACTIVE_TAIL_PATTERNS: readonly RegExp[] = [
   /(^|[^A-Za-z0-9])[Bb]earer\s+[A-Za-z0-9._~+/=-]*$/,
   /(^|[^A-Za-z0-9])(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]*$/,
   /(^|[^A-Za-z0-9])(?:(?:lx|tk)_|(?:ak|as)-)[A-Za-z0-9]*$/,
+  /(^|[^A-Za-z0-9])(?:vcp|vci|vca|vcr|vck)_[A-Za-z0-9_-]*$/,
   /(^|[^A-Za-z0-9-])(?:x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)(?:\s*[:=]\s*[^\s,;"'}]*)?$/i,
+  /(^|[^A-Za-z0-9-])(?:x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id)(?:\s*[:=]\s*[^\s,;"'}]*)?$/i,
   /(^|[^A-Za-z0-9_])(?:bl_preview_token|_modal_connect_token|_token)=[^&#\s"']*$/,
   /(^|[^0-9A-Za-z])\d+-[A-Za-z0-9_-]{1,63}(?:\.[A-Za-z0-9.-]{0,40})?$/,
   /(^|[^0-9A-Za-z])\d+-[A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]{1,40}){1,4}$/,
-  /(^|[{,\s])"(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)"\s*:\s*"(?:\\.|[^"\\])*$/i,
+  /(^|[{,\s])"(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|vercelToken|vercelTeamId|vercelProjectId|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)"\s*:\s*"(?:\\.|[^"\\])*$/i,
   /(^|[^A-Za-z0-9])(?:api[-_]?key|token|secret|authorization|ownerSecret)=[^&\s"']*$/i,
 ];
 
@@ -422,6 +428,10 @@ function createRedact(variants: readonly string[]): (text: string) => string {
     scrubbed = scrubbed.replace(BEARER_PATTERN, "Bearer [REDACTED]");
     scrubbed = scrubbed.replace(KEY_PREFIX_PATTERN, REDACTED);
     scrubbed = scrubbed.replace(PREVIEW_TOKEN_HEADER_PATTERN, "$1[REDACTED]");
+    scrubbed = scrubbed.replace(
+      VERCEL_CREDENTIAL_HEADER_PATTERN,
+      "$1[REDACTED]",
+    );
     scrubbed = scrubbed.replace(PREVIEW_TOKEN_PARAM_PATTERN, "$1[REDACTED]");
     scrubbed = scrubbed.replace(PREVIEW_HOST_PATTERN, "$1[REDACTED]$2");
     scrubbed = scrubbed.replace(SENSITIVE_FIELD_PATTERN, "$1[REDACTED]$3");

@@ -67,6 +67,9 @@ export function collectStandaloneSecrets(
     credentials?.luxorApiKey,
     credentials?.modalTokenId,
     credentials?.modalTokenSecret,
+    credentials?.vercelToken,
+    credentials?.vercelTeamId,
+    credentials?.vercelProjectId,
     env.DAYTONA_API_KEY,
     env.BL_API_KEY,
     env.BL_WORKSPACE,
@@ -75,6 +78,9 @@ export function collectStandaloneSecrets(
     env.LUXOR_API_KEY,
     env.MODAL_TOKEN_ID,
     env.MODAL_TOKEN_SECRET,
+    env.VERCEL_TOKEN,
+    env.VERCEL_TEAM_ID,
+    env.VERCEL_PROJECT_ID,
   ]
     .map((entry) => entry?.trim() ?? "")
     .filter((entry) => entry.length >= 4);
@@ -281,6 +287,7 @@ export function createStandaloneState(opts: {
     "boxd",
     "luxor",
     "modal",
+    "vercel",
     "docker",
   ];
   const metrics = new Map<ProviderId, ProviderRuntimeMetrics>();
@@ -334,6 +341,13 @@ export function createStandaloneState(opts: {
     if (override.luxorApiKey?.trim()) unlocked.push("luxor");
     if (override.modalTokenId?.trim() && override.modalTokenSecret?.trim()) {
       unlocked.push("modal");
+    }
+    if (
+      override.vercelToken?.trim() &&
+      override.vercelTeamId?.trim() &&
+      override.vercelProjectId?.trim()
+    ) {
+      unlocked.push("vercel");
     }
     return unlocked;
   }

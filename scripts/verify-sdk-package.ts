@@ -19,6 +19,7 @@ const OPTIONAL_PEERS = [
   "@boxd-sh/sdk",
   "@luxorai/sandbox",
   "modal",
+  "@vercel/sandbox",
 ];
 
 function sanitizedChildEnv(): NodeJS.ProcessEnv {
@@ -138,10 +139,11 @@ import { createBoxdAdapter, BOXD_DESCRIPTOR } from "@kubik-dev/sdk/providers/box
 import { createLuxorAdapter, LUXOR_DESCRIPTOR } from "@kubik-dev/sdk/providers/luxor";
 import { createDockerAdapter, DOCKER_PROVIDER_DESCRIPTOR, demuxDockerStream, parseDockerHost } from "@kubik-dev/sdk/providers/docker";
 import { createModalAdapter, MODAL_DESCRIPTOR } from "@kubik-dev/sdk/providers/modal";
+import { createVercelAdapter, VERCEL_DESCRIPTOR } from "@kubik-dev/sdk/providers/vercel";
 
 assert.equal(DEFAULT_MAX_RETRIES, 2);
-assert.equal(DEFAULT_ROUTING_CHAIN.length, 7);
-assert.equal(PROVIDER_CATALOG.length, 7);
+assert.equal(DEFAULT_ROUTING_CHAIN.length, 8);
+assert.equal(PROVIDER_CATALOG.length, 8);
 assert.equal(typeof ProviderAdapterError, "function");
 assert.equal(typeof estimateRunCostUsd, "function");
 assert.equal(assertSafeSandboxPath("/tmp/ok"), "/tmp/ok");
@@ -161,6 +163,11 @@ assert.equal(typeof createLuxorAdapter, "function");
 assert.equal(MODAL_DESCRIPTOR.id, "modal");
 assert.equal(typeof createModalAdapter, "function");
 assert.equal(createModalAdapter(undefined, {}).configured(), false);
+assert.equal(VERCEL_DESCRIPTOR.id, "vercel");
+assert.equal(typeof createVercelAdapter, "function");
+// A partial credential set is never completed from the environment.
+assert.equal(createVercelAdapter(undefined, { VERCEL_TOKEN: "vcp_cleanroom" }).configured(), false);
+assert.equal(createVercelAdapter(undefined, { VERCEL_TOKEN: "vcp_cleanroom", VERCEL_TEAM_ID: "team_cleanroom", VERCEL_PROJECT_ID: "prj_cleanroom" }).configured(), true);
 assert.equal(DOCKER_PROVIDER_DESCRIPTOR.kind, "local");
 assert.equal(createDockerAdapter({}, {}).configured(), false);
 assert.equal(typeof demuxDockerStream, "function");
@@ -268,7 +275,7 @@ assert.equal(closed, 1);
 const standalone = createStandaloneClient({ env: {} });
 try {
   const standaloneProviders = await standalone.providers();
-  assert.equal(standaloneProviders.length, 7);
+  assert.equal(standaloneProviders.length, 8);
   assert.equal(standaloneProviders.every((p) => p.status === "unconfigured"), true);
   const closeSummary = await standalone.closeAll();
   assert.deepEqual(closeSummary, { closedSessions: 0, killedRuns: 0, errors: [] });
@@ -277,7 +284,7 @@ try {
 }
 
 const unified = createKubikClient({ env: {} });
-assert.equal((await unified.providers()).length, 7);
+assert.equal((await unified.providers()).length, 8);
 
 const preview = computeRoutePreview({
   providers: [],
@@ -338,6 +345,7 @@ import { createBoxdAdapter, BOXD_DESCRIPTOR } from "@kubik-dev/sdk/providers/box
 import { createLuxorAdapter, LUXOR_DESCRIPTOR } from "@kubik-dev/sdk/providers/luxor";
 import { createDockerAdapter, DOCKER_PROVIDER_DESCRIPTOR, demuxDockerStream, parseDockerHost } from "@kubik-dev/sdk/providers/docker";
 import { createModalAdapter, MODAL_DESCRIPTOR } from "@kubik-dev/sdk/providers/modal";
+import { createVercelAdapter, VERCEL_DESCRIPTOR } from "@kubik-dev/sdk/providers/vercel";
 
 export async function verifyConsumerTypes(): Promise<CloseAllResult> {
   const events: KubikRetryEvent[] = [];
@@ -387,6 +395,7 @@ export async function verifyConsumerTypes(): Promise<CloseAllResult> {
     LUXOR_DESCRIPTOR,
     DOCKER_PROVIDER_DESCRIPTOR,
     MODAL_DESCRIPTOR,
+    VERCEL_DESCRIPTOR,
   ];
   void [
     descriptors,
@@ -402,6 +411,7 @@ export async function verifyConsumerTypes(): Promise<CloseAllResult> {
     createLuxorAdapter(),
     createDockerAdapter(),
     createModalAdapter(),
+    createVercelAdapter(),
     demuxDockerStream,
     parseDockerHost,
   ];

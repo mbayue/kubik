@@ -48,6 +48,9 @@ async function main() {
         modalTokenId: process.env.MODAL_TOKEN_ID,
         modalTokenSecret: process.env.MODAL_TOKEN_SECRET,
         modalEnvironment: process.env.MODAL_ENVIRONMENT,
+        vercelToken: process.env.VERCEL_TOKEN,
+        vercelTeamId: process.env.VERCEL_TEAM_ID,
+        vercelProjectId: process.env.VERCEL_PROJECT_ID,
       },
     }),
   );

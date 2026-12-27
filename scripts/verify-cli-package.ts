@@ -19,6 +19,7 @@ const OPTIONAL_PEERS = [
   "@boxd-sh/sdk",
   "@luxorai/sandbox",
   "modal",
+  "@vercel/sandbox",
 ];
 
 /** Provider credential env vars the CLI reads in Standalone mode. */

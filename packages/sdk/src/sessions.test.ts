@@ -353,6 +353,9 @@ describe("@kubik-dev/sdk sessions", () => {
         modalTokenId: "  ak_id ",
         modalTokenSecret: "  as_secret ",
         modalEnvironment: "  staging ",
+        vercelToken: "  vcp_token ",
+        vercelTeamId: "  team_id ",
+        vercelProjectId: "  prj_id ",
       },
     });
     await kubik.sessions.get("sess_byok", {
@@ -374,12 +377,18 @@ describe("@kubik-dev/sdk sessions", () => {
       "x-kubik-modal-token-id": "ak_id",
       "x-kubik-modal-token-secret": "as_secret",
       "x-kubik-modal-environment": "staging",
+      "x-kubik-vercel-token": "vcp_token",
+      "x-kubik-vercel-team-id": "team_id",
+      "x-kubik-vercel-project-id": "prj_id",
     });
     expect(requests[1].headers["x-kubik-daytona-key"]).toBeUndefined();
     expect(requests[1].headers["x-kubik-blaxel-key"]).toBeUndefined();
     expect(requests[1].headers["x-kubik-instabox-key"]).toBe("ib_only");
     expect(requests[1].headers["x-kubik-luxor-key"]).toBeUndefined();
     expect(requests[1].headers["x-kubik-modal-token-id"]).toBeUndefined();
+    expect(requests[1].headers["x-kubik-vercel-token"]).toBeUndefined();
+    expect(requests[1].headers["x-kubik-vercel-team-id"]).toBeUndefined();
+    expect(requests[1].headers["x-kubik-vercel-project-id"]).toBeUndefined();
   });
 
   it("streams detached SessionCommandHandle.wait incrementally, handles timeouts, drains >500 logs, and maps 429 errors", async () => {
