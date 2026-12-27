@@ -58,6 +58,9 @@ const BYOK_HEADERS: ReadonlyArray<
   ["boxdApiKey", "X-Kubik-Boxd-Key"],
   ["boxdRegion", "X-Kubik-Boxd-Region"],
   ["luxorApiKey", "X-Kubik-Luxor-Key"],
+  ["modalTokenId", "X-Kubik-Modal-Token-Id"],
+  ["modalTokenSecret", "X-Kubik-Modal-Token-Secret"],
+  ["modalEnvironment", "X-Kubik-Modal-Environment"],
 ];
 
 export function buildByokHeaders(

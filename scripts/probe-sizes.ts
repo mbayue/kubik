@@ -15,6 +15,7 @@ import { createDaytonaAdapter } from "../packages/sdk/src/providers/daytona.js";
 import { createDockerAdapter } from "../packages/sdk/src/providers/docker.js";
 import { createInstaboxAdapter } from "../packages/sdk/src/providers/instabox.js";
 import { createLuxorAdapter } from "../packages/sdk/src/providers/luxor.js";
+import { createModalAdapter } from "../packages/sdk/src/providers/modal.js";
 import { PROVIDER_CATALOG } from "../packages/sdk/src/providers/catalog.js";
 import {
   parseCustomImageRef,
@@ -30,6 +31,7 @@ const PROVIDERS: ProviderId[] = [
   "boxd",
   "luxor",
   "docker",
+  "modal",
 ];
 
 const CANDIDATES: Record<ProviderId, ProbeCandidate[]> = {
@@ -65,6 +67,10 @@ const CANDIDATES: Record<ProviderId, ProbeCandidate[]> = {
     { size: "large", vcpu: 4, memoryGb: 8 },
     { size: "xlarge", vcpu: 8, memoryGb: 16 },
   ],
+  modal: SANDBOX_SIZES.map((size) => ({
+    size,
+    ...SANDBOX_SIZE_MINIMUMS[size],
+  })),
 };
 
 const SNAPSHOTS: Partial<Record<SandboxSize, string>> = {
@@ -75,8 +81,9 @@ const SNAPSHOTS: Partial<Record<SandboxSize, string>> = {
 
 const MEASURE_COMMAND = "nproc; awk '/^MemTotal:/ { print $2 }' /proc/meminfo";
 // Docker shares the host kernel, so nproc and MemTotal can report host
-// capacity. Read the enforced quota and memory limit from the container.
-const DOCKER_MEASURE_COMMAND = `set -eu
+// capacity. Modal guests report at least 2 CPUs even under a 1 core limit.
+// Read the enforced quota and memory limit from the container.
+const CGROUP_MEASURE_COMMAND = `set -eu
 if [ -f /sys/fs/cgroup/cpu.max ]; then
   read -r quota period < /sys/fs/cgroup/cpu.max
   read -r memory < /sys/fs/cgroup/memory.max
@@ -101,7 +108,7 @@ interface ProbeSample extends ProbeCandidate {
   rawMemoryGb: number;
   guestVcpu: number;
   guestMemoryGb: number;
-  allocationSource: "guest" | "daytona-sdk";
+  allocationSource: "guest" | "daytona-sdk" | "cgroup-limit";
   hourlyUsd: number;
   elapsedSeconds: number;
   mechanism: "adapter" | "resources" | "snapshot";
@@ -149,6 +156,7 @@ const ADAPTERS: Record<ProviderId, SandboxProviderAdapter> = {
   boxd: createBoxdAdapter(),
   luxor: createLuxorAdapter(),
   docker: createDockerAdapter(),
+  modal: createModalAdapter(),
 };
 
 function today(): string {
@@ -262,6 +270,7 @@ function sanitizeReason(error: unknown): string {
       /(?<![A-Za-z0-9])(?:kbk|dtn|bl|ibk|bxd|lx|tk|sk|ghp|npm)_[A-Za-z0-9_-]{6,}/g,
       "[redacted]",
     )
+    .replace(/(?<![A-Za-z0-9])(?:ak|as)-[A-Za-z0-9]{20,}/g, "[redacted]")
     .replace(/\b[A-Za-z0-9_-]{32,}\b/g, "[redacted]")
     .replace(/\s+/g, " ")
     .trim();
@@ -295,6 +304,8 @@ function requiredCredentials(providerId: ProviderId): string[] {
       return ["BOXD_API_KEY"];
     case "luxor":
       return ["LUXOR_API_KEY"];
+    case "modal":
+      return ["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"];
   }
 }
 
@@ -370,11 +381,13 @@ function printReport(
       const sourceNote =
         providerId === "docker"
           ? "container cgroup limits"
-          : sample.allocationSource === "daytona-sdk"
-            ? `daytona API allocation; guest reports ${sample.guestVcpu} / ${sample.guestMemoryGb.toFixed(2)} GiB`
-            : reserveAccepted
-              ? `guest MemTotal ${sample.rawMemoryGb.toFixed(2)} GiB, reserve accepted`
-              : "guest nproc / MemTotal";
+          : sample.allocationSource === "cgroup-limit"
+            ? `enforced cgroup limits; guest reports ${sample.guestVcpu} / ${sample.guestMemoryGb.toFixed(2)} GiB`
+            : sample.allocationSource === "daytona-sdk"
+              ? `daytona API allocation; guest reports ${sample.guestVcpu} / ${sample.guestMemoryGb.toFixed(2)} GiB`
+              : reserveAccepted
+                ? `guest MemTotal ${sample.rawMemoryGb.toFixed(2)} GiB, reserve accepted`
+                : "guest nproc / MemTotal";
       console.log(
         `| ${sample.size} (${sample.vcpu}/${sample.memoryGb}) | ${formatSize(sample.measuredVcpu, sample.measuredMemoryGb)} | ${sample.mechanism}; ${sourceNote} | ${sample.hourlyUsd.toFixed(6)} | ${sample.elapsedSeconds.toFixed(1)} | ${qualifiesForRequest(sample) ? "meets minimum" : "below requested minimum"} |`,
       );
@@ -444,13 +457,30 @@ async function measureWithAdapter(
       },
     });
     const result = await handle.exec(
-      providerId === "docker" ? DOCKER_MEASURE_COMMAND : MEASURE_COMMAND,
+      providerId === "docker"
+        ? CGROUP_MEASURE_COMMAND
+        : providerId === "modal"
+          ? `${CGROUP_MEASURE_COMMAND}\n${MEASURE_COMMAND}`
+          : MEASURE_COMMAND,
       { timeoutSeconds: 30 },
     );
     if (result.exitCode !== 0) {
       throw new Error(`measurement command exited ${result.exitCode}`);
     }
     values = parseMeasurement(result.stdout, candidate);
+    if (providerId === "modal") {
+      // Lines 3 and 4 are what the guest itself reports.
+      const guest = parseMeasurement(
+        result.stdout.trim().split(/\r?\n/).slice(2).join("\n"),
+        candidate,
+      );
+      values = {
+        ...values,
+        guestVcpu: guest.guestVcpu,
+        guestMemoryGb: guest.guestMemoryGb,
+        allocationSource: "cgroup-limit",
+      };
+    }
   } finally {
     if (handle) {
       try {

@@ -335,6 +335,56 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     baselineBootMs: 3500,
     baselineExecMs: 230,
   }),
+  // `vcpu` is the physical core limit Modal bills; the guest reports at least
+  // 2 logical CPUs (one physical core is 2 vCPUs).
+  defineProvider({
+    id: "modal",
+    name: "Modal",
+    kind: "real",
+    capabilities: ["ports", "background", "gpu"],
+    imageKind: "oci",
+    sizeTable: {
+      default: {
+        vcpu: 1,
+        memoryGb: 1,
+        hourlyUsd: 0.1659,
+        probedAt: "2026-12-27",
+      },
+      sizes: {
+        small: {
+          vcpu: 1,
+          memoryGb: 2,
+          hourlyUsd: 0.1899,
+          probedAt: "2026-12-27",
+        },
+        medium: {
+          vcpu: 2,
+          memoryGb: 4,
+          hourlyUsd: 0.3799,
+          probedAt: "2026-12-27",
+        },
+        large: {
+          vcpu: 4,
+          memoryGb: 8,
+          hourlyUsd: 0.7597,
+          probedAt: "2026-12-27",
+        },
+        xlarge: {
+          vcpu: 8,
+          memoryGb: 16,
+          hourlyUsd: 1.5195,
+          probedAt: "2026-12-27",
+        },
+      },
+    },
+    pricing: {
+      vcpuHourUsd: 0.141912,
+      gbHourUsd: 0.024012,
+      billingModel: "allocated",
+    },
+    baselineBootMs: 1800,
+    baselineExecMs: 400,
+  }),
   DOCKER_PROVIDER_DESCRIPTOR,
 ];
 
@@ -617,6 +667,17 @@ export function isProviderConfiguredWithEnv(
     return Boolean(
       creds?.luxorApiKey?.trim() ||
       (!creds?.byokOnly && env.LUXOR_API_KEY?.trim()),
+    );
+  }
+  if (id === "modal") {
+    const tokenId = creds?.modalTokenId?.trim();
+    const tokenSecret = creds?.modalTokenSecret?.trim();
+    // A BYOK pair is used whole or not at all, never completed from env.
+    if (tokenId || tokenSecret) return Boolean(tokenId && tokenSecret);
+    return Boolean(
+      !creds?.byokOnly &&
+      env.MODAL_TOKEN_ID?.trim() &&
+      env.MODAL_TOKEN_SECRET?.trim(),
     );
   }
   return Boolean(

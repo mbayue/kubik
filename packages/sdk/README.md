@@ -1,6 +1,6 @@
 # @kubik-dev/sdk
 
-Unified sandbox router, parallel provider race runner, and 1h+ stateful session SDK across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), [Boxd](https://boxd.sh/), [Luxor](https://luxor.ai/), and opt-in local Docker.
+Unified sandbox router, parallel provider race runner, and 1h+ stateful session SDK across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), [Boxd](https://boxd.sh/), [Luxor](https://luxor.ai/), [Modal](https://modal.com/), and opt-in local Docker.
 
 Use `createKubikClient(...)` in either mode with the exact same interface:
 
@@ -18,10 +18,10 @@ bun add @kubik-dev/sdk
 In **Remote mode**, no extra packages are needed, and browser or edge workers can import from `@kubik-dev/sdk/remote` to exclude standalone adapter code from their bundle. In **Standalone mode** (import from `@kubik-dev/sdk` or `@kubik-dev/sdk/standalone`), install the official SDK(s) for the cloud providers you enable:
 
 ```bash
-npm install @daytonaio/sdk @blaxel/core @insforge/instabox-sdk @boxd-sh/sdk @luxorai/sandbox
+npm install @daytonaio/sdk @blaxel/core @insforge/instabox-sdk @boxd-sh/sdk @luxorai/sandbox modal
 ```
 
-`@luxorai/sandbox` requires Node 22+ or Bun.
+`@luxorai/sandbox` and `modal` require Node 22+ or Bun.
 
 ### Package Entrypoints
 
@@ -30,7 +30,7 @@ npm install @daytonaio/sdk @blaxel/core @insforge/instabox-sdk @boxd-sh/sdk @lux
 
 ## Quick Start: Standalone Mode (No Convex)
 
-Set provider keys in the environment (`DAYTONA_API_KEY`, `BL_API_KEY` + `BL_WORKSPACE`, `INSTABOX_API_KEY`, `BOXD_API_KEY`, `LUXOR_API_KEY`) or pass them via `credentials`:
+Set provider keys in the environment (`DAYTONA_API_KEY`, `BL_API_KEY` + `BL_WORKSPACE`, `INSTABOX_API_KEY`, `BOXD_API_KEY`, `LUXOR_API_KEY`, `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET` with optional `MODAL_ENVIRONMENT`) or pass them via `credentials`:
 
 ```ts
 import { createKubikClient } from "@kubik-dev/sdk";
@@ -55,6 +55,14 @@ const run = await kubik.run({
 });
 console.log(run.run.status, run.run.costUsd);
 ```
+
+### Modal
+
+Modal needs both `modalTokenId` and `modalTokenSecret` (or both environment variables). Kubik treats half a pair as unconfigured, so a caller's token is never completed with yours. Sandboxes live in a Modal App named `kubik-sandboxes`.
+
+- **Lifetime:** The timeout is fixed when the sandbox is created, at most 24 hours. `renewTtl` returns `providerRenewed: false` and Kubik's Session TTL still applies.
+- **Preview URLs:** `auto` and `signed` return a connect-token link with `expiresAt: null`. It stays valid until the sandbox ends. Public access fails with `422 preview_unsupported`.
+- **Sizes:** `vcpu` is Modal's physical core limit, so the guest can report more logical CPUs.
 
 ### Local Docker
 
@@ -143,7 +151,7 @@ await using session = await kubik.sessions.create({
 });
 ```
 
-- **Providers:** Only Providers with `imageKind: "oci"` (Daytona, Boxd and opt-in Docker) can boot one. Blaxel, InstaBox and Luxor use Provider-managed templates (`imageKind: "provider-template"`) and are skipped. Size and image filters combine.
+- **Providers:** Only Providers with `imageKind: "oci"` (Daytona, Boxd, Modal and opt-in Docker) can boot one. Blaxel, InstaBox and Luxor use Provider-managed templates (`imageKind: "provider-template"`) and are skipped. Size and image filters combine.
 - **Access:** On Hosted Kubik the key needs the `sessions` scope, or you pass BYOK credentials. Demo Sessions can't use images.
 - **Required tools:** The image must include `bash`, `setsid`, `tar`, `base64`, `stat` and `dd`. Right after boot Kubik checks for them. A missing tool fails the create with `422 provider_setup_error` and does not fail over, because another Provider would boot the same image.
 - **Compatible base images:** Debian and Ubuntu images such as `node:22.11.0-bookworm`, `python:3.12-slim` or `oven/bun:1.2.21-debian` work out of the box. Minimal images such as Alpine, distroless or scratch lack `bash`, and BusyBox `setsid` and `dd` differ from the GNU flags, so they fail the tool check. To use Alpine, install the tools in your `Dockerfile`:
@@ -165,7 +173,7 @@ await using session = await kubik.sessions.create({
 
 > A Luxor workspace that has never purchased credits can only reach common developer services, so commands that download from other hosts fail there.
 
-Remote sessions accept per-request BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key` + `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Luxor-Key`) or the `byok` option. BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
+Remote sessions accept per-request BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key` + `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Luxor-Key`, `X-Kubik-Modal-Token-Id` + `X-Kubik-Modal-Token-Secret` with optional `X-Kubik-Modal-Environment`) or the `byok` option. BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
 
 ```ts
 // Auto-closes remote sandboxes on block exit via Symbol.asyncDispose
@@ -244,7 +252,7 @@ const preview = await session.getPreviewUrl(3000, {
 
 The result is `{ url, port, access, expiresAt }`. Expiry is epoch milliseconds or `null` for Session-lifetime links. For links with native expiry, TTL defaults to 900 seconds, is clamped to 60 to 3600 seconds, and is capped at the remaining Session lifetime. HTTP `200` preview responses send `Cache-Control: no-store`.
 
-Auto prefers signed links on Daytona, Blaxel and InstaBox and uses public links on Luxor and Boxd. Explicit signed access fails with `422 preview_unsupported` when unsupported. Explicit public access on Daytona makes the whole sandbox public. Each InstaBox signed request rotates the port token with `rotateToken: true`, invalidating previous signed links for that port. The 303 redirect requires clients to retain the cookie. Boxd proxy DNS can take about 18 seconds to resolve.
+Auto prefers signed links on Daytona, Blaxel, InstaBox and Modal and uses public links on Luxor and Boxd. Explicit signed access fails with `422 preview_unsupported` when unsupported. Explicit public access on Daytona makes the whole sandbox public. Each InstaBox signed request rotates the port token with `rotateToken: true`, invalidating previous signed links for that port. The 303 redirect requires clients to retain the cookie. Boxd proxy DNS can take about 18 seconds to resolve.
 
 ## Retries, Cancellation & Client Teardown
 

@@ -2,6 +2,13 @@
 
 All notable changes to `@kubik-dev/sdk` are documented in this file.
 
+## Unreleased
+
+### Added
+
+- **Modal Provider:** New adapter at `@kubik-dev/sdk/providers/modal` with the optional `modal` peer dependency (Node 22+ or Bun). It supports all four Sandbox Sizes, OCI Custom Images, detached Session Commands, signed Preview URLs and the `gpu` metadata capability. Standalone mode reads `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET` and optional `MODAL_ENVIRONMENT`. Remote BYOK adds `modalTokenId`, `modalTokenSecret` and `modalEnvironment`, sent as `X-Kubik-Modal-Token-Id`, `X-Kubik-Modal-Token-Secret` and `X-Kubik-Modal-Environment`. Modal sits before Docker in the default routing chain.
+- **Redaction:** Modal credential fields and `_modal_connect_token` are scrubbed from stream and preview error text.
+
 ## 0.9.0 - 2026-12-27
 
 ### Added

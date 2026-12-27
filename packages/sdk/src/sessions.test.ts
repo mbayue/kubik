@@ -350,6 +350,9 @@ describe("@kubik-dev/sdk sessions", () => {
         boxdApiKey: "  bxd_key ",
         boxdRegion: "  us-east ",
         luxorApiKey: "  lx_key ",
+        modalTokenId: "  ak_id ",
+        modalTokenSecret: "  as_secret ",
+        modalEnvironment: "  staging ",
       },
     });
     await kubik.sessions.get("sess_byok", {
@@ -368,11 +371,15 @@ describe("@kubik-dev/sdk sessions", () => {
       "x-kubik-boxd-key": "bxd_key",
       "x-kubik-boxd-region": "us-east",
       "x-kubik-luxor-key": "lx_key",
+      "x-kubik-modal-token-id": "ak_id",
+      "x-kubik-modal-token-secret": "as_secret",
+      "x-kubik-modal-environment": "staging",
     });
     expect(requests[1].headers["x-kubik-daytona-key"]).toBeUndefined();
     expect(requests[1].headers["x-kubik-blaxel-key"]).toBeUndefined();
     expect(requests[1].headers["x-kubik-instabox-key"]).toBe("ib_only");
     expect(requests[1].headers["x-kubik-luxor-key"]).toBeUndefined();
+    expect(requests[1].headers["x-kubik-modal-token-id"]).toBeUndefined();
   });
 
   it("streams detached SessionCommandHandle.wait incrementally, handles timeouts, drains >500 logs, and maps 429 errors", async () => {

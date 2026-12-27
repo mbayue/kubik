@@ -74,7 +74,7 @@ export function redactPreviewErrorText(text: string): string {
     )
     .replace(/((?:bl_preview_token|_token)=)([^&#\s"']+)/gi, "$1[REDACTED]")
     .replace(
-      /("(?:bl_preview_token|_token|x-[a-z0-9-]*-preview-token)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
+      /("(?:bl_preview_token|_token|_modal_connect_token|x-[a-z0-9-]*-preview-token)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
       "$1[REDACTED]$3",
     )
     .replace(
@@ -242,6 +242,10 @@ export interface ProviderCredentials {
   boxdApiKey?: string;
   boxdRegion?: string;
   luxorApiKey?: string;
+  /** Modal needs both halves of the token pair. */
+  modalTokenId?: string;
+  modalTokenSecret?: string;
+  modalEnvironment?: string;
   /** Internal operator settings. Never accepted as HTTP BYOK headers. */
   dockerEnabled?: boolean;
   dockerHost?: string;

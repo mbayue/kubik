@@ -22,6 +22,7 @@ export const DEFAULT_ROUTING_CHAIN: ProviderId[] = [
   "instabox",
   "boxd",
   "luxor",
+  "modal",
   "docker",
 ];
 export const DEFAULT_QUICK_FALLBACK_MS = 2000;
