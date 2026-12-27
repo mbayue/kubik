@@ -14,6 +14,9 @@ import type { SandboxCreateSpec, SessionCreateSpec } from "./adapter";
 import { createVercelAdapter } from "./vercel";
 
 const TOKEN = "vcp_test_token_0123456789abcdef";
+/** Shaped like the OIDC token `vercel env pull` writes: three dot-separated parts. */
+const OIDC_JWT =
+  "eyJhbGciOiJIUzI1NiJ9.eyJvd25lcl9pZCI6InRlYW0iLCJwcm9qZWN0X2lkIjoicHJqIn0.c2lnbmF0dXJl";
 const credentials = {
   vercelToken: TOKEN,
   vercelTeamId: "team_test",
@@ -65,6 +68,7 @@ function fakeVercel(onExec?: ExecHandler) {
     expiresAt: Date.now() + 3_600_000,
     activeCpuUsageMs: undefined as number | undefined,
     duration: undefined as number | undefined,
+    sandboxTotalActiveCpuMs: undefined as number | undefined,
   };
   let stopCalls = 0;
 
@@ -123,7 +127,9 @@ function fakeVercel(onExec?: ExecHandler) {
     get expiresAt() {
       return new Date(state.expiresAt);
     },
-    totalActiveCpuDurationMs: undefined,
+    get totalActiveCpuDurationMs() {
+      return state.sandboxTotalActiveCpuMs;
+    },
     currentSession: () => session,
     update: vi.fn(async (params: { ports?: number[] }) => {
       updates.push(params);
@@ -342,6 +348,56 @@ describe("Vercel Convex provider adapter", () => {
     await session.dispose?.();
   });
 
+  it("refuses an OIDC token from BYOK or the deployment env before any client is built", async () => {
+    vi.stubEnv("VERCEL_TOKEN", OIDC_JWT);
+    vi.stubEnv("VERCEL_TEAM_ID", "team_deployment");
+    vi.stubEnv("VERCEL_PROJECT_ID", "prj_deployment");
+    const fake = fakeVercel();
+    const rejected = {
+      providerId: "vercel",
+      failureClass: "setup",
+      status: 401,
+      message:
+        "Vercel OIDC JWT tokens are not supported; provide a Vercel access token",
+    };
+
+    // The SDK would refresh an OIDC token from this deployment's own
+    // `VERCEL_OIDC_TOKEN`, so the operator's token is refused as configured.
+    expect(fake.adapter.configured()).toBe(false);
+    await expect(fake.adapter.create(runSpec)).rejects.toMatchObject(rejected);
+    await expect(
+      fake.adapter.createSessionSandbox!(sessionSpec),
+    ).rejects.toMatchObject(rejected);
+
+    const oidcByok = { ...credentials, vercelToken: OIDC_JWT };
+    expect(fake.adapter.configured(oidcByok)).toBe(false);
+    await expect(fake.adapter.create(runSpec, oidcByok)).rejects.toMatchObject(
+      rejected,
+    );
+    await expect(
+      fake.adapter.connectSessionSandbox!("kubik-vercel-test", oidcByok),
+    ).rejects.toMatchObject(rejected);
+    expect(
+      await fake.adapter.getUsageByRef!("kubik-vercel-test", oidcByok),
+    ).toBeNull();
+
+    // A caller's access token is still accepted over the operator's OIDC one.
+    expect(fake.adapter.configured(credentials)).toBe(true);
+    expect(fake.factory).not.toHaveBeenCalled();
+    expect(fake.creates).toHaveLength(0);
+  });
+
+  it("keeps a TTL that fits the 45-minute Hobby maximum inside it", async () => {
+    const fake = fakeVercel();
+    await fake.adapter.createSessionSandbox!(
+      { ...sessionSpec, ttlSeconds: 2700 },
+      credentials,
+    );
+    // 45 minutes asked for; the 60-second margin would make it 46, which
+    // a Hobby team rejects.
+    expect(fake.creates[0].timeout).toBe(2_700_000);
+  });
+
   it("starts, polls and kills detached commands through the guest job directory", async () => {
     const fake = fakeVercel((params) => {
       if (scriptOf(params).includes("setsid -f")) {
@@ -466,7 +522,9 @@ describe("Vercel Convex provider adapter", () => {
       ),
       exact: false,
       vcpuSeconds: 1.5,
-      memGiBSeconds: 360,
+      // Memory is reported as it is billed, in whole minutes: 90 seconds of
+      // running time is 2 minutes of memory.
+      memGiBSeconds: 4 * 120,
       runningSeconds: 90,
       currency: "USD",
     });
@@ -474,6 +532,23 @@ describe("Vercel Convex provider adapter", () => {
       name: "kubik-vercel-test",
       resume: false,
     });
+  });
+
+  it("reads usage as null, not a zero-cost Session, until the meters arrive", async () => {
+    const fake = fakeVercel();
+    fake.state.status = "stopped";
+    fake.state.duration = 90_000;
+    // The sandbox total reads 0 until Vercel has filled in the meters.
+    fake.state.sandboxTotalActiveCpuMs = 0;
+
+    await expect(
+      fake.adapter.getUsageByRef!("kubik-vercel-test", credentials),
+    ).resolves.toBeNull();
+
+    fake.state.activeCpuUsageMs = 1500;
+    await expect(
+      fake.adapter.getUsageByRef!("kubik-vercel-test", credentials),
+    ).resolves.toMatchObject({ vcpuSeconds: 1.5, memGiBSeconds: 480 });
   });
 
   it("stops the sandbox on kill and treats a second stop or an unknown sandbox as done", async () => {

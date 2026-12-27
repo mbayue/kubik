@@ -64,6 +64,12 @@ export const VERCEL_MAX_PORTS = 15;
 
 /** Longest session Pro and Enterprise teams can run; Hobby caps at 45 minutes. */
 const VERCEL_MAX_TIMEOUT_SECONDS = 86_400;
+/**
+ * Longest timeout a Hobby team accepts. A request that fits it is never
+ * pushed past it by the margin that keeps the provider deadline behind
+ * Kubik's own, which would turn a request Hobby can serve into a rejection.
+ */
+const VERCEL_HOBBY_MAX_TIMEOUT_SECONDS = 2_700;
 const VERCEL_MIN_TIMEOUT_SECONDS = 60;
 const RUN_TIMEOUT_MARGIN_SECONDS = 60;
 const SESSION_TIMEOUT_MARGIN_SECONDS = 60;
@@ -149,6 +155,17 @@ export interface VercelFileWriteLike {
 }
 
 /**
+ * The byte stream `readFile` returns. The SDK hands back a Node `Readable`,
+ * which yields the file's bytes in order (or text, were an encoding set) and
+ * is released by `destroy`.
+ */
+export interface VercelByteStreamLike extends AsyncIterable<
+  Uint8Array | string
+> {
+  destroy?(error?: Error): unknown;
+}
+
+/**
  * One running VM. Every call goes through `currentSession()` rather than the
  * `Sandbox` wrapper methods, which resume a stopped persistent sandbox.
  */
@@ -171,6 +188,14 @@ export interface VercelSessionLike {
     opts?: { signal?: AbortSignal },
   ): Promise<void>;
   writeFiles(files: VercelFileWriteLike[]): Promise<void>;
+  /**
+   * Streams a file, or returns null when it does not exist. Absent on SDK
+   * builds that only offer `readFileToBuffer`.
+   */
+  readFile?(
+    file: { path: string },
+    opts?: { signal?: AbortSignal },
+  ): Promise<VercelByteStreamLike | null>;
   readFileToBuffer(file: { path: string }): Promise<Uint8Array | null>;
   domain(port: number): string;
 }
@@ -242,7 +267,8 @@ interface VercelModuleLike {
   };
 }
 
-function resolveVercelCredentials(
+/** The caller's or the operator's complete credential set, or null when there is none. */
+function vercelCredentialTriple(
   creds: ProviderCredentials | undefined,
   env: ProviderEnv,
 ): ResolvedVercelCredentials | null {
@@ -267,12 +293,23 @@ function resolveVercelCredentials(
   return { token, teamId, projectId };
 }
 
+function resolveVercelCredentials(
+  creds: ProviderCredentials | undefined,
+  env: ProviderEnv,
+): ResolvedVercelCredentials | null {
+  const triple = vercelCredentialTriple(creds, env);
+  // An OIDC token is refused here as well, so a Provider that could only
+  // fail every request is never reported as configured.
+  return triple && !isVercelOidcJwtToken(triple.token) ? triple : null;
+}
+
 function requireVercelCredentials(
   creds: ProviderCredentials | undefined,
   env: ProviderEnv,
 ): ResolvedVercelCredentials {
-  const resolved = resolveVercelCredentials(creds, env);
-  if (!resolved) {
+  const triple = vercelCredentialTriple(creds, env);
+  assertVercelAccessToken(triple);
+  if (!triple) {
     throw new ProviderAdapterError(
       "vercel",
       "setup",
@@ -280,12 +317,47 @@ function requireVercelCredentials(
       401,
     );
   }
-  return resolved;
+  return triple;
+}
+
+/**
+ * A Vercel OIDC token is a signed JWT: three dot-separated parts. Given one,
+ * the SDK ignores the team and project it was passed in favour of the token's
+ * own claims, treats the token as expiring and refreshes it through
+ * `@vercel/oidc`, which reads whatever `VERCEL_OIDC_TOKEN` the host holds.
+ * Only a personal access token keeps the caller's team and project pinned.
+ */
+const VERCEL_OIDC_JWT_PATTERN = /^[^.\s]+\.[^.\s]+\.[^.\s]+$/;
+
+function isVercelOidcJwtToken(token: string): boolean {
+  return VERCEL_OIDC_JWT_PATTERN.test(token);
+}
+
+const VERCEL_OIDC_REJECTED_MESSAGE =
+  "Vercel OIDC JWT tokens are not supported; provide a Vercel access token";
+
+/**
+ * Refuses OIDC tokens before the SDK sees any credentials. Every client
+ * factory calls this, so a token that reached one by another path is stopped
+ * before the SDK could refresh it from the host's environment.
+ */
+export function assertVercelAccessToken(
+  creds: ResolvedVercelCredentials | null,
+): void {
+  if (creds && isVercelOidcJwtToken(creds.token)) {
+    throw new ProviderAdapterError(
+      "vercel",
+      "setup",
+      VERCEL_OIDC_REJECTED_MESSAGE,
+      401,
+    );
+  }
 }
 
 async function defaultVercelClientFactory(
   creds: ResolvedVercelCredentials,
 ): Promise<VercelClientLike> {
+  assertVercelAccessToken(creds);
   const { Sandbox } = await importOptionalPackage<VercelModuleLike>(
     "@vercel/sandbox",
     "vercel",
@@ -486,12 +558,31 @@ function runTimeoutMs(timeoutSeconds: number): number {
   return sandboxTimeoutMs(safeTimeout + RUN_TIMEOUT_MARGIN_SECONDS);
 }
 
+/**
+ * Provider deadline in seconds for a lifetime plus its margin. A lifetime
+ * that fits the 45-minute Hobby maximum stays inside it, so the margin is
+ * trimmed rather than making Vercel reject the request.
+ */
+function deadlineSeconds(
+  lifetimeSeconds: number,
+  marginSeconds: number,
+): number {
+  const ceiling =
+    lifetimeSeconds <= VERCEL_HOBBY_MAX_TIMEOUT_SECONDS
+      ? VERCEL_HOBBY_MAX_TIMEOUT_SECONDS
+      : VERCEL_MAX_TIMEOUT_SECONDS;
+  return Math.max(
+    VERCEL_MIN_TIMEOUT_SECONDS,
+    Math.min(ceiling, lifetimeSeconds + marginSeconds),
+  );
+}
+
 function sessionTimeoutMs(ttlSeconds: number): number {
   const safeTtl = Number.isFinite(ttlSeconds)
     ? Math.max(VERCEL_MIN_TIMEOUT_SECONDS, Math.ceil(ttlSeconds))
     : VERCEL_MIN_TIMEOUT_SECONDS;
   // The provider deadline stays past Kubik's own reaper for the same TTL.
-  return sandboxTimeoutMs(safeTtl + SESSION_TIMEOUT_MARGIN_SECONDS);
+  return deadlineSeconds(safeTtl, SESSION_TIMEOUT_MARGIN_SECONDS) * 1000;
 }
 
 function sizeVcpus(size: SizeTableEntry): number {
@@ -655,9 +746,14 @@ async function execVercelCommand(
 ): Promise<ExecResult> {
   const wrapProcessGroup = execOpts?.wrapProcessGroup ?? true;
   const startedAt = Date.now();
-  // Non-finite or non-positive timeouts must never reach the SDK.
+  // Non-finite or non-positive timeouts must never reach the SDK, and a
+  // huge one must not overflow the timer's 32-bit millisecond delay, which
+  // would fire at once and report a command that never ran as timed out.
   const timeoutSeconds = Number.isFinite(opts.timeoutSeconds)
-    ? Math.max(1, Math.ceil(opts.timeoutSeconds))
+    ? Math.min(
+        VERCEL_MAX_TIMEOUT_SECONDS,
+        Math.max(1, Math.ceil(opts.timeoutSeconds)),
+      )
     : 1;
   const timeoutMs = timeoutSeconds * 1000;
   const workdir = opts.cwd?.trim()
@@ -685,6 +781,8 @@ async function execVercelCommand(
   let settled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
+  /** The guest kill started by an abort or the backstop, awaited before the caller is told. */
+  let guestKill: Promise<void> | null = null;
   let rejectGuard!: (error: ProviderAdapterError) => void;
   const guard = new Promise<never>((_, reject) => {
     rejectGuard = reject;
@@ -704,10 +802,11 @@ async function execVercelCommand(
   /**
    * Best-effort guest process-group kill, bounded to ~3 s and never throwing
    * out of cleanup. Reads the PID file written by wrapWithProcessGroup, sends
-   * TERM then KILL to the process group, and removes the file.
+   * TERM then KILL to the process group, and removes the file. Resolves once
+   * the kill has been sent or the budget is spent, whichever comes first.
    */
-  const killGuestProcessGroup = (): void => {
-    if (!pgidFile) return;
+  const killGuestProcessGroup = (): Promise<void> => {
+    if (!pgidFile) return Promise.resolve();
     const file = shellQuote(pgidFile);
     const killScript = [
       `pid=$(cat ${file} 2>/dev/null || true)`,
@@ -723,12 +822,15 @@ async function execVercelCommand(
     ].join("\n");
     const killExec = runVercelScript(sandbox, killScript, {
       timeoutMs: GUEST_KILL_BUDGET_MS,
-    }).catch(() => {});
+    }).then(
+      () => undefined,
+      () => undefined,
+    );
     const bound = new Promise<void>((resolve) => {
       const t = setTimeout(resolve, GUEST_KILL_BUDGET_MS);
       (t as { unref?: () => void }).unref?.();
     });
-    void Promise.race([killExec, bound]).catch(() => {});
+    return Promise.race([killExec, bound]);
   };
 
   // Once settled (aborted, timed out, or completed), never forward stream
@@ -751,7 +853,7 @@ async function execVercelCommand(
       clearBackstop();
       rejectGuard(aborted());
       execController.abort();
-      killGuestProcessGroup();
+      guestKill = killGuestProcessGroup();
     };
     opts.signal.addEventListener("abort", onAbort, { once: true });
   }
@@ -777,7 +879,7 @@ async function execVercelCommand(
       settled = true;
       rejectGuard(timedOut());
       execController.abort();
-      killGuestProcessGroup();
+      guestKill = killGuestProcessGroup();
     }, timeoutMs + EXEC_BACKSTOP_GRACE_MS);
     (timer as { unref?: () => void }).unref?.();
 
@@ -809,12 +911,18 @@ async function execVercelCommand(
   try {
     return await Promise.race([runPromise, guard]);
   } catch (error) {
+    // Settle at once, so no further output reaches the caller and no backstop
+    // fires while the guest kill below is awaited.
+    settled = true;
+    clearBackstop();
     const classified = classifyVercelError(error, { runtime: true });
     // On SDK deadline timeouts (not already handled by abort/backstop), also
     // terminate any orphaned grandchildren inside the setsid session.
-    if (!settled && classified.status === 408) {
-      killGuestProcessGroup();
-    }
+    const kill =
+      guestKill ?? (classified.status === 408 ? killGuestProcessGroup() : null);
+    // The caller is told the command is over only once the guest process
+    // group has been signalled, or the kill budget is spent.
+    if (kill) await kill;
     throw classified;
   } finally {
     settled = true;
@@ -859,9 +967,10 @@ function buildVercelDetachedPollScript(
 
 /**
  * Parses Vercel detached poll output, failing closed with a 502 infra error on
- * any malformed input: a missing STATUS/OUT/ERR line, a non-numeric or
- * out-of-range byte count, or an empty slice while unread bytes remain (which
- * means the probe silently failed).
+ * any malformed input: a missing STATUS line, a missing OUT or ERR line for a
+ * job that still has its directory, a non-numeric or out-of-range byte count,
+ * or an empty slice while unread bytes remain (which means the probe silently
+ * failed). A job whose directory is gone is reported as lost.
  */
 function parseVercelDetachedPollOutput(
   rawStdout: string,
@@ -878,12 +987,9 @@ function parseVercelDetachedPollOutput(
 
   const lines = rawStdout.split(/\r?\n/);
   const statusLine = lines.find((line) => line.startsWith("STATUS "));
-  const outLine = lines.find((line) => line.startsWith("OUT "));
-  const errLine = lines.find((line) => line.startsWith("ERR "));
   if (!statusLine) throw fail("missing STATUS line");
-  if (!outLine) throw fail("missing OUT line");
-  if (!errLine) throw fail("missing ERR line");
-
+  // The probe exits right after this line when the job directory is gone,
+  // so a lost job is reported before any OUT or ERR line is required.
   const statusBody = statusLine.slice("STATUS ".length).trim();
   if (statusBody === "missing" || statusBody === "lost") {
     return {
@@ -894,6 +1000,11 @@ function parseVercelDetachedPollOutput(
       nextStderrOffset: stderrOffset,
     };
   }
+
+  const outLine = lines.find((line) => line.startsWith("OUT "));
+  const errLine = lines.find((line) => line.startsWith("ERR "));
+  if (!outLine) throw fail("missing OUT line");
+  if (!errLine) throw fail("missing ERR line");
 
   const outMatch = /^OUT\s+(\d+)\s*(.*)$/.exec(outLine);
   const errMatch = /^ERR\s+(\d+)\s*(.*)$/.exec(errLine);
@@ -955,6 +1066,13 @@ function parseVercelDetachedPollOutput(
   };
 }
 
+/** A meter reading Vercel has populated: a finite, non-negative number of ms. */
+function populatedMs(value: number | undefined): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
+}
+
 /**
  * Settles cost from the meters of a stopped session at on-demand list price.
  * Returns null until the session has stopped and its meters are populated.
@@ -966,17 +1084,19 @@ export function vercelUsageFromSandbox(
 ): ProviderUsageSummary | null {
   const session = currentSessionOf(sandbox);
   if (!session || !TERMINAL_SESSION_STATUSES.has(session.status)) return null;
+  // Vercel omits the session's active-CPU meter until the stop is fully
+  // processed. The sandbox total reads 0 until then, so it only stands in
+  // once it holds a reading; an absent meter is never billed as zero.
+  const sessionCpuMs = populatedMs(session.activeCpuUsageMs);
+  const sandboxCpuMs = populatedMs(sandbox.totalActiveCpuDurationMs);
   const activeCpuMs =
-    session.activeCpuUsageMs ?? sandbox.totalActiveCpuDurationMs;
-  const durationMs = session.duration;
+    sessionCpuMs ??
+    (sandboxCpuMs !== undefined && sandboxCpuMs > 0 ? sandboxCpuMs : undefined);
+  const durationMs = populatedMs(session.duration);
   const memoryMb = session.memory;
   if (
-    typeof activeCpuMs !== "number" ||
-    !Number.isFinite(activeCpuMs) ||
-    activeCpuMs < 0 ||
-    typeof durationMs !== "number" ||
-    !Number.isFinite(durationMs) ||
-    durationMs < 0 ||
+    activeCpuMs === undefined ||
+    durationMs === undefined ||
     !Number.isFinite(memoryMb) ||
     memoryMb <= 0
   ) {
@@ -985,6 +1105,8 @@ export function vercelUsageFromSandbox(
   const prices = REGION_HOUR_USD[session.region] ?? REGION_HOUR_USD.iad1;
   const activeCpuHours = activeCpuMs / 3_600_000;
   const runningSeconds = durationMs / 1000;
+  // Memory bills in whole minutes, so the reported memory-seconds are the
+  // billed time as well: a session shorter than a minute counts as one.
   const billedMinutes = Math.max(
     1,
     Math.ceil(runningSeconds / MEMORY_BILLING_INCREMENT_SECONDS),
@@ -997,7 +1119,7 @@ export function vercelUsageFromSandbox(
     costUsd: Number(costUsd.toFixed(6)),
     exact: false,
     vcpuSeconds: activeCpuMs / 1000,
-    memGiBSeconds: memoryGb * runningSeconds,
+    memGiBSeconds: memoryGb * billedMinutes * MEMORY_BILLING_INCREMENT_SECONDS,
     runningSeconds,
     currency: "USD",
   };
@@ -1043,6 +1165,13 @@ function buildVercelSessionHandle(
       `${label} exceeds ${maxBytes} bytes limit`,
       413,
     );
+  const fileMissing = () =>
+    new ProviderAdapterError(
+      "vercel",
+      "setup",
+      "Remote file does not exist",
+      404,
+    );
 
   const writeBytes = async (path: string, bytes: Uint8Array): Promise<void> => {
     try {
@@ -1052,22 +1181,123 @@ function buildVercelSessionHandle(
     }
   };
 
-  const readBytes = async (path: string): Promise<Uint8Array> => {
+  /**
+   * Joins the chunks read so far. No more than the byte cap plus one chunk
+   * is ever held.
+   */
+  const concatChunks = (
+    chunks: Uint8Array[],
+    totalBytes: number,
+  ): Uint8Array => {
+    if (chunks.length === 1) return chunks[0];
+    const joined = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      joined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return joined;
+  };
+
+  /** Reads the whole file into memory; used only when the SDK cannot stream. */
+  const readWholeFile = async (
+    session: VercelSessionLike,
+    path: string,
+    maxBytes: number,
+    label: "Remote file" | "Archive",
+  ): Promise<Uint8Array> => {
     let bytes: Uint8Array | null;
     try {
-      bytes = await sandbox.currentSession().readFileToBuffer({ path });
+      bytes = await session.readFileToBuffer({ path });
     } catch (error) {
       throw classifyVercelError(error, { runtime: true });
     }
-    if (bytes === null) {
-      throw new ProviderAdapterError(
-        "vercel",
-        "setup",
-        "Remote file does not exist",
-        404,
-      );
-    }
+    if (bytes === null) throw fileMissing();
+    if (bytes.byteLength > maxBytes) throw fileTooLarge(label, maxBytes);
     return bytes;
+  };
+
+  /**
+   * Reads at most `maxBytes` of a file. The size probe that runs first can
+   * be stale, so the stream itself is cut off as soon as it crosses the
+   * limit: a file that grew is never buffered in full to be rejected after.
+   */
+  const readBytes = async (
+    path: string,
+    maxBytes: number,
+    label: "Remote file" | "Archive",
+  ): Promise<Uint8Array> => {
+    const session = sandbox.currentSession();
+    if (!session.readFile) {
+      return readWholeFile(session, path, maxBytes, label);
+    }
+    const controller = new AbortController();
+    let stream: VercelByteStreamLike | null;
+    try {
+      stream = await session.readFile({ path }, { signal: controller.signal });
+    } catch (error) {
+      throw classifyVercelError(error, { runtime: true });
+    }
+    if (stream === null) throw fileMissing();
+
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    let overLimit = false;
+    try {
+      for await (const part of stream) {
+        // Text only arrives if a read set an encoding; the SDK's never does.
+        const chunk =
+          typeof part === "string" ? new TextEncoder().encode(part) : part;
+        totalBytes += chunk.byteLength;
+        if (totalBytes > maxBytes) {
+          overLimit = true;
+          break;
+        }
+        chunks.push(chunk);
+      }
+    } catch (error) {
+      throw classifyVercelError(error, { runtime: true });
+    } finally {
+      if (overLimit) {
+        // Release the response so the rest of the file is never fetched.
+        controller.abort();
+        stream.destroy?.();
+      }
+    }
+    if (overLimit) throw fileTooLarge(label, maxBytes);
+    return concatChunks(chunks, totalBytes);
+  };
+
+  // `update({ ports })` replaces the whole port list. Registrations are
+  // queued so each one reads, merges and writes in turn; run at once, two
+  // would both start from the same list and each would drop the other's port.
+  let portUpdateQueue: Promise<void> = Promise.resolve();
+  const registerPort = (
+    validPort: number,
+    signal?: AbortSignal,
+  ): Promise<void> => {
+    const registration = portUpdateQueue.then(async () => {
+      const existingPorts = sandbox
+        .currentSession()
+        .routes.map((route) => route.port);
+      if (existingPorts.includes(validPort)) return;
+      if (existingPorts.length >= VERCEL_MAX_PORTS) {
+        throw new ProviderAdapterError(
+          "vercel",
+          "setup",
+          `Vercel Sandbox exposes at most ${VERCEL_MAX_PORTS} ports and ${existingPorts.length} are already registered`,
+          422,
+        );
+      }
+      throwIfPreviewAborted(signal);
+      await sandbox.update(
+        { ports: [...existingPorts, validPort] },
+        signal ? { signal } : undefined,
+      );
+    });
+    // A failed registration must not hold up the ones queued behind it.
+    portUpdateQueue = registration.catch(() => {});
+    return registration;
   };
 
   return {
@@ -1184,11 +1414,7 @@ function buildVercelSessionHandle(
           { timeoutSeconds: 15 },
         );
         assertRemoteRegularFileProbeWithinLimit(sizeRes, maxBytes, "vercel");
-        const bytes = await readBytes(safePath);
-        if (bytes.byteLength > maxBytes) {
-          throw fileTooLarge("Remote file", maxBytes);
-        }
-        return bytes;
+        return await readBytes(safePath, maxBytes, "Remote file");
       } catch (error) {
         throw classifyVercelError(error, { runtime: true });
       }
@@ -1242,11 +1468,7 @@ function buildVercelSessionHandle(
           "vercel",
           "Archive",
         );
-        const bytes = await readBytes(tmpPath);
-        if (bytes.byteLength > maxBytes) {
-          throw fileTooLarge("Archive", maxBytes);
-        }
-        return bytes;
+        return await readBytes(tmpPath, maxBytes, "Archive");
       } catch (error) {
         throw classifyVercelError(error, { runtime: true });
       } finally {
@@ -1256,6 +1478,7 @@ function buildVercelSessionHandle(
 
     async renewTtl(
       ttlSeconds: number,
+      sessionCreatedAtMs?: number,
     ): Promise<{ providerRenewed: boolean; note?: string }> {
       try {
         const expiresAtMs = sandbox.expiresAt?.getTime();
@@ -1269,10 +1492,26 @@ function buildVercelSessionHandle(
         const safeTtlSeconds = Number.isFinite(ttlSeconds)
           ? Math.max(1, Math.ceil(ttlSeconds))
           : 1;
+        // Vercel measures the deadline from the session's start, so the
+        // 45-minute Hobby ceiling covers the elapsed time plus the TTL.
+        const createdAtMs =
+          typeof sessionCreatedAtMs === "number" &&
+          Number.isFinite(sessionCreatedAtMs)
+            ? sessionCreatedAtMs
+            : undefined;
+        const nowMs = Date.now();
+        const elapsedSeconds =
+          createdAtMs !== undefined
+            ? Math.max(0, Math.ceil((nowMs - createdAtMs) / 1000))
+            : 0;
+        const anchorMs =
+          createdAtMs !== undefined && elapsedSeconds > 0 ? createdAtMs : nowMs;
         const targetMs =
-          Date.now() +
-          (Math.min(safeTtlSeconds, VERCEL_MAX_TIMEOUT_SECONDS) +
-            SESSION_TIMEOUT_MARGIN_SECONDS) *
+          anchorMs +
+          deadlineSeconds(
+            elapsedSeconds + safeTtlSeconds,
+            SESSION_TIMEOUT_MARGIN_SECONDS,
+          ) *
             1000;
         // `extendTimeout` adds to the running session's deadline, so only the
         // missing part of the new TTL is requested.
@@ -1306,26 +1545,8 @@ function buildVercelSessionHandle(
         );
       }
       try {
-        const existingPorts = sandbox
-          .currentSession()
-          .routes.map((route) => route.port);
-        if (!existingPorts.includes(validPort)) {
-          if (existingPorts.length >= VERCEL_MAX_PORTS) {
-            throw new ProviderAdapterError(
-              "vercel",
-              "setup",
-              `Vercel Sandbox exposes at most ${VERCEL_MAX_PORTS} ports and ${existingPorts.length} are already registered`,
-              422,
-            );
-          }
-          throwIfPreviewAborted(opts?.signal);
-          // `ports` replaces the whole list, so earlier ports are sent again.
-          await sandbox.update(
-            { ports: [...existingPorts, validPort] },
-            opts?.signal ? { signal: opts.signal } : undefined,
-          );
-          throwIfPreviewAborted(opts?.signal);
-        }
+        await registerPort(validPort, opts?.signal);
+        throwIfPreviewAborted(opts?.signal);
         const url = sandbox.currentSession().domain(validPort);
         return {
           url: assertHttpsPreviewUrl("vercel", url),
@@ -1365,24 +1586,35 @@ export function createVercelAdapter(
     ): Promise<SandboxHandle> {
       const resolved = requireVercelCredentials(creds, env);
       const client = await buildClient(clientFactory, resolved);
-      const sandbox = await createVercelSandbox(
-        client,
-        {
-          name: buildSandboxName("run", spec.runId, spec.attemptNumber),
-          ports: [],
-          timeout: runTimeoutMs(spec.timeoutSeconds),
-          resources: {
-            vcpus: sizeVcpus(spec.size ?? VERCEL_DESCRIPTOR.sizeTable.default),
+      let sandbox: VercelSandboxLike;
+      try {
+        sandbox = await createVercelSandbox(
+          client,
+          {
+            name: buildSandboxName("run", spec.runId, spec.attemptNumber),
+            ports: [],
+            timeout: runTimeoutMs(spec.timeoutSeconds),
+            resources: {
+              vcpus: sizeVcpus(
+                spec.size ?? VERCEL_DESCRIPTOR.sizeTable.default,
+              ),
+            },
+            region: VERCEL_REGION,
+            persistent: false,
+            tags: {
+              "kubik-run": tagValue(spec.runId),
+              "kubik-attempt": tagValue(String(spec.attemptNumber)),
+            },
           },
-          region: VERCEL_REGION,
-          persistent: false,
-          tags: {
-            "kubik-run": tagValue(spec.runId),
-            "kubik-attempt": tagValue(String(spec.attemptNumber)),
-          },
-        },
-        { deadlineMs: spec.createTimeoutMs, signal: spec.signal },
-      );
+          { deadlineMs: spec.createTimeoutMs, signal: spec.signal },
+        );
+      } catch (error) {
+        throw reclassifySizeRejection(
+          "vercel",
+          classifyVercelError(error),
+          spec.size,
+        );
+      }
 
       return {
         nativeId: sandbox.name,

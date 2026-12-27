@@ -1,6 +1,7 @@
 "use node";
 
 import {
+  assertVercelAccessToken,
   createVercelAdapter as createBaseVercelAdapter,
   VERCEL_API_BASE_URL,
   type ResolvedVercelCredentials,
@@ -16,6 +17,9 @@ import type { SandboxProviderAdapter } from "./adapter";
 async function convexVercelClientFactory(
   creds: ResolvedVercelCredentials,
 ): Promise<VercelClientLike> {
+  // Refuse an OIDC token before the SDK is loaded, so it can never refresh
+  // one from this deployment's own `VERCEL_OIDC_TOKEN`.
+  assertVercelAccessToken(creds);
   // Keep the package literal so Convex bundles the Vercel SDK.
   const { Sandbox } = await import("@vercel/sandbox");
   const { Writable } = await import("node:stream");

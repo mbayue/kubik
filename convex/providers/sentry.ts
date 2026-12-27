@@ -75,11 +75,16 @@ export function collectSecrets(credentials?: ProviderCredentials): string[] {
 }
 
 /**
- * Server-side keys with no recognisable prefix, redacted by exact value
- * wherever Kubik redacts keys (Sentry, logs, HTTP errors).
+ * Server-side keys and identifiers with no recognisable prefix, redacted by
+ * exact value wherever Kubik redacts keys (Sentry, logs, HTTP errors).
  */
 export function collectServerSecrets(): string[] {
-  return [env.NEBIUS_API_KEY, env.VERCEL_TOKEN]
+  return [
+    env.NEBIUS_API_KEY,
+    env.VERCEL_TOKEN,
+    env.VERCEL_TEAM_ID,
+    env.VERCEL_PROJECT_ID,
+  ]
     .map((entry) => entry?.trim() ?? "")
     .filter((entry) => entry.length >= 4);
 }

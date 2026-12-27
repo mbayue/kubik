@@ -1,8 +1,13 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { redactPreviewErrorText, type SizeTableEntry } from "./adapter.js";
+import {
+  redactPreviewErrorText,
+  type ProviderAdapterError,
+  type SizeTableEntry,
+} from "./adapter.js";
 import { isProviderConfiguredWithEnv } from "./catalog.js";
 import {
+  assertVercelAccessToken,
   classifyVercelError,
   createVercelAdapter,
   VERCEL_API_BASE_URL,
@@ -11,6 +16,7 @@ import {
   VERCEL_REGION,
   vercelUsageFromSandbox,
   type ResolvedVercelCredentials,
+  type VercelByteStreamLike,
   type VercelClientLike,
   type VercelFileWriteLike,
   type VercelRouteLike,
@@ -38,12 +44,37 @@ const ENV = {
   VERCEL_TEAM_ID: "team_env",
   VERCEL_PROJECT_ID: "prj_env",
 };
+/** Shaped like the OIDC token `vercel env pull` writes: three dot-separated parts. */
+const OIDC_JWT =
+  "eyJhbGciOiJIUzI1NiJ9.eyJvd25lcl9pZCI6InRlYW0iLCJwcm9qZWN0X2lkIjoicHJqIn0.c2lnbmF0dXJl";
+const OIDC_REJECTED = {
+  providerId: "vercel",
+  failureClass: "setup",
+  status: 401,
+  message:
+    "Vercel OIDC JWT tokens are not supported; provide a Vercel access token",
+};
 const SESSION_SPEC = {
   sessionId: "s",
   ttlSeconds: 300,
   maxTtlSeconds: 300,
   attemptNumber: 1,
 };
+
+/** A stand-in for the Node `Readable` that `readFile` returns. */
+function byteStream(chunks: Uint8Array[]) {
+  let served = 0;
+  const stream = {
+    async *[Symbol.asyncIterator]() {
+      for (const chunk of chunks) {
+        served += 1;
+        yield chunk;
+      }
+    },
+    destroy: vi.fn(),
+  } satisfies VercelByteStreamLike;
+  return { stream, served: () => served };
+}
 
 /** Shaped like the SDK's `APIError`: `name` stays "Error" and the status lives on `response`. */
 function apiError(status: number, message: string, code?: string): Error {
@@ -134,6 +165,13 @@ function fakeSandbox(onExec?: ExecHandler) {
     writeFiles: vi.fn(async (files: VercelFileWriteLike[]) => {
       writes.push(...files);
     }),
+    readFile: vi.fn(
+      async (
+        _file: { path: string },
+        _opts?: { signal?: AbortSignal },
+      ): Promise<VercelByteStreamLike | null> =>
+        byteStream([new Uint8Array([1, 2, 3])]).stream,
+    ),
     readFileToBuffer: vi.fn(
       async (): Promise<Uint8Array | null> => new Uint8Array([1, 2, 3]),
     ),
@@ -313,6 +351,67 @@ describe("Vercel credentials", () => {
     ]);
   });
 
+  it("refuses an OIDC token from the caller with a setup error and never builds a client", async () => {
+    const factory = vi.fn();
+    const adapter = createVercelAdapter(factory, ENV);
+    const oidcByok = { ...BYOK, vercelToken: OIDC_JWT };
+    expect(adapter.configured(oidcByok)).toBe(false);
+    await expect(
+      adapter.create(
+        { runId: "r", attemptNumber: 1, timeoutSeconds: 10 },
+        oidcByok,
+      ),
+    ).rejects.toMatchObject(OIDC_REJECTED);
+    await expect(
+      adapter.killByRef("kubik-session-test", oidcByok),
+    ).rejects.toMatchObject(OIDC_REJECTED);
+    await expect(
+      adapter.createSessionSandbox!(SESSION_SPEC, oidcByok),
+    ).rejects.toMatchObject(OIDC_REJECTED);
+    await expect(
+      adapter.connectSessionSandbox!("kubik-session-test", oidcByok),
+    ).rejects.toMatchObject(OIDC_REJECTED);
+    expect(
+      await adapter.getUsageByRef!("kubik-session-test", oidcByok),
+    ).toBeNull();
+    expect(factory).not.toHaveBeenCalled();
+    // A caller's access token still wins over an operator's OIDC token.
+    expect(adapter.configured(BYOK)).toBe(true);
+  });
+
+  it("refuses an OIDC token from the operator's environment the same way", async () => {
+    const factory = vi.fn();
+    const adapter = createVercelAdapter(factory, {
+      ...ENV,
+      VERCEL_TOKEN: OIDC_JWT,
+    });
+    expect(adapter.configured()).toBe(false);
+    await expect(
+      adapter.create({ runId: "r", attemptNumber: 1, timeoutSeconds: 10 }),
+    ).rejects.toMatchObject(OIDC_REJECTED);
+    await expect(adapter.killByRef("kubik-session-test")).rejects.toMatchObject(
+      OIDC_REJECTED,
+    );
+    expect(await adapter.getUsageByRef!("kubik-session-test")).toBeNull();
+    expect(factory).not.toHaveBeenCalled();
+  });
+
+  it("tells OIDC tokens from access tokens by the SDK's own three-part rule", () => {
+    const creds = { token: TOKEN, teamId: "team_test", projectId: "prj_test" };
+    expect(() => assertVercelAccessToken(creds)).not.toThrow();
+    expect(() => assertVercelAccessToken(null)).not.toThrow();
+    // Only a JWT has the SDK refresh it through `@vercel/oidc`; a token with
+    // another number of dots is sent as the access token it is.
+    for (const token of [OIDC_JWT, `a.b.${"c".repeat(40)}`]) {
+      expect(() => assertVercelAccessToken({ ...creds, token })).toThrow(
+        OIDC_REJECTED.message,
+      );
+    }
+    for (const token of ["vcp_two.parts", "a.b.c.d"]) {
+      expect(() => assertVercelAccessToken({ ...creds, token })).not.toThrow();
+    }
+  });
+
   describe("default client factory", () => {
     it("pins the API origin and sends all three fields on every SDK call", async () => {
       const { sandbox } = fakeSandbox();
@@ -349,6 +448,27 @@ describe("Vercel credentials", () => {
         projectId: ENV.VERCEL_PROJECT_ID,
         baseUrl: VERCEL_API_BASE_URL,
       });
+    });
+
+    it("stops an OIDC token before the SDK, which would refresh it, is loaded", async () => {
+      const sandbox = fakeSandbox().sandbox;
+      const create = vi.fn(async () => sandbox);
+      const get = vi.fn(async () => sandbox);
+      vi.doMock("@vercel/sandbox", () => ({ Sandbox: { create, get } }));
+      const adapter = createVercelAdapter(undefined, {
+        ...ENV,
+        VERCEL_TOKEN: OIDC_JWT,
+      });
+
+      await expect(
+        adapter.create({ runId: "r", attemptNumber: 1, timeoutSeconds: 10 }),
+      ).rejects.toMatchObject(OIDC_REJECTED);
+      await expect(
+        adapter.connectSessionSandbox!("kubik-session-test"),
+      ).rejects.toMatchObject(OIDC_REJECTED);
+
+      expect(create).not.toHaveBeenCalled();
+      expect(get).not.toHaveBeenCalled();
     });
 
     it("streams SDK output through the sink it hands to the SDK", async () => {
@@ -440,6 +560,22 @@ describe("Vercel create arguments", () => {
     expect(creates[3].name).toMatch(/^kubik-session-s-1-[a-z0-9]{1,8}$/);
   });
 
+  it("keeps a TTL that fits the 45-minute Hobby maximum inside it", async () => {
+    const { adapter, creates } = setup();
+    for (const ttlSeconds of [2_639, 2_640, 2_650, 2_700, 2_701]) {
+      await adapter.createSessionSandbox!(
+        { ...SESSION_SPEC, ttlSeconds },
+        BYOK,
+      );
+    }
+
+    // The 60-second margin is kept while it fits and trimmed once it would
+    // cross 2,700 seconds, which a Hobby team rejects.
+    expect(creates.map((c) => c.timeout)).toEqual([
+      2_699_000, 2_700_000, 2_700_000, 2_700_000, 2_761_000,
+    ]);
+  });
+
   it("passes a Custom Image through as a VCR reference", async () => {
     const { adapter, creates } = setup();
     await adapter.createSessionSandbox!(
@@ -514,6 +650,40 @@ describe("Vercel create failures", () => {
         { ...SESSION_SPEC, size: VERCEL_DESCRIPTOR.sizeTable.sizes.large },
       ),
     ).rejects.toMatchObject({ failureClass: "infra" });
+  });
+
+  it("reclassifies a size rejection on the Run path too, so the Run fails over", async () => {
+    const { sandbox } = fakeSandbox();
+    const size = VERCEL_DESCRIPTOR.sizeTable.sizes.large;
+    let rejection: Error = apiError(
+      409,
+      "Status code 409 is not ok: resources exhausted for 4 vcpus",
+    );
+    const { client } = fakeClient(sandbox, {
+      create: async () => {
+        throw rejection;
+      },
+    });
+    const adapter = createVercelAdapter(() => client, {});
+    const spec = {
+      runId: "run-1",
+      attemptNumber: 1,
+      timeoutSeconds: 30,
+      size,
+    };
+
+    await expect(adapter.create(spec, BYOK)).rejects.toMatchObject({
+      providerId: "vercel",
+      failureClass: "infra",
+      status: 409,
+    });
+
+    // The same status without size wording is not a size rejection.
+    rejection = apiError(409, "Status code 409 is not ok: name already exists");
+    await expect(adapter.create(spec, BYOK)).rejects.toMatchObject({
+      failureClass: "setup",
+      status: 409,
+    });
   });
 
   it("enforces createTimeoutMs and stops a sandbox that arrives late", async () => {
@@ -604,6 +774,36 @@ describe("Vercel exec", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("clamps a huge timeout to 24 hours instead of overflowing into an immediate 408", async () => {
+    vi.useFakeTimers();
+    const { handle, execs } = await sessionHandle(
+      () => new Promise<FakeCommandResult>(() => {}),
+    );
+    const outcome = vi.fn();
+    const pending = handle.exec("sleep 1000", { timeoutSeconds: 1e9 }).then(
+      () => outcome("resolved"),
+      (error: ProviderAdapterError) => outcome(error.message, error.status),
+    );
+
+    // The SDK is asked for a whole day, which a sandbox can serve, not 30 years.
+    expect(execs[0].timeoutMs).toBe(86_400_000);
+    // A timer given 1e12 ms fires at once; a clamped one keeps waiting.
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(outcome).not.toHaveBeenCalled();
+    expect(execs[0].signal?.aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(86_405_000 - 3_600_000);
+    expect(outcome).not.toHaveBeenCalled();
+    expect(execs[0].signal?.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(3_000);
+    await pending;
+    expect(outcome).toHaveBeenCalledWith(
+      "Vercel command timed out after 86400s",
+      408,
+    );
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it.each([
     ["NaN", Number.NaN],
     ["Infinity", Number.POSITIVE_INFINITY],
@@ -633,8 +833,11 @@ describe("Vercel exec", () => {
 
 describe("Vercel exec hardening", () => {
   it("stops waiting when the caller aborts and kills the guest process group", async () => {
-    const { handle, execs } = await sessionHandle(
-      () => new Promise<FakeCommandResult>(() => {}),
+    // The command never answers; the guest kill does, once it has run.
+    const { handle, execs } = await sessionHandle((params) =>
+      scriptOf(params).includes("kill -TERM")
+        ? { exitCode: 0 }
+        : new Promise<FakeCommandResult>(() => {}),
     );
     const controller = new AbortController();
     const pending = handle.exec("sleep 9", {
@@ -644,11 +847,9 @@ describe("Vercel exec hardening", () => {
     controller.abort();
     await expect(pending).rejects.toMatchObject({ status: 408 });
 
-    await vi.waitFor(() => expect(execs.length).toBeGreaterThanOrEqual(2));
-    const killParams = execs.find((entry) =>
-      scriptOf(entry).includes("kill -TERM"),
-    )!;
-    expect(killParams).toBeDefined();
+    // The caller was told only once the guest kill had run.
+    expect(execs).toHaveLength(2);
+    const killParams = execs[1];
     const killScript = scriptOf(killParams);
     expect(killScript).toContain("kill -KILL");
     expect(killScript).toContain("rm -f");
@@ -658,17 +859,68 @@ describe("Vercel exec hardening", () => {
     expect(execs[0].signal?.aborted).toBe(true);
   });
 
+  it("tells the caller an abort only after the guest process group is signalled", async () => {
+    let finishKill!: () => void;
+    const { handle, execs } = await sessionHandle((params) =>
+      scriptOf(params).includes("kill -TERM")
+        ? new Promise<FakeCommandResult>((resolve) => {
+            finishKill = () => resolve({ exitCode: 0 });
+          })
+        : new Promise<FakeCommandResult>(() => {}),
+    );
+    const controller = new AbortController();
+    const outcome = vi.fn();
+    const pending = handle
+      .exec("sleep 9", { timeoutSeconds: 30, signal: controller.signal })
+      .then(
+        () => outcome("resolved"),
+        (error: ProviderAdapterError) => outcome(error.status),
+      );
+    controller.abort();
+    await vi.waitFor(() => expect(execs).toHaveLength(2));
+    // The kill request is in flight, so the caller is still waiting on it.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(outcome).not.toHaveBeenCalled();
+
+    finishKill();
+    await pending;
+    expect(outcome).toHaveBeenCalledWith(408);
+  });
+
+  it("waits for a guest kill that never answers for at most its 3-second budget", async () => {
+    vi.useFakeTimers();
+    const { handle } = await sessionHandle(
+      () => new Promise<FakeCommandResult>(() => {}),
+    );
+    const controller = new AbortController();
+    const outcome = vi.fn();
+    const pending = handle
+      .exec("sleep 9", { timeoutSeconds: 30, signal: controller.signal })
+      .then(
+        () => outcome("resolved"),
+        (error: ProviderAdapterError) => outcome(error.status),
+      );
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(outcome).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await pending;
+    expect(outcome).toHaveBeenCalledWith(408);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("stops forwarding stdout and stderr after the caller aborts", async () => {
     let lateOutput!: () => void;
-    const { handle } = await sessionHandle(
-      (params) =>
-        new Promise<FakeCommandResult>((resolve) => {
-          lateOutput = () => {
-            params.stdout?.write("late-out");
-            params.stderr?.write("late-err");
-            resolve({ exitCode: 0 });
-          };
-        }),
+    const { handle } = await sessionHandle((params) =>
+      scriptOf(params).includes("kill -TERM")
+        ? { exitCode: 0 }
+        : new Promise<FakeCommandResult>((resolve) => {
+            lateOutput = () => {
+              params.stdout?.write("late-out");
+              params.stderr?.write("late-err");
+              resolve({ exitCode: 0 });
+            };
+          }),
     );
     const controller = new AbortController();
     const stdout: string[] = [];
@@ -713,23 +965,31 @@ describe("Vercel exec hardening", () => {
     const { handle, execs } = await sessionHandle(
       () => new Promise<FakeCommandResult>(() => {}),
     );
-    const pending = handle.exec("sleep 40 & sleep 40", { timeoutSeconds: 1 });
-    const assertion = expect(pending).rejects.toMatchObject({
-      failureClass: "command",
-      status: 408,
-      message: "Vercel command timed out after 1s",
-    });
+    const outcome = vi.fn();
+    const pending = handle
+      .exec("sleep 40 & sleep 40", { timeoutSeconds: 1 })
+      .then(
+        () => outcome("resolved"),
+        (error: ProviderAdapterError) => outcome(error.message, error.status),
+      );
     await vi.advanceTimersByTimeAsync(5_999);
     // One millisecond before the grace period ends the command is still
     // waiting on the SDK.
     expect(execs[0].signal?.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
-    await assertion;
-    await vi.advanceTimersByTimeAsync(5_000);
+    // The backstop cancelled the SDK request and sent the guest kill, which
+    // never answers here, so the caller keeps waiting on it.
+    expect(execs[0].signal?.aborted).toBe(true);
     expect(
       execs.filter((entry) => scriptOf(entry).includes("kill -TERM")),
     ).toHaveLength(1);
-    expect(execs[0].signal?.aborted).toBe(true);
+    expect(outcome).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(3_000);
+    await pending;
+    expect(outcome).toHaveBeenCalledWith(
+      "Vercel command timed out after 1s",
+      408,
+    );
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -940,15 +1200,41 @@ describe("Vercel detached commands", () => {
       status: 502,
     });
   });
+
+  it.each(["missing", "lost"])(
+    "reports a job the probe marks %s as lost without OUT or ERR lines",
+    async (marker) => {
+      const { handle } = await sessionHandle(() => ({
+        exitCode: 0,
+        stdout: `STATUS ${marker}\n`,
+      }));
+      // The probe exits after the STATUS line when the job directory is gone.
+      await expect(
+        handle.pollDetached("job1:42", {
+          stdoutOffset: 5,
+          stderrOffset: 6,
+          maxBytes: 1024,
+        }),
+      ).resolves.toEqual({
+        status: "lost",
+        stdoutChunk: "",
+        stderrChunk: "",
+        nextStdoutOffset: 5,
+        nextStderrOffset: 6,
+      });
+    },
+  );
 });
 
 describe("Vercel files", () => {
-  it("writes through the session file API and reads only a size-checked file", async () => {
-    const { handle, session, execs } = await sessionHandle((params) =>
-      scriptOf(params).includes("wc -c")
-        ? { exitCode: 0, stdout: "3\n" }
-        : { exitCode: 0 },
-    );
+  /** Answers the adapter's size probe with `size` bytes and nothing else. */
+  const sizeProbe = (size: number) => (params: VercelRunCommandParamsLike) =>
+    scriptOf(params).includes("wc -c")
+      ? { exitCode: 0, stdout: `${size}\n` }
+      : { exitCode: 0 };
+
+  it("writes through the session file API and streams a size-checked file", async () => {
+    const { handle, session, execs } = await sessionHandle(sizeProbe(3));
     const bytes = new Uint8Array([9]);
     await handle.writeFile("/tmp/kubik/a", bytes);
     expect(session.writeFiles).toHaveBeenCalledWith([
@@ -956,13 +1242,81 @@ describe("Vercel files", () => {
     ]);
     expect(execs).toHaveLength(0);
 
-    await expect(handle.readFile("/tmp/kubik/a", 3)).resolves.toHaveLength(3);
+    // The streamed chunks are joined into the file's bytes.
+    session.readFile.mockResolvedValueOnce(
+      byteStream([new Uint8Array([1, 2]), new Uint8Array([3])]).stream,
+    );
+    await expect(handle.readFile("/tmp/kubik/a", 3)).resolves.toEqual(
+      new Uint8Array([1, 2, 3]),
+    );
     expect(scriptOf(execs[0])).toContain("wc -c < '/tmp/kubik/a'");
-    expect(session.readFileToBuffer).toHaveBeenCalledWith({
-      path: "/tmp/kubik/a",
-    });
+    expect(session.readFile).toHaveBeenCalledWith(
+      { path: "/tmp/kubik/a" },
+      { signal: expect.any(AbortSignal) },
+    );
+    expect(session.readFileToBuffer).not.toHaveBeenCalled();
+  });
 
-    // The file grew after the size probe.
+  it("reads an empty file and one exactly at the byte limit", async () => {
+    const { handle, session } = await sessionHandle(sizeProbe(3));
+    session.readFile.mockResolvedValueOnce(byteStream([]).stream);
+    await expect(handle.readFile("/tmp/kubik/a", 3)).resolves.toHaveLength(0);
+
+    session.readFile.mockResolvedValueOnce(
+      byteStream([new Uint8Array(2), new Uint8Array(1)]).stream,
+    );
+    await expect(handle.readFile("/tmp/kubik/a", 3)).resolves.toHaveLength(3);
+  });
+
+  it("cuts the stream off at the byte limit instead of buffering a file that grew", async () => {
+    // The probe counts 3 bytes; the file holds 6 by the time it is read.
+    const { handle, session } = await sessionHandle(sizeProbe(3));
+    const grown = byteStream([
+      new Uint8Array(2),
+      new Uint8Array(2),
+      new Uint8Array(2),
+    ]);
+    session.readFile.mockResolvedValueOnce(grown.stream);
+
+    await expect(handle.readFile("/tmp/kubik/a", 3)).rejects.toMatchObject({
+      failureClass: "setup",
+      status: 413,
+      message: "Remote file exceeds 3 bytes limit",
+    });
+    // Reading stopped at the chunk that crossed the limit: the last chunk
+    // was never pulled, and the response behind it was released.
+    expect(grown.served()).toBe(2);
+    expect(grown.stream.destroy).toHaveBeenCalledTimes(1);
+    expect(session.readFile.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(session.readFileToBuffer).not.toHaveBeenCalled();
+  });
+
+  it("maps a failure part-way through the stream to an infra error", async () => {
+    const { handle, session } = await sessionHandle(sizeProbe(3));
+    const failing = {
+      async *[Symbol.asyncIterator]() {
+        yield new Uint8Array(1);
+        throw apiError(502, "Status code 502 is not ok: upstream closed");
+      },
+    } satisfies VercelByteStreamLike;
+    session.readFile.mockResolvedValueOnce(failing);
+
+    await expect(handle.readFile("/tmp/kubik/a", 3)).rejects.toMatchObject({
+      providerId: "vercel",
+      failureClass: "infra",
+      status: 502,
+    });
+  });
+
+  it("falls back to a whole-file read, still size-checked, when the SDK cannot stream", async () => {
+    const { handle, session } = await sessionHandle(sizeProbe(3));
+    const withoutStream = session as Partial<typeof session>;
+    delete withoutStream.readFile;
+
+    session.readFileToBuffer.mockResolvedValueOnce(new Uint8Array([9, 8, 7]));
+    await expect(handle.readFile("/tmp/kubik/a", 3)).resolves.toEqual(
+      new Uint8Array([9, 8, 7]),
+    );
     session.readFileToBuffer.mockResolvedValueOnce(new Uint8Array(4));
     await expect(handle.readFile("/tmp/kubik/a", 3)).rejects.toMatchObject({
       status: 413,
@@ -974,7 +1328,7 @@ describe("Vercel files", () => {
       exitCode: 0,
       stdout: "MISSING\n",
     }));
-    session.readFileToBuffer.mockResolvedValueOnce(null);
+    session.readFile.mockResolvedValueOnce(null);
     await expect(handle.readFile("/tmp/kubik/none", 10)).rejects.toMatchObject({
       failureClass: "setup",
       status: 404,
@@ -990,7 +1344,31 @@ describe("Vercel files", () => {
     await expect(handle.downloadArchive("/tmp/d", 1024)).rejects.toMatchObject({
       status: 413,
     });
+    expect(session.readFile).not.toHaveBeenCalled();
     expect(session.readFileToBuffer).not.toHaveBeenCalled();
+    expect(scriptOf(execs.at(-1)!)).toMatch(/^rm -f /);
+  });
+
+  it("cuts an archive off at the byte limit when it grows after the pack probe", async () => {
+    const { handle, execs, session } = await sessionHandle((params) =>
+      scriptOf(params).startsWith("tar -czf")
+        ? { exitCode: 0, stdout: "1024\n" }
+        : { exitCode: 0 },
+    );
+    const grown = byteStream([
+      new Uint8Array(600),
+      new Uint8Array(600),
+      new Uint8Array(600),
+    ]);
+    session.readFile.mockResolvedValueOnce(grown.stream);
+
+    await expect(handle.downloadArchive("/tmp/d", 1024)).rejects.toMatchObject({
+      failureClass: "setup",
+      status: 413,
+      message: "Archive exceeds 1024 bytes limit",
+    });
+    expect(grown.served()).toBe(2);
+    expect(grown.stream.destroy).toHaveBeenCalledTimes(1);
     expect(scriptOf(execs.at(-1)!)).toMatch(/^rm -f /);
   });
 });
@@ -1017,6 +1395,60 @@ describe("Vercel preview URLs", () => {
     await handle.getPreviewUrl!(3000);
     expect(sandbox.update).toHaveBeenCalledTimes(2);
     expect(routes.routes.map((route) => route.port)).toEqual([3000, 8080]);
+  });
+
+  it("merges two ports requested at once instead of dropping one", async () => {
+    const { handle, sandbox, routes } = await sessionHandle();
+    // Like the real SDK, an update takes effect after a round trip, so two
+    // requests made together would otherwise both start from the same list.
+    sandbox.update.mockImplementation(async (params: { ports?: number[] }) => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      if (!params.ports) return;
+      routes.routes = params.ports.map((port) => ({
+        port,
+        subdomain: `sb-${port}`,
+      }));
+    });
+
+    const [first, second] = await Promise.all([
+      handle.getPreviewUrl!(3000, { access: "public" }),
+      handle.getPreviewUrl!(8080, { access: "public" }),
+    ]);
+
+    expect([first.port, second.port]).toEqual([3000, 8080]);
+    expect(sandbox.update).toHaveBeenNthCalledWith(
+      1,
+      { ports: [3000] },
+      undefined,
+    );
+    expect(sandbox.update).toHaveBeenNthCalledWith(
+      2,
+      { ports: [3000, 8080] },
+      undefined,
+    );
+    expect(routes.routes.map((route) => route.port)).toEqual([3000, 8080]);
+  });
+
+  it("keeps later port requests moving after an earlier one fails", async () => {
+    const { handle, sandbox } = await sessionHandle();
+    sandbox.update.mockRejectedValueOnce(
+      apiError(503, "Status code 503 is not ok: unavailable"),
+    );
+
+    const [first, second] = await Promise.allSettled([
+      handle.getPreviewUrl!(3000),
+      handle.getPreviewUrl!(8080),
+    ]);
+
+    expect(first).toMatchObject({
+      status: "rejected",
+      reason: { failureClass: "infra", status: 503 },
+    });
+    expect(second).toMatchObject({ status: "fulfilled" });
+    expect(sandbox.update.mock.calls.map(([params]) => params.ports)).toEqual([
+      [3000],
+      [8080],
+    ]);
   });
 
   it("refuses signed access, bad ports and aborted requests", async () => {
@@ -1098,6 +1530,50 @@ describe("Vercel renewTtl", () => {
       status: 404,
     });
   });
+
+  it("trims the margin so a deadline that fits the Hobby maximum stays inside it", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
+    const { handle, state, extended } = await sessionHandle();
+    // Created 10 minutes ago for 34 minutes 50 seconds, which put the
+    // provider deadline 10 seconds inside the 45-minute Hobby maximum.
+    const createdAt = Date.now() - 600_500;
+    state.expiresAt = createdAt + 2_690_000;
+
+    const result = await handle.renewTtl(2_090, createdAt);
+
+    expect(extended).toEqual([10_000]);
+    // 10 minutes elapsed plus 34 minutes 30 seconds asked leaves room for
+    // only 10 seconds of the 60-second margin.
+    expect(state.expiresAt).toBe(createdAt + 2_700_000);
+    expect(result).toEqual({
+      providerRenewed: true,
+      note: "Vercel Sandbox deadline extended by 10s",
+    });
+
+    // A request that is past the maximum from the session's start cannot be
+    // served by Hobby either way, so it keeps the margin for plans that can.
+    state.expiresAt = createdAt + 2_690_000;
+    await handle.renewTtl(2_100, createdAt);
+    expect(extended[1]).toBe(71_000);
+  });
+
+  it("caps a 45-minute request at 45 minutes when the session's start is unknown", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
+    const { handle, state, extended } = await sessionHandle();
+    state.expiresAt = Date.now() + 120_000;
+
+    await handle.renewTtl(2_700);
+    // 45 minutes from now, not the 46 the margin would ask for.
+    expect(extended).toEqual([2_580_000]);
+    expect(state.expiresAt).toBe(Date.now() + 2_700_000);
+
+    // Past 45 minutes the margin is kept as before.
+    state.expiresAt = Date.now() + 120_000;
+    await handle.renewTtl(2_701);
+    expect(extended[1]).toBe(2_641_000);
+  });
 });
 
 describe("Vercel usage", () => {
@@ -1136,9 +1612,48 @@ describe("Vercel usage", () => {
       costUsd: Number((0.064 + (4 * 2 * 0.0212) / 60).toFixed(6)),
       exact: false,
       vcpuSeconds: 1800,
-      memGiBSeconds: 4 * 61,
+      // Memory is reported as it is billed, in whole minutes: 61 seconds
+      // of running time is 2 minutes of memory.
+      memGiBSeconds: 4 * 120,
       runningSeconds: 61,
       currency: "USD",
+    });
+  });
+
+  it("never bills a stopped session whose meters Vercel has not filled in", () => {
+    const stopped = fakeSandbox();
+    stopped.state.status = "stopped";
+    stopped.state.duration = 90_000;
+    // The sandbox total reads 0 until the meters are populated.
+    stopped.state.sandboxTotalActiveCpuMs = 0;
+    expect(vercelUsageFromSandbox(stopped.sandbox)).toBeNull();
+
+    stopped.state.sandboxTotalActiveCpuMs = undefined;
+    expect(vercelUsageFromSandbox(stopped.sandbox)).toBeNull();
+
+    // Once the sandbox total holds a reading it stands in for the session's.
+    stopped.state.sandboxTotalActiveCpuMs = 3_600_000;
+    expect(vercelUsageFromSandbox(stopped.sandbox)?.vcpuSeconds).toBe(3600);
+
+    // An explicit 0 on the session itself is a reading, and is billed.
+    stopped.state.activeCpuUsageMs = 0;
+    expect(vercelUsageFromSandbox(stopped.sandbox)?.vcpuSeconds).toBe(0);
+  });
+
+  it("reads getUsageByRef as null, not a zero-cost session, until the meters arrive", async () => {
+    const { sandbox, state } = fakeSandbox();
+    state.status = "stopped";
+    state.duration = 90_000;
+    state.sandboxTotalActiveCpuMs = 0;
+    const { client } = fakeClient(sandbox);
+    const adapter = createVercelAdapter(() => client, ENV);
+
+    expect(await adapter.getUsageByRef!("kubik-session-test")).toBeNull();
+
+    state.activeCpuUsageMs = 1_500;
+    expect(await adapter.getUsageByRef!("kubik-session-test")).toMatchObject({
+      vcpuSeconds: 1.5,
+      memGiBSeconds: 4 * 120,
     });
   });
 

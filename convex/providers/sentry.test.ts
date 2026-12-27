@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { env } from "../_generated/server";
 import {
+  collectServerSecrets,
   parseSentryDsn,
   redactBackendRecord,
   redactBackendText,
@@ -314,6 +315,40 @@ describe("Backend redacted Sentry reporter", () => {
       } else {
         mutableEnv.NEBIUS_API_KEY = originalNebiusKey;
       }
+    }
+  });
+
+  it("redacts the shared Vercel token, team and project by exact value", () => {
+    const names = [
+      "VERCEL_TOKEN",
+      "VERCEL_TEAM_ID",
+      "VERCEL_PROJECT_ID",
+    ] as const;
+    const originals = names.map((name) => mutableEnv[name]);
+    mutableEnv.VERCEL_TOKEN = "vcp_sentry_fake_token_0123456789abcdef";
+    mutableEnv.VERCEL_TEAM_ID = "team_sentry_fake_0123456789";
+    mutableEnv.VERCEL_PROJECT_ID = "prj_sentry_fake_0123456789";
+    try {
+      expect(collectServerSecrets()).toEqual(
+        expect.arrayContaining([
+          "vcp_sentry_fake_token_0123456789abcdef",
+          "team_sentry_fake_0123456789",
+          "prj_sentry_fake_0123456789",
+        ]),
+      );
+
+      // Team and project IDs have no prefix a pattern could catch.
+      const text =
+        "Vercel rejected prj_sentry_fake_0123456789 for team_sentry_fake_0123456789";
+      const scrubbed = "Vercel rejected [REDACTED] for [REDACTED]";
+      expect(redactBackendText(text)).toBe(scrubbed);
+      expect(redactBackendRecord({ detail: text })).toEqual({
+        detail: scrubbed,
+      });
+    } finally {
+      names.forEach((name, index) => {
+        mutableEnv[name] = originals[index];
+      });
     }
   });
 
