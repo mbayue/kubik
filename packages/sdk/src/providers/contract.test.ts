@@ -59,6 +59,7 @@ import {
   type VercelSandboxLike,
   type VercelSessionLike,
 } from "./vercel.js";
+import { createSpritesAdapter, type SpritesFetch } from "./sprites.js";
 
 function catalogDescriptor(id: ProviderId): ProviderDescriptor {
   const descriptor = PROVIDER_CATALOG.find((entry) => entry.id === id);
@@ -394,6 +395,59 @@ async function buildVercelCase(): Promise<RealAdapterCase> {
   return { id: "vercel", adapter, handle };
 }
 
+const SPRITES_CONTRACT_CREDS = {
+  spritesToken: "sprites_contract_test_token_0123456789",
+};
+
+/** A Sprites API that answers the connect check and runs whatever a probe replies. */
+function makeSpritesProbeFetch(
+  onProbe: () => Promise<{ exitCode: number; stdout: string }>,
+  onSlice: () => void,
+): SpritesFetch {
+  return async (input, init) => {
+    if (!input.endsWith("/exec")) {
+      return new Response(
+        JSON.stringify({ name: "kubik-sprites-contract", status: "running" }),
+        { status: 200 },
+      );
+    }
+    const body = JSON.parse(String(init?.body)) as { command?: string };
+    if (body.command?.startsWith("tail -c +")) onSlice();
+    const probed = await onProbe();
+    const events = [
+      { type: "exec_status", status: "running" },
+      {
+        type: "stdout",
+        data: Buffer.from(probed.stdout).toString("base64"),
+        encoding: "base64",
+      },
+      { type: "exec", exit_status: probed.exitCode },
+    ];
+    return new Response(
+      events.map((event) => JSON.stringify(event)).join("\n") + "\n",
+      {
+        status: 200,
+      },
+    );
+  };
+}
+
+async function buildSpritesCase(): Promise<RealAdapterCase> {
+  const adapter = createSpritesAdapter(
+    makeSpritesProbeFetch(
+      async () => ({ exitCode: 0, stdout: "" }),
+      () => {},
+    ),
+    {},
+  );
+  const handle = await connectHandle(
+    adapter,
+    "kubik-sprites-contract",
+    SPRITES_CONTRACT_CREDS,
+  );
+  return { id: "sprites", adapter, handle };
+}
+
 describe("capability partition", () => {
   it("splits CAPABILITIES into adapter-method and metadata classes with no overlap and no omission", () => {
     const methodSet = new Set<string>(ADAPTER_METHOD_CAPABILITIES);
@@ -429,7 +483,7 @@ describe("validateProviderAdapterContract with catalog adapters", () => {
     ).not.toThrow();
   });
 
-  it("accepts all seven real adapters and the Session handles they build", async () => {
+  it("accepts all eight real adapters and the Session handles they build", async () => {
     const cases: RealAdapterCase[] = [
       await buildDaytonaCase(),
       await buildBlaxelCase(),
@@ -438,6 +492,7 @@ describe("validateProviderAdapterContract with catalog adapters", () => {
       await buildLuxorCase(),
       await buildModalCase(),
       await buildVercelCase(),
+      await buildSpritesCase(),
     ];
     expect(cases.map((c) => c.id).sort()).toEqual([
       "blaxel",
@@ -446,6 +501,7 @@ describe("validateProviderAdapterContract with catalog adapters", () => {
       "instabox",
       "luxor",
       "modal",
+      "sprites",
       "vercel",
     ]);
     for (const { id, adapter, handle } of cases) {
@@ -704,7 +760,7 @@ describe("remote file regular-file size probe guard", () => {
     ).not.toThrow();
   });
 
-  it("aborts Daytona, Blaxel, Boxd, Modal, and Vercel readFile before downloading on NONREGULAR, non-zero exit, empty stdout, or probe throw", async () => {
+  it("aborts Daytona, Blaxel, Boxd, Modal, Vercel, and Sprites readFile before downloading on NONREGULAR, non-zero exit, empty stdout, or probe throw", async () => {
     const cases: Array<{
       name: string;
       probe: () => Promise<{ exitCode: number; stdout: string }>;
@@ -932,6 +988,31 @@ describe("remote file regular-file size probe guard", () => {
           : { providerId: "vercel" },
       );
       expect(vercelDownloaded, `vercel ${testCase.name}`).toBe(false);
+
+      // Fly Sprites
+      let spritesSliced = false;
+      const spritesAdapter = createSpritesAdapter(
+        makeSpritesProbeFetch(
+          () => testCase.probe(),
+          () => {
+            spritesSliced = true;
+          },
+        ),
+        {},
+      );
+      const spritesHandle = await spritesAdapter.connectSessionSandbox!(
+        "kubik-probe-fail",
+        SPRITES_CONTRACT_CREDS,
+      );
+      await expect(
+        spritesHandle.readFile("/tmp/fifo", 1024),
+        `sprites ${testCase.name}`,
+      ).rejects.toMatchObject(
+        testCase.expectedStatus
+          ? { providerId: "sprites", status: testCase.expectedStatus }
+          : { providerId: "sprites" },
+      );
+      expect(spritesSliced, `sprites ${testCase.name}`).toBe(false);
     }
   });
 });

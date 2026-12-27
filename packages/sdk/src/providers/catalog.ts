@@ -430,6 +430,56 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     baselineBootMs: 480,
     baselineExecMs: 340,
   }),
+  // CPU bills on time used and memory on what the VM holds (up to 16 GiB),
+  // so each entry is the full-use worst case at list price.
+  defineProvider({
+    id: "sprites",
+    name: "Fly.io Sprites",
+    kind: "real",
+    capabilities: ["ports", "background"],
+    imageKind: "oci",
+    sizeTable: {
+      default: {
+        vcpu: 1,
+        memoryGb: 2,
+        hourlyUsd: 0.08225,
+        probedAt: "2026-12-28",
+      },
+      sizes: {
+        small: {
+          vcpu: 1,
+          memoryGb: 2,
+          hourlyUsd: 0.08225,
+          probedAt: "2026-12-28",
+        },
+        medium: {
+          vcpu: 2,
+          memoryGb: 4,
+          hourlyUsd: 0.1645,
+          probedAt: "2026-12-28",
+        },
+        large: {
+          vcpu: 4,
+          memoryGb: 8,
+          hourlyUsd: 0.329,
+          probedAt: "2026-12-28",
+        },
+        xlarge: {
+          vcpu: 8,
+          memoryGb: 16,
+          hourlyUsd: 0.658,
+          probedAt: "2026-12-28",
+        },
+      },
+    },
+    pricing: {
+      vcpuHourUsd: 0.0385,
+      gbHourUsd: 0.021875,
+      billingModel: "active-cpu",
+    },
+    baselineBootMs: 3300,
+    baselineExecMs: 500,
+  }),
   DOCKER_PROVIDER_DESCRIPTOR,
 ];
 
@@ -743,6 +793,12 @@ export function isProviderConfiguredWithEnv(
       env.VERCEL_TOKEN?.trim() &&
       env.VERCEL_TEAM_ID?.trim() &&
       env.VERCEL_PROJECT_ID?.trim(),
+    );
+  }
+  if (id === "sprites") {
+    return Boolean(
+      creds?.spritesToken?.trim() ||
+      (!creds?.byokOnly && env.SPRITES_TOKEN?.trim()),
     );
   }
   return Boolean(

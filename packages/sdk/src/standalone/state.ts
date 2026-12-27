@@ -70,6 +70,7 @@ export function collectStandaloneSecrets(
     credentials?.vercelToken,
     credentials?.vercelTeamId,
     credentials?.vercelProjectId,
+    credentials?.spritesToken,
     env.DAYTONA_API_KEY,
     env.BL_API_KEY,
     env.BL_WORKSPACE,
@@ -81,6 +82,7 @@ export function collectStandaloneSecrets(
     env.VERCEL_TOKEN,
     env.VERCEL_TEAM_ID,
     env.VERCEL_PROJECT_ID,
+    env.SPRITES_TOKEN,
   ]
     .map((entry) => entry?.trim() ?? "")
     .filter((entry) => entry.length >= 4);
@@ -288,6 +290,7 @@ export function createStandaloneState(opts: {
     "luxor",
     "modal",
     "vercel",
+    "sprites",
     "docker",
   ];
   const metrics = new Map<ProviderId, ProviderRuntimeMetrics>();
@@ -348,6 +351,9 @@ export function createStandaloneState(opts: {
       override.vercelProjectId?.trim()
     ) {
       unlocked.push("vercel");
+    }
+    if (override.spritesToken?.trim()) {
+      unlocked.push("sprites");
     }
     return unlocked;
   }

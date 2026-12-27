@@ -14,7 +14,7 @@
  */
 
 const SENSITIVE_FIELD_PATTERN =
-  /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|vercelToken|vercelTeamId|vercelProjectId|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret|x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi;
+  /("(?:spritesToken|daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|vercelToken|vercelTeamId|vercelProjectId|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret|x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi;
 
 const SENSITIVE_PARAM_PATTERN =
   /((?:api[-_]?key|token|secret|authorization|ownerSecret)=)([^&\s"']+)/gi;
@@ -25,6 +25,9 @@ const PREVIEW_TOKEN_HEADER_PATTERN =
 const VERCEL_CREDENTIAL_HEADER_PATTERN =
   /((?:x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id)\s*[:=]\s*)([^\s,;"'}]+)/gi;
 
+const SPRITES_CREDENTIAL_HEADER_PATTERN =
+  /((?:x-kubik-sprites-key)\s*[:=]\s*)([^\s,;"'}]+)/gi;
+
 const PREVIEW_TOKEN_PARAM_PATTERN =
   /((?:bl_preview_token|_modal_connect_token|_token)=)([^&#\s"']+)/gi;
 
@@ -33,8 +36,11 @@ const PREVIEW_HOST_PATTERN =
 
 const BEARER_PATTERN = /Bearer\s+[A-Za-z0-9._~+/=-]+/gi;
 
+/** Fly.io tokens presented with the `FlyV1` scheme. */
+const FLY_TOKEN_PATTERN = /FlyV1\s+\S+/gi;
+
 const KEY_PREFIX_PATTERN =
-  /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,}|(?:ak|as)-[A-Za-z0-9]{16,}|(?:vcp|vci|vca|vcr|vck)_[A-Za-z0-9_-]{20,})/g;
+  /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,}|(?:ak|as)-[A-Za-z0-9]{16,}|(?:vcp|vci|vca|vcr|vck)_[A-Za-z0-9_-]{20,}|fm2_[A-Za-z0-9+\u002f=_-]{20,})/g;
 
 /** Marker written in place of every scrubbed secret. */
 const REDACTED = "[REDACTED]";
@@ -42,9 +48,11 @@ const REDACTED = "[REDACTED]";
 /** Patterns rescanned against the holdback so no match is ever cut in half. */
 const MATCH_SCAN_PATTERNS: readonly RegExp[] = [
   BEARER_PATTERN,
+  FLY_TOKEN_PATTERN,
   KEY_PREFIX_PATTERN,
   PREVIEW_TOKEN_HEADER_PATTERN,
   VERCEL_CREDENTIAL_HEADER_PATTERN,
+  SPRITES_CREDENTIAL_HEADER_PATTERN,
   PREVIEW_TOKEN_PARAM_PATTERN,
   PREVIEW_HOST_PATTERN,
   SENSITIVE_FIELD_PATTERN,
@@ -59,15 +67,18 @@ const MATCH_SCAN_PATTERNS: readonly RegExp[] = [
  */
 const ACTIVE_TAIL_PATTERNS: readonly RegExp[] = [
   /(^|[^A-Za-z0-9])[Bb]earer\s+[A-Za-z0-9._~+/=-]*$/,
+  /(^|[^A-Za-z0-9])FlyV1\s+\S*$/,
   /(^|[^A-Za-z0-9])(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]*$/,
   /(^|[^A-Za-z0-9])(?:(?:lx|tk)_|(?:ak|as)-)[A-Za-z0-9]*$/,
   /(^|[^A-Za-z0-9])(?:vcp|vci|vca|vcr|vck)_[A-Za-z0-9_-]*$/,
+  /(^|[^A-Za-z0-9])fm2_[A-Za-z0-9+\u002f=_-]*$/,
   /(^|[^A-Za-z0-9-])(?:x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)(?:\s*[:=]\s*[^\s,;"'}]*)?$/i,
   /(^|[^A-Za-z0-9-])(?:x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id)(?:\s*[:=]\s*[^\s,;"'}]*)?$/i,
+  /(^|[^A-Za-z0-9-])(?:x-kubik-sprites-key)(?:\s*[:=]\s*[^\s,;"'}]*)?$/i,
   /(^|[^A-Za-z0-9_])(?:bl_preview_token|_modal_connect_token|_token)=[^&#\s"']*$/,
   /(^|[^0-9A-Za-z])\d+-[A-Za-z0-9_-]{1,63}(?:\.[A-Za-z0-9.-]{0,40})?$/,
   /(^|[^0-9A-Za-z])\d+-[A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]{1,40}){1,4}$/,
-  /(^|[{,\s])"(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|vercelToken|vercelTeamId|vercelProjectId|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret|x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id)"\s*:\s*"(?:\\.|[^"\\])*$/i,
+  /(^|[{,\s])"(?:spritesToken|daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|vercelToken|vercelTeamId|vercelProjectId|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret|x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id)"\s*:\s*"(?:\\.|[^"\\])*$/i,
   /(^|[^A-Za-z0-9])(?:api[-_]?key|token|secret|authorization|ownerSecret)=[^&\s"']*$/i,
 ];
 
@@ -426,10 +437,15 @@ function createRedact(variants: readonly string[]): (text: string) => string {
     }
 
     scrubbed = scrubbed.replace(BEARER_PATTERN, "Bearer [REDACTED]");
+    scrubbed = scrubbed.replace(FLY_TOKEN_PATTERN, "FlyV1 [REDACTED]");
     scrubbed = scrubbed.replace(KEY_PREFIX_PATTERN, REDACTED);
     scrubbed = scrubbed.replace(PREVIEW_TOKEN_HEADER_PATTERN, "$1[REDACTED]");
     scrubbed = scrubbed.replace(
       VERCEL_CREDENTIAL_HEADER_PATTERN,
+      "$1[REDACTED]",
+    );
+    scrubbed = scrubbed.replace(
+      SPRITES_CREDENTIAL_HEADER_PATTERN,
       "$1[REDACTED]",
     );
     scrubbed = scrubbed.replace(PREVIEW_TOKEN_PARAM_PATTERN, "$1[REDACTED]");

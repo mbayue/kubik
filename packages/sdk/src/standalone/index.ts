@@ -63,6 +63,7 @@ import { getDefaultProcessEnv, type ProviderEnv } from "../providers/env.js";
 import { createInstaboxAdapter } from "../providers/instabox.js";
 import { createLuxorAdapter } from "../providers/luxor.js";
 import { createModalAdapter } from "../providers/modal.js";
+import { createSpritesAdapter } from "../providers/sprites.js";
 import { createVercelAdapter } from "../providers/vercel.js";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
@@ -347,6 +348,7 @@ export function createStandaloneClient(
       ),
     modal: options.adapters?.modal ?? createModalAdapter(undefined, env),
     vercel: options.adapters?.vercel ?? createVercelAdapter(undefined, env),
+    sprites: options.adapters?.sprites ?? createSpritesAdapter(undefined, env),
   };
 
   const policy: RoutingPolicyConfig = {
