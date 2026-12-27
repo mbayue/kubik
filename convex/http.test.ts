@@ -64,11 +64,11 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
       return (await response.json()).providers;
     };
     const hosted = await fleet();
-    expect(hosted).toHaveLength(6);
+    expect(hosted).toHaveLength(7);
     expect(hosted.every((p: { kind: string }) => p.kind === "real")).toBe(true);
     vi.stubEnv("KUBIK_DOCKER_ENABLED", "1");
     const local = await fleet();
-    expect(local).toHaveLength(7);
+    expect(local).toHaveLength(8);
     expect(local).toContainEqual(
       expect.objectContaining({
         providerId: "docker",
@@ -117,7 +117,7 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     });
     expect(okResp.status).toBe(200);
     const okBody = await okResp.json();
-    expect(okBody.providers).toHaveLength(6);
+    expect(okBody.providers).toHaveLength(7);
     const daytonaProvider = okBody.providers.find(
       (item: { providerId: string }) => item.providerId === "daytona",
     );
@@ -565,6 +565,141 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     expect(onCreateCreds).not.toHaveBeenCalled();
   });
 
+  it("routes a Session to Vercel with all three BYOK headers", async () => {
+    const onCreateCreds = vi.fn();
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        mockOptions: {
+          vercel: {
+            configured: (creds) =>
+              Boolean(
+                creds?.vercelToken &&
+                creds.vercelTeamId &&
+                creds.vercelProjectId,
+              ),
+            onCreateCreds,
+          },
+        },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(api.apiKeys.createApiKey, {
+      name: "vercel-byok-client",
+      ownerSecret: TEST_OWNER_SECRET,
+    });
+
+    const options = await t.fetch("/v1/sessions", { method: "OPTIONS" });
+    expect(options.status).toBe(204);
+    expect(
+      options.headers.get("Access-Control-Allow-Headers")?.split(", "),
+    ).toEqual(
+      expect.arrayContaining([
+        "X-Kubik-Vercel-Token",
+        "X-Kubik-Vercel-Team-Id",
+        "X-Kubik-Vercel-Project-Id",
+      ]),
+    );
+    const headers = {
+      Authorization: `Bearer ${rawKey}`,
+      "Content-Type": "application/json",
+      "X-Kubik-Vercel-Token": "vcp_caller_token_0123456789abcd",
+      "X-Kubik-Vercel-Team-Id": "team_caller",
+      "X-Kubik-Vercel-Project-Id": "prj_caller",
+    };
+
+    const plan = await t.fetch("/v1/plan", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ kind: "session", provider: "vercel" }),
+    });
+    expect(plan.status).toBe(200);
+    expect(await plan.json()).toMatchObject({
+      ok: true,
+      placement: { providerId: "vercel" },
+    });
+
+    const res = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ provider: "vercel", ttlSeconds: 300 }),
+    });
+    expect(res.status).toBe(201);
+    const body = await res.json();
+    expect(body.session).toMatchObject({
+      isByok: true,
+      selectedProvider: "vercel",
+      status: "ready",
+    });
+    expect(onCreateCreds).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        vercelToken: "vcp_caller_token_0123456789abcd",
+        vercelTeamId: "team_caller",
+        vercelProjectId: "prj_caller",
+        byokOnly: true,
+      }),
+    );
+    expect(JSON.stringify(body)).not.toMatch(
+      /vcp_caller_token_0123456789abcd|team_caller|prj_caller/,
+    );
+  });
+
+  it("rejects incomplete Vercel BYOK with 400 before using any Provider credentials", async () => {
+    const onCreateCreds = vi.fn();
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["vercel", "daytona"],
+        mockOptions: { vercel: { onCreateCreds }, daytona: { onCreateCreds } },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "partial-vercel-client",
+      scopes: ["runs", "sessions"],
+    });
+    const partialHeaders: Record<string, string>[] = [
+      { "X-Kubik-Vercel-Token": "vcp_caller_token_0123456789abcd" },
+      {
+        "X-Kubik-Vercel-Token": " ",
+        "X-Kubik-Vercel-Team-Id": "team_caller",
+      },
+      { "X-Kubik-Vercel-Project-Id": "prj_caller" },
+      {
+        "X-Kubik-Vercel-Token": "vcp_caller_token_0123456789abcd",
+        "X-Kubik-Vercel-Team-Id": "team_caller",
+      },
+    ];
+
+    for (const path of ["/v1/sessions", "/v1/plan", "/v1/runs", "/v1/races"]) {
+      for (const partial of partialHeaders) {
+        const res = await t.fetch(path, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${rawKey}`,
+            "Content-Type": "application/json",
+            "X-Kubik-Daytona-Key": "other-byok-key",
+            ...partial,
+          },
+          body: JSON.stringify({
+            kind: "session",
+            provider: "vercel",
+            providers: ["vercel", "daytona"],
+            command: "true",
+          }),
+        });
+        expect(res.status).toBe(400);
+        expect(await res.json()).toMatchObject({
+          error: {
+            code: "bad_request",
+            message: expect.stringContaining("Vercel BYOK requires"),
+          },
+        });
+      }
+    }
+    expect(onCreateCreds).not.toHaveBeenCalled();
+  });
+
   it.each([
     [
       '{"modalTokenId":"raw-id","modalTokenSecret":"raw-secret"}',
@@ -582,8 +717,13 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
       "https://p.example/?_modal_connect_token=raw-preview-token",
       /raw-preview-token/,
     ],
+    ['{"vercelToken":"vercel-plain-token-99"}', /vercel-plain-token-99/],
+    [
+      "X-Kubik-Vercel-Token: vcp_shorttok0123456789abcd",
+      /shorttok0123456789abcd/,
+    ],
   ])(
-    "scrubs Modal credentials from rejected HTTP input %s",
+    "scrubs BYOK credentials from rejected HTTP input %s",
     async (provider, secret) => {
       const t = createKubikConvexTest();
       const { rawKey } = await t.mutation(api.apiKeys.createApiKey, {

@@ -12,6 +12,7 @@ import { createDockerAdapter } from "./docker";
 import { createInstaboxAdapter } from "./instabox";
 import { createLuxorAdapter } from "./luxor";
 import { createModalAdapter } from "./modal";
+import { createVercelAdapter } from "./vercel";
 import { getTestOverrideRegistry } from "./registry";
 
 let cachedNodeRegistry: ProviderRegistry | null = null;
@@ -28,6 +29,7 @@ function getDefaultNodeRegistry(): ProviderRegistry {
     boxd: createBoxdAdapter(),
     luxor: createLuxorAdapter(),
     modal: createModalAdapter(),
+    vercel: createVercelAdapter(),
     docker: createDockerAdapter(),
   };
 

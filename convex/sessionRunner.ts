@@ -63,6 +63,7 @@ import {
   previewUrlResultValidator,
   providerCredentialsArgValidator,
   validateModalByokPair,
+  validateVercelByokTriple,
   providerIdValidator,
   runtimeValidator,
   sandboxSizeValidator,
@@ -286,6 +287,7 @@ function toProviderCredentials(
 ): ProviderCredentials | undefined {
   if (!input) return undefined;
   validateModalByokPair(input);
+  validateVercelByokTriple(input);
   return {
     daytonaApiKey: input.daytonaApiKey?.trim() || undefined,
     blaxelApiKey: input.blaxelApiKey?.trim() || undefined,
@@ -297,6 +299,9 @@ function toProviderCredentials(
     modalTokenId: input.modalTokenId?.trim() || undefined,
     modalTokenSecret: input.modalTokenSecret?.trim() || undefined,
     modalEnvironment: input.modalEnvironment?.trim() || undefined,
+    vercelToken: input.vercelToken?.trim() || undefined,
+    vercelTeamId: input.vercelTeamId?.trim() || undefined,
+    vercelProjectId: input.vercelProjectId?.trim() || undefined,
     byokOnly: input.byokOnly ?? true,
   };
 }

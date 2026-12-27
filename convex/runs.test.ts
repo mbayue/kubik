@@ -46,6 +46,7 @@ describe("Mission Control tracer bullet", () => {
       "instabox",
       "luxor",
       "modal",
+      "vercel",
     ]);
     const docker = await t.query(internal.providers.internalGetProvider, {
       providerId: "docker",
@@ -67,7 +68,7 @@ describe("Mission Control tracer bullet", () => {
     vi.stubEnv("KUBIK_DOCKER_ENABLED", "1");
     await t.mutation(internal.providers.seedProviders, {});
     const enabled = await t.query(api.providers.listProviders, {});
-    expect(enabled).toHaveLength(7);
+    expect(enabled).toHaveLength(8);
     expect(enabled.find((p) => p.providerId === "docker")).toMatchObject({
       _id: docker!._id,
       kind: "local",
@@ -82,14 +83,14 @@ describe("Mission Control tracer bullet", () => {
     expect(await t.query(api.providers.listProviders, {})).toEqual(hosted);
   });
 
-  it("seeds all six cloud Providers cleanly and stays idempotent", async () => {
+  it("seeds all seven cloud Providers cleanly and stays idempotent", async () => {
     const t = createKubikConvexTest();
 
     await t.mutation(internal.providers.seedProviders, {});
     await t.mutation(internal.providers.seedProviders, {});
 
     const providers = await t.query(api.providers.listProviders, {});
-    expect(providers).toHaveLength(6);
+    expect(providers).toHaveLength(7);
 
     const byId = new Map(providers.map((p) => [p.providerId, p]));
     expect(byId.get("daytona")?.status).toBe("unconfigured");
@@ -98,6 +99,10 @@ describe("Mission Control tracer bullet", () => {
     expect(byId.get("boxd")?.status).toBe("unconfigured");
     expect(byId.get("luxor")?.status).toBe("unconfigured");
     expect(byId.get("modal")).toMatchObject({
+      kind: "real",
+      status: "unconfigured",
+    });
+    expect(byId.get("vercel")).toMatchObject({
       kind: "real",
       status: "unconfigured",
     });
@@ -217,6 +222,7 @@ describe("Mission Control tracer bullet", () => {
       "boxd",
       "luxor",
       "modal",
+      "vercel",
     ]);
 
     const ownerSecret = "runs-test-owner-secret-1";
@@ -240,6 +246,7 @@ describe("Mission Control tracer bullet", () => {
       "boxd",
       "luxor",
       "modal",
+      "vercel",
     ]);
   });
 

@@ -85,6 +85,7 @@ describe("Race lanes by size", () => {
       "boxd",
       "luxor",
       "modal",
+      "vercel",
     ] as const) {
       expect(raceLaneSizeBlockReason(id, undefined)).toBeNull();
     }
@@ -97,6 +98,9 @@ describe("Race lanes by size", () => {
     expect(raceLaneSizeBlockReason("daytona", "xlarge")).toBe("no xlarge size");
     expect(raceLaneSizeBlockReason("boxd", "xlarge")).toBeNull();
     expect(raceLaneSizeBlockReason("modal", "xlarge")).toBeNull();
+    // Hobby caps Vercel at 4 vCPUs, so xlarge stays unsupported there.
+    expect(raceLaneSizeBlockReason("vercel", "xlarge")).toBe("no xlarge size");
+    expect(raceLaneSizeBlockReason("vercel", "large")).toBeNull();
   });
 });
 
@@ -107,6 +111,7 @@ describe("Provider size ranges", () => {
     expect(formatProviderSizeRange("daytona")).toBe("Sizes: small to large");
     expect(formatProviderSizeRange("blaxel")).toBe("Sizes: small to medium");
     expect(formatProviderSizeRange("instabox")).toBe("Sizes: small to large");
+    expect(formatProviderSizeRange("vercel")).toBe("Sizes: small to large");
   });
 
   it("puts exact vCPU/GB ranges in tooltip details without en dashes", () => {

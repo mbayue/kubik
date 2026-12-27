@@ -7,6 +7,7 @@ export const providerIdValidator = v.union(
   v.literal("boxd"),
   v.literal("luxor"),
   v.literal("modal"),
+  v.literal("vercel"),
   v.literal("docker"),
 );
 
@@ -190,6 +191,9 @@ export const providerCredentialsArgValidator = v.object({
   modalTokenId: v.optional(v.string()),
   modalTokenSecret: v.optional(v.string()),
   modalEnvironment: v.optional(v.string()),
+  vercelToken: v.optional(v.string()),
+  vercelTeamId: v.optional(v.string()),
+  vercelProjectId: v.optional(v.string()),
   byokOnly: v.optional(v.boolean()),
 });
 
@@ -209,6 +213,31 @@ export function validateModalByokPair(credentials: {
       code: "bad_request",
       message:
         "Modal BYOK requires both a non-empty token ID and token secret.",
+    });
+  }
+}
+
+/**
+ * Vercel BYOK needs the token, team and project together: the SDK would
+ * otherwise fill a partial set from the operator's environment, so a partial
+ * set is rejected instead of being completed or passed on.
+ */
+export function validateVercelByokTriple(credentials: {
+  vercelToken?: string;
+  vercelTeamId?: string;
+  vercelProjectId?: string;
+}): void {
+  const { vercelToken, vercelTeamId, vercelProjectId } = credentials;
+  if (
+    (vercelToken !== undefined ||
+      vercelTeamId !== undefined ||
+      vercelProjectId !== undefined) &&
+    (!vercelToken?.trim() || !vercelTeamId?.trim() || !vercelProjectId?.trim())
+  ) {
+    throw new ConvexError({
+      code: "bad_request",
+      message:
+        "Vercel BYOK requires a non-empty token, team ID and project ID together.",
     });
   }
 }

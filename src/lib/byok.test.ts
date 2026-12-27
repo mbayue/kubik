@@ -19,6 +19,9 @@ describe("BYOK_FIELDS", () => {
       "modalEnvironment",
       "modalTokenId",
       "modalTokenSecret",
+      "vercelProjectId",
+      "vercelTeamId",
+      "vercelToken",
     ]);
   });
 });
@@ -50,6 +53,32 @@ describe("Modal BYOK", () => {
     };
     expect(writeSessionByok(creds)).toEqual({ daytonaApiKey: "daytona-key" });
     expect(getActiveByokProviders(creds)).toEqual(["daytona"]);
+  });
+});
+
+describe("Vercel BYOK", () => {
+  it("stores trimmed Vercel credentials and unlocks Vercel with the whole triple", () => {
+    const creds = {
+      vercelToken: " vcp_caller_token_0123456789 ",
+      vercelTeamId: " team_caller ",
+      vercelProjectId: " prj_caller ",
+    };
+    expect(writeSessionByok(creds)).toEqual({
+      vercelToken: "vcp_caller_token_0123456789",
+      vercelTeamId: "team_caller",
+      vercelProjectId: "prj_caller",
+    });
+    expect(getActiveByokProviders(creds)).toEqual(["vercel"]);
+  });
+
+  it("discards a partial Vercel triple and leaves other Provider keys usable", () => {
+    const creds = {
+      vercelToken: "vcp_caller_token_0123456789",
+      vercelTeamId: "team_caller",
+      luxorApiKey: "luxor-key",
+    };
+    expect(writeSessionByok(creds)).toEqual({ luxorApiKey: "luxor-key" });
+    expect(getActiveByokProviders(creds)).toEqual(["luxor"]);
   });
 });
 

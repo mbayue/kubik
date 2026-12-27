@@ -31,6 +31,20 @@ describe("Backend redacted Sentry reporter", () => {
     ).toBe("saw [REDACTED] and [REDACTED]");
   });
 
+  it("scrubs Vercel token prefixes, raw credential fields, and BYOK headers", () => {
+    const raw =
+      'vcp_abcdefghijklmno0123456 {"vercelToken":"raw-token","vercelTeamId":"raw-team","vercelProjectId":"raw-project"} X-Kubik-Vercel-Token: raw-header-token';
+    expect(redactBackendText(raw)).toBe(
+      '[REDACTED] {"vercelToken":"[REDACTED]","vercelTeamId":"[REDACTED]","vercelProjectId":"[REDACTED]"} X-Kubik-Vercel-Token: [REDACTED]',
+    );
+    expect(
+      redactBackendText("saw caller-token and team_caller", {
+        vercelToken: "caller-token",
+        vercelTeamId: "team_caller",
+      }),
+    ).toBe("saw [REDACTED] and [REDACTED]");
+  });
+
   it("parses standard and path-prefixed Sentry DSNs and rejects invalid input", () => {
     expect(
       parseSentryDsn("https://abc123@o100.ingest.us.sentry.io/42"),

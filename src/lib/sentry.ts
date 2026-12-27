@@ -21,6 +21,9 @@ function getActiveSessionSecrets(): string[] {
     creds.luxorApiKey,
     creds.modalTokenId,
     creds.modalTokenSecret,
+    creds.vercelToken,
+    creds.vercelTeamId,
+    creds.vercelProjectId,
   ];
   try {
     const ownerSecret =
@@ -61,11 +64,11 @@ export function scrubSentryString(
     "Bearer [REDACTED]",
   );
   scrubbed = scrubbed.replace(
-    /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,}|(?:ak|as)-[A-Za-z0-9]{16,})/g,
+    /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,}|(?:ak|as)-[A-Za-z0-9]{16,}|(?:vcp|vci|vca|vcr|vck)_[A-Za-z0-9_-]{20,})/g,
     "[REDACTED]",
   );
   scrubbed = scrubbed.replace(
-    /((?:x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)\s*[:=]\s*)([^\s,;"'}]+)/gi,
+    /((?:x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret|x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id)\s*[:=]\s*)([^\s,;"'}]+)/gi,
     "$1[REDACTED]",
   );
   scrubbed = scrubbed.replace(
@@ -77,7 +80,7 @@ export function scrubSentryString(
     "$1[REDACTED]$2",
   );
   scrubbed = scrubbed.replace(
-    /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|ownerSecret|apiKey|authorization|token|secret|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret|x-api-key|api-key|x-auth-token|x-access-token|x-secret-key|x-goog-api-key|private-token|proxy-authorization|set-cookie|cookie)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
+    /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|vercelToken|vercelTeamId|vercelProjectId|ownerSecret|apiKey|authorization|token|secret|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret|x-api-key|api-key|x-auth-token|x-access-token|x-secret-key|x-goog-api-key|private-token|proxy-authorization|set-cookie|cookie)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
     "$1[REDACTED]$3",
   );
   scrubbed = scrubbed.replace(

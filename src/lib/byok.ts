@@ -1,7 +1,7 @@
 const SESSION_BYOK_STORAGE_KEY = "kubik.byok.v1";
 
 export type ByokProviderId =
-  "daytona" | "blaxel" | "instabox" | "boxd" | "luxor" | "modal";
+  "daytona" | "blaxel" | "instabox" | "boxd" | "luxor" | "modal" | "vercel";
 
 export interface SessionByokCredentials {
   daytonaApiKey?: string;
@@ -14,6 +14,9 @@ export interface SessionByokCredentials {
   modalTokenId?: string;
   modalTokenSecret?: string;
   modalEnvironment?: string;
+  vercelToken?: string;
+  vercelTeamId?: string;
+  vercelProjectId?: string;
 }
 
 function normalizeCredentials(
@@ -28,6 +31,9 @@ function normalizeCredentials(
   const luxorApiKey = creds.luxorApiKey?.trim();
   const modalTokenId = creds.modalTokenId?.trim();
   const modalTokenSecret = creds.modalTokenSecret?.trim();
+  const vercelToken = creds.vercelToken?.trim();
+  const vercelTeamId = creds.vercelTeamId?.trim();
+  const vercelProjectId = creds.vercelProjectId?.trim();
 
   const normalized: SessionByokCredentials = {};
   if (daytonaApiKey) {
@@ -57,6 +63,13 @@ function normalizeCredentials(
     const modalEnvironment = creds.modalEnvironment?.trim();
     if (modalEnvironment) normalized.modalEnvironment = modalEnvironment;
   }
+  // The Vercel SDK fills a partial set from the environment, so the triple is
+  // kept whole or dropped entirely.
+  if (vercelToken && vercelTeamId && vercelProjectId) {
+    normalized.vercelToken = vercelToken;
+    normalized.vercelTeamId = vercelTeamId;
+    normalized.vercelProjectId = vercelProjectId;
+  }
   return normalized;
 }
 
@@ -69,7 +82,8 @@ function hasAnyCredential(creds: SessionByokCredentials): boolean {
     creds.boxdApiKey ||
     creds.boxdRegion ||
     creds.luxorApiKey ||
-    (creds.modalTokenId && creds.modalTokenSecret),
+    (creds.modalTokenId && creds.modalTokenSecret) ||
+    (creds.vercelToken && creds.vercelTeamId && creds.vercelProjectId),
   );
 }
 
@@ -122,6 +136,16 @@ export function readSessionByok(): SessionByokCredentials {
       modalEnvironment:
         typeof record.modalEnvironment === "string"
           ? record.modalEnvironment
+          : undefined,
+      vercelToken:
+        typeof record.vercelToken === "string" ? record.vercelToken : undefined,
+      vercelTeamId:
+        typeof record.vercelTeamId === "string"
+          ? record.vercelTeamId
+          : undefined,
+      vercelProjectId:
+        typeof record.vercelProjectId === "string"
+          ? record.vercelProjectId
           : undefined,
     });
   } catch {
@@ -179,6 +203,9 @@ const BYOK_FIELD_SET: Record<keyof SessionByokCredentials, true> = {
   modalTokenId: true,
   modalTokenSecret: true,
   modalEnvironment: true,
+  vercelToken: true,
+  vercelTeamId: true,
+  vercelProjectId: true,
 };
 
 export const BYOK_FIELDS = Object.keys(BYOK_FIELD_SET) as ReadonlyArray<
@@ -219,6 +246,13 @@ export function getActiveByokProviders(
   }
   if (creds.modalTokenId?.trim() && creds.modalTokenSecret?.trim()) {
     active.push("modal");
+  }
+  if (
+    creds.vercelToken?.trim() &&
+    creds.vercelTeamId?.trim() &&
+    creds.vercelProjectId?.trim()
+  ) {
+    active.push("vercel");
   }
   return active;
 }

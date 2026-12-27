@@ -1097,7 +1097,7 @@ const result = await kubik.run({
               Two infrastructure failures in a row put a Provider into Cooldown
               for 60 seconds, and routing skips it. Shared keys have a daily
               spend cap. You can bring your own keys for cloud Providers such as
-              Modal.
+              Modal or Vercel Sandbox.
             </p>
             <div className="flex flex-wrap gap-3 pt-1">
               <a

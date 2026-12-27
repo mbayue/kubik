@@ -31,13 +31,13 @@ import {
   parseCustomImageRef,
   parseRequiredCapabilities,
 } from "./routing/engine";
-import { validateModalByokPair } from "./validators";
+import { validateModalByokPair, validateVercelByokTriple } from "./validators";
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
   "Access-Control-Allow-Headers":
-    "Content-Type, Authorization, Idempotency-Key, X-Kubik-Daytona-Key, X-Kubik-Blaxel-Key, X-Kubik-Blaxel-Workspace, X-Kubik-Instabox-Key, X-Kubik-Boxd-Key, X-Kubik-Boxd-Region, X-Kubik-Luxor-Key, X-Kubik-Modal-Token-Id, X-Kubik-Modal-Token-Secret, X-Kubik-Modal-Environment",
+    "Content-Type, Authorization, Idempotency-Key, X-Kubik-Daytona-Key, X-Kubik-Blaxel-Key, X-Kubik-Blaxel-Workspace, X-Kubik-Instabox-Key, X-Kubik-Boxd-Key, X-Kubik-Boxd-Region, X-Kubik-Luxor-Key, X-Kubik-Modal-Token-Id, X-Kubik-Modal-Token-Secret, X-Kubik-Modal-Environment, X-Kubik-Vercel-Token, X-Kubik-Vercel-Team-Id, X-Kubik-Vercel-Project-Id",
   "Access-Control-Max-Age": "86400",
 };
 
@@ -119,11 +119,11 @@ function redactHttpErrorMessage(text: string): string {
     "Bearer [REDACTED]",
   );
   scrubbed = scrubbed.replace(
-    /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,}|(?:ak|as)-[A-Za-z0-9]{16,})/g,
+    /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,}|(?:ak|as)-[A-Za-z0-9]{16,}|(?:vcp|vci|vca|vcr|vck)_[A-Za-z0-9_-]{20,})/g,
     "[REDACTED]",
   );
   scrubbed = scrubbed.replace(
-    /((?:x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)\s*[:=]\s*)([^\s,;"'}]+)/gi,
+    /((?:x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret|x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id)\s*[:=]\s*)([^\s,;"'}]+)/gi,
     "$1[REDACTED]",
   );
   scrubbed = scrubbed.replace(
@@ -135,7 +135,7 @@ function redactHttpErrorMessage(text: string): string {
     "$1[REDACTED]$2",
   );
   scrubbed = scrubbed.replace(
-    /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|ownerSecret|apiKey|authorization|token|secret|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
+    /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|vercelToken|vercelTeamId|vercelProjectId|ownerSecret|apiKey|authorization|token|secret|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
     "$1[REDACTED]$3",
   );
   scrubbed = scrubbed.replace(
@@ -448,9 +448,24 @@ function extractModalByokHeaders(request: Request) {
   return credentials;
 }
 
+function extractVercelByokHeaders(request: Request) {
+  const credentials = {
+    vercelToken:
+      request.headers.get("x-kubik-vercel-token")?.trim() ?? undefined,
+    vercelTeamId:
+      request.headers.get("x-kubik-vercel-team-id")?.trim() ?? undefined,
+    vercelProjectId:
+      request.headers.get("x-kubik-vercel-project-id")?.trim() ?? undefined,
+  };
+  validateVercelByokTriple(credentials);
+  return credentials;
+}
+
 function extractByokHeaders(request: Request): ExtractedByok {
   const { modalTokenId, modalTokenSecret, modalEnvironment } =
     extractModalByokHeaders(request);
+  const { vercelToken, vercelTeamId, vercelProjectId } =
+    extractVercelByokHeaders(request);
   const daytonaApiKey =
     request.headers.get("x-kubik-daytona-key")?.trim() || undefined;
   const blaxelApiKey =
@@ -474,7 +489,8 @@ function extractByokHeaders(request: Request): ExtractedByok {
     boxdApiKey ||
     boxdRegion ||
     luxorApiKey ||
-    modalTokenId,
+    modalTokenId ||
+    vercelToken,
   );
 
   const byokProviders: ProviderId[] = [];
@@ -484,6 +500,9 @@ function extractByokHeaders(request: Request): ExtractedByok {
   if (boxdApiKey) byokProviders.push("boxd");
   if (luxorApiKey) byokProviders.push("luxor");
   if (modalTokenId && modalTokenSecret) byokProviders.push("modal");
+  if (vercelToken && vercelTeamId && vercelProjectId) {
+    byokProviders.push("vercel");
+  }
 
   if (!hasAnyHeader) {
     return { hasAnyHeader: false, byokProviders: [] };
@@ -503,6 +522,9 @@ function extractByokHeaders(request: Request): ExtractedByok {
       ...(modalTokenId ? { modalTokenId } : {}),
       ...(modalTokenSecret ? { modalTokenSecret } : {}),
       ...(modalEnvironment ? { modalEnvironment } : {}),
+      ...(vercelToken ? { vercelToken } : {}),
+      ...(vercelTeamId ? { vercelTeamId } : {}),
+      ...(vercelProjectId ? { vercelProjectId } : {}),
       byokOnly: true,
     },
   };
@@ -581,6 +603,7 @@ const VALID_PROVIDERS = new Set<ProviderId>([
   "boxd",
   "luxor",
   "modal",
+  "vercel",
   "docker",
 ]);
 const VALID_RUNTIMES = new Set(["bash", "python", "node"]);
@@ -1101,6 +1124,7 @@ http.route({
       const auth = await authenticateBearerKey(ctx, request);
       if (!auth.ok) return auth.response;
       extractModalByokHeaders(request);
+      extractVercelByokHeaders(request);
       if (!hasScope(auth, "runs")) {
         return errorResponse(
           403,
@@ -1357,6 +1381,7 @@ http.route({
       const auth = await authenticateBearerKey(ctx, request);
       if (!auth.ok) return auth.response;
       extractModalByokHeaders(request);
+      extractVercelByokHeaders(request);
       if (!hasScope(auth, "runs")) {
         return errorResponse(
           403,

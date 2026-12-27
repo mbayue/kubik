@@ -13,6 +13,7 @@ import {
   runtimeValidator,
   sandboxSizeValidator,
   validateModalByokPair,
+  validateVercelByokTriple,
 } from "./validators";
 
 export { redactByokSecrets } from "./providers/executor";
@@ -38,11 +39,15 @@ export const executeRunWithByok = action({
       modalTokenId: v.optional(v.string()),
       modalTokenSecret: v.optional(v.string()),
       modalEnvironment: v.optional(v.string()),
+      vercelToken: v.optional(v.string()),
+      vercelTeamId: v.optional(v.string()),
+      vercelProjectId: v.optional(v.string()),
     }),
   },
   returns: v.id("runs"),
   handler: async (ctx, args): Promise<Id<"runs">> => {
     validateModalByokPair(args.credentials);
+    validateVercelByokTriple(args.credentials);
     const credentials: ProviderCredentials = {
       daytonaApiKey: args.credentials.daytonaApiKey?.trim() || undefined,
       blaxelApiKey: args.credentials.blaxelApiKey?.trim() || undefined,
@@ -54,6 +59,9 @@ export const executeRunWithByok = action({
       modalTokenId: args.credentials.modalTokenId?.trim() || undefined,
       modalTokenSecret: args.credentials.modalTokenSecret?.trim() || undefined,
       modalEnvironment: args.credentials.modalEnvironment?.trim() || undefined,
+      vercelToken: args.credentials.vercelToken?.trim() || undefined,
+      vercelTeamId: args.credentials.vercelTeamId?.trim() || undefined,
+      vercelProjectId: args.credentials.vercelProjectId?.trim() || undefined,
       byokOnly: true,
     };
 
@@ -75,6 +83,13 @@ export const executeRunWithByok = action({
     }
     if (credentials.modalTokenId && credentials.modalTokenSecret) {
       byokProviders.push("modal");
+    }
+    if (
+      credentials.vercelToken &&
+      credentials.vercelTeamId &&
+      credentials.vercelProjectId
+    ) {
+      byokProviders.push("vercel");
     }
 
     if (byokProviders.length === 0) {

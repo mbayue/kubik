@@ -37,6 +37,40 @@ describe("Frontend Sentry BYOK & API key scrubbing", () => {
     });
   });
 
+  it("scrubs Vercel token prefixes, raw credential fields, and BYOK headers", () => {
+    const event: ErrorEvent = {
+      type: undefined,
+      message:
+        'vcp_abcdefghijklmno0123456 {"vercelToken":"raw-token","vercelTeamId":"raw-team","vercelProjectId":"raw-project"} X-Kubik-Vercel-Token: raw-header-token',
+      request: {
+        url: "https://sb-3000.vercel.run",
+        headers: {
+          "x-kubik-vercel-token": "header-token",
+          "x-kubik-vercel-team-id": "header-team",
+          "x-kubik-vercel-project-id": "header-project",
+        },
+      },
+    };
+    const cleaned = scrubSentryEvent(event);
+    expect(cleaned.message).toBe(
+      '[REDACTED] {"vercelToken":"[REDACTED]","vercelTeamId":"[REDACTED]","vercelProjectId":"[REDACTED]"} X-Kubik-Vercel-Token: [REDACTED]',
+    );
+    expect(cleaned.request).toMatchObject({
+      url: "https://sb-3000.vercel.run",
+      headers: {
+        "x-kubik-vercel-token": "[REDACTED]",
+        "x-kubik-vercel-team-id": "[REDACTED]",
+        "x-kubik-vercel-project-id": "[REDACTED]",
+      },
+    });
+    expect(
+      scrubSentryString("saw caller-token and team_caller", [
+        "caller-token",
+        "team_caller",
+      ]),
+    ).toBe("saw [REDACTED] and [REDACTED]");
+  });
+
   it("redacts BYOK keys, provider prefixes, and Bearer headers across Sentry events", () => {
     const customWorkspace = "ws_sensitive_alpha";
     const event = {
