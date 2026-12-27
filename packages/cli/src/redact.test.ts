@@ -13,6 +13,8 @@ describe("cli redaction parity", () => {
       "boxd=bxd_abcdef",
       "luxor=lx_abcdefghijklmnopqrst",
       "tk=tk_abcdefghijklmnopqrst",
+      "modalId=ak-0123456789abcdef",
+      "modalSec=as-fedcba9876543210",
     ].join(" ");
     const scrubbed = redactSensitiveText(text);
     expect(scrubbed).toContain("Bearer [REDACTED]");
@@ -25,36 +27,49 @@ describe("cli redaction parity", () => {
       "bxd_",
       "lx_",
       "tk_",
+      "ak-",
+      "as-",
     ]) {
       expect(scrubbed).not.toContain(prefix);
     }
     expect(scrubbed).toContain("[REDACTED]");
+    expect(redactSensitiveText("ak-short and as-tiny")).toBe(
+      "ak-short and as-tiny",
+    );
   });
 
   it("does not treat bl_preview_token as a bare key prefix and redacts preview params, headers, and hosts", () => {
     const text =
-      "https://3000-abcdefghijk.daytonaproxy01.net/?bl_preview_token=tok_123456&_token=secret999 " +
+      "https://3000-abcdefghijk.daytonaproxy01.net/?bl_preview_token=tok_123456&_modal_connect_token=modal_tok_789&_token=secret999 " +
       "x-daytona-preview-token: header-token-xyz " +
+      "x-kubik-modal-token-id: raw-modal-id " +
+      "x-kubik-modal-token-secret=raw-modal-sec " +
       "https://3000-zzzzzzzzzz.instabox.tech/x";
     const scrubbed = redactSensitiveText(text);
     expect(scrubbed).not.toContain("tok_123456");
+    expect(scrubbed).not.toContain("modal_tok_789");
+    expect(scrubbed).not.toContain("raw-modal-id");
+    expect(scrubbed).not.toContain("raw-modal-sec");
     expect(scrubbed).not.toContain("secret999");
     expect(scrubbed).not.toContain("header-token-xyz");
     expect(scrubbed).not.toContain("abcdefghijk");
     expect(scrubbed).not.toContain("zzzzzzzzzz");
     expect(scrubbed).toContain("bl_preview_token=[REDACTED]");
+    expect(scrubbed).toContain("_modal_connect_token=[REDACTED]");
     expect(scrubbed).toContain("_token=[REDACTED]");
     expect(scrubbed).toContain("x-daytona-preview-token: [REDACTED]");
+    expect(scrubbed).toContain("x-kubik-modal-token-id: [REDACTED]");
+    expect(scrubbed).toContain("x-kubik-modal-token-secret=[REDACTED]");
     expect(scrubbed).toContain("3000-[REDACTED].daytonaproxy01.net");
     expect(scrubbed).toContain("3000-[REDACTED].instabox.tech");
   });
 
   it("redacts sensitive JSON fields and URL/query parameters", () => {
     const input =
-      '{"apiKey":"my-secret-key","nested":{"ownerSecret":"own-secret"}} api_key=abc123&token=xyz789';
+      '{"apiKey":"my-secret-key","modalTokenId":"plain-id","modalTokenSecret":"plain-sec","modalEnvironment":"prod","nested":{"ownerSecret":"own-secret"}} api_key=abc123&token=xyz789';
     const scrubbed = redactSensitiveText(input);
     expect(scrubbed).toBe(
-      '{"apiKey":"[REDACTED]","nested":{"ownerSecret":"[REDACTED]"}} api_key=[REDACTED]&token=[REDACTED]',
+      '{"apiKey":"[REDACTED]","modalTokenId":"[REDACTED]","modalTokenSecret":"[REDACTED]","modalEnvironment":"[REDACTED]","nested":{"ownerSecret":"[REDACTED]"}} api_key=[REDACTED]&token=[REDACTED]',
     );
   });
 
@@ -73,6 +88,10 @@ describe("cli redaction parity", () => {
       apiKey: "top-secret",
       daytonaApiKey: "dtn_abc12345",
       blaxelWorkspace: "my-workspace",
+      modalTokenId: "plain-modal-id",
+      modalTokenSecret: "plain-modal-secret",
+      modalEnvironment: "staging",
+      _modal_connect_token: "modal-connect-tok",
       token: null,
       secret: "",
       nested: [
@@ -88,6 +107,10 @@ describe("cli redaction parity", () => {
       apiKey: "[REDACTED]",
       daytonaApiKey: "[REDACTED]",
       blaxelWorkspace: "[REDACTED]",
+      modalTokenId: "[REDACTED]",
+      modalTokenSecret: "[REDACTED]",
+      modalEnvironment: "[REDACTED]",
+      _modal_connect_token: "[REDACTED]",
       token: null,
       secret: "",
       nested: [

@@ -18,6 +18,7 @@ const OPTIONAL_PEERS = [
   "@insforge/instabox-sdk",
   "@boxd-sh/sdk",
   "@luxorai/sandbox",
+  "modal",
 ];
 
 /** Provider credential env vars the CLI reads in Standalone mode. */
@@ -30,6 +31,9 @@ const PROVIDER_CREDENTIAL_ENV_KEYS = [
   "BOXD_API_KEY",
   "BOXD_REGION",
   "LUXOR_API_KEY",
+  "MODAL_TOKEN_ID",
+  "MODAL_TOKEN_SECRET",
+  "MODAL_ENVIRONMENT",
   "KUBIK_DOCKER_ENABLED",
   "DOCKER_HOST",
   "KUBIK_DOCKER_IMAGE",

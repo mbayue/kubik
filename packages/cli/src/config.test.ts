@@ -119,11 +119,30 @@ describe("resolveCliConfig", () => {
         BL_WORKSPACE: "my-ws",
       }).mode,
     ).toBe("standalone");
+    expect(
+      resolveCliConfig({
+        MODAL_TOKEN_ID: "ak-standaloneTokenId12345",
+        MODAL_TOKEN_SECRET: "as-standaloneSecret123456",
+        MODAL_ENVIRONMENT: "staging",
+      }).mode,
+    ).toBe("standalone");
 
     // BL_API_KEY without BL_WORKSPACE is not a complete Standalone credential.
     await expect(
       Promise.resolve().then(() =>
         resolveCliConfig({ BL_API_KEY: "bl_standalone_1" }),
+      ),
+    ).rejects.toMatchObject({ name: "CliError", code: "no_credentials" });
+
+    // Partial Modal token pairs are not complete Standalone credentials.
+    await expect(
+      Promise.resolve().then(() =>
+        resolveCliConfig({ MODAL_TOKEN_ID: "ak-standaloneTokenId12345" }),
+      ),
+    ).rejects.toMatchObject({ name: "CliError", code: "no_credentials" });
+    await expect(
+      Promise.resolve().then(() =>
+        resolveCliConfig({ MODAL_TOKEN_SECRET: "as-standaloneSecret123456" }),
       ),
     ).rejects.toMatchObject({ name: "CliError", code: "no_credentials" });
   });
@@ -253,11 +272,20 @@ describe("resolveCliConfig", () => {
     const ambientOptIn = resolveCliConfig({
       KUBIK_API_KEY: "kbk_remote_123",
       DAYTONA_API_KEY: "dtn_ambient_secret_1",
+      MODAL_TOKEN_ID: "ak-ambientModalId123456",
+      MODAL_TOKEN_SECRET: "as-ambientModalSecret1234",
+      MODAL_ENVIRONMENT: "dev",
       KUBIK_REMOTE_BYOK: "true",
     });
     expect(ambientOptIn.remoteByok).toEqual({
       daytonaApiKey: "dtn_ambient_secret_1",
+      modalTokenId: "ak-ambientModalId123456",
+      modalTokenSecret: "as-ambientModalSecret1234",
+      modalEnvironment: "dev",
     });
+    expect(ambientOptIn.knownSecrets).toContain("ak-ambientModalId123456");
+    expect(ambientOptIn.knownSecrets).toContain("as-ambientModalSecret1234");
+    expect(ambientOptIn.knownSecrets).not.toContain("dev");
 
     expect(
       REMOTE_BYOK_ENV_VARS.every((key) => key.startsWith("KUBIK_BYOK_")),
@@ -274,6 +302,23 @@ describe("resolveCliConfig", () => {
       {
         KUBIK_API_KEY: "kbk_1",
         KUBIK_BYOK_BOXD_REGION: "us-east-1",
+      },
+      {
+        KUBIK_API_KEY: "kbk_1",
+        KUBIK_BYOK_MODAL_TOKEN_ID: "ak-onlyTokenId12345678",
+      },
+      {
+        KUBIK_API_KEY: "kbk_1",
+        KUBIK_BYOK_MODAL_TOKEN_SECRET: "as-onlySecret123456789",
+      },
+      {
+        KUBIK_API_KEY: "kbk_1",
+        KUBIK_BYOK_MODAL_ENVIRONMENT: "staging",
+      },
+      {
+        KUBIK_API_KEY: "kbk_1",
+        KUBIK_BYOK_MODAL_TOKEN_ID: "ak-onlyTokenId12345678",
+        KUBIK_BYOK_MODAL_ENVIRONMENT: "staging",
       },
       { KUBIK_API_KEY: "kbk_1", KUBIK_REMOTE_BYOK: "maybe" },
     ];
@@ -322,6 +367,8 @@ describe("resolveCliConfig", () => {
       KUBIK_API_KEY: "kbk_custom_secret_999",
       DAYTONA_API_KEY: "dtn_custom_secret_888",
       KUBIK_BYOK_LUXOR_API_KEY: "luxor-custom-secret-777",
+      KUBIK_BYOK_MODAL_TOKEN_ID: "ak-customModalId123456",
+      KUBIK_BYOK_MODAL_TOKEN_SECRET: "as-customModalSec12345",
     };
     const config = resolveCliConfig(env);
     expect(config.knownSecrets).toEqual(

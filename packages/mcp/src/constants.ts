@@ -31,6 +31,7 @@ export const PROVIDER_IDS = [
   "instabox",
   "boxd",
   "luxor",
+  "modal",
   "docker",
 ] as const;
 

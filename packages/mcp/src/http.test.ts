@@ -375,6 +375,39 @@ describe("kubik-mcp Streamable HTTP transport", () => {
         { luxorApiKey: "lx_caller_explicit_456" },
       ]);
 
+      const modalByokRes = await rawHttpPost(
+        srv.port,
+        {
+          Host: "mcp.example.com",
+          Authorization: "Bearer kbk_external_tenant",
+          "X-Kubik-Modal-Token-Id": "ak-callerExplicitId1234",
+          "X-Kubik-Modal-Token-Secret": "as-callerExplicitSec1234",
+          "X-Kubik-Modal-Environment": "staging",
+        },
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 22,
+          method: "tools/call",
+          params: {
+            name: "kubik_create_session",
+            arguments: { provider: "modal", response_format: "json" },
+          },
+        }),
+      );
+      expect(modalByokRes.status).toBe(200);
+      expect(modalByokRes.body).not.toContain("ak-callerExplicitId1234");
+      expect(modalByokRes.body).not.toContain("as-callerExplicitSec1234");
+      expect(seenByok).toEqual([
+        undefined,
+        { daytonaApiKey: "dtn_caller_explicit_123" },
+        { luxorApiKey: "lx_caller_explicit_456" },
+        {
+          modalTokenId: "ak-callerExplicitId1234",
+          modalTokenSecret: "as-callerExplicitSec1234",
+          modalEnvironment: "staging",
+        },
+      ]);
+
       // Escaped 1 MiB UTF-8 payload (>2 MiB JSON body) accepted under 6mb jsonLimit
       const oneMibNewlines = "\n".repeat(MAX_INLINE_FILE_WRITE_BYTES);
       const writeRes = await rawHttpPost(

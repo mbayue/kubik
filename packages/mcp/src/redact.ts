@@ -1,17 +1,17 @@
 const SENSITIVE_FIELD_PATTERN =
-  /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken|bl_preview_token|_token|x-[a-z0-9-]*-preview-token)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi;
+  /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi;
 
 const SENSITIVE_KEY_PATTERN =
-  /^(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken|bl_preview_token|_token|x-[a-z0-9-]*-preview-token)$/i;
+  /^(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)$/i;
 
 const SENSITIVE_PARAM_PATTERN =
   /((?:api[-_]?key|token|secret|authorization|ownerSecret)=)([^&\s"']+)/gi;
 
 const PREVIEW_TOKEN_HEADER_PATTERN =
-  /(x-[a-z0-9-]*-preview-token\s*[:=]\s*)([^\s,;"'}]+)/gi;
+  /((?:x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)\s*[:=]\s*)([^\s,;"'}]+)/gi;
 
 const PREVIEW_TOKEN_PARAM_PATTERN =
-  /((?:bl_preview_token|_token)=)([^&#\s"']+)/gi;
+  /((?:bl_preview_token|_modal_connect_token|_token)=)([^&#\s"']+)/gi;
 
 const PREVIEW_HOST_PATTERN =
   /(\b\d+-)[A-Za-z0-9_-]{8,}(\.(?:daytonaproxy\d+\.net|instabox\.tech)\b)/gi;

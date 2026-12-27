@@ -155,6 +155,59 @@ describe("kubik-mcp config & redaction", () => {
     expect(remoteByok.remoteByok).toEqual({ luxorApiKey: "lx_remote_byok" });
   });
 
+  it("parses modal in KUBIK_ROUTING_CHAIN and resolves Modal Standalone and Remote BYOK config", () => {
+    const modalChain = resolveMcpConfig({
+      KUBIK_MODE: "standalone",
+      KUBIK_ROUTING_CHAIN: "modal,daytona",
+    });
+    expect(modalChain.standalonePolicy).toEqual({
+      chain: ["modal", "daytona"],
+    });
+
+    const standalone = resolveMcpConfig({
+      MODAL_TOKEN_ID: "ak-standaloneTokenId12345",
+      MODAL_TOKEN_SECRET: "as-standaloneSecret123456",
+      MODAL_ENVIRONMENT: "staging",
+    });
+    expect(standalone.mode).toBe("standalone");
+    expect(standalone.providerEnv).toEqual({
+      MODAL_TOKEN_ID: "ak-standaloneTokenId12345",
+      MODAL_TOKEN_SECRET: "as-standaloneSecret123456",
+      MODAL_ENVIRONMENT: "staging",
+    });
+    expect(standalone.knownSecrets).toContain("ak-standaloneTokenId12345");
+    expect(standalone.knownSecrets).toContain("as-standaloneSecret123456");
+    expect(standalone.knownSecrets).not.toContain("staging");
+
+    const remoteByok = resolveMcpConfig({
+      KUBIK_API_KEY: "kbk_demo_modal",
+      KUBIK_BYOK_MODAL_TOKEN_ID: "ak-remoteByokTokenId1234",
+      KUBIK_BYOK_MODAL_TOKEN_SECRET: "as-remoteByokSecret123456",
+      KUBIK_BYOK_MODAL_ENVIRONMENT: "prod",
+    });
+    expect(remoteByok.remoteByok).toEqual({
+      modalTokenId: "ak-remoteByokTokenId1234",
+      modalTokenSecret: "as-remoteByokSecret123456",
+      modalEnvironment: "prod",
+    });
+    expect(remoteByok.knownSecrets).toContain("ak-remoteByokTokenId1234");
+    expect(remoteByok.knownSecrets).toContain("as-remoteByokSecret123456");
+    expect(remoteByok.knownSecrets).not.toContain("prod");
+
+    const remoteAmbient = resolveMcpConfig({
+      KUBIK_API_KEY: "kbk_demo_modal_ambient",
+      KUBIK_REMOTE_BYOK: "true",
+      MODAL_TOKEN_ID: "ak-ambientTokenId123456",
+      MODAL_TOKEN_SECRET: "as-ambientSecret1234567",
+      MODAL_ENVIRONMENT: "dev",
+    });
+    expect(remoteAmbient.remoteByok).toEqual({
+      modalTokenId: "ak-ambientTokenId123456",
+      modalTokenSecret: "as-ambientSecret1234567",
+      modalEnvironment: "dev",
+    });
+  });
+
   it("isolates ambient provider keys from Remote BYOK unless KUBIK_REMOTE_BYOK=true or KUBIK_BYOK_* is set", () => {
     const remoteAmbientIgnored = resolveMcpConfig({
       KUBIK_API_KEY: "kbk_op_1",
@@ -267,6 +320,35 @@ describe("kubik-mcp config & redaction", () => {
     ).toThrow(/Incomplete Boxd Remote BYOK/);
 
     expect(() =>
+      resolveMcpConfig({
+        KUBIK_API_KEY: "kbk_1",
+        KUBIK_BYOK_MODAL_TOKEN_ID: "ak-onlyTokenId12345678",
+      }),
+    ).toThrow(/Incomplete Modal Remote BYOK/);
+
+    expect(() =>
+      resolveMcpConfig({
+        KUBIK_API_KEY: "kbk_1",
+        KUBIK_BYOK_MODAL_TOKEN_SECRET: "as-onlySecret123456789",
+      }),
+    ).toThrow(/Incomplete Modal Remote BYOK/);
+
+    expect(() =>
+      resolveMcpConfig({
+        KUBIK_API_KEY: "kbk_1",
+        KUBIK_BYOK_MODAL_ENVIRONMENT: "staging",
+      }),
+    ).toThrow(/Incomplete Modal Remote BYOK/);
+
+    expect(() =>
+      resolveMcpConfig({
+        KUBIK_API_KEY: "kbk_1",
+        KUBIK_BYOK_MODAL_TOKEN_ID: "ak-onlyTokenId12345678",
+        KUBIK_BYOK_MODAL_ENVIRONMENT: "staging",
+      }),
+    ).toThrow(/Incomplete Modal Remote BYOK/);
+
+    expect(() =>
       resolveMcpConfig({ KUBIK_ROUTING_CHAIN: "daytona,unknown_provider" }),
     ).toThrow(/Invalid Provider/);
   });
@@ -338,9 +420,36 @@ describe("kubik-mcp config & redaction", () => {
     expect(scrubbed).toContain('"_token":"[REDACTED]"');
     expect(scrubbed).toContain('"x-blaxel-preview-token":"[REDACTED]"');
 
+    const modalRaw =
+      'ak-0123456789abcdef as-fedcba9876543210 https://modal.example/?_modal_connect_token=connect_tok_xyz X-Kubik-Modal-Token-Id: plain-id-no-prefix X-Kubik-Modal-Token-Secret=plain-sec-no-prefix {"modalTokenId":"raw-modal-id","modalTokenSecret":"raw-modal-sec","modalEnvironment":"modal-env"}';
+    const modalScrubbed = redactSensitiveText(modalRaw);
+    expect(modalScrubbed).not.toContain("ak-0123456789abcdef");
+    expect(modalScrubbed).not.toContain("as-fedcba9876543210");
+    expect(modalScrubbed).not.toContain("connect_tok_xyz");
+    expect(modalScrubbed).not.toContain("plain-id-no-prefix");
+    expect(modalScrubbed).not.toContain("plain-sec-no-prefix");
+    expect(modalScrubbed).not.toContain("raw-modal-id");
+    expect(modalScrubbed).not.toContain("raw-modal-sec");
+    expect(modalScrubbed).not.toContain("modal-env");
+    expect(modalScrubbed).toContain("_modal_connect_token=[REDACTED]");
+    expect(modalScrubbed).toContain("X-Kubik-Modal-Token-Id: [REDACTED]");
+    expect(modalScrubbed).toContain("X-Kubik-Modal-Token-Secret=[REDACTED]");
+    expect(modalScrubbed).toContain('"modalTokenId":"[REDACTED]"');
+    expect(modalScrubbed).toContain('"modalTokenSecret":"[REDACTED]"');
+    expect(modalScrubbed).toContain('"modalEnvironment":"[REDACTED]"');
+    expect(redactSensitiveText("ak-short and as-tiny")).toBe(
+      "ak-short and as-tiny",
+    );
+
     const deep = redactDeep({
       "X-Daytona-Preview-Token": "record_secret_1",
       "X-Blaxel-Preview-Token": "record_secret_2",
+      "X-Kubik-Modal-Token-Id": "modal_header_id",
+      "X-Kubik-Modal-Token-Secret": "modal_header_secret",
+      modalTokenId: "plain_modal_id",
+      modalTokenSecret: "plain_modal_secret",
+      modalEnvironment: "staging",
+      _modal_connect_token: "modal_connect_secret",
       bl_preview_token: "record_secret_3",
       _token: "record_secret_4",
       safe: "visible",
@@ -349,6 +458,12 @@ describe("kubik-mcp config & redaction", () => {
     expect(deep).toEqual({
       "X-Daytona-Preview-Token": "[REDACTED]",
       "X-Blaxel-Preview-Token": "[REDACTED]",
+      "X-Kubik-Modal-Token-Id": "[REDACTED]",
+      "X-Kubik-Modal-Token-Secret": "[REDACTED]",
+      modalTokenId: "[REDACTED]",
+      modalTokenSecret: "[REDACTED]",
+      modalEnvironment: "[REDACTED]",
+      _modal_connect_token: "[REDACTED]",
       bl_preview_token: "[REDACTED]",
       _token: "[REDACTED]",
       safe: "visible",
