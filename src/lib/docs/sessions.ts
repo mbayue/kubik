@@ -27,7 +27,7 @@ export function getSessionsDocPage(_base: string): DocPage {
               },
               {
                 label: "Custom Image",
-                text: "sessions.create() accepts an optional image: a public OCI reference pinned to an explicit tag other than latest, or to an @sha256 digest. Remote Custom Images need a sessions-scoped API key or cloud BYOK credentials. Demo Sessions cannot use them. Daytona, Boxd and opt-in Docker have image kind oci. Docker Sessions run in containers sharing the host kernel without VM isolation. Like size, the image is fixed for the Session's whole life and returned on the Session. If no Provider takes images, create fails with 422 image_unsupported.",
+                text: "sessions.create() accepts an optional image: a public OCI reference pinned to an explicit tag other than latest, or to an @sha256 digest. Remote Custom Images need a sessions-scoped API key or cloud BYOK credentials. Demo Sessions cannot use them. Daytona, Boxd, Modal, Fly.io Sprites and opt-in Docker have image kind oci. Docker Sessions run in containers sharing the host kernel without VM isolation. Like size, the image is fixed for the Session's whole life and returned on the Session. If no Provider takes images, create fails with 422 image_unsupported.",
               },
               {
                 label: "Create deadline",
@@ -123,7 +123,7 @@ export function getSessionsDocPage(_base: string): DocPage {
           },
           {
             kind: "paragraph",
-            text: "Auto returns signed access on Daytona, Blaxel and InstaBox, and public access on Luxor and Boxd. Anyone with a signed link can use it while valid. Public links require no token. Explicit signed access fails with 422 preview_unsupported on public-only Providers. Explicit public access on Daytona makes the whole sandbox public.",
+            text: "Auto returns signed access on Daytona, Blaxel, InstaBox and Modal, and public access on Luxor, Boxd, Vercel Sandbox and Fly.io Sprites. Anyone with a signed link can use it while valid. Public links require no token. Explicit signed access fails with 422 preview_unsupported on public-only Providers. Explicit public access on Daytona makes the whole sandbox public.",
           },
           {
             kind: "paragraph",

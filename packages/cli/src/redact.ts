@@ -11,7 +11,7 @@ const PREVIEW_TOKEN_HEADER_PATTERN =
   /((?:x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)\s*[:=]\s*)([^\s,;"'}]+)/gi;
 
 const VERCEL_CREDENTIAL_HEADER_PATTERN =
-  /((?:x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id)\s*[:=]\s*)([^\s,;"}]+)/gi;
+  /((?:x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id)\s*[:=]\s*)([^\s,;"'}]+)/gi;
 
 const SPRITES_CREDENTIAL_HEADER_PATTERN =
   /((?:x-kubik-sprites-key)\s*[:=]\s*)([^\s,;"'}]+)/gi;

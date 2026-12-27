@@ -1,6 +1,6 @@
 # Kubik
 
-> Hosted Kubik routes commands to Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal and Vercel Sandbox. Standalone and self-hosted users can opt in to Docker for trusted workloads. Local containers share the host kernel and lack VM isolation.
+> Hosted Kubik routes commands to Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox and Fly.io Sprites. Standalone and self-hosted users can opt in to Docker for trusted workloads. Local containers share the host kernel and lack VM isolation.
 
 Use Plan (`POST /v1/plan`, `kubik.plan()`, `kubik_plan`) to check whether a Run, Race or Session can be placed before creating it, and `require` to route only to Providers with the capabilities you need.
 

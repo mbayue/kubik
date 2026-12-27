@@ -648,7 +648,8 @@ describe("repoGuardrails", () => {
      * The BYOK header contract one Provider exposes over HTTP. Single-key
      * Providers accept `x-kubik-<id>-key`; modal authenticates with a
      * two-header token pair plus an optional, non-secret environment header;
-     * vercel authenticates with a token plus required team and project IDs.
+     * vercel authenticates with a token plus required team and project IDs;
+     * sprites takes one Fly.io Sprites organization token under `spritesToken`.
      */
     const byokHeaderContract = (
       id: string,
@@ -689,13 +690,21 @@ describe("repoGuardrails", () => {
                 secret: false,
               },
             ]
-          : [
-              {
-                field: `${id}ApiKey`,
-                header: `x-kubik-${id}-key`,
-                secret: true,
-              },
-            ];
+          : id === "sprites"
+            ? [
+                {
+                  field: "spritesToken",
+                  header: "x-kubik-sprites-key",
+                  secret: true,
+                },
+              ]
+            : [
+                {
+                  field: `${id}ApiKey`,
+                  header: `x-kubik-${id}-key`,
+                  secret: true,
+                },
+              ];
 
     const httpSource = readRepoFile("convex/http.ts");
     const headerMapSources = [
@@ -824,8 +833,14 @@ describe("repoGuardrails", () => {
       String.raw`/((?:bl_preview_token|_modal_connect_token|_token)=)([^&#\s"']+)/gi`,
       String.raw`/((?:x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)\s*[:=]\s*)([^\s,;"'}]+)/gi`,
       String.raw`/((?:x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id)\s*[:=]\s*)([^\s,;"'}]+)/gi`,
+      // Fly.io Sprites: the single BYOK header, the `FlyV1` scheme and the
+      // length-guarded `fm2_` macaroon prefix.
+      String.raw`/((?:x-kubik-sprites-key)\s*[:=]\s*)([^\s,;"'}]+)/gi`,
+      String.raw`/FlyV1\s+\S+/gi`,
+      String.raw`fm2_[A-Za-z0-9+\u002f=_-]{20,}`,
       String.raw`/(\b\d+-)[A-Za-z0-9_-]{8,}(\.(?:daytonaproxy\d+\.net|instabox\.tech)\b)/gi`,
       "x-kubik-modal-token-id|x-kubik-modal-token-secret|x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id",
+      "spritesToken",
     ];
 
     for (const relPath of sources) {
@@ -1125,6 +1140,21 @@ describe("repoGuardrails", () => {
           header.toLowerCase(),
         );
       }
+      // Fly.io Sprites is a single-header Provider on the standard convention.
+      expect(CLOUD_PROVIDERS.map((provider) => provider.id)).toContain(
+        "sprites",
+      );
+      expect(providerByokHeaderNames("sprites")).toEqual([
+        "X-Kubik-Sprites-Key",
+      ]);
+      expect(
+        JSON.stringify(doc.components.schemas.ProviderId),
+        "ProviderId enum must list sprites",
+      ).toContain('"sprites"');
+      expect(
+        readRepoFile("convex/http.ts").toLowerCase(),
+        "convex/http.ts CORS must allow X-Kubik-Sprites-Key",
+      ).toContain("x-kubik-sprites-key");
     });
 
     it("describes command starts, nullable Providers, Plan reasons and throttling accurately in OpenAPI", () => {
