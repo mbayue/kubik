@@ -21,7 +21,7 @@ In **Remote mode**, no extra packages are needed, and browser or edge workers ca
 npm install @daytonaio/sdk @blaxel/core @insforge/instabox-sdk @boxd-sh/sdk @luxorai/sandbox modal
 ```
 
-`@luxorai/sandbox` and `modal` require Node 22+ or Bun.
+`@luxorai/sandbox` and the optional peer `modal@^0.12.1` require Node 22+ or Bun.
 
 ### Package Entrypoints
 

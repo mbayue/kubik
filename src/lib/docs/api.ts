@@ -98,7 +98,7 @@ export function getApiDocPage(base: string): DocPage {
                 summary:
                   "Plan where a Run, Race or Session would be placed without creating anything. Always returns HTTP 200 with { ok, reason, message, kind, strategy, placement, fallbacks, estimatedCostUsd, quickFallbackMs, walk }, even when nothing can be placed.",
                 notes:
-                  "Body: { kind? (run, race or session), provider?, providers? (race), policy?, size?, require?, image? (session), ttlSeconds? (session), expectedSeconds? } · BYOK headers (X-Kubik-<Id>-Key) apply only when kind is session · Malformed input returns 400 bad_request",
+                  "Body: { kind? (run, race or session), provider?, providers? (race), policy?, size?, require?, image? (session), ttlSeconds? (session), expectedSeconds? } · BYOK headers (X-Kubik-<Id>-Key, or X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret for modal) apply only when kind is session · Malformed input returns 400 bad_request",
               },
               {
                 method: "POST",
@@ -151,7 +151,7 @@ export function getApiDocPage(base: string): DocPage {
           },
           {
             kind: "paragraph",
-            text: "POST /v1/sessions also accepts an optional image: a pinned public OCI reference with an explicit tag other than latest, or an @sha256 digest (at most 512 characters). It needs a sessions-scoped key or BYOK headers, and only Providers with image kind oci (Daytona, Boxd and opt-in self-hosted Docker) can serve it. A malformed or unpinned image returns 400 bad_request; if no configured Provider takes images, or the pinned Provider does not, the request returns 422 image_unsupported with details: { image, providers } listing the oci Providers. Size and image filters combine. Reusing an Idempotency-Key with a different image returns 409 idempotency_conflict. The Session response includes image.",
+            text: "POST /v1/sessions also accepts an optional image: a pinned public OCI reference with an explicit tag other than latest, or an @sha256 digest (at most 512 characters). It needs a sessions-scoped key or BYOK headers, and only Providers with image kind oci (Daytona, Boxd, Modal and opt-in self-hosted Docker) can serve it. A malformed or unpinned image returns 400 bad_request; if no configured Provider takes images, or the pinned Provider does not, the request returns 422 image_unsupported with details: { image, providers } listing the oci Providers. Size and image filters combine. Reusing an Idempotency-Key with a different image returns 409 idempotency_conflict. The Session response includes image.",
           },
           {
             kind: "paragraph",
@@ -204,7 +204,7 @@ export function getApiDocPage(base: string): DocPage {
                 summary:
                   "Return 200 with { url, expiresAt, access, port } for a listening port on a ready Session. Requires the owning API key and matching BYOK headers for BYOK Sessions. Sends Cache-Control: no-store.",
                 notes:
-                  "Body: { port, access?, ttlSeconds? }. Port must be an integer from 1 to 65535. Auto prefers signed access and uses public access on Luxor and Boxd. Explicit signed access fails with 422 preview_unsupported when unavailable. The limit is 20 preview requests per minute per API key. HTTP 429 rate_limited includes details.retryAfterMs.",
+                  "Body: { port, access?, ttlSeconds? }. Port must be an integer from 1 to 65535. Auto prefers signed access and uses public access on Luxor and Boxd. Modal serves signed connect tokens on any port and rejects explicit public access with 422 preview_unsupported. Explicit signed access fails with 422 preview_unsupported when unavailable. The limit is 20 preview requests per minute per API key. HTTP 429 rate_limited includes details.retryAfterMs.",
               },
               {
                 method: "POST",
@@ -316,7 +316,7 @@ export function getApiDocPage(base: string): DocPage {
               ],
               [
                 "/openapi.json",
-                "OpenAPI 3.1 description of all 23 /v1/* routes, including Plan and Session Preview URLs, Bearer auth, the X-Kubik-<Id>-Key BYOK headers and Idempotency-Key",
+                "OpenAPI 3.1 description of all 23 /v1/* routes, including Plan and Session Preview URLs, Bearer auth, the X-Kubik-* BYOK headers and Idempotency-Key",
               ],
             ],
           },

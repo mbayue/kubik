@@ -2,6 +2,16 @@
 
 All notable changes to `@kubik-dev/mcp` (`kubik-mcp-server`) are documented in this file.
 
+## Unreleased
+
+### Added
+
+- **Modal Provider:** `modal` joins the provider id union, prompts, provider tools and the default Standalone chain (before Docker). Standalone mode loads the optional `modal` peer SDK (Node 22+ or Bun) with `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET` and optional `MODAL_ENVIRONMENT`. Remote BYOK adds `KUBIK_BYOK_MODAL_TOKEN_ID`, `KUBIK_BYOK_MODAL_TOKEN_SECRET` and `KUBIK_BYOK_MODAL_ENVIRONMENT`, forwarded as the `X-Kubik-Modal-Token-Id` + `X-Kubik-Modal-Token-Secret` headers with optional `X-Kubik-Modal-Environment`.
+
+### Changed
+
+- **Redaction:** Modal token headers, `ak-`/`as-` token pairs and `_modal_connect_token` preview values are scrubbed from tool output, Resources, progress notifications and error logs.
+
 ## 0.6.0 - 2026-12-27
 
 ### Added

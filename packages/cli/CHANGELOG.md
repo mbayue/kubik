@@ -2,6 +2,16 @@
 
 All notable changes to `@kubik-dev/cli` (`kubik`) are documented in this file.
 
+## Unreleased
+
+### Added
+
+- **Modal Provider:** `modal` is accepted by `--provider` and `--providers` and joins the default Standalone chain (before Docker). Standalone mode recognizes `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET` (with optional `MODAL_ENVIRONMENT`) through the optional `modal` peer SDK (Node 22+ or Bun). Remote BYOK adds `KUBIK_BYOK_MODAL_TOKEN_ID` + `KUBIK_BYOK_MODAL_TOKEN_SECRET` (both required together) with optional `KUBIK_BYOK_MODAL_ENVIRONMENT`.
+
+### Changed
+
+- **Redaction:** error envelopes redact Modal `ak-`/`as-` token pairs and `X-Kubik-Modal-Token-Id`/`X-Kubik-Modal-Token-Secret` header values.
+
 ## 0.3.0 - 2026-12-27
 
 ### Added

@@ -45,6 +45,9 @@ async function main() {
         boxdApiKey: process.env.BOXD_API_KEY,
         boxdRegion: process.env.BOXD_REGION,
         luxorApiKey: process.env.LUXOR_API_KEY,
+        modalTokenId: process.env.MODAL_TOKEN_ID,
+        modalTokenSecret: process.env.MODAL_TOKEN_SECRET,
+        modalEnvironment: process.env.MODAL_ENVIRONMENT,
       },
     }),
   );
