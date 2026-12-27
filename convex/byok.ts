@@ -12,6 +12,7 @@ import {
   routingStrategyValidator,
   runtimeValidator,
   sandboxSizeValidator,
+  validateModalByokPair,
 } from "./validators";
 
 export { redactByokSecrets } from "./providers/executor";
@@ -34,10 +35,14 @@ export const executeRunWithByok = action({
       boxdApiKey: v.optional(v.string()),
       boxdRegion: v.optional(v.string()),
       luxorApiKey: v.optional(v.string()),
+      modalTokenId: v.optional(v.string()),
+      modalTokenSecret: v.optional(v.string()),
+      modalEnvironment: v.optional(v.string()),
     }),
   },
   returns: v.id("runs"),
   handler: async (ctx, args): Promise<Id<"runs">> => {
+    validateModalByokPair(args.credentials);
     const credentials: ProviderCredentials = {
       daytonaApiKey: args.credentials.daytonaApiKey?.trim() || undefined,
       blaxelApiKey: args.credentials.blaxelApiKey?.trim() || undefined,
@@ -46,6 +51,9 @@ export const executeRunWithByok = action({
       boxdApiKey: args.credentials.boxdApiKey?.trim() || undefined,
       boxdRegion: args.credentials.boxdRegion?.trim() || undefined,
       luxorApiKey: args.credentials.luxorApiKey?.trim() || undefined,
+      modalTokenId: args.credentials.modalTokenId?.trim() || undefined,
+      modalTokenSecret: args.credentials.modalTokenSecret?.trim() || undefined,
+      modalEnvironment: args.credentials.modalEnvironment?.trim() || undefined,
       byokOnly: true,
     };
 
@@ -65,12 +73,15 @@ export const executeRunWithByok = action({
     if (credentials.luxorApiKey) {
       byokProviders.push("luxor");
     }
+    if (credentials.modalTokenId && credentials.modalTokenSecret) {
+      byokProviders.push("modal");
+    }
 
     if (byokProviders.length === 0) {
       throw new ConvexError({
         code: "bad_request",
         message:
-          "Provide Daytona, Blaxel, InstaBox, Boxd, or Luxor credentials to run in BYOK mode.",
+          "Provide credentials for a supported Provider to run in BYOK mode.",
       });
     }
 

@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 
 export const providerIdValidator = v.union(
   v.literal("daytona"),
@@ -6,6 +6,7 @@ export const providerIdValidator = v.union(
   v.literal("instabox"),
   v.literal("boxd"),
   v.literal("luxor"),
+  v.literal("modal"),
   v.literal("docker"),
 );
 
@@ -186,8 +187,31 @@ export const providerCredentialsArgValidator = v.object({
   boxdApiKey: v.optional(v.string()),
   boxdRegion: v.optional(v.string()),
   luxorApiKey: v.optional(v.string()),
+  modalTokenId: v.optional(v.string()),
+  modalTokenSecret: v.optional(v.string()),
+  modalEnvironment: v.optional(v.string()),
   byokOnly: v.optional(v.boolean()),
 });
+
+export function validateModalByokPair(credentials: {
+  modalTokenId?: string;
+  modalTokenSecret?: string;
+  modalEnvironment?: string;
+}): void {
+  const { modalTokenId, modalTokenSecret, modalEnvironment } = credentials;
+  if (
+    (modalTokenId !== undefined ||
+      modalTokenSecret !== undefined ||
+      modalEnvironment !== undefined) &&
+    (!modalTokenId?.trim() || !modalTokenSecret?.trim())
+  ) {
+    throw new ConvexError({
+      code: "bad_request",
+      message:
+        "Modal BYOK requires both a non-empty token ID and token secret.",
+    });
+  }
+}
 
 /**
  * In-memory `env`/`secrets` record for Node action arguments ONLY (ADR-0012).

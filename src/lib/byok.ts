@@ -1,7 +1,7 @@
 const SESSION_BYOK_STORAGE_KEY = "kubik.byok.v1";
 
 export type ByokProviderId =
-  "daytona" | "blaxel" | "instabox" | "boxd" | "luxor";
+  "daytona" | "blaxel" | "instabox" | "boxd" | "luxor" | "modal";
 
 export interface SessionByokCredentials {
   daytonaApiKey?: string;
@@ -11,6 +11,9 @@ export interface SessionByokCredentials {
   boxdApiKey?: string;
   boxdRegion?: string;
   luxorApiKey?: string;
+  modalTokenId?: string;
+  modalTokenSecret?: string;
+  modalEnvironment?: string;
 }
 
 function normalizeCredentials(
@@ -23,6 +26,8 @@ function normalizeCredentials(
   const boxdApiKey = creds.boxdApiKey?.trim();
   const boxdRegion = creds.boxdRegion?.trim();
   const luxorApiKey = creds.luxorApiKey?.trim();
+  const modalTokenId = creds.modalTokenId?.trim();
+  const modalTokenSecret = creds.modalTokenSecret?.trim();
 
   const normalized: SessionByokCredentials = {};
   if (daytonaApiKey) {
@@ -46,6 +51,12 @@ function normalizeCredentials(
   if (luxorApiKey) {
     normalized.luxorApiKey = luxorApiKey;
   }
+  if (modalTokenId && modalTokenSecret) {
+    normalized.modalTokenId = modalTokenId;
+    normalized.modalTokenSecret = modalTokenSecret;
+    const modalEnvironment = creds.modalEnvironment?.trim();
+    if (modalEnvironment) normalized.modalEnvironment = modalEnvironment;
+  }
   return normalized;
 }
 
@@ -57,7 +68,8 @@ function hasAnyCredential(creds: SessionByokCredentials): boolean {
     creds.instaboxApiKey ||
     creds.boxdApiKey ||
     creds.boxdRegion ||
-    creds.luxorApiKey,
+    creds.luxorApiKey ||
+    (creds.modalTokenId && creds.modalTokenSecret),
   );
 }
 
@@ -99,6 +111,18 @@ export function readSessionByok(): SessionByokCredentials {
         typeof record.boxdRegion === "string" ? record.boxdRegion : undefined,
       luxorApiKey:
         typeof record.luxorApiKey === "string" ? record.luxorApiKey : undefined,
+      modalTokenId:
+        typeof record.modalTokenId === "string"
+          ? record.modalTokenId
+          : undefined,
+      modalTokenSecret:
+        typeof record.modalTokenSecret === "string"
+          ? record.modalTokenSecret
+          : undefined,
+      modalEnvironment:
+        typeof record.modalEnvironment === "string"
+          ? record.modalEnvironment
+          : undefined,
     });
   } catch {
     return {};
@@ -152,6 +176,9 @@ const BYOK_FIELD_SET: Record<keyof SessionByokCredentials, true> = {
   boxdApiKey: true,
   boxdRegion: true,
   luxorApiKey: true,
+  modalTokenId: true,
+  modalTokenSecret: true,
+  modalEnvironment: true,
 };
 
 export const BYOK_FIELDS = Object.keys(BYOK_FIELD_SET) as ReadonlyArray<
@@ -189,6 +216,9 @@ export function getActiveByokProviders(
   }
   if (creds.luxorApiKey?.trim()) {
     active.push("luxor");
+  }
+  if (creds.modalTokenId?.trim() && creds.modalTokenSecret?.trim()) {
+    active.push("modal");
   }
   return active;
 }

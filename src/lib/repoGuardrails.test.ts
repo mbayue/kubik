@@ -22,6 +22,7 @@ import {
   buildOpenApi,
   byokHeaderNames,
   generateAgentDocs,
+  providerByokHeaderNames,
 } from "../../scripts/generate-agent-docs";
 import { getDocsPages } from "./docsContent";
 import { parseDocPath } from "./docsRoutes";
@@ -640,8 +641,37 @@ describe("repoGuardrails", () => {
     }
   });
 
-  it("keeps an X-Kubik-<Id>-Key BYOK header for every cloud Provider in Convex HTTP, the MCP package and the MCP Worker", () => {
+  it("keeps every cloud Provider's real BYOK headers in Convex HTTP, the MCP package and the MCP Worker", () => {
     expect(CLOUD_PROVIDERS.length).toBeGreaterThan(0);
+
+    /**
+     * The BYOK header contract one Provider exposes over HTTP. Single-key
+     * Providers accept `x-kubik-<id>-key`; modal authenticates with a
+     * two-header token pair plus an optional, non-secret environment header.
+     */
+    const byokHeaderContract = (
+      id: string,
+    ): Array<{ field: string; header: string; secret: boolean }> =>
+      id === "modal"
+        ? [
+            {
+              field: "modalTokenId",
+              header: "x-kubik-modal-token-id",
+              secret: true,
+            },
+            {
+              field: "modalTokenSecret",
+              header: "x-kubik-modal-token-secret",
+              secret: true,
+            },
+            {
+              field: "modalEnvironment",
+              header: "x-kubik-modal-environment",
+              secret: false,
+            },
+          ]
+        : [{ field: `${id}ApiKey`, header: `x-kubik-${id}-key`, secret: true }];
+
     const httpSource = readRepoFile("convex/http.ts");
     const headerMapSources = [
       "packages/mcp/src/http.ts",
@@ -654,20 +684,21 @@ describe("repoGuardrails", () => {
       return { relPath, map: map ?? "" };
     });
     for (const { id } of CLOUD_PROVIDERS) {
-      const header = `x-kubik-${id}-key`;
-      expect(
-        httpSource,
-        `convex/http.ts must read the "${header}" request header for Provider ${id}`,
-      ).toContain(`"${header}"`);
-      for (const { relPath, map } of headerMapSources) {
-        const entry = new RegExp(
-          `\\[\\s*"${id}ApiKey"\\s*,\\s*"${header}"\\s*,\\s*true\\s*\\]`,
-          "i",
-        );
+      for (const { field, header, secret } of byokHeaderContract(id)) {
         expect(
-          entry.test(map),
-          `${relPath} BYOK_HEADER_MAP must map ${id}ApiKey to ${header} as a secret header`,
-        ).toBe(true);
+          httpSource,
+          `convex/http.ts must read the "${header}" request header for Provider ${id}`,
+        ).toContain(`"${header}"`);
+        for (const { relPath, map } of headerMapSources) {
+          const entry = new RegExp(
+            `\\[\\s*"${field}"\\s*,\\s*"${header}"\\s*,\\s*${secret}\\s*\\]`,
+            "i",
+          );
+          expect(
+            entry.test(map),
+            `${relPath} BYOK_HEADER_MAP must map ${field} to ${header} as a ${secret ? "secret" : "non-secret"} header`,
+          ).toBe(true);
+        }
       }
     }
   });
@@ -765,8 +796,8 @@ describe("repoGuardrails", () => {
       "packages/sdk/src/providers/streamRedactor.ts",
     ];
     const requiredPatterns = [
-      String.raw`/((?:bl_preview_token|_token)=)([^&#\s"']+)/gi`,
-      String.raw`/(x-[a-z0-9-]*-preview-token\s*[:=]\s*)([^\s,;"'}]+)/gi`,
+      String.raw`/((?:bl_preview_token|_modal_connect_token|_token)=)([^&#\s"']+)/gi`,
+      String.raw`/((?:x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)\s*[:=]\s*)([^\s,;"'}]+)/gi`,
       String.raw`/(\b\d+-)[A-Za-z0-9_-]{8,}(\.(?:daytonaproxy\d+\.net|instabox\.tech)\b)/gi`,
     ];
 
@@ -1054,8 +1085,12 @@ describe("repoGuardrails", () => {
         Object.values(doc.components.parameters).map((param) => param.name),
       );
       for (const provider of CLOUD_PROVIDERS) {
-        const header = `X-Kubik-${provider.id.charAt(0).toUpperCase()}${provider.id.slice(1)}-Key`;
-        expect(headerNames, `missing BYOK header ${header}`).toContain(header);
+        for (const header of providerByokHeaderNames(provider.id)) {
+          expect(
+            headerNames,
+            `missing BYOK header ${header} for Provider ${provider.id}`,
+          ).toContain(header);
+        }
       }
       for (const header of byokHeaderNames()) {
         expect(headerNames).toContain(header);

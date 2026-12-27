@@ -108,7 +108,7 @@ function renderLlmsTxt(pages: DocPage[]): string {
   const lines = [
     "# Kubik",
     "",
-    "> Hosted Kubik routes commands to Daytona, Blaxel, InstaBox, Boxd and Luxor. Standalone and self-hosted users can opt in to Docker for trusted workloads. Local containers share the host kernel and lack VM isolation.",
+    "> Hosted Kubik routes commands to Daytona, Blaxel, InstaBox, Boxd, Luxor and Modal. Standalone and self-hosted users can opt in to Docker for trusted workloads. Local containers share the host kernel and lack VM isolation.",
     "",
     "Use Plan (`POST /v1/plan`, `kubik.plan()`, `kubik_plan`) to check whether a Run, Race or Session can be placed before creating it, and `require` to route only to Providers with the capabilities you need.",
     "",
@@ -156,10 +156,26 @@ function byokHeaderId(providerId: string): string {
   return providerId.charAt(0).toUpperCase() + providerId.slice(1);
 }
 
+/**
+ * The BYOK headers one Provider accepts. Every single-key Provider takes
+ * `X-Kubik-<Id>-Key`; modal instead authenticates with a two-header token
+ * pair plus an optional environment header.
+ */
+export function providerByokHeaderNames(providerId: string): string[] {
+  if (providerId === "modal") {
+    return [
+      "X-Kubik-Modal-Token-Id",
+      "X-Kubik-Modal-Token-Secret",
+      "X-Kubik-Modal-Environment",
+    ];
+  }
+  return [`X-Kubik-${byokHeaderId(providerId)}-Key`];
+}
+
 /** The BYOK request headers a caller may send for Sessions. */
 export function byokHeaderNames(): string[] {
-  const names = CLOUD_PROVIDERS.map(
-    (provider) => `X-Kubik-${byokHeaderId(provider.id)}-Key`,
+  const names = CLOUD_PROVIDERS.flatMap((provider) =>
+    providerByokHeaderNames(provider.id),
   );
   return [...names, "X-Kubik-Blaxel-Workspace", "X-Kubik-Boxd-Region"];
 }
@@ -1033,7 +1049,7 @@ function buildOperations(): OperationSpec[] {
       operationId: "getSessionPreviewUrl",
       summary: "Get a Session Preview URL",
       description:
-        "Get an ephemeral HTTPS URL for a listening port on a ready Session. Auto prefers signed access where supported and uses public access otherwise. Explicit signed access fails if unsupported. Explicit public access on Daytona makes the entire sandbox public. InstaBox rotates the port token on each signed request with rotateToken: true, invalidating previous signed links for that port. Successful HTTP 200 preview responses send Cache-Control: no-store. Requires the owning API key and matching Provider headers for BYOK Sessions. Preview requests are limited to 20 per minute per API key.",
+        "Get an ephemeral HTTPS URL for a listening port on a ready Session. Auto prefers signed access where supported and uses public access otherwise. Explicit signed access fails if unsupported. Explicit public access on Daytona makes the entire sandbox public. Modal serves signed connect-token URLs for any port from 1 to 65535; explicit public access on Modal returns 422 preview_unsupported, and its links have no native expiry (expiresAt is null, valid for the Session lifetime). InstaBox rotates the port token on each signed request with rotateToken: true, invalidating previous signed links for that port. Successful HTTP 200 preview responses send Cache-Control: no-store. Requires the owning API key and matching Provider headers for BYOK Sessions. Preview requests are limited to 20 per minute per API key.",
       tag: "Sessions",
       byok: "sessions",
       pathParams: [sessionId],

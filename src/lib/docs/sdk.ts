@@ -16,7 +16,7 @@ export function getSdkDocPage(base: string): DocPage {
         blocks: [
           {
             kind: "paragraph",
-            text: '@kubik-dev/sdk exports createKubikClient across Bun, Node 20+, and edge runtimes. Public entrypoints are @kubik-dev/sdk, @kubik-dev/sdk/remote, @kubik-dev/sdk/standalone, and @kubik-dev/sdk/routing (provider-specific subpaths @kubik-dev/sdk/providers/* are internal adapter bindings). Pass baseUrl and apiKey for Remote mode against Kubik\'s Convex HTTP Actions, or omit both to run Standalone in-process directly against installed Provider SDKs. Standalone adapters load optional peer packages @daytonaio/sdk, @blaxel/core, @insforge/instabox-sdk, @boxd-sh/sdk, and @luxorai/sandbox (Luxor requires Node 22+ or Bun); shared credentials come from env vars such as LUXOR_API_KEY and per-request sessions accept X-Kubik-Luxor-Key. Outside loopback hosts (localhost, 127.0.0.1, ::1), Remote mode requires https: base URLs and sets redirect: "error" on every fetch call so Authorization Bearer and X-Kubik-* BYOK headers cannot leak across plaintext HTTP or redirects.',
+            text: '@kubik-dev/sdk exports createKubikClient across Bun, Node 20+, and edge runtimes. Public entrypoints are @kubik-dev/sdk, @kubik-dev/sdk/remote, @kubik-dev/sdk/standalone, and @kubik-dev/sdk/routing (provider-specific subpaths @kubik-dev/sdk/providers/* are internal adapter bindings). Pass baseUrl and apiKey for Remote mode against Kubik\'s Convex HTTP Actions, or omit both to run Standalone in-process directly against installed Provider SDKs. Standalone adapters load optional peer packages @daytonaio/sdk, @blaxel/core, @insforge/instabox-sdk, @boxd-sh/sdk, @luxorai/sandbox and modal (Luxor and Modal require Node 22+ or Bun; the SDK itself supports Node 20+ when they are absent); shared credentials come from env vars such as LUXOR_API_KEY and MODAL_TOKEN_ID + MODAL_TOKEN_SECRET, and per-request sessions accept X-Kubik-Luxor-Key or the X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret pair. Outside loopback hosts (localhost, 127.0.0.1, ::1), Remote mode requires https: base URLs and sets redirect: "error" on every fetch call so Authorization Bearer and X-Kubik-* BYOK headers cannot leak across plaintext HTTP or redirects.',
           },
           {
             kind: "paragraph",
@@ -49,7 +49,7 @@ export function getSdkDocPage(base: string): DocPage {
               [
                 "credentials",
                 "process.env",
-                "Standalone mode provider credentials (daytonaApiKey, blaxelApiKey, blaxelWorkspace, instaboxApiKey, boxdApiKey, boxdRegion, luxorApiKey)",
+                "Standalone mode provider credentials (daytonaApiKey, blaxelApiKey, blaxelWorkspace, instaboxApiKey, boxdApiKey, boxdRegion, luxorApiKey, modalTokenId, modalTokenSecret, modalEnvironment)",
               ],
               [
                 "docker",
@@ -340,7 +340,7 @@ console.log(session.info.envNames, session.info.secretNames);`,
           },
           {
             kind: "paragraph",
-            text: "Auto prefers signed access and uses public access on Boxd and Luxor. Use explicit signed access to require a token; unsupported access or ports return KubikError with code preview_unsupported (422). Explicit public access on Daytona makes the entire sandbox public. InstaBox signed links need cookies across the 303 redirect, and Boxd proxy DNS can take about 18 seconds to resolve.",
+            text: "Auto prefers signed access and uses public access on Boxd and Luxor. Use explicit signed access to require a token; unsupported access or ports return KubikError with code preview_unsupported (422). Explicit public access on Daytona makes the entire sandbox public, and on Modal it returns 422 preview_unsupported because Modal serves signed connect tokens only (expiresAt is null; the link lasts for the Session lifetime). InstaBox signed links need cookies across the 303 redirect, and Boxd proxy DNS can take about 18 seconds to resolve.",
           },
         ],
       },

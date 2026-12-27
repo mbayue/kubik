@@ -17,6 +17,20 @@ afterEach(() => {
 });
 
 describe("Backend redacted Sentry reporter", () => {
+  it("scrubs Modal token prefixes, raw token fields, headers, and signed preview URLs", () => {
+    const raw =
+      'as-needed ak-ABCDEFGHIJKLMNOPQRSTUV as-abcdefghijklmnopqrstuv {"modalTokenId":"raw-id","modalTokenSecret":"raw-secret","x-kubik-modal-token-id":"raw-header-id"} X-Kubik-Modal-Token-Secret: raw-header-secret https://preview.w.modal.host/?_modal_connect_token=raw-preview';
+    expect(redactBackendText(raw)).toBe(
+      'as-needed [REDACTED] [REDACTED] {"modalTokenId":"[REDACTED]","modalTokenSecret":"[REDACTED]","x-kubik-modal-token-id":"[REDACTED]"} X-Kubik-Modal-Token-Secret: [REDACTED] https://preview.w.modal.host/?_modal_connect_token=[REDACTED]',
+    );
+    expect(
+      redactBackendText("saw caller-id and caller-secret", {
+        modalTokenId: "caller-id",
+        modalTokenSecret: "caller-secret",
+      }),
+    ).toBe("saw [REDACTED] and [REDACTED]");
+  });
+
   it("parses standard and path-prefixed Sentry DSNs and rejects invalid input", () => {
     expect(
       parseSentryDsn("https://abc123@o100.ingest.us.sentry.io/42"),

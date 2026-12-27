@@ -62,6 +62,7 @@ import {
   previewAccessRequestValidator,
   previewUrlResultValidator,
   providerCredentialsArgValidator,
+  validateModalByokPair,
   providerIdValidator,
   runtimeValidator,
   sandboxSizeValidator,
@@ -280,17 +281,11 @@ export function nextAdaptivePollIntervalMs(
   return POLL_BACKOFF_MAX_MS;
 }
 
-function toProviderCredentials(input?: {
-  daytonaApiKey?: string;
-  blaxelApiKey?: string;
-  blaxelWorkspace?: string;
-  instaboxApiKey?: string;
-  boxdApiKey?: string;
-  boxdRegion?: string;
-  luxorApiKey?: string;
-  byokOnly?: boolean;
-}): ProviderCredentials | undefined {
+function toProviderCredentials(
+  input?: ProviderCredentials,
+): ProviderCredentials | undefined {
   if (!input) return undefined;
+  validateModalByokPair(input);
   return {
     daytonaApiKey: input.daytonaApiKey?.trim() || undefined,
     blaxelApiKey: input.blaxelApiKey?.trim() || undefined,
@@ -299,6 +294,9 @@ function toProviderCredentials(input?: {
     boxdApiKey: input.boxdApiKey?.trim() || undefined,
     boxdRegion: input.boxdRegion?.trim() || undefined,
     luxorApiKey: input.luxorApiKey?.trim() || undefined,
+    modalTokenId: input.modalTokenId?.trim() || undefined,
+    modalTokenSecret: input.modalTokenSecret?.trim() || undefined,
+    modalEnvironment: input.modalEnvironment?.trim() || undefined,
     byokOnly: input.byokOnly ?? true,
   };
 }

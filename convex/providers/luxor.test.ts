@@ -89,13 +89,14 @@ describe("Luxor registration", () => {
     expect(LUXOR_DESCRIPTOR.id).toBe("luxor");
   });
 
-  it("keeps luxor last among cloud Providers in the default routing chain", () => {
+  it("places Modal after Luxor in the default routing chain", () => {
     expect(DEFAULT_ROUTING_CHAIN).toEqual([
       "daytona",
       "blaxel",
       "instabox",
       "boxd",
       "luxor",
+      "modal",
       "docker",
     ]);
   });

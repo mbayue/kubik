@@ -2086,7 +2086,7 @@ describe("Custom Image Sessions (Ticket 09)", () => {
       code: "image_unsupported",
       details: {
         image,
-        providers: ["boxd", "daytona"],
+        providers: ["boxd", "daytona", "modal"],
       },
     };
     await expect(

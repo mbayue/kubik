@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { BYOK_FIELDS, isByokDraftDirty } from "./byok";
+import {
+  BYOK_FIELDS,
+  getActiveByokProviders,
+  isByokDraftDirty,
+  writeSessionByok,
+} from "./byok";
 
 describe("BYOK_FIELDS", () => {
   it("lists every SessionByokCredentials field once", () => {
@@ -11,7 +16,40 @@ describe("BYOK_FIELDS", () => {
       "daytonaApiKey",
       "instaboxApiKey",
       "luxorApiKey",
+      "modalEnvironment",
+      "modalTokenId",
+      "modalTokenSecret",
     ]);
+  });
+});
+
+describe("Modal BYOK", () => {
+  it("stores trimmed Modal credentials and unlocks Modal with both tokens", () => {
+    const creds = {
+      modalTokenId: " caller-id ",
+      modalTokenSecret: " caller-secret ",
+      modalEnvironment: " dev ",
+    };
+    expect(writeSessionByok(creds)).toEqual({
+      modalTokenId: "caller-id",
+      modalTokenSecret: "caller-secret",
+      modalEnvironment: "dev",
+    });
+    expect(getActiveByokProviders(creds)).toEqual(["modal"]);
+    expect(
+      getActiveByokProviders({ ...creds, modalEnvironment: undefined }),
+    ).toEqual(["modal"]);
+  });
+
+  it("discards incomplete Modal credentials and leaves other Provider keys usable", () => {
+    const creds = {
+      modalTokenId: "caller-id",
+      modalTokenSecret: " ",
+      modalEnvironment: "dev",
+      daytonaApiKey: "daytona-key",
+    };
+    expect(writeSessionByok(creds)).toEqual({ daytonaApiKey: "daytona-key" });
+    expect(getActiveByokProviders(creds)).toEqual(["daytona"]);
   });
 });
 

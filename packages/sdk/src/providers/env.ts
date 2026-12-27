@@ -10,6 +10,9 @@ export interface ProviderEnv {
   BOXD_API_KEY?: string;
   BOXD_REGION?: string;
   LUXOR_API_KEY?: string;
+  MODAL_TOKEN_ID?: string;
+  MODAL_TOKEN_SECRET?: string;
+  MODAL_ENVIRONMENT?: string;
   KUBIK_DOCKER_ENABLED?: string;
   DOCKER_HOST?: string;
   KUBIK_DOCKER_IMAGE?: string;

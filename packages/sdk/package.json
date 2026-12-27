@@ -1,7 +1,7 @@
 {
   "name": "@kubik-dev/sdk",
   "version": "0.9.0",
-  "description": "Unified sandbox router, race runner, and 1h+ stateful session SDK for Daytona, Blaxel, InstaBox, Boxd, Luxor, and local Docker containers sharing the host kernel (standalone or Convex-backed).",
+  "description": "Unified sandbox router, race runner, and 1h+ stateful session SDK for Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, and local Docker containers sharing the host kernel (standalone or Convex-backed).",
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
@@ -27,6 +27,7 @@
     "instabox",
     "boxd",
     "luxor",
+    "modal",
     "docker",
     "convex"
   ],
@@ -109,6 +110,10 @@
     "./providers/luxor": {
       "types": "./dist/providers/luxor.d.ts",
       "default": "./dist/providers/luxor.js"
+    },
+    "./providers/modal": {
+      "types": "./dist/providers/modal.d.ts",
+      "default": "./dist/providers/modal.js"
     }
   },
   "peerDependencies": {
@@ -116,7 +121,8 @@
     "@boxd-sh/sdk": "^0.3.9",
     "@daytonaio/sdk": "^0.241.0",
     "@insforge/instabox-sdk": "^0.11.0",
-    "@luxorai/sandbox": "^1.12.3"
+    "@luxorai/sandbox": "^1.12.3",
+    "modal": "^0.12.1"
   },
   "peerDependenciesMeta": {
     "@blaxel/core": {
@@ -132,6 +138,9 @@
       "optional": true
     },
     "@luxorai/sandbox": {
+      "optional": true
+    },
+    "modal": {
       "optional": true
     }
   },

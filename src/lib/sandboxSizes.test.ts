@@ -84,6 +84,7 @@ describe("Race lanes by size", () => {
       "instabox",
       "boxd",
       "luxor",
+      "modal",
     ] as const) {
       expect(raceLaneSizeBlockReason(id, undefined)).toBeNull();
     }
@@ -95,6 +96,7 @@ describe("Race lanes by size", () => {
     expect(raceLaneSizeBlockReason("blaxel", "medium")).toBeNull();
     expect(raceLaneSizeBlockReason("daytona", "xlarge")).toBe("no xlarge size");
     expect(raceLaneSizeBlockReason("boxd", "xlarge")).toBeNull();
+    expect(raceLaneSizeBlockReason("modal", "xlarge")).toBeNull();
   });
 });
 
@@ -200,7 +202,7 @@ describe("Size error messages", () => {
       },
     };
     expect(formatSubmitError(error, "Failed")).toBe(
-      "The xlarge size needs your own Provider keys on the website. Add BYOK keys for Boxd or Luxor, or pick large or smaller.",
+      "The xlarge size needs your own Provider keys on the website. Add BYOK keys for Boxd, Luxor or Modal, or pick large or smaller.",
     );
   });
 

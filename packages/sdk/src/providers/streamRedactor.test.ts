@@ -117,6 +117,17 @@ const PLAIN_TEXT = [
   "uid=1000(user) gid=1000(user)",
 ].join("\n");
 
+it("scrubs Modal credentials and signed previews across chunk boundaries", () => {
+  const raw =
+    'as-needed ak-ABCDEFGHIJKLMNOPQRSTUV as-abcdefghijklmnopqrstuv X-Kubik-Modal-Token-Id: raw-header {"modalTokenSecret":"raw-secret"} https://preview.w.modal.host/?_modal_connect_token=preview.jwt';
+  const expected =
+    'as-needed [REDACTED] [REDACTED] X-Kubik-Modal-Token-Id: [REDACTED] {"modalTokenSecret":"[REDACTED]"} https://preview.w.modal.host/?_modal_connect_token=[REDACTED]';
+  expect(redactStreamText(raw)).toBe(expected);
+  for (const parts of everyTwoWaySplit(raw)) {
+    expect(stream(parts)).toBe(expected);
+  }
+});
+
 describe("stripAnsiSequences", () => {
   it("removes CSI sequences anywhere in the text", () => {
     expect(stripAnsiSequences("\x1b[31mred\x1b[0m plain")).toBe("red plain");

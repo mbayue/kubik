@@ -566,4 +566,137 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
       seenLuxorHeaders.every((header) => header === "lx_worker_secret"),
     ).toBe(true);
   });
+
+  it("forwards Modal BYOK headers, redacts token ID and secret, and advertises them in CORS preflight", async () => {
+    const preflight = await handleMcpWorkerRequest(
+      new Request("https://mcp.kubik.my.id/", {
+        method: "OPTIONS",
+        headers: {
+          Host: "mcp.kubik.my.id",
+          Origin: "https://kubik.my.id",
+        },
+      }),
+      {
+        apiOrigin: API_ORIGIN,
+        allowedHosts: "mcp.kubik.my.id",
+        allowedOrigins: "mcp.kubik.my.id,kubik.my.id",
+      },
+    );
+    expect(preflight.status).toBe(204);
+    const allowHeaders = preflight.headers.get("access-control-allow-headers");
+    expect(allowHeaders).toContain("X-Kubik-Modal-Token-Id");
+    expect(allowHeaders).toContain("X-Kubik-Modal-Token-Secret");
+    expect(allowHeaders).toContain("X-Kubik-Modal-Environment");
+
+    const seenModalHeaders: Array<{
+      id: string | null;
+      secret: string | null;
+      environment: string | null;
+    }> = [];
+    const fetcherMock = vi.fn(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url;
+        const headers = new Headers(init?.headers);
+        seenModalHeaders.push({
+          id: headers.get("x-kubik-modal-token-id"),
+          secret: headers.get("x-kubik-modal-token-secret"),
+          environment: headers.get("x-kubik-modal-environment"),
+        });
+
+        if (url === "https://bold-caiman-375.convex.site/v1/sessions") {
+          return new Response(
+            JSON.stringify({
+              session: {
+                _id: "sess_worker_modal",
+                _creationTime: 1,
+                source: "sdk",
+                visibility: "private",
+                status: "ready",
+                policyUsed: "fastest",
+                pinnedProvider: "modal",
+                selectedProvider: "modal",
+                isByok: true,
+                sandboxRef: "sb-worker-1",
+                bootMs: 300,
+                costUsd: 0,
+                settledCostUsd: null,
+                costSettled: false,
+                failureClass: null,
+                errorMessage: null,
+                cancelRequestedAt: null,
+                ttlSeconds: 3600,
+                ttlDeadlineAt: 1_700_003_600_000,
+                createdAt: 1,
+                readyAt: 301,
+                closedAt: null,
+              },
+              commands: [],
+              logs: [],
+              leases: [],
+              nextAfterSeq: 0,
+            }),
+            { status: 201, headers: { "Content-Type": "application/json" } },
+          );
+        }
+
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: "bad_request",
+              message:
+                "echo raw-modal-worker-id raw-modal-worker-sec _modal_connect_token=tok_leak",
+              retryable: false,
+            },
+          }),
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    ) as unknown as typeof fetch;
+
+    const res = await handleMcpWorkerRequest(
+      new Request("https://mcp.kubik.my.id/", {
+        method: "POST",
+        headers: {
+          Host: "mcp.kubik.my.id",
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-11-25",
+          Authorization: "Bearer kbk_worker_modal",
+          "X-Kubik-Modal-Token-Id": "raw-modal-worker-id",
+          "X-Kubik-Modal-Token-Secret": "raw-modal-worker-sec",
+          "X-Kubik-Modal-Environment": "staging",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "kubik_create_session",
+            arguments: { provider: "modal", response_format: "json" },
+          },
+        }),
+      }),
+      { apiOrigin: API_ORIGIN, fetcher: fetcherMock },
+    );
+
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(body).toContain("sess_worker_modal");
+    expect(body).not.toContain("raw-modal-worker-id");
+    expect(body).not.toContain("raw-modal-worker-sec");
+    expect(seenModalHeaders.length).toBeGreaterThan(0);
+    expect(
+      seenModalHeaders.every(
+        (header) =>
+          header.id === "raw-modal-worker-id" &&
+          header.secret === "raw-modal-worker-sec" &&
+          header.environment === "staging",
+      ),
+    ).toBe(true);
+  });
 });

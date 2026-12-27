@@ -44,6 +44,7 @@ const BYOK_FIELD_PROVIDERS: ReadonlyArray<
   ["instaboxApiKey", "instabox"],
   ["boxdApiKey", "boxd"],
   ["luxorApiKey", "luxor"],
+  ["modalTokenId", "modal"],
 ];
 
 /** Structured `kubik status` report (also the `--json` payload after `ok`). */

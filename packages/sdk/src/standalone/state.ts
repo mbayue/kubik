@@ -65,12 +65,16 @@ export function collectStandaloneSecrets(
     credentials?.instaboxApiKey,
     credentials?.boxdApiKey,
     credentials?.luxorApiKey,
+    credentials?.modalTokenId,
+    credentials?.modalTokenSecret,
     env.DAYTONA_API_KEY,
     env.BL_API_KEY,
     env.BL_WORKSPACE,
     env.INSTABOX_API_KEY,
     env.BOXD_API_KEY,
     env.LUXOR_API_KEY,
+    env.MODAL_TOKEN_ID,
+    env.MODAL_TOKEN_SECRET,
   ]
     .map((entry) => entry?.trim() ?? "")
     .filter((entry) => entry.length >= 4);
@@ -276,6 +280,7 @@ export function createStandaloneState(opts: {
     "instabox",
     "boxd",
     "luxor",
+    "modal",
     "docker",
   ];
   const metrics = new Map<ProviderId, ProviderRuntimeMetrics>();
@@ -327,6 +332,9 @@ export function createStandaloneState(opts: {
     if (override.instaboxApiKey?.trim()) unlocked.push("instabox");
     if (override.boxdApiKey?.trim()) unlocked.push("boxd");
     if (override.luxorApiKey?.trim()) unlocked.push("luxor");
+    if (override.modalTokenId?.trim() && override.modalTokenSecret?.trim()) {
+      unlocked.push("modal");
+    }
     return unlocked;
   }
 

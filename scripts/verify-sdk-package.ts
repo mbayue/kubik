@@ -18,6 +18,7 @@ const OPTIONAL_PEERS = [
   "@insforge/instabox-sdk",
   "@boxd-sh/sdk",
   "@luxorai/sandbox",
+  "modal",
 ];
 
 function sanitizedChildEnv(): NodeJS.ProcessEnv {
@@ -136,10 +137,11 @@ import { createInstaboxAdapter, INSTABOX_DESCRIPTOR } from "@kubik-dev/sdk/provi
 import { createBoxdAdapter, BOXD_DESCRIPTOR } from "@kubik-dev/sdk/providers/boxd";
 import { createLuxorAdapter, LUXOR_DESCRIPTOR } from "@kubik-dev/sdk/providers/luxor";
 import { createDockerAdapter, DOCKER_PROVIDER_DESCRIPTOR, demuxDockerStream, parseDockerHost } from "@kubik-dev/sdk/providers/docker";
+import { createModalAdapter, MODAL_DESCRIPTOR } from "@kubik-dev/sdk/providers/modal";
 
 assert.equal(DEFAULT_MAX_RETRIES, 2);
-assert.equal(DEFAULT_ROUTING_CHAIN.length, 6);
-assert.equal(PROVIDER_CATALOG.length, 6);
+assert.equal(DEFAULT_ROUTING_CHAIN.length, 7);
+assert.equal(PROVIDER_CATALOG.length, 7);
 assert.equal(typeof ProviderAdapterError, "function");
 assert.equal(typeof estimateRunCostUsd, "function");
 assert.equal(assertSafeSandboxPath("/tmp/ok"), "/tmp/ok");
@@ -156,6 +158,9 @@ assert.equal(typeof createBlaxelAdapter, "function");
 assert.equal(typeof createInstaboxAdapter, "function");
 assert.equal(typeof createBoxdAdapter, "function");
 assert.equal(typeof createLuxorAdapter, "function");
+assert.equal(MODAL_DESCRIPTOR.id, "modal");
+assert.equal(typeof createModalAdapter, "function");
+assert.equal(createModalAdapter(undefined, {}).configured(), false);
 assert.equal(DOCKER_PROVIDER_DESCRIPTOR.kind, "local");
 assert.equal(createDockerAdapter({}, {}).configured(), false);
 assert.equal(typeof demuxDockerStream, "function");
@@ -263,7 +268,7 @@ assert.equal(closed, 1);
 const standalone = createStandaloneClient({ env: {} });
 try {
   const standaloneProviders = await standalone.providers();
-  assert.equal(standaloneProviders.length, 6);
+  assert.equal(standaloneProviders.length, 7);
   assert.equal(standaloneProviders.every((p) => p.status === "unconfigured"), true);
   const closeSummary = await standalone.closeAll();
   assert.deepEqual(closeSummary, { closedSessions: 0, killedRuns: 0, errors: [] });
@@ -272,7 +277,7 @@ try {
 }
 
 const unified = createKubikClient({ env: {} });
-assert.equal((await unified.providers()).length, 6);
+assert.equal((await unified.providers()).length, 7);
 
 const preview = computeRoutePreview({
   providers: [],
@@ -332,6 +337,7 @@ import { createInstaboxAdapter, INSTABOX_DESCRIPTOR } from "@kubik-dev/sdk/provi
 import { createBoxdAdapter, BOXD_DESCRIPTOR } from "@kubik-dev/sdk/providers/boxd";
 import { createLuxorAdapter, LUXOR_DESCRIPTOR } from "@kubik-dev/sdk/providers/luxor";
 import { createDockerAdapter, DOCKER_PROVIDER_DESCRIPTOR, demuxDockerStream, parseDockerHost } from "@kubik-dev/sdk/providers/docker";
+import { createModalAdapter, MODAL_DESCRIPTOR } from "@kubik-dev/sdk/providers/modal";
 
 export async function verifyConsumerTypes(): Promise<CloseAllResult> {
   const events: KubikRetryEvent[] = [];
@@ -380,6 +386,7 @@ export async function verifyConsumerTypes(): Promise<CloseAllResult> {
     BOXD_DESCRIPTOR,
     LUXOR_DESCRIPTOR,
     DOCKER_PROVIDER_DESCRIPTOR,
+    MODAL_DESCRIPTOR,
   ];
   void [
     descriptors,
@@ -394,6 +401,7 @@ export async function verifyConsumerTypes(): Promise<CloseAllResult> {
     createBoxdAdapter(),
     createLuxorAdapter(),
     createDockerAdapter(),
+    createModalAdapter(),
     demuxDockerStream,
     parseDockerHost,
   ];

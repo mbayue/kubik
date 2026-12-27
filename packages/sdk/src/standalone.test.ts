@@ -104,6 +104,7 @@ function makeMockRegistry(
     boxd: makeAdapter("boxd"),
     luxor: makeAdapter("luxor"),
     docker: makeAdapter("docker"),
+    modal: makeAdapter("modal"),
   };
 
   return { adapters, createCalls, killCalls };
@@ -384,8 +385,9 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
   it("enters standalone mode when baseUrl/apiKey are omitted and still validates partial remote options", async () => {
     const standalone = createKubikClient({ env: {} });
     const providers = await standalone.providers();
-    expect(providers).toHaveLength(6);
+    expect(providers).toHaveLength(7);
     expect(providers.map((p) => p.providerId)).toContain("luxor");
+    expect(providers.map((p) => p.providerId)).toContain("modal");
     expect(providers.every((p) => p.status === "unconfigured")).toBe(true);
 
     const preview = await standalone.routePreview();
@@ -393,7 +395,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     expect(preview.reason).toBe("No configured providers available");
 
     const zeroArgs = createKubikClient();
-    expect(await zeroArgs.providers()).toHaveLength(6);
+    expect(await zeroArgs.providers()).toHaveLength(7);
 
     // Passing only baseUrl or only apiKey still routes through remote validation.
     expect(() =>
@@ -1829,7 +1831,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
 
     const standalone = createStandaloneClient({ env: {} });
     const list = await standalone.providers();
-    expect(list).toHaveLength(6);
+    expect(list).toHaveLength(7);
     expect(list.every((p) => p.status === "unconfigured")).toBe(true);
     expect(DEFAULT_REQUEST_TIMEOUT_MS).toBe(30_000);
     expect(DEFAULT_POLL_INTERVAL_MS).toBe(200);
@@ -3284,7 +3286,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       expect(unpinned.retryable).toBe(false);
       expect(unpinned.details).toEqual({
         image: IMAGE,
-        providers: ["daytona", "boxd", "docker"],
+        providers: ["daytona", "boxd", "modal", "docker"],
       });
 
       const imagePlan = await kubik.plan({ kind: "session", image: IMAGE });
@@ -3307,7 +3309,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       expect(pinned.code).toBe("image_unsupported");
       expect(pinned.details).toEqual({
         image: IMAGE,
-        providers: ["daytona", "boxd", "docker"],
+        providers: ["daytona", "boxd", "modal", "docker"],
       });
     });
 

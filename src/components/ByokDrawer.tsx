@@ -15,6 +15,7 @@ const BYOK_PROVIDER_LABELS: Record<ByokProviderId, string> = {
   instabox: "InstaBox (BYOK)",
   boxd: "Boxd (BYOK)",
   luxor: "Luxor (BYOK)",
+  modal: "Modal (BYOK)",
 };
 
 export interface ByokDrawerProps {
@@ -38,6 +39,7 @@ function ByokDrawerPanel({
   const boxdKeyId = useId();
   const boxdRegionId = useId();
   const luxorKeyId = useId();
+  const modalFieldId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const firstInputRef = useRef<HTMLInputElement | null>(null);
   const discardPromptId = useId();
@@ -62,6 +64,15 @@ function ByokDrawerPanel({
   const [boxdApiKey, setBoxdApiKey] = useState(credentials.boxdApiKey ?? "");
   const [boxdRegion, setBoxdRegion] = useState(credentials.boxdRegion ?? "");
   const [luxorApiKey, setLuxorApiKey] = useState(credentials.luxorApiKey ?? "");
+  const [modalTokenId, setModalTokenId] = useState(
+    credentials.modalTokenId ?? "",
+  );
+  const [modalTokenSecret, setModalTokenSecret] = useState(
+    credentials.modalTokenSecret ?? "",
+  );
+  const [modalEnvironment, setModalEnvironment] = useState(
+    credentials.modalEnvironment ?? "",
+  );
   const clearConfirm = useConfirmWindow<"clear">({
     resetMs: 5000,
     getFallbackFocus: () => firstInputRef.current,
@@ -148,6 +159,9 @@ function ByokDrawerPanel({
     boxdApiKey: boxdApiKey.trim() || undefined,
     boxdRegion: boxdRegion.trim() || undefined,
     luxorApiKey: luxorApiKey.trim() || undefined,
+    modalTokenId: modalTokenId.trim() || undefined,
+    modalTokenSecret: modalTokenSecret.trim() || undefined,
+    modalEnvironment: modalEnvironment.trim() || undefined,
   };
   const draftActive = getActiveByokProviders(draftCreds);
   const draftDirty = isByokDraftDirty(draftCreds, credentials);
@@ -161,18 +175,17 @@ function ByokDrawerPanel({
     window.addEventListener("beforeunload", handleBeforeUnload);
     return () => window.removeEventListener("beforeunload", handleBeforeUnload);
   }, [draftDirty]);
-  const hasAnyDraftOrSaved = Boolean(
-    daytonaApiKey.trim() ||
-    blaxelApiKey.trim() ||
-    blaxelWorkspace.trim() ||
-    instaboxApiKey.trim() ||
-    boxdApiKey.trim() ||
-    boxdRegion.trim() ||
-    luxorApiKey.trim() ||
-    Object.values(credentials).some((val) => Boolean(val?.trim())),
-  );
+  const hasAnyDraftOrSaved =
+    Object.values(draftCreds).some(Boolean) ||
+    Object.values(credentials).some((val) => Boolean(val?.trim()));
   const partialBlaxel =
     Boolean(blaxelApiKey.trim()) !== Boolean(blaxelWorkspace.trim());
+  const partialModal =
+    Boolean(
+      draftCreds.modalTokenId ||
+      draftCreds.modalTokenSecret ||
+      draftCreds.modalEnvironment,
+    ) && !(draftCreds.modalTokenId && draftCreds.modalTokenSecret);
 
   function updateField(setter: (value: string) => void, value: string) {
     setter(value);
@@ -227,6 +240,7 @@ function ByokDrawerPanel({
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
+    if (partialModal) return;
     onSave(draftCreds);
   }
 
@@ -238,6 +252,9 @@ function ByokDrawerPanel({
     setBoxdApiKey("");
     setBoxdRegion("");
     setLuxorApiKey("");
+    setModalTokenId("");
+    setModalTokenSecret("");
+    setModalEnvironment("");
     clearConfirm.cancel();
     onClear();
   }
@@ -535,6 +552,85 @@ function ByokDrawerPanel({
                   className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
                 />
               </div>
+
+              <div className="flex flex-col gap-4 border-t border-[var(--core-line)] pt-4">
+                {[
+                  {
+                    name: "modalTokenId",
+                    label: "Modal token ID",
+                    env: "MODAL_TOKEN_ID",
+                    type: "password",
+                    placeholder: "ak-…",
+                    value: modalTokenId,
+                    setValue: setModalTokenId,
+                  },
+                  {
+                    name: "modalTokenSecret",
+                    label: "Modal token secret",
+                    env: "MODAL_TOKEN_SECRET",
+                    type: "password",
+                    placeholder: "as-…",
+                    value: modalTokenSecret,
+                    setValue: setModalTokenSecret,
+                  },
+                  {
+                    name: "modalEnvironment",
+                    label: "Modal environment (optional)",
+                    env: "MODAL_ENVIRONMENT",
+                    type: "text",
+                    placeholder: "Workspace default",
+                    value: modalEnvironment,
+                    setValue: setModalEnvironment,
+                  },
+                ].map(
+                  ({
+                    name,
+                    label,
+                    env,
+                    type,
+                    placeholder,
+                    value,
+                    setValue,
+                  }) => {
+                    const id = `${modalFieldId}-${name}`;
+                    return (
+                      <div key={name} className="flex flex-col gap-1.5">
+                        <label
+                          htmlFor={id}
+                          className="flex items-center justify-between text-xs font-medium text-[var(--core-fg)]"
+                        >
+                          <span>{label}</span>
+                          <span className="font-mono text-[var(--core-mute)]">
+                            {env}
+                          </span>
+                        </label>
+                        <Input
+                          id={id}
+                          name={name}
+                          type={type}
+                          autoComplete="off"
+                          spellCheck={false}
+                          value={value}
+                          onChange={(event) =>
+                            updateField(setValue, event.target.value)
+                          }
+                          placeholder={placeholder}
+                          className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
+                        />
+                      </div>
+                    );
+                  },
+                )}
+                <p
+                  role="status"
+                  className={partialModal ? "text-xs" : "sr-only"}
+                  style={{ color: "var(--status-warn)" }}
+                >
+                  {partialModal
+                    ? "Enter both MODAL_TOKEN_ID and MODAL_TOKEN_SECRET to use Modal BYOK."
+                    : ""}
+                </p>
+              </div>
             </div>
           </div>
 
@@ -573,7 +669,7 @@ function ByokDrawerPanel({
               </button>
             )}
 
-            <button type="submit" className="core-cta">
+            <button type="submit" className="core-cta" disabled={partialModal}>
               Save session keys
             </button>
           </div>

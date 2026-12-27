@@ -31,12 +31,13 @@ import {
   parseCustomImageRef,
   parseRequiredCapabilities,
 } from "./routing/engine";
+import { validateModalByokPair } from "./validators";
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
   "Access-Control-Allow-Headers":
-    "Content-Type, Authorization, Idempotency-Key, X-Kubik-Daytona-Key, X-Kubik-Blaxel-Key, X-Kubik-Blaxel-Workspace, X-Kubik-Instabox-Key, X-Kubik-Boxd-Key, X-Kubik-Boxd-Region, X-Kubik-Luxor-Key",
+    "Content-Type, Authorization, Idempotency-Key, X-Kubik-Daytona-Key, X-Kubik-Blaxel-Key, X-Kubik-Blaxel-Workspace, X-Kubik-Instabox-Key, X-Kubik-Boxd-Key, X-Kubik-Boxd-Region, X-Kubik-Luxor-Key, X-Kubik-Modal-Token-Id, X-Kubik-Modal-Token-Secret, X-Kubik-Modal-Environment",
   "Access-Control-Max-Age": "86400",
 };
 
@@ -58,8 +59,6 @@ function safeDecodePathSegment(raw: string): string | null {
 
 const MAX_DESCRIBED_VALUE_LENGTH = 64;
 const DESCRIBE_BEARER_PATTERN = /Bearer\s+[A-Za-z0-9._~+/=-]+/gi;
-const DESCRIBE_KEY_PREFIX_PATTERN =
-  /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,})/g;
 // eslint-disable-next-line no-control-regex
 const DESCRIBE_CONTROL_PATTERN = /[\u0000-\u001f\u007f-\u009f]/g;
 
@@ -67,10 +66,9 @@ const DESCRIBE_CONTROL_PATTERN = /[\u0000-\u001f\u007f-\u009f]/g;
 function describeInvalid(value: unknown): string {
   const raw =
     typeof value === "string" ? value : (JSON.stringify(value) ?? typeof value);
-  const scrubbed = raw
-    .replace(DESCRIBE_BEARER_PATTERN, "Bearer [REDACTED]")
-    .replace(DESCRIBE_KEY_PREFIX_PATTERN, "[REDACTED]")
-    .replace(DESCRIBE_CONTROL_PATTERN, " ");
+  const scrubbed = redactHttpErrorMessage(
+    raw.replace(DESCRIBE_BEARER_PATTERN, "Bearer [REDACTED]"),
+  ).replace(DESCRIBE_CONTROL_PATTERN, " ");
   return scrubbed.length > MAX_DESCRIBED_VALUE_LENGTH
     ? `${scrubbed.slice(0, MAX_DESCRIBED_VALUE_LENGTH - 3)}...`
     : scrubbed;
@@ -121,15 +119,15 @@ function redactHttpErrorMessage(text: string): string {
     "Bearer [REDACTED]",
   );
   scrubbed = scrubbed.replace(
-    /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,})/g,
+    /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,}|(?:ak|as)-[A-Za-z0-9]{16,})/g,
     "[REDACTED]",
   );
   scrubbed = scrubbed.replace(
-    /(x-[a-z0-9-]*-preview-token\s*[:=]\s*)([^\s,;"'}]+)/gi,
+    /((?:x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)\s*[:=]\s*)([^\s,;"'}]+)/gi,
     "$1[REDACTED]",
   );
   scrubbed = scrubbed.replace(
-    /((?:bl_preview_token|_token)=)([^&#\s"']+)/gi,
+    /((?:bl_preview_token|_modal_connect_token|_token)=)([^&#\s"']+)/gi,
     "$1[REDACTED]",
   );
   scrubbed = scrubbed.replace(
@@ -137,7 +135,7 @@ function redactHttpErrorMessage(text: string): string {
     "$1[REDACTED]$2",
   );
   scrubbed = scrubbed.replace(
-    /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|ownerSecret|apiKey|authorization|token|secret|bl_preview_token|_token|x-[a-z0-9-]*-preview-token)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
+    /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|ownerSecret|apiKey|authorization|token|secret|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
     "$1[REDACTED]$3",
   );
   scrubbed = scrubbed.replace(
@@ -437,7 +435,22 @@ interface ExtractedByok {
   credentials?: ProviderCredentials;
 }
 
+function extractModalByokHeaders(request: Request) {
+  const credentials = {
+    modalTokenId:
+      request.headers.get("x-kubik-modal-token-id")?.trim() ?? undefined,
+    modalTokenSecret:
+      request.headers.get("x-kubik-modal-token-secret")?.trim() ?? undefined,
+    modalEnvironment:
+      request.headers.get("x-kubik-modal-environment")?.trim() ?? undefined,
+  };
+  validateModalByokPair(credentials);
+  return credentials;
+}
+
 function extractByokHeaders(request: Request): ExtractedByok {
+  const { modalTokenId, modalTokenSecret, modalEnvironment } =
+    extractModalByokHeaders(request);
   const daytonaApiKey =
     request.headers.get("x-kubik-daytona-key")?.trim() || undefined;
   const blaxelApiKey =
@@ -460,7 +473,8 @@ function extractByokHeaders(request: Request): ExtractedByok {
     instaboxApiKey ||
     boxdApiKey ||
     boxdRegion ||
-    luxorApiKey,
+    luxorApiKey ||
+    modalTokenId,
   );
 
   const byokProviders: ProviderId[] = [];
@@ -469,6 +483,7 @@ function extractByokHeaders(request: Request): ExtractedByok {
   if (instaboxApiKey) byokProviders.push("instabox");
   if (boxdApiKey) byokProviders.push("boxd");
   if (luxorApiKey) byokProviders.push("luxor");
+  if (modalTokenId && modalTokenSecret) byokProviders.push("modal");
 
   if (!hasAnyHeader) {
     return { hasAnyHeader: false, byokProviders: [] };
@@ -485,6 +500,9 @@ function extractByokHeaders(request: Request): ExtractedByok {
       ...(boxdApiKey ? { boxdApiKey } : {}),
       ...(boxdRegion ? { boxdRegion } : {}),
       ...(luxorApiKey ? { luxorApiKey } : {}),
+      ...(modalTokenId ? { modalTokenId } : {}),
+      ...(modalTokenSecret ? { modalTokenSecret } : {}),
+      ...(modalEnvironment ? { modalEnvironment } : {}),
       byokOnly: true,
     },
   };
@@ -562,6 +580,7 @@ const VALID_PROVIDERS = new Set<ProviderId>([
   "instabox",
   "boxd",
   "luxor",
+  "modal",
   "docker",
 ]);
 const VALID_RUNTIMES = new Set(["bash", "python", "node"]);
@@ -1033,10 +1052,10 @@ http.route({
       }
 
       // BYOK headers and the key scope shape routing only for Sessions, matching POST /v1/sessions.
+      const byok = extractByokHeaders(request);
       let byokProviders: ProviderId[] | undefined;
       let byokOnly = false;
       if (kind === "session") {
-        const byok = extractByokHeaders(request);
         if (byok.hasAnyHeader && byok.byokProviders.length === 0) {
           return errorResponse(
             400,
@@ -1081,6 +1100,7 @@ http.route({
     try {
       const auth = await authenticateBearerKey(ctx, request);
       if (!auth.ok) return auth.response;
+      extractModalByokHeaders(request);
       if (!hasScope(auth, "runs")) {
         return errorResponse(
           403,
@@ -1336,6 +1356,7 @@ http.route({
     try {
       const auth = await authenticateBearerKey(ctx, request);
       if (!auth.ok) return auth.response;
+      extractModalByokHeaders(request);
       if (!hasScope(auth, "runs")) {
         return errorResponse(
           403,

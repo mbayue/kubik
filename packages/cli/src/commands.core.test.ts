@@ -128,14 +128,19 @@ describe("status command", () => {
       ...REMOTE_ENV,
       KUBIK_BYOK_DAYTONA_API_KEY: "dtn_byok_secret",
       KUBIK_BYOK_LUXOR_API_KEY: "lx_byok_secret",
+      KUBIK_BYOK_MODAL_TOKEN_ID: "ak-modalByokId12345678",
+      KUBIK_BYOK_MODAL_TOKEN_SECRET: "as-modalByokSec1234567",
+      KUBIK_BYOK_MODAL_ENVIRONMENT: "staging",
     });
     const { deps } = remoteDeps();
     const code = await runCli(["--json", "status"], io, deps);
     expect(code).toBe(0);
     const payload = JSON.parse(io.stdoutText()) as Record<string, unknown>;
-    expect(payload.byokProviders).toEqual(["daytona", "luxor"]);
+    expect(payload.byokProviders).toEqual(["daytona", "luxor", "modal"]);
     expect(io.stdoutText()).not.toContain("dtn_byok_secret");
     expect(io.stdoutText()).not.toContain("lx_byok_secret");
+    expect(io.stdoutText()).not.toContain("ak-modalByokId12345678");
+    expect(io.stdoutText()).not.toContain("as-modalByokSec1234567");
   });
 
   it("prints a human report and exits 0 even when the plan is not ready (no --check)", async () => {

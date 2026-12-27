@@ -963,25 +963,25 @@ describe("Ticket 03: Routing Policy, Failover, Cooldown, and Route Preview", () 
     }
   });
 
-  it("routes the default chain to luxor last, fails over to it on a $0 injected fault, and refuses a faulted luxor at $0", async () => {
+  it("routes to Modal after a free injected failure and skips a faulted Modal before boot", async () => {
     const boxdMock = createMockProviderAdapter("boxd", { configured: true });
-    const luxorMock = createMockProviderAdapter("luxor", { configured: true });
+    const modalMock = createMockProviderAdapter("modal", { configured: true });
     setProviderRegistryForTests(
       createMockProviderRegistry({
-        adapters: { boxd: boxdMock.adapter, luxor: luxorMock.adapter },
+        adapters: { boxd: boxdMock.adapter, modal: modalMock.adapter },
       }),
     );
     const t = createKubikConvexTest();
     await t.mutation(internal.providers.seedProviders, {});
-    const ownerSecret = "luxor-routing-owner-secret-17";
+    const ownerSecret = "modal-routing-owner-secret-17";
 
     const policy = await t.query(api.routing.getRoutingPolicy, { ownerSecret });
-    expect(policy.chain.at(-1)).toBe("luxor");
+    expect(policy.chain.at(-1)).toBe("modal");
     const preview = await t.query(api.routing.getRoutePreview, { ownerSecret });
     expect(preview.providerId).toBe("boxd");
     expect(preview.candidates.map((c) => c.providerId)).toEqual([
       "boxd",
-      "luxor",
+      "modal",
     ]);
 
     await t.mutation(api.providers.toggleProviderFault, {
@@ -1002,50 +1002,52 @@ describe("Ticket 03: Routing Policy, Failover, Cooldown, and Route Preview", () 
       ownerSecret,
     });
     expect(failover?.run.status).toBe("succeeded");
-    expect(failover?.run.selectedProvider).toBe("luxor");
-    expect(failover?.attempts.map((a) => a.providerId)).toEqual([
-      "boxd",
-      "luxor",
+    expect(failover?.run.selectedProvider).toBe("modal");
+    expect(failover?.attempts).toMatchObject([
+      { providerId: "boxd", failureClass: "infra", costUsd: 0 },
+      { providerId: "modal", failureClass: null },
     ]);
-    expect(luxorMock.createCalls).toBe(1);
+    expect(modalMock.createCalls).toBe(1);
 
     await t.mutation(api.providers.toggleProviderFault, {
-      providerId: "luxor",
+      providerId: "modal",
       faultMode: "forceBootError",
       ownerSecret,
     });
     const pinnedRunId = await t.mutation(api.runs.submitRun, {
       command: "uname -a",
-      providerId: "luxor",
+      providerId: "modal",
       runtime: "bash",
       ownerSecret,
     });
     await t.finishAllScheduledFunctions(vi.runAllTimers);
 
-    expect(luxorMock.createCalls).toBe(1);
+    expect(modalMock.createCalls).toBe(1);
     const pinned = await t.query(api.runs.getRunDetail, {
       runId: pinnedRunId,
       ownerSecret,
     });
     expect(pinned?.run.status).toBe("failed");
-    expect(pinned?.attempts[0].providerId).toBe("luxor");
-    expect(pinned?.attempts[0].failureClass).toBe("infra");
+    expect(pinned?.attempts).toMatchObject([
+      { providerId: "modal", failureClass: "infra", costUsd: 0 },
+    ]);
+    expect(pinned?.run.costUsd).toBe(0);
   });
 
-  it("puts luxor into cooldown after 2 consecutive infra failures and routes around it", async () => {
-    const luxorDesc = PROVIDER_CATALOG.find((p) => p.id === "luxor")!;
+  it("puts Modal into Cooldown after two consecutive infrastructure failures", async () => {
+    const modalDesc = PROVIDER_CATALOG.find((p) => p.id === "modal")!;
     setProviderRegistryForTests(
       createMockProviderRegistry({
         configured: ["instabox"],
         adapters: {
-          luxor: {
-            descriptor: luxorDesc,
+          modal: {
+            descriptor: modalDesc,
             configured: () => true,
             async create() {
               throw new ProviderAdapterError(
-                "luxor",
+                "modal",
                 "infra",
-                "Simulated Luxor UnavailableError",
+                "Simulated Modal UnavailableError",
                 503,
               );
             },
@@ -1056,12 +1058,12 @@ describe("Ticket 03: Routing Policy, Failover, Cooldown, and Route Preview", () 
     );
     const t = createKubikConvexTest();
     await t.mutation(internal.providers.seedProviders, {});
-    const ownerSecret = "luxor-cooldown-owner-secret-18";
+    const ownerSecret = "modal-cooldown-owner-secret-18";
 
     for (let i = 0; i < 2; i += 1) {
       await t.mutation(api.runs.submitRun, {
         command: "uname -a",
-        providerId: "luxor",
+        providerId: "modal",
         runtime: "bash",
         ownerSecret,
       });
@@ -1072,14 +1074,14 @@ describe("Ticket 03: Routing Policy, Failover, Cooldown, and Route Preview", () 
     const providers = await t.query(api.providers.listProviders, {
       ownerSecret,
     });
-    const luxor = providers.find((p) => p.providerId === "luxor")!;
-    expect(luxor.consecutiveInfraFailures).toBe(2);
-    expect(luxor.inCooldown).toBe(true);
-    expect(luxor.status).toBe("cooldown");
+    const modal = providers.find((p) => p.providerId === "modal")!;
+    expect(modal.consecutiveInfraFailures).toBe(2);
+    expect(modal.inCooldown).toBe(true);
+    expect(modal.status).toBe("cooldown");
 
     await t.mutation(api.routing.updateRoutingPolicy, {
       strategy: "failover_chain",
-      chain: ["luxor", "instabox"],
+      chain: ["modal", "instabox"],
       quickFallbackMs: 2000,
       ownerSecret,
     });

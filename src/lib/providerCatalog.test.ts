@@ -46,6 +46,7 @@ describe("Provider catalog check", () => {
       boxd: { vcpu: 2, memoryGb: 8, hourlyUsd: 0.206 },
       docker: { vcpu: 1, memoryGb: 2, hourlyUsd: 0 },
       luxor: { vcpu: 1, memoryGb: 1, hourlyUsd: 0.0666 },
+      modal: { vcpu: 1, memoryGb: 1, hourlyUsd: 0.1659 },
     });
     for (const provider of PROVIDER_CATALOG) {
       expect(provider.defaultSize).toEqual({
@@ -69,6 +70,7 @@ describe("Provider catalog check", () => {
       boxd: "oci",
       luxor: "provider-template",
       docker: "oci",
+      modal: "oci",
     });
     for (const provider of PROVIDER_CATALOG) {
       expect(provider.capabilities as string[]).not.toContain("custom-image");
@@ -83,6 +85,7 @@ describe("Provider catalog check", () => {
       boxd: ["small", "medium", "large", "xlarge"],
       docker: ["small", "medium", "large", "xlarge"],
       luxor: ["small", "medium", "large", "xlarge"],
+      modal: ["small", "medium", "large", "xlarge"],
     };
     for (const provider of PROVIDER_CATALOG) {
       expect(Object.keys(provider.sizeTable.sizes)).toEqual(

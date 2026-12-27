@@ -24,6 +24,7 @@ import {
   getSessionDailyBudgetCapUsd,
   GLOBAL_REAL_RUNS_PER_MINUTE,
   getUtcDayKey,
+  isRealProvider,
   recordExplanationSpend,
   recordRealProviderSpend,
   recordRealSessionSpend,
@@ -37,6 +38,7 @@ import {
   createLuxorAdapter,
   type ResolvedLuxorCredentials,
 } from "./providers/luxor";
+import { createModalAdapter } from "./providers/modal";
 import {
   PROVIDER_CATALOG,
   resetProviderRegistryForTests,
@@ -698,6 +700,111 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
       errorMessage: "LUXOR_API_KEY is not configured",
     });
     expect(factoryCalls).toHaveLength(0);
+  });
+
+  it("treats Modal as a real Provider and requires complete visitor credentials for BYOK Runs", async () => {
+    const onCreateCreds = vi.fn();
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["modal", "daytona"],
+        mockOptions: { modal: { onCreateCreds }, daytona: { onCreateCreds } },
+      }),
+    );
+    expect(isRealProvider("modal")).toBe(true);
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const args = {
+      command: "printf hello",
+      runtime: "bash",
+      providerId: "modal",
+      ownerSecret: "modal-run-byok-owner",
+    } as const;
+    await expect(
+      t.action(api.byok.executeRunWithByok, {
+        ...args,
+        credentials: { modalTokenId: "caller-id", daytonaApiKey: "other-key" },
+      }),
+    ).rejects.toThrow("Modal BYOK requires both");
+    expect(onCreateCreds).not.toHaveBeenCalled();
+
+    const runId = await t.action(api.byok.executeRunWithByok, {
+      ...args,
+      size: "xlarge",
+      credentials: {
+        modalTokenId: " caller-id ",
+        modalTokenSecret: " caller-secret ",
+        modalEnvironment: " caller-env ",
+      },
+    });
+    const detail = await t.query(api.runs.getRunDetail, {
+      runId,
+      ownerSecret: args.ownerSecret,
+    });
+    expect(detail?.run).toMatchObject({
+      selectedProvider: "modal",
+      status: "succeeded",
+      size: "xlarge",
+    });
+    expect(onCreateCreds).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        modalTokenId: "caller-id",
+        modalTokenSecret: "caller-secret",
+        modalEnvironment: "caller-env",
+        byokOnly: true,
+      }),
+    );
+    expect(JSON.stringify(detail)).not.toMatch(/caller-id|caller-secret/);
+  });
+
+  it("refuses to boot a BYOK-only Modal Session with deployment tokens", async () => {
+    vi.stubEnv("MODAL_TOKEN_ID", "deployment-id");
+    vi.stubEnv("MODAL_TOKEN_SECRET", "deployment-secret");
+    const factory = vi.fn(() => {
+      throw new Error("Unexpected Modal client");
+    });
+    const modal = createModalAdapter(factory);
+    expect(modal.configured()).toBe(true);
+    setProviderRegistryForTests(
+      createMockProviderRegistry({ adapters: { modal } }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const plan = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      {
+        source: "sdk",
+        providerId: "modal",
+        ttlSeconds: 300,
+        isByok: true,
+        byokProviders: ["modal"],
+        demoOnly: false,
+      },
+    );
+    const args = {
+      sessionId: plan.sessionId,
+      candidateProviders: plan.candidateProviders,
+      quickFallbackMs: plan.quickFallbackMs,
+      ttlSeconds: plan.ttlSeconds,
+      maxTtlSeconds: 3600,
+    };
+    await expect(
+      t.action(internal.sessionRunner.bootSession, {
+        ...args,
+        credentials: { modalTokenSecret: "caller-secret", byokOnly: true },
+      }),
+    ).rejects.toThrow("Modal BYOK requires both");
+    await expect(
+      t.action(internal.sessionRunner.bootSession, {
+        ...args,
+        credentials: { byokOnly: true },
+      }),
+    ).resolves.toMatchObject({
+      status: "failed",
+      failureClass: "setup",
+      errorMessage:
+        "MODAL_TOKEN_ID and MODAL_TOKEN_SECRET are not both configured",
+    });
+    expect(factory).not.toHaveBeenCalled();
   });
 
   it("caps website shared-key runs at large and requires BYOK for xlarge while routing xlarge only to visitor BYOK providers", async () => {

@@ -102,6 +102,9 @@ const BYOK_HEADER_MAP: ReadonlyArray<
   ["boxdApiKey", "X-Kubik-Boxd-Key", true],
   ["boxdRegion", "X-Kubik-Boxd-Region", false],
   ["luxorApiKey", "X-Kubik-Luxor-Key", true],
+  ["modalTokenId", "X-Kubik-Modal-Token-Id", true],
+  ["modalTokenSecret", "X-Kubik-Modal-Token-Secret", true],
+  ["modalEnvironment", "X-Kubik-Modal-Environment", false],
 ];
 
 function extractCallerByok(req: Request): {

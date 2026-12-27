@@ -62,6 +62,7 @@ import {
 import { getDefaultProcessEnv, type ProviderEnv } from "../providers/env.js";
 import { createInstaboxAdapter } from "../providers/instabox.js";
 import { createLuxorAdapter } from "../providers/luxor.js";
+import { createModalAdapter } from "../providers/modal.js";
 import {
   DEFAULT_QUICK_FALLBACK_MS,
   DEFAULT_ROUTING_CHAIN,
@@ -343,6 +344,7 @@ export function createStandaloneClient(
         typeof options.docker === "object" ? options.docker : {},
         env,
       ),
+    modal: options.adapters?.modal ?? createModalAdapter(undefined, env),
   };
 
   const policy: RoutingPolicyConfig = {

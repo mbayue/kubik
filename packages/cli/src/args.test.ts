@@ -12,14 +12,21 @@ function expectBadRequest(argv: readonly string[]): void {
 }
 
 describe("parseCliArgs global flags and dispatch", () => {
-  it("accepts Docker as a pinned Provider and a Race lane", () => {
+  it("accepts Docker and Modal as pinned Providers and Race lanes", () => {
     expect(
       parseCliArgs(["run", "--provider", "docker", "--", "pwd"]).flags.provider,
     ).toBe("docker");
     expect(
+      parseCliArgs(["run", "--provider", "modal", "--", "pwd"]).flags.provider,
+    ).toBe("modal");
+    expect(
       parseCliArgs(["race", "--providers", "docker,daytona", "--", "pwd"]).flags
         .providers,
     ).toEqual(["docker", "daytona"]);
+    expect(
+      parseCliArgs(["race", "--providers", "daytona,modal", "--", "pwd"]).flags
+        .providers,
+    ).toEqual(["daytona", "modal"]);
     expectBadRequest(["race", "--providers", "docker,docker", "--", "pwd"]);
   });
 

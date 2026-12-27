@@ -56,6 +56,9 @@ export interface SessionByokCredentials {
   boxdApiKey?: string;
   boxdRegion?: string;
   luxorApiKey?: string;
+  modalTokenId?: string;
+  modalTokenSecret?: string;
+  modalEnvironment?: string;
 }
 
 /** Persistent session record returned by `/v1/sessions` endpoints. */

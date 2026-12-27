@@ -16,7 +16,7 @@ export function getProvidersDocPage(): DocPage {
         blocks: [
           {
             kind: "paragraph",
-            text: "Hosted Kubik offers Daytona, Blaxel, InstaBox, Boxd and Luxor (kind real). Standalone clients and self-hosted Convex deployments can also enable Docker (kind local).",
+            text: "Hosted Kubik offers Daytona, Blaxel, InstaBox, Boxd, Luxor and Modal (kind real). Standalone clients and self-hosted Convex deployments can also enable Docker (kind local).",
           },
           {
             kind: "table",
@@ -66,6 +66,13 @@ export function getProvidersDocPage(): DocPage {
                 "ports, pause, background",
               ],
               [
+                "modal",
+                "modal",
+                "small to xlarge",
+                "$0.1659/hr (allocated)",
+                "ports, background, gpu",
+              ],
+              [
                 "docker",
                 "Docker Engine API",
                 "small to xlarge",
@@ -80,7 +87,11 @@ export function getProvidersDocPage(): DocPage {
           },
           {
             kind: "paragraph",
-            text: "imageKind says how a Provider boots images. Daytona, Boxd and opt-in Docker have imageKind oci and can boot Custom Image Sessions from pinned public images. Blaxel, InstaBox and Luxor are provider-template: they use Provider-managed templates and are skipped for Custom Images. Blaxel cannot run a generic public image without a template built from its sandbox base image. A Custom Image Session routes only to oci Providers, combined with any size filter, and returns 422 image_unsupported when none is available.",
+            text: "imageKind says how a Provider boots images. Daytona, Boxd, Modal and opt-in Docker have imageKind oci and can boot Custom Image Sessions from pinned public images. Blaxel, InstaBox and Luxor are provider-template: they use Provider-managed templates and are skipped for Custom Images. Blaxel cannot run a generic public image without a template built from its sandbox base image. Modal pulls any public OCI reference with modal.images.fromRegistry and always runs containers as root (uid 0). A Custom Image Session routes only to oci Providers, combined with any size filter, and returns 422 image_unsupported when none is available.",
+          },
+          {
+            kind: "paragraph",
+            text: "Modal Sandboxes size from 1 to 8 vCPU and 1 to 16 GB across the four Sandbox Sizes (default entry 1 vCPU / 1 GB at $0.1659/hr) and bill the full requested allocation every second (allocated). Modal has no pause capability: session.renewTtl() returns providerRenewed: false because the sandbox timeout is fixed at creation, capped at maxTtlSeconds (up to 24h), and Kubik's lease reaper enforces the active Session TTL.",
           },
           {
             kind: "paragraph",
@@ -172,6 +183,21 @@ export function getProvidersDocPage(): DocPage {
                 "Optional region override alongside Boxd key",
               ],
               ["X-Kubik-Luxor-Key", "luxor", "Single API key"],
+              [
+                "X-Kubik-Modal-Token-Id",
+                "modal",
+                "Token id (ak-...); must be paired with X-Kubik-Modal-Token-Secret",
+              ],
+              [
+                "X-Kubik-Modal-Token-Secret",
+                "modal",
+                "Token secret (as-...); must be paired with X-Kubik-Modal-Token-Id",
+              ],
+              [
+                "X-Kubik-Modal-Environment",
+                "modal",
+                "Optional Modal environment; requires both token headers",
+              ],
             ],
           },
         ],
@@ -202,6 +228,10 @@ export function getProvidersDocPage(): DocPage {
               {
                 label: "Luxor",
                 text: "Uses @luxorai/sandbox with an explicit key and baseUrl, sizes from small to xlarge, user tenki for /tmp file access, and session.close() on every end path. Sessions enable inbound traffic for public Preview URLs. Runs keep inbound disabled. Existing Sessions with inbound disabled return 422 preview_unsupported. Shared key LUXOR_API_KEY; per-request key X-Kubik-Luxor-Key.",
+              },
+              {
+                label: "Modal",
+                text: "Uses the modal SDK with a strict token pair: the adapter requires both MODAL_TOKEN_ID and MODAL_TOKEN_SECRET and never passes a partial pair, so a missing half can never silently fall back to operator env vars. Sandboxes boot from modal.images.fromRegistry references (or the pinned default image) under the kubik-sandboxes App, transfer files through sb.filesystem (read up to 5 GiB) and run detached Session Commands with the same setsid -f guest helpers as Boxd. The sandbox timeout is fixed at creation (up to 24h) and renewTtl returns providerRenewed: false, so Kubik's lease reaper enforces the active TTL. Shared keys MODAL_TOKEN_ID + MODAL_TOKEN_SECRET with optional MODAL_ENVIRONMENT; per-request BYOK uses X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret.",
               },
             ],
           },
@@ -237,6 +267,10 @@ export function getProvidersDocPage(): DocPage {
               {
                 label: "Luxor",
                 text: "Preview URLs are public and have native expiry. The ports capability is available on newly created Sessions.",
+              },
+              {
+                label: "Modal",
+                text: "Preview URLs are signed connect tokens for any port from 1 to 65535, created on demand for a running sandbox with no upfront port declaration. Auto and signed access both use them; explicit public access returns 422 preview_unsupported. Signed links carry no native expiry (expiresAt is null) and stay valid for the Session lifetime, so treat them as credentials.",
               },
               {
                 label: "Docker",

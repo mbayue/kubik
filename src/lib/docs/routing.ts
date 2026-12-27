@@ -49,7 +49,7 @@ export function getRoutingDocPage(): DocPage {
               ],
               [
                 "failover_chain",
-                "Explicit ordered chain (default: daytona, blaxel, instabox, boxd, luxor, docker)",
+                "Explicit ordered chain (default: daytona, blaxel, instabox, boxd, luxor, modal, docker)",
                 "Boots the first candidate that fits the requested Sandbox Size with a quickFallbackMs timer (clamped 1500ms to 30000ms, default 2000ms). Late creates abort and clean up.",
               ],
             ],
@@ -97,7 +97,7 @@ export function getRoutingDocPage(): DocPage {
           },
           {
             kind: "paragraph",
-            text: "A Plan follows the key that asks. A runs-only key cannot plan a Session (403 forbidden). A self-serve sessions:demo key plans a Session only with BYOK headers (X-Kubik-<Provider>-Key); without them the Plan returns 200 with ok false and reason byok_required, and every Provider outside your BYOK set is skipped as byok_required. An operator sessions-scoped key plans against the shared fleet and its daily Session budget. A Plan warns with ok false and reason ttl_unsupported when ttlSeconds is above the maximum, while POST /v1/sessions clamps the TTL to that maximum. A pinned Provider and every Race lane stay eligible during Cooldown, as a create runs them anyway.",
+            text: "A Plan follows the key that asks. A runs-only key cannot plan a Session (403 forbidden). A self-serve sessions:demo key plans a Session only with BYOK headers (X-Kubik-<Provider>-Key, or X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret for modal); without them the Plan returns 200 with ok false and reason byok_required, and every Provider outside your BYOK set is skipped as byok_required. An operator sessions-scoped key plans against the shared fleet and its daily Session budget. A Plan warns with ok false and reason ttl_unsupported when ttlSeconds is above the maximum, while POST /v1/sessions clamps the TTL to that maximum. A pinned Provider and every Race lane stay eligible during Cooldown, as a create runs them anyway.",
           },
           {
             kind: "code",

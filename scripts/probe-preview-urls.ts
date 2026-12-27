@@ -11,14 +11,14 @@ import { createDaytonaAdapter } from "../packages/sdk/src/providers/daytona.js";
 import { createInstaboxAdapter } from "../packages/sdk/src/providers/instabox.js";
 import { createLuxorAdapter } from "../packages/sdk/src/providers/luxor.js";
 
-type PreviewProviderId = Exclude<ProviderId, "docker">;
-const PROVIDERS: PreviewProviderId[] = [
+const PROVIDERS = [
   "daytona",
   "blaxel",
   "instabox",
   "boxd",
   "luxor",
-];
+] as const satisfies readonly ProviderId[];
+type PreviewProviderId = (typeof PROVIDERS)[number];
 const PREVIEW_PORT = 8787;
 const TTL_SECONDS = 300;
 const FETCH_ATTEMPTS = 15;

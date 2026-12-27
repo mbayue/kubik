@@ -48,6 +48,11 @@ import {
   type LuxorClientLike,
   type LuxorSessionLike,
 } from "./luxor.js";
+import {
+  createModalAdapter,
+  type ModalClientLike,
+  type ModalSandboxLike,
+} from "./modal.js";
 
 function catalogDescriptor(id: ProviderId): ProviderDescriptor {
   const descriptor = PROVIDER_CATALOG.find((entry) => entry.id === id);
@@ -273,6 +278,53 @@ async function buildLuxorCase(): Promise<RealAdapterCase> {
   return { id: "luxor", adapter, handle };
 }
 
+function makeModalClient(sandbox: ModalSandboxLike): ModalClientLike {
+  return {
+    apps: { fromName: async () => ({}) },
+    images: { fromRegistry: (tag) => tag },
+    sandboxes: {
+      create: async () => sandbox,
+      fromId: async () => sandbox,
+    },
+  };
+}
+
+function makeModalSandbox(
+  overrides: Partial<ModalSandboxLike> = {},
+): ModalSandboxLike {
+  return {
+    sandboxId: "sb-contract-session",
+    exec: async () => {
+      throw new Error("not implemented in mock");
+    },
+    filesystem: {
+      writeBytes: async () => {},
+      readBytes: async () => new Uint8Array(),
+    },
+    createConnectToken: async () => {
+      throw new Error("not implemented in mock");
+    },
+    terminate: async () => {},
+    ...overrides,
+  };
+}
+
+const MODAL_CONTRACT_CREDS = {
+  modalTokenId: "ak-contract-test",
+  modalTokenSecret: "as-contract-test",
+};
+
+async function buildModalCase(): Promise<RealAdapterCase> {
+  const client = makeModalClient(makeModalSandbox());
+  const adapter = createModalAdapter(() => client, {});
+  const handle = await connectHandle(
+    adapter,
+    "sb-contract-session",
+    MODAL_CONTRACT_CREDS,
+  );
+  return { id: "modal", adapter, handle };
+}
+
 describe("capability partition", () => {
   it("splits CAPABILITIES into adapter-method and metadata classes with no overlap and no omission", () => {
     const methodSet = new Set<string>(ADAPTER_METHOD_CAPABILITIES);
@@ -308,13 +360,14 @@ describe("validateProviderAdapterContract with catalog adapters", () => {
     ).not.toThrow();
   });
 
-  it("accepts all five real adapters and the Session handles they build", async () => {
+  it("accepts all six real adapters and the Session handles they build", async () => {
     const cases: RealAdapterCase[] = [
       await buildDaytonaCase(),
       await buildBlaxelCase(),
       await buildInstaboxCase(),
       await buildBoxdCase(),
       await buildLuxorCase(),
+      await buildModalCase(),
     ];
     expect(cases.map((c) => c.id).sort()).toEqual([
       "blaxel",
@@ -322,6 +375,7 @@ describe("validateProviderAdapterContract with catalog adapters", () => {
       "daytona",
       "instabox",
       "luxor",
+      "modal",
     ]);
     for (const { id, adapter, handle } of cases) {
       expect(typeof handle.getPreviewUrl, `${id} getPreviewUrl`).toBe(
@@ -579,7 +633,7 @@ describe("remote file regular-file size probe guard", () => {
     ).not.toThrow();
   });
 
-  it("aborts Daytona, Blaxel, and Boxd readFile before downloading on NONREGULAR, non-zero exit, empty stdout, or probe throw", async () => {
+  it("aborts Daytona, Blaxel, Boxd, and Modal readFile before downloading on NONREGULAR, non-zero exit, empty stdout, or probe throw", async () => {
     const cases: Array<{
       name: string;
       probe: () => Promise<{ exitCode: number; stdout: string }>;
@@ -734,6 +788,45 @@ describe("remote file regular-file size probe guard", () => {
           : { providerId: "boxd" },
       );
       expect(boxdDownloaded, `boxd ${testCase.name}`).toBe(false);
+
+      // Modal
+      let modalDownloaded = false;
+      const modalSandbox = makeModalSandbox({
+        exec: async () => {
+          const res = await testCase.probe();
+          return {
+            stdout: (async function* () {
+              yield res.stdout;
+            })(),
+            stderr: (async function* () {})(),
+            wait: async () => res.exitCode,
+          };
+        },
+        filesystem: {
+          writeBytes: async () => {},
+          readBytes: async () => {
+            modalDownloaded = true;
+            return new Uint8Array([1, 2, 3]);
+          },
+        },
+      });
+      const modalAdapter = createModalAdapter(
+        () => makeModalClient(modalSandbox),
+        {},
+      );
+      const modalHandle = await modalAdapter.connectSessionSandbox!(
+        "sb-probe-fail",
+        MODAL_CONTRACT_CREDS,
+      );
+      await expect(
+        modalHandle.readFile("/tmp/fifo", 1024),
+        `modal ${testCase.name}`,
+      ).rejects.toMatchObject(
+        testCase.expectedStatus
+          ? { providerId: "modal", status: testCase.expectedStatus }
+          : { providerId: "modal" },
+      );
+      expect(modalDownloaded, `modal ${testCase.name}`).toBe(false);
     }
   });
 });

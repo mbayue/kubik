@@ -45,6 +45,7 @@ describe("Mission Control tracer bullet", () => {
       "daytona",
       "instabox",
       "luxor",
+      "modal",
     ]);
     const docker = await t.query(internal.providers.internalGetProvider, {
       providerId: "docker",
@@ -66,7 +67,7 @@ describe("Mission Control tracer bullet", () => {
     vi.stubEnv("KUBIK_DOCKER_ENABLED", "1");
     await t.mutation(internal.providers.seedProviders, {});
     const enabled = await t.query(api.providers.listProviders, {});
-    expect(enabled).toHaveLength(6);
+    expect(enabled).toHaveLength(7);
     expect(enabled.find((p) => p.providerId === "docker")).toMatchObject({
       _id: docker!._id,
       kind: "local",
@@ -81,14 +82,14 @@ describe("Mission Control tracer bullet", () => {
     expect(await t.query(api.providers.listProviders, {})).toEqual(hosted);
   });
 
-  it("seeds all five cloud providers cleanly and stays idempotent", async () => {
+  it("seeds all six cloud Providers cleanly and stays idempotent", async () => {
     const t = createKubikConvexTest();
 
     await t.mutation(internal.providers.seedProviders, {});
     await t.mutation(internal.providers.seedProviders, {});
 
     const providers = await t.query(api.providers.listProviders, {});
-    expect(providers).toHaveLength(5);
+    expect(providers).toHaveLength(6);
 
     const byId = new Map(providers.map((p) => [p.providerId, p]));
     expect(byId.get("daytona")?.status).toBe("unconfigured");
@@ -96,6 +97,10 @@ describe("Mission Control tracer bullet", () => {
     expect(byId.get("instabox")?.status).toBe("healthy");
     expect(byId.get("boxd")?.status).toBe("unconfigured");
     expect(byId.get("luxor")?.status).toBe("unconfigured");
+    expect(byId.get("modal")).toMatchObject({
+      kind: "real",
+      status: "unconfigured",
+    });
   });
 
   it("executes a command end-to-end on blaxel, streams ordered logs, and releases the sandbox lease", async () => {
@@ -211,6 +216,7 @@ describe("Mission Control tracer bullet", () => {
       "instabox",
       "boxd",
       "luxor",
+      "modal",
     ]);
 
     const ownerSecret = "runs-test-owner-secret-1";
@@ -233,6 +239,7 @@ describe("Mission Control tracer bullet", () => {
       "instabox",
       "boxd",
       "luxor",
+      "modal",
     ]);
   });
 

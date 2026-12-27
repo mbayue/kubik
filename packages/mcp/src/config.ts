@@ -56,6 +56,9 @@ const REMOTE_BYOK_ENV_FIELDS: ReadonlyArray<
   ["boxdApiKey", "KUBIK_BYOK_BOXD_API_KEY", "BOXD_API_KEY"],
   ["boxdRegion", "KUBIK_BYOK_BOXD_REGION", "BOXD_REGION"],
   ["luxorApiKey", "KUBIK_BYOK_LUXOR_API_KEY", "LUXOR_API_KEY"],
+  ["modalTokenId", "KUBIK_BYOK_MODAL_TOKEN_ID", "MODAL_TOKEN_ID"],
+  ["modalTokenSecret", "KUBIK_BYOK_MODAL_TOKEN_SECRET", "MODAL_TOKEN_SECRET"],
+  ["modalEnvironment", "KUBIK_BYOK_MODAL_ENVIRONMENT", "MODAL_ENVIRONMENT"],
 ];
 
 /** Canonical explicit Remote BYOK environment variable names supported by `@kubik-dev/mcp`. */
@@ -178,6 +181,9 @@ function collectProviderEnv(env: McpEnvMap): ProviderEnv {
     "BOXD_API_KEY",
     "BOXD_REGION",
     "LUXOR_API_KEY",
+    "MODAL_TOKEN_ID",
+    "MODAL_TOKEN_SECRET",
+    "MODAL_ENVIRONMENT",
   ] as const) {
     const val = readTrimmed(env, key);
     if (val !== undefined) out[key] = val;
@@ -223,6 +229,22 @@ function resolveRemoteByok(env: McpEnvMap): SessionByokCredentials | undefined {
       : "KUBIK_BYOK_BOXD_API_KEY";
     throw new Error(
       `Incomplete Boxd Remote BYOK configuration: ${keyVar} is required when Boxd region is set.`,
+    );
+  }
+  if (Boolean(byok.modalTokenId) !== Boolean(byok.modalTokenSecret)) {
+    const vars = allowAmbientFallback
+      ? "KUBIK_BYOK_MODAL_TOKEN_ID/MODAL_TOKEN_ID and KUBIK_BYOK_MODAL_TOKEN_SECRET/MODAL_TOKEN_SECRET"
+      : "KUBIK_BYOK_MODAL_TOKEN_ID and KUBIK_BYOK_MODAL_TOKEN_SECRET";
+    throw new Error(
+      `Incomplete Modal Remote BYOK configuration: ${vars} must be set together.`,
+    );
+  }
+  if (byok.modalEnvironment && !byok.modalTokenId) {
+    const vars = allowAmbientFallback
+      ? "KUBIK_BYOK_MODAL_TOKEN_ID (or MODAL_TOKEN_ID) and KUBIK_BYOK_MODAL_TOKEN_SECRET (or MODAL_TOKEN_SECRET)"
+      : "KUBIK_BYOK_MODAL_TOKEN_ID and KUBIK_BYOK_MODAL_TOKEN_SECRET";
+    throw new Error(
+      `Incomplete Modal Remote BYOK configuration: ${vars} are required when Modal environment is set.`,
     );
   }
 
@@ -309,11 +331,15 @@ export function collectKnownSecrets(env: McpEnvMap = process.env): string[] {
     "INSTABOX_API_KEY",
     "BOXD_API_KEY",
     "LUXOR_API_KEY",
+    "MODAL_TOKEN_ID",
+    "MODAL_TOKEN_SECRET",
     "KUBIK_BYOK_DAYTONA_API_KEY",
     "KUBIK_BYOK_BL_API_KEY",
     "KUBIK_BYOK_INSTABOX_API_KEY",
     "KUBIK_BYOK_BOXD_API_KEY",
     "KUBIK_BYOK_LUXOR_API_KEY",
+    "KUBIK_BYOK_MODAL_TOKEN_ID",
+    "KUBIK_BYOK_MODAL_TOKEN_SECRET",
   ];
   const secrets: string[] = [];
   for (const key of keys) {
