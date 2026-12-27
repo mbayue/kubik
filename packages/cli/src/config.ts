@@ -57,6 +57,9 @@ const REMOTE_BYOK_ENV_FIELDS: ReadonlyArray<
   ["modalTokenId", "KUBIK_BYOK_MODAL_TOKEN_ID", "MODAL_TOKEN_ID"],
   ["modalTokenSecret", "KUBIK_BYOK_MODAL_TOKEN_SECRET", "MODAL_TOKEN_SECRET"],
   ["modalEnvironment", "KUBIK_BYOK_MODAL_ENVIRONMENT", "MODAL_ENVIRONMENT"],
+  ["vercelToken", "KUBIK_BYOK_VERCEL_TOKEN", "VERCEL_TOKEN"],
+  ["vercelTeamId", "KUBIK_BYOK_VERCEL_TEAM_ID", "VERCEL_TEAM_ID"],
+  ["vercelProjectId", "KUBIK_BYOK_VERCEL_PROJECT_ID", "VERCEL_PROJECT_ID"],
 ];
 
 /** Canonical explicit Remote BYOK environment variable names supported by the CLI. */
@@ -75,6 +78,9 @@ const PROVIDER_ENV_KEYS: ReadonlyArray<keyof ProviderEnv> = [
   "MODAL_TOKEN_ID",
   "MODAL_TOKEN_SECRET",
   "MODAL_ENVIRONMENT",
+  "VERCEL_TOKEN",
+  "VERCEL_TEAM_ID",
+  "VERCEL_PROJECT_ID",
 ];
 
 /** Returns true when `host` refers strictly to a loopback address. */
@@ -244,6 +250,21 @@ function resolveRemoteByok(env: CliEnvMap): SessionByokCredentials | undefined {
       { hint: `Set ${vars} alongside KUBIK_BYOK_MODAL_ENVIRONMENT.` },
     );
   }
+  const vercelFields = [
+    byok.vercelToken,
+    byok.vercelTeamId,
+    byok.vercelProjectId,
+  ];
+  if (vercelFields.some(Boolean) && !vercelFields.every(Boolean)) {
+    const vars = allowAmbientFallback
+      ? "KUBIK_BYOK_VERCEL_TOKEN/VERCEL_TOKEN, KUBIK_BYOK_VERCEL_TEAM_ID/VERCEL_TEAM_ID and KUBIK_BYOK_VERCEL_PROJECT_ID/VERCEL_PROJECT_ID"
+      : "KUBIK_BYOK_VERCEL_TOKEN, KUBIK_BYOK_VERCEL_TEAM_ID and KUBIK_BYOK_VERCEL_PROJECT_ID";
+    throw new CliError(
+      "bad_request",
+      `Incomplete Vercel Remote BYOK configuration: ${vars} must be set together.`,
+      { hint: `Set all of ${vars}, or unset them all.` },
+    );
+  }
 
   return Object.keys(byok).length > 0 ? byok : undefined;
 }
@@ -346,6 +367,7 @@ export function collectKnownSecrets(env: CliEnvMap = process.env): string[] {
     "LUXOR_API_KEY",
     "MODAL_TOKEN_ID",
     "MODAL_TOKEN_SECRET",
+    "VERCEL_TOKEN",
     "KUBIK_BYOK_DAYTONA_API_KEY",
     "KUBIK_BYOK_BL_API_KEY",
     "KUBIK_BYOK_INSTABOX_API_KEY",
@@ -353,6 +375,7 @@ export function collectKnownSecrets(env: CliEnvMap = process.env): string[] {
     "KUBIK_BYOK_LUXOR_API_KEY",
     "KUBIK_BYOK_MODAL_TOKEN_ID",
     "KUBIK_BYOK_MODAL_TOKEN_SECRET",
+    "KUBIK_BYOK_VERCEL_TOKEN",
   ];
   const secrets: string[] = [];
   for (const key of keys) {
@@ -422,7 +445,7 @@ export function resolveCliConfig(
       "no_credentials",
       "No Provider is configured for Standalone mode.",
       {
-        hint: "Set DAYTONA_API_KEY, INSTABOX_API_KEY, BOXD_API_KEY, LUXOR_API_KEY, BL_API_KEY with BL_WORKSPACE, MODAL_TOKEN_ID with MODAL_TOKEN_SECRET, or KUBIK_DOCKER_ENABLED=1 for a local container (not a VM) sharing the host kernel.",
+        hint: "Set DAYTONA_API_KEY, INSTABOX_API_KEY, BOXD_API_KEY, LUXOR_API_KEY, BL_API_KEY with BL_WORKSPACE, MODAL_TOKEN_ID with MODAL_TOKEN_SECRET, VERCEL_TOKEN with VERCEL_TEAM_ID and VERCEL_PROJECT_ID, or KUBIK_DOCKER_ENABLED=1 for a local container (not a VM) sharing the host kernel.",
       },
     );
   }

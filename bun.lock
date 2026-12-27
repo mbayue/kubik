@@ -70,6 +70,7 @@
         "@daytonaio/sdk": "^0.241.0",
         "@insforge/instabox-sdk": "^0.11.0",
         "@luxorai/sandbox": "^1.12.3",
+        "@vercel/sandbox": "^5.4.1",
         "modal": "^0.12.1",
       },
       "optionalPeers": [
@@ -78,6 +79,7 @@
         "@daytonaio/sdk",
         "@insforge/instabox-sdk",
         "@luxorai/sandbox",
+        "@vercel/sandbox",
         "modal",
       ],
     },
@@ -105,6 +107,7 @@
         "@daytonaio/sdk": "^0.241.0",
         "@insforge/instabox-sdk": "^0.11.0",
         "@luxorai/sandbox": "^1.12.3",
+        "@vercel/sandbox": "^5.4.1",
         "modal": "^0.12.1",
       },
       "optionalPeers": [
@@ -113,6 +116,7 @@
         "@daytonaio/sdk",
         "@insforge/instabox-sdk",
         "@luxorai/sandbox",
+        "@vercel/sandbox",
         "modal",
       ],
     },
@@ -125,6 +129,7 @@
         "@daytonaio/sdk": "^0.241.0",
         "@insforge/instabox-sdk": "^0.11.0",
         "@luxorai/sandbox": "^1.12.3",
+        "@vercel/sandbox": "^5.4.1",
         "modal": "^0.12.1",
       },
       "optionalPeers": [
@@ -133,6 +138,7 @@
         "@daytonaio/sdk",
         "@insforge/instabox-sdk",
         "@luxorai/sandbox",
+        "@vercel/sandbox",
         "modal",
       ],
     },

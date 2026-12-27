@@ -1,14 +1,17 @@
 const SENSITIVE_FIELD_PATTERN =
-  /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi;
+  /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|vercelToken|vercelTeamId|vercelProjectId|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret|x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi;
 
 const SENSITIVE_KEY_PATTERN =
-  /^(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)$/i;
+  /^(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|vercelToken|vercelTeamId|vercelProjectId|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret|x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id)$/i;
 
 const SENSITIVE_PARAM_PATTERN =
   /((?:api[-_]?key|token|secret|authorization|ownerSecret)=)([^&\s"']+)/gi;
 
 const PREVIEW_TOKEN_HEADER_PATTERN =
   /((?:x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)\s*[:=]\s*)([^\s,;"'}]+)/gi;
+
+const VERCEL_CREDENTIAL_HEADER_PATTERN =
+  /((?:x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id)\s*[:=]\s*)([^\s,;"'}]+)/gi;
 
 const PREVIEW_TOKEN_PARAM_PATTERN =
   /((?:bl_preview_token|_modal_connect_token|_token)=)([^&#\s"']+)/gi;
@@ -19,7 +22,7 @@ const PREVIEW_HOST_PATTERN =
 const BEARER_PATTERN = /Bearer\s+[A-Za-z0-9._~+/=-]+/gi;
 
 const KEY_PREFIX_PATTERN =
-  /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,}|(?:ak|as)-[A-Za-z0-9]{16,})/g;
+  /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,}|(?:ak|as)-[A-Za-z0-9]{16,}|(?:vcp|vci|vca|vcr|vck)_[A-Za-z0-9_-]{20,})/g;
 
 function normalizeSecrets(extraSecrets?: readonly string[]): string[] {
   if (!extraSecrets || extraSecrets.length === 0) {
@@ -51,6 +54,7 @@ export function redactSensitiveText(
   scrubbed = scrubbed.replace(BEARER_PATTERN, "Bearer [REDACTED]");
   scrubbed = scrubbed.replace(KEY_PREFIX_PATTERN, "[REDACTED]");
   scrubbed = scrubbed.replace(PREVIEW_TOKEN_HEADER_PATTERN, "$1[REDACTED]");
+  scrubbed = scrubbed.replace(VERCEL_CREDENTIAL_HEADER_PATTERN, "$1[REDACTED]");
   scrubbed = scrubbed.replace(PREVIEW_TOKEN_PARAM_PATTERN, "$1[REDACTED]");
   scrubbed = scrubbed.replace(PREVIEW_HOST_PATTERN, "$1[REDACTED]$2");
   scrubbed = scrubbed.replace(SENSITIVE_FIELD_PATTERN, "$1[REDACTED]$3");

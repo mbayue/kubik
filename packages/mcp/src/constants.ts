@@ -32,6 +32,7 @@ export const PROVIDER_IDS = [
   "boxd",
   "luxor",
   "modal",
+  "vercel",
   "docker",
 ] as const;
 

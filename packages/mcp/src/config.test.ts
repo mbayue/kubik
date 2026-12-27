@@ -208,6 +208,165 @@ describe("kubik-mcp config & redaction", () => {
     });
   });
 
+  it("parses vercel in KUBIK_ROUTING_CHAIN and resolves Vercel Standalone and Remote BYOK config", () => {
+    const vercelChain = resolveMcpConfig({
+      KUBIK_MODE: "standalone",
+      KUBIK_ROUTING_CHAIN: "vercel,daytona",
+    });
+    expect(vercelChain.standalonePolicy).toEqual({
+      chain: ["vercel", "daytona"],
+    });
+
+    const vercelEnv = {
+      VERCEL_TOKEN: "standalone-vercel-token",
+      VERCEL_TEAM_ID: "team_standalone",
+      VERCEL_PROJECT_ID: "prj_standalone",
+    };
+    const standalone = resolveMcpConfig(vercelEnv);
+    expect(standalone.mode).toBe("standalone");
+    expect(standalone.providerEnv).toEqual(vercelEnv);
+    expect(standalone.knownSecrets).toEqual(["standalone-vercel-token"]);
+
+    const remoteByok = resolveMcpConfig({
+      KUBIK_API_KEY: "kbk_demo_vercel",
+      KUBIK_BYOK_VERCEL_TOKEN: "remote-vercel-token",
+      KUBIK_BYOK_VERCEL_TEAM_ID: "team_remote",
+      KUBIK_BYOK_VERCEL_PROJECT_ID: "prj_remote",
+    });
+    expect(remoteByok.remoteByok).toEqual({
+      vercelToken: "remote-vercel-token",
+      vercelTeamId: "team_remote",
+      vercelProjectId: "prj_remote",
+    });
+    expect(remoteByok.knownSecrets).toContain("remote-vercel-token");
+    expect(remoteByok.knownSecrets).not.toContain("team_remote");
+    expect(remoteByok.knownSecrets).not.toContain("prj_remote");
+
+    const remoteAmbient = resolveMcpConfig({
+      KUBIK_API_KEY: "kbk_demo_vercel_ambient",
+      KUBIK_REMOTE_BYOK: "true",
+      ...vercelEnv,
+    });
+    expect(remoteAmbient.remoteByok).toEqual({
+      vercelToken: "standalone-vercel-token",
+      vercelTeamId: "team_standalone",
+      vercelProjectId: "prj_standalone",
+    });
+    expect(remoteAmbient.knownSecrets).toContain("standalone-vercel-token");
+    expect(
+      resolveMcpConfig({ KUBIK_API_KEY: "kbk_no_opt_in", ...vercelEnv })
+        .remoteByok,
+    ).toBeUndefined();
+  });
+
+  const vercelParts = [
+    ["TOKEN", "partial-vercel-token"],
+    ["TEAM_ID", "team_partial"],
+    ["PROJECT_ID", "prj_partial"],
+  ] as const;
+  const vercelPartials = [
+    [vercelParts[0]],
+    [vercelParts[1]],
+    [vercelParts[2]],
+    [vercelParts[0], vercelParts[1]],
+    [vercelParts[0], vercelParts[2]],
+    [vercelParts[1], vercelParts[2]],
+  ].map((parts) => ({ names: parts.map(([name]) => name).join("+"), parts }));
+
+  it.each(vercelPartials)(
+    "rejects a partial Vercel Remote BYOK triple ($names)",
+    ({ parts }) => {
+      const explicit = Object.fromEntries(
+        parts.map(([name, value]) => [`KUBIK_BYOK_VERCEL_${name}`, value]),
+      );
+      expect(() =>
+        resolveMcpConfig({ KUBIK_API_KEY: "kbk_1", ...explicit }),
+      ).toThrow(/Incomplete Vercel Remote BYOK/);
+
+      // Without the opt-in, ambient values never complete an explicit partial set.
+      expect(() =>
+        resolveMcpConfig({
+          KUBIK_API_KEY: "kbk_1",
+          VERCEL_TOKEN: "ambient-vercel-token",
+          VERCEL_TEAM_ID: "team_ambient",
+          VERCEL_PROJECT_ID: "prj_ambient",
+          ...explicit,
+        }),
+      ).toThrow(/Incomplete Vercel Remote BYOK/);
+
+      const ambient = Object.fromEntries(
+        parts.map(([name, value]) => [`VERCEL_${name}`, value]),
+      );
+      expect(() =>
+        resolveMcpConfig({
+          KUBIK_API_KEY: "kbk_1",
+          KUBIK_REMOTE_BYOK: "true",
+          ...ambient,
+        }),
+      ).toThrow(/Incomplete Vercel Remote BYOK/);
+    },
+  );
+
+  it.each(vercelPartials)(
+    "leaves Vercel unconfigured in Standalone mode for a partial triple ($names)",
+    async ({ parts }) => {
+      const ambient = Object.fromEntries(
+        parts.map(([name, value]) => [`VERCEL_${name}`, value]),
+      );
+      const config = resolveMcpConfig({
+        DAYTONA_API_KEY: "dtn_standalone_1",
+        ...ambient,
+      });
+      expect(
+        await createConfiguredKubikClient(config)!.providers(),
+      ).toContainEqual(
+        expect.objectContaining({
+          providerId: "vercel",
+          status: "unconfigured",
+        }),
+      );
+    },
+  );
+
+  it("redacts Vercel token prefixes, prefix-less credential fields and BYOK headers", () => {
+    const prefixes = ["vcp", "vci", "vca", "vcr", "vck"].map(
+      (prefix) => `${prefix}_abcdefghij0123456789`,
+    );
+    const scrubbedPrefixes = redactSensitiveText(prefixes.join(" "));
+    expect(scrubbedPrefixes).toBe(prefixes.map(() => "[REDACTED]").join(" "));
+    expect(redactSensitiveText("vcp_count vci_note vca_1 vck_")).toBe(
+      "vcp_count vci_note vca_1 vck_",
+    );
+
+    expect(
+      redactSensitiveText(
+        'X-Kubik-Vercel-Token: plain-header-token x-kubik-vercel-team-id=plain-header-team X-Kubik-Vercel-Project-Id: plain-header-project {"vercelToken":"raw-token","vercelTeamId":"raw-team","vercelProjectId":"raw-project","x-kubik-vercel-token":"raw-json-header"}',
+      ),
+    ).toBe(
+      'X-Kubik-Vercel-Token: [REDACTED] x-kubik-vercel-team-id=[REDACTED] X-Kubik-Vercel-Project-Id: [REDACTED] {"vercelToken":"[REDACTED]","vercelTeamId":"[REDACTED]","vercelProjectId":"[REDACTED]","x-kubik-vercel-token":"[REDACTED]"}',
+    );
+
+    expect(
+      redactDeep({
+        vercelToken: "plain_token",
+        vercelTeamId: "plain_team",
+        vercelProjectId: "plain_project",
+        "X-Kubik-Vercel-Token": "plain_header_token",
+        "X-Kubik-Vercel-Team-Id": "plain_header_team",
+        "X-Kubik-Vercel-Project-Id": "plain_header_project",
+        safe: "visible",
+      }),
+    ).toEqual({
+      vercelToken: "[REDACTED]",
+      vercelTeamId: "[REDACTED]",
+      vercelProjectId: "[REDACTED]",
+      "X-Kubik-Vercel-Token": "[REDACTED]",
+      "X-Kubik-Vercel-Team-Id": "[REDACTED]",
+      "X-Kubik-Vercel-Project-Id": "[REDACTED]",
+      safe: "visible",
+    });
+  });
+
   it("isolates ambient provider keys from Remote BYOK unless KUBIK_REMOTE_BYOK=true or KUBIK_BYOK_* is set", () => {
     const remoteAmbientIgnored = resolveMcpConfig({
       KUBIK_API_KEY: "kbk_op_1",

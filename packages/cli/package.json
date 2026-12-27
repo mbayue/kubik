@@ -1,7 +1,7 @@
 {
   "name": "@kubik-dev/cli",
   "version": "0.3.0",
-  "description": "Kubik CLI for sandbox routing, runs, races, and stateful sessions across Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, and opt-in Docker (local container sharing the host kernel, not a VM).",
+  "description": "Kubik CLI for sandbox routing, runs, races, and stateful sessions across Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, and opt-in Docker (local container sharing the host kernel, not a VM).",
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
@@ -29,6 +29,7 @@
     "boxd",
     "luxor",
     "modal",
+    "vercel",
     "docker"
   ],
   "engines": {
@@ -60,6 +61,7 @@
     "@daytonaio/sdk": "^0.241.0",
     "@insforge/instabox-sdk": "^0.11.0",
     "@luxorai/sandbox": "^1.12.3",
+    "@vercel/sandbox": "^5.4.1",
     "modal": "^0.12.1"
   },
   "peerDependenciesMeta": {
@@ -76,6 +78,9 @@
       "optional": true
     },
     "@luxorai/sandbox": {
+      "optional": true
+    },
+    "@vercel/sandbox": {
       "optional": true
     },
     "modal": {

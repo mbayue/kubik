@@ -147,6 +147,117 @@ describe("resolveCliConfig", () => {
     ).rejects.toMatchObject({ name: "CliError", code: "no_credentials" });
   });
 
+  const vercelEnv = {
+    VERCEL_TOKEN: "standalone-vercel-token",
+    VERCEL_TEAM_ID: "team_standalone",
+    VERCEL_PROJECT_ID: "prj_standalone",
+  };
+  const vercelParts = [
+    ["TOKEN", "partial-vercel-token"],
+    ["TEAM_ID", "team_partial"],
+    ["PROJECT_ID", "prj_partial"],
+  ] as const;
+  const vercelPartials = [
+    [vercelParts[0]],
+    [vercelParts[1]],
+    [vercelParts[2]],
+    [vercelParts[0], vercelParts[1]],
+    [vercelParts[0], vercelParts[2]],
+    [vercelParts[1], vercelParts[2]],
+  ].map((parts) => ({ names: parts.map(([name]) => name).join("+"), parts }));
+
+  it("resolves Vercel Standalone, routing chain and explicit or ambient Remote BYOK", () => {
+    const standalone = resolveCliConfig({
+      ...vercelEnv,
+      KUBIK_ROUTING_CHAIN: "vercel,daytona",
+    });
+    expect(standalone.mode).toBe("standalone");
+    expect(standalone.providerEnv).toEqual(vercelEnv);
+    expect(standalone.standalonePolicy?.chain).toEqual(["vercel", "daytona"]);
+    expect(standalone.knownSecrets).toEqual(["standalone-vercel-token"]);
+
+    const explicit = resolveCliConfig({
+      KUBIK_API_KEY: "kbk_remote_123",
+      KUBIK_BYOK_VERCEL_TOKEN: "remote-vercel-token",
+      KUBIK_BYOK_VERCEL_TEAM_ID: "team_remote",
+      KUBIK_BYOK_VERCEL_PROJECT_ID: "prj_remote",
+    });
+    expect(explicit.remoteByok).toEqual({
+      vercelToken: "remote-vercel-token",
+      vercelTeamId: "team_remote",
+      vercelProjectId: "prj_remote",
+    });
+    expect(explicit.knownSecrets).toContain("remote-vercel-token");
+    expect(explicit.knownSecrets).not.toContain("team_remote");
+
+    const ambient = resolveCliConfig({
+      KUBIK_API_KEY: "kbk_remote_123",
+      KUBIK_REMOTE_BYOK: "true",
+      ...vercelEnv,
+    });
+    expect(ambient.remoteByok).toEqual({
+      vercelToken: "standalone-vercel-token",
+      vercelTeamId: "team_standalone",
+      vercelProjectId: "prj_standalone",
+    });
+    expect(
+      resolveCliConfig({ KUBIK_API_KEY: "kbk_remote_123", ...vercelEnv })
+        .remoteByok,
+    ).toBeUndefined();
+  });
+
+  it.each(vercelPartials)(
+    "rejects a partial Vercel Remote BYOK triple with bad_request ($names)",
+    ({ parts }) => {
+      const explicit = Object.fromEntries(
+        parts.map(([name, value]) => [`KUBIK_BYOK_VERCEL_${name}`, value]),
+      );
+      const ambient = Object.fromEntries(
+        parts.map(([name, value]) => [`VERCEL_${name}`, value]),
+      );
+      const cases = [
+        explicit,
+        // Without the opt-in, ambient values never complete an explicit partial set.
+        { ...vercelEnv, ...explicit },
+        { KUBIK_REMOTE_BYOK: "true", ...ambient },
+      ];
+      for (const env of cases) {
+        expect(() =>
+          resolveCliConfig({ KUBIK_API_KEY: "kbk_1", ...env }),
+        ).toThrow(
+          expect.objectContaining({
+            code: "bad_request",
+            message: expect.stringContaining("Incomplete Vercel Remote BYOK"),
+          }),
+        );
+      }
+    },
+  );
+
+  it.each(vercelPartials)(
+    "does not treat a partial Vercel triple as Standalone credentials ($names)",
+    async ({ parts }) => {
+      const ambient = Object.fromEntries(
+        parts.map(([name, value]) => [`VERCEL_${name}`, value]),
+      );
+      expect(() => resolveCliConfig(ambient)).toThrow(
+        expect.objectContaining({
+          code: "no_credentials",
+        }),
+      );
+      const config = resolveCliConfig({
+        DAYTONA_API_KEY: "dtn_standalone_1",
+        ...ambient,
+      });
+      expect(await createCliClient(config).providers()).toContainEqual(
+        expect.objectContaining({
+          providerId: "vercel",
+          status: "unconfigured",
+        }),
+      );
+    },
+  );
+
   it("throws no_credentials with a clear hint when neither Remote nor Standalone credentials exist", async () => {
     await expect(
       Promise.resolve().then(() => resolveCliConfig({})),
