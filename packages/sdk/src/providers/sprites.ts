@@ -489,6 +489,11 @@ function parseJsonResponse<T>(
   throwIfRejected(response, opts);
   const parsed = parseJson(response.text);
   if (parsed === undefined) {
+    try {
+      assertNoStreamError(response.text);
+    } catch (error) {
+      throw classifySpritesError(error, opts);
+    }
     throw new ProviderAdapterError(
       "sprites",
       "infra",
@@ -497,7 +502,14 @@ function parseJsonResponse<T>(
     );
   }
   const record = recordOf(parsed);
-  if (typeof record.error === "string" && record.error && !record.name) {
+  const hasStringError =
+    typeof record.error === "string" && record.error.length > 0;
+  const hasObjectError =
+    record.error !== null &&
+    typeof record.error === "object" &&
+    !Array.isArray(record.error);
+  const isErrorEvent = record.type === "error";
+  if ((isErrorEvent || hasStringError || hasObjectError) && !record.name) {
     // No status: a 200 says nothing about the class, so the code decides.
     throw classifySpritesError(spritesErrorFromJson(undefined, record), opts);
   }

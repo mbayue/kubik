@@ -77,7 +77,7 @@ Vercel Sandbox needs `vercelToken`, `vercelTeamId` and `vercelProjectId` togethe
 
 Fly.io Sprites needs one token, `spritesToken` (or `SPRITES_TOKEN`). The adapter speaks the Sprites 2 REST API (`Sprites-Api-Version: 2026-12-01`) with plain `fetch` pinned to `api.sprites.dev`, so there is no Provider SDK to install and no runtime floor above the SDK's own Node 20+. Every Sprite is created with an ephemeral disk and deleted on teardown, because a Sprite that still exists bills stored data.
 
-- **Lifetime:** A Session sets the Sprite's idle timeout to its TTL, and `renewTtl` takes a keep-awake lease of up to one hour, so it returns `providerRenewed: true`.
+- **Lifetime:** A Session sets the Sprite's idle timeout to its max TTL, and `renewTtl` takes a keep-awake lease of up to one hour (returning `providerRenewed: true` up to 3600s, or `false` with a note above one hour).
 - **Preview URLs:** `auto` and `public` register the port as a service on the running Sprite and return a public `https://<service>--<sprite>--default--<org>.sprites.app` link with `expiresAt: null` (up to 31 preview ports). Signed access fails with `422 preview_unsupported`.
 - **Sizes:** All four Sandbox Sizes at 2 GB of RAM per vCPU: `small` 1/2 at `$0.08225/hr`, `medium` 2/4 at `$0.1645/hr`, `large` 4/8 at `$0.329/hr` and `xlarge` 8/16 at `$0.658/hr`, the full-use worst case under `active-cpu` billing.
 - **Images:** Any public OCI reference with an explicit tag (not `latest`) or an `@sha256` digest boots through `config.image_url`.

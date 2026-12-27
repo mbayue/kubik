@@ -928,10 +928,15 @@ describe("Fly Sprites runs", () => {
       ["already_exists", 409, "infra", 409],
     ];
     for (const [code, httpStatus, failureClass, status] of codes) {
-      // Once as a status code, once as an error payload sent with 200.
+      // Once as a status code, plus each documented HTTP-200 error payload shape.
       for (const reply of [
         { status: httpStatus, body: { error: { code, message: "refused" } } },
         { status: 200, body: { code, error: "refused" } },
+        {
+          status: 200,
+          body: { type: "error", error: { code, message: "refused" } },
+        },
+        { status: 200, body: { error: { code, message: "refused" } } },
       ]) {
         const api = makeFakeSpritesApi();
         api.handlers.create = () => reply;
@@ -967,14 +972,46 @@ describe("Fly Sprites runs", () => {
   });
 
   it("rejects an error payload answered with 200 instead of a Sprite record", async () => {
-    const api = makeFakeSpritesApi();
-    api.handlers.get = () => ({ body: { error: "sprite unavailable" } });
+    for (const body of [
+      { error: "sprite unavailable" },
+      { error: { code: "sprite_unavailable", message: "sprite unavailable" } },
+      {
+        type: "error",
+        error: { code: "sprite_unavailable", message: "sprite unavailable" },
+      },
+    ]) {
+      const api = makeFakeSpritesApi();
+      api.handlers.get = () => ({ body });
+      await expect(
+        makeAdapter(api).connectSessionSandbox!("sprite-x", CREDS),
+      ).rejects.toMatchObject({
+        failureClass: "infra",
+        status: 502,
+        message: "sprite unavailable",
+      });
+    }
+
+    const ndjsonApi = makeFakeSpritesApi();
+    ndjsonApi.handlers.create = () => ({
+      status: 200,
+      text: [
+        JSON.stringify({ type: "info", message: "pulling image" }),
+        JSON.stringify({
+          type: "error",
+          error: { code: "image_not_found", message: "image missing" },
+        }),
+      ].join("\n"),
+    });
     await expect(
-      makeAdapter(api).connectSessionSandbox!("sprite-x", CREDS),
+      makeAdapter(ndjsonApi).create(
+        { runId: "run-ndjson", attemptNumber: 1, timeoutSeconds: 30 },
+        CREDS,
+      ),
     ).rejects.toMatchObject({
-      failureClass: "infra",
-      status: 502,
-      message: "sprite unavailable",
+      providerId: "sprites",
+      failureClass: "setup",
+      status: 400,
+      message: "image missing",
     });
   });
 
