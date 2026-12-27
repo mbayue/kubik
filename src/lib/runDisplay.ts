@@ -271,6 +271,7 @@ const REAL_BYOK_PROVIDERS: ReadonlySet<string> = new Set<ByokProviderId>([
   "instabox",
   "boxd",
   "luxor",
+  "modal",
 ]);
 
 function isByokProviderId(

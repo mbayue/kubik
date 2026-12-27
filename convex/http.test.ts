@@ -64,11 +64,11 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
       return (await response.json()).providers;
     };
     const hosted = await fleet();
-    expect(hosted).toHaveLength(5);
+    expect(hosted).toHaveLength(6);
     expect(hosted.every((p: { kind: string }) => p.kind === "real")).toBe(true);
     vi.stubEnv("KUBIK_DOCKER_ENABLED", "1");
     const local = await fleet();
-    expect(local).toHaveLength(6);
+    expect(local).toHaveLength(7);
     expect(local).toContainEqual(
       expect.objectContaining({
         providerId: "docker",
@@ -117,7 +117,7 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     });
     expect(okResp.status).toBe(200);
     const okBody = await okResp.json();
-    expect(okBody.providers).toHaveLength(5);
+    expect(okBody.providers).toHaveLength(6);
     const daytonaProvider = okBody.providers.find(
       (item: { providerId: string }) => item.providerId === "daytona",
     );
@@ -439,6 +439,173 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     expect(receivedCreds?.daytonaApiKey).toBeUndefined();
     expect(JSON.stringify(body)).not.toContain("lx_hdr_123");
   });
+
+  it("routes a Session to Modal with both BYOK headers and passes the optional environment", async () => {
+    const onCreateCreds = vi.fn();
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        mockOptions: {
+          modal: {
+            configured: (creds) =>
+              Boolean(creds?.modalTokenId && creds.modalTokenSecret),
+            onCreateCreds,
+          },
+        },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(api.apiKeys.createApiKey, {
+      name: "modal-byok-client",
+      ownerSecret: TEST_OWNER_SECRET,
+    });
+
+    const options = await t.fetch("/v1/sessions", { method: "OPTIONS" });
+    expect(options.status).toBe(204);
+    expect(
+      options.headers.get("Access-Control-Allow-Headers")?.split(", "),
+    ).toEqual(
+      expect.arrayContaining([
+        "X-Kubik-Modal-Token-Id",
+        "X-Kubik-Modal-Token-Secret",
+        "X-Kubik-Modal-Environment",
+      ]),
+    );
+    const headers = {
+      Authorization: `Bearer ${rawKey}`,
+      "Content-Type": "application/json",
+      "X-Kubik-Modal-Token-Id": "caller-id",
+      "X-Kubik-Modal-Token-Secret": "caller-secret",
+      "X-Kubik-Modal-Environment": "dev",
+    };
+
+    const plan = await t.fetch("/v1/plan", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ kind: "session", provider: "modal" }),
+    });
+    expect(plan.status).toBe(200);
+    expect(await plan.json()).toMatchObject({
+      ok: true,
+      placement: { providerId: "modal" },
+    });
+
+    const res = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ provider: "modal", ttlSeconds: 300 }),
+    });
+    expect(res.status).toBe(201);
+    const body = await res.json();
+    expect(body.session).toMatchObject({
+      isByok: true,
+      selectedProvider: "modal",
+      status: "ready",
+    });
+    expect(onCreateCreds).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        modalTokenId: "caller-id",
+        modalTokenSecret: "caller-secret",
+        modalEnvironment: "dev",
+        byokOnly: true,
+      }),
+    );
+    expect(JSON.stringify(body)).not.toMatch(/caller-id|caller-secret/);
+  });
+
+  it("rejects incomplete Modal BYOK with 400 before using any Provider credentials", async () => {
+    const onCreateCreds = vi.fn();
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["modal", "daytona"],
+        mockOptions: { modal: { onCreateCreds }, daytona: { onCreateCreds } },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "partial-modal-client",
+      scopes: ["runs", "sessions"],
+    });
+    const partialHeaders: Record<string, string>[] = [
+      { "X-Kubik-Modal-Token-Id": "caller-id" },
+      {
+        "X-Kubik-Modal-Token-Secret": "caller-secret",
+        "X-Kubik-Modal-Token-Id": " ",
+      },
+      { "X-Kubik-Modal-Environment": "dev" },
+    ];
+
+    for (const path of ["/v1/sessions", "/v1/plan", "/v1/runs", "/v1/races"]) {
+      for (const partial of partialHeaders) {
+        const res = await t.fetch(path, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${rawKey}`,
+            "Content-Type": "application/json",
+            "X-Kubik-Daytona-Key": "other-byok-key",
+            ...partial,
+          },
+          body: JSON.stringify({
+            kind: "session",
+            provider: "modal",
+            providers: ["modal", "daytona"],
+            command: "true",
+          }),
+        });
+        expect(res.status).toBe(400);
+        expect(await res.json()).toMatchObject({
+          error: {
+            code: "bad_request",
+            message: expect.stringContaining("Modal BYOK requires both"),
+          },
+        });
+      }
+    }
+    expect(onCreateCreds).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      '{"modalTokenId":"raw-id","modalTokenSecret":"raw-secret"}',
+      /raw-id|raw-secret/,
+    ],
+    [
+      "X-Kubik-Modal-Token-Id: raw-id X-Kubik-Modal-Token-Secret: raw-secret",
+      /raw-id|raw-secret/,
+    ],
+    [
+      "ak-ABCDEFGHIJKLMNOPQRSTUV as-abcdefghijklmnopqrstuv as-needed",
+      /ABCDEFGHIJKLMNOPQRSTUV|abcdefghijklmnopqrstuv/,
+    ],
+    [
+      "https://p.example/?_modal_connect_token=raw-preview-token",
+      /raw-preview-token/,
+    ],
+  ])(
+    "scrubs Modal credentials from rejected HTTP input %s",
+    async (provider, secret) => {
+      const t = createKubikConvexTest();
+      const { rawKey } = await t.mutation(api.apiKeys.createApiKey, {
+        name: "modal-redaction-client",
+        ownerSecret: TEST_OWNER_SECRET,
+      });
+      const res = await t.fetch("/v1/route-preview", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${rawKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ provider }),
+      });
+      expect(res.status).toBe(400);
+      const { error } = await res.json();
+      expect(error.message).not.toMatch(secret);
+      expect(error.message).toContain("[REDACTED]");
+      if (provider.includes("as-needed"))
+        expect(error.message).toContain("as-needed");
+    },
+  );
 
   it("returns a clear setup error for a malformed X-Kubik-Luxor-Key and redacts luxor keys from HTTP error payloads", async () => {
     mutableEnv.LUXOR_API_KEY = "lx_shared_env_key";

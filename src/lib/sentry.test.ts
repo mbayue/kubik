@@ -11,6 +11,32 @@ import {
 } from "./sentry";
 
 describe("Frontend Sentry BYOK & API key scrubbing", () => {
+  it("scrubs Modal tokens from raw text and request headers", () => {
+    const event: ErrorEvent = {
+      type: undefined,
+      message:
+        'as-needed ak-ABCDEFGHIJKLMNOPQRSTUV as-abcdefghijklmnopqrstuv {"modalTokenId":"raw-id","modalTokenSecret":"raw-secret","x-kubik-modal-token-secret":"raw-header-secret"} X-Kubik-Modal-Token-Id: raw-header-id',
+      request: {
+        url: "https://preview.w.modal.host/?_modal_connect_token=raw-preview",
+        headers: {
+          "x-kubik-modal-token-id": "header-id",
+          "x-kubik-modal-token-secret": "header-secret",
+        },
+      },
+    };
+    const cleaned = scrubSentryEvent(event);
+    expect(cleaned.message).toBe(
+      'as-needed [REDACTED] [REDACTED] {"modalTokenId":"[REDACTED]","modalTokenSecret":"[REDACTED]","x-kubik-modal-token-secret":"[REDACTED]"} X-Kubik-Modal-Token-Id: [REDACTED]',
+    );
+    expect(cleaned.request).toMatchObject({
+      url: "https://preview.w.modal.host/?_modal_connect_token=[REDACTED]",
+      headers: {
+        "x-kubik-modal-token-id": "[REDACTED]",
+        "x-kubik-modal-token-secret": "[REDACTED]",
+      },
+    });
+  });
+
   it("redacts BYOK keys, provider prefixes, and Bearer headers across Sentry events", () => {
     const customWorkspace = "ws_sensitive_alpha";
     const event = {

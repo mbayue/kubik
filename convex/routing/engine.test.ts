@@ -102,6 +102,17 @@ function makeProvider(
       inCooldown: false,
       cooldownUntil: null,
     },
+    modal: {
+      providerId: "modal",
+      name: "Modal",
+      kind: "real",
+      status: "healthy",
+      hourlyUsd: 0.1659,
+      medianBootMs: 2315,
+      medianExecMs: 2301,
+      inCooldown: false,
+      cooldownUntil: null,
+    },
   };
 
   return {
@@ -297,9 +308,10 @@ describe("selectCandidates - failover_chain strategy", () => {
     expect(candidates.map((c) => c.providerId)).toEqual(["boxd", "instabox"]);
   });
 
-  it("falls through the default chain to luxor after boxd when earlier Providers are unavailable", () => {
+  it("keeps Boxd, Luxor and Modal in default chain order when earlier Providers are unavailable", () => {
     const providers = [
       makeProvider({ providerId: "daytona", status: "unconfigured" }),
+      makeProvider({ providerId: "modal" }),
       makeProvider({ providerId: "luxor" }),
       makeProvider({
         providerId: "blaxel",
@@ -316,7 +328,11 @@ describe("selectCandidates - failover_chain strategy", () => {
       policy: makePolicy({ strategy: "failover_chain" }),
     });
 
-    expect(candidates.map((c) => c.providerId)).toEqual(["boxd", "luxor"]);
+    expect(candidates.map((c) => c.providerId)).toEqual([
+      "boxd",
+      "luxor",
+      "modal",
+    ]);
   });
 });
 

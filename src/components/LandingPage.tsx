@@ -1096,7 +1096,8 @@ const result = await kubik.run({
             <p className="text-[15px] leading-relaxed text-[var(--core-mute)]">
               Two infrastructure failures in a row put a Provider into Cooldown
               for 60 seconds, and routing skips it. Shared keys have a daily
-              spend cap.
+              spend cap. You can bring your own keys for cloud Providers such as
+              Modal.
             </p>
             <div className="flex flex-wrap gap-3 pt-1">
               <a

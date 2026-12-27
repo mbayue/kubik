@@ -19,7 +19,7 @@ const PREVIEW_HOST_PATTERN =
 const BEARER_PATTERN = /Bearer\s+[A-Za-z0-9._~+/=-]+/gi;
 
 const KEY_PREFIX_PATTERN =
-  /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,})/g;
+  /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,}|(?:ak|as)-[A-Za-z0-9]{16,})/g;
 
 function normalizeSecrets(extraSecrets?: readonly string[]): string[] {
   if (!extraSecrets || extraSecrets.length === 0) {

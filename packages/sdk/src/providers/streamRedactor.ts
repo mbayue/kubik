@@ -14,16 +14,16 @@
  */
 
 const SENSITIVE_FIELD_PATTERN =
-  /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken|bl_preview_token|_token|_modal_connect_token|x-[a-z0-9-]*-preview-token)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi;
+  /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi;
 
 const SENSITIVE_PARAM_PATTERN =
   /((?:api[-_]?key|token|secret|authorization|ownerSecret)=)([^&\s"']+)/gi;
 
 const PREVIEW_TOKEN_HEADER_PATTERN =
-  /(x-[a-z0-9-]*-preview-token\s*[:=]\s*)([^\s,;"'}]+)/gi;
+  /((?:x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)\s*[:=]\s*)([^\s,;"'}]+)/gi;
 
 const PREVIEW_TOKEN_PARAM_PATTERN =
-  /((?:bl_preview_token|_token)=)([^&#\s"']+)/gi;
+  /((?:bl_preview_token|_modal_connect_token|_token)=)([^&#\s"']+)/gi;
 
 const PREVIEW_HOST_PATTERN =
   /(\b\d+-)[A-Za-z0-9_-]{8,}(\.(?:daytonaproxy\d+\.net|instabox\.tech)\b)/gi;
@@ -31,7 +31,7 @@ const PREVIEW_HOST_PATTERN =
 const BEARER_PATTERN = /Bearer\s+[A-Za-z0-9._~+/=-]+/gi;
 
 const KEY_PREFIX_PATTERN =
-  /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,})/g;
+  /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,}|(?:ak|as)-[A-Za-z0-9]{16,})/g;
 
 /** Marker written in place of every scrubbed secret. */
 const REDACTED = "[REDACTED]";
@@ -56,12 +56,12 @@ const MATCH_SCAN_PATTERNS: readonly RegExp[] = [
 const ACTIVE_TAIL_PATTERNS: readonly RegExp[] = [
   /(^|[^A-Za-z0-9])[Bb]earer\s+[A-Za-z0-9._~+/=-]*$/,
   /(^|[^A-Za-z0-9])(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]*$/,
-  /(^|[^A-Za-z0-9])(?:lx|tk)_[A-Za-z0-9]*$/,
-  /(^|[^A-Za-z0-9-])x-[a-z0-9-]*-preview-token(?:\s*[:=]\s*[^\s,;"'}]*)?$/i,
-  /(^|[^A-Za-z0-9_])(?:bl_preview_token|_token)=[^&#\s"']*$/,
+  /(^|[^A-Za-z0-9])(?:(?:lx|tk)_|(?:ak|as)-)[A-Za-z0-9]*$/,
+  /(^|[^A-Za-z0-9-])(?:x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)(?:\s*[:=]\s*[^\s,;"'}]*)?$/i,
+  /(^|[^A-Za-z0-9_])(?:bl_preview_token|_modal_connect_token|_token)=[^&#\s"']*$/,
   /(^|[^0-9A-Za-z])\d+-[A-Za-z0-9_-]{1,63}(?:\.[A-Za-z0-9.-]{0,40})?$/,
   /(^|[^0-9A-Za-z])\d+-[A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]{1,40}){1,4}$/,
-  /(^|[{,\s])"(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken|bl_preview_token|_token|_modal_connect_token|x-[a-z0-9-]*-preview-token)"\s*:\s*"(?:\\.|[^"\\])*$/i,
+  /(^|[{,\s])"(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|ownerSecret|apiKey|authorization|token|secret|mcpAuthToken|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)"\s*:\s*"(?:\\.|[^"\\])*$/i,
   /(^|[^A-Za-z0-9])(?:api[-_]?key|token|secret|authorization|ownerSecret)=[^&\s"']*$/i,
 ];
 

@@ -44,6 +44,9 @@ type Env = {
   readonly KUBIK_DOCKER_IMAGE: string | undefined;
   readonly LUXOR_API_KEY: string | undefined;
   readonly MAX_ACTIVE_REAL_SESSIONS: string | undefined;
+  readonly MODAL_ENVIRONMENT: string | undefined;
+  readonly MODAL_TOKEN_ID: string | undefined;
+  readonly MODAL_TOKEN_SECRET: string | undefined;
   readonly NEBIUS_API_KEY: string | undefined;
   readonly NEBIUS_FALLBACK_MODEL_ID: string | undefined;
   readonly NEBIUS_MODEL_ID: string | undefined;

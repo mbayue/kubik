@@ -276,7 +276,9 @@ function SessionPreviewControl({
           >
             <option value="auto">Auto</option>
             <option value="signed">Signed</option>
-            <option value="public">Public</option>
+            <option value="public" disabled={provider === "modal"}>
+              Public
+            </option>
           </select>
         </label>
         <button
@@ -302,6 +304,11 @@ function SessionPreviewControl({
       {access === "auto" && (provider === "boxd" || provider === "luxor") && (
         <p className="text-[13px] text-[var(--core-mute)]">
           Auto uses public access on {formatProviderName(provider)}.
+        </p>
+      )}
+      {provider === "modal" && (
+        <p className="text-[13px] text-[var(--core-mute)]">
+          Modal preview URLs use signed access.
         </p>
       )}
       {error && (
@@ -779,7 +786,7 @@ export function MissionControl({
             <span>
               Daily shared-key spend cap reached (
               {formatUsd(budgetStatus.capUsd, 2)}/day). Your own Provider keys
-              (BYOK) still work for Daytona, Blaxel, InstaBox, Boxd, or Luxor.
+              (BYOK) still work.
             </span>
             <button
               type="button"

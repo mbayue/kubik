@@ -11,6 +11,7 @@ import { createDaytonaAdapter } from "./daytona";
 import { createDockerAdapter } from "./docker";
 import { createInstaboxAdapter } from "./instabox";
 import { createLuxorAdapter } from "./luxor";
+import { createModalAdapter } from "./modal";
 import { getTestOverrideRegistry } from "./registry";
 
 let cachedNodeRegistry: ProviderRegistry | null = null;
@@ -26,6 +27,7 @@ function getDefaultNodeRegistry(): ProviderRegistry {
     instabox: createInstaboxAdapter(),
     boxd: createBoxdAdapter(),
     luxor: createLuxorAdapter(),
+    modal: createModalAdapter(),
     docker: createDockerAdapter(),
   };
 

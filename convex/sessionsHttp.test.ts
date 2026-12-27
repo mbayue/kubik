@@ -273,7 +273,7 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
       retryable: false,
       details: {
         image,
-        providers: ["boxd", "daytona"],
+        providers: ["boxd", "daytona", "modal"],
       },
     });
 
@@ -281,7 +281,7 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
     expect(blaxelPinned.status).toBe(422);
     expect((await blaxelPinned.json()).error).toMatchObject({
       code: "image_unsupported",
-      details: { image, providers: ["boxd", "daytona"] },
+      details: { image, providers: ["boxd", "daytona", "modal"] },
     });
 
     const accepted = await post(
@@ -359,7 +359,11 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
       code: "image_unsupported",
       details: { image },
     });
-    expect([...error.details.providers].sort()).toEqual(["boxd", "daytona"]);
+    expect([...error.details.providers].sort()).toEqual([
+      "boxd",
+      "daytona",
+      "modal",
+    ]);
   });
 
   it("enforces the worst-case daily budget when renewing a shared-key image Session", async () => {

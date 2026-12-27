@@ -8,7 +8,7 @@ export const SENSITIVE_KEY_PATTERN =
   /api[-_]?key|token|secret|password|authorization|cookie|credential|byok|blaxel|daytona|instabox|boxd|luxor/i;
 
 const HEADER_REDACT_PATTERN =
-  /^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-access-token|x-secret-key|x-goog-api-key|private-token|x-daytona-.*|x-blaxel-.*|x-instabox-.*|x-boxd-.*|x-luxor-.*|x-kubik-.*)$/i;
+  /^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-access-token|x-secret-key|x-goog-api-key|private-token|x-daytona-.*|x-blaxel-.*|x-instabox-.*|x-boxd-.*|x-luxor-.*|x-modal-.*|x-kubik-.*)$/i;
 
 function getActiveSessionSecrets(): string[] {
   const creds = readSessionByok();
@@ -19,6 +19,8 @@ function getActiveSessionSecrets(): string[] {
     creds.instaboxApiKey,
     creds.boxdApiKey,
     creds.luxorApiKey,
+    creds.modalTokenId,
+    creds.modalTokenSecret,
   ];
   try {
     const ownerSecret =
@@ -59,15 +61,15 @@ export function scrubSentryString(
     "Bearer [REDACTED]",
   );
   scrubbed = scrubbed.replace(
-    /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,})/g,
+    /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,}|(?:ak|as)-[A-Za-z0-9]{16,})/g,
     "[REDACTED]",
   );
   scrubbed = scrubbed.replace(
-    /(x-[a-z0-9-]*-preview-token\s*[:=]\s*)([^\s,;"'}]+)/gi,
+    /((?:x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)\s*[:=]\s*)([^\s,;"'}]+)/gi,
     "$1[REDACTED]",
   );
   scrubbed = scrubbed.replace(
-    /((?:bl_preview_token|_token)=)([^&#\s"']+)/gi,
+    /((?:bl_preview_token|_modal_connect_token|_token)=)([^&#\s"']+)/gi,
     "$1[REDACTED]",
   );
   scrubbed = scrubbed.replace(
@@ -75,7 +77,7 @@ export function scrubSentryString(
     "$1[REDACTED]$2",
   );
   scrubbed = scrubbed.replace(
-    /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|ownerSecret|apiKey|authorization|token|secret|bl_preview_token|_token|x-[a-z0-9-]*-preview-token|x-api-key|api-key|x-auth-token|x-access-token|x-secret-key|x-goog-api-key|private-token|proxy-authorization|set-cookie|cookie)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
+    /("(?:daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|ownerSecret|apiKey|authorization|token|secret|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret|x-api-key|api-key|x-auth-token|x-access-token|x-secret-key|x-goog-api-key|private-token|proxy-authorization|set-cookie|cookie)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
     "$1[REDACTED]$3",
   );
   scrubbed = scrubbed.replace(
