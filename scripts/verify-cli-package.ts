@@ -20,6 +20,7 @@ const OPTIONAL_PEERS = [
   "@luxorai/sandbox",
   "modal",
   "@vercel/sandbox",
+  "disk",
 ];
 
 /** Provider credential env vars the CLI reads in Standalone mode. */
@@ -39,6 +40,8 @@ const PROVIDER_CREDENTIAL_ENV_KEYS = [
   "VERCEL_TEAM_ID",
   "VERCEL_PROJECT_ID",
   "SPRITES_TOKEN",
+  "ARCHIL_API_KEY",
+  "ARCHIL_REGION",
   "KUBIK_DOCKER_ENABLED",
   "DOCKER_HOST",
   "KUBIK_DOCKER_IMAGE",

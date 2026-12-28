@@ -134,6 +134,37 @@ describe("cli redaction parity", () => {
     });
   });
 
+  it("redacts Archil key prefixes, prefix-less credential fields and BYOK headers", () => {
+    const key = "key-archilPlainKeyValue123";
+    expect(redactSensitiveText(`bare ${key}`)).toBe("bare [REDACTED]");
+    expect(redactSensitiveText(`Bearer ${key}`)).toBe("Bearer [REDACTED]");
+    expect(redactSensitiveText("key-short key-abcdefghijklmno")).toBe(
+      "key-short key-abcdefghijklmno",
+    );
+    expect(
+      redactSensitiveText(
+        'X-Kubik-Archil-Key: plain-header x-kubik-archil-key=plain-query X-Archil-Token: plain-port-token {"archilApiKey":"raw-secret","archilRegion":"aws-us-east-1","x-kubik-archil-key":"raw-json-header"}',
+      ),
+    ).toBe(
+      'X-Kubik-Archil-Key: [REDACTED] x-kubik-archil-key=[REDACTED] X-Archil-Token: [REDACTED] {"archilApiKey":"[REDACTED]","archilRegion":"[REDACTED]","x-kubik-archil-key":"[REDACTED]"}',
+    );
+    expect(
+      redactDeep({
+        archilApiKey: "plain_key",
+        archilRegion: "aws-us-east-1",
+        "x-kubik-archil-key": "plain_header",
+        "X-Kubik-Archil-Key": "plain_header_token",
+        safe: "visible",
+      }),
+    ).toEqual({
+      archilApiKey: "[REDACTED]",
+      archilRegion: "[REDACTED]",
+      "x-kubik-archil-key": "[REDACTED]",
+      "X-Kubik-Archil-Key": "[REDACTED]",
+      safe: "visible",
+    });
+  });
+
   it("redacts extraSecrets (length >= 4), ignores short ones, and replaces longest matches first", () => {
     const scrubbed = redactSensitiveText("prefix-abc123-suffix abc abcd", [
       "abc",

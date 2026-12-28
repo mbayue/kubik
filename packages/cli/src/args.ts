@@ -973,7 +973,7 @@ Environment:
                                          INSTABOX_API_KEY, BOXD_API_KEY, LUXOR_API_KEY,
                                          MODAL_TOKEN_ID+MODAL_TOKEN_SECRET,
                                          VERCEL_TOKEN+VERCEL_TEAM_ID+VERCEL_PROJECT_ID,
-                                         SPRITES_TOKEN
+                                         SPRITES_TOKEN, ARCHIL_API_KEY+ARCHIL_REGION
   KUBIK_DOCKER_ENABLED=1 or true         Standalone local container (not a VM) sharing the host kernel
   DOCKER_HOST / KUBIK_DOCKER_IMAGE       Optional Docker endpoint and default image when enabled
 
