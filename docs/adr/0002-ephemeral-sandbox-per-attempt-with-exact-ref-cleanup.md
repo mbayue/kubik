@@ -1,6 +1,6 @@
 # Ephemeral Sandbox per Attempt with Exact-Reference Cleanup
 
-Every Attempt provisions a fresh ephemeral sandbox, persists its provider-issued reference as a Sandbox Lease before command execution, and tears down only that exact reference in `finally`, on Kill, or via a scheduled TTL reaper—paired with native provider TTL fallbacks (such as Blaxel `ttl: "5m"` and Daytona `autoStopInterval` / `autoDeleteInterval`). Never enumerate and delete workspace sandboxes via provider `list()`.
+Every Attempt provisions a fresh ephemeral sandbox, persists its provider-issued reference as a Sandbox Lease before command execution, and tears down only that exact reference in `finally`, on Kill, or via a scheduled TTL reaper, paired with native provider TTL fallbacks (such as Blaxel `ttl: "5m"` and Daytona `autoStopInterval` / `autoDeleteInterval`). Never enumerate and delete workspace sandboxes via provider `list()`.
 
 ## Considered Options
 

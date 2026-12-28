@@ -1,4 +1,6 @@
+import { getConfiguredByokProviders } from "../byok.js";
 import { KubikError } from "../errors.js";
+import { PROVIDER_CATALOG } from "../providers/catalog.js";
 import {
   SANDBOX_SIZES,
   type Capability,
@@ -286,19 +288,7 @@ export function createStandaloneState(opts: {
   faults?: Partial<Record<ProviderId, StandaloneProviderFault>>;
 }): StandaloneState {
   const env = opts.env ?? getDefaultProcessEnv();
-  const providerOrder: ProviderId[] = [
-    "daytona",
-    "blaxel",
-    "instabox",
-    "boxd",
-    "luxor",
-    "modal",
-    "vercel",
-    "sprites",
-    "archil",
-    "boat",
-    "docker",
-  ];
+  const providerOrder: ProviderId[] = PROVIDER_CATALOG.map((d) => d.id);
   const metrics = new Map<ProviderId, ProviderRuntimeMetrics>();
   let idCounter = 0;
 
@@ -340,32 +330,7 @@ export function createStandaloneState(opts: {
 
   function unlockedByokProviders(override?: ProviderCredentials): ProviderId[] {
     if (!override) return [];
-    const unlocked: ProviderId[] = [];
-    if (override.daytonaApiKey?.trim()) unlocked.push("daytona");
-    if (override.blaxelApiKey?.trim() && override.blaxelWorkspace?.trim()) {
-      unlocked.push("blaxel");
-    }
-    if (override.instaboxApiKey?.trim()) unlocked.push("instabox");
-    if (override.boxdApiKey?.trim()) unlocked.push("boxd");
-    if (override.luxorApiKey?.trim()) unlocked.push("luxor");
-    if (override.modalTokenId?.trim() && override.modalTokenSecret?.trim()) {
-      unlocked.push("modal");
-    }
-    if (
-      override.vercelToken?.trim() &&
-      override.vercelTeamId?.trim() &&
-      override.vercelProjectId?.trim()
-    ) {
-      unlocked.push("vercel");
-    }
-    if (override.spritesToken?.trim()) {
-      unlocked.push("sprites");
-    }
-    if (override.archilApiKey?.trim() && override.archilRegion?.trim()) {
-      unlocked.push("archil");
-    }
-    if (override.boatApiKey?.trim()) unlocked.push("boat");
-    return unlocked;
+    return getConfiguredByokProviders(override);
   }
 
   function buildProviderInfo(

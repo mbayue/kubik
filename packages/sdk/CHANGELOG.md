@@ -4,6 +4,7 @@ All notable changes to `@kubik-dev/sdk` are documented in this file.
 
 ## Unreleased
 
+- **Redaction key patterns:** `@kubik-dev/sdk/redaction` exports `SECRET_KEY_PATTERNS` and the `SecretKeyPattern` type for consumers that need the shared Provider key-prefix rules.
 - **boat.dev Provider:** REST adapter at `@kubik-dev/sdk/providers/boat` with no optional dependency. Supports standalone Runs and Sessions with `BOAT_API_KEY`, and hosted BYOK with `X-Kubik-Boat-Key`. Includes native background commands, signed file transfers, TTL extension, and post-delete usage. No preview, Custom Image, or `xlarge` capability.
 
 ### Added
