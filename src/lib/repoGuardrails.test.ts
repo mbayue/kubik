@@ -958,6 +958,7 @@ describe("repoGuardrails", () => {
         "vck_0123456789abcdefghij",
       ],
       sprites: [`fm2_${"A".repeat(20)}`],
+      archil: ["key-AbCd1234EfGh5678IjKl9012MnOp"],
     };
     const credentialHeaders: Record<string, readonly string[]> = {
       modal: ["x-kubik-modal-token-id", "x-kubik-modal-token-secret"],
@@ -967,6 +968,7 @@ describe("repoGuardrails", () => {
         "x-kubik-vercel-project-id",
       ],
       sprites: ["x-kubik-sprites-key"],
+      archil: ["x-kubik-archil-key"],
     };
 
     for (const { id } of CLOUD_PROVIDERS) {
@@ -1013,6 +1015,7 @@ describe("repoGuardrails", () => {
       "short Bearer ab",
       "FlyV1 opaque-macaroon",
       "x-kubik-sprites-key=plain-query",
+      "x-archil-token: opaque-archil-port-token-02",
       "https://8787-instaboxsecretvalue.instabox.tech/x",
       "-u alice:opaque-basic-05",
       "https://carol:opaque-url-07@api.example.com:8443/v1/items",
@@ -1028,6 +1031,7 @@ describe("repoGuardrails", () => {
       "Bearer ab",
       "opaque-macaroon",
       "plain-query",
+      "opaque-archil-port-token-02",
       "instaboxsecretvalue",
       "opaque-basic-05",
       "opaque-url-07",
@@ -1389,6 +1393,23 @@ describe("repoGuardrails", () => {
         JSON.stringify(doc.components.schemas.ProviderId),
         "ProviderId enum must list sprites",
       ).toContain('"sprites"');
+      // Archil is a two-header Provider: a key is bound to the region it was
+      // created in, so the region header is required beside the key header.
+      expect(CLOUD_PROVIDERS.map((provider) => provider.id)).toContain(
+        "archil",
+      );
+      expect(providerByokHeaderNames("archil")).toEqual([
+        "X-Kubik-Archil-Key",
+        "X-Kubik-Archil-Region",
+      ]);
+      expect(
+        JSON.stringify(doc.components.schemas.ProviderId),
+        "ProviderId enum must list archil",
+      ).toContain('"archil"');
+      expect(
+        getProviderByokSpec("archil"),
+        "archil must reject a partial key and region pair",
+      ).toMatchObject({ rejectPartial: true });
     });
 
     it("describes command starts, nullable Providers, Plan reasons and throttling accurately in OpenAPI", () => {

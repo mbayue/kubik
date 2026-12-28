@@ -1,6 +1,6 @@
 # @kubik-dev/sdk
 
-Unified sandbox router, parallel provider race runner, and 1h+ stateful session SDK across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), [Boxd](https://boxd.sh/), [Luxor](https://luxor.ai/), [Modal](https://modal.com/), [Vercel Sandbox](https://vercel.com/docs/sandbox), [Fly.io Sprites](https://fly.io/sprites), and opt-in local Docker.
+Unified sandbox router, parallel provider race runner, and 1h+ stateful session SDK across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), [Boxd](https://boxd.sh/), [Luxor](https://luxor.ai/), [Modal](https://modal.com/), [Vercel Sandbox](https://vercel.com/docs/sandbox), [Fly.io Sprites](https://fly.io/sprites), [Archil](https://archil.com/), and opt-in local Docker.
 
 Use `createKubikClient(...)` in either mode with the exact same interface:
 
@@ -18,10 +18,10 @@ bun add @kubik-dev/sdk
 In **Remote mode**, no extra packages are needed, and browser or edge workers can import from `@kubik-dev/sdk/remote` to exclude standalone adapter code from their bundle. In **Standalone mode** (import from `@kubik-dev/sdk` or `@kubik-dev/sdk/standalone`), install the official SDK(s) for the cloud providers you enable:
 
 ```bash
-npm install @daytonaio/sdk @blaxel/core @insforge/instabox-sdk @boxd-sh/sdk @luxorai/sandbox modal @vercel/sandbox
+npm install @daytonaio/sdk @blaxel/core @insforge/instabox-sdk @boxd-sh/sdk @luxorai/sandbox modal @vercel/sandbox disk
 ```
 
-`@luxorai/sandbox` and the optional peer `modal@^0.12.1` require Node 22+ or Bun. The optional peer `@vercel/sandbox@^5.4.1` requires Node 22.19+ and does not load under Bun. Fly.io Sprites needs no extra package at all: its adapter calls the Sprites REST API with plain `fetch`, so it runs on Node 20+, Bun and in Convex with nothing added to `externalPackages`.
+`@luxorai/sandbox` and the optional peer `modal@^0.12.1` require Node 22+ or Bun. The optional peer `@vercel/sandbox@^5.4.1` requires Node 22.19+ and does not load under Bun. The optional peer `disk@^1.22.0` is Archil's SDK and requires Node 22.19+: `disk` is a generic npm name that Archil owns, so pin the version. Fly.io Sprites needs no extra package at all: its adapter calls the Sprites REST API with plain `fetch`, so it runs on Node 20+, Bun and in Convex with nothing added to `externalPackages`.
 
 ### Package Entrypoints
 
@@ -30,7 +30,7 @@ npm install @daytonaio/sdk @blaxel/core @insforge/instabox-sdk @boxd-sh/sdk @lux
 
 ## Quick Start: Standalone Mode (No Convex)
 
-Set provider keys in the environment (`DAYTONA_API_KEY`, `BL_API_KEY` + `BL_WORKSPACE`, `INSTABOX_API_KEY`, `BOXD_API_KEY`, `LUXOR_API_KEY`, `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET` with optional `MODAL_ENVIRONMENT`, `VERCEL_TOKEN` + `VERCEL_TEAM_ID` + `VERCEL_PROJECT_ID`, `SPRITES_TOKEN`) or pass them via `credentials`:
+Set provider keys in the environment (`DAYTONA_API_KEY`, `BL_API_KEY` + `BL_WORKSPACE`, `INSTABOX_API_KEY`, `BOXD_API_KEY`, `LUXOR_API_KEY`, `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET` with optional `MODAL_ENVIRONMENT`, `VERCEL_TOKEN` + `VERCEL_TEAM_ID` + `VERCEL_PROJECT_ID`, `SPRITES_TOKEN`, `ARCHIL_API_KEY` + `ARCHIL_REGION`) or pass them via `credentials`:
 
 ```ts
 import { createKubikClient } from "@kubik-dev/sdk";
@@ -82,6 +82,18 @@ Fly.io Sprites needs one token, `spritesToken` (or `SPRITES_TOKEN`). The adapter
 - **Sizes:** All four Sandbox Sizes at 2 GB of RAM per vCPU: `small` 1/2 at `$0.08225/hr`, `medium` 2/4 at `$0.1645/hr`, `large` 4/8 at `$0.329/hr` and `xlarge` 8/16 at `$0.658/hr`, the full-use worst case under `active-cpu` billing.
 - **Images:** Any public OCI reference with an explicit tag (not `latest`) or an `@sha256` digest boots through `config.image_url`.
 - **Usage:** `getUsageByRef` prices the settled per-Sprite usage report at list rates, so it returns `exact: false` and `null` until the report is final (about five minutes after close).
+
+### Archil
+
+Archil needs `archilApiKey` and `archilRegion` together (or `ARCHIL_API_KEY` and `ARCHIL_REGION`). A key is bound to the region it was created in, so Kubik treats half a pair as unconfigured and never completes it from your environment: the adapter passes both to every Archil client explicitly. Sandboxes are Firecracker microVMs created with `on_timeout: "delete"` and `idle_ttl_seconds: 0`, so Archil itself removes a forgotten sandbox and its root disk when the TTL ends and a detached command is never paused for idling. Kubik never mounts an extra disk, because a mounted disk outlives its sandbox.
+
+- **Package:** The adapter uses Archil's SDK, published as the optional peer `disk@^1.22.0` (Node 22.19+). `disk` is a generic npm name that Archil owns, so pin the version. Commands need the SDK's WebSocket process protocol, so there is no REST-only path.
+- **Lifetime:** A Session starts with its requested TTL, and `renewTtl` moves the sandbox's deadline natively (Archil caps it at 36 hours after the sandbox's session started). When the plan's TTL cap refuses the renewal, `renewTtl` returns `providerRenewed: false` with a note.
+- **Preview URLs:** `auto` and `public` expose the port on the running sandbox and return a public `https://<port>-<sandbox>.archil.app` link with `expiresAt: null`. Signed access fails with `422 preview_unsupported`.
+- **Sizes:** All four Sandbox Sizes map 1:1 to Archil's vCPU and memory counts: `small` 1/2 at `$0.095/hr`, `medium` 2/4 at `$0.19/hr`, `large` 4/8 at `$0.38/hr` and `xlarge` 8/16 at `$0.76/hr`, the full-session price under `allocated` billing (`$0.055/vCPU-hr` plus `$0.020/GiB-hr`). The root disk's storage is billed on top and is not attributed to the sandbox.
+- **Images:** Any public OCI reference with a `linux/amd64` manifest boots through `base_image`. A reference that cannot boot fails the create and does not fail over.
+- **Usage:** `getUsageByRef` reads Archil's per-sandbox usage endpoint and returns its exact compute cost (`exact: true`). A Session that never crossed a UTC minute boundary accrued nothing, so it returns `null` and Kubik keeps its estimate.
+- **Convex:** Archil is the first Provider that a Convex deployment lists in `convex.json` under `node.externalPackages` (`["disk"]`).
 
 ### Local Docker
 
@@ -170,7 +182,7 @@ await using session = await kubik.sessions.create({
 });
 ```
 
-- **Providers:** Only Providers with `imageKind: "oci"` (Daytona, Boxd, Modal, Fly.io Sprites and opt-in Docker) can boot one. Blaxel, InstaBox, Luxor and Vercel Sandbox use Provider-managed templates (`imageKind: "provider-template"`) and are skipped. Size and image filters combine.
+- **Providers:** Only Providers with `imageKind: "oci"` (Daytona, Boxd, Modal, Fly.io Sprites, Archil and opt-in Docker) can boot one. Blaxel, InstaBox, Luxor and Vercel Sandbox use Provider-managed templates (`imageKind: "provider-template"`) and are skipped. Size and image filters combine.
 - **Access:** On Hosted Kubik the key needs the `sessions` scope, or you pass BYOK credentials. Demo Sessions can't use images.
 - **Required tools:** The image must include `bash`, `setsid`, `tar`, `base64`, `stat` and `dd`. Right after boot Kubik checks for them. A missing tool fails the create with `422 provider_setup_error` and does not fail over, because another Provider would boot the same image.
 - **Compatible base images:** Debian and Ubuntu images such as `node:22.11.0-bookworm`, `python:3.12-slim` or `oven/bun:1.2.21-debian` work out of the box. Minimal images such as Alpine, distroless or scratch lack `bash`, and BusyBox `setsid` and `dd` differ from the GNU flags, so they fail the tool check. To use Alpine, install the tools in your `Dockerfile`:
@@ -192,7 +204,7 @@ await using session = await kubik.sessions.create({
 
 > A Luxor workspace that has never purchased credits can only reach common developer services, so commands that download from other hosts fail there.
 
-Remote sessions accept per-request BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key` + `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Luxor-Key`, `X-Kubik-Modal-Token-Id` + `X-Kubik-Modal-Token-Secret` with optional `X-Kubik-Modal-Environment`, `X-Kubik-Vercel-Token` + `X-Kubik-Vercel-Team-Id` + `X-Kubik-Vercel-Project-Id`, or `X-Kubik-Sprites-Key`) or the `byok` option. BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
+Remote sessions accept per-request BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key` + `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Luxor-Key`, `X-Kubik-Modal-Token-Id` + `X-Kubik-Modal-Token-Secret` with optional `X-Kubik-Modal-Environment`, `X-Kubik-Vercel-Token` + `X-Kubik-Vercel-Team-Id` + `X-Kubik-Vercel-Project-Id`, `X-Kubik-Sprites-Key`, or `X-Kubik-Archil-Key` + `X-Kubik-Archil-Region` (both required together)) or the `byok` option. BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
 
 ```ts
 // Auto-closes remote sandboxes on block exit via Symbol.asyncDispose
@@ -271,7 +283,7 @@ const preview = await session.getPreviewUrl(3000, {
 
 The result is `{ url, port, access, expiresAt }`. Expiry is epoch milliseconds or `null` for Session-lifetime links. For links with native expiry, TTL defaults to 900 seconds, is clamped to 60 to 3600 seconds, and is capped at the remaining Session lifetime. HTTP `200` preview responses send `Cache-Control: no-store`.
 
-Auto prefers signed links on Daytona, Blaxel, InstaBox and Modal and uses public links on Luxor, Boxd, Vercel Sandbox and Fly.io Sprites. Explicit signed access fails with `422 preview_unsupported` when unsupported. Explicit public access on Daytona makes the whole sandbox public. Each InstaBox signed request rotates the port token with `rotateToken: true`, invalidating previous signed links for that port. The 303 redirect requires clients to retain the cookie. Fly.io Sprites registers the port as a public service on the running Sprite and returns a public `*.sprites.app` link with `expiresAt: null`. Boxd proxy DNS can take about 18 seconds to resolve.
+Auto prefers signed links on Daytona, Blaxel, InstaBox and Modal and uses public links on Luxor, Boxd, Vercel Sandbox, Fly.io Sprites and Archil. Explicit signed access fails with `422 preview_unsupported` when unsupported. Explicit public access on Daytona makes the whole sandbox public. Each InstaBox signed request rotates the port token with `rotateToken: true`, invalidating previous signed links for that port. The 303 redirect requires clients to retain the cookie. Fly.io Sprites registers the port as a public service on the running Sprite and returns a public `*.sprites.app` link with `expiresAt: null`. Archil exposes the port on the running sandbox and returns a public `*.archil.app` link with `expiresAt: null`. Boxd proxy DNS can take about 18 seconds to resolve.
 
 ## Retries, Cancellation & Client Teardown
 

@@ -17,7 +17,7 @@ _One command. Any sandbox. Real-time sandbox router, race playground, 1h+ statef
 
 <br />
 
-Kubik is a multi-provider sandbox router and operational console built on [Convex](https://www.convex.dev/). It routes ephemeral commands (`Runs`), parallel multi-provider `Races`, and 1h+ stateful workspaces (`Sessions`) across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), [Boxd](https://boxd.sh/), [Luxor](https://luxor.ai/), [Modal](https://modal.com/), [Vercel Sandbox](https://vercel.com/docs/sandbox), and [Fly.io Sprites](https://fly.io/sprites), with redacted error telemetry via [Sentry](https://sentry.io/).
+Kubik is a multi-provider sandbox router and operational console built on [Convex](https://www.convex.dev/). It routes ephemeral commands (`Runs`), parallel multi-provider `Races`, and 1h+ stateful workspaces (`Sessions`) across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), [Boxd](https://boxd.sh/), [Luxor](https://luxor.ai/), [Modal](https://modal.com/), [Vercel Sandbox](https://vercel.com/docs/sandbox), [Fly.io Sprites](https://fly.io/sprites), and [Archil](https://archil.com/), with redacted error telemetry via [Sentry](https://sentry.io/).
 
 > [!NOTE]
 > Kubik opens in zero-login workspace isolation: each browser workspace holds a SHA-256-hashed `kubik_owner_secret` so private runs, BYOK credentials, fault toggles, Routing Policies, and API keys stay isolated while public UI demos remain inspectable read-only. Shared deployment keys are protected by `@convex-dev/rate-limiter` (per-visitor Run limits plus global ceilings), `5s` to `60s` timeout clamping, and separate daily USD circuit breakers (`$2.00/day` for Runs, `$5.00/day` for Sessions, and a `$2.00/day` sub-cap with up to 3 active UI demo sessions that never take the slot reserved for operator Sessions).
@@ -57,6 +57,7 @@ flowchart LR
   AD --> MD["Modal (modal)"]
   AD --> VC["Vercel Sandbox (@vercel/sandbox)"]
   AD --> FS["Fly.io Sprites (Sprites REST API, plain fetch)"]
+  AD --> AR["Archil (disk SDK, convex.json externalPackages)"]
   AD -.->|"Self-hosted opt-in"| DK["Docker Engine (local containers)"]
   UI -.->|"Redacted error events"| SN["Sentry (optional)"]
   CX -.->|"Scrubbed Envelopes"| SN
@@ -87,6 +88,7 @@ Hosted Kubik uses the cloud Providers below. Standalone clients and self-hosted 
 | `modal`     | `modal`                      | `small` to `xlarge` | `$0.1659/hr` (allocated)     | `ports`, `background`, `gpu`          | [`modal.ts`](convex/providers/modal.ts)       |
 | `vercel`    | `@vercel/sandbox`            | `small` to `large`  | `$0.1704/hr` (active-cpu)    | `ports`, `background`                 | [`vercel.ts`](convex/providers/vercel.ts)     |
 | `sprites`   | Sprites 2 REST API (`fetch`) | `small` to `xlarge` | `$0.08225/hr` (active-cpu)   | `ports`, `background`                 | [`sprites.ts`](convex/providers/sprites.ts)   |
+| `archil`    | `disk` (Archil SDK)          | `small` to `xlarge` | `$0.095/hr` (allocated)      | `ports`, `pause`, `background`        | [`archil.ts`](convex/providers/archil.ts)     |
 | `docker`    | Docker Engine API            | `small` to `xlarge` | `$0/hr` (allocated)          | `background`                          | [`docker.ts`](convex/providers/docker.ts)     |
 
 Every Run, Race and Session can ask for a Sandbox Size: `small` (1 vCPU / 2 GB), `medium` (2 / 4), `large` (4 / 8) or `xlarge` (8 / 16). A size is a minimum. Kubik routes only to Providers that can meet it, returns the `size` and `resources` actually given, and lists each Provider's size table and prices on `GET /v1/providers`. Without a size, each Provider uses its default entry. On kubik.my.id, shared keys can request up to `large`; `xlarge` needs BYOK keys.
@@ -94,6 +96,8 @@ Every Run, Race and Session can ask for a Sandbox Size: `small` (1 vCPU / 2 GB),
 A Luxor workspace that has never purchased credits can only reach common developer services, so commands that download from other hosts fail there.
 
 Fly.io Sprites is reached over its REST API with plain `fetch`, so Standalone mode needs no extra package for it. Every Sprite is created with an ephemeral disk and deleted on teardown.
+
+Archil runs Firecracker microVMs through its SDK, the npm package `disk` (a generic name that Archil owns), which Standalone mode loads as an optional peer on Node 22.19+. A key is bound to the region it was created in, so `ARCHIL_API_KEY` and `ARCHIL_REGION` are always set together. Every sandbox is created with `on_timeout: "delete"` and `idle_ttl_seconds: 0` and is deleted on teardown, and no extra disk is ever mounted. Archil is the first Kubik Provider listed in [`convex.json`](convex.json): Convex's bundler drops the named exports of the SDK's dynamic `undici` import when it splits chunks, and Convex only externalizes packages named in the root `package.json`, so `disk` is the package that `node.externalPackages` lists.
 
 ### Local Docker
 
@@ -167,6 +171,8 @@ bun --env-file=.env.convex run scripts/smoke-modal.ts
 node --env-file=.env.convex --import ./scripts/node-ts-resolve.mjs scripts/smoke-vercel.ts
 # Fly.io Sprites uses plain fetch, so its smoke script also runs under Bun
 node --env-file=.env.convex --import ./scripts/node-ts-resolve.mjs scripts/smoke-sprites.ts
+# Archil requires Node 22.19+ (its SDK, the npm package disk)
+node --env-file=.env.convex --import ./scripts/node-ts-resolve.mjs scripts/smoke-archil.ts
 bun --env-file=.env.convex run scripts/smoke-sessions.ts
 ```
 
@@ -178,7 +184,7 @@ All 23 `/v1/*` routes on `https://api.kubik.my.id` (backed by the stateless `kub
 - **Agent-readable docs:** `https://kubik.my.id/llms.txt` (index), `/llms-full.txt` (all guides), `/docs/<slug>.md` (one guide as Markdown) and `/openapi.json` (OpenAPI 3.1 for every `/v1/*` route). Regenerate them with `bun run docs:generate` after editing `src/lib/docs/`.
 - **Stateful 1h+ Sessions (15 routes):** `POST /v1/sessions`, `GET /v1/sessions` (`?limit=N`, default `25`, max `100`), `GET /v1/sessions/:id`, `POST /v1/sessions/:id/preview`, `POST /v1/sessions/:id/renew`, `POST /v1/sessions/:id/close`, `POST /v1/sessions/:id/kill`, `POST /v1/sessions/:id/exec`, `POST /v1/sessions/:id/commands` (max 4 concurrent active commands per Session), `GET /v1/sessions/:id/commands/:commandId`, `POST /v1/sessions/:id/commands/:commandId/kill`, `PUT|GET /v1/sessions/:id/files?path=...`, `PUT|GET /v1/sessions/:id/archive?dir=...`.
 - **Session env & secrets (zero-persistence):** `POST /v1/sessions`, `POST /v1/sessions/:id/exec` and `POST /v1/sessions/:id/commands` accept optional `env` and `secrets` maps. Convex persists only `envNames`/`secretNames` (sorted arrays) plus an internal `envHash` for idempotency replay comparison; no table, scheduled-function argument, log, HTTP response, or Sentry event ever stores a raw value (see [ADR 0012](docs/adr/0012-session-env-and-secrets-zero-persistence.md)). Names must match `/^[A-Za-z_][A-Za-z0-9_]*$/`, reserved names (`LD_PRELOAD`, `BASH_ENV`, `ENV`, `IFS`, `DYLD_*`, `KUBIK_*` and others) are rejected, and the combined payload is capped at 64 variables and 64 KiB (65,536 UTF-8 bytes). The CLI injects them via repeatable `--env KEY=VAL` (non-secret) and `--secret-env KEY` (reads the value from the process environment, so secrets never appear in argv or shell history).
-- **Preview URLs:** Expose a listening port on a ready Session using Mission Control as the owner, `session.getPreviewUrl(port)` in the SDK, or `kubik_get_session_preview` in MCP. Auto prefers signed links and uses public links on Boxd, Luxor, Vercel Sandbox and Fly.io Sprites. Explicit signed access on those Providers returns `422 preview_unsupported`. Explicit public access on Daytona makes the entire sandbox public, and on Modal it returns `422 preview_unsupported` because Modal serves signed connect tokens only (no native expiry). See the [Sessions guide](https://kubik.my.id/docs/sessions#preview-urls).
+- **Preview URLs:** Expose a listening port on a ready Session using Mission Control as the owner, `session.getPreviewUrl(port)` in the SDK, or `kubik_get_session_preview` in MCP. Auto prefers signed links and uses public links on Boxd, Luxor, Vercel Sandbox, Fly.io Sprites and Archil. Explicit signed access on those Providers returns `422 preview_unsupported`. Explicit public access on Daytona makes the entire sandbox public, and on Modal it returns `422 preview_unsupported` because Modal serves signed connect tokens only (no native expiry). See the [Sessions guide](https://kubik.my.id/docs/sessions#preview-urls).
 - **API key scopes:** Self-serve keys created in `/routing` carry `["runs", "sessions:demo"]` and require stateless `X-Kubik-*` BYOK headers to create real Sessions. HTTP retries read only the `Idempotency-Key` request header (`@kubik-dev/sdk` sets it from `idempotencyKey`). Mint an operator CLI key with shared Session access via:
 
 ```bash
@@ -288,6 +294,7 @@ See [`.env.example`](.env.example) and [`.env.convex.example`](.env.convex.examp
 | `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`                | Convex env | Optional | Shared server credentials for Modal (both required together; optional `MODAL_ENVIRONMENT`; BYOK headers `X-Kubik-Modal-Token-Id` + `X-Kubik-Modal-Token-Secret`)         |
 | `VERCEL_TOKEN`, `VERCEL_TEAM_ID`, `VERCEL_PROJECT_ID` | Convex env | Optional | Shared server credentials for Vercel Sandbox (all three required together; BYOK headers `X-Kubik-Vercel-Token` + `X-Kubik-Vercel-Team-Id` + `X-Kubik-Vercel-Project-Id`) |
 | `SPRITES_TOKEN`                                       | Convex env | Optional | Shared server credential for Fly.io Sprites (plain `fetch` REST adapter, no Provider SDK; BYOK header `X-Kubik-Sprites-Key`)                                             |
+| `ARCHIL_API_KEY`, `ARCHIL_REGION`                     | Convex env | Optional | Shared server credentials for Archil (both required together; BYOK headers `X-Kubik-Archil-Key` + `X-Kubik-Archil-Region`)                                               |
 | `KUBIK_DOCKER_ENABLED`                                | Process    | Optional | Disabled by default. Set to `1` or `true` to enable Docker                                                                                                               |
 | `DOCKER_HOST`                                         | Process    | Optional | Engine endpoint override only. Defaults to the OS socket or named pipe                                                                                                   |
 | `KUBIK_DOCKER_IMAGE`                                  | Process    | Optional | Override the default image. An explicit Session image takes priority                                                                                                     |
@@ -301,7 +308,7 @@ See [`.env.example`](.env.example) and [`.env.convex.example`](.env.convex.examp
 | `EXPLANATION_DAILY_BUDGET_CAP_USD`                    | Convex env | Optional | `2.00`: shared daily USD cap for Run Explanations (`0` disables the USD cap)                                                                                             |
 
 > [!IMPORTANT]
-> Both frontend ([`src/lib/sentry.ts`](src/lib/sentry.ts)) and server ([`convex/providers/sentry.ts`](convex/providers/sentry.ts)) Sentry hooks scrub BYOK credentials, `ownerSecret`, `kbk_*`, `dtn_*`, `bl_*`, `ibk_*`, `bxd_*`, `lx_*`, `tk_*`, `vcp_*`, `vci_*`, `vca_*`, `vcr_*`, `vck_*`, length-guarded `fm2_*` Fly tokens (bare and behind a `FlyV1` scheme), Modal `ak-`/`as-` token pairs, Vercel and Fly.io Sprites BYOK headers, and `Authorization: Bearer ...` headers before events leave the process. The server hook, Run logs and HTTP errors also redact the exact `NEBIUS_API_KEY`, `VERCEL_TOKEN` and `SPRITES_TOKEN` values.
+> Both frontend ([`src/lib/sentry.ts`](src/lib/sentry.ts)) and server ([`convex/providers/sentry.ts`](convex/providers/sentry.ts)) Sentry hooks scrub BYOK credentials, `ownerSecret`, `kbk_*`, `dtn_*`, `bl_*`, `ibk_*`, `bxd_*`, `lx_*`, `tk_*`, `vcp_*`, `vci_*`, `vca_*`, `vcr_*`, `vck_*`, length-guarded `fm2_*` Fly tokens (bare and behind a `FlyV1` scheme), length-guarded Archil `key-*` keys and `X-Archil-Token` port tokens, Modal `ak-`/`as-` token pairs, Vercel, Fly.io Sprites and Archil BYOK headers, and `Authorization: Bearer ...` headers before events leave the process. The server hook, Run logs and HTTP errors also redact the exact `NEBIUS_API_KEY`, `VERCEL_TOKEN`, `SPRITES_TOKEN` and `ARCHIL_API_KEY` values.
 
 ## Self-Hosting (Docker Compose)
 
