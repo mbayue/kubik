@@ -49,7 +49,7 @@ export function getRoutingDocPage(): DocPage {
               ],
               [
                 "failover_chain",
-                "Explicit ordered chain (default: daytona, blaxel, instabox, boxd, luxor, modal, vercel, sprites, archil, docker)",
+                "Explicit ordered chain (default: daytona, blaxel, instabox, boxd, luxor, modal, vercel, sprites, archil, boat, docker)",
                 "Boots the first candidate that fits the requested Sandbox Size with a quickFallbackMs timer (clamped 1500ms to 30000ms, default 2000ms). Late creates abort and clean up.",
               ],
             ],

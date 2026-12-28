@@ -1,7 +1,7 @@
 {
   "name": "@kubik-dev/mcp",
   "version": "0.6.0",
-  "description": "Kubik MCP server for sandbox routing, racing, and 1h+ stateful sessions across Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil, and opt-in Docker (local container sharing the host kernel, not a VM).",
+  "description": "Kubik MCP server for sandbox routing, racing, and 1h+ stateful sessions across Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil, boat.dev, and opt-in Docker (local container sharing the host kernel, not a VM).",
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
@@ -34,6 +34,7 @@
     "fly-io",
     "sprites",
     "archil",
+    "boat.dev",
     "docker"
   ],
   "engines": {

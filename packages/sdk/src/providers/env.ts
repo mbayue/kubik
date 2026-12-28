@@ -19,6 +19,7 @@ export interface ProviderEnv {
   SPRITES_TOKEN?: string;
   ARCHIL_API_KEY?: string;
   ARCHIL_REGION?: string;
+  BOAT_API_KEY?: string;
   KUBIK_DOCKER_ENABLED?: string;
   DOCKER_HOST?: string;
   KUBIK_DOCKER_IMAGE?: string;

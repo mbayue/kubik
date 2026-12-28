@@ -27,9 +27,9 @@ function headersOf(record: Record<string, string>) {
 
 describe("BYOK table", () => {
   it("keeps keys and headers unique and every key redactable", () => {
-    expect(new Set(BYOK_CREDENTIAL_KEYS).size).toBe(16);
+    expect(new Set(BYOK_CREDENTIAL_KEYS).size).toBe(17);
     expect(new Set(BYOK_HEADER_ENTRIES.map(([, header]) => header)).size).toBe(
-      16,
+      17,
     );
     for (const key of BYOK_CREDENTIAL_KEYS) {
       expect(redactDeep({ [key]: "plain" }), key).toEqual({

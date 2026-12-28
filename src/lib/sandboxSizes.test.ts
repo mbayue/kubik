@@ -88,6 +88,7 @@ describe("Race lanes by size", () => {
       "vercel",
       "sprites",
       "archil",
+      "boat",
     ] as const) {
       expect(raceLaneSizeBlockReason(id, undefined)).toBeNull();
     }

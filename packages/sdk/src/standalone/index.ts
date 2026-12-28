@@ -61,6 +61,7 @@ import {
 } from "../providers/docker.js";
 import { getDefaultProcessEnv, type ProviderEnv } from "../providers/env.js";
 import { createArchilAdapter } from "../providers/archil.js";
+import { createBoatAdapter } from "../providers/boat.js";
 import { createInstaboxAdapter } from "../providers/instabox.js";
 import { createLuxorAdapter } from "../providers/luxor.js";
 import { createModalAdapter } from "../providers/modal.js";
@@ -351,6 +352,7 @@ export function createStandaloneClient(
     vercel: options.adapters?.vercel ?? createVercelAdapter(undefined, env),
     sprites: options.adapters?.sprites ?? createSpritesAdapter(undefined, env),
     archil: options.adapters?.archil ?? createArchilAdapter(undefined, env),
+    boat: options.adapters?.boat ?? createBoatAdapter(undefined, env),
   };
 
   const policy: RoutingPolicyConfig = {

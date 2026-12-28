@@ -257,6 +257,9 @@ describe("kubik-mcp Streamable HTTP transport", () => {
                       errorMessage: `echo ${byok.archilApiKey} ${byok.archilRegion}`,
                     }
                   : {}),
+                ...(byok?.boatApiKey
+                  ? { errorMessage: `echo ${byok.boatApiKey}` }
+                  : {}),
               }),
             });
           },
@@ -529,6 +532,31 @@ describe("kubik-mcp Streamable HTTP transport", () => {
       expect(archilPartialRes.body).not.toContain("key-partialCallerKey123");
       expect(seenByok.at(-1)).toEqual({
         archilApiKey: "key-partialCallerKey123",
+      });
+
+      const boatByokRes = await rawHttpPost(
+        srv.port,
+        {
+          Host: "mcp.example.com",
+          Authorization: "Bearer kbk_external_tenant",
+          "X-Kubik-Boat-Key": "prefixless-caller-boat-key",
+        },
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 27,
+          method: "tools/call",
+          params: {
+            name: "kubik_create_session",
+            arguments: { provider: "boat", response_format: "json" },
+          },
+        }),
+      );
+      expect(boatByokRes.status).toBe(200);
+      expect(boatByokRes.body).toContain("echo [REDACTED]");
+      expect(boatByokRes.body).not.toContain("prefixless-caller-boat-key");
+      expect(seenProviders.at(-1)).toBe("boat");
+      expect(seenByok.at(-1)).toEqual({
+        boatApiKey: "prefixless-caller-boat-key",
       });
 
       // Escaped 1 MiB UTF-8 payload (>2 MiB JSON body) accepted under 6mb jsonLimit

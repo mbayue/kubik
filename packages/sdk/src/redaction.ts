@@ -58,6 +58,11 @@ const KEY_FAMILIES: readonly {
     separator: "_",
     body: String.raw`[A-Za-z0-9+/=_-]{20,}`,
   },
+  // `boat_` also starts ordinary identifiers (boat_registration_number), so
+  // only a key-length run counts; observed boat keys are 69 characters.
+  { prefixes: ["boat"], separator: "_", body: "[A-Za-z0-9_-]{40,}" },
+  // `box_` also starts ordinary identifiers, so only a key-length run counts.
+  { prefixes: ["box"], separator: "_", body: "[A-Za-z0-9_-]{40,}" },
   // Archil keys are `key-` and at least 16 base64url characters. A run that
   // long is treated as a key even when it reads as hyphenated words: a key
   // missed here leaks a credential, while an identifier hidden is only text.
@@ -100,6 +105,7 @@ const KUBIK_CREDENTIAL_HEADER_NAMES = [
   "x-kubik-vercel-project-id",
   "x-kubik-sprites-key",
   "x-kubik-archil-key",
+  "x-kubik-boat-key",
 ];
 
 /** Third-party auth headers that surface in echoed curl commands, logs, and JSON. */
@@ -137,6 +143,8 @@ const CREDENTIAL_FIELD_NAMES = [
   "vercelTeamId",
   "vercelProjectId",
   "archilApiKey",
+  "boatApiKey",
+  "ASCII_TOKEN",
   "archilRegion",
   "ownerSecret",
   "apiKey",
@@ -162,6 +170,7 @@ const PREVIEW_TOKEN_PARAM_NAMES = [
   "bl_preview_token",
   "_modal_connect_token",
   "_token",
+  "_port_auth",
 ];
 
 /** Query parameters that carry a credential in arbitrary URLs. */
@@ -338,6 +347,20 @@ const REDACTION_RULES: readonly RedactionRule[] = [
     separator: "[:=]",
     value: String.raw`[^\s,;"'}]+`,
   }),
+  headerLineRule({
+    names: ["ASCII_TOKEN"],
+    // Shell exports and `env` dumps quote the value: `ASCII_TOKEN="..."`.
+    separator: String.raw`[:=]\s*["']?`,
+    value: String.raw`[^\s,;"'}]+`,
+  }),
+  {
+    pattern:
+      /(https:\/\/box-node-[a-z0-9]+\.on\.boat\.dev\/file-transfer\?)[^\s"'<>]+/gi,
+    replacement: `$1${REDACTED}`,
+    tails: [
+      /https:\/\/box-node-[a-z0-9]+\.on\.boat\.dev\/file-transfer\?[^\s"'<>]*$/i,
+    ],
+  },
   headerLineRule({
     names: THIRD_PARTY_AUTH_HEADER_NAMES,
     lead: String.raw`\s'"({,;`,

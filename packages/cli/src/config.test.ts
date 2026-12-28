@@ -310,6 +310,30 @@ describe("resolveCliConfig", () => {
     ).toBeUndefined();
   });
 
+  it("accepts boat.dev Standalone and explicit Remote BYOK credentials", () => {
+    const standalone = resolveCliConfig({
+      BOAT_API_KEY: "standalone-boat-key",
+      KUBIK_ROUTING_CHAIN: "boat,daytona",
+    });
+    expect(standalone.mode).toBe("standalone");
+    expect(standalone.providerEnv).toEqual({
+      BOAT_API_KEY: "standalone-boat-key",
+    });
+    expect(standalone.standalonePolicy?.chain).toEqual(["boat", "daytona"]);
+
+    const remoteEnv = {
+      KUBIK_API_KEY: "kbk_remote_123",
+      BOAT_API_KEY: "standalone-boat-key",
+    };
+    expect(resolveCliConfig(remoteEnv).remoteByok).toBeUndefined();
+    const remote = resolveCliConfig({
+      ...remoteEnv,
+      KUBIK_BYOK_BOAT_API_KEY: "remote-boat-key",
+    });
+    expect(remote.remoteByok).toEqual({ boatApiKey: "remote-boat-key" });
+    expect(remote.knownSecrets).toContain("remote-boat-key");
+  });
+
   it("resolves Archil Standalone, routing chain and explicit or ambient Remote BYOK", () => {
     const archilEnv = {
       ARCHIL_API_KEY: "key-standaloneArchilKey12",

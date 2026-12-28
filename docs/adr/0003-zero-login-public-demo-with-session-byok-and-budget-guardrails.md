@@ -15,3 +15,5 @@ Ship Week 1 as a zero-login public Mission Control workspace backed by deploymen
 - Global provider health and cooldown telemetry (`recordProviderAttemptOutcome`) exclude BYOK and fault-injected attempts so caller faults cannot poison public routing, and manual cooldown reset is operator-only (`internalResetProviderCooldown`, with no public Reset UI control).
 - Self-serve API key creation enforces the per-owner 25-key cap before applying per-owner `createApiKeyPerHour` (`10/hr`) and `globalCreateApiKeyPerHour` (`200/hr`) limits.
 - BYOK Runs execute directly inside a public Node action (never passing credentials through `ctx.scheduler` arguments or database mutations) so user keys never enter Convex tables or `_scheduled_functions`; native provider TTLs backstop cleanup alongside lease reaping if a BYOK action terminates unexpectedly.
+
+- boat.dev (`boat`) accepts caller keys for Console Runs and hosted Sessions. Standalone clients can use their own local key. The shared fleet, hosted HTTP Runs, and hosted Races have no boat.dev credentials.

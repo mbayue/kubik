@@ -45,6 +45,7 @@ function ByokDrawerPanel({
   const vercelFieldId = useId();
   const spritesKeyId = useId();
   const archilKeyId = useId();
+  const boatKeyId = useId();
   const archilRegionId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const firstInputRef = useRef<HTMLInputElement | null>(null);
@@ -92,6 +93,7 @@ function ByokDrawerPanel({
   const [archilApiKey, setArchilApiKey] = useState(
     credentials.archilApiKey ?? "",
   );
+  const [boatApiKey, setBoatApiKey] = useState(credentials.boatApiKey ?? "");
   const [archilRegion, setArchilRegion] = useState(
     credentials.archilRegion ?? "",
   );
@@ -190,6 +192,7 @@ function ByokDrawerPanel({
     spritesToken: spritesToken.trim() || undefined,
     archilApiKey: archilApiKey.trim() || undefined,
     archilRegion: archilRegion.trim() || undefined,
+    boatApiKey: boatApiKey.trim() || undefined,
   };
   const draftActive = getActiveByokProviders(draftCreds);
   const draftDirty = isByokDraftDirty(draftCreds, credentials);
@@ -302,6 +305,7 @@ function ByokDrawerPanel({
     setSpritesToken("");
     setArchilApiKey("");
     setArchilRegion("");
+    setBoatApiKey("");
     clearConfirm.cancel();
     onClear();
   }
@@ -779,6 +783,31 @@ function ByokDrawerPanel({
                     updateField(setSpritesToken, event.target.value);
                   }}
                   placeholder="Sprites API token…"
+                  className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
+                />
+              </div>
+
+              <div className="flex flex-col gap-1.5 border-t border-[var(--core-line)] pt-4">
+                <label
+                  htmlFor={boatKeyId}
+                  className="flex items-center justify-between text-xs font-medium text-[var(--core-fg)]"
+                >
+                  <span>boat.dev API key</span>
+                  <span className="font-mono text-[var(--core-mute)]">
+                    BOAT_API_KEY
+                  </span>
+                </label>
+                <Input
+                  id={boatKeyId}
+                  name="boatApiKey"
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={boatApiKey}
+                  onChange={(event) =>
+                    updateField(setBoatApiKey, event.target.value)
+                  }
+                  placeholder="boat.dev API key"
                   className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
                 />
               </div>

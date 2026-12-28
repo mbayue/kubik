@@ -1,6 +1,6 @@
 # @kubik-dev/sdk
 
-Unified sandbox router, parallel provider race runner, and 1h+ stateful session SDK across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), [Boxd](https://boxd.sh/), [Luxor](https://luxor.ai/), [Modal](https://modal.com/), [Vercel Sandbox](https://vercel.com/docs/sandbox), [Fly.io Sprites](https://fly.io/sprites), [Archil](https://archil.com/), and opt-in local Docker.
+Unified sandbox router, parallel provider race runner, and 1h+ stateful session SDK across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), [Boxd](https://boxd.sh/), [Luxor](https://luxor.ai/), [Modal](https://modal.com/), [Vercel Sandbox](https://vercel.com/docs/sandbox), [Fly.io Sprites](https://fly.io/sprites), [Archil](https://archil.com/), [boat.dev](https://boat.dev/), and opt-in local Docker.
 
 Use `createKubikClient(...)` in either mode with the exact same interface:
 
@@ -30,7 +30,7 @@ npm install @daytonaio/sdk @blaxel/core @insforge/instabox-sdk @boxd-sh/sdk @lux
 
 ## Quick Start: Standalone Mode (No Convex)
 
-Set provider keys in the environment (`DAYTONA_API_KEY`, `BL_API_KEY` + `BL_WORKSPACE`, `INSTABOX_API_KEY`, `BOXD_API_KEY`, `LUXOR_API_KEY`, `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET` with optional `MODAL_ENVIRONMENT`, `VERCEL_TOKEN` + `VERCEL_TEAM_ID` + `VERCEL_PROJECT_ID`, `SPRITES_TOKEN`, `ARCHIL_API_KEY` + `ARCHIL_REGION`) or pass them via `credentials`:
+Set provider keys in the environment (`DAYTONA_API_KEY`, `BL_API_KEY` + `BL_WORKSPACE`, `INSTABOX_API_KEY`, `BOXD_API_KEY`, `LUXOR_API_KEY`, `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET` with optional `MODAL_ENVIRONMENT`, `VERCEL_TOKEN` + `VERCEL_TEAM_ID` + `VERCEL_PROJECT_ID`, `SPRITES_TOKEN`, `ARCHIL_API_KEY` + `ARCHIL_REGION`, `BOAT_API_KEY`) or pass them via `credentials`:
 
 ```ts
 import { createKubikClient } from "@kubik-dev/sdk";
@@ -94,6 +94,10 @@ Archil needs `archilApiKey` and `archilRegion` together (or `ARCHIL_API_KEY` and
 - **Images:** Any public OCI reference with a `linux/amd64` manifest boots through `base_image`. A reference that cannot boot fails the create and does not fail over.
 - **Usage:** `getUsageByRef` reads Archil's per-sandbox usage endpoint and returns its exact compute cost (`exact: true`). A Session that never crossed a UTC minute boundary accrued nothing, so it returns `null` and Kubik keeps its estimate.
 - **Convex:** Archil is the first Provider that a Convex deployment lists in `convex.json` under `node.externalPackages` (`["disk"]`).
+
+### boat.dev
+
+boat.dev uses its REST API with no optional package. Standalone credentials are `boatApiKey` or `BOAT_API_KEY`; hosted requests supply `X-Kubik-Boat-Key`. Kubik `small` and `medium` use a 2 vCPU / 4 GB machine at $0.018/hr. `large` and an omitted size use a 4 vCPU / 8 GB machine at $0.036/hr. Sessions support detached commands, file transfers, archives, and native TTL extension. Custom Images, Preview URLs, and `xlarge` are unavailable. Sandboxes are created without account environment inheritance or snapshots and deleted at teardown.
 
 ### Local Docker
 
@@ -204,7 +208,7 @@ await using session = await kubik.sessions.create({
 
 > A Luxor workspace that has never purchased credits can only reach common developer services, so commands that download from other hosts fail there.
 
-Remote sessions accept per-request BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key` + `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Luxor-Key`, `X-Kubik-Modal-Token-Id` + `X-Kubik-Modal-Token-Secret` with optional `X-Kubik-Modal-Environment`, `X-Kubik-Vercel-Token` + `X-Kubik-Vercel-Team-Id` + `X-Kubik-Vercel-Project-Id`, `X-Kubik-Sprites-Key`, or `X-Kubik-Archil-Key` + `X-Kubik-Archil-Region` (both required together)) or the `byok` option. BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
+Remote sessions accept per-request BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key` + `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Luxor-Key`, `X-Kubik-Modal-Token-Id` + `X-Kubik-Modal-Token-Secret` with optional `X-Kubik-Modal-Environment`, `X-Kubik-Vercel-Token` + `X-Kubik-Vercel-Team-Id` + `X-Kubik-Vercel-Project-Id`, `X-Kubik-Sprites-Key`, or `X-Kubik-Archil-Key` + `X-Kubik-Archil-Region` (both required together), or `X-Kubik-Boat-Key`) or the `byok` option. BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
 
 ```ts
 // Auto-closes remote sandboxes on block exit via Symbol.asyncDispose

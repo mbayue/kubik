@@ -3,7 +3,12 @@ import type {
   KubikClient,
   SessionByokCredentials,
 } from "@kubik-dev/sdk/remote";
-import { DOCKER_NOTICE, SERVER_NAME, SERVER_VERSION } from "./constants.js";
+import {
+  DOCKER_NOTICE,
+  PROVIDER_IDS,
+  SERVER_NAME,
+  SERVER_VERSION,
+} from "./constants.js";
 import type { KubikMcpMode } from "./config.js";
 import { registerKubikPrompts } from "./prompts.js";
 import { redactSensitiveText } from "./redact.js";
@@ -33,7 +38,7 @@ export function createKubikMcpServer(deps: KubikMcpServerDeps): McpServer {
       version: SERVER_VERSION,
     },
     {
-      instructions: `Kubik MCP Server (${deps.mode} mode) routes ephemeral Runs, multi-Provider Races, and 1h+ stateful Sessions across Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, and opt-in Docker. ${DOCKER_NOTICE} Use /tmp/... paths inside Sessions for cross-Provider portability and close Sessions with kubik_close_session when finished.`,
+      instructions: `Kubik MCP Server (${deps.mode} mode) routes ephemeral Runs, multi-Provider Races, and 1h+ stateful Sessions. Provider IDs: ${PROVIDER_IDS.join(", ")}. ${DOCKER_NOTICE} Use /tmp/... paths inside Sessions for cross-Provider portability and close Sessions with kubik_close_session when finished.`,
     },
   );
 

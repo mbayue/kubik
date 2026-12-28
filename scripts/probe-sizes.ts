@@ -22,6 +22,7 @@ import { createLuxorAdapter } from "../packages/sdk/src/providers/luxor.js";
 import { createModalAdapter } from "../packages/sdk/src/providers/modal.js";
 import { createSpritesAdapter } from "../packages/sdk/src/providers/sprites.js";
 import { createVercelAdapter } from "../packages/sdk/src/providers/vercel.js";
+import { createBoatAdapter } from "../packages/sdk/src/providers/boat.js";
 import { createArchilAdapter } from "../packages/sdk/src/providers/archil.js";
 import { PROVIDER_CATALOG } from "../packages/sdk/src/providers/catalog.js";
 import {
@@ -42,6 +43,7 @@ const PROVIDERS: ProviderId[] = [
   "vercel",
   "sprites",
   "archil",
+  "boat",
 ];
 
 const CANDIDATES: Record<ProviderId, ProbeCandidate[]> = {
@@ -94,6 +96,11 @@ const CANDIDATES: Record<ProviderId, ProbeCandidate[]> = {
   })),
   // Archil takes any vCPU count from 1 to 32 and memory from 256 MiB up, so
   // every Sandbox Size maps to its own minimum.
+  boat: [
+    { size: "small", vcpu: 2, memoryGb: 4 },
+    { size: "medium", vcpu: 2, memoryGb: 4 },
+    { size: "large", vcpu: 4, memoryGb: 8 },
+  ],
   archil: SANDBOX_SIZES.map((size) => ({
     size,
     ...SANDBOX_SIZE_MINIMUMS[size],
@@ -192,6 +199,7 @@ const ADAPTERS: Record<ProviderId, SandboxProviderAdapter> = {
   vercel: createVercelAdapter(),
   sprites: createSpritesAdapter(),
   archil: createArchilAdapter(),
+  boat: createBoatAdapter(),
 };
 
 function today(): string {
@@ -345,6 +353,8 @@ function requiredCredentials(providerId: ProviderId): string[] {
       return ["VERCEL_TOKEN", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID"];
     case "sprites":
       return ["SPRITES_TOKEN"];
+    case "boat":
+      return ["BOAT_API_KEY"];
     case "archil":
       return ["ARCHIL_API_KEY", "ARCHIL_REGION"];
   }

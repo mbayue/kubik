@@ -1,7 +1,7 @@
 {
   "name": "@kubik-dev/cli",
   "version": "0.3.0",
-  "description": "Kubik CLI for sandbox routing, runs, races, and stateful sessions across Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil, and opt-in Docker (local container sharing the host kernel, not a VM).",
+  "description": "Kubik CLI for sandbox routing, runs, races, and stateful sessions across Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil, boat.dev, and opt-in Docker (local container sharing the host kernel, not a VM).",
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
@@ -33,6 +33,7 @@
     "fly-io",
     "sprites",
     "archil",
+    "boat.dev",
     "docker"
   ],
   "engines": {

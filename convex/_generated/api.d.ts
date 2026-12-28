@@ -25,6 +25,7 @@ import type * as providers_adapter from "../providers/adapter.js";
 import type * as providers_archil from "../providers/archil.js";
 import type * as providers_archive from "../providers/archive.js";
 import type * as providers_blaxel from "../providers/blaxel.js";
+import type * as providers_boat from "../providers/boat.js";
 import type * as providers_boxd from "../providers/boxd.js";
 import type * as providers_daytona from "../providers/daytona.js";
 import type * as providers_docker from "../providers/docker.js";
@@ -73,6 +74,7 @@ declare const fullApi: ApiFromModules<{
   "providers/archil": typeof providers_archil;
   "providers/archive": typeof providers_archive;
   "providers/blaxel": typeof providers_blaxel;
+  "providers/boat": typeof providers_boat;
   "providers/boxd": typeof providers_boxd;
   "providers/daytona": typeof providers_daytona;
   "providers/docker": typeof providers_docker;

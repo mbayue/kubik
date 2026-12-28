@@ -147,19 +147,24 @@ import { createModalAdapter, MODAL_DESCRIPTOR } from "@kubik-dev/sdk/providers/m
 import { createVercelAdapter, VERCEL_DESCRIPTOR } from "@kubik-dev/sdk/providers/vercel";
 import { createSpritesAdapter, SPRITES_DESCRIPTOR } from "@kubik-dev/sdk/providers/sprites";
 import { createArchilAdapter, ARCHIL_DESCRIPTOR, ARCHIL_MAX_THROTTLE_WAIT_SECONDS, buildArchilSandboxName, archilUsageFromResponse } from "@kubik-dev/sdk/providers/archil";
+import { createBoatAdapter, BOAT_DESCRIPTOR } from "@kubik-dev/sdk/providers/boat";
 import { createStreamRedactor, DEFAULT_STREAM_REDACTOR_MAX_HOLDBACK_BYTES, isSensitiveKey, redactDeep, redactSensitiveText, redactStreamText } from "@kubik-dev/sdk/redaction";
 import { buildByokHeaders, extractByokHeaders, PROVIDER_BYOK_SPECS, validateByokCredentials } from "@kubik-dev/sdk/byok";
 
 assert.equal(DEFAULT_MAX_RETRIES, 2);
-assert.equal(PROVIDER_BYOK_SPECS.length, 9);
+assert.equal(PROVIDER_BYOK_SPECS.length, 10);
 assert.deepEqual(buildByokHeaders({ spritesToken: " t " }), { "X-Kubik-Sprites-Key": "t" });
 assert.equal(validateByokCredentials({ modalTokenId: "ak-only" }).ok, false);
 // An Archil key is bound to its region, so a partial set is rejected.
 assert.equal(validateByokCredentials({ archilApiKey: "key_cleanroom" }).ok, false);
 assert.deepEqual(buildByokHeaders({ archilApiKey: " key_cleanroom ", archilRegion: " aws-us-east-1 " }), { "X-Kubik-Archil-Key": "key_cleanroom", "X-Kubik-Archil-Region": "aws-us-east-1" });
 assert.deepEqual(extractByokHeaders((name) => (name === "X-Kubik-Daytona-Key" ? "k" : null)).configuredProviders, ["daytona"]);
-assert.equal(DEFAULT_ROUTING_CHAIN.length, 10);
-assert.equal(PROVIDER_CATALOG.length, 10);
+assert.equal(DEFAULT_ROUTING_CHAIN.length, 11);
+assert.equal(PROVIDER_CATALOG.length, 11);
+assert.equal(BOAT_DESCRIPTOR.id, "boat");
+assert.equal(createBoatAdapter(undefined, {}).configured(), false);
+assert.equal(createBoatAdapter(undefined, { BOAT_API_KEY: "boat_cleanroom" }).configured(), true);
+assert.deepEqual(buildByokHeaders({ boatApiKey: " boat_cleanroom " }), { "X-Kubik-Boat-Key": "boat_cleanroom" });
 assert.equal(typeof ProviderAdapterError, "function");
 assert.equal(typeof estimateRunCostUsd, "function");
 assert.equal(assertSafeSandboxPath("/tmp/ok"), "/tmp/ok");
@@ -326,7 +331,7 @@ assert.equal(closed, 1);
 const standalone = createStandaloneClient({ env: {} });
 try {
   const standaloneProviders = await standalone.providers();
-  assert.equal(standaloneProviders.length, 10);
+  assert.equal(standaloneProviders.length, 11);
   assert.equal(standaloneProviders.every((p) => p.status === "unconfigured"), true);
   const closeSummary = await standalone.closeAll();
   assert.deepEqual(closeSummary, { closedSessions: 0, killedRuns: 0, errors: [] });
@@ -335,7 +340,7 @@ try {
 }
 
 const unified = createKubikClient({ env: {} });
-assert.equal((await unified.providers()).length, 10);
+assert.equal((await unified.providers()).length, 11);
 
 const preview = computeRoutePreview({
   providers: [],

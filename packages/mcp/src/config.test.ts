@@ -435,6 +435,26 @@ describe("kubik-mcp config & redaction", () => {
     });
   });
 
+  it("accepts boat.dev Standalone and explicit Remote BYOK credentials", () => {
+    const boatEnv = { BOAT_API_KEY: "standalone-boat-key" };
+    const standalone = resolveMcpConfig({
+      ...boatEnv,
+      KUBIK_ROUTING_CHAIN: "boat,daytona",
+    });
+    expect(standalone.mode).toBe("standalone");
+    expect(standalone.providerEnv).toEqual(boatEnv);
+    expect(standalone.standalonePolicy?.chain).toEqual(["boat", "daytona"]);
+
+    const remoteEnv = { ...boatEnv, KUBIK_API_KEY: "kbk_remote_boat" };
+    expect(resolveMcpConfig(remoteEnv).remoteByok).toBeUndefined();
+    const remote = resolveMcpConfig({
+      ...remoteEnv,
+      KUBIK_BYOK_BOAT_API_KEY: "remote-boat-key",
+    });
+    expect(remote.remoteByok).toEqual({ boatApiKey: "remote-boat-key" });
+    expect(remote.knownSecrets).toContain("remote-boat-key");
+  });
+
   it("parses archil in KUBIK_ROUTING_CHAIN and resolves Archil Standalone and Remote BYOK config", () => {
     const archilChain = resolveMcpConfig({
       KUBIK_MODE: "standalone",

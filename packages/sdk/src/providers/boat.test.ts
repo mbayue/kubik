@@ -1,0 +1,739 @@
+import { describe, expect, it } from "vitest";
+import { makeFetchMock, jsonRes } from "../testHelpers.js";
+import { redactSensitiveText } from "../redaction.js";
+import { createTarGz } from "./archive.js";
+import { createBoatAdapter } from "./boat.js";
+
+const id = "bx_23456789";
+const sandboxPath = "/api/v1/sandboxes/" + id;
+const key = "example-boat-byok-key";
+const env = { BOAT_API_KEY: "ambient-boat-key" };
+const runSpec = { runId: "run-boat", attemptNumber: 1, timeoutSeconds: 10 };
+
+describe("boat.dev adapter", () => {
+  it("uses the caller's key, privacy flags, and a confirmed delete", async () => {
+    const mock = makeFetchMock((req) =>
+      req.method === "POST"
+        ? jsonRes({ ttlSeconds: 120, sandbox: { id, state: "ready" } }, 202)
+        : jsonRes({ ok: true }, 202),
+    );
+    const adapter = createBoatAdapter(mock.fetchMock, env);
+    expect(adapter.configured({ byokOnly: true })).toBe(false);
+    const handle = await adapter.create(runSpec, {
+      boatApiKey: key,
+      byokOnly: true,
+    });
+    expect(mock.requests[0]).toMatchObject({
+      method: "POST",
+      redirect: "error",
+      headers: { authorization: "Bearer " + key },
+      body: {
+        type: "default",
+        ttlSeconds: 120,
+        noEnv: true,
+        snapshots: false,
+        monitoring: false,
+      },
+    });
+    expect(mock.requests[0]?.headers["idempotency-key"]).toMatch(
+      /^[0-9a-f-]{36}$/,
+    );
+    await handle.kill();
+    expect(mock.requests[1]).toMatchObject({
+      method: "DELETE",
+      url: "https://boat.dev" + sandboxPath,
+      headers: { "x-ascii-confirm-delete": id },
+    });
+  });
+
+  it("classifies a plan size gate as infrastructure without echoing arbitrary error details", async () => {
+    const mock = makeFetchMock(() =>
+      jsonRes({ code: "machine_class_plan_required", message: key }, 403),
+    );
+    await expect(
+      createBoatAdapter(mock.fetchMock, env).create(runSpec),
+    ).rejects.toMatchObject({
+      status: 403,
+      failureClass: "infra",
+      message:
+        "boat.dev request failed: HTTP 403 (machine_class_plan_required)",
+    });
+  });
+
+  it("deletes an accepted create that arrives after cancellation", async () => {
+    const controller = new AbortController();
+    let resolveCreate!: (value: Response) => void;
+    let requestStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      requestStarted = resolve;
+    });
+    const mock = makeFetchMock((req) => {
+      if (req.method === "POST") {
+        requestStarted();
+        return new Promise<Response>((resolve) => {
+          resolveCreate = resolve;
+        });
+      }
+      return jsonRes({ ok: true }, 202);
+    });
+    const pending = createBoatAdapter(mock.fetchMock, env).create({
+      ...runSpec,
+      signal: controller.signal,
+    });
+    const cancelled = expect(pending).rejects.toMatchObject({ status: 499 });
+    await started;
+    controller.abort();
+    expect(mock.requests).toHaveLength(1);
+    resolveCreate(
+      jsonRes({ ttlSeconds: 120, sandbox: { id, state: "provisioning" } }, 202),
+    );
+    await cancelled;
+    expect(mock.requests[1]).toMatchObject({
+      method: "DELETE",
+      headers: { "x-ascii-confirm-delete": id },
+    });
+  });
+
+  it("keeps native detached offsets byte-exact and drains output before reporting exit", async () => {
+    const mock = makeFetchMock((req) => {
+      expect(req.url).toContain(sandboxPath + "/commands/123");
+      return req.url.includes("stdoutOffset=5")
+        ? jsonRes({
+            running: false,
+            more: false,
+            exitCode: 3,
+            stdout: "éZ",
+            stderr: "",
+            stdoutNextOffset: 8,
+            stderrNextOffset: 0,
+          })
+        : jsonRes({
+            running: false,
+            more: false,
+            exitCode: 3,
+            stdout: "A🙂éZ",
+            stderr: "",
+            stdoutNextOffset: 8,
+            stderrNextOffset: 0,
+          });
+    });
+    const adapter = createBoatAdapter(mock.fetchMock, env);
+    const session = await adapter.connectSessionSandbox!(id);
+    expect(
+      await session.pollDetached("123", {
+        stdoutOffset: 0,
+        stderrOffset: 0,
+        maxBytes: 6,
+      }),
+    ).toEqual({
+      status: "running",
+      stdoutChunk: "A🙂",
+      stderrChunk: "",
+      nextStdoutOffset: 5,
+      nextStderrOffset: 0,
+    });
+    expect(
+      await session.pollDetached("123", {
+        stdoutOffset: 5,
+        stderrOffset: 0,
+        maxBytes: 6,
+      }),
+    ).toEqual({
+      status: "exited",
+      exitCode: 3,
+      stdoutChunk: "éZ",
+      stderrChunk: "",
+      nextStdoutOffset: 8,
+      nextStderrOffset: 0,
+    });
+  });
+
+  it("cancels a foreground command through the native process endpoint", async () => {
+    const controller = new AbortController();
+    const mock = makeFetchMock((req) => {
+      if (req.method === "POST") return jsonRes({ processId: 123, pid: 123 });
+      if (req.method === "DELETE") return jsonRes({ ok: true });
+      controller.abort();
+      return jsonRes({});
+    });
+    const session = await createBoatAdapter(mock.fetchMock, env)
+      .connectSessionSandbox!(id);
+    await expect(
+      session.exec("sleep 10", {
+        timeoutSeconds: 15,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ status: 499 });
+    expect(mock.requests[2]).toMatchObject({
+      method: "DELETE",
+      url: "https://boat.dev" + sandboxPath + "/commands/123",
+    });
+  });
+
+  it("checks sandbox state before trusting a stopped usage meter", async () => {
+    const meter = {
+      running: false,
+      sandboxType: "small",
+      seconds: 10,
+      dollars: 0.0001,
+      billingMultiplier: 0.5,
+    };
+    const live = makeFetchMock(() =>
+      jsonRes({ sandbox: { id, state: "running" } }),
+    );
+    expect(
+      await createBoatAdapter(live.fetchMock, env).getUsageByRef!(id),
+    ).toBeNull();
+    expect(live.requests).toHaveLength(1);
+    const deleted = makeFetchMock((req) =>
+      req.url.endsWith("/usage") ? jsonRes(meter) : jsonRes({}, 404),
+    );
+    expect(
+      await createBoatAdapter(deleted.fetchMock, env).getUsageByRef!(id),
+    ).toEqual({
+      exact: true,
+      costUsd: 0.0001,
+      runningSeconds: 20,
+      vcpuSeconds: 40,
+      memGiBSeconds: 80,
+    });
+  });
+
+  it("refuses signed URLs outside the observed boat.dev transfer service", async () => {
+    const guest = guestMock({
+      url: "https://on.boat.dev.example.com/file-transfer?token=secret",
+    });
+    const session = await createBoatAdapter(guest.fetchMock, env)
+      .connectSessionSandbox!(id);
+    await expect(session.readFile("/tmp/example", 5)).rejects.toThrow(
+      "invalid signed file URL",
+    );
+    // The private staging directory is still removed.
+    expect(guest.commands.at(-1)).toContain("rm -rf -- ");
+  });
+
+  it("downloads an archive through private staging and a signed URL", async () => {
+    const guest = guestMock({ payload: new Uint8Array([1, 2, 3, 4, 5]) });
+    const session = await createBoatAdapter(guest.fetchMock, env)
+      .connectSessionSandbox!(id);
+    expect(
+      Array.from(await session.downloadArchive("/home/user/project", 1024)),
+    ).toEqual([1, 2, 3, 4, 5]);
+    expect(guest.commands.some((command) => command.includes("tar -czf"))).toBe(
+      true,
+    );
+    expect(guest.commands.some((command) => command.includes("mktemp"))).toBe(
+      true,
+    );
+    const download = guest.requests.find((req) =>
+      req.url.endsWith("/files/download-url"),
+    );
+    expect(download?.body).toMatchObject({ ttlSeconds: 150 });
+  });
+
+  it("uploads an archive through private staging and a signed URL", async () => {
+    const guest = guestMock({ payload: new Uint8Array([3, 1, 4, 1, 5]) });
+    const session = await createBoatAdapter(guest.fetchMock, env)
+      .connectSessionSandbox!(id);
+    const blob = await createTarGz([
+      {
+        path: "hello.txt",
+        bytes: new TextEncoder().encode("boat.dev archive"),
+      },
+    ]);
+    await session.uploadArchive("/home/user/project", blob);
+    expect(guest.commands.some((command) => command.includes("tar -xzf"))).toBe(
+      true,
+    );
+    const upload = guest.requests.find((req) =>
+      req.url.endsWith("/files/upload-url"),
+    );
+    expect(upload?.body).toMatchObject({
+      path: "/tmp/.kubik-boat-AbCdEfGhJk/payload",
+      ttlSeconds: 150,
+    });
+    const put = guest.requests.find(
+      (req) => req.method === "PUT" && req.url.startsWith("https://box-node-"),
+    );
+    expect(put?.rawBody).toBeInstanceOf(Uint8Array);
+    expect((put?.rawBody as Uint8Array).byteLength).toBeGreaterThan(0);
+    // The guest archive file and the staging directory are both removed.
+    expect(guest.commands.some((command) => command.includes("rm -f"))).toBe(
+      true,
+    );
+    expect(
+      guest.commands.some((command) => command.includes("rm -rf -- ")),
+    ).toBe(true);
+  });
+
+  it("kills a detached command that starts after the caller aborts", async () => {
+    const controller = new AbortController();
+    let resolveStart!: (value: Response) => void;
+    let startBegun!: () => void;
+    const began = new Promise<void>((resolve) => {
+      startBegun = resolve;
+    });
+    const mock = makeFetchMock((req) => {
+      if (req.method === "POST" && req.url.endsWith("/commands")) {
+        startBegun();
+        return new Promise<Response>((resolve) => {
+          resolveStart = resolve;
+        });
+      }
+      return jsonRes({ ok: true });
+    });
+    const session = await createBoatAdapter(mock.fetchMock, env)
+      .connectSessionSandbox!(id);
+    const cancelled = expect(
+      session.exec("sleep 10", {
+        timeoutSeconds: 30,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ status: 499 });
+    await began;
+    controller.abort();
+    resolveStart(jsonRes({ processId: 123, pid: 123 }));
+    await cancelled;
+    expect(
+      mock.requests.find(
+        (req) => req.method === "DELETE" && req.url.includes("/commands/123"),
+      ),
+    ).toMatchObject({ method: "DELETE" });
+  });
+
+  it("keeps polling while the provider reports more output pages", async () => {
+    let polls = 0;
+    const mock = makeFetchMock((req) => {
+      expect(req.url).toContain(sandboxPath + "/commands/123");
+      polls++;
+      return polls === 1
+        ? jsonRes({
+            running: false,
+            more: true,
+            exitCode: 0,
+            stdout: "part-1",
+            stderr: "",
+            stdoutNextOffset: 6,
+            stderrNextOffset: 0,
+          })
+        : jsonRes({
+            running: false,
+            more: false,
+            exitCode: 0,
+            stdout: "part-2",
+            stderr: "",
+            stdoutNextOffset: 12,
+            stderrNextOffset: 0,
+          });
+    });
+    const session = await createBoatAdapter(mock.fetchMock, env)
+      .connectSessionSandbox!(id);
+    expect(
+      await session.pollDetached("123", {
+        stdoutOffset: 0,
+        stderrOffset: 0,
+        maxBytes: 64,
+      }),
+    ).toMatchObject({
+      status: "running",
+      stdoutChunk: "part-1",
+      nextStdoutOffset: 6,
+    });
+    expect(
+      await session.pollDetached("123", {
+        stdoutOffset: 6,
+        stderrOffset: 0,
+        maxBytes: 64,
+      }),
+    ).toMatchObject({
+      status: "exited",
+      exitCode: 0,
+      stdoutChunk: "part-2",
+      nextStdoutOffset: 12,
+    });
+  });
+
+  it("fails a boot that exceeds its create timeout and deletes the sandbox", async () => {
+    const mock = makeFetchMock((req) =>
+      req.method === "POST"
+        ? jsonRes(
+            { ttlSeconds: 120, sandbox: { id, state: "provisioning" } },
+            202,
+          )
+        : jsonRes({ sandbox: { id, state: "provisioning" } }),
+    );
+    await expect(
+      createBoatAdapter(mock.fetchMock, env).create({
+        ...runSpec,
+        createTimeoutMs: 60,
+      }),
+    ).rejects.toMatchObject({
+      status: 504,
+      failureClass: "infra",
+      message: "boat.dev sandbox boot timed out",
+    });
+    expect(mock.requests.find((req) => req.method === "DELETE")).toMatchObject({
+      headers: { "x-ascii-confirm-delete": id },
+    });
+  });
+
+  it("repeats a staged download once after the connection drops", async () => {
+    const guest = guestMock({
+      payload: new Uint8Array([9, 8, 7]),
+      dropFirstDownload: true,
+    });
+    const session = await createBoatAdapter(guest.fetchMock, env)
+      .connectSessionSandbox!(id);
+    expect(Array.from(await session.readFile("/tmp/example", 16))).toEqual([
+      9, 8, 7,
+    ]);
+    expect(
+      guest.requests.filter((req) => req.url.endsWith("/files/download-url")),
+    ).toHaveLength(2);
+  });
+
+  it("reports a command past its deadline as a command timeout and kills it", async () => {
+    const mock = makeFetchMock((req) => {
+      if (req.method === "POST") return jsonRes({ processId: 123 });
+      if (req.method === "DELETE") return jsonRes({ ok: true });
+      return jsonRes({
+        running: true,
+        more: false,
+        stdout: "",
+        stderr: "",
+        stdoutNextOffset: 0,
+        stderrNextOffset: 0,
+      });
+    });
+    const session = await createBoatAdapter(mock.fetchMock, env)
+      .connectSessionSandbox!(id);
+    await expect(
+      session.exec("sleep 10", { timeoutSeconds: 1 }),
+    ).rejects.toMatchObject({ status: 408, failureClass: "command" });
+    expect(mock.requests.at(-1)).toMatchObject({
+      method: "DELETE",
+      url: "https://boat.dev" + sandboxPath + "/commands/123",
+    });
+  });
+
+  it("reports a signal-killed command with a shell exit code", async () => {
+    const mock = makeFetchMock(() =>
+      jsonRes({
+        running: false,
+        more: false,
+        exitCode: null,
+        signal: "SIGKILL",
+        stdout: "",
+        stderr: "",
+        stdoutNextOffset: 0,
+        stderrNextOffset: 0,
+      }),
+    );
+    const session = await createBoatAdapter(mock.fetchMock, env)
+      .connectSessionSandbox!(id);
+    expect(
+      await session.pollDetached("123", {
+        stdoutOffset: 0,
+        stderrOffset: 0,
+        maxBytes: 64,
+      }),
+    ).toMatchObject({ status: "exited", exitCode: 137 });
+  });
+
+  it("recovers and deletes a sandbox whose create reply failed server-side", async () => {
+    let posts = 0;
+    const mock = makeFetchMock((req) => {
+      if (req.method === "POST") {
+        posts++;
+        return posts === 1
+          ? jsonRes({ code: "internal_error" }, 503)
+          : jsonRes({ ttlSeconds: 120, sandbox: { id, state: "ready" } }, 202);
+      }
+      return jsonRes({ ok: true }, 202);
+    });
+    await expect(
+      createBoatAdapter(mock.fetchMock, env).create(runSpec),
+    ).rejects.toMatchObject({ status: 503, failureClass: "infra" });
+    const [first, replay, remove] = mock.requests;
+    expect(replay?.headers["idempotency-key"]).toBe(
+      first?.headers["idempotency-key"],
+    );
+    expect(remove).toMatchObject({
+      method: "DELETE",
+      headers: { "x-ascii-confirm-delete": id },
+    });
+  });
+
+  it("does not replay a create boat.dev refused", async () => {
+    const unauthorized = makeFetchMock(() => jsonRes({}, 401));
+    await expect(
+      createBoatAdapter(unauthorized.fetchMock, env).create(runSpec),
+    ).rejects.toMatchObject({ status: 401, failureClass: "setup" });
+    expect(unauthorized.requests).toHaveLength(1);
+    const limited = makeFetchMock(() => jsonRes({}, 429));
+    await expect(
+      createBoatAdapter(limited.fetchMock, env).create(runSpec),
+    ).rejects.toMatchObject({ status: 429, failureClass: "infra" });
+    expect(limited.requests).toHaveLength(1);
+  });
+
+  it("deletes a created sandbox whose ID fails the handle check", async () => {
+    const mock = makeFetchMock((req) =>
+      req.method === "POST"
+        ? jsonRes(
+            { ttlSeconds: 120, sandbox: { id: "sbx_ABC", state: "ready" } },
+            202,
+          )
+        : jsonRes({ ok: true }, 202),
+    );
+    await expect(
+      createBoatAdapter(mock.fetchMock, env).create(runSpec),
+    ).rejects.toMatchObject({ status: 502, failureClass: "infra" });
+    expect(mock.requests.filter((req) => req.method === "POST")).toHaveLength(
+      1,
+    );
+    expect(mock.requests.find((req) => req.method === "DELETE")).toMatchObject({
+      url: "https://boat.dev/api/v1/sandboxes/sbx_ABC",
+      headers: { "x-ascii-confirm-delete": "sbx_ABC" },
+    });
+  });
+
+  it("keeps the handle check for connecting and refuses unsafe delete targets", async () => {
+    const mock = makeFetchMock(() =>
+      jsonRes({ sandbox: { id, state: "ready" } }),
+    );
+    const adapter = createBoatAdapter(mock.fetchMock, env);
+    await expect(
+      adapter.connectSessionSandbox!("sbx_ABC"),
+    ).rejects.toMatchObject({ status: 400, failureClass: "setup" });
+    await expect(adapter.killByRef("../sandboxes/x", {})).rejects.toMatchObject(
+      { status: 400, failureClass: "setup" },
+    );
+    expect(mock.requests).toHaveLength(0);
+  });
+
+  it("continues the list fallback past list errors within its deadline", async () => {
+    let posts = 0;
+    let lists = 0;
+    let token = "";
+    let name = "";
+    const mock = makeFetchMock((req) => {
+      if (req.method === "POST") {
+        posts++;
+        const body = req.body as { name: string; labels: { kubik: string } };
+        name = body.name;
+        token = body.labels.kubik;
+        return posts === 1
+          ? Promise.reject(new TypeError("socket hangup"))
+          : jsonRes({}, 401);
+      }
+      if (req.url.includes("/sandboxes?")) {
+        lists++;
+        return lists === 1
+          ? jsonRes({}, 500)
+          : jsonRes({
+              sandboxes: [{ id, name, labels: { kubik: token } }],
+            });
+      }
+      return jsonRes({ ok: true }, 202);
+    });
+    await expect(
+      createBoatAdapter(mock.fetchMock, env).create(runSpec),
+    ).rejects.toMatchObject({ status: 502, failureClass: "infra" });
+    expect(lists).toBe(2);
+    expect(mock.requests.find((req) => req.method === "DELETE")).toMatchObject({
+      headers: { "x-ascii-confirm-delete": id },
+    });
+  });
+
+  it("does not replay a create boat.dev refused for capacity", async () => {
+    const mock = makeFetchMock((req) =>
+      req.method === "POST"
+        ? jsonRes({ code: "no_ready_machine" }, 503)
+        : jsonRes({ ok: true }, 202),
+    );
+    await expect(
+      createBoatAdapter(mock.fetchMock, env).create(runSpec),
+    ).rejects.toMatchObject({
+      status: 503,
+      failureClass: "infra",
+      message: "boat.dev request failed: HTTP 503 (no_ready_machine)",
+    });
+    expect(mock.requests).toHaveLength(1);
+  });
+
+  it("keeps the boot failure when cleanup also fails", async () => {
+    const mock = makeFetchMock((req) =>
+      req.method === "POST"
+        ? jsonRes({ ttlSeconds: 120, sandbox: { id, state: "error" } }, 202)
+        : jsonRes({}, 503),
+    );
+    await expect(
+      createBoatAdapter(mock.fetchMock, env).create(runSpec),
+    ).rejects.toThrow("did not reach a usable state");
+    expect(mock.requests.filter((req) => req.method === "DELETE")).toHaveLength(
+      3,
+    );
+  });
+
+  it("asks for a native TTL beyond the boot window and the Session deadline", async () => {
+    const mock = makeFetchMock((req) =>
+      req.method === "POST"
+        ? jsonRes({ ttlSeconds: 540, sandbox: { id, state: "ready" } }, 202)
+        : jsonRes({ sandbox: { id, ttlSeconds: 717 } }),
+    );
+    const session = await createBoatAdapter(mock.fetchMock, env)
+      .createSessionSandbox!({
+      sessionId: "session-boat",
+      attemptNumber: 1,
+      ttlSeconds: 300,
+      maxTtlSeconds: 3600,
+    });
+    // boat's TTL clock starts at the POST, but Kubik's deadline starts once
+    // the sandbox is ready, so the grace also covers the boot window.
+    expect(mock.requests[0]?.body).toMatchObject({ ttlSeconds: 540 });
+    // A renewal a few seconds under the request is still confirmed.
+    expect(await session.renewTtl(600)).toEqual({ providerRenewed: true });
+    expect(mock.requests[1]?.body).toEqual({
+      ttlSeconds: 720,
+      extendOnly: true,
+    });
+  });
+
+  it("tolerates a granted TTL a few seconds under the request", async () => {
+    const create = (granted: number) =>
+      makeFetchMock((req) =>
+        req.method === "POST"
+          ? jsonRes(
+              { ttlSeconds: granted, sandbox: { id, state: "ready" } },
+              202,
+            )
+          : jsonRes({ ok: true }, 202),
+      );
+    const sessionSpec = {
+      sessionId: "session-boat",
+      attemptNumber: 1,
+      ttlSeconds: 300,
+      maxTtlSeconds: 3600,
+    };
+    await expect(
+      createBoatAdapter(create(536).fetchMock, env).createSessionSandbox!(
+        sessionSpec,
+      ),
+    ).resolves.toBeTruthy();
+    await expect(
+      createBoatAdapter(create(300).fetchMock, env).createSessionSandbox!(
+        sessionSpec,
+      ),
+    ).rejects.toMatchObject({ status: 422 });
+  });
+
+  it("reports providerRenewed: false when boat confirms a shorter TTL", async () => {
+    const mock = makeFetchMock((req) =>
+      req.method === "POST"
+        ? jsonRes({ ttlSeconds: 540, sandbox: { id, state: "ready" } }, 202)
+        : jsonRes({ sandbox: { id, ttlSeconds: 700 } }),
+    );
+    const session = await createBoatAdapter(mock.fetchMock, env)
+      .createSessionSandbox!({
+      sessionId: "session-boat",
+      attemptNumber: 1,
+      ttlSeconds: 300,
+      maxTtlSeconds: 3600,
+    });
+    expect(await session.renewTtl(600)).toEqual({
+      providerRenewed: false,
+      note: "boat.dev did not confirm the requested sandbox TTL",
+    });
+  });
+
+  it("scrubs Boat credentials and leaves ordinary identifiers readable", () => {
+    const raw =
+      "boat_registration_number boat_sdk boat_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0u1 box_a_b0123456789abcdefgh X-Kubik-Boat-Key: arbitrary-value ASCII_TOKEN=abcdef https://box-node-ab12.on.boat.dev/file-transfer?sig=abc&expires=123";
+    expect(redactSensitiveText(raw)).toBe(
+      "boat_registration_number boat_sdk [REDACTED] box_a_b0123456789abcdefgh X-Kubik-Boat-Key: [REDACTED] ASCII_TOKEN=[REDACTED] https://box-node-ab12.on.boat.dev/file-transfer?[REDACTED]",
+    );
+  });
+
+  it("scrubs key-length box_ keys, quoted hosting tokens and port cookies", () => {
+    const boxKey = "box_" + "a1B2c3D4e5".repeat(5);
+    const raw = [
+      boxKey,
+      "box_office_revenue_total_q3",
+      `declare -x ASCII_TOKEN="tok123"`,
+      `export ASCII_TOKEN='tok456'`,
+      "ASCII_TOKEN: tok789",
+      "/?_port_auth=cookie123",
+    ].join("\n");
+    expect(redactSensitiveText(raw)).toBe(
+      [
+        "[REDACTED]",
+        "box_office_revenue_total_q3",
+        `declare -x ASCII_TOKEN="[REDACTED]"`,
+        `export ASCII_TOKEN='[REDACTED]'`,
+        "ASCII_TOKEN: [REDACTED]",
+        "/?_port_auth=[REDACTED]",
+      ].join("\n"),
+    );
+  });
+});
+
+/**
+ * A sandbox whose guest commands answer by what they run: size probes and
+ * `tar` report the payload length, `mktemp` returns a private directory.
+ */
+function guestMock(transfer: {
+  url?: string;
+  payload?: Uint8Array;
+  dropFirstDownload?: boolean;
+}) {
+  let dropDownload = transfer.dropFirstDownload ?? false;
+  const payload = transfer.payload ?? new Uint8Array();
+  const commands: string[] = [];
+  const mock = makeFetchMock((req) => {
+    if (req.url.endsWith("/commands") && req.method === "POST") {
+      commands.push(String((req.body as { command: string }).command));
+      return jsonRes({ processId: commands.length });
+    }
+    const match = /\/commands\/(\d+)/.exec(req.url);
+    if (match) {
+      const command = commands[Number(match[1]) - 1] ?? "";
+      const stdout = command.includes("mktemp")
+        ? "/tmp/.kubik-boat-AbCdEfGhJk\n"
+        : command.includes("wc -c")
+          ? payload.byteLength + "\n"
+          : "";
+      return jsonRes({
+        running: false,
+        more: false,
+        exitCode: 0,
+        stdout,
+        stderr: "",
+        stdoutNextOffset: new TextEncoder().encode(stdout).byteLength,
+        stderrNextOffset: 0,
+      });
+    }
+    if (req.url.endsWith("/files/upload-url"))
+      return jsonRes({
+        url: "https://box-node-ab12.on.boat.dev/file-transfer?sig=abc",
+        method: "PUT",
+      });
+    if (req.url.endsWith("/files/download-url"))
+      return jsonRes({
+        url:
+          transfer.url ??
+          "https://box-node-ab12.on.boat.dev/file-transfer?sig=abc",
+        method: "GET",
+      });
+    if (req.url.startsWith("https://box-node-")) {
+      if (req.method === "PUT") return new Response(null, { status: 200 });
+      if (dropDownload) {
+        dropDownload = false;
+        throw new TypeError("socket closed");
+      }
+      return new Response(new Uint8Array(payload));
+    }
+    return jsonRes({}, 404);
+  });
+  return { ...mock, commands };
+}

@@ -123,7 +123,7 @@ export function getSessionsDocPage(_base: string): DocPage {
           },
           {
             kind: "paragraph",
-            text: "Auto returns signed access on Daytona, Blaxel, InstaBox and Modal, and public access on Luxor, Boxd, Vercel Sandbox, Fly.io Sprites and Archil. Anyone with a signed link can use it while valid. Public links require no token. Explicit signed access fails with 422 preview_unsupported on public-only Providers. Explicit public access on Daytona makes the whole sandbox public.",
+            text: "Auto returns signed access on Daytona, Blaxel, InstaBox and Modal, and public access on Luxor, Boxd, Vercel Sandbox, Fly.io Sprites and Archil. Anyone with a signed link can use it while valid. Public links require no token. Explicit signed access fails with 422 preview_unsupported on public-only Providers. Explicit public access on Daytona makes the whole sandbox public. boat.dev does not offer Preview URLs, so preview requests on a boat.dev Session return 422 preview_unsupported.",
           },
           {
             kind: "paragraph",

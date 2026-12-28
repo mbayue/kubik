@@ -341,7 +341,7 @@ export function resolveCliConfig(
       "no_credentials",
       "No Provider is configured for Standalone mode.",
       {
-        hint: "Set DAYTONA_API_KEY, INSTABOX_API_KEY, BOXD_API_KEY, LUXOR_API_KEY, BL_API_KEY with BL_WORKSPACE, MODAL_TOKEN_ID with MODAL_TOKEN_SECRET, VERCEL_TOKEN with VERCEL_TEAM_ID and VERCEL_PROJECT_ID, SPRITES_TOKEN, ARCHIL_API_KEY with ARCHIL_REGION, or KUBIK_DOCKER_ENABLED=1 for a local container (not a VM) sharing the host kernel.",
+        hint: "Set DAYTONA_API_KEY, INSTABOX_API_KEY, BOXD_API_KEY, LUXOR_API_KEY, BL_API_KEY with BL_WORKSPACE, MODAL_TOKEN_ID with MODAL_TOKEN_SECRET, VERCEL_TOKEN with VERCEL_TEAM_ID and VERCEL_PROJECT_ID, SPRITES_TOKEN, ARCHIL_API_KEY with ARCHIL_REGION, BOAT_API_KEY, or KUBIK_DOCKER_ENABLED=1 for a local container (not a VM) sharing the host kernel.",
       },
     );
   }

@@ -146,6 +146,17 @@ function makeProvider(
       inCooldown: false,
       cooldownUntil: null,
     },
+    boat: {
+      providerId: "boat",
+      name: "boat.dev",
+      kind: "real",
+      status: "unconfigured",
+      hourlyUsd: 0.036,
+      medianBootMs: 2765,
+      medianExecMs: 1337,
+      inCooldown: false,
+      cooldownUntil: null,
+    },
   };
 
   return {

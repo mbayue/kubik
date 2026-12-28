@@ -20,6 +20,7 @@ export const PROVIDER_IDS = [
   "vercel",
   "sprites",
   "archil",
+  "boat",
   "docker",
 ] as const;
 

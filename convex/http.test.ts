@@ -64,11 +64,11 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
       return (await response.json()).providers;
     };
     const hosted = await fleet();
-    expect(hosted).toHaveLength(9);
+    expect(hosted).toHaveLength(10);
     expect(hosted.every((p: { kind: string }) => p.kind === "real")).toBe(true);
     vi.stubEnv("KUBIK_DOCKER_ENABLED", "1");
     const local = await fleet();
-    expect(local).toHaveLength(10);
+    expect(local).toHaveLength(11);
     expect(local).toContainEqual(
       expect.objectContaining({
         providerId: "docker",
@@ -117,7 +117,7 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     });
     expect(okResp.status).toBe(200);
     const okBody = await okResp.json();
-    expect(okBody.providers).toHaveLength(9);
+    expect(okBody.providers).toHaveLength(10);
     const daytonaProvider = okBody.providers.find(
       (item: { providerId: string }) => item.providerId === "daytona",
     );
@@ -691,6 +691,62 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
       }),
     );
     expect(JSON.stringify(body)).not.toContain("plain-sprites-token-99");
+  });
+
+  it("uses the request's boat.dev key and rejects a shared Boat Session", async () => {
+    const onCreateCreds = vi.fn();
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        mockOptions: {
+          boat: {
+            configured: (creds) => Boolean(creds?.boatApiKey),
+            onCreateCreds,
+          },
+        },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "boat-byok-client",
+      scopes: ["sessions"],
+    });
+    const headers = {
+      Authorization: `Bearer ${rawKey}`,
+      "Content-Type": "application/json",
+    };
+    const body = JSON.stringify({ provider: "boat", ttlSeconds: 300 });
+    const options = await t.fetch("/v1/sessions", { method: "OPTIONS" });
+    expect(options.headers.get("Access-Control-Allow-Headers")).toContain(
+      "X-Kubik-Boat-Key",
+    );
+    const shared = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers,
+      body,
+    });
+    expect(shared.status).toBe(422);
+    expect(onCreateCreds).not.toHaveBeenCalled();
+
+    const result = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers: { ...headers, "X-Kubik-Boat-Key": " plain-boat-test-key " },
+      body,
+    });
+    expect(result.status).toBe(201);
+    const payload = await result.json();
+    expect(payload.session).toMatchObject({
+      isByok: true,
+      selectedProvider: "boat",
+      status: "ready",
+    });
+    expect(onCreateCreds).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        boatApiKey: "plain-boat-test-key",
+        byokOnly: true,
+      }),
+    );
+    expect(JSON.stringify(payload)).not.toContain("plain-boat-test-key");
   });
 
   it("routes a Session to Archil with the key and region BYOK headers", async () => {

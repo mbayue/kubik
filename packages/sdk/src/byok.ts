@@ -272,6 +272,22 @@ const SPEC_TABLE = [
       },
     ],
   },
+  {
+    providerId: "boat",
+    displayName: "boat.dev",
+    shortName: "boat.dev",
+    rejectPartial: false,
+    fields: [
+      {
+        key: "boatApiKey",
+        header: "X-Kubik-Boat-Key",
+        remoteEnv: "KUBIK_BYOK_BOAT_API_KEY",
+        standaloneEnv: "BOAT_API_KEY",
+        required: true,
+        secret: true,
+      },
+    ],
+  },
 ] as const satisfies readonly SpecShape[];
 
 type TableField = (typeof SPEC_TABLE)[number]["fields"][number];
