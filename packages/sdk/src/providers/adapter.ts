@@ -1,3 +1,4 @@
+import { redactSensitiveText } from "../redaction.js";
 import {
   CAPABILITIES,
   SANDBOX_SIZE_MINIMUMS,
@@ -62,37 +63,7 @@ export function throwIfPreviewAborted(signal?: AbortSignal): void {
 
 /** Scrubs Provider diagnostics before they become public preview errors. */
 export function redactPreviewErrorText(text: string): string {
-  return text
-    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
-    .replace(/FlyV1\s+\S+/gi, "FlyV1 [REDACTED]")
-    .replace(
-      /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,}|(?:ak|as)-[A-Za-z0-9]{16,}|(?:vcp|vci|vca|vcr|vck)_[A-Za-z0-9_-]{20,}|fm2_[A-Za-z0-9+\u002f=_-]{20,})/g,
-      "[REDACTED]",
-    )
-    .replace(
-      /((?:x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)\s*[:=]\s*)([^\s,;"'}]+)/gi,
-      "$1[REDACTED]",
-    )
-    .replace(
-      /((?:x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id)\s*[:=]\s*)([^\s,;"'}]+)/gi,
-      "$1[REDACTED]",
-    )
-    .replace(
-      /((?:x-kubik-sprites-key)\s*[:=]\s*)([^\s,;"'}]+)/gi,
-      "$1[REDACTED]",
-    )
-    .replace(
-      /((?:bl_preview_token|_modal_connect_token|_token)=)([^&#\s"']+)/gi,
-      "$1[REDACTED]",
-    )
-    .replace(
-      /("(?:spritesToken|modalTokenId|modalTokenSecret|vercelToken|vercelTeamId|vercelProjectId|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret|x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id|x-kubik-sprites-key)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
-      "$1[REDACTED]$3",
-    )
-    .replace(
-      /(\b\d+-)[A-Za-z0-9_-]{8,}(\.(?:daytonaproxy\d+\.net|instabox\.tech)\b)/gi,
-      "$1[REDACTED]$2",
-    );
+  return redactSensitiveText(text);
 }
 
 /** Strictly parses an integer port in 1..65535; returns null for anything else. */

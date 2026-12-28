@@ -63,6 +63,10 @@
       "types": "./dist/routing/engine.d.ts",
       "default": "./dist/routing/engine.js"
     },
+    "./redaction": {
+      "types": "./dist/redaction.d.ts",
+      "default": "./dist/redaction.js"
+    },
     "./providers/adapter": {
       "types": "./dist/providers/adapter.d.ts",
       "default": "./dist/providers/adapter.js"

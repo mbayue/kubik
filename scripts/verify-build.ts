@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   assertCleanSdkDist,
+  assertSdkRedactionIsSelfContained,
   assertSdkSubpathIsolation,
 } from "./sdkDistCheck.js";
 
@@ -202,6 +203,7 @@ let sdkSummary = "";
 if (fs.existsSync(sdkDistDir)) {
   assertCleanSdkDist(sdkDistDir);
   assertSdkSubpathIsolation(sdkDistDir);
+  assertSdkRedactionIsSelfContained(sdkDistDir);
 
   const remoteEntry = path.join(sdkDistDir, "remote.js");
   const standaloneEntry = path.join(sdkDistDir, "standalone/index.js");

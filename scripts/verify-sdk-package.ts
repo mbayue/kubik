@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   assertCleanSdkDist,
+  assertSdkRedactionIsSelfContained,
   assertSdkSubpathIsolation,
 } from "./sdkDistCheck.js";
 
@@ -65,6 +66,7 @@ if (!fs.existsSync(SDK_DIST)) {
 
 assertCleanSdkDist(SDK_DIST);
 assertSdkSubpathIsolation(SDK_DIST);
+assertSdkRedactionIsSelfContained(SDK_DIST);
 assert.doesNotMatch(
   fs.readFileSync(path.join(SDK_DIST, "remote.js"), "utf8"),
   /node:/,
@@ -141,6 +143,7 @@ import { createDockerAdapter, DOCKER_PROVIDER_DESCRIPTOR, demuxDockerStream, par
 import { createModalAdapter, MODAL_DESCRIPTOR } from "@kubik-dev/sdk/providers/modal";
 import { createVercelAdapter, VERCEL_DESCRIPTOR } from "@kubik-dev/sdk/providers/vercel";
 import { createSpritesAdapter, SPRITES_DESCRIPTOR } from "@kubik-dev/sdk/providers/sprites";
+import { createStreamRedactor, DEFAULT_STREAM_REDACTOR_MAX_HOLDBACK_BYTES, isSensitiveKey, redactDeep, redactSensitiveText, redactStreamText } from "@kubik-dev/sdk/redaction";
 
 assert.equal(DEFAULT_MAX_RETRIES, 2);
 assert.equal(DEFAULT_ROUTING_CHAIN.length, 9);
@@ -174,6 +177,17 @@ assert.equal(SPRITES_DESCRIPTOR.id, "sprites");
 assert.equal(typeof createSpritesAdapter, "function");
 assert.equal(createSpritesAdapter(undefined, {}).configured(), false);
 assert.equal(createSpritesAdapter(undefined, { SPRITES_TOKEN: "sprites_cleanroom" }).configured(), true);
+// Shared redaction: one rule set for text, structured data and streams.
+assert.equal(redactSensitiveText("Bearer abc.def.ghi-123 dtn_abc123def456"), "Bearer [REDACTED] [REDACTED]");
+assert.equal(redactSensitiveText('{"vercelTeamId":"team_plain"}'), '{"vercelTeamId":"[REDACTED]"}');
+assert.deepEqual(redactDeep({ isByok: true, vercelToken: "plain_token" }), { isByok: true, vercelToken: "[REDACTED]" });
+assert.equal(isSensitiveKey("password"), true);
+assert.equal(isSensitiveKey("providerId"), false);
+assert.equal(redactStreamText("k=dtn_abc123def456"), "k=[REDACTED]");
+const cleanroomRedactor = createStreamRedactor({ extraSecrets: ["cleanroom-secret-value"] });
+const streamed = cleanroomRedactor.push("token cleanroom-secret-") + cleanroomRedactor.push("value ok\\n") + cleanroomRedactor.flush();
+assert.equal(streamed, "token [REDACTED] ok\\n");
+assert.equal(DEFAULT_STREAM_REDACTOR_MAX_HOLDBACK_BYTES, 65536);
 assert.equal(DOCKER_PROVIDER_DESCRIPTOR.kind, "local");
 assert.equal(createDockerAdapter({}, {}).configured(), false);
 assert.equal(typeof demuxDockerStream, "function");
@@ -353,6 +367,16 @@ import { createDockerAdapter, DOCKER_PROVIDER_DESCRIPTOR, demuxDockerStream, par
 import { createModalAdapter, MODAL_DESCRIPTOR } from "@kubik-dev/sdk/providers/modal";
 import { createVercelAdapter, VERCEL_DESCRIPTOR } from "@kubik-dev/sdk/providers/vercel";
 import { createSpritesAdapter, SPRITES_DESCRIPTOR } from "@kubik-dev/sdk/providers/sprites";
+import {
+  createStreamRedactor,
+  DEFAULT_STREAM_REDACTOR_MAX_HOLDBACK_BYTES,
+  isSensitiveKey,
+  redactDeep,
+  redactSensitiveText,
+  redactStreamText,
+  type StreamRedactor,
+  type StreamRedactorOptions,
+} from "@kubik-dev/sdk/redaction";
 
 export async function verifyConsumerTypes(): Promise<CloseAllResult> {
   const events: KubikRetryEvent[] = [];
@@ -375,7 +399,26 @@ export async function verifyConsumerTypes(): Promise<CloseAllResult> {
   const remoteSize: RemoteSandboxSize = REMOTE_SANDBOX_SIZES[0];
   const standaloneSize: StandaloneSandboxSize = STANDALONE_SANDBOX_SIZES[1];
   const sampleResources: SandboxResources = { vcpu: 4, memoryGb: 8 };
-  void [requestedSize, remoteSize, standaloneSize, sampleResources];
+  const redactorOptions: StreamRedactorOptions = {
+    extraSecrets: ["kbk_types"],
+    stripAnsi: false,
+  };
+  const redactor: StreamRedactor = createStreamRedactor(redactorOptions);
+  const redacted: string = [
+    redactSensitiveText("api_key=kbk_types"),
+    JSON.stringify(redactDeep({ isByok: true, apiKey: "kbk_types" })),
+    redactStreamText("Bearer kbk_types"),
+    String(isSensitiveKey("apiKey")),
+    String(DEFAULT_STREAM_REDACTOR_MAX_HOLDBACK_BYTES),
+  ].join(" ");
+  void [
+    requestedSize,
+    remoteSize,
+    standaloneSize,
+    sampleResources,
+    redactor,
+    redacted,
+  ];
   void unified.routePreview({ size: requestedSize, signal: ac.signal });
   void remote.providers({ signal: ac.signal }).catch((err) => isAbortError(err));
   void DEFAULT_MAX_CONSECUTIVE_POLL_FAILURES;

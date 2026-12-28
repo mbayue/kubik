@@ -1,11 +1,9 @@
+import { isSensitiveKey, redactSensitiveText } from "@kubik-dev/sdk/redaction";
 import type { Breadcrumb, ErrorEvent } from "@sentry/react";
 import { readSessionByok } from "@/lib/byok";
 
 type SentryRuntimeModule = typeof import("@/lib/sentryRuntime");
 let sentryModulePromise: Promise<SentryRuntimeModule | null> | null = null;
-
-export const SENSITIVE_KEY_PATTERN =
-  /api[-_]?key|token|secret|password|authorization|cookie|credential|byok|blaxel|daytona|instabox|boxd|luxor|sprites[-_]?(?:key|token)/i;
 
 const HEADER_REDACT_PATTERN =
   /^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-access-token|x-secret-key|x-goog-api-key|private-token|x-daytona-.*|x-blaxel-.*|x-instabox-.*|x-boxd-.*|x-luxor-.*|x-modal-.*|x-kubik-.*)$/i;
@@ -47,74 +45,7 @@ export function scrubSentryString(
   value: string,
   extraSecrets: ReadonlyArray<string> = [],
 ): string {
-  let scrubbed = value;
-
-  const sortedSecrets = [...extraSecrets]
-    .map((secret) => secret.trim())
-    .filter((secret) => secret.length >= 4)
-    .sort((a, b) => b.length - a.length);
-
-  for (const secret of sortedSecrets) {
-    if (scrubbed.includes(secret)) {
-      scrubbed = scrubbed.split(secret).join("[REDACTED]");
-    }
-  }
-
-  scrubbed = scrubbed.replace(
-    /Bearer\s+[A-Za-z0-9._~+/=-]{4,}/gi,
-    "Bearer [REDACTED]",
-  );
-  scrubbed = scrubbed.replace(/FlyV1\s+\S+/gi, "FlyV1 [REDACTED]");
-  scrubbed = scrubbed.replace(
-    /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,}|(?:ak|as)-[A-Za-z0-9]{16,}|(?:vcp|vci|vca|vcr|vck)_[A-Za-z0-9_-]{20,}|fm2_[A-Za-z0-9+\u002f=_-]{20,})/g,
-    "[REDACTED]",
-  );
-  scrubbed = scrubbed.replace(
-    /((?:x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)\s*[:=]\s*)([^\s,;"'}]+)/gi,
-    "$1[REDACTED]",
-  );
-  scrubbed = scrubbed.replace(
-    /((?:x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id)\s*[:=]\s*)([^\s,;"'}]+)/gi,
-    "$1[REDACTED]",
-  );
-  scrubbed = scrubbed.replace(
-    /((?:x-kubik-sprites-key)\s*[:=]\s*)([^\s,;"'}]+)/gi,
-    "$1[REDACTED]",
-  );
-  scrubbed = scrubbed.replace(
-    /((?:bl_preview_token|_modal_connect_token|_token)=)([^&#\s"']+)/gi,
-    "$1[REDACTED]",
-  );
-  scrubbed = scrubbed.replace(
-    /(\b\d+-)[A-Za-z0-9_-]{8,}(\.(?:daytonaproxy\d+\.net|instabox\.tech)\b)/gi,
-    "$1[REDACTED]$2",
-  );
-  scrubbed = scrubbed.replace(
-    /("(?:spritesToken|daytonaApiKey|blaxelApiKey|blaxelWorkspace|instaboxApiKey|boxdApiKey|boxdRegion|luxorApiKey|modalTokenId|modalTokenSecret|modalEnvironment|vercelToken|vercelTeamId|vercelProjectId|ownerSecret|apiKey|authorization|token|secret|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret|x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id|x-kubik-sprites-key|x-api-key|api-key|x-auth-token|x-access-token|x-secret-key|x-goog-api-key|private-token|proxy-authorization|set-cookie|cookie)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
-    "$1[REDACTED]$3",
-  );
-  scrubbed = scrubbed.replace(
-    /((?:api[-_]?key|token|secret|authorization|ownerSecret)=)([^&\s"']+)/gi,
-    "$1[REDACTED]",
-  );
-  scrubbed = scrubbed.replace(
-    /((?:^|[\s'"({,;])(?:x-api-key|api[-_]?key|x-auth-token|x-access-token|x-secret-key|x-goog-api-key|private-token|proxy-authorization|authorization)\s*:\s*(?:(?:Bearer|Basic|Token|ApiKey|Digest)\s+)?)([^\s,'"`};)]+)/gi,
-    "$1[REDACTED]",
-  );
-  scrubbed = scrubbed.replace(
-    /((?:^|[\s'"({,])(?:set-cookie|cookie)\s*:\s*)([^'"\r\n}]+)/gi,
-    "$1[REDACTED]",
-  );
-  scrubbed = scrubbed.replace(
-    /((?:^|\s)(?:-u(?:\s+|=)?|--user(?:\s+|=))['"]?[A-Za-z0-9._][^:\s'"]*:)([^\s'"]+)/g,
-    "$1[REDACTED]",
-  );
-  scrubbed = scrubbed.replace(
-    /(https?:\/\/[^/\s:@'"]+:)([^@\s/'"]+)(@)/gi,
-    "$1[REDACTED]$3",
-  );
-
-  return scrubbed;
+  return redactSensitiveText(value, extraSecrets);
 }
 
 /** Recursively scrub sensitive keys and strings inside structured Sentry payloads. */
@@ -140,7 +71,7 @@ export function scrubSentryValue(
 
   const output: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-    if (SENSITIVE_KEY_PATTERN.test(key)) {
+    if (isSensitiveKey(key)) {
       output[key] = "[REDACTED]";
     } else {
       output[key] = scrubSentryValue(entry, extraSecrets, seen);
@@ -156,7 +87,7 @@ function scrubHeaders(
   if (!headers) return headers;
   const cleaned: Record<string, string> = {};
   for (const [key, val] of Object.entries(headers)) {
-    if (HEADER_REDACT_PATTERN.test(key) || SENSITIVE_KEY_PATTERN.test(key)) {
+    if (HEADER_REDACT_PATTERN.test(key) || isSensitiveKey(key)) {
       cleaned[key] = "[REDACTED]";
     } else {
       cleaned[key] = scrubSentryString(val, extraSecrets);
