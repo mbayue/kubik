@@ -53,8 +53,8 @@ if (!fs.existsSync(indexHtmlPath)) {
 const indexHtml = fs.readFileSync(indexHtmlPath, "utf8");
 const linkTags = indexHtml.match(/<link\b[^>]*>/gi) ?? [];
 for (const fontPrefix of [
-  "overpass-latin-wght-normal-",
-  "overpass-mono-latin-wght-normal-",
+  "host-grotesk-latin-wght-normal-",
+  "geist-mono-latin-wght-normal-",
 ]) {
   const hrefPattern = new RegExp(
     `\\bhref="/assets/${fontPrefix}[^"]+\\.woff2"`,
@@ -83,7 +83,7 @@ const landingOptionsChunk = files.find((f) =>
   /^LandingRunOptionsPanel-.*\.js$/.test(f),
 );
 const sentryRuntimeChunk = files.find((f) => /^sentryRuntime-.*\.js$/.test(f));
-const monoFonts = files.filter((f) => /^overpass-mono.*\.woff2$/.test(f));
+const monoFonts = files.filter((f) => /^geist-mono.*\.woff2$/.test(f));
 
 if (!indexChunk) {
   throw new Error("Missing dist/assets/index-*.js chunk");
@@ -104,7 +104,7 @@ if (sentryDsnConfigured && !sentryRuntimeChunk) {
   );
 }
 if (monoFonts.length === 0) {
-  throw new Error("Missing self-hosted overpass-mono*.woff2 font assets");
+  throw new Error("Missing self-hosted geist-mono*.woff2 font assets");
 }
 
 const indexPath = path.join(assetsDir, indexChunk);
@@ -225,5 +225,5 @@ if (indexKiBNum > MAX_INDEX_KIB) {
 }
 
 console.log(
-  `verify-build OK: ${indexChunk} (${indexKiBNum.toFixed(2)} KiB, 0 docs/Sentry/Select markers), ${docsChunk} (${docsKiBNum.toFixed(2)} KiB), ${notFoundChunk} (${notFoundKiBNum.toFixed(2)} KiB)${sentrySummary}, ${monoFonts.length} overpass-mono .woff2 files${sdkSummary}.`,
+  `verify-build OK: ${indexChunk} (${indexKiBNum.toFixed(2)} KiB, 0 docs/Sentry/Select markers), ${docsChunk} (${docsKiBNum.toFixed(2)} KiB), ${notFoundChunk} (${notFoundKiBNum.toFixed(2)} KiB)${sentrySummary}, ${monoFonts.length} geist-mono .woff2 files${sdkSummary}.`,
 );

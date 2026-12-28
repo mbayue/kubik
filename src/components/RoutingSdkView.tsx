@@ -25,7 +25,6 @@ import {
 } from "@/lib/byok";
 import type { DocSlug } from "@/lib/docsRoutes";
 import { isPlainLeftClick } from "@/lib/navigation";
-import { lineColorStyle } from "@/lib/providerLines";
 import { formatMs } from "@/lib/numberFormat";
 import { useOwnerSecret } from "@/lib/owner";
 import {
@@ -40,6 +39,7 @@ import { useCopyFeedback } from "@/lib/useCopyFeedback";
 import { useStableQuery } from "@/lib/useStableQuery";
 import { LineTile } from "./LineTile";
 import { RoutingPolicyBar } from "./RoutingPolicyBar";
+import { PageBand } from "@/components/PageBand";
 
 type CopyTarget = "rawKey" | "operatorCli" | "sdkSnippet" | "curlSnippet";
 
@@ -252,12 +252,12 @@ console.log("Exit:", done.command.exitCode);`;
     <main
       id="main-content"
       tabIndex={-1}
-      className="core-wrap core-page-shell flex flex-col gap-6 py-6 sm:py-8"
+      className="core-wrap core-page-shell flex flex-col gap-6 pb-10"
     >
-      <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
+      <PageBand scene="dunes" focus={[0.5, 0.5]}>
         <div>
           <h1 className="core-workspace-h1">Routing &amp; SDK</h1>
-          <p className="mt-2 text-[17px] text-[var(--core-mute)]">
+          <p className="mt-2 max-w-[60ch] text-[17px] text-[var(--core-mute)]">
             Set the Routing Policy, create API keys, and connect Bun or Node
             agents.
           </p>
@@ -269,7 +269,7 @@ console.log("Exit:", done.command.exitCode);`;
             {httpBaseUrl}
           </strong>
         </div>
-      </div>
+      </PageBand>
 
       <SectionErrorBoundary title="Routing policy and preview unavailable">
         <section
@@ -320,14 +320,13 @@ console.log("Exit:", done.command.exitCode);`;
                         className={`grid grid-cols-[1.25rem_auto_minmax(0,1fr)_auto] items-center gap-x-3 rounded-[6px] px-3 py-3 ${
                           isPrimary ? "bg-[var(--core-selected)]" : ""
                         }`}
-                        style={lineColorStyle(candidate.providerId)}
                       >
-                        <span className="text-[17px] font-bold tabular-nums">
+                        <span className="text-[17px] font-semibold tabular-nums">
                           {index + 1}
                         </span>
                         <LineTile providerId={candidate.providerId} />
                         <span className="min-w-0">
-                          <span className="block truncate text-[16px] leading-tight font-bold">
+                          <span className="block truncate text-[16px] leading-tight font-semibold">
                             {candidate.providerName}
                           </span>
                           {(isPrimary || isByok) && (

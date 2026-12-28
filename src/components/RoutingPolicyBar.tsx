@@ -1,5 +1,4 @@
 import { LineTile } from "@/components/LineTile";
-import { getProviderLine } from "@/lib/providerLines";
 import { useId, useState } from "react";
 import { ArrowDownIcon, ArrowUpIcon } from "lucide-react";
 import type { Doc } from "../../convex/_generated/dataModel";
@@ -213,10 +212,7 @@ export function RoutingPolicyBar({
                     {index < policy.chain.length - 1 && (
                       <span
                         aria-hidden="true"
-                        className="absolute top-1/2 left-[11px] h-full w-1.5"
-                        style={{
-                          backgroundColor: getProviderLine(providerId).color,
-                        }}
+                        className="absolute top-1/2 left-[13px] h-full w-0.5 chain-link"
                       />
                     )}
                     <span className="relative inline-flex">

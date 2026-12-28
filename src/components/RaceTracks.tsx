@@ -2,7 +2,6 @@ import type { Doc } from "../../convex/_generated/dataModel";
 import { LineTile } from "@/components/LineTile";
 import { Badge } from "@/components/ui/badge";
 import { formatMs } from "@/lib/numberFormat";
-import { lineColorStyle } from "@/lib/providerLines";
 import { buildTimeTicks } from "@/lib/raceScale";
 import { formatRunProviderLabel } from "@/lib/routingLabels";
 import { formatUsd, runStatusColor } from "@/lib/runDisplay";
@@ -45,12 +44,11 @@ export function RaceTracks({
             <li
               key={run._id}
               className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 md:grid-cols-[11rem_minmax(0,1fr)_13rem]"
-              style={lineColorStyle(providerId)}
             >
               <div className="flex min-w-0 items-center gap-2.5 md:h-16">
                 <LineTile providerId={providerId} />
                 <span className="min-w-0">
-                  <span className="block truncate text-[16px] leading-tight font-bold">
+                  <span className="block truncate text-[16px] leading-tight font-semibold">
                     {name}
                   </span>
                   {!succeeded && (
@@ -101,7 +99,7 @@ export function RaceTracks({
 
               <div className="flex items-center gap-3 text-right tabular-nums md:text-left">
                 <span>
-                  <span className="block text-[17px] leading-tight font-bold">
+                  <span className="block text-[17px] leading-tight font-semibold">
                     {totalMs > 0 ? formatMs(totalMs) : "Waiting"}
                   </span>
                   <span className="text-[13px] text-[var(--core-mute)]">
@@ -145,7 +143,6 @@ export function RaceTracks({
           <span
             aria-hidden="true"
             className="time-boot h-3 w-6 rounded-[2px]"
-            style={lineColorStyle(null)}
           />
           Boot
         </span>
@@ -153,7 +150,6 @@ export function RaceTracks({
           <span
             aria-hidden="true"
             className="time-exec h-3 w-6 rounded-[2px]"
-            style={lineColorStyle(null)}
           />
           Command
         </span>

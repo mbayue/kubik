@@ -24,6 +24,7 @@ import type { DocSlug } from "@/lib/docsRoutes";
 import { isPlainLeftClick, viewToPath, type AppView } from "@/lib/navigation";
 import { getConvexHttpBaseUrl } from "@/lib/runDisplay";
 import { useCopyFeedback } from "@/lib/useCopyFeedback";
+import { PageBand } from "@/components/PageBand";
 
 function decodeHashFragment(rawHash: string): string {
   const stripped = rawHash.startsWith("#") ? rawHash.slice(1) : rawHash;
@@ -391,7 +392,7 @@ export function DocsPage({
                 className="flex flex-col gap-1 px-4 py-3 text-[16px] leading-[1.5]"
               >
                 {item.label && (
-                  <span className="text-[16px] font-bold text-[var(--core-fg)]">
+                  <span className="text-[16px] font-semibold text-[var(--core-fg)]">
                     {item.label}
                   </span>
                 )}
@@ -410,7 +411,7 @@ export function DocsPage({
             role="note"
             className="rounded-[8px] bg-[var(--core-selected)] p-5"
           >
-            <p className="mb-1 text-[16px] font-bold">
+            <p className="mb-1 text-[16px] font-semibold">
               {isWarn && <span className="sr-only">Important: </span>}
               {block.title}
             </p>
@@ -562,9 +563,9 @@ export function DocsPage({
     <main
       id="main-content"
       tabIndex={-1}
-      className="core-wrap core-page-shell flex flex-col gap-6 py-7 sm:py-9"
+      className="core-wrap core-page-shell flex flex-col gap-6 pb-10"
     >
-      <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
+      <PageBand scene="horizon" focus={[1, 0.62]}>
         <div className="flex max-w-3xl flex-col gap-2">
           <h1 className="core-workspace-h1 font-display">{activePage.title}</h1>
           <p className="text-[18px] leading-[1.45] text-[var(--core-mute)]">
@@ -593,7 +594,7 @@ export function DocsPage({
             <span>API keys</span>
           </a>
         </div>
-      </div>
+      </PageBand>
 
       {notFoundSlug !== null && (
         <Alert>
@@ -662,7 +663,7 @@ export function DocsPage({
             >
               <h2
                 id={`heading-${section.id}`}
-                className="text-[28px] leading-tight font-extrabold tracking-[-0.02em] text-balance text-[var(--core-fg)]"
+                className="text-[28px] leading-tight font-medium tracking-[-0.02em] text-balance text-[var(--core-fg)]"
               >
                 {section.title}
               </h2>
@@ -750,7 +751,7 @@ export function DocsPage({
                     }}
                     className={`block py-1 text-[14px] leading-snug transition-colors ${
                       active
-                        ? "font-bold text-[var(--core-fg)] underline decoration-[var(--signal)] decoration-[3px] underline-offset-4"
+                        ? "font-semibold text-[var(--core-fg)] underline decoration-[var(--signal)] decoration-[3px] underline-offset-4"
                         : "text-[var(--core-mute)] hover:text-[var(--core-fg)]"
                     }`}
                   >

@@ -252,7 +252,7 @@ export function ProviderFleetStrip({
                 <LineTile providerId={id} muted={unconfigured} />
                 <span className="min-w-0">
                   <span
-                    className={`block truncate text-[15px] leading-tight font-bold ${
+                    className={`block truncate text-[15px] leading-tight font-semibold ${
                       unconfigured ? "text-[var(--core-mute)]" : ""
                     }`}
                   >
@@ -320,7 +320,7 @@ export function ProviderFleetStrip({
                 {(!unconfigured || provider.faultMode !== "none") && (
                   <div className="mt-3 flex flex-col gap-2">
                     <p>
-                      <span className="font-bold">Test failover.</span>{" "}
+                      <span className="font-semibold">Test failover.</span>{" "}
                       <span
                         id={`${detailsId}-cost`}
                         className="text-[var(--core-mute)]"

@@ -437,7 +437,7 @@ function FixBlock({ fix }: { fix: string }) {
           <div className="flex min-w-0 items-center gap-2 rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3.5 py-1.5">
             <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto font-mono text-[13px] text-[var(--core-fg)]">
               <span
-                className="font-bold text-[var(--core-accent)]"
+                className="font-semibold text-[var(--core-accent)]"
                 aria-hidden="true"
               >
                 $

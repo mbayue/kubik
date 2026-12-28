@@ -69,6 +69,7 @@ import {
 import { useIdLookup } from "@/lib/useIdLookup";
 import { useStableQuery } from "@/lib/useStableQuery";
 import { LogPane } from "./LogPane";
+import { PageBand } from "@/components/PageBand";
 
 type ProviderId = Doc<"providers">["providerId"];
 type RaceStatus = "running" | "completed" | "failed";
@@ -382,17 +383,17 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
     <main
       id="main-content"
       tabIndex={-1}
-      className="core-wrap core-page-shell flex flex-col gap-6 py-6 sm:py-8"
+      className="core-wrap core-page-shell flex flex-col gap-6 pb-10"
     >
-      <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
+      <PageBand scene="relay" focus={[0.5, 0.42]}>
         <div>
           <h1 className="core-workspace-h1">Race Playground</h1>
-          <p className="mt-2 text-[17px] text-[var(--core-mute)]">
+          <p className="mt-2 max-w-[60ch] text-[17px] text-[var(--core-mute)]">
             Run one command on 2 to 4 Providers at once and compare boot time,
             run time and cost.
           </p>
         </div>
-      </div>
+      </PageBand>
 
       <section
         aria-label="Race configuration"
@@ -672,7 +673,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                   >
                     <div className="flex items-center justify-between gap-2 text-[15px]">
                       <span
-                        className={`truncate font-bold ${
+                        className={`truncate font-semibold ${
                           selected
                             ? "text-[var(--core-accent)]"
                             : "text-[var(--core-fg)]"
@@ -738,7 +739,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
             <div className="core-panel flex flex-col gap-6 p-5 sm:p-7">
               <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
                 <span
-                  className="text-[26px] leading-none font-extrabold tracking-[-0.02em] capitalize"
+                  className="text-[26px] leading-none font-medium tracking-[-0.02em] capitalize"
                   style={{ color: raceStatusColor(detail.status) }}
                 >
                   {detail.status}
@@ -908,12 +909,12 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                       className="core-panel flex flex-col"
                     >
                       <div className="core-panel-head" data-nowrap="">
-                        <h3 className="flex min-w-0 items-center gap-2.5 text-[17px] font-bold">
+                        <h3 className="flex min-w-0 items-center gap-2.5 text-[17px] font-semibold">
                           <LineTile providerId={providerId} />
                           <span className="truncate">{providerName}</span>
                         </h3>
                         <span
-                          className="shrink-0 text-[14px] font-bold whitespace-nowrap capitalize"
+                          className="shrink-0 text-[14px] font-semibold whitespace-nowrap capitalize"
                           style={{ color: runStatusColor(lane.run.status) }}
                         >
                           {lane.run.status.replace("_", " ")}

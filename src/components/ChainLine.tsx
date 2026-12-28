@@ -1,6 +1,5 @@
 import type { Doc } from "../../convex/_generated/dataModel";
 import { LineTile } from "@/components/LineTile";
-import { getProviderLine } from "@/lib/providerLines";
 import { formatProviderName } from "@/lib/routingLabels";
 
 type ProviderId = Doc<"providers">["providerId"];
@@ -24,15 +23,14 @@ export function ChainLine({
           {index < chain.length - 1 && (
             <span
               aria-hidden="true"
-              className="absolute top-4 bottom-0 left-[13px] w-2.5"
-              style={{ backgroundColor: getProviderLine(providerId).color }}
+              className="absolute top-4 bottom-0 left-[17px] w-0.5 chain-link"
             />
           )}
           <span className="relative">
             <LineTile providerId={providerId} size="lg" />
           </span>
           <span className="min-w-0">
-            <span className="block text-[20px] leading-tight font-bold">
+            <span className="block text-[20px] leading-tight font-semibold">
               {formatProviderName(providerId)}
             </span>
             {notes?.[index] && (

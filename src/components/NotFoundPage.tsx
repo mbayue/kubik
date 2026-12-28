@@ -5,6 +5,7 @@ import {
   viewToPath,
   type AppView,
 } from "@/lib/navigation";
+import { PageBand } from "@/components/PageBand";
 
 export interface NotFoundPageProps {
   pathname: string;
@@ -64,9 +65,9 @@ export function NotFoundPage({
     <main
       id="main-content"
       tabIndex={-1}
-      className="core-wrap core-page-shell flex flex-col gap-6 py-8 sm:py-12"
+      className="core-wrap core-page-shell flex flex-col gap-6 pb-10"
     >
-      <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
+      <PageBand scene="buried" focus={[0.8, 0.5]}>
         <div className="min-w-0">
           <h1 className="core-workspace-h1">Page not found</h1>
           <p className="mt-1.5 max-w-2xl text-[15px] leading-relaxed text-[var(--core-mute)]">
@@ -81,7 +82,7 @@ export function NotFoundPage({
             {displayPath}
           </strong>
         </div>
-      </div>
+      </PageBand>
 
       <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
         <div className="flex min-w-0 flex-col gap-4">
@@ -179,7 +180,7 @@ export function NotFoundPage({
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-baseline gap-2">
-                      <span className="text-[17px] font-bold text-[var(--core-fg)]">
+                      <span className="text-[17px] font-semibold text-[var(--core-fg)]">
                         {item.label}
                       </span>
                       <span className="font-mono text-[13px] text-[var(--core-mute)]">

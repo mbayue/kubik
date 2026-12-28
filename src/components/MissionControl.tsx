@@ -27,7 +27,6 @@ import {
   getActiveByokProviders,
   type SessionByokCredentials,
 } from "@/lib/byok";
-import { lineColorStyle } from "@/lib/providerLines";
 import { formatMs, formatSeconds } from "@/lib/numberFormat";
 import { useOwnerSecret } from "@/lib/owner";
 import {
@@ -85,6 +84,7 @@ import { QuickRunBar, type ProviderSelection } from "./QuickRunBar";
 import { RoutingPolicyBar } from "./RoutingPolicyBar";
 import { RunExplanationButton, RunExplanationCard } from "./RunExplanation";
 import { SandboxSizeSelect } from "./SandboxSizeSelect";
+import { PageBand } from "@/components/PageBand";
 
 export interface MissionControlProps {
   byokCredentials: SessionByokCredentials;
@@ -705,12 +705,12 @@ export function MissionControl({
     <main
       id="main-content"
       tabIndex={-1}
-      className="core-wrap core-page-shell flex flex-col gap-6 py-6 sm:py-8"
+      className="core-wrap core-page-shell flex flex-col gap-6 pb-10"
     >
-      <div className="flex flex-col justify-between gap-5 lg:flex-row lg:items-end">
+      <PageBand scene="horizon" focus={[0.35, 0.72]}>
         <div>
           <h1 className="core-workspace-h1">Mission Control</h1>
-          <p className="mt-2 text-[17px] text-[var(--core-mute)]">
+          <p className="mt-2 max-w-[60ch] text-[17px] text-[var(--core-mute)]">
             Start Runs and Sessions, then watch each Attempt and Sandbox Lease.
           </p>
         </div>
@@ -728,7 +728,7 @@ export function MissionControl({
             >
               <span className="core-label">Shared-key spend today</span>
               <span
-                className="block text-[22px] leading-tight font-extrabold tracking-[-0.02em]"
+                className="block text-[22px] leading-tight font-medium tracking-[-0.02em]"
                 style={{
                   color: budgetStatus.tripped ? "var(--status-err)" : undefined,
                 }}
@@ -771,7 +771,7 @@ export function MissionControl({
           {leaseSummary ? (
             <dl
               aria-label="Sandbox leases"
-              className="flex gap-6 [&_dd]:text-[22px] [&_dd]:leading-tight [&_dd]:font-extrabold [&_dd]:tracking-[-0.02em]"
+              className="flex gap-6 [&_dd]:text-[22px] [&_dd]:leading-tight [&_dd]:font-medium [&_dd]:tracking-[-0.02em]"
             >
               {(["active", "released", "killed", "reaped"] as const).map(
                 (key) => (
@@ -786,7 +786,7 @@ export function MissionControl({
             <Skeleton className="h-14 w-72" />
           )}
         </div>
-      </div>
+      </PageBand>
 
       {budgetStatus?.tripped && (
         <Alert variant="destructive">
@@ -970,13 +970,13 @@ export function MissionControl({
                             />
                             <span className="flex min-w-0 flex-1 flex-col gap-1">
                               <span className="flex items-baseline justify-between gap-2">
-                                <span className="truncate text-[15px] leading-tight font-bold">
+                                <span className="truncate text-[15px] leading-tight font-semibold">
                                   {formatRunProviderLabel(
                                     run.selectedProvider ?? run.pinnedProvider,
                                   )}
                                 </span>
                                 <span
-                                  className="shrink-0 text-[14px] leading-tight font-bold capitalize"
+                                  className="shrink-0 text-[14px] leading-tight font-semibold capitalize"
                                   style={{ color: runStatusColor(run.status) }}
                                 >
                                   {run.status.replace("_", " ")}
@@ -988,9 +988,6 @@ export function MissionControl({
                               <span
                                 aria-hidden="true"
                                 className="time-bar my-0.5"
-                                style={lineColorStyle(
-                                  run.selectedProvider ?? run.pinnedProvider,
-                                )}
                               >
                                 <span
                                   className="time-boot"
@@ -1094,7 +1091,7 @@ export function MissionControl({
 
                       <div className="flex flex-wrap items-center gap-2">
                         <span
-                          className="text-[22px] leading-none font-extrabold tracking-[-0.02em] capitalize"
+                          className="text-[22px] leading-none font-medium tracking-[-0.02em] capitalize"
                           style={{
                             color: runStatusColor(runDetail.run.status),
                           }}
@@ -1122,7 +1119,7 @@ export function MissionControl({
 
                       <div className="flex items-center gap-2 overflow-x-auto rounded-[6px] bg-[var(--core-paper)] px-3.5 py-2.5 font-mono text-[13px] text-[var(--core-fg)]">
                         <span
-                          className="font-bold text-[var(--core-accent)]"
+                          className="font-semibold text-[var(--core-accent)]"
                           aria-hidden="true"
                         >
                           $
@@ -1325,14 +1322,14 @@ export function MissionControl({
                             />
                             <span className="flex min-w-0 flex-1 flex-col gap-1">
                               <span className="flex items-baseline justify-between gap-2">
-                                <span className="truncate text-[15px] leading-tight font-bold">
+                                <span className="truncate text-[15px] leading-tight font-semibold">
                                   {formatRunProviderLabel(
                                     sess.selectedProvider ??
                                       sess.pinnedProvider,
                                   )}
                                 </span>
                                 <span
-                                  className="shrink-0 text-[14px] leading-tight font-bold capitalize"
+                                  className="shrink-0 text-[14px] leading-tight font-semibold capitalize"
                                   style={{
                                     color: sessionStatusColor(
                                       sess.status,
@@ -1480,7 +1477,7 @@ export function MissionControl({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">
                           <span
-                            className="text-[22px] leading-none font-extrabold tracking-[-0.02em] capitalize"
+                            className="text-[22px] leading-none font-medium tracking-[-0.02em] capitalize"
                             style={{
                               color: sessionStatusColor(
                                 sessionDetail.session.status,

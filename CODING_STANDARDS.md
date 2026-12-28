@@ -14,6 +14,12 @@ Judgement-call engineering conventions and review rules that complement TypeScri
 - **Shared stateful hooks:** Extract repeated UI state machines (such as clipboard feedback timers via `useCopyFeedback` and timed confirmations with focus return via `useConfirmWindow`) instead of duplicating timers or focus effects across views.
 - **Single-purpose Convex runtimes:** Files with `"use node"` (for example `convex/sessionRunner.ts` and Node provider adapters) must never be imported by default V8 files (`convex/http.ts`, `convex/providers.ts`). Keep cross-runtime helpers such as [`convex/relayStorage.ts`](convex/relayStorage.ts) pure.
 
+## Canvas Rendering
+
+- **Backing store:** Keep the canvas backing store at least the CSS layout size (`dpr >= 1`); cap DPR only above 1.
+- **Idle work:** Stop the frame loop when a canvas is off screen, the tab is hidden, or nothing is changing, and wake it from the event that changes something.
+- **Cleanup:** Cancel pending animation frames, disconnect observers and delete GPU programs on unmount.
+
 ## Convex & Sandbox Provider Discipline
 
 - **Failure boundaries:** Fail over only on `infra` errors during boot (`setup` auth/spec mistakes fail immediately; `command` exits never re-run on another Provider). Isolate `byokOnly: true` and fault-injected attempts from shared server env vars and from both failure and success cooldown/metric writes.

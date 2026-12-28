@@ -19,13 +19,15 @@ import {
 import { useAction, useMutation, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
+import { DitherScene } from "@/components/DitherScene";
+import { FleetBoard } from "@/components/FleetBoard";
 import { EmptyState } from "@/components/AsyncStates";
 import { ChainLine } from "@/components/ChainLine";
 import { KillButton } from "@/components/KillButton";
 import { LogPane } from "@/components/LogPane";
 import type { ProviderSelection } from "@/components/QuickRunBar";
 import { RaceTracks } from "@/components/RaceTracks";
-import { RouteMap } from "@/components/RouteMap";
+import { Reveal } from "@/components/Reveal";
 import { RunExplanation } from "@/components/RunExplanation";
 import type { AppView } from "@/components/TopNav";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -444,500 +446,503 @@ const result = await kubik.run({
 
   return (
     <main id="main-content" tabIndex={-1}>
-      <section
-        aria-label="Kubik sandbox router overview"
-        className="core-hero-band pt-8 pb-10 sm:pt-12 xl:pb-14"
-      >
-        <div className="core-wrap">
-          <div className="flex flex-col justify-between gap-x-10 gap-y-4 pb-8 xl:flex-row xl:items-end xl:pb-10">
-            <h1 className="core-h1">
-              One command.
-              <br />
+      <section aria-label="Kubik sandbox router overview" className="core-hero">
+        <DitherScene
+          scene="dunes"
+          focus={[0.72, 0.62]}
+          cubes="deliver"
+          quiet
+          className="is-faded"
+          active={isSubmittedRunActive || submitting}
+        />
+        <div className="core-wrap core-hero-copy">
+          <h1 className="core-h1">
+            <span className="core-rise">One command.</span>
+            <span className="core-rise" style={{ animationDelay: "90ms" }}>
               Any sandbox.
-            </h1>
-            <p className="max-w-[34ch] text-[18px] leading-snug font-medium xl:pb-2 xl:text-[21px]">
-              Send code to the fastest or cheapest sandbox. If one stalls, the
-              next one takes over.
-            </p>
-          </div>
-
-          <div
-            id="providers"
-            className="core-panel grid grid-cols-1 gap-y-7 rounded-[14px] p-4 sm:p-7 xl:grid-cols-[minmax(0,0.74fr)_minmax(0,1fr)] xl:items-center xl:gap-x-0 xl:p-8"
+            </span>
+          </h1>
+          <p
+            className="core-rise max-w-[36ch] text-[18px] md:max-lg:max-w-[28ch] leading-snug lg:text-[21px]"
+            style={{ animationDelay: "200ms" }}
           >
-            <div className="min-w-0 xl:pr-3">
-              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pb-3">
-                <span className="text-[17px] font-bold">Route by</span>
-                <div
-                  className="core-segment"
-                  role="group"
-                  aria-label="Routing policy"
-                >
-                  {POLICY_OPTIONS.map((strategy) => (
-                    <button
-                      key={strategy}
-                      type="button"
-                      aria-pressed={
-                        selectedTarget === "auto" && activePolicy === strategy
-                      }
-                      onClick={() => {
-                        setPolicyOverride(strategy);
-                        setSelectedTarget("auto");
-                        setSubmittedRunId(null);
-                        setRunError(null);
-                      }}
-                    >
-                      {strategy === "failover_chain"
-                        ? "Failover"
-                        : formatPolicyLabel(strategy)}
-                    </button>
-                  ))}
-                </div>
-              </div>
+            Send code to the fastest or cheapest sandbox. If one stalls, the
+            next one takes over.
+          </p>
+        </div>
+      </section>
 
-              <form
-                onSubmit={(event) => {
-                  void handleExecuteRun(event);
-                }}
-                className="core-prompt"
+      <section aria-label="Run a command" className="core-wrap core-dock-wrap">
+        <div id="providers" className="core-dock">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pb-3">
+              <span className="text-[17px] font-semibold">Route by</span>
+              <div
+                className="core-segment"
+                role="group"
+                aria-label="Routing policy"
               >
-                <b className="core-prompt-dollar" aria-hidden="true">
-                  $
-                </b>
-                <input
-                  ref={commandInputRef}
-                  type="text"
-                  name="command"
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-label="Sandbox command"
-                  aria-invalid={Boolean(runError)}
-                  aria-describedby={runError ? runErrorId : undefined}
-                  value={command}
-                  onChange={(event) => {
-                    setCommand(event.target.value);
-                    if (runError) setRunError(null);
-                  }}
-                  onKeyDown={submitFormOnModEnter}
-                  placeholder="uname -a && python3 --version && node -v…"
-                  className="core-prompt-input"
-                />
-                <button
-                  type="submit"
-                  aria-busy={submitting}
-                  disabled={
-                    submitting ||
-                    !providers ||
-                    providers.length === 0 ||
-                    (routePreview !== undefined &&
-                      routePreview.providerId === null)
-                  }
-                  className="core-prompt-cta"
-                >
-                  <svg
-                    aria-hidden="true"
-                    viewBox="0 0 24 24"
-                    width="16"
-                    height="16"
-                    fill="none"
-                  >
-                    <path d="M6 5v14l12-7Z" fill="currentColor" />
-                  </svg>
-                  <span>{submitting ? "Running…" : "Run"}</span>
-                </button>
-              </form>
-
-              {runError && (
-                <div className="mt-3">
-                  <Alert id={runErrorId} variant="destructive">
-                    <AlertDescription className="text-[13px]">
-                      {runError}
-                    </AlertDescription>
-                  </Alert>
-                </div>
-              )}
-
-              {killError && (
-                <div className="mt-3">
-                  <Alert variant="destructive">
-                    <AlertDescription className="text-[13px]">
-                      {killError}
-                    </AlertDescription>
-                  </Alert>
-                </div>
-              )}
-
-              <div className="mt-3 flex min-h-9 items-center gap-3 text-[15px] font-medium tabular-nums">
-                <div
-                  role="status"
-                  aria-live="polite"
-                  className="flex min-w-0 items-center"
-                >
-                  {routePreview === undefined &&
-                  !submitting &&
-                  !isViewingSubmittedRun ? (
-                    <>
-                      <Skeleton className="h-4 w-52" />
-                      <span className="sr-only">Resolving live route</span>
-                    </>
-                  ) : (
-                    <span
-                      className={`min-w-0 truncate transition-opacity duration-150 ${
-                        routePreviewRefreshing &&
-                        !submitting &&
-                        !isViewingSubmittedRun
-                          ? "opacity-70"
-                          : ""
-                      }`}
-                      style={
-                        routeHasError
-                          ? { color: "var(--status-err)" }
-                          : undefined
-                      }
-                      title={routeReadoutText}
-                    >
-                      {routeReadoutText}
-                    </span>
-                  )}
-                </div>
-                {!outputOpen &&
-                  isSubmittedRunActive &&
-                  runDetail &&
-                  runDetail.run.isOwner && (
-                    <KillButton
-                      key={runDetail.run._id}
-                      kind="run"
-                      compact
-                      killing={killing}
-                      onKill={() => {
-                        void handleKillActiveRun(runDetail.run._id);
-                      }}
-                      getFallbackFocus={() => commandInputRef.current}
-                      className="ml-auto shrink-0"
-                    />
-                  )}
-              </div>
-
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  className="core-chip-btn"
-                  aria-expanded={optionsOpen}
-                  aria-controls={optionsPanelId}
-                  onPointerEnter={prefetchLandingRunOptionsPanel}
-                  onFocus={prefetchLandingRunOptionsPanel}
-                  onClick={() => {
-                    setOptionsOpen((open) => !open);
-                  }}
-                >
-                  <SlidersHorizontalIcon
-                    className="h-4 w-4 shrink-0"
-                    aria-hidden="true"
-                  />
-                  Examples and size{optionsSummary}
-                </button>
-                <button
-                  type="button"
-                  className="core-chip-btn"
-                  aria-expanded={outputOpen}
-                  aria-controls={outputPanelId}
-                  onClick={() => {
-                    setOutputOpen((open) => !open);
-                  }}
-                >
-                  <TerminalIcon
-                    className="h-4 w-4 shrink-0"
-                    aria-hidden="true"
-                  />
-                  {outputOpen ? "Hide output" : "Show output"}
-                </button>
-              </div>
-
-              {/* Collapsible Presets, Runtime, Provider Pinning, and BYOK */}
-              {optionsOpen && (
-                <Suspense
-                  fallback={
-                    <div
-                      id={optionsPanelId}
-                      role="status"
-                      aria-busy="true"
-                      className="mt-3 flex flex-col gap-3 rounded-[8px] bg-[var(--core-paper)] p-4"
-                    >
-                      <span className="sr-only">Loading run options…</span>
-                      <Skeleton className="h-[156px] w-full" />
-                    </div>
-                  }
-                >
-                  <LandingRunOptionsPanel
-                    id={optionsPanelId}
-                    command={command}
-                    runtime={runtime}
-                    selectedSize={runSize}
-                    hasLocal={hasLocal}
-                    onSelectSize={(value) => {
-                      setChosenRunSize(value);
+                {POLICY_OPTIONS.map((strategy) => (
+                  <button
+                    key={strategy}
+                    type="button"
+                    aria-pressed={
+                      selectedTarget === "auto" && activePolicy === strategy
+                    }
+                    onClick={() => {
+                      setPolicyOverride(strategy);
+                      setSelectedTarget("auto");
                       setSubmittedRunId(null);
-                    }}
-                    routePreview={routePreview}
-                    byokProviders={byokProviders}
-                    onSelectPreset={(preset) => {
-                      setCommand(preset.command);
-                      setRuntime(preset.runtime);
                       setRunError(null);
                     }}
-                    onSelectRuntime={(rt) => {
-                      setRuntime(rt);
-                    }}
-                    onOpenByok={onOpenByok}
-                    onPrefetchByok={onPrefetchByok}
-                  />
-                </Suspense>
-              )}
-
-              {/* Collapsible / Auto-opening Live Sandbox Output Stream */}
-              {outputOpen && (
-                <div
-                  id={outputPanelId}
-                  role="region"
-                  aria-label="Live sandbox output"
-                  className="core-terminal mt-3"
-                >
-                  <div className="tabular-nums flex flex-wrap items-center justify-between gap-2 px-4 pt-3 text-[13px]">
-                    <div className="flex flex-wrap items-center gap-2">
-                      {runDetail ? (
-                        <>
-                          <span className="font-semibold">
-                            {formatRunProviderLabel(
-                              runDetail.run.selectedProvider ??
-                                runDetail.run.pinnedProvider,
-                            )}
-                          </span>
-                          {runDetail.run.isByok && (
-                            <span style={{ color: "var(--terminal-muted)" }}>
-                              (BYOK)
-                            </span>
-                          )}
-                          {runDetail.run.visibility === "private" && (
-                            <span style={{ color: "var(--terminal-muted)" }}>
-                              (Private)
-                            </span>
-                          )}
-                          <span
-                            className="font-semibold capitalize"
-                            style={{
-                              color: terminalStatusColor(runDetail.run.status),
-                            }}
-                          >
-                            {runDetail.run.status.replace("_", " ")}
-                          </span>
-                          <span style={{ color: "var(--terminal-muted)" }}>
-                            Boot {formatMs(runDetail.run.bootMs)} / Exec{" "}
-                            {formatMs(runDetail.run.execMs)},{" "}
-                            {formatUsd(runDetail.run.costUsd)}
-                          </span>
-                        </>
-                      ) : (
-                        <span style={{ color: "var(--terminal-muted)" }}>
-                          Output
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {runDetail &&
-                        isActiveRunStatus(runDetail.run.status) &&
-                        runDetail.run.isOwner && (
-                          <KillButton
-                            key={runDetail.run._id}
-                            kind="run"
-                            tone="terminal"
-                            killing={killing}
-                            onKill={() => {
-                              void handleKillActiveRun(runDetail.run._id);
-                            }}
-                            getFallbackFocus={() => commandInputRef.current}
-                          />
-                        )}
-                      <a {...linkTo("console")} className="core-term-btn">
-                        <span>Console</span>
-                        <ArrowUpRightIcon
-                          className="h-3 w-3"
-                          aria-hidden="true"
-                        />
-                      </a>
-                    </div>
-                  </div>
-
-                  <LogPane
-                    key={activeRunId ?? "none"}
-                    logs={
-                      runs !== undefined && activeRunId && runDetail
-                        ? runDetail.logs
-                        : []
-                    }
-                    ariaLabel="Streaming terminal logs"
-                    rowGapClassName="gap-2.5"
-                    className="min-h-28 max-h-48 overflow-y-auto overscroll-contain px-4 py-3 font-mono text-[13px] leading-relaxed"
-                    empty={
-                      runs === undefined ? (
-                        <Skeleton className="h-9 w-full bg-white/15" />
-                      ) : !activeRunId ? (
-                        <div style={{ color: "var(--terminal-muted)" }}>
-                          Ready to execute. Press Run above to stream live
-                          stdout and stderr.
-                        </div>
-                      ) : runDetail === undefined ? (
-                        <div style={{ color: "var(--terminal-muted)" }}>
-                          Connecting to live run stream…
-                        </div>
-                      ) : runDetail === null ? (
-                        <div style={{ color: "var(--terminal-muted)" }}>
-                          Selected run record is no longer available.
-                        </div>
-                      ) : (
-                        <div style={{ color: "var(--terminal-muted)" }}>
-                          Waiting for sandbox output…
-                        </div>
-                      )
-                    }
-                  />
-                </div>
-              )}
-
-              {outputOpen && runDetail && (
-                <RunExplanation
-                  runId={runDetail.run._id}
-                  runStatus={runDetail.run.status}
-                  attemptCount={runDetail.attempts.length}
-                  ownerSecret={ownerSecret}
-                  compact
-                  className="mt-3"
-                />
-              )}
+                  >
+                    {strategy === "failover_chain"
+                      ? "Failover"
+                      : formatPolicyLabel(strategy)}
+                  </button>
+                ))}
+              </div>
             </div>
 
-            {providers === undefined ? (
+            <form
+              onSubmit={(event) => {
+                void handleExecuteRun(event);
+              }}
+              className="core-prompt"
+            >
+              <b className="core-prompt-dollar" aria-hidden="true">
+                $
+              </b>
+              <input
+                ref={commandInputRef}
+                type="text"
+                name="command"
+                autoComplete="off"
+                spellCheck={false}
+                aria-label="Sandbox command"
+                aria-invalid={Boolean(runError)}
+                aria-describedby={runError ? runErrorId : undefined}
+                value={command}
+                onChange={(event) => {
+                  setCommand(event.target.value);
+                  if (runError) setRunError(null);
+                }}
+                onKeyDown={submitFormOnModEnter}
+                placeholder="uname -a && python3 --version && node -v…"
+                className="core-prompt-input"
+              />
+              <button
+                type="submit"
+                aria-busy={submitting}
+                disabled={
+                  submitting ||
+                  !providers ||
+                  providers.length === 0 ||
+                  (routePreview !== undefined &&
+                    routePreview.providerId === null)
+                }
+                className="core-prompt-cta"
+              >
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 24 24"
+                  width="16"
+                  height="16"
+                  fill="none"
+                >
+                  <path d="M6 5v14l12-7Z" fill="currentColor" />
+                </svg>
+                <span>{submitting ? "Running…" : "Run"}</span>
+              </button>
+            </form>
+
+            {runError && (
+              <div className="mt-3">
+                <Alert id={runErrorId} variant="destructive">
+                  <AlertDescription className="text-[13px]">
+                    {runError}
+                  </AlertDescription>
+                </Alert>
+              </div>
+            )}
+
+            {killError && (
+              <div className="mt-3">
+                <Alert variant="destructive">
+                  <AlertDescription className="text-[13px]">
+                    {killError}
+                  </AlertDescription>
+                </Alert>
+              </div>
+            )}
+
+            <div className="mt-3 flex min-h-9 items-center gap-3 text-[15px] font-medium tabular-nums">
               <div
                 role="status"
-                aria-busy="true"
-                aria-label="Providers loading"
+                aria-live="polite"
+                className="flex min-w-0 items-center"
               >
-                <Skeleton className="h-[540px] w-full" />
+                {routePreview === undefined &&
+                !submitting &&
+                !isViewingSubmittedRun ? (
+                  <>
+                    <Skeleton className="h-4 w-52" />
+                    <span className="sr-only">Resolving live route</span>
+                  </>
+                ) : (
+                  <span
+                    className={`min-w-0 truncate transition-opacity duration-150 ${
+                      routePreviewRefreshing &&
+                      !submitting &&
+                      !isViewingSubmittedRun
+                        ? "opacity-70"
+                        : ""
+                    }`}
+                    style={
+                      routeHasError ? { color: "var(--status-err)" } : undefined
+                    }
+                    title={routeReadoutText}
+                  >
+                    {routeReadoutText}
+                  </span>
+                )}
               </div>
-            ) : providers.length === 0 ? (
-              <EmptyState
-                title="No Providers are set up on this deployment"
-                description="Add your own Provider keys (BYOK) to run commands."
-                actionLabel="Provider keys (BYOK)"
-                onAction={onOpenByok}
-              />
-            ) : (
-              <RouteMap
-                providers={providers}
-                candidateIds={
-                  selectedTarget === "auto"
-                    ? (routePreview?.candidates.map(
-                        (candidate) => candidate.providerId,
-                      ) ?? [])
-                    : providers
-                        .filter(
-                          (provider) =>
-                            provider.status !== "unconfigured" ||
-                            isByokTarget(provider.providerId, byokProviders),
-                        )
-                        .map((provider) => provider.providerId)
-                }
-                activeId={mapActiveId}
-                pinnedId={selectedTarget === "auto" ? null : selectedTarget}
-                showOrder={activePolicy === "failover_chain"}
-                running={isSubmittedRunActive || submitting}
-                byokProviders={byokProviders}
-                budgetTripped={Boolean(budgetStatus?.tripped)}
-                onPin={(providerId) => {
-                  setSelectedTarget(providerId ?? "auto");
-                  setSubmittedRunId(null);
-                  setRunError(null);
+              {!outputOpen &&
+                isSubmittedRunActive &&
+                runDetail &&
+                runDetail.run.isOwner && (
+                  <KillButton
+                    key={runDetail.run._id}
+                    kind="run"
+                    compact
+                    killing={killing}
+                    onKill={() => {
+                      void handleKillActiveRun(runDetail.run._id);
+                    }}
+                    getFallbackFocus={() => commandInputRef.current}
+                    className="ml-auto shrink-0"
+                  />
+                )}
+            </div>
+
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className="core-chip-btn"
+                aria-expanded={optionsOpen}
+                aria-controls={optionsPanelId}
+                onPointerEnter={prefetchLandingRunOptionsPanel}
+                onFocus={prefetchLandingRunOptionsPanel}
+                onClick={() => {
+                  setOptionsOpen((open) => !open);
                 }}
-                onAddKey={onOpenByok}
+              >
+                <SlidersHorizontalIcon
+                  className="h-4 w-4 shrink-0"
+                  aria-hidden="true"
+                />
+                Examples and size{optionsSummary}
+              </button>
+              <button
+                type="button"
+                className="core-chip-btn"
+                aria-expanded={outputOpen}
+                aria-controls={outputPanelId}
+                onClick={() => {
+                  setOutputOpen((open) => !open);
+                }}
+              >
+                <TerminalIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {outputOpen ? "Hide output" : "Show output"}
+              </button>
+            </div>
+
+            {/* Collapsible Presets, Runtime, Provider Pinning, and BYOK */}
+            {optionsOpen && (
+              <Suspense
+                fallback={
+                  <div
+                    id={optionsPanelId}
+                    role="status"
+                    aria-busy="true"
+                    className="mt-3 flex flex-col gap-3 rounded-[8px] bg-[var(--core-paper)] p-4"
+                  >
+                    <span className="sr-only">Loading run options…</span>
+                    <Skeleton className="h-[156px] w-full" />
+                  </div>
+                }
+              >
+                <LandingRunOptionsPanel
+                  id={optionsPanelId}
+                  command={command}
+                  runtime={runtime}
+                  selectedSize={runSize}
+                  hasLocal={hasLocal}
+                  onSelectSize={(value) => {
+                    setChosenRunSize(value);
+                    setSubmittedRunId(null);
+                  }}
+                  routePreview={routePreview}
+                  byokProviders={byokProviders}
+                  onSelectPreset={(preset) => {
+                    setCommand(preset.command);
+                    setRuntime(preset.runtime);
+                    setRunError(null);
+                  }}
+                  onSelectRuntime={(rt) => {
+                    setRuntime(rt);
+                  }}
+                  onOpenByok={onOpenByok}
+                  onPrefetchByok={onPrefetchByok}
+                />
+              </Suspense>
+            )}
+
+            {/* Collapsible / Auto-opening Live Sandbox Output Stream */}
+            {outputOpen && (
+              <div
+                id={outputPanelId}
+                role="region"
+                aria-label="Live sandbox output"
+                className="core-terminal mt-3"
+              >
+                <div className="tabular-nums flex flex-wrap items-center justify-between gap-2 px-4 pt-3 text-[13px]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {runDetail ? (
+                      <>
+                        <span className="font-semibold">
+                          {formatRunProviderLabel(
+                            runDetail.run.selectedProvider ??
+                              runDetail.run.pinnedProvider,
+                          )}
+                        </span>
+                        {runDetail.run.isByok && (
+                          <span style={{ color: "var(--terminal-muted)" }}>
+                            (BYOK)
+                          </span>
+                        )}
+                        {runDetail.run.visibility === "private" && (
+                          <span style={{ color: "var(--terminal-muted)" }}>
+                            (Private)
+                          </span>
+                        )}
+                        <span
+                          className="font-semibold capitalize"
+                          style={{
+                            color: terminalStatusColor(runDetail.run.status),
+                          }}
+                        >
+                          {runDetail.run.status.replace("_", " ")}
+                        </span>
+                        <span style={{ color: "var(--terminal-muted)" }}>
+                          Boot {formatMs(runDetail.run.bootMs)} / Exec{" "}
+                          {formatMs(runDetail.run.execMs)},{" "}
+                          {formatUsd(runDetail.run.costUsd)}
+                        </span>
+                      </>
+                    ) : (
+                      <span style={{ color: "var(--terminal-muted)" }}>
+                        Output
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {runDetail &&
+                      isActiveRunStatus(runDetail.run.status) &&
+                      runDetail.run.isOwner && (
+                        <KillButton
+                          key={runDetail.run._id}
+                          kind="run"
+                          tone="terminal"
+                          killing={killing}
+                          onKill={() => {
+                            void handleKillActiveRun(runDetail.run._id);
+                          }}
+                          getFallbackFocus={() => commandInputRef.current}
+                        />
+                      )}
+                    <a {...linkTo("console")} className="core-term-btn">
+                      <span>Console</span>
+                      <ArrowUpRightIcon
+                        className="h-3 w-3"
+                        aria-hidden="true"
+                      />
+                    </a>
+                  </div>
+                </div>
+
+                <LogPane
+                  key={activeRunId ?? "none"}
+                  logs={
+                    runs !== undefined && activeRunId && runDetail
+                      ? runDetail.logs
+                      : []
+                  }
+                  ariaLabel="Streaming terminal logs"
+                  rowGapClassName="gap-2.5"
+                  className="min-h-28 max-h-48 overflow-y-auto overscroll-contain px-4 py-3 font-mono text-[13px] leading-relaxed"
+                  empty={
+                    runs === undefined ? (
+                      <Skeleton className="h-9 w-full bg-white/15" />
+                    ) : !activeRunId ? (
+                      <div style={{ color: "var(--terminal-muted)" }}>
+                        Ready to execute. Press Run above to stream live stdout
+                        and stderr.
+                      </div>
+                    ) : runDetail === undefined ? (
+                      <div style={{ color: "var(--terminal-muted)" }}>
+                        Connecting to live run stream…
+                      </div>
+                    ) : runDetail === null ? (
+                      <div style={{ color: "var(--terminal-muted)" }}>
+                        Selected run record is no longer available.
+                      </div>
+                    ) : (
+                      <div style={{ color: "var(--terminal-muted)" }}>
+                        Waiting for sandbox output…
+                      </div>
+                    )
+                  }
+                />
+              </div>
+            )}
+
+            {outputOpen && runDetail && (
+              <RunExplanation
+                runId={runDetail.run._id}
+                runStatus={runDetail.run.status}
+                attemptCount={runDetail.attempts.length}
+                ownerSecret={ownerSecret}
+                compact
+                className="mt-3"
               />
             )}
           </div>
 
-          <dl className="grid grid-cols-2 gap-x-6 gap-y-4 pt-7 tabular-nums sm:grid-cols-4">
-            {[
-              {
-                label: "Active leases",
-                value: leaseSummary && formatNumber(leaseSummary.active),
-              },
-              {
-                label: "Leases released",
-                value: leaseSummary && formatNumber(leaseSummary.released),
-              },
-              {
-                label: "Shared-key spend today",
-                value: budgetStatus && formatUsd(budgetStatus.spentUsd, 2),
-              },
-              {
-                label: "Daily shared-key cap",
-                value:
-                  budgetStatus &&
-                  (budgetStatus.capUsd === 0
-                    ? "Unlimited"
-                    : formatUsd(budgetStatus.capUsd, 2)),
-              },
-            ].map((stat) => (
-              <div key={stat.label} className="flex flex-col-reverse">
-                <dt className="text-[14px] font-medium">{stat.label}</dt>
-                <dd className="text-[30px] leading-none font-extrabold tracking-[-0.03em]">
-                  {stat.value ?? (
-                    <Skeleton className="my-1 h-6 w-20 bg-current/15" />
-                  )}
-                </dd>
-              </div>
-            ))}
-          </dl>
-        </div>
-      </section>
-
-      <section aria-label="Failover" className="py-16 lg:py-24">
-        <div className="core-wrap grid grid-cols-1 gap-10 lg:grid-cols-2 lg:items-center lg:gap-20">
-          <div className="flex flex-col items-start gap-5">
-            <h2 className="core-section-h2">
-              When a sandbox stalls, the next one takes the Run
-            </h2>
-            <p className="max-w-[56ch] text-[17px] text-[var(--core-mute)]">
-              Failover starts if a Provider errors or takes too long to boot.
-              Two infrastructure failures in a row put it into Cooldown for 60
-              seconds, and routing skips it. If your command exits with an
-              error, it is not run again.
-            </p>
-            <a className="core-cta" {...linkTo("routing")}>
-              Set your Failover chain
-            </a>
-          </div>
-          {routingPolicy === undefined ? (
-            <Skeleton className="h-[230px] w-full" />
+          {providers === undefined ? (
+            <div role="status" aria-busy="true" aria-label="Providers loading">
+              <Skeleton className="h-[336px] w-full" />
+            </div>
+          ) : providers.length === 0 ? (
+            <EmptyState
+              title="No Providers are set up on this deployment"
+              description="Add your own Provider keys (BYOK) to run commands."
+              actionLabel="Provider keys (BYOK)"
+              onAction={onOpenByok}
+            />
           ) : (
-            <ChainLine
-              chain={chainPreview}
-              notes={chainPreview.map((_, index) =>
-                index === 0
-                  ? `Gets every Run first, with ${formatSeconds(routingPolicy.quickFallbackMs, { trimZero: true })} to boot`
-                  : index === 1
-                    ? "Takes over if the first one stalls"
-                    : `Position ${index + 1}`,
-              )}
+            <FleetBoard
+              providers={providers}
+              candidateIds={
+                selectedTarget === "auto"
+                  ? (routePreview?.candidates.map(
+                      (candidate) => candidate.providerId,
+                    ) ?? [])
+                  : providers
+                      .filter(
+                        (provider) =>
+                          provider.status !== "unconfigured" ||
+                          isByokTarget(provider.providerId, byokProviders),
+                      )
+                      .map((provider) => provider.providerId)
+              }
+              activeId={mapActiveId}
+              pinnedId={selectedTarget === "auto" ? null : selectedTarget}
+              showOrder={activePolicy === "failover_chain"}
+              byokProviders={byokProviders}
+              budgetTripped={Boolean(budgetStatus?.tripped)}
+              onPin={(providerId) => {
+                setSelectedTarget(providerId ?? "auto");
+                setSubmittedRunId(null);
+                setRunError(null);
+              }}
+              onAddKey={onOpenByok}
             />
           )}
+        </div>
+
+        <dl className="grid grid-cols-2 gap-x-6 gap-y-5 px-1 pt-10 tabular-nums sm:grid-cols-4">
+          {[
+            {
+              label: "Active leases",
+              value: leaseSummary && formatNumber(leaseSummary.active),
+            },
+            {
+              label: "Leases released",
+              value: leaseSummary && formatNumber(leaseSummary.released),
+            },
+            {
+              label: "Shared-key spend today",
+              value: budgetStatus && formatUsd(budgetStatus.spentUsd, 2),
+            },
+            {
+              label: "Daily shared-key cap",
+              value:
+                budgetStatus &&
+                (budgetStatus.capUsd === 0
+                  ? "Unlimited"
+                  : formatUsd(budgetStatus.capUsd, 2)),
+            },
+          ].map((stat) => (
+            <div key={stat.label} className="flex flex-col-reverse">
+              <dt className="mt-1.5 text-[14px] text-[var(--core-mute)]">
+                {stat.label}
+              </dt>
+              <dd className="text-[34px] leading-none font-medium tracking-[-0.03em]">
+                {stat.value ?? (
+                  <Skeleton className="my-1 h-6 w-20 bg-current/15" />
+                )}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+
+      <section aria-label="Failover" className="pt-20 lg:pt-32">
+        <div className="core-wrap grid grid-cols-1 gap-10 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] lg:items-center lg:gap-16">
+          <div className="core-art aspect-[5/4] lg:aspect-[6/5]">
+            <DitherScene scene="relay" focus={[0.45, 0.6]} />
+          </div>
+          <Reveal className="flex flex-col gap-10">
+            <div className="flex flex-col items-start gap-5">
+              <h2 className="core-section-h2">
+                When a sandbox stalls, the next one takes the Run
+              </h2>
+              <p className="max-w-[56ch] text-[17px] text-[var(--core-mute)]">
+                Failover starts if a Provider errors or takes too long to boot.
+                Two infrastructure failures in a row put it into Cooldown for 60
+                seconds, and routing skips it. If your command exits with an
+                error, it is not run again.
+              </p>
+              <a className="core-cta" {...linkTo("routing")}>
+                Set your Failover chain
+              </a>
+            </div>
+            {routingPolicy === undefined ? (
+              <Skeleton className="h-[230px] w-full" />
+            ) : (
+              <ChainLine
+                chain={chainPreview}
+                notes={chainPreview.map((_, index) =>
+                  index === 0
+                    ? `Gets every Run first, with ${formatSeconds(routingPolicy.quickFallbackMs, { trimZero: true })} to boot`
+                    : index === 1
+                      ? "Takes over if the first one stalls"
+                      : `Position ${index + 1}`,
+                )}
+              />
+            )}
+          </Reveal>
         </div>
       </section>
 
       <section
         id="race"
         aria-label="Race Playground"
-        className="bg-[var(--core-surface)] py-16 lg:py-24"
+        className="py-20 lg:py-32"
       >
-        <div className="core-wrap flex flex-col gap-8">
+        <Reveal className="core-wrap flex flex-col gap-10">
           <div className="flex flex-col justify-between gap-5 lg:flex-row lg:items-end">
             <div className="flex flex-col gap-4">
               <h2 className="core-section-h2">
@@ -959,7 +964,7 @@ const result = await kubik.run({
           ) : latestRaceDetail && latestRaceDetail.lanes.length > 0 ? (
             <div className="flex min-w-0 flex-col gap-4">
               <p className="flex min-w-0 flex-wrap gap-x-3 text-[15px]">
-                <span className="font-bold">Latest race</span>
+                <span className="font-semibold">Latest race</span>
                 <code className="min-w-0 truncate font-mono text-[14px] text-[var(--core-mute)]">
                   $ {latestRaceDetail.race.command}
                 </code>
@@ -983,15 +988,15 @@ const result = await kubik.run({
               No races recorded yet. Launch one and its lanes show up here.
             </p>
           )}
-        </div>
+        </Reveal>
       </section>
 
       <section
         id="sdk"
         aria-label="Connected TypeScript SDK and HTTP API"
-        className="py-16 lg:pt-24 lg:pb-14"
+        className="pb-20 lg:pb-32"
       >
-        <div className="core-wrap grid grid-cols-1 gap-10 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] lg:gap-16">
+        <Reveal className="core-wrap grid grid-cols-1 gap-10 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] lg:gap-16">
           <div className="flex min-w-0 flex-col items-start gap-5">
             <h2 className="core-section-h2">
               Send Runs from your agents with the TypeScript SDK
@@ -1026,7 +1031,7 @@ const result = await kubik.run({
             </a>
           </div>
 
-          <div className="core-terminal min-w-0">
+          <div className="core-terminal min-w-0 self-start">
             <div className="core-term-head">
               <span>@kubik-dev/sdk quickstart</span>
               <button
@@ -1062,7 +1067,7 @@ const result = await kubik.run({
               <code>{sdkSnippet}</code>
             </pre>
           </div>
-        </div>
+        </Reveal>
       </section>
     </main>
   );

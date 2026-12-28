@@ -28,7 +28,7 @@ function ProviderHeading({
   active: boolean;
 }) {
   return (
-    <h3 className="mb-1 flex items-center gap-2.5 text-[17px] font-bold">
+    <h3 className="mb-1 flex items-center gap-2.5 text-[17px] font-semibold">
       <LineTile providerId={providerId} muted={!active} />
       {formatProviderName(providerId)}
       {active && (
@@ -342,7 +342,7 @@ function ByokDrawerPanel({
           <div>
             <h2
               id="byok-drawer-title"
-              className="text-[28px] font-extrabold leading-none tracking-[-0.025em] text-[var(--core-fg)]"
+              className="text-[28px] font-medium leading-none tracking-[-0.025em] text-[var(--core-fg)]"
             >
               Provider keys (BYOK)
             </h2>

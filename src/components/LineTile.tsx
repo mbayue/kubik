@@ -1,4 +1,4 @@
-import { getProviderLine, lineColorStyle } from "@/lib/providerLines";
+import { getProviderCode } from "@/lib/providerCodes";
 
 export interface LineTileProps {
   providerId: string | null | undefined;
@@ -7,7 +7,7 @@ export interface LineTileProps {
   muted?: boolean;
 }
 
-/** Colored cube face with the Provider's two-letter code. Always sits next to the Provider name. */
+/** Tile with the Provider's two-letter code. Always sits next to the Provider name. */
 export function LineTile({ providerId, size, muted }: LineTileProps) {
   return (
     <span
@@ -15,9 +15,8 @@ export function LineTile({ providerId, size, muted }: LineTileProps) {
       className="line-tile"
       data-size={size}
       data-muted={muted || undefined}
-      style={lineColorStyle(providerId)}
     >
-      {getProviderLine(providerId).code}
+      {getProviderCode(providerId)}
     </span>
   );
 }

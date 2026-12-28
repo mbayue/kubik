@@ -12,6 +12,7 @@ import type { RouteView } from "@/lib/navigation";
 import { getConvexHttpBaseUrl } from "@/lib/runDisplay";
 import { captureFrontendException } from "@/lib/sentry";
 import { useConvexNetworkStatus, useDelayedFlag } from "@/lib/useStableQuery";
+import { PageBand } from "@/components/PageBand";
 
 export interface SectionErrorBoundaryProps {
   children: ReactNode;
@@ -460,12 +461,12 @@ export function WorkspacePageSkeleton({ view }: { view: RouteView }) {
         id="main-content"
         tabIndex={-1}
         aria-busy="true"
-        className="core-wrap core-page-shell flex flex-col gap-6 py-6 sm:py-8"
+        className="core-wrap core-page-shell flex flex-col gap-6 pb-10"
       >
-        <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
+        <PageBand scene="dunes" focus={[0.5, 0.5]}>
           <div>
             <h1 className="core-workspace-h1">Routing &amp; SDK</h1>
-            <p className="mt-2 text-[17px] text-[var(--core-mute)]">
+            <p className="mt-2 max-w-[60ch] text-[17px] text-[var(--core-mute)]">
               Set the Routing Policy, create API keys, and connect Bun or Node
               agents.
             </p>
@@ -476,7 +477,7 @@ export function WorkspacePageSkeleton({ view }: { view: RouteView }) {
               {httpBaseUrl}
             </strong>
           </div>
-        </div>
+        </PageBand>
         <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,26rem)_minmax(0,1fr)]">
           <RoutingPolicySkeleton />
           <RoutePreviewSkeleton />
@@ -494,17 +495,17 @@ export function WorkspacePageSkeleton({ view }: { view: RouteView }) {
         id="main-content"
         tabIndex={-1}
         aria-busy="true"
-        className="core-wrap core-page-shell flex flex-col gap-6 py-6 sm:py-8"
+        className="core-wrap core-page-shell flex flex-col gap-6 pb-10"
       >
-        <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
+        <PageBand scene="relay" focus={[0.5, 0.42]}>
           <div>
             <h1 className="core-workspace-h1">Race Playground</h1>
-            <p className="mt-2 text-[17px] text-[var(--core-mute)]">
+            <p className="mt-2 max-w-[60ch] text-[17px] text-[var(--core-mute)]">
               Run one command on 2 to 4 Providers at once and compare boot time,
               run time and cost.
             </p>
           </div>
-        </div>
+        </PageBand>
         <section className="core-panel">
           <div className="p-5">
             <Skeleton className="h-[300px] w-full rounded-[6px]" />
@@ -521,17 +522,17 @@ export function WorkspacePageSkeleton({ view }: { view: RouteView }) {
       id="main-content"
       tabIndex={-1}
       aria-busy="true"
-      className="core-wrap core-page-shell flex flex-col gap-6 py-6 sm:py-8"
+      className="core-wrap core-page-shell flex flex-col gap-6 pb-10"
     >
-      <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
+      <PageBand scene="horizon" focus={[0.35, 0.72]}>
         <div>
           <h1 className="core-workspace-h1">Mission Control</h1>
-          <p className="mt-2 text-[17px] text-[var(--core-mute)]">
+          <p className="mt-2 max-w-[60ch] text-[17px] text-[var(--core-mute)]">
             Start Runs and Sessions, then watch each Attempt and Sandbox Lease.
           </p>
         </div>
         <Skeleton className="h-14 w-full sm:w-[30rem] lg:shrink-0" />
-      </div>
+      </PageBand>
       <section className="core-panel p-5">
         <Skeleton className="h-[156px] w-full rounded-[6px]" />
       </section>

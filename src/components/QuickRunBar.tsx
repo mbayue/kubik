@@ -232,7 +232,7 @@ export function QuickRunBar({
               }
             >
               Next Run goes to{" "}
-              <strong className="font-bold text-[var(--core-fg)]">
+              <strong className="font-semibold text-[var(--core-fg)]">
                 {routePreview.providerName}
                 {byokProviders?.includes(routePreview.providerId)
                   ? " (BYOK)"
