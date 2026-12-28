@@ -1,6 +1,5 @@
 import {
   assertHttpsPreviewUrl,
-  assertRemoteByteCountWithinLimit,
   assertRemoteRegularFileProbeWithinLimit,
   buildRemoteRegularFileSizeProbeCommand,
   IMAGE_SESSION_CREATE_DEADLINE_MS,
@@ -27,12 +26,7 @@ import {
   type SessionExecOptions,
   type SessionSandboxHandle,
 } from "./adapter.js";
-import {
-  assertSafeSandboxPath,
-  createTarGz,
-  extractTarGz,
-  shellQuote,
-} from "./archive.js";
+import { assertSafeSandboxPath, shellQuote } from "./archive.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
 import {
   getDefaultProcessEnv,
@@ -40,10 +34,16 @@ import {
   type ProviderEnv,
 } from "./env.js";
 import {
-  base64ToUint8Array,
-  decodeUtf8BoundarySafe,
-  uint8ArrayToBase64,
-} from "./utf8.js";
+  buildDetachedPidKillCommand,
+  buildFileBackedDetachedPollScript,
+  buildFileBackedDetachedStartScript,
+  downloadGuestArchive,
+  GUEST_JOBS_DIR,
+  parseDetachedRemotePid,
+  parseFileBackedDetachedPollOutput,
+  parseFileBackedDetachedStartPid,
+  uploadGuestArchive,
+} from "./guestExec.js";
 
 export const BOXD_DESCRIPTOR: ProviderDescriptor = PROVIDER_CATALOG.find(
   (p) => p.id === "boxd",
@@ -403,143 +403,51 @@ async function drainByteStream(
   return collected;
 }
 
-const boxdTextEncoder = new TextEncoder();
-
+/**
+ * Builds the file-backed detached job start script. The canonical
+ * implementation lives in `guestExec.js`; this wrapper keeps the historical
+ * positional signature exported by `@kubik-dev/sdk/providers/boxd`.
+ */
 export function buildBoxdDetachedStartScript(
   jobDir: string,
   command: string,
   cwd?: string,
 ): string {
-  const safeJobDir = assertSafeSandboxPath(jobDir);
-  const cmdB64 = uint8ArrayToBase64(boxdTextEncoder.encode(command));
-  const cdLine = cwd?.trim()
-    ? `cd ${shellQuote(assertSafeSandboxPath(cwd))} && `
-    : "";
-
-  const innerRunner = [
-    `d=$1`,
-    `s=`,
-    `trap 's=129' HUP; trap 's=130' INT; trap 's=131' QUIT; trap 's=143' TERM`,
-    `echo $$ > "$d/pid.tmp" && mv -f -- "$d/pid.tmp" "$d/pid"`,
-    `${cdLine}bash "$d/cmd.sh"`,
-    `c=$?`,
-    `[ -n "$s" ] && c=$s`,
-    `echo "$c" > "$d/exit.tmp" && mv -f -- "$d/exit.tmp" "$d/exit"`,
-  ].join("\n");
-  const runnerB64 = uint8ArrayToBase64(boxdTextEncoder.encode(innerRunner));
-
-  return [
-    `set -e`,
-    `d=${shellQuote(safeJobDir)}`,
-    `mkdir -p -- "$d"`,
-    `printf %s ${shellQuote(cmdB64)} | base64 -d > "$d/cmd.sh"`,
-    `printf %s ${shellQuote(runnerB64)} | base64 -d > "$d/run.sh"`,
-    `cat /proc/sys/kernel/random/boot_id > "$d/boot" 2>/dev/null || echo noboot > "$d/boot"`,
-    `setsid -f bash "$d/run.sh" "$d" < /dev/null > "$d/out" 2> "$d/err"`,
-    `i=0`,
-    `while [ ! -s "$d/pid" ]; do i=$((i+1)); if [ "$i" -gt 40 ]; then echo "job failed to start" >&2; exit 1; fi; sleep 0.05; done`,
-    `cat -- "$d/pid"`,
-  ].join("\n");
+  return buildFileBackedDetachedStartScript({ jobDir, command, cwd });
 }
 
+/**
+ * Builds the BusyBox-safe detached job poll script; see
+ * `buildFileBackedDetachedPollScript` for the shared contract.
+ */
 export function buildBoxdDetachedPollScript(
   jobDir: string,
   stdoutOffset: number,
   stderrOffset: number,
   maxBytes: number,
 ): string {
-  const safeJobDir = assertSafeSandboxPath(jobDir);
-  const outOff = Math.max(0, Math.floor(stdoutOffset));
-  const errOff = Math.max(0, Math.floor(stderrOffset));
-  const maxSlice = Math.max(1, Math.floor(maxBytes));
-
-  return [
-    `d=${shellQuote(safeJobDir)}`,
-    `if [ ! -d "$d" ]; then echo "STATUS missing"; exit 0; fi`,
-    `st="lost"`,
-    `if [ -s "$d/exit" ]; then st="exited $(cat -- "$d/exit")";`,
-    `elif [ "$(cat -- "$d/boot" 2>/dev/null)" = "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo noboot)" ] && p=$(cat -- "$d/pid" 2>/dev/null) && [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then st="running";`,
-    `elif [ -s "$d/exit" ]; then st="exited $(cat -- "$d/exit")"; fi`,
-    `osz=0; ob64=""`,
-    `if [ -f "$d/out" ]; then osz=$(stat -c %s -- "$d/out" 2>/dev/null || wc -c < "$d/out" | tr -d ' '); ob64=$(dd iflag=skip_bytes,count_bytes skip=${outOff} count=${maxSlice} bs=65536 status=none < "$d/out" 2>/dev/null | base64 2>/dev/null | tr -d '\\r\\n'); fi`,
-    `esz=0; eb64=""`,
-    `if [ -f "$d/err" ]; then esz=$(stat -c %s -- "$d/err" 2>/dev/null || wc -c < "$d/err" | tr -d ' '); eb64=$(dd iflag=skip_bytes,count_bytes skip=${errOff} count=${maxSlice} bs=65536 status=none < "$d/err" 2>/dev/null | base64 2>/dev/null | tr -d '\\r\\n'); fi`,
-    `echo "STATUS $st"`,
-    `echo "OUT $osz $ob64"`,
-    `echo "ERR $esz $eb64"`,
-  ].join("\n");
+  return buildFileBackedDetachedPollScript(
+    jobDir,
+    stdoutOffset,
+    stderrOffset,
+    maxBytes,
+  );
 }
 
+/**
+ * Parses a detached job poll, failing closed with a 502 infra error on
+ * malformed output; see `parseFileBackedDetachedPollOutput` for the shared
+ * contract.
+ */
 export function parseBoxdDetachedPollOutput(
   rawStdout: string,
   stdoutOffset: number,
   stderrOffset: number,
 ): DetachedPollResult {
-  const lines = rawStdout.split(/\r?\n/);
-  const statusLine =
-    lines.find((line) => line.startsWith("STATUS ")) ?? "STATUS lost";
-  const outLine =
-    lines.find((line) => line.startsWith("OUT ")) ?? `OUT ${stdoutOffset} `;
-  const errLine =
-    lines.find((line) => line.startsWith("ERR ")) ?? `ERR ${stderrOffset} `;
-
-  const statusBody = statusLine.slice("STATUS ".length).trim();
-  if (statusBody === "missing" || statusBody === "lost") {
-    return {
-      status: "lost",
-      stdoutChunk: "",
-      stderrChunk: "",
-      nextStdoutOffset: stdoutOffset,
-      nextStderrOffset: stderrOffset,
-    };
-  }
-
-  const outMatch = /^OUT\s+(\d+)\s*(.*)$/.exec(outLine);
-  const errMatch = /^ERR\s+(\d+)\s*(.*)$/.exec(errLine);
-
-  const totalOutBytes = outMatch
-    ? Number.parseInt(outMatch[1], 10)
-    : stdoutOffset;
-  const totalErrBytes = errMatch
-    ? Number.parseInt(errMatch[1], 10)
-    : stderrOffset;
-  const outBytes =
-    outMatch && outMatch[2].trim()
-      ? base64ToUint8Array(outMatch[2].trim())
-      : new Uint8Array(0);
-  const errBytes =
-    errMatch && errMatch[2].trim()
-      ? base64ToUint8Array(errMatch[2].trim())
-      : new Uint8Array(0);
-
-  const exitedMatch = /^exited\s+(-?\d+)/.exec(statusBody);
-  const cmdExited = exitedMatch !== null;
-  const exitCode = exitedMatch
-    ? Number.parseInt(exitedMatch[1], 10)
-    : undefined;
-
-  const hasMoreOut = stdoutOffset + outBytes.length < totalOutBytes;
-  const hasMoreErr = stderrOffset + errBytes.length < totalErrBytes;
-
-  const outDecoded = decodeUtf8BoundarySafe(outBytes, cmdExited && !hasMoreOut);
-  const errDecoded = decodeUtf8BoundarySafe(errBytes, cmdExited && !hasMoreErr);
-
-  const nextStdoutOffset = stdoutOffset + outDecoded.consumedBytes;
-  const nextStderrOffset = stderrOffset + errDecoded.consumedBytes;
-
-  const fullyDrained =
-    cmdExited &&
-    nextStdoutOffset >= totalOutBytes &&
-    nextStderrOffset >= totalErrBytes;
-
-  return {
-    status: fullyDrained ? "exited" : "running",
-    ...(fullyDrained ? { exitCode: exitCode ?? 0 } : {}),
-    stdoutChunk: outDecoded.text,
-    stderrChunk: errDecoded.text,
-    nextStdoutOffset,
-    nextStderrOffset,
-  };
+  return parseFileBackedDetachedPollOutput("boxd", rawStdout, {
+    stdoutOffset,
+    stderrOffset,
+  });
 }
 
 async function execViaStream(
@@ -688,33 +596,15 @@ function buildBoxdSessionHandle(
       const cmdToken = (opts?.cmdId ?? globalThis.crypto.randomUUID())
         .replace(/[^a-zA-Z0-9_-]/g, "")
         .slice(0, 48);
-      const jobDir = `/tmp/.kubik-jobs/${cmdToken}`;
-      const startScript = buildBoxdDetachedStartScript(
-        jobDir,
-        command,
-        opts?.cwd,
+      const res = await execForeground(
+        buildFileBackedDetachedStartScript({
+          jobDir: `${GUEST_JOBS_DIR}/${cmdToken}`,
+          command,
+          cwd: opts?.cwd,
+        }),
+        { timeoutSeconds: 30 },
       );
-
-      const res = await execForeground(startScript, { timeoutSeconds: 30 });
-      if (res.exitCode !== 0) {
-        throw new ProviderAdapterError(
-          "boxd",
-          "infra",
-          res.stderr || "Boxd detached job failed to start",
-          500,
-        );
-      }
-
-      const pid = Number.parseInt(res.stdout.trim(), 10);
-      if (!Number.isSafeInteger(pid) || pid <= 0) {
-        throw new ProviderAdapterError(
-          "boxd",
-          "infra",
-          `Invalid Boxd detached PID: ${res.stdout.trim()}`,
-          500,
-        );
-      }
-
+      const pid = parseFileBackedDetachedStartPid("boxd", res);
       return {
         remoteCommandRef: `${cmdToken}:${pid}`,
         pid,
@@ -738,19 +628,25 @@ function buildBoxdSessionHandle(
         };
       }
 
-      const pollScript = buildBoxdDetachedPollScript(
-        `/tmp/.kubik-jobs/${cmdToken}`,
+      const pollScript = buildFileBackedDetachedPollScript(
+        `${GUEST_JOBS_DIR}/${cmdToken}`,
         opts.stdoutOffset,
         opts.stderrOffset,
         opts.maxBytes,
       );
       try {
         const res = await execForeground(pollScript, { timeoutSeconds: 15 });
-        return parseBoxdDetachedPollOutput(
-          res.stdout,
-          opts.stdoutOffset,
-          opts.stderrOffset,
-        );
+        // Fail closed: a non-zero probe exit means the poll script itself
+        // failed, so never silently report "running" from partial output.
+        if (res.exitCode !== 0) {
+          throw new ProviderAdapterError(
+            "boxd",
+            "infra",
+            res.stderr || "Boxd detached poll probe failed",
+            502,
+          );
+        }
+        return parseFileBackedDetachedPollOutput("boxd", res.stdout, opts);
       } catch (error) {
         if (isBoxdNotFound(error)) {
           return {
@@ -766,16 +662,13 @@ function buildBoxdSessionHandle(
     },
 
     async killDetached(remoteCommandRef: string): Promise<void> {
-      const colonIdx = remoteCommandRef.indexOf(":");
-      const pidText = colonIdx > 0 ? remoteCommandRef.slice(colonIdx + 1) : "";
-      const pid = Number.parseInt(pidText, 10);
-      if (!Number.isSafeInteger(pid) || pid <= 0) return;
+      const pid = parseDetachedRemotePid(remoteCommandRef);
+      if (pid === null) return;
 
       try {
-        await execForeground(
-          `kill -TERM -- -${pid} 2>/dev/null || true; sleep 0.2; kill -KILL -- -${pid} 2>/dev/null || true`,
-          { timeoutSeconds: 15 },
-        );
+        await execForeground(buildDetachedPidKillCommand(pid), {
+          timeoutSeconds: 15,
+        });
       } catch (error) {
         if (isBoxdNotFound(error)) return;
         throw classifyBoxdError(error);
@@ -839,29 +732,16 @@ function buildBoxdSessionHandle(
           501,
         );
       }
-      const safeDir = assertSafeSandboxPath(dir);
-      const entries = await extractTarGz(tarGzBytes, 64 * 1024 * 1024);
-      const sanitizedTarGz = await createTarGz(entries);
-      const tmpPath = `/tmp/kubik-arc-${globalThis.crypto.randomUUID()}.tar.gz`;
-      try {
-        await client.machines.fs.write(machineId, tmpPath, sanitizedTarGz);
-        const unpackRes = await execForeground(
-          `mkdir -p ${shellQuote(safeDir)} && tar -xzf ${shellQuote(tmpPath)} -C ${shellQuote(safeDir)}`,
-          { timeoutSeconds: 60 },
-        );
-        if (unpackRes.exitCode !== 0) {
-          throw new ProviderAdapterError(
-            "boxd",
-            "setup",
-            unpackRes.stderr || `Failed to unpack archive into ${safeDir}`,
-            400,
-          );
-        }
-      } finally {
-        await execForeground(`rm -f ${shellQuote(tmpPath)}`, {
-          timeoutSeconds: 15,
-        }).catch(() => {});
-      }
+      await uploadGuestArchive({
+        providerId: "boxd",
+        dir,
+        tarGzBytes,
+        writeBytes: async (path, bytes) => {
+          await client.machines.fs!.write(machineId, path, bytes);
+        },
+        exec: execForeground,
+        timeoutSeconds: 60,
+      });
     },
 
     async downloadArchive(dir: string, maxBytes: number): Promise<Uint8Array> {
@@ -873,44 +753,18 @@ function buildBoxdSessionHandle(
           501,
         );
       }
-      const safeDir = assertSafeSandboxPath(dir);
-      const tmpPath = `/tmp/kubik-arc-${globalThis.crypto.randomUUID()}.tar.gz`;
       try {
-        const packRes = await execForeground(
-          `tar -czf ${shellQuote(tmpPath)} -C ${shellQuote(safeDir)} . && wc -c < ${shellQuote(tmpPath)}`,
-          { timeoutSeconds: 60 },
-        );
-        if (packRes.exitCode !== 0) {
-          throw new ProviderAdapterError(
-            "boxd",
-            "setup",
-            packRes.stderr || `Failed to pack archive from ${safeDir}`,
-            404,
-          );
-        }
-        assertRemoteByteCountWithinLimit(
-          packRes.stdout,
+        return await downloadGuestArchive({
+          providerId: "boxd",
+          dir,
           maxBytes,
-          "boxd",
-          "Archive",
-        );
-        const bytes = await client.machines.fs.read(machineId, tmpPath);
-        if (bytes.byteLength > maxBytes) {
-          throw new ProviderAdapterError(
-            "boxd",
-            "setup",
-            `Archive exceeds ${maxBytes} bytes limit`,
-            413,
-          );
-        }
-        return bytes;
+          exec: execForeground,
+          readBytes: (path) => client.machines.fs!.read(machineId, path),
+          timeoutSeconds: 60,
+        });
       } catch (error) {
         if (error instanceof ProviderAdapterError) throw error;
         throw classifyBoxdError(error);
-      } finally {
-        await execForeground(`rm -f ${shellQuote(tmpPath)}`, {
-          timeoutSeconds: 15,
-        }).catch(() => {});
       }
     },
 
