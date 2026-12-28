@@ -424,12 +424,21 @@ export function parseFileBackedDetachedStartPid(
       500,
     );
   }
-  const pid = Number.parseInt(res.stdout.trim(), 10);
+  const rawPid = res.stdout.trim();
+  if (!/^\d+$/.test(rawPid)) {
+    throw new ProviderAdapterError(
+      providerId,
+      "infra",
+      `Invalid ${providerDisplayName(providerId)} detached PID: ${rawPid}`,
+      500,
+    );
+  }
+  const pid = Number.parseInt(rawPid, 10);
   if (!Number.isSafeInteger(pid) || pid <= 0) {
     throw new ProviderAdapterError(
       providerId,
       "infra",
-      `Invalid ${providerDisplayName(providerId)} detached PID: ${res.stdout.trim()}`,
+      `Invalid ${providerDisplayName(providerId)} detached PID: ${rawPid}`,
       500,
     );
   }
@@ -461,6 +470,7 @@ export function buildFileBackedDetachedPollScript(
     `st="lost"`,
     `if [ -s "$d/exit" ]; then st="exited $(cat -- "$d/exit")";`,
     `elif [ "$(cat -- "$d/boot" 2>/dev/null)" = "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo noboot)" ] && p=$(cat -- "$d/pid" 2>/dev/null) && [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then st="running";`,
+    `elif [ -s "$d/exit" ]; then st="exited $(cat -- "$d/exit")";`,
     `fi`,
     ...boundedStreamProbe("o", "$d/out", outOff, maxSlice),
     ...boundedStreamProbe("e", "$d/err", errOff, maxSlice),
@@ -544,11 +554,18 @@ export function parseFileBackedDetachedPollOutput(
     );
   }
 
-  const exitedMatch = /^exited\s+(-?\d+)/.exec(statusBody);
-  const cmdExited = exitedMatch !== null;
-  const exitCode = exitedMatch
-    ? Number.parseInt(exitedMatch[1], 10)
-    : undefined;
+  let cmdExited = false;
+  let exitCode: number | undefined;
+  if (statusBody === "running") {
+    cmdExited = false;
+  } else {
+    const exitedMatch = /^exited\s+(-?\d+)$/.exec(statusBody);
+    if (!exitedMatch) {
+      throw fail(`unrecognized STATUS line: ${statusLine}`);
+    }
+    cmdExited = true;
+    exitCode = Number.parseInt(exitedMatch[1], 10);
+  }
 
   const decoded = decodeSlicedStreams(
     { totalBytes: totalOutBytes, bytes: outBytes },

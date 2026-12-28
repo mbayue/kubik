@@ -1239,34 +1239,37 @@ function buildVercelSessionHandle(
     },
 
     async uploadArchive(dir: string, tarGzBytes: Uint8Array): Promise<void> {
-      try {
-        await uploadGuestArchive({
-          providerId: "vercel",
-          dir,
-          tarGzBytes,
-          writeBytes,
-          exec: execInternal,
-          timeoutSeconds: 60,
-        });
-      } catch (error) {
-        throw classifyVercelError(error, { runtime: true });
-      }
+      await uploadGuestArchive({
+        providerId: "vercel",
+        dir,
+        tarGzBytes,
+        writeBytes: async (path, bytes) => {
+          try {
+            await writeBytes(path, bytes);
+          } catch (error) {
+            throw classifyVercelError(error, { runtime: true });
+          }
+        },
+        exec: execInternal,
+        timeoutSeconds: 60,
+      });
     },
 
     async downloadArchive(dir: string, maxBytes: number): Promise<Uint8Array> {
-      try {
-        return await downloadGuestArchive({
-          providerId: "vercel",
-          dir,
-          maxBytes,
-          exec: execInternal,
-          readBytes: (path, _probedBytes, limit) =>
-            readBytes(path, limit, "Archive"),
-          timeoutSeconds: 60,
-        });
-      } catch (error) {
-        throw classifyVercelError(error, { runtime: true });
-      }
+      return await downloadGuestArchive({
+        providerId: "vercel",
+        dir,
+        maxBytes,
+        exec: execInternal,
+        readBytes: async (path, _probedBytes, limit) => {
+          try {
+            return await readBytes(path, limit, "Archive");
+          } catch (error) {
+            throw classifyVercelError(error, { runtime: true });
+          }
+        },
+        timeoutSeconds: 60,
+      });
     },
 
     async renewTtl(

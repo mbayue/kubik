@@ -809,34 +809,37 @@ function buildModalSessionHandle(
     },
 
     async uploadArchive(dir: string, tarGzBytes: Uint8Array): Promise<void> {
-      try {
-        await uploadGuestArchive({
-          providerId: "modal",
-          dir,
-          tarGzBytes,
-          writeBytes: (path, bytes) =>
-            sandbox.filesystem.writeBytes(bytes, path),
-          exec: execInternal,
-          timeoutSeconds: 60,
-        });
-      } catch (error) {
-        throw classifyModalError(error);
-      }
+      await uploadGuestArchive({
+        providerId: "modal",
+        dir,
+        tarGzBytes,
+        writeBytes: async (path, bytes) => {
+          try {
+            await sandbox.filesystem.writeBytes(bytes, path);
+          } catch (error) {
+            throw classifyModalError(error);
+          }
+        },
+        exec: execInternal,
+        timeoutSeconds: 60,
+      });
     },
 
     async downloadArchive(dir: string, maxBytes: number): Promise<Uint8Array> {
-      try {
-        return await downloadGuestArchive({
-          providerId: "modal",
-          dir,
-          maxBytes,
-          exec: execInternal,
-          readBytes: (path) => sandbox.filesystem.readBytes(path),
-          timeoutSeconds: 60,
-        });
-      } catch (error) {
-        throw classifyModalError(error);
-      }
+      return await downloadGuestArchive({
+        providerId: "modal",
+        dir,
+        maxBytes,
+        exec: execInternal,
+        readBytes: async (path) => {
+          try {
+            return await sandbox.filesystem.readBytes(path);
+          } catch (error) {
+            throw classifyModalError(error);
+          }
+        },
+        timeoutSeconds: 60,
+      });
     },
 
     async renewTtl(): Promise<{ providerRenewed: boolean; note?: string }> {

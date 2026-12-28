@@ -237,6 +237,22 @@ describe("file-backed detached jobs", () => {
         stderr: "",
       }),
     ).toThrow(/Invalid Sprites detached PID/);
+
+    expect(() =>
+      parseFileBackedDetachedStartPid("sprites", {
+        exitCode: 0,
+        stdout: "42junk",
+        stderr: "",
+      }),
+    ).toThrow(/Invalid Sprites detached PID/);
+
+    expect(() =>
+      parseFileBackedDetachedStartPid("sprites", {
+        exitCode: 0,
+        stdout: "42\nextra-line",
+        stderr: "",
+      }),
+    ).toThrow(/Invalid Sprites detached PID/);
   });
 
   it("checks STATUS before slicing and pairs GNU dd with the BusyBox fallback", () => {
@@ -257,6 +273,13 @@ describe("file-backed detached jobs", () => {
     expect(sliceIdx).toBeGreaterThan(statusDecisionIdx);
     expect(outIdx).toBeGreaterThan(statusIdx);
     expect(script).toContain('if [ ! -d "$d" ]; then echo "STATUS missing"');
+    const killCheckIdx = script.indexOf('kill -0 "$p"');
+    const secondExitCheckIdx = script.indexOf(
+      'elif [ -s "$d/exit" ]; then st="exited $(cat -- "$d/exit")";',
+      killCheckIdx,
+    );
+    expect(killCheckIdx).toBeGreaterThan(-1);
+    expect(secondExitCheckIdx).toBeGreaterThan(killCheckIdx);
     expect(script).toContain("dd iflag=skip_bytes,count_bytes skip=5");
     expect(script).toContain("tail -c +6");
     expect(script).toContain("| head -c 1024");
@@ -347,6 +370,11 @@ describe("file-backed detached jobs", () => {
     expectInfra(
       "STATUS running\nOUT 0 \nERR 12 \n",
       /empty ERR slice with 12 unread bytes/,
+    );
+    expectInfra("STATUS bogus\nOUT 0 \nERR 0 \n", /unrecognized STATUS line/);
+    expectInfra(
+      "STATUS exited 0junk\nOUT 0 \nERR 0 \n",
+      /unrecognized STATUS line/,
     );
   });
 });
