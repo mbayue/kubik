@@ -88,7 +88,7 @@ function DocsNavPanel({
               onSearchChange("");
             }
           }}
-          placeholder="Filter guides & endpoints…"
+          placeholder="Filter guides…"
           aria-label="Filter documentation"
           className="min-h-11 bg-[var(--core-surface)] pr-12 pl-9 text-sm md:pr-9"
         />
