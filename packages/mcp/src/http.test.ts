@@ -239,15 +239,18 @@ describe("kubik-mcp Streamable HTTP transport", () => {
           sessionCreate: async (opts) => {
             seenByok.push(opts?.byok);
             seenProviders.push(opts?.provider);
-            const vercel = opts?.byok;
+            const byok = opts?.byok;
             return makeSessionDetail({
               session: makeSessionInfo({
                 _id: "sess_mt",
                 // Echoes the caller's token so response redaction is observable.
-                ...(vercel?.vercelToken
+                ...(byok?.vercelToken
                   ? {
-                      errorMessage: `echo ${vercel.vercelToken} ${vercel.vercelTeamId}`,
+                      errorMessage: `echo ${byok.vercelToken} ${byok.vercelTeamId}`,
                     }
+                  : {}),
+                ...(byok?.spritesToken
+                  ? { errorMessage: `echo ${byok.spritesToken}` }
                   : {}),
               }),
             });
@@ -446,6 +449,30 @@ describe("kubik-mcp Streamable HTTP transport", () => {
         vercelToken: "caller-vercel-token-value",
         vercelTeamId: "team_callerExplicit",
         vercelProjectId: "prj_callerExplicit",
+      });
+
+      const spritesByokRes = await rawHttpPost(
+        srv.port,
+        {
+          Host: "mcp.example.com",
+          Authorization: "Bearer kbk_external_tenant",
+          "X-Kubik-Sprites-Key": "fm2_callerSpritesTokenValue1",
+        },
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 24,
+          method: "tools/call",
+          params: {
+            name: "kubik_create_session",
+            arguments: { provider: "sprites", response_format: "json" },
+          },
+        }),
+      );
+      expect(spritesByokRes.status).toBe(200);
+      expect(spritesByokRes.body).not.toContain("fm2_callerSpritesTokenValue1");
+      expect(spritesByokRes.body).toContain("echo [REDACTED]");
+      expect(seenByok.at(-1)).toEqual({
+        spritesToken: "fm2_callerSpritesTokenValue1",
       });
 
       // Escaped 1 MiB UTF-8 payload (>2 MiB JSON body) accepted under 6mb jsonLimit

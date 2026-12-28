@@ -6,12 +6,13 @@ All notable changes to `@kubik-dev/mcp` (`kubik-mcp-server`) are documented in t
 
 ### Added
 
+- **Fly.io Sprites Provider:** `sprites` joins the provider id union, prompts, provider tools and the default Standalone chain (after Vercel Sandbox, before Docker). Standalone mode reads `SPRITES_TOKEN`; the adapter calls the Sprites REST API with plain `fetch`, so no extra peer package is needed in any mode. Remote BYOK adds `KUBIK_BYOK_SPRITES_KEY`, forwarded as `X-Kubik-Sprites-Key`.
 - **Vercel Sandbox Provider:** `vercel` joins the provider id union, prompts, provider tools and the default Standalone chain (after Modal, before Docker). Standalone mode loads the optional `@vercel/sandbox@^5.4.1` peer SDK (requires Node 22.19+; does not load under Bun's `undici` shim) with `VERCEL_TOKEN` + `VERCEL_TEAM_ID` + `VERCEL_PROJECT_ID` together. Remote BYOK adds `KUBIK_BYOK_VERCEL_TOKEN`, `KUBIK_BYOK_VERCEL_TEAM_ID` and `KUBIK_BYOK_VERCEL_PROJECT_ID`, forwarded as `X-Kubik-Vercel-Token`, `X-Kubik-Vercel-Team-Id` and `X-Kubik-Vercel-Project-Id`.
 - **Modal Provider:** `modal` joins the provider id union, prompts, provider tools and the default Standalone chain (before Docker). Standalone mode loads the optional `modal` peer SDK (Node 22+ or Bun) with `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET` and optional `MODAL_ENVIRONMENT`. Remote BYOK adds `KUBIK_BYOK_MODAL_TOKEN_ID`, `KUBIK_BYOK_MODAL_TOKEN_SECRET` and `KUBIK_BYOK_MODAL_ENVIRONMENT`, forwarded as the `X-Kubik-Modal-Token-Id` + `X-Kubik-Modal-Token-Secret` headers with optional `X-Kubik-Modal-Environment`.
 
 ### Changed
 
-- **Redaction:** Vercel token prefixes (`vcp_`, `vci_`, `vca_`, `vcr_`, `vck_`), Vercel credential fields and `X-Kubik-Vercel-Token`/`X-Kubik-Vercel-Team-Id`/`X-Kubik-Vercel-Project-Id` headers, plus Modal token headers, `ak-`/`as-` token pairs and `_modal_connect_token` preview values are scrubbed from tool output, Resources, progress notifications and error logs.
+- **Redaction:** Fly `fm2_` tokens (bare and behind a `FlyV1` scheme), the `spritesToken` field and `X-Kubik-Sprites-Key` header values are scrubbed from tool output, Resources, progress notifications and error logs, alongside Vercel token prefixes (`vcp_`, `vci_`, `vca_`, `vcr_`, `vck_`), Vercel credential fields and `X-Kubik-Vercel-Token`/`X-Kubik-Vercel-Team-Id`/`X-Kubik-Vercel-Project-Id` headers, plus Modal token headers, `ak-`/`as-` token pairs and `_modal_connect_token` preview values are scrubbed from tool output, Resources, progress notifications and error logs.
 
 ## 0.6.0 - 2026-12-27
 

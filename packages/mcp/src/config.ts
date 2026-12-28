@@ -62,6 +62,7 @@ const REMOTE_BYOK_ENV_FIELDS: ReadonlyArray<
   ["vercelToken", "KUBIK_BYOK_VERCEL_TOKEN", "VERCEL_TOKEN"],
   ["vercelTeamId", "KUBIK_BYOK_VERCEL_TEAM_ID", "VERCEL_TEAM_ID"],
   ["vercelProjectId", "KUBIK_BYOK_VERCEL_PROJECT_ID", "VERCEL_PROJECT_ID"],
+  ["spritesToken", "KUBIK_BYOK_SPRITES_KEY", "SPRITES_TOKEN"],
 ];
 
 /** Canonical explicit Remote BYOK environment variable names supported by `@kubik-dev/mcp`. */
@@ -190,6 +191,7 @@ function collectProviderEnv(env: McpEnvMap): ProviderEnv {
     "VERCEL_TOKEN",
     "VERCEL_TEAM_ID",
     "VERCEL_PROJECT_ID",
+    "SPRITES_TOKEN",
   ] as const) {
     const val = readTrimmed(env, key);
     if (val !== undefined) out[key] = val;
@@ -353,6 +355,7 @@ export function collectKnownSecrets(env: McpEnvMap = process.env): string[] {
     "MODAL_TOKEN_ID",
     "MODAL_TOKEN_SECRET",
     "VERCEL_TOKEN",
+    "SPRITES_TOKEN",
     "KUBIK_BYOK_DAYTONA_API_KEY",
     "KUBIK_BYOK_BL_API_KEY",
     "KUBIK_BYOK_INSTABOX_API_KEY",
@@ -361,6 +364,7 @@ export function collectKnownSecrets(env: McpEnvMap = process.env): string[] {
     "KUBIK_BYOK_MODAL_TOKEN_ID",
     "KUBIK_BYOK_MODAL_TOKEN_SECRET",
     "KUBIK_BYOK_VERCEL_TOKEN",
+    "KUBIK_BYOK_SPRITES_KEY",
   ];
   const secrets: string[] = [];
   for (const key of keys) {

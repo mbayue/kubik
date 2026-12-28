@@ -140,10 +140,11 @@ import { createLuxorAdapter, LUXOR_DESCRIPTOR } from "@kubik-dev/sdk/providers/l
 import { createDockerAdapter, DOCKER_PROVIDER_DESCRIPTOR, demuxDockerStream, parseDockerHost } from "@kubik-dev/sdk/providers/docker";
 import { createModalAdapter, MODAL_DESCRIPTOR } from "@kubik-dev/sdk/providers/modal";
 import { createVercelAdapter, VERCEL_DESCRIPTOR } from "@kubik-dev/sdk/providers/vercel";
+import { createSpritesAdapter, SPRITES_DESCRIPTOR } from "@kubik-dev/sdk/providers/sprites";
 
 assert.equal(DEFAULT_MAX_RETRIES, 2);
-assert.equal(DEFAULT_ROUTING_CHAIN.length, 8);
-assert.equal(PROVIDER_CATALOG.length, 8);
+assert.equal(DEFAULT_ROUTING_CHAIN.length, 9);
+assert.equal(PROVIDER_CATALOG.length, 9);
 assert.equal(typeof ProviderAdapterError, "function");
 assert.equal(typeof estimateRunCostUsd, "function");
 assert.equal(assertSafeSandboxPath("/tmp/ok"), "/tmp/ok");
@@ -168,6 +169,11 @@ assert.equal(typeof createVercelAdapter, "function");
 // A partial credential set is never completed from the environment.
 assert.equal(createVercelAdapter(undefined, { VERCEL_TOKEN: "vcp_cleanroom" }).configured(), false);
 assert.equal(createVercelAdapter(undefined, { VERCEL_TOKEN: "vcp_cleanroom", VERCEL_TEAM_ID: "team_cleanroom", VERCEL_PROJECT_ID: "prj_cleanroom" }).configured(), true);
+// Fly Sprites needs no optional package: plain fetch reaches it.
+assert.equal(SPRITES_DESCRIPTOR.id, "sprites");
+assert.equal(typeof createSpritesAdapter, "function");
+assert.equal(createSpritesAdapter(undefined, {}).configured(), false);
+assert.equal(createSpritesAdapter(undefined, { SPRITES_TOKEN: "sprites_cleanroom" }).configured(), true);
 assert.equal(DOCKER_PROVIDER_DESCRIPTOR.kind, "local");
 assert.equal(createDockerAdapter({}, {}).configured(), false);
 assert.equal(typeof demuxDockerStream, "function");
@@ -275,7 +281,7 @@ assert.equal(closed, 1);
 const standalone = createStandaloneClient({ env: {} });
 try {
   const standaloneProviders = await standalone.providers();
-  assert.equal(standaloneProviders.length, 8);
+  assert.equal(standaloneProviders.length, 9);
   assert.equal(standaloneProviders.every((p) => p.status === "unconfigured"), true);
   const closeSummary = await standalone.closeAll();
   assert.deepEqual(closeSummary, { closedSessions: 0, killedRuns: 0, errors: [] });
@@ -284,7 +290,7 @@ try {
 }
 
 const unified = createKubikClient({ env: {} });
-assert.equal((await unified.providers()).length, 8);
+assert.equal((await unified.providers()).length, 9);
 
 const preview = computeRoutePreview({
   providers: [],
@@ -346,6 +352,7 @@ import { createLuxorAdapter, LUXOR_DESCRIPTOR } from "@kubik-dev/sdk/providers/l
 import { createDockerAdapter, DOCKER_PROVIDER_DESCRIPTOR, demuxDockerStream, parseDockerHost } from "@kubik-dev/sdk/providers/docker";
 import { createModalAdapter, MODAL_DESCRIPTOR } from "@kubik-dev/sdk/providers/modal";
 import { createVercelAdapter, VERCEL_DESCRIPTOR } from "@kubik-dev/sdk/providers/vercel";
+import { createSpritesAdapter, SPRITES_DESCRIPTOR } from "@kubik-dev/sdk/providers/sprites";
 
 export async function verifyConsumerTypes(): Promise<CloseAllResult> {
   const events: KubikRetryEvent[] = [];
@@ -396,6 +403,7 @@ export async function verifyConsumerTypes(): Promise<CloseAllResult> {
     DOCKER_PROVIDER_DESCRIPTOR,
     MODAL_DESCRIPTOR,
     VERCEL_DESCRIPTOR,
+    SPRITES_DESCRIPTOR,
   ];
   void [
     descriptors,
@@ -412,6 +420,7 @@ export async function verifyConsumerTypes(): Promise<CloseAllResult> {
     createDockerAdapter(),
     createModalAdapter(),
     createVercelAdapter(),
+    createSpritesAdapter(),
     demuxDockerStream,
     parseDockerHost,
   ];

@@ -153,7 +153,7 @@ export function getSecurityDocPage(): DocPage {
             items: [
               {
                 label: "Sentry BYOK & ownerSecret scrubbing",
-                text: "Frontend beforeSend/beforeBreadcrumb (src/lib/sentry.ts) and Convex server Envelopes (convex/providers/sentry.ts) strip kbk_*, dtn_*, bl_*, ibk_*, bxd_*, lx_*, tk_*, vcp_*, vci_*, vca_*, vcr_*, vck_*, Modal ak-*/as- token pairs, Vercel BYOK headers, Authorization: Bearer headers, BYOK keys, and ownerSecret values while preserving safe metadata tags.",
+                text: "Frontend beforeSend/beforeBreadcrumb (src/lib/sentry.ts) and Convex server Envelopes (convex/providers/sentry.ts) strip kbk_*, dtn_*, bl_*, ibk_*, bxd_*, lx_*, tk_*, vcp_*, vci_*, vca_*, vcr_*, vck_*, fm2_* Fly tokens and FlyV1 headers, Modal ak-*/as- token pairs, Vercel and Fly.io Sprites BYOK headers, Authorization: Bearer headers, BYOK keys, and ownerSecret values while preserving safe metadata tags.",
               },
               {
                 label: "Session env & secrets zero-persistence",
@@ -242,6 +242,12 @@ export function getSecurityDocPage(): DocPage {
                 "Convex env",
                 "Optional",
                 "Shared server credentials for Vercel Sandbox (all three required together); per-request BYOK uses X-Kubik-Vercel-Token + X-Kubik-Vercel-Team-Id + X-Kubik-Vercel-Project-Id",
+              ],
+              [
+                "SPRITES_TOKEN",
+                "Convex env",
+                "Optional",
+                "Shared server credential for Fly.io Sprites (plain fetch REST adapter, no Provider SDK); per-request BYOK uses X-Kubik-Sprites-Key",
               ],
               [
                 "KUBIK_DOCKER_ENABLED",

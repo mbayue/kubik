@@ -8,6 +8,7 @@ export const providerIdValidator = v.union(
   v.literal("luxor"),
   v.literal("modal"),
   v.literal("vercel"),
+  v.literal("sprites"),
   v.literal("docker"),
 );
 
@@ -194,6 +195,7 @@ export const providerCredentialsArgValidator = v.object({
   vercelToken: v.optional(v.string()),
   vercelTeamId: v.optional(v.string()),
   vercelProjectId: v.optional(v.string()),
+  spritesToken: v.optional(v.string()),
   byokOnly: v.optional(v.boolean()),
 });
 

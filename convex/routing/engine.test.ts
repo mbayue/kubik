@@ -124,6 +124,17 @@ function makeProvider(
       inCooldown: false,
       cooldownUntil: null,
     },
+    sprites: {
+      providerId: "sprites",
+      name: "Fly.io Sprites",
+      kind: "real",
+      status: "healthy",
+      hourlyUsd: 0.08225,
+      medianBootMs: 3300,
+      medianExecMs: 500,
+      inCooldown: false,
+      cooldownUntil: null,
+    },
   };
 
   return {

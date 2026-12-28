@@ -302,6 +302,7 @@ function toProviderCredentials(
     vercelToken: input.vercelToken?.trim() || undefined,
     vercelTeamId: input.vercelTeamId?.trim() || undefined,
     vercelProjectId: input.vercelProjectId?.trim() || undefined,
+    spritesToken: input.spritesToken?.trim() || undefined,
     byokOnly: input.byokOnly ?? true,
   };
 }

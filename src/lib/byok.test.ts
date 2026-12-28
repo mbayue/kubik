@@ -19,6 +19,7 @@ describe("BYOK_FIELDS", () => {
       "modalEnvironment",
       "modalTokenId",
       "modalTokenSecret",
+      "spritesToken",
       "vercelProjectId",
       "vercelTeamId",
       "vercelToken",
@@ -79,6 +80,15 @@ describe("Vercel BYOK", () => {
     };
     expect(writeSessionByok(creds)).toEqual({ luxorApiKey: "luxor-key" });
     expect(getActiveByokProviders(creds)).toEqual(["luxor"]);
+  });
+});
+
+describe("Sprites BYOK", () => {
+  it("stores the trimmed token and unlocks Sprites with it alone", () => {
+    const creds = { spritesToken: " sprites-token " };
+    expect(writeSessionByok(creds)).toEqual({ spritesToken: "sprites-token" });
+    expect(getActiveByokProviders(creds)).toEqual(["sprites"]);
+    expect(getActiveByokProviders({ spritesToken: "  " })).toEqual([]);
   });
 });
 

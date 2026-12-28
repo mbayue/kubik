@@ -104,7 +104,8 @@ export type ProviderId =
   | "luxor"
   | "docker"
   | "modal"
-  | "vercel";
+  | "vercel"
+  | "sprites";
 
 /** Supported workspace routing strategies. */
 export type RoutingStrategy = "fastest" | "cheapest" | "failover_chain";

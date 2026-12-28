@@ -62,6 +62,7 @@ export interface SessionByokCredentials {
   vercelToken?: string;
   vercelTeamId?: string;
   vercelProjectId?: string;
+  spritesToken?: string;
 }
 
 /** Persistent session record returned by `/v1/sessions` endpoints. */

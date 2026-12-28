@@ -46,6 +46,41 @@ describe("Backend redacted Sentry reporter", () => {
     ).toBe("saw [REDACTED] and [REDACTED]");
   });
 
+  it("scrubs Fly tokens, the Sprites credential field, and its BYOK header", () => {
+    // The field value has no known prefix, so only the field rule can catch it.
+    expect(redactBackendText('{"spritesToken":"plain-secret-99"}')).toBe(
+      '{"spritesToken":"[REDACTED]"}',
+    );
+    expect(redactBackendText("saw fm2_abcdefghij0123456789+/= here")).toBe(
+      "saw [REDACTED] here",
+    );
+    expect(
+      redactBackendText(
+        "FlyV1 opaque-macaroon X-Kubik-Sprites-Key: plain-header-99",
+      ),
+    ).toBe("FlyV1 [REDACTED] X-Kubik-Sprites-Key: [REDACTED]");
+    expect(
+      redactBackendText("saw caller-sprites-token", {
+        spritesToken: "caller-sprites-token",
+      }),
+    ).toBe("saw [REDACTED]");
+  });
+
+  it("redacts the shared SPRITES_TOKEN by exact value", () => {
+    const original = mutableEnv.SPRITES_TOKEN;
+    mutableEnv.SPRITES_TOKEN = "shared-sprites-fake-0123456789";
+    try {
+      expect(collectServerSecrets()).toContain(
+        "shared-sprites-fake-0123456789",
+      );
+      expect(redactBackendText("saw shared-sprites-fake-0123456789")).toBe(
+        "saw [REDACTED]",
+      );
+    } finally {
+      mutableEnv.SPRITES_TOKEN = original;
+    }
+  });
+
   it("parses standard and path-prefixed Sentry DSNs and rejects invalid input", () => {
     expect(
       parseSentryDsn("https://abc123@o100.ingest.us.sentry.io/42"),

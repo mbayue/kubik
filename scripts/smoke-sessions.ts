@@ -51,6 +51,7 @@ async function main() {
         vercelToken: process.env.VERCEL_TOKEN,
         vercelTeamId: process.env.VERCEL_TEAM_ID,
         vercelProjectId: process.env.VERCEL_PROJECT_ID,
+        spritesToken: process.env.SPRITES_TOKEN,
       },
     }),
   );

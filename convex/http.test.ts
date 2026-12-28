@@ -64,11 +64,11 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
       return (await response.json()).providers;
     };
     const hosted = await fleet();
-    expect(hosted).toHaveLength(7);
+    expect(hosted).toHaveLength(8);
     expect(hosted.every((p: { kind: string }) => p.kind === "real")).toBe(true);
     vi.stubEnv("KUBIK_DOCKER_ENABLED", "1");
     const local = await fleet();
-    expect(local).toHaveLength(8);
+    expect(local).toHaveLength(9);
     expect(local).toContainEqual(
       expect.objectContaining({
         providerId: "docker",
@@ -117,7 +117,7 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     });
     expect(okResp.status).toBe(200);
     const okBody = await okResp.json();
-    expect(okBody.providers).toHaveLength(7);
+    expect(okBody.providers).toHaveLength(8);
     const daytonaProvider = okBody.providers.find(
       (item: { providerId: string }) => item.providerId === "daytona",
     );
@@ -644,6 +644,55 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     );
   });
 
+  it("routes a Session to Fly Sprites with the single BYOK header", async () => {
+    const onCreateCreds = vi.fn();
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        mockOptions: {
+          sprites: {
+            configured: (creds) => Boolean(creds?.spritesToken),
+            onCreateCreds,
+          },
+        },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(api.apiKeys.createApiKey, {
+      name: "sprites-byok-client",
+      ownerSecret: TEST_OWNER_SECRET,
+    });
+
+    const options = await t.fetch("/v1/sessions", { method: "OPTIONS" });
+    expect(
+      options.headers.get("Access-Control-Allow-Headers")?.split(", "),
+    ).toContain("X-Kubik-Sprites-Key");
+
+    const res = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${rawKey}`,
+        "Content-Type": "application/json",
+        "X-Kubik-Sprites-Key": " plain-sprites-token-99 ",
+      },
+      body: JSON.stringify({ provider: "sprites", ttlSeconds: 300 }),
+    });
+    expect(res.status).toBe(201);
+    const body = await res.json();
+    expect(body.session).toMatchObject({
+      isByok: true,
+      selectedProvider: "sprites",
+      status: "ready",
+    });
+    expect(onCreateCreds).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        spritesToken: "plain-sprites-token-99",
+        byokOnly: true,
+      }),
+    );
+    expect(JSON.stringify(body)).not.toContain("plain-sprites-token-99");
+  });
+
   it("rejects incomplete Vercel BYOK with 400 before using any Provider credentials", async () => {
     const onCreateCreds = vi.fn();
     setProviderRegistryForTests(
@@ -718,6 +767,10 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
       /raw-preview-token/,
     ],
     ['{"vercelToken":"vercel-plain-token-99"}', /vercel-plain-token-99/],
+    ['{"spritesToken":"plain-secret-99"}', /plain-secret-99/],
+    ["fm2_abcdefghij0123456789+/=", /abcdefghij0123456789/],
+    ["FlyV1 opaque-fly-macaroon-99", /opaque-fly-macaroon-99/],
+    ["X-Kubik-Sprites-Key: plain-header-99", /plain-header-99/],
     [
       "X-Kubik-Vercel-Token: vcp_shorttok0123456789abcd",
       /shorttok0123456789abcd/,

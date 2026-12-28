@@ -48,6 +48,7 @@ describe("Provider catalog check", () => {
       luxor: { vcpu: 1, memoryGb: 1, hourlyUsd: 0.0666 },
       modal: { vcpu: 1, memoryGb: 1, hourlyUsd: 0.1659 },
       vercel: { vcpu: 1, memoryGb: 2, hourlyUsd: 0.1704 },
+      sprites: { vcpu: 1, memoryGb: 2, hourlyUsd: 0.08225 },
     });
     for (const provider of PROVIDER_CATALOG) {
       expect(provider.defaultSize).toEqual({
@@ -73,6 +74,7 @@ describe("Provider catalog check", () => {
       docker: "oci",
       modal: "oci",
       vercel: "provider-template",
+      sprites: "oci",
     });
     for (const provider of PROVIDER_CATALOG) {
       expect(provider.capabilities as string[]).not.toContain("custom-image");
@@ -90,6 +92,7 @@ describe("Provider catalog check", () => {
       modal: ["small", "medium", "large", "xlarge"],
       // Hobby rejects 8 vCPUs, so the probe has only measured up to `large`.
       vercel: ["small", "medium", "large"],
+      sprites: ["small", "medium", "large", "xlarge"],
     };
     for (const provider of PROVIDER_CATALOG) {
       expect(Object.keys(provider.sizeTable.sizes)).toEqual(

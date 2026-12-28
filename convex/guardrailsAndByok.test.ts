@@ -39,6 +39,7 @@ import {
   type ResolvedLuxorCredentials,
 } from "./providers/luxor";
 import { createModalAdapter } from "./providers/modal";
+import { createSpritesAdapter } from "./providers/sprites";
 import { createVercelAdapter } from "./providers/vercel";
 import {
   PROVIDER_CATALOG,
@@ -880,6 +881,83 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
         "VERCEL_TOKEN, VERCEL_TEAM_ID and VERCEL_PROJECT_ID are not all configured",
     });
     expect(factory).not.toHaveBeenCalled();
+  });
+
+  it("treats Fly Sprites as a real Provider and runs on the caller's token alone", async () => {
+    const onCreateCreds = vi.fn();
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["sprites"],
+        mockOptions: { sprites: { onCreateCreds } },
+      }),
+    );
+    expect(isRealProvider("sprites")).toBe(true);
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const ownerSecret = "sprites-run-byok-owner";
+
+    const runId = await t.action(api.byok.executeRunWithByok, {
+      command: "printf hello",
+      runtime: "bash",
+      providerId: "sprites",
+      ownerSecret,
+      credentials: { spritesToken: " caller-sprites-token " },
+    });
+    const detail = await t.query(api.runs.getRunDetail, {
+      runId,
+      ownerSecret,
+    });
+    expect(detail?.run).toMatchObject({
+      selectedProvider: "sprites",
+      status: "succeeded",
+    });
+    expect(onCreateCreds).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        spritesToken: "caller-sprites-token",
+        byokOnly: true,
+      }),
+    );
+    expect(JSON.stringify(detail)).not.toContain("caller-sprites-token");
+  });
+
+  it("refuses to boot a BYOK-only Sprites Session with the deployment token", async () => {
+    vi.stubEnv("SPRITES_TOKEN", "deployment-sprites-token");
+    const fetchImpl = vi.fn(async (): Promise<Response> => {
+      throw new Error("Unexpected Sprites request");
+    });
+    const sprites = createSpritesAdapter(fetchImpl);
+    expect(sprites.configured()).toBe(true);
+    setProviderRegistryForTests(
+      createMockProviderRegistry({ adapters: { sprites } }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const plan = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      {
+        source: "sdk",
+        providerId: "sprites",
+        ttlSeconds: 300,
+        isByok: true,
+        byokProviders: ["sprites"],
+        demoOnly: false,
+      },
+    );
+    await expect(
+      t.action(internal.sessionRunner.bootSession, {
+        sessionId: plan.sessionId,
+        candidateProviders: plan.candidateProviders,
+        quickFallbackMs: plan.quickFallbackMs,
+        ttlSeconds: plan.ttlSeconds,
+        maxTtlSeconds: 3600,
+        credentials: { byokOnly: true },
+      }),
+    ).resolves.toMatchObject({
+      status: "failed",
+      failureClass: "setup",
+      errorMessage: "SPRITES_TOKEN is not configured",
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it("refuses to boot a BYOK-only Modal Session with deployment tokens", async () => {

@@ -16,7 +16,7 @@ export function getProvidersDocPage(): DocPage {
         blocks: [
           {
             kind: "paragraph",
-            text: "Hosted Kubik offers Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal and Vercel Sandbox (kind real). Standalone clients and self-hosted Convex deployments can also enable Docker (kind local).",
+            text: "Hosted Kubik offers Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox and Fly.io Sprites (kind real). Standalone clients and self-hosted Convex deployments can also enable Docker (kind local).",
           },
           {
             kind: "table",
@@ -80,6 +80,13 @@ export function getProvidersDocPage(): DocPage {
                 "ports, background",
               ],
               [
+                "sprites",
+                "Sprites 2 REST API (fetch)",
+                "small to xlarge",
+                "$0.08225/hr (active-cpu)",
+                "ports, background",
+              ],
+              [
                 "docker",
                 "Docker Engine API",
                 "small to xlarge",
@@ -94,7 +101,7 @@ export function getProvidersDocPage(): DocPage {
           },
           {
             kind: "paragraph",
-            text: "imageKind says how a Provider boots images. Daytona, Boxd, Modal and opt-in Docker have imageKind oci and can boot Custom Image Sessions from pinned public images. Blaxel, InstaBox, Luxor and Vercel Sandbox are provider-template: they use Provider-managed templates and are skipped for Custom Images. Blaxel cannot run a generic public image without a template built from its sandbox base image. Vercel Sandbox boots exclusively from Vercel Container Registry images (defaulting to the Ubuntu 26.04 universal image with Node 24, Python 3.14 and bash), not arbitrary public OCI registries. Modal pulls any public OCI reference with modal.images.fromRegistry and always runs containers as root (uid 0). A Custom Image Session routes only to oci Providers, combined with any size filter, and returns 422 image_unsupported when none is available.",
+            text: "imageKind says how a Provider boots images. Daytona, Boxd, Modal, Fly.io Sprites and opt-in Docker have imageKind oci and can boot Custom Image Sessions from pinned public images. Blaxel, InstaBox, Luxor and Vercel Sandbox are provider-template: they use Provider-managed templates and are skipped for Custom Images. Blaxel cannot run a generic public image without a template built from its sandbox base image. Vercel Sandbox boots exclusively from Vercel Container Registry images (defaulting to the Ubuntu 26.04 universal image with Node 24, Python 3.14 and bash), not arbitrary public OCI registries. Modal pulls any public OCI reference with modal.images.fromRegistry and always runs containers as root (uid 0). Fly.io Sprites passes the reference as config.image_url for linux/amd64 and refuses a latest tag or an unpinned reference. A Custom Image Session routes only to oci Providers, combined with any size filter, and returns 422 image_unsupported when none is available.",
           },
           {
             kind: "paragraph",
@@ -103,6 +110,10 @@ export function getProvidersDocPage(): DocPage {
           {
             kind: "paragraph",
             text: "Vercel Sandboxes run in iad1 with a fixed 2 GB RAM per vCPU ratio across small to large (default 1 vCPU / 2 GB at $0.1704/hr, small 1/2 at $0.1704/hr, medium 2/4 at $0.3408/hr, large 4/8 at $0.6816/hr; xlarge is omitted because Hobby caps sandboxes at 4 vCPU). Billing uses active-cpu ($0.128/vCPU-hr plus $0.0212/GB-hr provisioned memory in 1-minute minimum increments). Hobby includes 5 active CPU hours/month and caps session TTL at 45 minutes; requests for a longer Session fail over cleanly to the next eligible Provider. In Standalone mode, @vercel/sandbox@5.4.1 requires Node 22.19+ and does not run under Bun's undici shim (Dispatcher1Wrapper); Convex Node actions run Node 24.",
+          },
+          {
+            kind: "paragraph",
+            text: "Fly.io Sprites (Sprites 2, API version 2026-12-01) run in iad with a fixed 2 GB RAM per vCPU ratio across all four Sandbox Sizes (default entry and small 1/2 at $0.08225/hr, medium 2/4 at $0.1645/hr, large 4/8 at $0.329/hr, xlarge 8/16 at $0.658/hr). Billing uses active-cpu ($0.0385/vCPU-hr for CPU time used plus $0.021875/GB-hr for the memory the VM holds, billed per second with no minimum), so each listed price is the full-use worst case. Every Sprite is created with ephemeral_disk: true and deleted on every teardown path (a Sprite that still exists bills stored data), and the API caps one foreground command at 600 seconds. The adapter calls the REST API with plain fetch: Standalone mode needs no extra package on Node 20+, Bun or Convex, and nothing is added to externalPackages.",
           },
           {
             kind: "paragraph",
@@ -224,6 +235,11 @@ export function getProvidersDocPage(): DocPage {
                 "vercel",
                 "Project ID (prj_...); all three Vercel headers required together",
               ],
+              [
+                "X-Kubik-Sprites-Key",
+                "sprites",
+                "Single Fly.io Sprites organization token (fm2_...)",
+              ],
             ],
           },
         ],
@@ -262,6 +278,10 @@ export function getProvidersDocPage(): DocPage {
               {
                 label: "Vercel Sandbox",
                 text: "Uses @vercel/sandbox@5.4.1 with a strict 3-field credential set (VERCEL_TOKEN, VERCEL_TEAM_ID and VERCEL_PROJECT_ID) pinned to api.vercel.com and region iad1; any partial set is treated as unconfigured so missing fields never fall back to operator env vars or CLI logins. Sandboxes boot the Ubuntu 26.04 universal image (Node 24, Python 3.14, bash) with persistent: false so zero snapshots are left behind, and teardown calls stop() instead of delete() so getUsageByRef can read active-cpu meters (exact: false). Supports native renewTtl via extendTimeout and background detached commands. Requires Node 22.19+ in Standalone mode (does not load under Bun's undici shim). Per-request BYOK requires X-Kubik-Vercel-Token, X-Kubik-Vercel-Team-Id and X-Kubik-Vercel-Project-Id together.",
+              },
+              {
+                label: "Fly.io Sprites",
+                text: "Calls the Sprites 2 REST API (Sprites-Api-Version: 2026-12-01) with plain fetch pinned to api.sprites.dev, so there is no Provider SDK or optional peer package and nothing is added to externalPackages; the same adapter runs on Node 20+, Bun and in Convex Node actions. One token (SPRITES_TOKEN) is the whole credential. Every Sprite is created with its max_cpus and max_ram_gb pinned, an ephemeral disk and an idle timeout matched to its lifetime, then deleted on every teardown path. renewTtl is native: it takes a keep-awake lease of up to one hour, never shortening an active one, and returns providerRenewed: true for a TTL of up to one hour and false with a note above that. getUsageByRef reads the settled per-Sprite usage report and prices it at list rates, so it returns exact: false and null until the report is final. Per-request BYOK uses X-Kubik-Sprites-Key.",
               },
             ],
           },
@@ -305,6 +325,10 @@ export function getProvidersDocPage(): DocPage {
               {
                 label: "Vercel Sandbox",
                 text: "Preview URLs are dynamic public HTTPS links (*.vercel.run) registered on demand via sandbox.update({ ports }) without recreating the sandbox (up to 15 ports at once). Auto and public access both return them with expiresAt: null; explicit signed access returns 422 preview_unsupported.",
+              },
+              {
+                label: "Fly.io Sprites",
+                text: "Preview URLs are public HTTPS links (*.sprites.app). Auto and public access register the port as a service on the running Sprite, without recreating it (up to 31 preview ports), and return the link with expiresAt: null. Explicit signed access returns 422 preview_unsupported.",
               },
               {
                 label: "Docker",

@@ -64,8 +64,9 @@ export function throwIfPreviewAborted(signal?: AbortSignal): void {
 export function redactPreviewErrorText(text: string): string {
   return text
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
+    .replace(/FlyV1\s+\S+/gi, "FlyV1 [REDACTED]")
     .replace(
-      /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,}|(?:ak|as)-[A-Za-z0-9]{16,}|(?:vcp|vci|vca|vcr|vck)_[A-Za-z0-9_-]{20,})/g,
+      /(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\b)[A-Za-z0-9._-]{3,}|(?:lx|tk)_[A-Za-z0-9]{20,}|(?:ak|as)-[A-Za-z0-9]{16,}|(?:vcp|vci|vca|vcr|vck)_[A-Za-z0-9_-]{20,}|fm2_[A-Za-z0-9+\u002f=_-]{20,})/g,
       "[REDACTED]",
     )
     .replace(
@@ -77,11 +78,15 @@ export function redactPreviewErrorText(text: string): string {
       "$1[REDACTED]",
     )
     .replace(
+      /((?:x-kubik-sprites-key)\s*[:=]\s*)([^\s,;"'}]+)/gi,
+      "$1[REDACTED]",
+    )
+    .replace(
       /((?:bl_preview_token|_modal_connect_token|_token)=)([^&#\s"']+)/gi,
       "$1[REDACTED]",
     )
     .replace(
-      /("(?:modalTokenId|modalTokenSecret|vercelToken|vercelTeamId|vercelProjectId|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret|x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
+      /("(?:spritesToken|modalTokenId|modalTokenSecret|vercelToken|vercelTeamId|vercelProjectId|bl_preview_token|_modal_connect_token|_token|x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret|x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id|x-kubik-sprites-key)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi,
       "$1[REDACTED]$3",
     )
     .replace(
@@ -257,6 +262,8 @@ export interface ProviderCredentials {
   vercelToken?: string;
   vercelTeamId?: string;
   vercelProjectId?: string;
+  /** Fly.io Sprites needs one organization token. */
+  spritesToken?: string;
   /** Internal operator settings. Never accepted as HTTP BYOK headers. */
   dockerEnabled?: boolean;
   dockerHost?: string;

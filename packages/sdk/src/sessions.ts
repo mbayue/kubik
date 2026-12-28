@@ -64,6 +64,7 @@ const BYOK_HEADERS: ReadonlyArray<
   ["vercelToken", "X-Kubik-Vercel-Token"],
   ["vercelTeamId", "X-Kubik-Vercel-Team-Id"],
   ["vercelProjectId", "X-Kubik-Vercel-Project-Id"],
+  ["spritesToken", "X-Kubik-Sprites-Key"],
 ];
 
 export function buildByokHeaders(

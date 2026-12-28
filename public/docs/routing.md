@@ -19,7 +19,7 @@ Docker comes last in the default chain and is eligible only after opt-in. At $0 
 | --- | --- | --- |
 | fastest | Lowest expected total duration (medianBootMs + medianExecMs) | Tries fastest configured non-cooldown provider that fits the requested Sandbox Size first; falls back across remaining fitting candidates on infra errors. |
 | cheapest | Lowest estimated hourlyUsd at the requested Sandbox Size for expected duration | 10% price tie-breaker (PRICE_TIE_RATIO = 0.1): candidates within 10% of minimum cost sort by lower total latency. |
-| failover_chain | Explicit ordered chain (default: daytona, blaxel, instabox, boxd, luxor, modal, vercel, docker) | Boots the first candidate that fits the requested Sandbox Size with a quickFallbackMs timer (clamped 1500ms to 30000ms, default 2000ms). Late creates abort and clean up. |
+| failover_chain | Explicit ordered chain (default: daytona, blaxel, instabox, boxd, luxor, modal, vercel, sprites, docker) | Boots the first candidate that fits the requested Sandbox Size with a quickFallbackMs timer (clamped 1500ms to 30000ms, default 2000ms). Late creates abort and clean up. |
 
 ## Sandbox Sizes & routing
 

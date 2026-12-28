@@ -105,6 +105,35 @@ describe("cli redaction parity", () => {
     });
   });
 
+  it("redacts Fly Sprites token prefixes, prefix-less credential fields and BYOK headers", () => {
+    const macaroon = `fm2_${"A".repeat(12)}+/${"b".repeat(12)}=${"c".repeat(3)}`;
+    expect(redactSensitiveText(`bare ${macaroon}`)).toBe("bare [REDACTED]");
+    expect(redactSensitiveText(`FlyV1 ${macaroon}`)).toBe("FlyV1 [REDACTED]");
+    expect(redactSensitiveText("fm2_short fm2_abcdefghijklmnopqrs fm2_")).toBe(
+      "fm2_short fm2_abcdefghijklmnopqrs fm2_",
+    );
+    expect(
+      redactSensitiveText(
+        'X-Kubik-Sprites-Key: plain-header x-kubik-sprites-key=plain-query {"spritesToken":"raw-secret"}',
+      ),
+    ).toBe(
+      'X-Kubik-Sprites-Key: [REDACTED] x-kubik-sprites-key=[REDACTED] {"spritesToken":"[REDACTED]"}',
+    );
+    expect(
+      redactDeep({
+        spritesToken: "plain_token",
+        "x-kubik-sprites-key": "plain_header",
+        "X-Kubik-Sprites-Key": "plain_header_token",
+        safe: "visible",
+      }),
+    ).toEqual({
+      spritesToken: "[REDACTED]",
+      "x-kubik-sprites-key": "[REDACTED]",
+      "X-Kubik-Sprites-Key": "[REDACTED]",
+      safe: "visible",
+    });
+  });
+
   it("redacts extraSecrets (length >= 4), ignores short ones, and replaces longest matches first", () => {
     const scrubbed = redactSensitiveText("prefix-abc123-suffix abc abcd", [
       "abc",

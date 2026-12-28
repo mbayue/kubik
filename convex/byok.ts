@@ -42,6 +42,7 @@ export const executeRunWithByok = action({
       vercelToken: v.optional(v.string()),
       vercelTeamId: v.optional(v.string()),
       vercelProjectId: v.optional(v.string()),
+      spritesToken: v.optional(v.string()),
     }),
   },
   returns: v.id("runs"),
@@ -62,6 +63,7 @@ export const executeRunWithByok = action({
       vercelToken: args.credentials.vercelToken?.trim() || undefined,
       vercelTeamId: args.credentials.vercelTeamId?.trim() || undefined,
       vercelProjectId: args.credentials.vercelProjectId?.trim() || undefined,
+      spritesToken: args.credentials.spritesToken?.trim() || undefined,
       byokOnly: true,
     };
 
@@ -90,6 +92,9 @@ export const executeRunWithByok = action({
       credentials.vercelProjectId
     ) {
       byokProviders.push("vercel");
+    }
+    if (credentials.spritesToken) {
+      byokProviders.push("sprites");
     }
 
     if (byokProviders.length === 0) {

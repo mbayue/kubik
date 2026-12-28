@@ -273,6 +273,7 @@ const REAL_BYOK_PROVIDERS: ReadonlySet<string> = new Set<ByokProviderId>([
   "luxor",
   "modal",
   "vercel",
+  "sprites",
 ]);
 
 function isByokProviderId(

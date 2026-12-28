@@ -108,6 +108,7 @@ const BYOK_HEADER_MAP: ReadonlyArray<
   ["vercelToken", "X-Kubik-Vercel-Token", true],
   ["vercelTeamId", "X-Kubik-Vercel-Team-Id", false],
   ["vercelProjectId", "X-Kubik-Vercel-Project-Id", false],
+  ["spritesToken", "X-Kubik-Sprites-Key", true],
 ];
 
 function extractCallerByok(req: Request): {

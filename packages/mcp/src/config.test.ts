@@ -367,6 +367,74 @@ describe("kubik-mcp config & redaction", () => {
     });
   });
 
+  it("parses sprites in KUBIK_ROUTING_CHAIN and resolves Sprites Standalone and Remote BYOK config", () => {
+    const spritesChain = resolveMcpConfig({
+      KUBIK_MODE: "standalone",
+      KUBIK_ROUTING_CHAIN: "sprites,daytona",
+    });
+    expect(spritesChain.standalonePolicy).toEqual({
+      chain: ["sprites", "daytona"],
+    });
+
+    const spritesEnv = { SPRITES_TOKEN: "standalone-sprites-token" };
+    const standalone = resolveMcpConfig(spritesEnv);
+    expect(standalone.mode).toBe("standalone");
+    expect(standalone.providerEnv).toEqual(spritesEnv);
+    expect(standalone.knownSecrets).toEqual(["standalone-sprites-token"]);
+
+    const remoteByok = resolveMcpConfig({
+      KUBIK_API_KEY: "kbk_demo_sprites",
+      KUBIK_BYOK_SPRITES_KEY: "fm2_remoteSpritesTokenValue1",
+    });
+    expect(remoteByok.remoteByok).toEqual({
+      spritesToken: "fm2_remoteSpritesTokenValue1",
+    });
+    expect(remoteByok.knownSecrets).toContain("fm2_remoteSpritesTokenValue1");
+
+    const remoteAmbient = resolveMcpConfig({
+      KUBIK_API_KEY: "kbk_demo_sprites_ambient",
+      KUBIK_REMOTE_BYOK: "true",
+      ...spritesEnv,
+    });
+    expect(remoteAmbient.remoteByok).toEqual({
+      spritesToken: "standalone-sprites-token",
+    });
+    expect(remoteAmbient.knownSecrets).toContain("standalone-sprites-token");
+    expect(
+      resolveMcpConfig({ KUBIK_API_KEY: "kbk_no_opt_in", ...spritesEnv })
+        .remoteByok,
+    ).toBeUndefined();
+  });
+
+  it("redacts Fly Sprites token prefixes, prefix-less credential fields and BYOK headers", () => {
+    const macaroon = `fm2_${"A".repeat(12)}+/${"b".repeat(12)}=${"c".repeat(3)}`;
+    expect(redactSensitiveText(`bare ${macaroon}`)).toBe("bare [REDACTED]");
+    expect(redactSensitiveText(`FlyV1 ${macaroon}`)).toBe("FlyV1 [REDACTED]");
+    expect(redactSensitiveText("fm2_short fm2_abcdefghijklmnopqrs fm2_")).toBe(
+      "fm2_short fm2_abcdefghijklmnopqrs fm2_",
+    );
+    expect(
+      redactSensitiveText(
+        'X-Kubik-Sprites-Key: plain-header x-kubik-sprites-key=plain-query {"spritesToken":"raw-secret"}',
+      ),
+    ).toBe(
+      'X-Kubik-Sprites-Key: [REDACTED] x-kubik-sprites-key=[REDACTED] {"spritesToken":"[REDACTED]"}',
+    );
+    expect(
+      redactDeep({
+        spritesToken: "plain_token",
+        "x-kubik-sprites-key": "plain_header",
+        "X-Kubik-Sprites-Key": "plain_header_token",
+        safe: "visible",
+      }),
+    ).toEqual({
+      spritesToken: "[REDACTED]",
+      "x-kubik-sprites-key": "[REDACTED]",
+      "X-Kubik-Sprites-Key": "[REDACTED]",
+      safe: "visible",
+    });
+  });
+
   it("isolates ambient provider keys from Remote BYOK unless KUBIK_REMOTE_BYOK=true or KUBIK_BYOK_* is set", () => {
     const remoteAmbientIgnored = resolveMcpConfig({
       KUBIK_API_KEY: "kbk_op_1",

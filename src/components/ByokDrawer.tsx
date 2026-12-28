@@ -17,6 +17,7 @@ const BYOK_PROVIDER_LABELS: Record<ByokProviderId, string> = {
   luxor: "Luxor (BYOK)",
   modal: "Modal (BYOK)",
   vercel: "Vercel (BYOK)",
+  sprites: "Fly.io Sprites (BYOK)",
 };
 
 export interface ByokDrawerProps {
@@ -42,6 +43,7 @@ function ByokDrawerPanel({
   const luxorKeyId = useId();
   const modalFieldId = useId();
   const vercelFieldId = useId();
+  const spritesKeyId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const firstInputRef = useRef<HTMLInputElement | null>(null);
   const discardPromptId = useId();
@@ -81,6 +83,9 @@ function ByokDrawerPanel({
   );
   const [vercelProjectId, setVercelProjectId] = useState(
     credentials.vercelProjectId ?? "",
+  );
+  const [spritesToken, setSpritesToken] = useState(
+    credentials.spritesToken ?? "",
   );
   const clearConfirm = useConfirmWindow<"clear">({
     resetMs: 5000,
@@ -174,6 +179,7 @@ function ByokDrawerPanel({
     vercelToken: vercelToken.trim() || undefined,
     vercelTeamId: vercelTeamId.trim() || undefined,
     vercelProjectId: vercelProjectId.trim() || undefined,
+    spritesToken: spritesToken.trim() || undefined,
   };
   const draftActive = getActiveByokProviders(draftCreds);
   const draftDirty = isByokDraftDirty(draftCreds, credentials);
@@ -281,6 +287,7 @@ function ByokDrawerPanel({
     setVercelToken("");
     setVercelTeamId("");
     setVercelProjectId("");
+    setSpritesToken("");
     clearConfirm.cancel();
     onClear();
   }
@@ -735,6 +742,31 @@ function ByokDrawerPanel({
                     ? "Enter VERCEL_TOKEN, VERCEL_TEAM_ID and VERCEL_PROJECT_ID together to use Vercel BYOK."
                     : ""}
                 </p>
+              </div>
+
+              <div className="flex flex-col gap-1.5 border-t border-[var(--core-line)] pt-4">
+                <label
+                  htmlFor={spritesKeyId}
+                  className="flex items-center justify-between text-xs font-medium text-[var(--core-fg)]"
+                >
+                  <span>Fly.io Sprites token</span>
+                  <span className="font-mono text-[var(--core-mute)]">
+                    SPRITES_TOKEN
+                  </span>
+                </label>
+                <Input
+                  id={spritesKeyId}
+                  name="spritesToken"
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={spritesToken}
+                  onChange={(event) => {
+                    updateField(setSpritesToken, event.target.value);
+                  }}
+                  placeholder="Sprites API token…"
+                  className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
+                />
               </div>
             </div>
           </div>

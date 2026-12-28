@@ -86,6 +86,7 @@ describe("Race lanes by size", () => {
       "luxor",
       "modal",
       "vercel",
+      "sprites",
     ] as const) {
       expect(raceLaneSizeBlockReason(id, undefined)).toBeNull();
     }
@@ -101,6 +102,7 @@ describe("Race lanes by size", () => {
     // Hobby caps Vercel at 4 vCPUs, so xlarge stays unsupported there.
     expect(raceLaneSizeBlockReason("vercel", "xlarge")).toBe("no xlarge size");
     expect(raceLaneSizeBlockReason("vercel", "large")).toBeNull();
+    expect(raceLaneSizeBlockReason("sprites", "xlarge")).toBeNull();
   });
 });
 
@@ -112,6 +114,7 @@ describe("Provider size ranges", () => {
     expect(formatProviderSizeRange("blaxel")).toBe("Sizes: small to medium");
     expect(formatProviderSizeRange("instabox")).toBe("Sizes: small to large");
     expect(formatProviderSizeRange("vercel")).toBe("Sizes: small to large");
+    expect(formatProviderSizeRange("sprites")).toBe("Sizes: small to xlarge");
   });
 
   it("puts exact vCPU/GB ranges in tooltip details without en dashes", () => {
@@ -207,7 +210,7 @@ describe("Size error messages", () => {
       },
     };
     expect(formatSubmitError(error, "Failed")).toBe(
-      "The xlarge size needs your own Provider keys on the website. Add BYOK keys for Boxd, Luxor or Modal, or pick large or smaller.",
+      "The xlarge size needs your own Provider keys on the website. Add BYOK keys for Boxd, Luxor, Modal or Fly.io Sprites, or pick large or smaller.",
     );
   });
 

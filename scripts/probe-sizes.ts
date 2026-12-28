@@ -19,6 +19,7 @@ import { createDockerAdapter } from "../packages/sdk/src/providers/docker.js";
 import { createInstaboxAdapter } from "../packages/sdk/src/providers/instabox.js";
 import { createLuxorAdapter } from "../packages/sdk/src/providers/luxor.js";
 import { createModalAdapter } from "../packages/sdk/src/providers/modal.js";
+import { createSpritesAdapter } from "../packages/sdk/src/providers/sprites.js";
 import { createVercelAdapter } from "../packages/sdk/src/providers/vercel.js";
 import { PROVIDER_CATALOG } from "../packages/sdk/src/providers/catalog.js";
 import {
@@ -37,6 +38,7 @@ const PROVIDERS: ProviderId[] = [
   "docker",
   "modal",
   "vercel",
+  "sprites",
 ];
 
 const CANDIDATES: Record<ProviderId, ProbeCandidate[]> = {
@@ -78,6 +80,12 @@ const CANDIDATES: Record<ProviderId, ProbeCandidate[]> = {
   })),
   // RAM is fixed at 2 GB per vCPU and Hobby rejects 8 vCPUs.
   vercel: (["small", "medium", "large"] as const).map((size) => ({
+    size,
+    ...SANDBOX_SIZE_MINIMUMS[size],
+  })),
+  // Sprites pins `max_cpus` and `max_ram_gb`, so every Sandbox Size maps to
+  // its own minimum.
+  sprites: SANDBOX_SIZES.map((size) => ({
     size,
     ...SANDBOX_SIZE_MINIMUMS[size],
   })),
@@ -173,6 +181,7 @@ const ADAPTERS: Record<ProviderId, SandboxProviderAdapter> = {
   docker: createDockerAdapter(),
   modal: createModalAdapter(),
   vercel: createVercelAdapter(),
+  sprites: createSpritesAdapter(),
 };
 
 function today(): string {
@@ -324,6 +333,8 @@ function requiredCredentials(providerId: ProviderId): string[] {
       return ["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"];
     case "vercel":
       return ["VERCEL_TOKEN", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID"];
+    case "sprites":
+      return ["SPRITES_TOKEN"];
   }
 }
 

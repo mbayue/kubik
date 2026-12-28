@@ -1,6 +1,6 @@
 # @kubik-dev/sdk
 
-Unified sandbox router, parallel provider race runner, and 1h+ stateful session SDK across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), [Boxd](https://boxd.sh/), [Luxor](https://luxor.ai/), [Modal](https://modal.com/), [Vercel Sandbox](https://vercel.com/docs/sandbox), and opt-in local Docker.
+Unified sandbox router, parallel provider race runner, and 1h+ stateful session SDK across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), [Boxd](https://boxd.sh/), [Luxor](https://luxor.ai/), [Modal](https://modal.com/), [Vercel Sandbox](https://vercel.com/docs/sandbox), [Fly.io Sprites](https://fly.io/sprites), and opt-in local Docker.
 
 Use `createKubikClient(...)` in either mode with the exact same interface:
 
@@ -21,7 +21,7 @@ In **Remote mode**, no extra packages are needed, and browser or edge workers ca
 npm install @daytonaio/sdk @blaxel/core @insforge/instabox-sdk @boxd-sh/sdk @luxorai/sandbox modal @vercel/sandbox
 ```
 
-`@luxorai/sandbox` and the optional peer `modal@^0.12.1` require Node 22+ or Bun. The optional peer `@vercel/sandbox@^5.4.1` requires Node 22.19+ and does not load under Bun.
+`@luxorai/sandbox` and the optional peer `modal@^0.12.1` require Node 22+ or Bun. The optional peer `@vercel/sandbox@^5.4.1` requires Node 22.19+ and does not load under Bun. Fly.io Sprites needs no extra package at all: its adapter calls the Sprites REST API with plain `fetch`, so it runs on Node 20+, Bun and in Convex with nothing added to `externalPackages`.
 
 ### Package Entrypoints
 
@@ -30,7 +30,7 @@ npm install @daytonaio/sdk @blaxel/core @insforge/instabox-sdk @boxd-sh/sdk @lux
 
 ## Quick Start: Standalone Mode (No Convex)
 
-Set provider keys in the environment (`DAYTONA_API_KEY`, `BL_API_KEY` + `BL_WORKSPACE`, `INSTABOX_API_KEY`, `BOXD_API_KEY`, `LUXOR_API_KEY`, `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET` with optional `MODAL_ENVIRONMENT`, `VERCEL_TOKEN` + `VERCEL_TEAM_ID` + `VERCEL_PROJECT_ID`) or pass them via `credentials`:
+Set provider keys in the environment (`DAYTONA_API_KEY`, `BL_API_KEY` + `BL_WORKSPACE`, `INSTABOX_API_KEY`, `BOXD_API_KEY`, `LUXOR_API_KEY`, `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET` with optional `MODAL_ENVIRONMENT`, `VERCEL_TOKEN` + `VERCEL_TEAM_ID` + `VERCEL_PROJECT_ID`, `SPRITES_TOKEN`) or pass them via `credentials`:
 
 ```ts
 import { createKubikClient } from "@kubik-dev/sdk";
@@ -72,6 +72,16 @@ Vercel Sandbox needs `vercelToken`, `vercelTeamId` and `vercelProjectId` togethe
 - **Preview URLs:** `auto` and `public` register the port on the running session and return a public `https://<subdomain>.vercel.run` link with `expiresAt: null`. Signed access fails with `422 preview_unsupported`.
 - **Sizes:** `small`, `medium` and `large` (1, 2 and 4 vCPUs, each with 2 GB of RAM per vCPU). `xlarge` needs a Pro team and is not listed.
 - **Images:** Only Vercel Container Registry references can boot, so Custom Image Sessions with public OCI references are skipped.
+
+### Fly.io Sprites
+
+Fly.io Sprites needs one token, `spritesToken` (or `SPRITES_TOKEN`). The adapter speaks the Sprites 2 REST API (`Sprites-Api-Version: 2026-12-01`) with plain `fetch` pinned to `api.sprites.dev`, so there is no Provider SDK to install and no runtime floor above the SDK's own Node 20+. Every Sprite is created with an ephemeral disk and deleted on teardown, because a Sprite that still exists bills stored data.
+
+- **Lifetime:** A Session sets the Sprite's idle timeout to its max TTL, and `renewTtl` takes a keep-awake lease of up to one hour (returning `providerRenewed: true` up to 3600s, or `false` with a note above one hour).
+- **Preview URLs:** `auto` and `public` register the port as a service on the running Sprite and return a public `https://<service>--<sprite>--default--<org>.sprites.app` link with `expiresAt: null` (up to 31 preview ports). Signed access fails with `422 preview_unsupported`.
+- **Sizes:** All four Sandbox Sizes at 2 GB of RAM per vCPU: `small` 1/2 at `$0.08225/hr`, `medium` 2/4 at `$0.1645/hr`, `large` 4/8 at `$0.329/hr` and `xlarge` 8/16 at `$0.658/hr`, the full-use worst case under `active-cpu` billing.
+- **Images:** Any public OCI reference with an explicit tag (not `latest`) or an `@sha256` digest boots through `config.image_url`.
+- **Usage:** `getUsageByRef` prices the settled per-Sprite usage report at list rates, so it returns `exact: false` and `null` until the report is final (about five minutes after close).
 
 ### Local Docker
 
@@ -160,7 +170,7 @@ await using session = await kubik.sessions.create({
 });
 ```
 
-- **Providers:** Only Providers with `imageKind: "oci"` (Daytona, Boxd, Modal and opt-in Docker) can boot one. Blaxel, InstaBox, Luxor and Vercel Sandbox use Provider-managed templates (`imageKind: "provider-template"`) and are skipped. Size and image filters combine.
+- **Providers:** Only Providers with `imageKind: "oci"` (Daytona, Boxd, Modal, Fly.io Sprites and opt-in Docker) can boot one. Blaxel, InstaBox, Luxor and Vercel Sandbox use Provider-managed templates (`imageKind: "provider-template"`) and are skipped. Size and image filters combine.
 - **Access:** On Hosted Kubik the key needs the `sessions` scope, or you pass BYOK credentials. Demo Sessions can't use images.
 - **Required tools:** The image must include `bash`, `setsid`, `tar`, `base64`, `stat` and `dd`. Right after boot Kubik checks for them. A missing tool fails the create with `422 provider_setup_error` and does not fail over, because another Provider would boot the same image.
 - **Compatible base images:** Debian and Ubuntu images such as `node:22.11.0-bookworm`, `python:3.12-slim` or `oven/bun:1.2.21-debian` work out of the box. Minimal images such as Alpine, distroless or scratch lack `bash`, and BusyBox `setsid` and `dd` differ from the GNU flags, so they fail the tool check. To use Alpine, install the tools in your `Dockerfile`:
@@ -182,7 +192,7 @@ await using session = await kubik.sessions.create({
 
 > A Luxor workspace that has never purchased credits can only reach common developer services, so commands that download from other hosts fail there.
 
-Remote sessions accept per-request BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key` + `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Luxor-Key`, `X-Kubik-Modal-Token-Id` + `X-Kubik-Modal-Token-Secret` with optional `X-Kubik-Modal-Environment`, `X-Kubik-Vercel-Token` + `X-Kubik-Vercel-Team-Id` + `X-Kubik-Vercel-Project-Id`) or the `byok` option. BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
+Remote sessions accept per-request BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key` + `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Luxor-Key`, `X-Kubik-Modal-Token-Id` + `X-Kubik-Modal-Token-Secret` with optional `X-Kubik-Modal-Environment`, `X-Kubik-Vercel-Token` + `X-Kubik-Vercel-Team-Id` + `X-Kubik-Vercel-Project-Id`, or `X-Kubik-Sprites-Key`) or the `byok` option. BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
 
 ```ts
 // Auto-closes remote sandboxes on block exit via Symbol.asyncDispose
@@ -261,7 +271,7 @@ const preview = await session.getPreviewUrl(3000, {
 
 The result is `{ url, port, access, expiresAt }`. Expiry is epoch milliseconds or `null` for Session-lifetime links. For links with native expiry, TTL defaults to 900 seconds, is clamped to 60 to 3600 seconds, and is capped at the remaining Session lifetime. HTTP `200` preview responses send `Cache-Control: no-store`.
 
-Auto prefers signed links on Daytona, Blaxel, InstaBox and Modal and uses public links on Luxor, Boxd and Vercel Sandbox. Explicit signed access fails with `422 preview_unsupported` when unsupported. Explicit public access on Daytona makes the whole sandbox public. Each InstaBox signed request rotates the port token with `rotateToken: true`, invalidating previous signed links for that port. The 303 redirect requires clients to retain the cookie. Boxd proxy DNS can take about 18 seconds to resolve.
+Auto prefers signed links on Daytona, Blaxel, InstaBox and Modal and uses public links on Luxor, Boxd, Vercel Sandbox and Fly.io Sprites. Explicit signed access fails with `422 preview_unsupported` when unsupported. Explicit public access on Daytona makes the whole sandbox public. Each InstaBox signed request rotates the port token with `rotateToken: true`, invalidating previous signed links for that port. The 303 redirect requires clients to retain the cookie. Fly.io Sprites registers the port as a public service on the running Sprite and returns a public `*.sprites.app` link with `expiresAt: null`. Boxd proxy DNS can take about 18 seconds to resolve.
 
 ## Retries, Cancellation & Client Teardown
 

@@ -147,6 +147,25 @@ it("leaves short Vercel-prefixed identifiers that cannot be credentials alone", 
   expect(redactPreviewErrorText(plain)).toBe(plain);
 });
 
+it("scrubs Fly Sprites tokens and credentials across chunk boundaries", () => {
+  const macaroon = `fm2_${"A".repeat(12)}+/${"b".repeat(12)}=${"c".repeat(3)}`;
+  const raw = `bare ${macaroon} Authorization: Bearer ${macaroon} FlyV1 ${macaroon} X-Kubik-Sprites-Key: raw-header x-kubik-sprites-key=raw-query {"spritesToken":"raw-secret"}`;
+  const expected =
+    'bare [REDACTED] Authorization: Bearer [REDACTED] FlyV1 [REDACTED] X-Kubik-Sprites-Key: [REDACTED] x-kubik-sprites-key=[REDACTED] {"spritesToken":"[REDACTED]"}';
+  expect(redactStreamText(raw)).toBe(expected);
+  for (const parts of everyTwoWaySplit(raw)) {
+    expect(stream(parts)).toBe(expected);
+  }
+  expect(redactPreviewErrorText(raw)).toBe(expected);
+});
+
+it("leaves short fm2_ identifiers that cannot be credentials alone", () => {
+  const plain = "fm2_short fm2_abcdefghijklmnopqrs fm2_ token fm2_a";
+  expect(redactStreamText(plain)).toBe(plain);
+  expect(stream(everyTwoWaySplit(plain)[3])).toBe(plain);
+  expect(redactPreviewErrorText(plain)).toBe(plain);
+});
+
 describe("stripAnsiSequences", () => {
   it("removes CSI sequences anywhere in the text", () => {
     expect(stripAnsiSequences("\x1b[31mred\x1b[0m plain")).toBe("red plain");

@@ -976,7 +976,7 @@ describe("Ticket 03: Routing Policy, Failover, Cooldown, and Route Preview", () 
     const ownerSecret = "modal-routing-owner-secret-17";
 
     const policy = await t.query(api.routing.getRoutingPolicy, { ownerSecret });
-    expect(policy.chain.at(-1)).toBe("vercel");
+    expect(policy.chain.at(-1)).toBe("sprites");
     const preview = await t.query(api.routing.getRoutePreview, { ownerSecret });
     expect(preview.providerId).toBe("boxd");
     expect(preview.candidates.map((c) => c.providerId)).toEqual([
@@ -1336,5 +1336,158 @@ describe("Ticket 03: Routing Policy, Failover, Cooldown, and Route Preview", () 
       ownerSecret,
     });
     expect(previewAfterReset.providerId).toBe("vercel");
+  });
+
+  it("routes to Fly Sprites, fails over on an injected fault at $0, and cools it down after two infra failures", async () => {
+    const spritesMock = createMockProviderAdapter("sprites", {
+      configured: true,
+    });
+    const instaboxMock = createMockProviderAdapter("instabox", {
+      configured: true,
+    });
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        adapters: {
+          sprites: spritesMock.adapter,
+          instabox: instaboxMock.adapter,
+        },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const ownerSecret = "sprites-routing-owner-secret-21";
+
+    await t.mutation(api.routing.updateRoutingPolicy, {
+      strategy: "failover_chain",
+      chain: ["sprites", "instabox"],
+      quickFallbackMs: 2000,
+      ownerSecret,
+    });
+    const preview = await t.query(api.routing.getRoutePreview, { ownerSecret });
+    expect(preview.providerId).toBe("sprites");
+    expect(preview.candidates.map((c) => c.providerId)).toEqual([
+      "sprites",
+      "instabox",
+    ]);
+
+    // Pinned to Fly Sprites, the Run is placed there.
+    const pinnedRunId = await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      providerId: "sprites",
+      runtime: "bash",
+      ownerSecret,
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const pinned = await t.query(api.runs.getRunDetail, {
+      runId: pinnedRunId,
+      ownerSecret,
+    });
+    expect(pinned?.run.status).toBe("succeeded");
+    expect(pinned?.run.selectedProvider).toBe("sprites");
+    expect(pinned?.attempts).toMatchObject([
+      { providerId: "sprites", failureClass: null },
+    ]);
+    expect(spritesMock.createCalls).toBe(1);
+
+    // $0 pre-call guarantee: an injected boot fault fails the Attempt over
+    // without adapter.create ever being called.
+    await t.mutation(api.providers.toggleProviderFault, {
+      providerId: "sprites",
+      faultMode: "forceBootError",
+      ownerSecret,
+    });
+    const failoverRunId = await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      runtime: "bash",
+      ownerSecret,
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    expect(spritesMock.createCalls).toBe(1);
+    const failover = await t.query(api.runs.getRunDetail, {
+      runId: failoverRunId,
+      ownerSecret,
+    });
+    expect(failover?.run.status).toBe("succeeded");
+    expect(failover?.run.selectedProvider).toBe("instabox");
+    expect(failover?.attempts).toMatchObject([
+      { providerId: "sprites", failureClass: "infra", costUsd: 0 },
+      { providerId: "instabox", failureClass: null },
+    ]);
+    expect(instaboxMock.createCalls).toBe(1);
+
+    // A workspace's injected fault never degrades the shared Provider.
+    const afterFault = await t.query(api.providers.listProviders, {
+      ownerSecret,
+    });
+    const spritesAfterFault = afterFault.find(
+      (p) => p.providerId === "sprites",
+    )!;
+    expect(spritesAfterFault.consecutiveInfraFailures).toBe(0);
+    expect(spritesAfterFault.inCooldown).toBe(false);
+    expect(spritesAfterFault.status).toBe("healthy");
+
+    // Two real infra failures from the Provider put it into Cooldown.
+    const spritesDescriptor = PROVIDER_CATALOG.find((p) => p.id === "sprites")!;
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        adapters: {
+          sprites: {
+            descriptor: spritesDescriptor,
+            configured: () => true,
+            async create() {
+              throw new ProviderAdapterError(
+                "sprites",
+                "infra",
+                "Simulated Fly Sprites capacity 503",
+                503,
+              );
+            },
+            async killByRef() {},
+          },
+          instabox: instaboxMock.adapter,
+        },
+      }),
+    );
+    // Each failing Run spends 2 Attempts of a visitor's 5/min bucket, so a
+    // second visitor submits these.
+    const secondOwnerSecret = "sprites-routing-owner-secret-21-second";
+    for (let i = 0; i < 2; i += 1) {
+      await t.mutation(api.runs.submitRun, {
+        command: "uname -a",
+        providerId: "sprites",
+        runtime: "bash",
+        ownerSecret: secondOwnerSecret,
+      });
+      vi.advanceTimersByTime(100);
+      await t.finishInProgressScheduledFunctions();
+    }
+
+    const inCooldown = await t.query(api.providers.listProviders, {
+      ownerSecret,
+    });
+    const sprites = inCooldown.find((p) => p.providerId === "sprites")!;
+    expect(sprites.consecutiveInfraFailures).toBe(2);
+    expect(sprites.inCooldown).toBe(true);
+    expect(sprites.cooldownUntil).not.toBeNull();
+    expect(sprites.status).toBe("cooldown");
+
+    // Route Preview routes around the cooled-down Provider at once.
+    const previewDuringCooldown = await t.query(api.routing.getRoutePreview, {
+      ownerSecret,
+    });
+    expect(previewDuringCooldown.providerId).toBe("instabox");
+    expect(previewDuringCooldown.candidates.map((c) => c.providerId)).toEqual([
+      "instabox",
+    ]);
+
+    // The operator reset restores it to the head of the chain.
+    await t.mutation(internal.providers.internalResetProviderCooldown, {
+      providerId: "sprites",
+    });
+    const previewAfterReset = await t.query(api.routing.getRoutePreview, {
+      ownerSecret,
+    });
+    expect(previewAfterReset.providerId).toBe("sprites");
   });
 });
