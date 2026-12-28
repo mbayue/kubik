@@ -64,11 +64,11 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
       return (await response.json()).providers;
     };
     const hosted = await fleet();
-    expect(hosted).toHaveLength(8);
+    expect(hosted).toHaveLength(9);
     expect(hosted.every((p: { kind: string }) => p.kind === "real")).toBe(true);
     vi.stubEnv("KUBIK_DOCKER_ENABLED", "1");
     const local = await fleet();
-    expect(local).toHaveLength(9);
+    expect(local).toHaveLength(10);
     expect(local).toContainEqual(
       expect.objectContaining({
         providerId: "docker",
@@ -117,7 +117,7 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     });
     expect(okResp.status).toBe(200);
     const okBody = await okResp.json();
-    expect(okBody.providers).toHaveLength(8);
+    expect(okBody.providers).toHaveLength(9);
     const daytonaProvider = okBody.providers.find(
       (item: { providerId: string }) => item.providerId === "daytona",
     );
@@ -693,6 +693,112 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     expect(JSON.stringify(body)).not.toContain("plain-sprites-token-99");
   });
 
+  it("routes a Session to Archil with the key and region BYOK headers", async () => {
+    const onCreateCreds = vi.fn();
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        mockOptions: {
+          archil: {
+            configured: (creds) =>
+              Boolean(creds?.archilApiKey && creds.archilRegion),
+            onCreateCreds,
+          },
+        },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(api.apiKeys.createApiKey, {
+      name: "archil-byok-client",
+      ownerSecret: TEST_OWNER_SECRET,
+    });
+
+    const options = await t.fetch("/v1/sessions", { method: "OPTIONS" });
+    expect(
+      options.headers.get("Access-Control-Allow-Headers")?.split(", "),
+    ).toEqual(
+      expect.arrayContaining(["X-Kubik-Archil-Key", "X-Kubik-Archil-Region"]),
+    );
+
+    const res = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${rawKey}`,
+        "Content-Type": "application/json",
+        "X-Kubik-Archil-Key": " plain-archil-key-99 ",
+        "X-Kubik-Archil-Region": "aws-us-west-2",
+      },
+      body: JSON.stringify({ provider: "archil", ttlSeconds: 300 }),
+    });
+    expect(res.status).toBe(201);
+    const body = await res.json();
+    expect(body.session).toMatchObject({
+      isByok: true,
+      selectedProvider: "archil",
+      status: "ready",
+    });
+    expect(onCreateCreds).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        archilApiKey: "plain-archil-key-99",
+        archilRegion: "aws-us-west-2",
+        byokOnly: true,
+      }),
+    );
+    expect(JSON.stringify(body)).not.toContain("plain-archil-key-99");
+  });
+
+  it("rejects incomplete Archil BYOK with 400 before using any Provider credentials", async () => {
+    const onCreateCreds = vi.fn();
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["archil", "daytona"],
+        mockOptions: { archil: { onCreateCreds }, daytona: { onCreateCreds } },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "partial-archil-client",
+      scopes: ["runs", "sessions"],
+    });
+    const partialHeaders: Record<string, string>[] = [
+      { "X-Kubik-Archil-Key": "key-abcdefghij0123456789abcdefghij01" },
+      { "X-Kubik-Archil-Region": "aws-us-east-1" },
+      {
+        "X-Kubik-Archil-Key": " ",
+        "X-Kubik-Archil-Region": "aws-us-east-1",
+      },
+    ];
+
+    for (const path of ["/v1/sessions", "/v1/plan", "/v1/runs", "/v1/races"]) {
+      for (const partial of partialHeaders) {
+        const res = await t.fetch(path, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${rawKey}`,
+            "Content-Type": "application/json",
+            "X-Kubik-Daytona-Key": "other-byok-key",
+            ...partial,
+          },
+          body: JSON.stringify({
+            kind: "session",
+            provider: "archil",
+            providers: ["archil", "daytona"],
+            command: "true",
+          }),
+        });
+        expect(res.status).toBe(400);
+        expect(await res.json()).toMatchObject({
+          error: {
+            code: "bad_request",
+            message: expect.stringContaining("Archil BYOK requires"),
+          },
+        });
+      }
+    }
+    expect(onCreateCreds).not.toHaveBeenCalled();
+  });
+
   it("rejects incomplete Vercel BYOK with 400 before using any Provider credentials", async () => {
     const onCreateCreds = vi.fn();
     setProviderRegistryForTests(
@@ -768,6 +874,10 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     ],
     ['{"vercelToken":"vercel-plain-token-99"}', /vercel-plain-token-99/],
     ['{"spritesToken":"plain-secret-99"}', /plain-secret-99/],
+    // No `key-` prefix, so only the field and header rules can catch these.
+    ['{"archilApiKey":"plain-secret-99"}', /plain-secret-99/],
+    ["X-Kubik-Archil-Key: plain-header-99", /plain-header-99/],
+    ["key-abcdefghij0123456789abcdefghij01", /abcdefghij0123456789/],
     ["fm2_abcdefghij0123456789+/=", /abcdefghij0123456789/],
     ["FlyV1 opaque-fly-macaroon-99", /opaque-fly-macaroon-99/],
     ["X-Kubik-Sprites-Key: plain-header-99", /plain-header-99/],

@@ -40,6 +40,7 @@ describe("Mission Control tracer bullet", () => {
     await t.mutation(internal.providers.seedProviders, {});
     const hosted = await t.query(api.providers.listProviders, {});
     expect(hosted.map((p) => p.providerId)).toEqual([
+      "archil",
       "blaxel",
       "boxd",
       "daytona",
@@ -69,7 +70,7 @@ describe("Mission Control tracer bullet", () => {
     vi.stubEnv("KUBIK_DOCKER_ENABLED", "1");
     await t.mutation(internal.providers.seedProviders, {});
     const enabled = await t.query(api.providers.listProviders, {});
-    expect(enabled).toHaveLength(9);
+    expect(enabled).toHaveLength(10);
     expect(enabled.find((p) => p.providerId === "docker")).toMatchObject({
       _id: docker!._id,
       kind: "local",
@@ -84,16 +85,20 @@ describe("Mission Control tracer bullet", () => {
     expect(await t.query(api.providers.listProviders, {})).toEqual(hosted);
   });
 
-  it("seeds all eight cloud Providers cleanly and stays idempotent", async () => {
+  it("seeds all nine cloud Providers cleanly and stays idempotent", async () => {
     const t = createKubikConvexTest();
 
     await t.mutation(internal.providers.seedProviders, {});
     await t.mutation(internal.providers.seedProviders, {});
 
     const providers = await t.query(api.providers.listProviders, {});
-    expect(providers).toHaveLength(8);
+    expect(providers).toHaveLength(9);
 
     const byId = new Map(providers.map((p) => [p.providerId, p]));
+    expect(byId.get("archil")).toMatchObject({
+      kind: "real",
+      status: "unconfigured",
+    });
     expect(byId.get("daytona")?.status).toBe("unconfigured");
     expect(byId.get("blaxel")?.status).toBe("healthy");
     expect(byId.get("instabox")?.status).toBe("healthy");
@@ -229,6 +234,7 @@ describe("Mission Control tracer bullet", () => {
       "modal",
       "vercel",
       "sprites",
+      "archil",
     ]);
 
     const ownerSecret = "runs-test-owner-secret-1";
@@ -254,6 +260,7 @@ describe("Mission Control tracer bullet", () => {
       "modal",
       "vercel",
       "sprites",
+      "archil",
     ]);
   });
 

@@ -9,6 +9,8 @@ import {
 describe("BYOK_FIELDS", () => {
   it("lists every SessionByokCredentials field once", () => {
     expect([...BYOK_FIELDS].sort()).toEqual([
+      "archilApiKey",
+      "archilRegion",
       "blaxelApiKey",
       "blaxelWorkspace",
       "boxdApiKey",
@@ -89,6 +91,31 @@ describe("Sprites BYOK", () => {
     expect(writeSessionByok(creds)).toEqual({ spritesToken: "sprites-token" });
     expect(getActiveByokProviders(creds)).toEqual(["sprites"]);
     expect(getActiveByokProviders({ spritesToken: "  " })).toEqual([]);
+  });
+});
+
+describe("Archil BYOK", () => {
+  it("stores the trimmed pair and unlocks Archil with both fields", () => {
+    const creds = {
+      archilApiKey: " archil-key ",
+      archilRegion: " aws-us-east-1 ",
+    };
+    expect(writeSessionByok(creds)).toEqual({
+      archilApiKey: "archil-key",
+      archilRegion: "aws-us-east-1",
+    });
+    expect(getActiveByokProviders(creds)).toEqual(["archil"]);
+  });
+
+  it("discards a partial Archil pair and leaves other Provider keys usable", () => {
+    for (const partial of [
+      { archilApiKey: "archil-key" },
+      { archilRegion: "aws-us-east-1" },
+    ]) {
+      const creds = { ...partial, luxorApiKey: "luxor-key" };
+      expect(writeSessionByok(creds)).toEqual({ luxorApiKey: "luxor-key" });
+      expect(getActiveByokProviders(creds)).toEqual(["luxor"]);
+    }
   });
 });
 

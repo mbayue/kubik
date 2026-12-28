@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { PROVIDER_BYOK_SPECS } from "@kubik-dev/sdk/byok";
+import type { ArchilRegion } from "@kubik-dev/sdk/providers/archil";
 import { ShieldCheckIcon, XIcon } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import {
@@ -16,6 +17,13 @@ const BYOK_PROVIDER_LABELS = Object.fromEntries(
     `${spec.shortName} (BYOK)`,
   ]),
 ) as Record<ByokProviderId, string>;
+
+/** The Archil regions that run sandboxes; a key works only in its own. */
+const ARCHIL_REGIONS = [
+  "aws-us-east-1",
+  "aws-us-west-2",
+  "aws-eu-west-1",
+] as const satisfies readonly ArchilRegion[];
 
 export interface ByokDrawerProps {
   open: boolean;
@@ -41,6 +49,8 @@ function ByokDrawerPanel({
   const modalFieldId = useId();
   const vercelFieldId = useId();
   const spritesKeyId = useId();
+  const archilKeyId = useId();
+  const archilRegionId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const firstInputRef = useRef<HTMLInputElement | null>(null);
   const discardPromptId = useId();
@@ -83,6 +93,12 @@ function ByokDrawerPanel({
   );
   const [spritesToken, setSpritesToken] = useState(
     credentials.spritesToken ?? "",
+  );
+  const [archilApiKey, setArchilApiKey] = useState(
+    credentials.archilApiKey ?? "",
+  );
+  const [archilRegion, setArchilRegion] = useState(
+    credentials.archilRegion ?? "",
   );
   const clearConfirm = useConfirmWindow<"clear">({
     resetMs: 5000,
@@ -177,6 +193,8 @@ function ByokDrawerPanel({
     vercelTeamId: vercelTeamId.trim() || undefined,
     vercelProjectId: vercelProjectId.trim() || undefined,
     spritesToken: spritesToken.trim() || undefined,
+    archilApiKey: archilApiKey.trim() || undefined,
+    archilRegion: archilRegion.trim() || undefined,
   };
   const draftActive = getActiveByokProviders(draftCreds);
   const draftDirty = isByokDraftDirty(draftCreds, credentials);
@@ -212,6 +230,8 @@ function ByokDrawerPanel({
       draftCreds.vercelTeamId &&
       draftCreds.vercelProjectId
     );
+  const partialArchil =
+    Boolean(draftCreds.archilApiKey) !== Boolean(draftCreds.archilRegion);
 
   function updateField(setter: (value: string) => void, value: string) {
     setter(value);
@@ -266,7 +286,7 @@ function ByokDrawerPanel({
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    if (partialModal || partialVercel) return;
+    if (partialModal || partialVercel || partialArchil) return;
     onSave(draftCreds);
   }
 
@@ -285,6 +305,8 @@ function ByokDrawerPanel({
     setVercelTeamId("");
     setVercelProjectId("");
     setSpritesToken("");
+    setArchilApiKey("");
+    setArchilRegion("");
     clearConfirm.cancel();
     onClear();
   }
@@ -765,6 +787,72 @@ function ByokDrawerPanel({
                   className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
                 />
               </div>
+
+              <div className="flex flex-col gap-4 border-t border-[var(--core-line)] pt-4">
+                <div className="flex flex-col gap-1.5">
+                  <label
+                    htmlFor={archilKeyId}
+                    className="flex items-center justify-between text-xs font-medium text-[var(--core-fg)]"
+                  >
+                    <span>Archil API key</span>
+                    <span className="font-mono text-[var(--core-mute)]">
+                      ARCHIL_API_KEY
+                    </span>
+                  </label>
+                  <Input
+                    id={archilKeyId}
+                    name="archilApiKey"
+                    type="password"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={archilApiKey}
+                    onChange={(event) => {
+                      updateField(setArchilApiKey, event.target.value);
+                    }}
+                    placeholder="key-…"
+                    className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label
+                    htmlFor={archilRegionId}
+                    className="flex items-center justify-between text-xs font-medium text-[var(--core-fg)]"
+                  >
+                    <span>Archil region</span>
+                    <span className="font-mono text-[var(--core-mute)]">
+                      ARCHIL_REGION
+                    </span>
+                  </label>
+                  <select
+                    id={archilRegionId}
+                    name="archilRegion"
+                    value={archilRegion}
+                    onChange={(event) => {
+                      updateField(setArchilRegion, event.target.value);
+                    }}
+                    className="min-h-11 w-full rounded-[8px] border border-[var(--core-line)] bg-[var(--core-paper)] px-2.5 font-mono text-sm text-[var(--core-fg)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                  >
+                    <option value="">Select a region</option>
+                    {ARCHIL_REGIONS.map((region) => (
+                      <option key={region} value={region}>
+                        {region}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Stays mounted so the hint is announced when it appears. */}
+                <p
+                  role="status"
+                  className={partialArchil ? "text-xs" : "sr-only"}
+                  style={{ color: "var(--status-warn)" }}
+                >
+                  {partialArchil
+                    ? "Enter both ARCHIL_API_KEY and ARCHIL_REGION to use Archil BYOK."
+                    : ""}
+                </p>
+              </div>
             </div>
           </div>
 
@@ -806,7 +894,7 @@ function ByokDrawerPanel({
             <button
               type="submit"
               className="core-cta"
-              disabled={partialModal || partialVercel}
+              disabled={partialModal || partialVercel || partialArchil}
             >
               Save session keys
             </button>

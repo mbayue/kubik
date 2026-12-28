@@ -5,6 +5,7 @@ import type {
   ProviderRegistry,
   SandboxProviderAdapter,
 } from "./adapter";
+import { createArchilAdapter } from "./archil";
 import { createBlaxelAdapter } from "./blaxel";
 import { createBoxdAdapter } from "./boxd";
 import { createDaytonaAdapter } from "./daytona";
@@ -32,6 +33,7 @@ function getDefaultNodeRegistry(): ProviderRegistry {
     modal: createModalAdapter(),
     vercel: createVercelAdapter(),
     sprites: createSpritesAdapter(),
+    archil: createArchilAdapter(),
     docker: createDockerAdapter(),
   };
 

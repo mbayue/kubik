@@ -273,7 +273,7 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
       retryable: false,
       details: {
         image,
-        providers: ["boxd", "daytona", "modal", "sprites"],
+        providers: ["archil", "boxd", "daytona", "modal", "sprites"],
       },
     });
 
@@ -281,7 +281,10 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
     expect(blaxelPinned.status).toBe(422);
     expect((await blaxelPinned.json()).error).toMatchObject({
       code: "image_unsupported",
-      details: { image, providers: ["boxd", "daytona", "modal", "sprites"] },
+      details: {
+        image,
+        providers: ["archil", "boxd", "daytona", "modal", "sprites"],
+      },
     });
 
     const accepted = await post(
@@ -360,6 +363,7 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
       details: { image },
     });
     expect([...error.details.providers].sort()).toEqual([
+      "archil",
       "boxd",
       "daytona",
       "modal",

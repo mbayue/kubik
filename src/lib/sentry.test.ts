@@ -86,6 +86,19 @@ describe("Frontend Sentry BYOK & API key scrubbing", () => {
     ).toBe("FlyV1 [REDACTED] X-Kubik-Sprites-Key: [REDACTED]");
   });
 
+  it("scrubs Archil keys, the credential field, and its BYOK header", () => {
+    // These values have no `key-` prefix, so only the name rules can catch them.
+    expect(scrubSentryString('{"archilApiKey":"plain-secret-99"}')).toBe(
+      '{"archilApiKey":"[REDACTED]"}',
+    );
+    expect(scrubSentryString("X-Kubik-Archil-Key: plain-header-99")).toBe(
+      "X-Kubik-Archil-Key: [REDACTED]",
+    );
+    expect(
+      scrubSentryString("saw key-abcdefghij0123456789abcdefghij01 here"),
+    ).toBe("saw [REDACTED] here");
+  });
+
   it("redacts BYOK keys, provider prefixes, and Bearer headers across Sentry events", () => {
     const customWorkspace = "ws_sensitive_alpha";
     const event = {

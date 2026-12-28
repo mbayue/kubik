@@ -74,6 +74,7 @@ export function collectServerSecrets(): string[] {
     env.VERCEL_TEAM_ID,
     env.VERCEL_PROJECT_ID,
     env.SPRITES_TOKEN,
+    env.ARCHIL_API_KEY,
   ]
     .map((entry) => entry?.trim() ?? "")
     .filter((entry) => entry.length >= 4);

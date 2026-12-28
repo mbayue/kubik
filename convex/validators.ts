@@ -16,6 +16,7 @@ export const providerIdValidator = v.union(
   v.literal("modal"),
   v.literal("vercel"),
   v.literal("sprites"),
+  v.literal("archil"),
   v.literal("docker"),
 );
 
@@ -201,7 +202,7 @@ export const providerCredentialsArgValidator = v.object({
 });
 
 /**
- * Throw `bad_request` for a partial Modal pair or Vercel triple, then return
+ * Throw `bad_request` for a partial Modal pair, Vercel triple or Archil pair, then return
  * the Providers whose credentials are complete.
  */
 export function assertValidByok(
