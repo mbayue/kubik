@@ -1,7 +1,7 @@
 {
   "name": "@kubik-dev/sdk",
   "version": "0.9.0",
-  "description": "Unified sandbox router, race runner, and 1h+ stateful session SDK for Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, and local Docker containers sharing the host kernel (standalone or Convex-backed).",
+  "description": "Unified sandbox router, race runner, and 1h+ stateful session SDK for Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil, and local Docker containers sharing the host kernel (standalone or Convex-backed).",
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
@@ -32,6 +32,7 @@
     "vercel-sandbox",
     "fly-io",
     "sprites",
+    "archil",
     "docker",
     "convex"
   ],
@@ -134,6 +135,10 @@
     "./providers/sprites": {
       "types": "./dist/providers/sprites.d.ts",
       "default": "./dist/providers/sprites.js"
+    },
+    "./providers/archil": {
+      "types": "./dist/providers/archil.d.ts",
+      "default": "./dist/providers/archil.js"
     }
   },
   "peerDependencies": {
@@ -142,6 +147,7 @@
     "@daytonaio/sdk": "^0.241.0",
     "@insforge/instabox-sdk": "^0.11.0",
     "@luxorai/sandbox": "^1.12.3",
+    "disk": "^1.22.0",
     "modal": "^0.12.1",
     "@vercel/sandbox": "^5.4.1"
   },
@@ -159,6 +165,9 @@
       "optional": true
     },
     "@luxorai/sandbox": {
+      "optional": true
+    },
+    "disk": {
       "optional": true
     },
     "modal": {

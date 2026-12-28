@@ -158,6 +158,11 @@ const KEY_SAMPLES: readonly {
     secret: `fm2_${"A".repeat(12)}+/${"b".repeat(8)}`,
     lookalike: "fm2_abcdefghijklmnopqrs",
   },
+  {
+    label: "key-",
+    secret: "key-AbCd1234EfGh5678IjKl9012MnOp",
+    lookalike: "key-AbCd1234EfGh567",
+  },
 ];
 
 const KUBIK_CREDENTIAL_HEADERS = [
@@ -172,6 +177,7 @@ const KUBIK_CREDENTIAL_HEADERS = [
   "x-kubik-vercel-team-id",
   "x-kubik-vercel-project-id",
   "x-kubik-sprites-key",
+  "x-kubik-archil-key",
 ];
 
 const JSON_SENSITIVE_FIELDS = [
@@ -189,6 +195,8 @@ const JSON_SENSITIVE_FIELDS = [
   "vercelToken",
   "vercelTeamId",
   "vercelProjectId",
+  "archilApiKey",
+  "archilRegion",
   "ownerSecret",
   "apiKey",
   "authorization",
@@ -205,6 +213,7 @@ const JSON_SENSITIVE_FIELDS = [
   "x-kubik-vercel-team-id",
   "x-kubik-vercel-project-id",
   "x-kubik-sprites-key",
+  "x-kubik-archil-key",
   "x-api-key",
   "api-key",
   "x-auth-token",
@@ -258,6 +267,39 @@ describe("redactSensitiveText key prefixes", () => {
     ).toBe(
       "https://3000-[REDACTED].daytonaproxy01.net/?bl_preview_token=[REDACTED]",
     );
+  });
+
+  it("scrubs an Archil key only when key- starts its own token", () => {
+    const key = "key-AbCd1234EfGh5678IjKl9012MnOp";
+    expect(redactSensitiveText(`Authorization: Bearer ${key}`)).toBe(
+      "Authorization: Bearer [REDACTED]",
+    );
+    expect(
+      redactSensitiveText(`ARCHIL_API_KEY=${key} ARCHIL_REGION=aws-us-east-1`),
+    ).toBe("ARCHIL_API_KEY=[REDACTED] ARCHIL_REGION=aws-us-east-1");
+    // A `_` or `-` in front means the prefix is the end of a longer identifier.
+    expect(redactSensitiveText(`monkey-${key}`)).toBe(`monkey-${key}`);
+    expect(redactSensitiveText(`ssh-${key}`)).toBe(`ssh-${key}`);
+    expect(redactSensitiveText(`_${key}`)).toBe(`_${key}`);
+    expect(redactSensitiveText(`prefix${key}`)).toBe(`prefix${key}`);
+    expect(redactSensitiveText(`[${key}]`)).toBe("[[REDACTED]]");
+  });
+
+  it("leaves ordinary words and identifiers that contain key- alone", () => {
+    for (const text of [
+      "the key-value pair",
+      "key-based access",
+      "ssh-key rotation",
+      "api-key",
+      "keyboard and keychain",
+      "key: value",
+      "KEY-AbCd1234EfGh5678IjKl9012MnOp",
+      "monkey-business",
+      "key-AbCd1234EfGh567",
+      "public-key-infrastructure",
+    ]) {
+      expect(redactSensitiveText(text), text).toBe(text);
+    }
   });
 });
 
@@ -314,6 +356,7 @@ describe("redactSensitiveText credential headers", () => {
     "Private-Token",
     "proxy-authorization",
     "authorization",
+    "X-Archil-Token",
   ])("scrubs the third-party auth header %s", (name) => {
     expect(redactSensitiveText(`curl -H '${name}: opaque-value-01'`)).toBe(
       `curl -H '${name}: [REDACTED]'`,
@@ -541,6 +584,8 @@ describe("isSensitiveKey", () => {
     "X-Kubik-Vercel-Team-Id",
     "x-kubik-vercel-project-id",
     "x-kubik-sprites-key",
+    "archilApiKey",
+    "X-Kubik-Archil-Key",
     "McpAuthToken",
   ])(
     "flags the credential field %s even though no fragment matches it",
@@ -669,12 +714,22 @@ describe("streaming across chunk boundaries", () => {
     "-H 'Cookie: sid=session_opaque_10; theme=secret_cookie_14'",
     "-u alice:opaque-basic-05",
     "https://carol:opaque-url-07@api.example.com:8443/v1/items",
+    "ARCHIL_API_KEY=key-AbCd1234EfGh5678IjKl9012MnOp",
+    '{"archilApiKey":"plain-secret-99","archilRegion":"aws-us-east-1"}',
+    "X-Kubik-Archil-Key: plain-archil-header",
+    "-H 'X-Archil-Token: archilporttoken012345'",
+    "leave monkey-key-AbCd1234EfGh5678IjKl9012MnOp alone",
   ].join("\n");
 
   it("scrubs every shape with the same result as the single pass", () => {
     const expected = redactSensitiveText(COMPOSITE);
     expect(expected).not.toMatch(
-      /abc123def456|opaque-|raw-secret|team_raw|tok_123456|header-token-xyz|plain-header|abcdefghijk|alice:opaque/,
+      /abc123def456|opaque-|raw-secret|team_raw|tok_123456|header-token-xyz|plain-header|abcdefghijk|alice:opaque|secret-99|archilporttoken|plain-archil-header/,
+    );
+    expect(expected).toContain("monkey-key-AbCd1234EfGh5678IjKl9012MnOp");
+    // Every BYOK field name is redactable, the region included, like Boxd's.
+    expect(expected).toContain(
+      '{"archilApiKey":"[REDACTED]","archilRegion":"[REDACTED]"}',
     );
     expect(redactStreamText(COMPOSITE)).toBe(expected);
     for (const parts of everyTwoWaySplit(COMPOSITE)) {

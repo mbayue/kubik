@@ -22,6 +22,7 @@ const OPTIONAL_PEERS = [
   "@luxorai/sandbox",
   "modal",
   "@vercel/sandbox",
+  "disk",
 ];
 
 function sanitizedChildEnv(): NodeJS.ProcessEnv {
@@ -145,16 +146,20 @@ import { createDockerAdapter, DOCKER_PROVIDER_DESCRIPTOR, demuxDockerStream, par
 import { createModalAdapter, MODAL_DESCRIPTOR } from "@kubik-dev/sdk/providers/modal";
 import { createVercelAdapter, VERCEL_DESCRIPTOR } from "@kubik-dev/sdk/providers/vercel";
 import { createSpritesAdapter, SPRITES_DESCRIPTOR } from "@kubik-dev/sdk/providers/sprites";
+import { createArchilAdapter, ARCHIL_DESCRIPTOR, ARCHIL_MAX_THROTTLE_WAIT_SECONDS, buildArchilSandboxName, archilUsageFromResponse } from "@kubik-dev/sdk/providers/archil";
 import { createStreamRedactor, DEFAULT_STREAM_REDACTOR_MAX_HOLDBACK_BYTES, isSensitiveKey, redactDeep, redactSensitiveText, redactStreamText } from "@kubik-dev/sdk/redaction";
 import { buildByokHeaders, extractByokHeaders, PROVIDER_BYOK_SPECS, validateByokCredentials } from "@kubik-dev/sdk/byok";
 
 assert.equal(DEFAULT_MAX_RETRIES, 2);
-assert.equal(PROVIDER_BYOK_SPECS.length, 8);
+assert.equal(PROVIDER_BYOK_SPECS.length, 9);
 assert.deepEqual(buildByokHeaders({ spritesToken: " t " }), { "X-Kubik-Sprites-Key": "t" });
 assert.equal(validateByokCredentials({ modalTokenId: "ak-only" }).ok, false);
+// An Archil key is bound to its region, so a partial set is rejected.
+assert.equal(validateByokCredentials({ archilApiKey: "key_cleanroom" }).ok, false);
+assert.deepEqual(buildByokHeaders({ archilApiKey: " key_cleanroom ", archilRegion: " aws-us-east-1 " }), { "X-Kubik-Archil-Key": "key_cleanroom", "X-Kubik-Archil-Region": "aws-us-east-1" });
 assert.deepEqual(extractByokHeaders((name) => (name === "X-Kubik-Daytona-Key" ? "k" : null)).configuredProviders, ["daytona"]);
-assert.equal(DEFAULT_ROUTING_CHAIN.length, 9);
-assert.equal(PROVIDER_CATALOG.length, 9);
+assert.equal(DEFAULT_ROUTING_CHAIN.length, 10);
+assert.equal(PROVIDER_CATALOG.length, 10);
 assert.equal(typeof ProviderAdapterError, "function");
 assert.equal(typeof estimateRunCostUsd, "function");
 assert.equal(assertSafeSandboxPath("/tmp/ok"), "/tmp/ok");
@@ -184,9 +189,28 @@ assert.equal(SPRITES_DESCRIPTOR.id, "sprites");
 assert.equal(typeof createSpritesAdapter, "function");
 assert.equal(createSpritesAdapter(undefined, {}).configured(), false);
 assert.equal(createSpritesAdapter(undefined, { SPRITES_TOKEN: "sprites_cleanroom" }).configured(), true);
+// Archil needs the optional disk package only when a sandbox is actually
+// created; the adapter itself loads without it.
+assert.equal(ARCHIL_DESCRIPTOR.id, "archil");
+assert.equal(ARCHIL_DESCRIPTOR.imageKind, "oci");
+assert.equal(typeof createArchilAdapter, "function");
+assert.equal(ARCHIL_MAX_THROTTLE_WAIT_SECONDS, 10);
+assert.equal(createArchilAdapter(undefined, {}).configured(), false);
+// A partial credential set is never completed from the environment.
+assert.equal(createArchilAdapter(undefined, { ARCHIL_API_KEY: "key_cleanroom" }).configured(), false);
+assert.equal(createArchilAdapter(undefined, { ARCHIL_REGION: "aws-us-east-1" }).configured(), false);
+assert.equal(createArchilAdapter(undefined, { ARCHIL_API_KEY: "key_cleanroom", ARCHIL_REGION: "aws-us-east-1" }).configured(), true);
+assert.equal(createArchilAdapter(undefined, { ARCHIL_API_KEY: "key_cleanroom", ARCHIL_REGION: "gcp-us-central1" }).configured(), false);
+assert.match(buildArchilSandboxName("session", "sess_cleanroom", 1), /^kubik-session-[a-z0-9]{8}-1-[a-f0-9]{8}$/);
+assert.deepEqual(archilUsageFromResponse({ success: true, data: { vcpu_hours: 0, memory_gib_hours: 0, cost: 0 } }), null);
+assert.deepEqual(archilUsageFromResponse({ success: true, data: { vcpu_hours: 1 / 60, memory_gib_hours: 2 / 60, cost: 0.001583 } }), { costUsd: 0.001583, exact: true, vcpuSeconds: 60, memGiBSeconds: 120, currency: "usd" });
 // Shared redaction: one rule set for text, structured data and streams.
 assert.equal(redactSensitiveText("Bearer abc.def.ghi-123 dtn_abc123def456"), "Bearer [REDACTED] [REDACTED]");
 assert.equal(redactSensitiveText('{"vercelTeamId":"team_plain"}'), '{"vercelTeamId":"[REDACTED]"}');
+assert.equal(redactSensitiveText('{"archilApiKey":"plain-secret-99"}'), '{"archilApiKey":"[REDACTED]"}');
+assert.equal(redactSensitiveText("X-Archil-Token: opaque-port-token-01"), "X-Archil-Token: [REDACTED]");
+assert.equal(redactSensitiveText("Authorization: Bearer key-AbCd1234EfGh5678IjKl9012MnOp"), "Authorization: Bearer [REDACTED]");
+assert.equal(redactSensitiveText("monkey-key-AbCd1234EfGh5678IjKl9012MnOp key-value"), "monkey-key-AbCd1234EfGh5678IjKl9012MnOp key-value");
 assert.deepEqual(redactDeep({ isByok: true, vercelToken: "plain_token" }), { isByok: true, vercelToken: "[REDACTED]" });
 assert.equal(isSensitiveKey("password"), true);
 assert.equal(isSensitiveKey("providerId"), false);
@@ -302,7 +326,7 @@ assert.equal(closed, 1);
 const standalone = createStandaloneClient({ env: {} });
 try {
   const standaloneProviders = await standalone.providers();
-  assert.equal(standaloneProviders.length, 9);
+  assert.equal(standaloneProviders.length, 10);
   assert.equal(standaloneProviders.every((p) => p.status === "unconfigured"), true);
   const closeSummary = await standalone.closeAll();
   assert.deepEqual(closeSummary, { closedSessions: 0, killedRuns: 0, errors: [] });
@@ -311,7 +335,7 @@ try {
 }
 
 const unified = createKubikClient({ env: {} });
-assert.equal((await unified.providers()).length, 9);
+assert.equal((await unified.providers()).length, 10);
 
 const preview = computeRoutePreview({
   providers: [],
@@ -374,6 +398,7 @@ import { createDockerAdapter, DOCKER_PROVIDER_DESCRIPTOR, demuxDockerStream, par
 import { createModalAdapter, MODAL_DESCRIPTOR } from "@kubik-dev/sdk/providers/modal";
 import { createVercelAdapter, VERCEL_DESCRIPTOR } from "@kubik-dev/sdk/providers/vercel";
 import { createSpritesAdapter, SPRITES_DESCRIPTOR } from "@kubik-dev/sdk/providers/sprites";
+import { createArchilAdapter, ARCHIL_DESCRIPTOR, ARCHIL_CONTROL_BASE_URLS } from "@kubik-dev/sdk/providers/archil";
 import {
   createStreamRedactor,
   DEFAULT_STREAM_REDACTOR_MAX_HOLDBACK_BYTES,
@@ -463,11 +488,13 @@ export async function verifyConsumerTypes(): Promise<CloseAllResult> {
     MODAL_DESCRIPTOR,
     VERCEL_DESCRIPTOR,
     SPRITES_DESCRIPTOR,
+    ARCHIL_DESCRIPTOR,
   ];
   void [
     descriptors,
     PROVIDER_CATALOG,
     ProviderAdapterError,
+    ARCHIL_CONTROL_BASE_URLS,
     assertSafeSandboxPath("/tmp/a"),
     decodeUtf8BoundarySafe,
     raceCreateWithDeadline,
@@ -480,6 +507,7 @@ export async function verifyConsumerTypes(): Promise<CloseAllResult> {
     createModalAdapter(),
     createVercelAdapter(),
     createSpritesAdapter(),
+    createArchilAdapter(),
     demuxDockerStream,
     parseDockerHost,
   ];

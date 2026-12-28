@@ -234,6 +234,34 @@ const SPEC_TABLE = [
       },
     ],
   },
+  {
+    providerId: "archil",
+    displayName: "Archil",
+    shortName: "Archil",
+    // A key is bound to its region and the SDK would fill a missing field
+    // from the operator's environment, so a partial set is rejected.
+    rejectPartial: true,
+    partialMessage:
+      "Archil BYOK requires a non-empty API key and region together.",
+    fields: [
+      {
+        key: "archilApiKey",
+        header: "X-Kubik-Archil-Key",
+        remoteEnv: "KUBIK_BYOK_ARCHIL_KEY",
+        standaloneEnv: "ARCHIL_API_KEY",
+        required: true,
+        secret: true,
+      },
+      {
+        key: "archilRegion",
+        header: "X-Kubik-Archil-Region",
+        remoteEnv: "KUBIK_BYOK_ARCHIL_REGION",
+        standaloneEnv: "ARCHIL_REGION",
+        required: true,
+        secret: false,
+      },
+    ],
+  },
 ] as const satisfies readonly SpecShape[];
 
 type TableField = (typeof SPEC_TABLE)[number]["fields"][number];

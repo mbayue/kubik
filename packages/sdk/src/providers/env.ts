@@ -17,6 +17,8 @@ export interface ProviderEnv {
   VERCEL_TEAM_ID?: string;
   VERCEL_PROJECT_ID?: string;
   SPRITES_TOKEN?: string;
+  ARCHIL_API_KEY?: string;
+  ARCHIL_REGION?: string;
   KUBIK_DOCKER_ENABLED?: string;
   DOCKER_HOST?: string;
   KUBIK_DOCKER_IMAGE?: string;

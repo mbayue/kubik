@@ -59,6 +59,11 @@ import {
   type VercelSandboxLike,
   type VercelSessionLike,
 } from "./vercel.js";
+import {
+  createArchilAdapter,
+  type ArchilClientLike,
+  type ArchilSandboxLike,
+} from "./archil.js";
 import { createSpritesAdapter, type SpritesFetch } from "./sprites.js";
 
 function catalogDescriptor(id: ProviderId): ProviderDescriptor {
@@ -448,6 +453,78 @@ async function buildSpritesCase(): Promise<RealAdapterCase> {
   return { id: "sprites", adapter, handle };
 }
 
+const ARCHIL_CONTRACT_CREDS = {
+  archilApiKey: "key-contract-test-0123456789abcdef",
+  archilRegion: "aws-us-east-1",
+};
+
+/** An Archil client whose sandbox runs whatever a probe replies. */
+function makeArchilProbeSandbox(
+  onProbe: () => Promise<{ exitCode: number; stdout: string }>,
+): { sandbox: ArchilSandboxLike; downloaded: () => boolean } {
+  let downloaded = false;
+  const sandbox: ArchilSandboxLike = {
+    id: "sb-contract-session",
+    name: "kubik-archil-contract",
+    status: "running",
+    files: {
+      uploadFile: async () => {},
+      downloadFile: async () => {
+        downloaded = true;
+      },
+    },
+    run: async () => ({
+      id: "process_contract",
+      output: (async function* () {
+        const probed = await onProbe();
+        yield {
+          stream: "stdout" as const,
+          offset: 0,
+          data: new TextEncoder().encode(probed.stdout),
+        };
+      })(),
+      kill: async () => {},
+      disconnect: async () => {},
+      wait: async () => {
+        const probed = await onProbe();
+        return { status: "completed" as const, exitCode: probed.exitCode };
+      },
+    }),
+    setTimeout: async () => sandbox,
+    exposePort: async () => "3000-route.prod-aws-us-east-1-green.archil.app",
+    delete: async () => {},
+  };
+  return { sandbox, downloaded: () => downloaded };
+}
+
+function makeArchilClient(sandbox: ArchilSandboxLike): ArchilClientLike {
+  return {
+    sandboxes: {
+      create: async () => sandbox,
+      list: async () => [],
+      get: async () => sandbox,
+    },
+  };
+}
+
+async function buildArchilCase(): Promise<RealAdapterCase> {
+  const { sandbox } = makeArchilProbeSandbox(async () => ({
+    exitCode: 0,
+    stdout: "",
+  }));
+  const adapter = createArchilAdapter(
+    () => makeArchilClient(sandbox),
+    {},
+    async () => new Response("{}", { status: 404 }),
+  );
+  const handle = await connectHandle(
+    adapter,
+    "sb-contract-session",
+    ARCHIL_CONTRACT_CREDS,
+  );
+  return { id: "archil", adapter, handle };
+}
+
 describe("capability partition", () => {
   it("splits CAPABILITIES into adapter-method and metadata classes with no overlap and no omission", () => {
     const methodSet = new Set<string>(ADAPTER_METHOD_CAPABILITIES);
@@ -483,7 +560,7 @@ describe("validateProviderAdapterContract with catalog adapters", () => {
     ).not.toThrow();
   });
 
-  it("accepts all eight real adapters and the Session handles they build", async () => {
+  it("accepts all nine real adapters and the Session handles they build", async () => {
     const cases: RealAdapterCase[] = [
       await buildDaytonaCase(),
       await buildBlaxelCase(),
@@ -493,8 +570,10 @@ describe("validateProviderAdapterContract with catalog adapters", () => {
       await buildModalCase(),
       await buildVercelCase(),
       await buildSpritesCase(),
+      await buildArchilCase(),
     ];
     expect(cases.map((c) => c.id).sort()).toEqual([
+      "archil",
       "blaxel",
       "boxd",
       "daytona",
@@ -760,7 +839,7 @@ describe("remote file regular-file size probe guard", () => {
     ).not.toThrow();
   });
 
-  it("aborts Daytona, Blaxel, Boxd, Modal, Vercel, and Sprites readFile before downloading on NONREGULAR, non-zero exit, empty stdout, or probe throw", async () => {
+  it("aborts Daytona, Blaxel, Boxd, Modal, Vercel, Sprites, and Archil readFile before downloading on NONREGULAR, non-zero exit, empty stdout, or probe throw", async () => {
     const cases: Array<{
       name: string;
       probe: () => Promise<{ exitCode: number; stdout: string }>;
@@ -1013,6 +1092,26 @@ describe("remote file regular-file size probe guard", () => {
           : { providerId: "sprites" },
       );
       expect(spritesSliced, `sprites ${testCase.name}`).toBe(false);
+
+      // Archil
+      const archil = makeArchilProbeSandbox(() => testCase.probe());
+      const archilAdapter = createArchilAdapter(
+        () => makeArchilClient(archil.sandbox),
+        {},
+      );
+      const archilHandle = await archilAdapter.connectSessionSandbox!(
+        "sb-contract-session",
+        ARCHIL_CONTRACT_CREDS,
+      );
+      await expect(
+        archilHandle.readFile("/tmp/fifo", 1024),
+        `archil ${testCase.name}`,
+      ).rejects.toMatchObject(
+        testCase.expectedStatus
+          ? { providerId: "archil", status: testCase.expectedStatus }
+          : { providerId: "archil" },
+      );
+      expect(archil.downloaded(), `archil ${testCase.name}`).toBe(false);
     }
   });
 });
