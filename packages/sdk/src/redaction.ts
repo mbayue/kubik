@@ -31,11 +31,15 @@ const MIN_DERIVED_VARIANT_CHARS = 8;
  * credential. A body below the minimum is an ordinary identifier (`tk_size`,
  * `vcp_count`) and stays visible. `bl_preview_token` names a preview query
  * parameter rather than a key, so the `bl_` family never claims it.
+ * `leftBoundary` widens the characters that must not sit in front of a
+ * prefix: `key-` also ends ordinary words (`monkey-`, `ssh-key-`), so a `_`
+ * or `-` in front of it means the run is part of a longer identifier.
  */
 const KEY_FAMILIES: readonly {
   readonly prefixes: readonly string[];
   readonly separator: string;
   readonly body: string;
+  readonly leftBoundary?: string;
 }[] = [
   {
     prefixes: ["kbk", "dtn", "bl", "ibk", "bxd"],
@@ -53,6 +57,15 @@ const KEY_FAMILIES: readonly {
     prefixes: ["fm2"],
     separator: "_",
     body: String.raw`[A-Za-z0-9+/=_-]{20,}`,
+  },
+  // Archil keys are `key-` and at least 16 base64url characters. A run that
+  // long is treated as a key even when it reads as hyphenated words: a key
+  // missed here leaks a credential, while an identifier hidden is only text.
+  {
+    prefixes: ["key"],
+    separator: "-",
+    body: "[A-Za-z0-9_-]{16,}",
+    leftBoundary: "A-Za-z0-9_-",
   },
 ];
 
@@ -86,6 +99,7 @@ const KUBIK_CREDENTIAL_HEADER_NAMES = [
   "x-kubik-vercel-team-id",
   "x-kubik-vercel-project-id",
   "x-kubik-sprites-key",
+  "x-kubik-archil-key",
 ];
 
 /** Third-party auth headers that surface in echoed curl commands, logs, and JSON. */
@@ -99,6 +113,8 @@ const THIRD_PARTY_AUTH_HEADER_NAMES = [
   "private-token",
   "proxy-authorization",
   "authorization",
+  // Archil's private port token; it has no prefix of its own, so only its container marks it.
+  "x-archil-token",
 ];
 
 /** Cookie headers: the whole value is a session credential. */
@@ -120,6 +136,8 @@ const CREDENTIAL_FIELD_NAMES = [
   "vercelToken",
   "vercelTeamId",
   "vercelProjectId",
+  "archilApiKey",
+  "archilRegion",
   "ownerSecret",
   "apiKey",
   "authorization",
@@ -219,17 +237,19 @@ function authSchemeRule(scheme: string, token: string): RedactionRule {
 }
 
 function keyPrefixRule(): RedactionRule {
+  const familyLead = (family: (typeof KEY_FAMILIES)[number]) =>
+    family.leftBoundary ?? "A-Za-z0-9";
   const families = KEY_FAMILIES.map(
     (family) =>
-      `(?:${family.prefixes.join("|")})${family.separator}${family.body}`,
+      `(?<![${familyLead(family)}])(?:${family.prefixes.join("|")})${family.separator}${family.body}`,
   );
   return {
-    pattern: new RegExp(`(?<![A-Za-z0-9])(?:${families.join("|")})`, "g"),
+    pattern: new RegExp(`(?:${families.join("|")})`, "g"),
     replacement: REDACTED,
     tails: KEY_FAMILIES.map(
       (family) =>
         new RegExp(
-          `(^|[^A-Za-z0-9])(?:${family.prefixes.join("|")})${family.separator}${openEnded(family.body)}$`,
+          `(^|[^${familyLead(family)}])(?:${family.prefixes.join("|")})${family.separator}${openEnded(family.body)}$`,
         ),
     ),
   };

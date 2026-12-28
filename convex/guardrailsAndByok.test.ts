@@ -38,6 +38,7 @@ import {
   createLuxorAdapter,
   type ResolvedLuxorCredentials,
 } from "./providers/luxor";
+import { createArchilAdapter } from "./providers/archil";
 import { createModalAdapter } from "./providers/modal";
 import { createSpritesAdapter } from "./providers/sprites";
 import { createVercelAdapter } from "./providers/vercel";
@@ -958,6 +959,109 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
       errorMessage: "SPRITES_TOKEN is not configured",
     });
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("treats Archil as a real Provider and requires the key and region for BYOK Runs", async () => {
+    const onCreateCreds = vi.fn();
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["archil", "daytona"],
+        mockOptions: { archil: { onCreateCreds }, daytona: { onCreateCreds } },
+      }),
+    );
+    expect(isRealProvider("archil")).toBe(true);
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const args = {
+      command: "printf hello",
+      runtime: "bash",
+      providerId: "archil",
+      ownerSecret: "archil-run-byok-owner",
+    } as const;
+    await expect(
+      t.action(api.byok.executeRunWithByok, {
+        ...args,
+        credentials: {
+          archilApiKey: "caller-archil-key",
+          daytonaApiKey: "other-key",
+        },
+      }),
+    ).rejects.toThrow("Archil BYOK requires");
+    expect(onCreateCreds).not.toHaveBeenCalled();
+
+    const runId = await t.action(api.byok.executeRunWithByok, {
+      ...args,
+      credentials: {
+        archilApiKey: " caller-archil-key ",
+        archilRegion: " aws-eu-west-1 ",
+      },
+    });
+    const detail = await t.query(api.runs.getRunDetail, {
+      runId,
+      ownerSecret: args.ownerSecret,
+    });
+    expect(detail?.run).toMatchObject({
+      selectedProvider: "archil",
+      status: "succeeded",
+    });
+    expect(onCreateCreds).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        archilApiKey: "caller-archil-key",
+        archilRegion: "aws-eu-west-1",
+        byokOnly: true,
+      }),
+    );
+    expect(JSON.stringify(detail)).not.toContain("caller-archil-key");
+  });
+
+  it("refuses to boot a BYOK-only Archil Session with deployment credentials", async () => {
+    vi.stubEnv("ARCHIL_API_KEY", "deployment-archil-key");
+    vi.stubEnv("ARCHIL_REGION", "aws-us-east-1");
+    const factory = vi.fn(() => {
+      throw new Error("Unexpected Archil client");
+    });
+    const archil = createArchilAdapter(factory);
+    expect(archil.configured()).toBe(true);
+    setProviderRegistryForTests(
+      createMockProviderRegistry({ adapters: { archil } }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const plan = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      {
+        source: "sdk",
+        providerId: "archil",
+        ttlSeconds: 300,
+        isByok: true,
+        byokProviders: ["archil"],
+        demoOnly: false,
+      },
+    );
+    const args = {
+      sessionId: plan.sessionId,
+      candidateProviders: plan.candidateProviders,
+      quickFallbackMs: plan.quickFallbackMs,
+      ttlSeconds: plan.ttlSeconds,
+      maxTtlSeconds: 3600,
+    };
+    await expect(
+      t.action(internal.sessionRunner.bootSession, {
+        ...args,
+        credentials: { archilRegion: "aws-us-east-1", byokOnly: true },
+      }),
+    ).rejects.toThrow("Archil BYOK requires");
+    await expect(
+      t.action(internal.sessionRunner.bootSession, {
+        ...args,
+        credentials: { byokOnly: true },
+      }),
+    ).resolves.toMatchObject({
+      status: "failed",
+      failureClass: "setup",
+      errorMessage: "ARCHIL_API_KEY and ARCHIL_REGION are not both configured",
+    });
+    expect(factory).not.toHaveBeenCalled();
   });
 
   it("refuses to boot a BYOK-only Modal Session with deployment tokens", async () => {

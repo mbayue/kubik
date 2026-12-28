@@ -22,6 +22,8 @@ const app = defineApp({
     VERCEL_TEAM_ID: v.optional(v.string()),
     VERCEL_PROJECT_ID: v.optional(v.string()),
     SPRITES_TOKEN: v.optional(v.string()),
+    ARCHIL_API_KEY: v.optional(v.string()),
+    ARCHIL_REGION: v.optional(v.string()),
     KUBIK_DOCKER_ENABLED: v.optional(v.string()),
     DOCKER_HOST: v.optional(v.string()),
     KUBIK_DOCKER_IMAGE: v.optional(v.string()),

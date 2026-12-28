@@ -11,6 +11,16 @@
  * 20+, Bun, Convex V8, Cloudflare Workers, and browsers.
  */
 
+/**
+ * The Archil regions whose control plane runs sandboxes. A key only works in
+ * the region it was created in, so the region is part of the credential.
+ */
+export const ARCHIL_SANDBOX_REGIONS = [
+  "aws-us-east-1",
+  "aws-us-west-2",
+  "aws-eu-west-1",
+] as const;
+
 interface FieldShape {
   readonly key: string;
   /** HTTP request header carrying this field. */
@@ -231,6 +241,34 @@ const SPEC_TABLE = [
         standaloneEnv: "SPRITES_TOKEN",
         required: true,
         secret: true,
+      },
+    ],
+  },
+  {
+    providerId: "archil",
+    displayName: "Archil",
+    shortName: "Archil",
+    // A key is bound to its region and the SDK would fill a missing field
+    // from the operator's environment, so a partial set is rejected.
+    rejectPartial: true,
+    partialMessage:
+      "Archil BYOK requires a non-empty API key and region together.",
+    fields: [
+      {
+        key: "archilApiKey",
+        header: "X-Kubik-Archil-Key",
+        remoteEnv: "KUBIK_BYOK_ARCHIL_KEY",
+        standaloneEnv: "ARCHIL_API_KEY",
+        required: true,
+        secret: true,
+      },
+      {
+        key: "archilRegion",
+        header: "X-Kubik-Archil-Region",
+        remoteEnv: "KUBIK_BYOK_ARCHIL_REGION",
+        standaloneEnv: "ARCHIL_REGION",
+        required: true,
+        secret: false,
       },
     ],
   },

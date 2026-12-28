@@ -52,6 +52,8 @@ async function main() {
         vercelTeamId: process.env.VERCEL_TEAM_ID,
         vercelProjectId: process.env.VERCEL_PROJECT_ID,
         spritesToken: process.env.SPRITES_TOKEN,
+        archilApiKey: process.env.ARCHIL_API_KEY,
+        archilRegion: process.env.ARCHIL_REGION,
       },
     }),
   );

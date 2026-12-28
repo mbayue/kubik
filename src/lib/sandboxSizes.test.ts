@@ -87,6 +87,7 @@ describe("Race lanes by size", () => {
       "modal",
       "vercel",
       "sprites",
+      "archil",
     ] as const) {
       expect(raceLaneSizeBlockReason(id, undefined)).toBeNull();
     }
@@ -103,6 +104,7 @@ describe("Race lanes by size", () => {
     expect(raceLaneSizeBlockReason("vercel", "xlarge")).toBe("no xlarge size");
     expect(raceLaneSizeBlockReason("vercel", "large")).toBeNull();
     expect(raceLaneSizeBlockReason("sprites", "xlarge")).toBeNull();
+    expect(raceLaneSizeBlockReason("archil", "xlarge")).toBeNull();
   });
 });
 
@@ -115,6 +117,7 @@ describe("Provider size ranges", () => {
     expect(formatProviderSizeRange("instabox")).toBe("Sizes: small to large");
     expect(formatProviderSizeRange("vercel")).toBe("Sizes: small to large");
     expect(formatProviderSizeRange("sprites")).toBe("Sizes: small to xlarge");
+    expect(formatProviderSizeRange("archil")).toBe("Sizes: small to xlarge");
   });
 
   it("puts exact vCPU/GB ranges in tooltip details without en dashes", () => {
@@ -210,7 +213,7 @@ describe("Size error messages", () => {
       },
     };
     expect(formatSubmitError(error, "Failed")).toBe(
-      "The xlarge size needs your own Provider keys on the website. Add BYOK keys for Boxd, Luxor, Modal or Fly.io Sprites, or pick large or smaller.",
+      "The xlarge size needs your own Provider keys on the website. Add BYOK keys for Boxd, Luxor, Modal, Fly.io Sprites or Archil, or pick large or smaller.",
     );
   });
 

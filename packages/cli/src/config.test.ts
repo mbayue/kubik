@@ -126,6 +126,12 @@ describe("resolveCliConfig", () => {
         MODAL_ENVIRONMENT: "staging",
       }).mode,
     ).toBe("standalone");
+    expect(
+      resolveCliConfig({
+        ARCHIL_API_KEY: "key-standaloneArchilKey12",
+        ARCHIL_REGION: "aws-us-east-1",
+      }).mode,
+    ).toBe("standalone");
 
     // BL_API_KEY without BL_WORKSPACE is not a complete Standalone credential.
     await expect(
@@ -143,6 +149,18 @@ describe("resolveCliConfig", () => {
     await expect(
       Promise.resolve().then(() =>
         resolveCliConfig({ MODAL_TOKEN_SECRET: "as-standaloneSecret123456" }),
+      ),
+    ).rejects.toMatchObject({ name: "CliError", code: "no_credentials" });
+
+    // Partial Archil key/region pairs are not complete Standalone credentials.
+    await expect(
+      Promise.resolve().then(() =>
+        resolveCliConfig({ ARCHIL_API_KEY: "key-standaloneArchilKey12" }),
+      ),
+    ).rejects.toMatchObject({ name: "CliError", code: "no_credentials" });
+    await expect(
+      Promise.resolve().then(() =>
+        resolveCliConfig({ ARCHIL_REGION: "aws-us-east-1" }),
       ),
     ).rejects.toMatchObject({ name: "CliError", code: "no_credentials" });
   });
@@ -291,6 +309,115 @@ describe("resolveCliConfig", () => {
         .remoteByok,
     ).toBeUndefined();
   });
+
+  it("resolves Archil Standalone, routing chain and explicit or ambient Remote BYOK", () => {
+    const archilEnv = {
+      ARCHIL_API_KEY: "key-standaloneArchilKey12",
+      ARCHIL_REGION: "aws-us-east-1",
+    };
+    const standalone = resolveCliConfig({
+      ...archilEnv,
+      KUBIK_ROUTING_CHAIN: "archil,daytona",
+    });
+    expect(standalone.mode).toBe("standalone");
+    expect(standalone.providerEnv).toEqual(archilEnv);
+    expect(standalone.standalonePolicy?.chain).toEqual(["archil", "daytona"]);
+    expect(standalone.knownSecrets).toEqual(["key-standaloneArchilKey12"]);
+
+    const explicit = resolveCliConfig({
+      KUBIK_API_KEY: "kbk_remote_123",
+      KUBIK_BYOK_ARCHIL_KEY: "key-remoteArchilKey12345",
+      KUBIK_BYOK_ARCHIL_REGION: "aws-us-west-2",
+    });
+    expect(explicit.remoteByok).toEqual({
+      archilApiKey: "key-remoteArchilKey12345",
+      archilRegion: "aws-us-west-2",
+    });
+    expect(explicit.knownSecrets).toContain("key-remoteArchilKey12345");
+    expect(explicit.knownSecrets).not.toContain("aws-us-west-2");
+
+    const ambient = resolveCliConfig({
+      KUBIK_API_KEY: "kbk_remote_123",
+      KUBIK_REMOTE_BYOK: "true",
+      ...archilEnv,
+    });
+    expect(ambient.remoteByok).toEqual({
+      archilApiKey: "key-standaloneArchilKey12",
+      archilRegion: "aws-us-east-1",
+    });
+    expect(
+      resolveCliConfig({ KUBIK_API_KEY: "kbk_remote_123", ...archilEnv })
+        .remoteByok,
+    ).toBeUndefined();
+  });
+
+  it("rejects a partial Archil Remote BYOK pair without completing it from ambient values", () => {
+    const partials = [
+      { KUBIK_BYOK_ARCHIL_KEY: "key-partialRemoteByKey12" },
+      { KUBIK_BYOK_ARCHIL_REGION: "aws-eu-west-1" },
+    ];
+    for (const remote of partials) {
+      const cases = [
+        remote,
+        // Without the opt-in, ambient values never complete an explicit partial set.
+        {
+          ARCHIL_API_KEY: "key-ambientArchilKey123",
+          ARCHIL_REGION: "aws-us-east-1",
+          ...remote,
+        },
+      ];
+      for (const env of cases) {
+        expect(() =>
+          resolveCliConfig({ KUBIK_API_KEY: "kbk_1", ...env }),
+        ).toThrow(
+          expect.objectContaining({
+            code: "bad_request",
+            message: expect.stringContaining("Incomplete Archil Remote BYOK"),
+          }),
+        );
+      }
+    }
+
+    // Ambient-only partial sets are rejected under the opt-in as well.
+    expect(() =>
+      resolveCliConfig({
+        KUBIK_API_KEY: "kbk_1",
+        KUBIK_REMOTE_BYOK: "true",
+        ARCHIL_API_KEY: "key-ambientArchilKey123",
+      }),
+    ).toThrow(/Incomplete Archil Remote BYOK/);
+    expect(() =>
+      resolveCliConfig({
+        KUBIK_API_KEY: "kbk_1",
+        KUBIK_REMOTE_BYOK: "true",
+        ARCHIL_REGION: "aws-us-east-1",
+      }),
+    ).toThrow(/Incomplete Archil Remote BYOK/);
+  });
+
+  it.each([
+    { names: "key only", env: { ARCHIL_API_KEY: "key-standaloneArchilKey12" } },
+    { names: "region only", env: { ARCHIL_REGION: "aws-us-east-1" } },
+  ])(
+    "does not treat a partial Archil pair as Standalone credentials ($names)",
+    async ({ env }) => {
+      expect(() => resolveCliConfig(env)).toThrow(
+        expect.objectContaining({
+          code: "no_credentials",
+        }),
+      );
+      const config = resolveCliConfig({
+        DAYTONA_API_KEY: "dtn_standalone_1",
+        ...env,
+      });
+      expect(await createCliClient(config).providers()).toContainEqual(
+        expect.objectContaining({
+          providerId: "archil",
+          status: "unconfigured",
+        }),
+      );
+    },
+  );
 
   it("throws no_credentials with a clear hint when neither Remote nor Standalone credentials exist", async () => {
     await expect(

@@ -34,6 +34,7 @@ export const PROVIDER_IDS = [
   "modal",
   "vercel",
   "sprites",
+  "archil",
   "docker",
 ] as const;
 

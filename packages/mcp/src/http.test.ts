@@ -252,6 +252,11 @@ describe("kubik-mcp Streamable HTTP transport", () => {
                 ...(byok?.spritesToken
                   ? { errorMessage: `echo ${byok.spritesToken}` }
                   : {}),
+                ...(byok?.archilApiKey
+                  ? {
+                      errorMessage: `echo ${byok.archilApiKey} ${byok.archilRegion}`,
+                    }
+                  : {}),
               }),
             });
           },
@@ -473,6 +478,57 @@ describe("kubik-mcp Streamable HTTP transport", () => {
       expect(spritesByokRes.body).toContain("echo [REDACTED]");
       expect(seenByok.at(-1)).toEqual({
         spritesToken: "fm2_callerSpritesTokenValue1",
+      });
+
+      const archilByokRes = await rawHttpPost(
+        srv.port,
+        {
+          Host: "mcp.example.com",
+          Authorization: "Bearer kbk_external_tenant",
+          "X-Kubik-Archil-Key": "key-callerArchilKey12345",
+          "X-Kubik-Archil-Region": "aws-us-east-1",
+        },
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 25,
+          method: "tools/call",
+          params: {
+            name: "kubik_create_session",
+            arguments: { provider: "archil", response_format: "json" },
+          },
+        }),
+      );
+      expect(archilByokRes.status).toBe(200);
+      expect(archilByokRes.body).not.toContain("key-callerArchilKey12345");
+      // The region is not a credential, so it stays visible beside the key.
+      expect(archilByokRes.body).toContain("echo [REDACTED] aws-us-east-1");
+      expect(seenByok.at(-1)).toEqual({
+        archilApiKey: "key-callerArchilKey12345",
+        archilRegion: "aws-us-east-1",
+      });
+
+      // A partial Archil header set is forwarded as received; the backend rejects it.
+      const archilPartialRes = await rawHttpPost(
+        srv.port,
+        {
+          Host: "mcp.example.com",
+          Authorization: "Bearer kbk_external_tenant",
+          "X-Kubik-Archil-Key": "key-partialCallerKey123",
+        },
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 26,
+          method: "tools/call",
+          params: {
+            name: "kubik_create_session",
+            arguments: { provider: "archil", response_format: "json" },
+          },
+        }),
+      );
+      expect(archilPartialRes.status).toBe(200);
+      expect(archilPartialRes.body).not.toContain("key-partialCallerKey123");
+      expect(seenByok.at(-1)).toEqual({
+        archilApiKey: "key-partialCallerKey123",
       });
 
       // Escaped 1 MiB UTF-8 payload (>2 MiB JSON body) accepted under 6mb jsonLimit

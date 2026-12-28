@@ -89,7 +89,7 @@ describe("Luxor registration", () => {
     expect(LUXOR_DESCRIPTOR.id).toBe("luxor");
   });
 
-  it("places Modal, Vercel and Sprites after Luxor in the default routing chain", () => {
+  it("places Modal, Vercel, Sprites and Archil after Luxor in the default routing chain", () => {
     expect(DEFAULT_ROUTING_CHAIN).toEqual([
       "daytona",
       "blaxel",
@@ -99,6 +99,7 @@ describe("Luxor registration", () => {
       "modal",
       "vercel",
       "sprites",
+      "archil",
       "docker",
     ]);
   });

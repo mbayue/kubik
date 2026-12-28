@@ -976,7 +976,7 @@ describe("Ticket 03: Routing Policy, Failover, Cooldown, and Route Preview", () 
     const ownerSecret = "modal-routing-owner-secret-17";
 
     const policy = await t.query(api.routing.getRoutingPolicy, { ownerSecret });
-    expect(policy.chain.at(-1)).toBe("sprites");
+    expect(policy.chain.at(-1)).toBe("archil");
     const preview = await t.query(api.routing.getRoutePreview, { ownerSecret });
     expect(preview.providerId).toBe("boxd");
     expect(preview.candidates.map((c) => c.providerId)).toEqual([
@@ -1489,5 +1489,156 @@ describe("Ticket 03: Routing Policy, Failover, Cooldown, and Route Preview", () 
       ownerSecret,
     });
     expect(previewAfterReset.providerId).toBe("sprites");
+  });
+
+  it("routes to Archil, fails over on an injected fault at $0, and cools it down after two infra failures", async () => {
+    const archilMock = createMockProviderAdapter("archil", {
+      configured: true,
+    });
+    const instaboxMock = createMockProviderAdapter("instabox", {
+      configured: true,
+    });
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        adapters: {
+          archil: archilMock.adapter,
+          instabox: instaboxMock.adapter,
+        },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const ownerSecret = "archil-routing-owner-secret-22";
+
+    await t.mutation(api.routing.updateRoutingPolicy, {
+      strategy: "failover_chain",
+      chain: ["archil", "instabox"],
+      quickFallbackMs: 2000,
+      ownerSecret,
+    });
+    const preview = await t.query(api.routing.getRoutePreview, { ownerSecret });
+    expect(preview.providerId).toBe("archil");
+    expect(preview.candidates.map((c) => c.providerId)).toEqual([
+      "archil",
+      "instabox",
+    ]);
+
+    // Pinned to Archil, the Run is placed there.
+    const pinnedRunId = await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      providerId: "archil",
+      runtime: "bash",
+      ownerSecret,
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const pinned = await t.query(api.runs.getRunDetail, {
+      runId: pinnedRunId,
+      ownerSecret,
+    });
+    expect(pinned?.run.status).toBe("succeeded");
+    expect(pinned?.run.selectedProvider).toBe("archil");
+    expect(pinned?.attempts).toMatchObject([
+      { providerId: "archil", failureClass: null },
+    ]);
+    expect(archilMock.createCalls).toBe(1);
+
+    // $0 pre-call guarantee: an injected boot fault fails the Attempt over
+    // without adapter.create ever being called.
+    await t.mutation(api.providers.toggleProviderFault, {
+      providerId: "archil",
+      faultMode: "forceBootError",
+      ownerSecret,
+    });
+    const failoverRunId = await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      runtime: "bash",
+      ownerSecret,
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    expect(archilMock.createCalls).toBe(1);
+    const failover = await t.query(api.runs.getRunDetail, {
+      runId: failoverRunId,
+      ownerSecret,
+    });
+    expect(failover?.run.status).toBe("succeeded");
+    expect(failover?.run.selectedProvider).toBe("instabox");
+    expect(failover?.attempts).toMatchObject([
+      { providerId: "archil", failureClass: "infra", costUsd: 0 },
+      { providerId: "instabox", failureClass: null },
+    ]);
+    expect(instaboxMock.createCalls).toBe(1);
+
+    // A workspace's injected fault never degrades the shared Provider.
+    const afterFault = await t.query(api.providers.listProviders, {
+      ownerSecret,
+    });
+    const archilAfterFault = afterFault.find((p) => p.providerId === "archil")!;
+    expect(archilAfterFault.consecutiveInfraFailures).toBe(0);
+    expect(archilAfterFault.inCooldown).toBe(false);
+    expect(archilAfterFault.status).toBe("healthy");
+
+    // Two real infra failures from the Provider put it into Cooldown.
+    const archilDescriptor = PROVIDER_CATALOG.find((p) => p.id === "archil")!;
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        adapters: {
+          archil: {
+            descriptor: archilDescriptor,
+            configured: () => true,
+            async create() {
+              throw new ProviderAdapterError(
+                "archil",
+                "infra",
+                "Simulated Archil capacity 503",
+                503,
+              );
+            },
+            async killByRef() {},
+          },
+          instabox: instaboxMock.adapter,
+        },
+      }),
+    );
+    // Each failing Run spends 2 Attempts of a visitor's 5/min bucket, so a
+    // second visitor submits these.
+    const secondOwnerSecret = "archil-routing-owner-secret-22-second";
+    for (let i = 0; i < 2; i += 1) {
+      await t.mutation(api.runs.submitRun, {
+        command: "uname -a",
+        providerId: "archil",
+        runtime: "bash",
+        ownerSecret: secondOwnerSecret,
+      });
+      vi.advanceTimersByTime(100);
+      await t.finishInProgressScheduledFunctions();
+    }
+
+    const inCooldown = await t.query(api.providers.listProviders, {
+      ownerSecret,
+    });
+    const archil = inCooldown.find((p) => p.providerId === "archil")!;
+    expect(archil.consecutiveInfraFailures).toBe(2);
+    expect(archil.inCooldown).toBe(true);
+    expect(archil.cooldownUntil).not.toBeNull();
+    expect(archil.status).toBe("cooldown");
+
+    // Route Preview routes around the cooled-down Provider at once.
+    const previewDuringCooldown = await t.query(api.routing.getRoutePreview, {
+      ownerSecret,
+    });
+    expect(previewDuringCooldown.providerId).toBe("instabox");
+    expect(previewDuringCooldown.candidates.map((c) => c.providerId)).toEqual([
+      "instabox",
+    ]);
+
+    // The operator reset restores it to the head of the chain.
+    await t.mutation(internal.providers.internalResetProviderCooldown, {
+      providerId: "archil",
+    });
+    const previewAfterReset = await t.query(api.routing.getRoutePreview, {
+      ownerSecret,
+    });
+    expect(previewAfterReset.providerId).toBe("archil");
   });
 });

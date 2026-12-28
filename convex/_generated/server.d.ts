@@ -30,6 +30,8 @@ import type { DataModel } from "./dataModel.js";
 type Env = {
   readonly CONVEX_CLOUD_URL: string;
   readonly CONVEX_SITE_URL: string;
+  readonly ARCHIL_API_KEY: string | undefined;
+  readonly ARCHIL_REGION: string | undefined;
   readonly BL_API_KEY: string | undefined;
   readonly BL_REGION: string | undefined;
   readonly BL_WORKSPACE: string | undefined;

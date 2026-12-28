@@ -480,6 +480,58 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     baselineBootMs: 3300,
     baselineExecMs: 500,
   }),
+  // Every size maps 1:1 onto Archil's vCPU and memory counts. Compute bills
+  // on what is allocated every minute the sandbox runs, so each entry is the
+  // full-session price at list rates; the root disk's storage is billed on
+  // top and cannot be attributed to one sandbox.
+  defineProvider({
+    id: "archil",
+    name: "Archil",
+    kind: "real",
+    capabilities: ["ports", "pause", "background"],
+    imageKind: "oci",
+    sizeTable: {
+      default: {
+        vcpu: 1,
+        memoryGb: 2,
+        hourlyUsd: 0.095,
+        probedAt: "2026-12-28",
+      },
+      sizes: {
+        small: {
+          vcpu: 1,
+          memoryGb: 2,
+          hourlyUsd: 0.095,
+          probedAt: "2026-12-28",
+        },
+        medium: {
+          vcpu: 2,
+          memoryGb: 4,
+          hourlyUsd: 0.19,
+          probedAt: "2026-12-28",
+        },
+        large: {
+          vcpu: 4,
+          memoryGb: 8,
+          hourlyUsd: 0.38,
+          probedAt: "2026-12-28",
+        },
+        xlarge: {
+          vcpu: 8,
+          memoryGb: 16,
+          hourlyUsd: 0.76,
+          probedAt: "2026-12-28",
+        },
+      },
+    },
+    pricing: {
+      vcpuHourUsd: 0.055,
+      gbHourUsd: 0.02,
+      billingModel: "allocated",
+    },
+    baselineBootMs: 1063,
+    baselineExecMs: 235,
+  }),
   DOCKER_PROVIDER_DESCRIPTOR,
 ];
 
@@ -799,6 +851,18 @@ export function isProviderConfiguredWithEnv(
     return Boolean(
       creds?.spritesToken?.trim() ||
       (!creds?.byokOnly && env.SPRITES_TOKEN?.trim()),
+    );
+  }
+  if (id === "archil") {
+    const apiKey = creds?.archilApiKey?.trim();
+    const region = creds?.archilRegion?.trim();
+    // A key is bound to its region and the SDK would fill a missing one from
+    // the operator's environment, so a partial set is never completed.
+    if (apiKey || region) return Boolean(apiKey && region);
+    return Boolean(
+      !creds?.byokOnly &&
+      env.ARCHIL_API_KEY?.trim() &&
+      env.ARCHIL_REGION?.trim(),
     );
   }
   return Boolean(

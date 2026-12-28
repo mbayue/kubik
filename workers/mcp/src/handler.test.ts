@@ -854,4 +854,81 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
       expect(seen).toBe("raw-sprites-worker-token");
     }
   });
+
+  it("forwards Archil BYOK headers, redacts the key, and advertises them in CORS preflight", async () => {
+    const preflight = await handleMcpWorkerRequest(
+      new Request("https://mcp.kubik.my.id/", {
+        method: "OPTIONS",
+        headers: {
+          Host: "mcp.kubik.my.id",
+          Origin: "https://kubik.my.id",
+        },
+      }),
+      {
+        apiOrigin: API_ORIGIN,
+        allowedHosts: "mcp.kubik.my.id",
+        allowedOrigins: "mcp.kubik.my.id,kubik.my.id",
+      },
+    );
+    expect(preflight.status).toBe(204);
+    const allowHeaders = preflight.headers.get("access-control-allow-headers");
+    expect(allowHeaders).toContain("X-Kubik-Archil-Key");
+    expect(allowHeaders).toContain("X-Kubik-Archil-Region");
+
+    const seenArchilHeaders: Array<Array<string | null>> = [];
+    const fetcherMock = vi.fn(
+      async (_input: string | URL | Request, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        seenArchilHeaders.push([
+          headers.get("x-kubik-archil-key"),
+          headers.get("x-kubik-archil-region"),
+        ]);
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: "bad_request",
+              message: "echo key-workerArchilKeyValue1 aws-us-east-1",
+              retryable: false,
+            },
+          }),
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    ) as unknown as typeof fetch;
+
+    const res = await handleMcpWorkerRequest(
+      new Request("https://mcp.kubik.my.id/", {
+        method: "POST",
+        headers: {
+          Host: "mcp.kubik.my.id",
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-11-25",
+          Authorization: "Bearer kbk_worker_archil",
+          "X-Kubik-Archil-Key": "key-workerArchilKeyValue1",
+          "X-Kubik-Archil-Region": "aws-us-east-1",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "kubik_create_session",
+            arguments: { provider: "archil", response_format: "json" },
+          },
+        }),
+      }),
+      { apiOrigin: API_ORIGIN, fetcher: fetcherMock },
+    );
+
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    // The region is not a credential, so it stays visible beside the scrubbed key.
+    expect(body).toContain("echo [REDACTED] aws-us-east-1");
+    expect(body).not.toContain("key-workerArchilKeyValue1");
+    expect(seenArchilHeaders.length).toBeGreaterThan(0);
+    for (const seen of seenArchilHeaders) {
+      expect(seen).toEqual(["key-workerArchilKeyValue1", "aws-us-east-1"]);
+    }
+  });
 });

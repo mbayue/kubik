@@ -81,6 +81,39 @@ describe("Backend redacted Sentry reporter", () => {
     }
   });
 
+  it("scrubs Archil keys, the credential field, and its BYOK header", () => {
+    // These values have no `key-` prefix, so only the name rules can catch them.
+    expect(redactBackendText('{"archilApiKey":"plain-secret-99"}')).toBe(
+      '{"archilApiKey":"[REDACTED]"}',
+    );
+    expect(redactBackendText("X-Kubik-Archil-Key: plain-header-99")).toBe(
+      "X-Kubik-Archil-Key: [REDACTED]",
+    );
+    expect(
+      redactBackendText("saw key-abcdefghij0123456789abcdefghij01 here"),
+    ).toBe("saw [REDACTED] here");
+    expect(
+      redactBackendText("saw caller-archil-key", {
+        archilApiKey: "caller-archil-key",
+      }),
+    ).toBe("saw [REDACTED]");
+  });
+
+  it("redacts the shared ARCHIL_API_KEY by exact value but not the region", () => {
+    const originals = [mutableEnv.ARCHIL_API_KEY, mutableEnv.ARCHIL_REGION];
+    mutableEnv.ARCHIL_API_KEY = "shared-archil-fake-0123456789";
+    mutableEnv.ARCHIL_REGION = "aws-us-east-1";
+    try {
+      expect(collectServerSecrets()).toContain("shared-archil-fake-0123456789");
+      expect(collectServerSecrets()).not.toContain("aws-us-east-1");
+      expect(redactBackendText("saw shared-archil-fake-0123456789")).toBe(
+        "saw [REDACTED]",
+      );
+    } finally {
+      [mutableEnv.ARCHIL_API_KEY, mutableEnv.ARCHIL_REGION] = originals;
+    }
+  });
+
   it("parses standard and path-prefixed Sentry DSNs and rejects invalid input", () => {
     expect(
       parseSentryDsn("https://abc123@o100.ingest.us.sentry.io/42"),

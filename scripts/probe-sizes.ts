@@ -1,8 +1,9 @@
 // Run with: bun --env-file=.env.convex scripts/probe-sizes.ts <provider> [size...]
 // Image probe: bun --env-file=.env.convex scripts/probe-sizes.ts <provider> --image <ref>
-// Vercel Sandbox needs Node 22.19+ (its SDK does not load under Bun), so probe
-// it with:
+// Vercel Sandbox and Archil need Node 22.19+ (their SDKs do not load under
+// Bun), so probe them with:
 //   node --env-file=.env.convex --import ./scripts/node-ts-resolve.mjs scripts/probe-sizes.ts vercel
+//   node --env-file=.env.convex --import ./scripts/node-ts-resolve.mjs scripts/probe-sizes.ts archil
 import { Daytona, type DaytonaConfig } from "@daytonaio/sdk";
 import { createBlaxelAdapter } from "../packages/sdk/src/providers/blaxel.js";
 import { createBoxdAdapter } from "../packages/sdk/src/providers/boxd.js";
@@ -21,6 +22,7 @@ import { createLuxorAdapter } from "../packages/sdk/src/providers/luxor.js";
 import { createModalAdapter } from "../packages/sdk/src/providers/modal.js";
 import { createSpritesAdapter } from "../packages/sdk/src/providers/sprites.js";
 import { createVercelAdapter } from "../packages/sdk/src/providers/vercel.js";
+import { createArchilAdapter } from "../packages/sdk/src/providers/archil.js";
 import { PROVIDER_CATALOG } from "../packages/sdk/src/providers/catalog.js";
 import {
   parseCustomImageRef,
@@ -39,6 +41,7 @@ const PROVIDERS: ProviderId[] = [
   "modal",
   "vercel",
   "sprites",
+  "archil",
 ];
 
 const CANDIDATES: Record<ProviderId, ProbeCandidate[]> = {
@@ -86,6 +89,12 @@ const CANDIDATES: Record<ProviderId, ProbeCandidate[]> = {
   // Sprites pins `max_cpus` and `max_ram_gb`, so every Sandbox Size maps to
   // its own minimum.
   sprites: SANDBOX_SIZES.map((size) => ({
+    size,
+    ...SANDBOX_SIZE_MINIMUMS[size],
+  })),
+  // Archil takes any vCPU count from 1 to 32 and memory from 256 MiB up, so
+  // every Sandbox Size maps to its own minimum.
+  archil: SANDBOX_SIZES.map((size) => ({
     size,
     ...SANDBOX_SIZE_MINIMUMS[size],
   })),
@@ -182,6 +191,7 @@ const ADAPTERS: Record<ProviderId, SandboxProviderAdapter> = {
   modal: createModalAdapter(),
   vercel: createVercelAdapter(),
   sprites: createSpritesAdapter(),
+  archil: createArchilAdapter(),
 };
 
 function today(): string {
@@ -335,6 +345,8 @@ function requiredCredentials(providerId: ProviderId): string[] {
       return ["VERCEL_TOKEN", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID"];
     case "sprites":
       return ["SPRITES_TOKEN"];
+    case "archil":
+      return ["ARCHIL_API_KEY", "ARCHIL_REGION"];
   }
 }
 

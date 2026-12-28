@@ -135,6 +135,17 @@ function makeProvider(
       inCooldown: false,
       cooldownUntil: null,
     },
+    archil: {
+      providerId: "archil",
+      name: "Archil",
+      kind: "real",
+      status: "healthy",
+      hourlyUsd: 0.095,
+      medianBootMs: 1063,
+      medianExecMs: 235,
+      inCooldown: false,
+      cooldownUntil: null,
+    },
   };
 
   return {

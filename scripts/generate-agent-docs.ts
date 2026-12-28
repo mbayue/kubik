@@ -112,7 +112,7 @@ function renderLlmsTxt(pages: DocPage[]): string {
   const lines = [
     "# Kubik",
     "",
-    "> Hosted Kubik routes commands to Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox and Fly.io Sprites. Standalone and self-hosted users can opt in to Docker for trusted workloads. Local containers share the host kernel and lack VM isolation.",
+    "> Hosted Kubik routes commands to Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites and Archil. Standalone and self-hosted users can opt in to Docker for trusted workloads. Local containers share the host kernel and lack VM isolation.",
     "",
     "Use Plan (`POST /v1/plan`, `kubik.plan()`, `kubik_plan`) to check whether a Run, Race or Session can be placed before creating it, and `require` to route only to Providers with the capabilities you need.",
     "",
@@ -1045,7 +1045,7 @@ function buildOperations(): OperationSpec[] {
       operationId: "getSessionPreviewUrl",
       summary: "Get a Session Preview URL",
       description:
-        "Get an ephemeral HTTPS URL for a listening port on a ready Session. Auto prefers signed access where supported and uses public access otherwise. Explicit signed access fails if unsupported. Explicit public access on Daytona makes the entire sandbox public. Modal serves signed connect-token URLs for any port from 1 to 65535; explicit public access on Modal returns 422 preview_unsupported, and its links have no native expiry (expiresAt is null, valid for the Session lifetime). Boxd, Luxor, Vercel Sandbox and Fly.io Sprites serve public links only, so explicit signed access on them returns 422 preview_unsupported; Vercel Sandbox and Fly.io Sprites register the port on the running sandbox and return links with no native expiry (expiresAt is null). InstaBox rotates the port token on each signed request with rotateToken: true, invalidating previous signed links for that port. Successful HTTP 200 preview responses send Cache-Control: no-store. Requires the owning API key and matching Provider headers for BYOK Sessions. Preview requests are limited to 20 per minute per API key.",
+        "Get an ephemeral HTTPS URL for a listening port on a ready Session. Auto prefers signed access where supported and uses public access otherwise. Explicit signed access fails if unsupported. Explicit public access on Daytona makes the entire sandbox public. Modal serves signed connect-token URLs for any port from 1 to 65535; explicit public access on Modal returns 422 preview_unsupported, and its links have no native expiry (expiresAt is null, valid for the Session lifetime). Boxd, Luxor, Vercel Sandbox, Fly.io Sprites and Archil serve public links only, so explicit signed access on them returns 422 preview_unsupported; Vercel Sandbox, Fly.io Sprites and Archil register the port on the running sandbox and return links with no native expiry (expiresAt is null). InstaBox rotates the port token on each signed request with rotateToken: true, invalidating previous signed links for that port. Successful HTTP 200 preview responses send Cache-Control: no-store. Requires the owning API key and matching Provider headers for BYOK Sessions. Preview requests are limited to 20 per minute per API key.",
       tag: "Sessions",
       byok: "sessions",
       pathParams: [sessionId],

@@ -357,6 +357,8 @@ describe("@kubik-dev/sdk sessions", () => {
         vercelTeamId: "  team_id ",
         vercelProjectId: "  prj_id ",
         spritesToken: "  sprites_raw_key ",
+        archilApiKey: "  key_archil_raw_0123456789abcdef ",
+        archilRegion: "  aws-us-west-2 ",
       },
     });
     await kubik.sessions.get("sess_byok", {
@@ -382,6 +384,8 @@ describe("@kubik-dev/sdk sessions", () => {
       "x-kubik-vercel-team-id": "team_id",
       "x-kubik-vercel-project-id": "prj_id",
       "x-kubik-sprites-key": "sprites_raw_key",
+      "x-kubik-archil-key": "key_archil_raw_0123456789abcdef",
+      "x-kubik-archil-region": "aws-us-west-2",
     });
     expect(requests[1].headers["x-kubik-daytona-key"]).toBeUndefined();
     expect(requests[1].headers["x-kubik-blaxel-key"]).toBeUndefined();
@@ -392,6 +396,8 @@ describe("@kubik-dev/sdk sessions", () => {
     expect(requests[1].headers["x-kubik-vercel-team-id"]).toBeUndefined();
     expect(requests[1].headers["x-kubik-vercel-project-id"]).toBeUndefined();
     expect(requests[1].headers["x-kubik-sprites-key"]).toBeUndefined();
+    expect(requests[1].headers["x-kubik-archil-key"]).toBeUndefined();
+    expect(requests[1].headers["x-kubik-archil-region"]).toBeUndefined();
   });
 
   it("streams detached SessionCommandHandle.wait incrementally, handles timeouts, drains >500 logs, and maps 429 errors", async () => {

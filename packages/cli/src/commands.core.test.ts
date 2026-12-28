@@ -135,6 +135,8 @@ describe("status command", () => {
       KUBIK_BYOK_VERCEL_TEAM_ID: "team_byok",
       KUBIK_BYOK_VERCEL_PROJECT_ID: "prj_byok",
       KUBIK_BYOK_SPRITES_KEY: "fm2_spritesByokTokenValue1",
+      KUBIK_BYOK_ARCHIL_KEY: "key-archilByokTokenValue1",
+      KUBIK_BYOK_ARCHIL_REGION: "aws-us-east-1",
     });
     const { deps } = remoteDeps();
     const code = await runCli(["--json", "status"], io, deps);
@@ -146,6 +148,7 @@ describe("status command", () => {
       "modal",
       "vercel",
       "sprites",
+      "archil",
     ]);
     expect(io.stdoutText()).not.toContain("dtn_byok_secret");
     expect(io.stdoutText()).not.toContain("lx_byok_secret");
@@ -153,6 +156,7 @@ describe("status command", () => {
     expect(io.stdoutText()).not.toContain("as-modalByokSec1234567");
     expect(io.stdoutText()).not.toContain("vercel-byok-token-value");
     expect(io.stdoutText()).not.toContain("fm2_spritesByokTokenValue1");
+    expect(io.stdoutText()).not.toContain("key-archilByokTokenValue1");
   });
 
   it("prints a human report and exits 0 even when the plan is not ready (no --check)", async () => {

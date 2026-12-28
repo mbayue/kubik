@@ -60,7 +60,7 @@ try {
   const structured = providersJson.structuredContent as {
     providers: Array<{ providerId: string; kind: string; status: string }>;
   };
-  assert.equal(structured.providers.length, 9);
+  assert.equal(structured.providers.length, 10);
   assert.deepEqual(
     structured.providers
       .filter((p) => p.status === "healthy")

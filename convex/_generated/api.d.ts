@@ -22,6 +22,7 @@ import type * as leases from "../leases.js";
 import type * as ownership from "../ownership.js";
 import type * as providers from "../providers.js";
 import type * as providers_adapter from "../providers/adapter.js";
+import type * as providers_archil from "../providers/archil.js";
 import type * as providers_archive from "../providers/archive.js";
 import type * as providers_blaxel from "../providers/blaxel.js";
 import type * as providers_boxd from "../providers/boxd.js";
@@ -69,6 +70,7 @@ declare const fullApi: ApiFromModules<{
   ownership: typeof ownership;
   providers: typeof providers;
   "providers/adapter": typeof providers_adapter;
+  "providers/archil": typeof providers_archil;
   "providers/archive": typeof providers_archive;
   "providers/blaxel": typeof providers_blaxel;
   "providers/boxd": typeof providers_boxd;

@@ -435,6 +435,145 @@ describe("kubik-mcp config & redaction", () => {
     });
   });
 
+  it("parses archil in KUBIK_ROUTING_CHAIN and resolves Archil Standalone and Remote BYOK config", () => {
+    const archilChain = resolveMcpConfig({
+      KUBIK_MODE: "standalone",
+      KUBIK_ROUTING_CHAIN: "archil,daytona",
+    });
+    expect(archilChain.standalonePolicy).toEqual({
+      chain: ["archil", "daytona"],
+    });
+
+    const archilEnv = {
+      ARCHIL_API_KEY: "key-standaloneArchilKey12",
+      ARCHIL_REGION: "aws-us-east-1",
+    };
+    const standalone = resolveMcpConfig(archilEnv);
+    expect(standalone.mode).toBe("standalone");
+    expect(standalone.providerEnv).toEqual(archilEnv);
+    expect(standalone.knownSecrets).toEqual(["key-standaloneArchilKey12"]);
+
+    const remoteByok = resolveMcpConfig({
+      KUBIK_API_KEY: "kbk_demo_archil",
+      KUBIK_BYOK_ARCHIL_KEY: "key-remoteArchilKey12345",
+      KUBIK_BYOK_ARCHIL_REGION: "aws-us-west-2",
+    });
+    expect(remoteByok.remoteByok).toEqual({
+      archilApiKey: "key-remoteArchilKey12345",
+      archilRegion: "aws-us-west-2",
+    });
+    expect(remoteByok.knownSecrets).toContain("key-remoteArchilKey12345");
+    expect(remoteByok.knownSecrets).not.toContain("aws-us-west-2");
+
+    const remoteAmbient = resolveMcpConfig({
+      KUBIK_API_KEY: "kbk_demo_archil_ambient",
+      KUBIK_REMOTE_BYOK: "true",
+      ...archilEnv,
+    });
+    expect(remoteAmbient.remoteByok).toEqual({
+      archilApiKey: "key-standaloneArchilKey12",
+      archilRegion: "aws-us-east-1",
+    });
+    expect(
+      resolveMcpConfig({ KUBIK_API_KEY: "kbk_no_opt_in", ...archilEnv })
+        .remoteByok,
+    ).toBeUndefined();
+  });
+
+  it("rejects a partial Archil Remote BYOK pair without completing it from ambient values", () => {
+    expect(() =>
+      resolveMcpConfig({
+        KUBIK_API_KEY: "kbk_1",
+        KUBIK_BYOK_ARCHIL_KEY: "key-onlyRemoteByKey123",
+      }),
+    ).toThrow(/Incomplete Archil Remote BYOK/);
+
+    expect(() =>
+      resolveMcpConfig({
+        KUBIK_API_KEY: "kbk_1",
+        KUBIK_BYOK_ARCHIL_REGION: "aws-us-east-1",
+      }),
+    ).toThrow(/Incomplete Archil Remote BYOK/);
+
+    // Without the opt-in, ambient values never complete an explicit partial set.
+    expect(() =>
+      resolveMcpConfig({
+        KUBIK_API_KEY: "kbk_1",
+        ARCHIL_API_KEY: "key-ambientArchilKey123",
+        ARCHIL_REGION: "aws-us-east-1",
+        KUBIK_BYOK_ARCHIL_KEY: "key-onlyRemoteByKey123",
+      }),
+    ).toThrow(/Incomplete Archil Remote BYOK/);
+
+    // An ambient-only partial set is rejected under the opt-in as well.
+    expect(() =>
+      resolveMcpConfig({
+        KUBIK_API_KEY: "kbk_1",
+        KUBIK_REMOTE_BYOK: "true",
+        ARCHIL_API_KEY: "key-ambientArchilKey123",
+      }),
+    ).toThrow(/Incomplete Archil Remote BYOK/);
+    expect(() =>
+      resolveMcpConfig({
+        KUBIK_API_KEY: "kbk_1",
+        KUBIK_REMOTE_BYOK: "true",
+        ARCHIL_REGION: "aws-us-east-1",
+      }),
+    ).toThrow(/Incomplete Archil Remote BYOK/);
+  });
+
+  it.each([
+    { names: "key only", env: { ARCHIL_API_KEY: "key-standaloneArchilKey12" } },
+    { names: "region only", env: { ARCHIL_REGION: "aws-us-east-1" } },
+  ])(
+    "leaves Archil unconfigured in Standalone mode for a partial pair ($names)",
+    async ({ env }) => {
+      const config = resolveMcpConfig({
+        DAYTONA_API_KEY: "dtn_standalone_1",
+        ...env,
+      });
+      expect(
+        await createConfiguredKubikClient(config)!.providers(),
+      ).toContainEqual(
+        expect.objectContaining({
+          providerId: "archil",
+          status: "unconfigured",
+        }),
+      );
+    },
+  );
+
+  it("redacts Archil key prefixes, prefix-less credential fields and BYOK headers", () => {
+    const key = "key-archilPlainKeyValue123";
+    expect(redactSensitiveText(`bare ${key}`)).toBe("bare [REDACTED]");
+    expect(redactSensitiveText(`Bearer ${key}`)).toBe("Bearer [REDACTED]");
+    expect(redactSensitiveText("key-short key-abcdefghijklmno")).toBe(
+      "key-short key-abcdefghijklmno",
+    );
+    expect(
+      redactSensitiveText(
+        'X-Kubik-Archil-Key: plain-header x-kubik-archil-key=plain-query X-Archil-Token: plain-port-token {"archilApiKey":"raw-secret","archilRegion":"aws-us-east-1","x-kubik-archil-key":"raw-json-header"}',
+      ),
+    ).toBe(
+      'X-Kubik-Archil-Key: [REDACTED] x-kubik-archil-key=[REDACTED] X-Archil-Token: [REDACTED] {"archilApiKey":"[REDACTED]","archilRegion":"[REDACTED]","x-kubik-archil-key":"[REDACTED]"}',
+    );
+    expect(
+      redactDeep({
+        archilApiKey: "plain_key",
+        archilRegion: "aws-us-east-1",
+        "x-kubik-archil-key": "plain_header",
+        "X-Kubik-Archil-Key": "plain_header_token",
+        safe: "visible",
+      }),
+    ).toEqual({
+      archilApiKey: "[REDACTED]",
+      archilRegion: "[REDACTED]",
+      "x-kubik-archil-key": "[REDACTED]",
+      "X-Kubik-Archil-Key": "[REDACTED]",
+      safe: "visible",
+    });
+  });
+
   it("isolates ambient provider keys from Remote BYOK unless KUBIK_REMOTE_BYOK=true or KUBIK_BYOK_* is set", () => {
     const remoteAmbientIgnored = resolveMcpConfig({
       KUBIK_API_KEY: "kbk_op_1",

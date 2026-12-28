@@ -305,7 +305,8 @@ function SessionPreviewControl({
         (provider === "boxd" ||
           provider === "luxor" ||
           provider === "vercel" ||
-          provider === "sprites") && (
+          provider === "sprites" ||
+          provider === "archil") && (
           <p className="text-[13px] text-[var(--core-mute)]">
             Auto uses public access on {formatProviderName(provider)}.
           </p>
@@ -316,7 +317,9 @@ function SessionPreviewControl({
         </p>
       )}
       {access === "signed" &&
-        (provider === "vercel" || provider === "sprites") && (
+        (provider === "vercel" ||
+          provider === "sprites" ||
+          provider === "archil") && (
           <p className="text-[13px] text-[var(--core-mute)]">
             {formatProviderName(provider)} preview URLs are public only.
           </p>

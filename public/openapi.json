@@ -154,6 +154,12 @@
             "$ref": "#/components/parameters/XKubikSpritesKey"
           },
           {
+            "$ref": "#/components/parameters/XKubikArchilKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikArchilRegion"
+          },
+          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -510,6 +516,12 @@
             "$ref": "#/components/parameters/XKubikSpritesKey"
           },
           {
+            "$ref": "#/components/parameters/XKubikArchilKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikArchilRegion"
+          },
+          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -679,6 +691,12 @@
             "$ref": "#/components/parameters/XKubikSpritesKey"
           },
           {
+            "$ref": "#/components/parameters/XKubikArchilKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikArchilRegion"
+          },
+          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -715,7 +733,7 @@
       "post": {
         "operationId": "getSessionPreviewUrl",
         "summary": "Get a Session Preview URL",
-        "description": "Get an ephemeral HTTPS URL for a listening port on a ready Session. Auto prefers signed access where supported and uses public access otherwise. Explicit signed access fails if unsupported. Explicit public access on Daytona makes the entire sandbox public. Modal serves signed connect-token URLs for any port from 1 to 65535; explicit public access on Modal returns 422 preview_unsupported, and its links have no native expiry (expiresAt is null, valid for the Session lifetime). Boxd, Luxor, Vercel Sandbox and Fly.io Sprites serve public links only, so explicit signed access on them returns 422 preview_unsupported; Vercel Sandbox and Fly.io Sprites register the port on the running sandbox and return links with no native expiry (expiresAt is null). InstaBox rotates the port token on each signed request with rotateToken: true, invalidating previous signed links for that port. Successful HTTP 200 preview responses send Cache-Control: no-store. Requires the owning API key and matching Provider headers for BYOK Sessions. Preview requests are limited to 20 per minute per API key.",
+        "description": "Get an ephemeral HTTPS URL for a listening port on a ready Session. Auto prefers signed access where supported and uses public access otherwise. Explicit signed access fails if unsupported. Explicit public access on Daytona makes the entire sandbox public. Modal serves signed connect-token URLs for any port from 1 to 65535; explicit public access on Modal returns 422 preview_unsupported, and its links have no native expiry (expiresAt is null, valid for the Session lifetime). Boxd, Luxor, Vercel Sandbox, Fly.io Sprites and Archil serve public links only, so explicit signed access on them returns 422 preview_unsupported; Vercel Sandbox, Fly.io Sprites and Archil register the port on the running sandbox and return links with no native expiry (expiresAt is null). InstaBox rotates the port token on each signed request with rotateToken: true, invalidating previous signed links for that port. Successful HTTP 200 preview responses send Cache-Control: no-store. Requires the owning API key and matching Provider headers for BYOK Sessions. Preview requests are limited to 20 per minute per API key.",
         "tags": [
           "Sessions"
         ],
@@ -764,6 +782,12 @@
           },
           {
             "$ref": "#/components/parameters/XKubikSpritesKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikArchilKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikArchilRegion"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -903,6 +927,12 @@
             "$ref": "#/components/parameters/XKubikSpritesKey"
           },
           {
+            "$ref": "#/components/parameters/XKubikArchilKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikArchilRegion"
+          },
+          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -1005,6 +1035,12 @@
             "$ref": "#/components/parameters/XKubikSpritesKey"
           },
           {
+            "$ref": "#/components/parameters/XKubikArchilKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikArchilRegion"
+          },
+          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -1094,6 +1130,12 @@
             "$ref": "#/components/parameters/XKubikSpritesKey"
           },
           {
+            "$ref": "#/components/parameters/XKubikArchilKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikArchilRegion"
+          },
+          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -1181,6 +1223,12 @@
           },
           {
             "$ref": "#/components/parameters/XKubikSpritesKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikArchilKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikArchilRegion"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -1290,6 +1338,12 @@
           },
           {
             "$ref": "#/components/parameters/XKubikSpritesKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikArchilKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikArchilRegion"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -1422,6 +1476,12 @@
             "$ref": "#/components/parameters/XKubikSpritesKey"
           },
           {
+            "$ref": "#/components/parameters/XKubikArchilKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikArchilRegion"
+          },
+          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -1515,6 +1575,12 @@
           },
           {
             "$ref": "#/components/parameters/XKubikSpritesKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikArchilKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikArchilRegion"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -1614,6 +1680,12 @@
           },
           {
             "$ref": "#/components/parameters/XKubikSpritesKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikArchilKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikArchilRegion"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -1731,6 +1803,12 @@
             "$ref": "#/components/parameters/XKubikSpritesKey"
           },
           {
+            "$ref": "#/components/parameters/XKubikArchilKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikArchilRegion"
+          },
+          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -1829,6 +1907,12 @@
           },
           {
             "$ref": "#/components/parameters/XKubikSpritesKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikArchilKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikArchilRegion"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -1944,6 +2028,12 @@
           },
           {
             "$ref": "#/components/parameters/XKubikSpritesKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikArchilKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikArchilRegion"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -2109,6 +2199,24 @@
           "type": "string"
         }
       },
+      "XKubikArchilKey": {
+        "name": "X-Kubik-Archil-Key",
+        "in": "header",
+        "required": false,
+        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "XKubikArchilRegion": {
+        "name": "X-Kubik-Archil-Region",
+        "in": "header",
+        "required": false,
+        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "schema": {
+          "type": "string"
+        }
+      },
       "XKubikBlaxelWorkspace": {
         "name": "X-Kubik-Blaxel-Workspace",
         "in": "header",
@@ -2261,7 +2369,8 @@
           "luxor",
           "modal",
           "vercel",
-          "sprites"
+          "sprites",
+          "archil"
         ],
         "description": "Hosted kubik.my.id supports the cloud IDs listed here. Self-hosted deployments can also enable docker for $0 containers that share the host kernel without VM isolation. Docker has no BYOK header."
       },

@@ -71,6 +71,7 @@ export function collectStandaloneSecrets(
     credentials?.vercelTeamId,
     credentials?.vercelProjectId,
     credentials?.spritesToken,
+    credentials?.archilApiKey,
     env.DAYTONA_API_KEY,
     env.BL_API_KEY,
     env.BL_WORKSPACE,
@@ -83,6 +84,7 @@ export function collectStandaloneSecrets(
     env.VERCEL_TEAM_ID,
     env.VERCEL_PROJECT_ID,
     env.SPRITES_TOKEN,
+    env.ARCHIL_API_KEY,
   ]
     .map((entry) => entry?.trim() ?? "")
     .filter((entry) => entry.length >= 4);
@@ -291,6 +293,7 @@ export function createStandaloneState(opts: {
     "modal",
     "vercel",
     "sprites",
+    "archil",
     "docker",
   ];
   const metrics = new Map<ProviderId, ProviderRuntimeMetrics>();
@@ -354,6 +357,9 @@ export function createStandaloneState(opts: {
     }
     if (override.spritesToken?.trim()) {
       unlocked.push("sprites");
+    }
+    if (override.archilApiKey?.trim() && override.archilRegion?.trim()) {
+      unlocked.push("archil");
     }
     return unlocked;
   }

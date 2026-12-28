@@ -153,7 +153,7 @@ export function getSecurityDocPage(): DocPage {
             items: [
               {
                 label: "Sentry BYOK & ownerSecret scrubbing",
-                text: "Frontend beforeSend/beforeBreadcrumb (src/lib/sentry.ts) and Convex server Envelopes (convex/providers/sentry.ts) strip kbk_*, dtn_*, bl_*, ibk_*, bxd_*, lx_*, tk_*, vcp_*, vci_*, vca_*, vcr_*, vck_*, fm2_* Fly tokens and FlyV1 headers, Modal ak-*/as- token pairs, Vercel and Fly.io Sprites BYOK headers, Authorization: Bearer headers, BYOK keys, and ownerSecret values while preserving safe metadata tags.",
+                text: "Frontend beforeSend/beforeBreadcrumb (src/lib/sentry.ts) and Convex server Envelopes (convex/providers/sentry.ts) strip kbk_*, dtn_*, bl_*, ibk_*, bxd_*, lx_*, tk_*, vcp_*, vci_*, vca_*, vcr_*, vck_*, fm2_* Fly tokens and FlyV1 headers, length-guarded key-* Archil keys, Modal ak-*/as- token pairs, Vercel, Fly.io Sprites and Archil BYOK headers, Archil's X-Archil-Token port tokens, Authorization: Bearer headers, BYOK keys, and ownerSecret values while preserving safe metadata tags.",
               },
               {
                 label: "Session env & secrets zero-persistence",
@@ -248,6 +248,12 @@ export function getSecurityDocPage(): DocPage {
                 "Convex env",
                 "Optional",
                 "Shared server credential for Fly.io Sprites (plain fetch REST adapter, no Provider SDK); per-request BYOK uses X-Kubik-Sprites-Key",
+              ],
+              [
+                "ARCHIL_API_KEY / ARCHIL_REGION",
+                "Convex env",
+                "Optional",
+                "Shared server credentials for Archil (both required together, because a key is bound to the region it was created in); per-request BYOK uses X-Kubik-Archil-Key + X-Kubik-Archil-Region",
               ],
               [
                 "KUBIK_DOCKER_ENABLED",
