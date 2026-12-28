@@ -492,6 +492,7 @@ function makeArchilProbeSandbox(
     }),
     setTimeout: async () => sandbox,
     exposePort: async () => "3000-route.prod-aws-us-east-1-green.archil.app",
+    unexposePort: async () => {},
     delete: async () => {},
   };
   return { sandbox, downloaded: () => downloaded };

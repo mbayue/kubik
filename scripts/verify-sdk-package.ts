@@ -203,7 +203,7 @@ assert.equal(createArchilAdapter(undefined, { ARCHIL_API_KEY: "key_cleanroom", A
 assert.equal(createArchilAdapter(undefined, { ARCHIL_API_KEY: "key_cleanroom", ARCHIL_REGION: "gcp-us-central1" }).configured(), false);
 assert.match(buildArchilSandboxName("session", "sess_cleanroom", 1), /^kubik-session-[a-z0-9]{8}-1-[a-f0-9]{8}$/);
 assert.deepEqual(archilUsageFromResponse({ success: true, data: { vcpu_hours: 0, memory_gib_hours: 0, cost: 0 } }), null);
-assert.deepEqual(archilUsageFromResponse({ success: true, data: { vcpu_hours: 1 / 60, memory_gib_hours: 2 / 60, cost: 0.001583 } }), { costUsd: 0.001583, exact: true, vcpuSeconds: 60, memGiBSeconds: 120, currency: "usd" });
+assert.deepEqual(archilUsageFromResponse({ success: true, data: { as_of: "2026-12-28T00:00:00Z", vcpu_hours: 1 / 60, memory_gib_hours: 2 / 60, cost: 0.001583 } }), { costUsd: 0.001583, exact: true, vcpuSeconds: 60, memGiBSeconds: 120, currency: "usd" });
 // Shared redaction: one rule set for text, structured data and streams.
 assert.equal(redactSensitiveText("Bearer abc.def.ghi-123 dtn_abc123def456"), "Bearer [REDACTED] [REDACTED]");
 assert.equal(redactSensitiveText('{"vercelTeamId":"team_plain"}'), '{"vercelTeamId":"[REDACTED]"}');

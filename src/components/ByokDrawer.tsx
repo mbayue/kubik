@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { PROVIDER_BYOK_SPECS } from "@kubik-dev/sdk/byok";
-import type { ArchilRegion } from "@kubik-dev/sdk/providers/archil";
+import {
+  ARCHIL_SANDBOX_REGIONS,
+  PROVIDER_BYOK_SPECS,
+} from "@kubik-dev/sdk/byok";
 import { ShieldCheckIcon, XIcon } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import {
@@ -17,13 +19,6 @@ const BYOK_PROVIDER_LABELS = Object.fromEntries(
     `${spec.shortName} (BYOK)`,
   ]),
 ) as Record<ByokProviderId, string>;
-
-/** The Archil regions that run sandboxes; a key works only in its own. */
-const ARCHIL_REGIONS = [
-  "aws-us-east-1",
-  "aws-us-west-2",
-  "aws-eu-west-1",
-] as const satisfies readonly ArchilRegion[];
 
 export interface ByokDrawerProps {
   open: boolean;
@@ -831,10 +826,10 @@ function ByokDrawerPanel({
                     onChange={(event) => {
                       updateField(setArchilRegion, event.target.value);
                     }}
-                    className="min-h-11 w-full rounded-[8px] border border-[var(--core-line)] bg-[var(--core-paper)] px-2.5 font-mono text-sm text-[var(--core-fg)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                    className="min-h-11 w-full rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-2.5 font-mono text-sm text-[var(--core-fg)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
                   >
                     <option value="">Select a region</option>
-                    {ARCHIL_REGIONS.map((region) => (
+                    {ARCHIL_SANDBOX_REGIONS.map((region) => (
                       <option key={region} value={region}>
                         {region}
                       </option>

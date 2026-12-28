@@ -11,6 +11,16 @@
  * 20+, Bun, Convex V8, Cloudflare Workers, and browsers.
  */
 
+/**
+ * The Archil regions whose control plane runs sandboxes. A key only works in
+ * the region it was created in, so the region is part of the credential.
+ */
+export const ARCHIL_SANDBOX_REGIONS = [
+  "aws-us-east-1",
+  "aws-us-west-2",
+  "aws-eu-west-1",
+] as const;
+
 interface FieldShape {
   readonly key: string;
   /** HTTP request header carrying this field. */

@@ -12,6 +12,7 @@ import { isProviderConfiguredWithEnv, PROVIDER_CATALOG } from "./catalog.js";
 import {
   ARCHIL_CONTROL_BASE_URLS,
   ARCHIL_DESCRIPTOR,
+  ARCHIL_FILE_TRANSFER_TIMEOUT_MS,
   ARCHIL_MAX_THROTTLE_WAIT_SECONDS,
   ARCHIL_MAX_TTL_SECONDS,
   ARCHIL_MIN_TTL_SECONDS,
@@ -176,6 +177,7 @@ function makeFakeSandbox(
   const setTimeout = vi.fn(async () => sandbox);
   const exposePort = vi.fn(async () => state.hostname);
   const disconnect = vi.fn(async () => {});
+  const unexposePort = vi.fn(async (_port: number) => {});
   const sandbox: ArchilSandboxLike = {
     id: "sb_test_0123456789abcdef",
     name: "kubik-session-test",
@@ -190,6 +192,7 @@ function makeFakeSandbox(
     run,
     setTimeout,
     exposePort,
+    unexposePort,
     delete: remove,
   };
   return {
@@ -202,6 +205,7 @@ function makeFakeSandbox(
     remove,
     setTimeout,
     exposePort,
+    unexposePort,
     disconnect,
   };
 }
@@ -643,7 +647,7 @@ describe("Archil create failures never leak a sandbox", () => {
     expect(hostFailed.remove).toHaveBeenCalledTimes(1);
   });
 
-  it("enforces the create deadline, sweeps at once and deletes a sandbox that lands late", async () => {
+  it("enforces the create deadline and deletes a sandbox that lands late", async () => {
     vi.useFakeTimers();
     const late = makeFakeSandbox();
     let resolveCreate!: (sandbox: ArchilSandboxLike) => void;
@@ -667,14 +671,15 @@ describe("Archil create failures never leak a sandbox", () => {
     });
     await vi.advanceTimersByTimeAsync(1000);
     await rejection;
-    expect(api.listed).toEqual([{ name: api.created[0].name }]);
+    // Nothing is swept by name while the create may still report a conflict.
+    expect(api.listed).toEqual([]);
 
     resolveCreate(late.sandbox);
     await vi.advanceTimersByTimeAsync(0);
     expect(late.remove).toHaveBeenCalledTimes(1);
   });
 
-  it("cancels a boot on the caller's signal and sweeps what it may have started", async () => {
+  it("cancels a boot on the caller's signal and deletes what lands late", async () => {
     const api = makeFakeArchil();
     const adapter = createArchilAdapter(() => api.client, ENV);
     const alreadyAborted = new AbortController();
@@ -713,9 +718,72 @@ describe("Archil create failures never leak a sandbox", () => {
     await vi.waitFor(() => expect(hanging.create).toHaveBeenCalledTimes(1));
     inFlight.abort();
     await expect(pending).rejects.toMatchObject({ status: 499 });
-    expect(hanging.listed).toEqual([{ name: hanging.created[0].name }]);
+    expect(hanging.listed).toEqual([]);
     resolveCreate(late.sandbox);
     await vi.waitFor(() => expect(late.remove).toHaveBeenCalledTimes(1));
+  });
+
+  it.each(["deadline", "abort"] as const)(
+    "never deletes by name for a conflict reported after the %s",
+    async (cause) => {
+      vi.useFakeTimers();
+      const other = makeFakeSandbox();
+      let rejectCreate!: (error: Error) => void;
+      const api = makeFakeArchil(
+        () =>
+          new Promise<ArchilSandboxLike>((_, reject) => {
+            rejectCreate = reject;
+          }),
+      );
+      api.state.listing = [other.sandbox];
+      const controller = new AbortController();
+      const adapter = createArchilAdapter(() => api.client, ENV);
+      const rejection = expect(
+        adapter.createSessionSandbox!({
+          ...SESSION_SPEC,
+          createTimeoutMs: 1000,
+          signal: controller.signal,
+        }),
+      ).rejects.toMatchObject({ status: cause === "abort" ? 499 : 504 });
+      await vi.advanceTimersByTimeAsync(0);
+      if (cause === "abort") controller.abort();
+      await vi.advanceTimersByTimeAsync(1000);
+      await rejection;
+
+      rejectCreate(
+        archilApiError(409, "sandbox_name_conflict", "name already exists"),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(api.list).not.toHaveBeenCalled();
+      expect(other.remove).not.toHaveBeenCalled();
+    },
+  );
+
+  it("sweeps by name when the create fails after the deadline", async () => {
+    vi.useFakeTimers();
+    const leftover = makeFakeSandbox();
+    let rejectCreate!: (error: Error) => void;
+    const api = makeFakeArchil(
+      () =>
+        new Promise<ArchilSandboxLike>((_, reject) => {
+          rejectCreate = reject;
+        }),
+    );
+    api.state.listing = [leftover.sandbox];
+    const adapter = createArchilAdapter(() => api.client, ENV);
+    const rejection = expect(
+      adapter.createSessionSandbox!({
+        ...SESSION_SPEC,
+        createTimeoutMs: 1000,
+      }),
+    ).rejects.toMatchObject({ status: 504 });
+    await vi.advanceTimersByTimeAsync(1000);
+    await rejection;
+
+    rejectCreate(archilApiError(500, undefined, "boom"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.listed).toEqual([{ name: api.created[0].name }]);
+    expect(leftover.remove).toHaveBeenCalledTimes(1);
   });
 
   it("classifies a size Archil refuses as infra so the next Provider is tried", async () => {
@@ -1048,6 +1116,79 @@ describe("Archil exec", () => {
     );
   });
 
+  it("drops the process socket after a command that completed", async () => {
+    const process = fakeProcess({
+      status: "completed",
+      exitCode: 0,
+      chunks: [],
+    });
+    process.disconnect.mockRejectedValue(new Error("already closed"));
+    const fake = makeFakeSandbox();
+    vi.mocked(fake.run).mockImplementation(async () => process);
+    const handle = await connectHandle(fake.sandbox);
+
+    await expect(
+      handle.exec("true", { timeoutSeconds: 5 }),
+    ).resolves.toMatchObject({ exitCode: 0 });
+    await vi.waitFor(() => expect(process.disconnect).toHaveBeenCalled());
+  });
+
+  it("kills the process and its group when the start resolves after an abort", async () => {
+    const process = fakeProcess({ status: "cancelled", chunks: [] });
+    const fake = makeFakeSandbox();
+    const scripts: string[] = [];
+    let resolveStart!: (value: typeof process) => void;
+    vi.mocked(fake.run).mockImplementation(async (command: string) => {
+      scripts.push(command);
+      if (command.includes("kill -TERM")) {
+        return fakeProcess({ status: "completed", exitCode: 0, chunks: [] });
+      }
+      return await new Promise<typeof process>((resolve) => {
+        resolveStart = resolve;
+      });
+    });
+    const handle = await connectHandle(fake.sandbox);
+    const controller = new AbortController();
+    const pending = handle
+      .exec("sleep 60 & wait", {
+        timeoutSeconds: 60,
+        signal: controller.signal,
+      })
+      .catch((error: ProviderAdapterError) => error);
+    await vi.waitFor(() => expect(scripts).toHaveLength(1));
+    controller.abort();
+    expect(await pending).toMatchObject({ status: 408 });
+    const killsBeforeStart = scripts.length - 1;
+
+    resolveStart(process);
+    await vi.waitFor(() => expect(process.disconnect).toHaveBeenCalled());
+    expect(process.kill).toHaveBeenCalledTimes(1);
+    expect(scripts).toHaveLength(2 + killsBeforeStart);
+    expect(scripts.at(-1)).toContain("kill -TERM");
+  });
+
+  it("reports an externally cancelled command as a killed exit, not an outage", async () => {
+    const fake = makeFakeSandbox((script) =>
+      script === "sleep 60"
+        ? {
+            status: "cancelled",
+            exitReason: "signal",
+            chunks: [{ stream: "stdout", data: "partial\n" }],
+          }
+        : { status: "completed", exitCode: 0, chunks: [] },
+    );
+    const handle = await connectHandle(fake.sandbox);
+
+    await expect(
+      handle.exec("sleep 60", { timeoutSeconds: 60 }),
+    ).resolves.toMatchObject({
+      exitCode: 137,
+      stdout: "partial\n",
+      stderr: expect.stringContaining("cancelled"),
+    });
+    expect(fake.runs.at(-1)?.script).toContain("kill -TERM");
+  });
+
   it("fires the backstop when neither the process nor the server's deadline ends the command", async () => {
     vi.useFakeTimers();
     const process = fakeProcess({
@@ -1085,6 +1226,7 @@ describe("Archil exec", () => {
       status: 408,
     });
     expect(process.kill).toHaveBeenCalledTimes(1);
+    expect(process.disconnect).toHaveBeenCalled();
     expect(onStdout).toHaveBeenCalledTimes(1);
   });
 
@@ -1266,13 +1408,17 @@ describe("Archil files and archives", () => {
     const handle = await connectHandle(fake.sandbox);
 
     await handle.writeFile("/tmp/dir/blob.bin", payload);
-    expect(fake.uploadFile).toHaveBeenCalledWith(payload, "/tmp/dir/blob.bin");
+    const [, staged] = fake.uploadFile.mock.calls[0];
+    expect(staged).toMatch(/^\/tmp\/dir\/\.kubik-upload-[0-9a-f-]+$/);
+    expect(fake.runs[0].script).toContain(
+      `mv -f '${staged}' '/tmp/dir/blob.bin'`,
+    );
     expect(await handle.readFile("/tmp/dir/blob.bin", 1024)).toEqual(payload);
     expect(fake.downloadFile).toHaveBeenCalledWith(
       "/tmp/dir/blob.bin",
       expect.any(Function),
     );
-    expect(fake.runs[0].script).toContain("wc -c < '/tmp/dir/blob.bin'");
+    expect(fake.runs[1].script).toContain("wc -c < '/tmp/dir/blob.bin'");
     // Internal probes run without the PID-file process-group wrapper.
     expect(fake.runs[0].command).not.toContain(".kubik-pgid-");
     await expect(handle.writeFile("../escape", payload)).rejects.toThrow();
@@ -1359,8 +1505,11 @@ describe("Archil files and archives", () => {
     await handle.uploadArchive("/tmp/app", archiveBytes);
     expect(fake.uploadFile).toHaveBeenCalledWith(
       expect.any(Uint8Array),
-      expect.stringMatching(/^\/tmp\/kubik-arc-.*\.tar\.gz$/),
+      expect.stringMatching(/^\/tmp\/\.kubik-upload-/),
     );
+    expect(
+      fake.runs.find((run) => run.script.includes("mv -f"))?.script,
+    ).toMatch(/'\/tmp\/kubik-arc-.*\.tar\.gz'$/);
     const unpack = fake.runs.find((run) => run.script.includes("tar -xzf"));
     expect(unpack?.script).toContain("mkdir -p '/tmp/app' && tar -xzf");
     expect(fake.runs.at(-1)?.script).toMatch(/^rm -f '\/tmp\/kubik-arc-/);
@@ -1393,6 +1542,51 @@ describe("Archil files and archives", () => {
     expect(fake.runs.at(-1)?.script).toMatch(/^rm -f '\/tmp\/kubik-arc-/);
   });
 
+  it("never moves a late upload over the destination after the deadline", async () => {
+    vi.useFakeTimers();
+    const fake = makeFakeSandbox();
+    let finishUpload!: () => void;
+    fake.uploadFile.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishUpload = resolve;
+        }),
+    );
+    const handle = await connectHandle(fake.sandbox);
+    const rejection = expect(
+      handle.writeFile("/tmp/blob.bin", encoder.encode("hello")),
+    ).rejects.toMatchObject({ failureClass: "infra", status: 504 });
+    await vi.advanceTimersByTimeAsync(ARCHIL_FILE_TRANSFER_TIMEOUT_MS);
+    await rejection;
+    expect(fake.runs).toHaveLength(0);
+
+    finishUpload();
+    await vi.advanceTimersByTimeAsync(0);
+    const [, staged] = fake.uploadFile.mock.calls[0];
+    expect(fake.runs.map((run) => run.script)).toEqual([`rm -f '${staged}'`]);
+  });
+
+  it("removes the staging file when the rename is refused", async () => {
+    const fake = makeFakeSandbox((script) =>
+      script.includes("mv -f")
+        ? {
+            status: "completed",
+            exitCode: 1,
+            chunks: [{ stream: "stderr", data: "target is a directory" }],
+          }
+        : { status: "completed", exitCode: 0, chunks: [] },
+    );
+    const handle = await connectHandle(fake.sandbox);
+    await expect(
+      handle.writeFile("/tmp/dir", encoder.encode("x")),
+    ).rejects.toMatchObject({
+      failureClass: "infra",
+      status: 502,
+      message: expect.stringContaining("target is a directory"),
+    });
+    expect(fake.runs.at(-1)?.script).toMatch(/^rm -f '\/tmp\/\.kubik-upload-/);
+  });
+
   it("repeats a transfer once when the process socket dropped underneath it", async () => {
     const fake = makeFakeSandbox();
     fake.uploadFile
@@ -1406,10 +1600,13 @@ describe("Archil files and archives", () => {
     const handle = await connectHandle(fake.sandbox);
     await handle.writeFile("/tmp/blob.bin", encoder.encode("hello"));
     expect(fake.uploadFile).toHaveBeenCalledTimes(2);
-    expect(fake.uploadFile).toHaveBeenLastCalledWith(
-      expect.any(Uint8Array),
-      "/tmp/blob.bin",
+    // Both attempts stage to the same file, renamed once.
+    expect(fake.uploadFile.mock.calls[1][1]).toBe(
+      fake.uploadFile.mock.calls[0][1],
     );
+    expect(
+      fake.runs.filter((run) => run.script.includes("mv -f")),
+    ).toHaveLength(1);
 
     const probe = makeFakeSandbox((script) =>
       script.includes("wc -c")
@@ -1540,6 +1737,22 @@ describe("Archil preview URLs", () => {
     ).rejects.toMatchObject({ name: "AbortError" });
     expect(fake.exposePort).not.toHaveBeenCalled();
   });
+
+  it("closes the port again when the caller aborts while it is opening", async () => {
+    const fake = makeFakeSandbox();
+    const controller = new AbortController();
+    fake.exposePort.mockImplementationOnce(async () => {
+      controller.abort();
+      return fake.state.hostname;
+    });
+    fake.unexposePort.mockRejectedValueOnce(new Error("gone"));
+    const handle = await connectHandle(fake.sandbox);
+
+    await expect(
+      handle.getPreviewUrl!(3000, { signal: controller.signal }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(fake.unexposePort).toHaveBeenCalledWith(3000);
+  });
 });
 
 describe("Archil TTL renewal", () => {
@@ -1623,10 +1836,30 @@ describe("Archil usage", () => {
     }
   });
 
+  it("answers null for a zero-priced plan and for an unreadable as_of", () => {
+    const data = {
+      as_of: "2026-12-27T17:10:36Z",
+      vcpu_hours: 1,
+      memory_gib_hours: 2,
+      rates: { vcpu_hour: 0, memory_gib_hour: 0 },
+      cost: 0,
+    };
+    expect(archilUsageFromResponse({ success: true, data })).toBeNull();
+    const priced = { ...data, rates: { vcpu_hour: 0, memory_gib_hour: 0.02 } };
+    expect(archilUsageFromResponse(priced)).not.toBeNull();
+    expect(
+      archilUsageFromResponse({ ...priced, as_of: 1_798_391_436 }),
+    ).not.toBeNull();
+    for (const asOf of [undefined, null, "", "soon", 0, Number.NaN]) {
+      expect(archilUsageFromResponse({ ...priced, as_of: asOf })).toBeNull();
+    }
+  });
+
   it("reads usage from the region's pinned control plane with the key as a bearer token", async () => {
     const body = {
       success: true,
       data: {
+        as_of: "2026-12-27T17:10:36Z",
         vcpu_hours: 0.016667,
         memory_gib_hours: 0.033333,
         cost: 0.001583,
@@ -1682,7 +1915,12 @@ describe("Archil usage", () => {
   it("reads usage on the handle while the sandbox still exists", async () => {
     const body = {
       success: true,
-      data: { vcpu_hours: 1, memory_gib_hours: 2, cost: 0.1 },
+      data: {
+        as_of: "2026-12-27T17:10:36Z",
+        vcpu_hours: 1,
+        memory_gib_hours: 2,
+        cost: 0.1,
+      },
     };
     const { fetchImpl, calls } = makeFetch([{ status: 200, body }]);
     const handle = await connectHandle(makeFakeSandbox().sandbox, fetchImpl);

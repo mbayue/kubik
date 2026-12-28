@@ -92,6 +92,7 @@ function fakeArchil(onExec?: ExecHandler) {
     }),
     setTimeout: vi.fn(async (_seconds: number) => {}),
     exposePort: vi.fn(async (port: number) => `${port}-abc.archil.app`),
+    unexposePort: vi.fn(async (_port: number) => {}),
     delete: vi.fn(async () => {}),
   } satisfies ArchilSandboxLike;
   const sandboxes = {
@@ -107,7 +108,12 @@ function fakeArchil(onExec?: ExecHandler) {
   const fetchImpl = vi.fn(async (_url: string, _init?: unknown) =>
     Response.json({
       success: true,
-      data: { vcpu_hours: 0.5, memory_gib_hours: 1, cost: 0.0475 },
+      data: {
+        as_of: "2026-12-27T17:10:36Z",
+        vcpu_hours: 0.5,
+        memory_gib_hours: 1,
+        cost: 0.0475,
+      },
     }),
   );
   return {

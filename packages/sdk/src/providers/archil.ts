@@ -43,6 +43,7 @@ import {
   type SessionSandboxHandle,
   type SizeTableEntry,
 } from "./adapter.js";
+import { ARCHIL_SANDBOX_REGIONS } from "../byok.js";
 import { assertSafeSandboxPath, shellQuote } from "./archive.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
 import {
@@ -69,15 +70,7 @@ export const ARCHIL_DESCRIPTOR: ProviderDescriptor = PROVIDER_CATALOG.find(
   (p) => p.id === "archil",
 )!;
 
-/**
- * The regions whose control plane runs sandboxes. A key only works in the
- * region it was created in, so the region is part of the credential.
- */
-export const ARCHIL_SANDBOX_REGIONS = [
-  "aws-us-east-1",
-  "aws-us-west-2",
-  "aws-eu-west-1",
-] as const;
+export { ARCHIL_SANDBOX_REGIONS };
 
 export type ArchilRegion = (typeof ARCHIL_SANDBOX_REGIONS)[number];
 
@@ -208,6 +201,7 @@ export interface ArchilSandboxLike {
   ): Promise<ArchilProcessLike>;
   setTimeout(timeoutSeconds: number): Promise<unknown>;
   exposePort(port: number): Promise<string>;
+  unexposePort(port: number): Promise<void>;
   delete(): Promise<void>;
 }
 
@@ -637,7 +631,9 @@ function cancelledBootError(): ProviderAdapterError {
  * Creates a sandbox and returns once it is running. The SDK's create takes
  * no abort signal, so `deadlineMs` and `signal` are enforced here. Every
  * failure short of a name collision may have left a sandbox behind, so the
- * name is swept at once, and again if the SDK's answer arrives late.
+ * name is swept. After a deadline or an abort the sweep waits for the SDK's
+ * answer, which may still turn out to be a name collision; a create that
+ * never answers is left to `maxTtlSeconds`.
  */
 async function createArchilSandbox(
   client: ArchilClientLike,
@@ -693,11 +689,10 @@ async function createArchilSandbox(
     ]);
   } catch (error) {
     if (timedOut || cancelled) {
-      // The caller is told at once; neither sweep is awaited.
-      void sweepArchilSandboxByName(client, name);
+      // The caller is told at once; the cleanup is not awaited.
       void pending.then(
         (late) => deleteArchilSandbox(late).catch(() => {}),
-        () => sweepArchilSandboxByName(client, name),
+        (lateError) => discardArchilSandbox(client, name, lateError),
       );
     } else {
       await discardArchilSandbox(client, name, error);
@@ -731,6 +726,17 @@ async function killArchilProcess(process: ArchilProcessLike): Promise<void> {
     (timer as { unref?: () => void }).unref?.();
   });
   await Promise.race([kill, bound]);
+}
+
+/** Drops a process's WebSocket handle. Never throws. */
+async function disconnectArchilProcess(
+  process: ArchilProcessLike,
+): Promise<void> {
+  try {
+    await process.disconnect();
+  } catch {
+    // The transport is being discarded either way.
+  }
 }
 
 function concatBytes(chunks: Uint8Array[], totalBytes: number): Uint8Array {
@@ -824,7 +830,13 @@ async function execArchilCommand(
       .run(killScript, {
         timeoutSeconds: Math.ceil(GUEST_KILL_BUDGET_MS / 1000),
       })
-      .then((process) => process.wait())
+      .then(async (process) => {
+        try {
+          await process.wait();
+        } finally {
+          void disconnectArchilProcess(process);
+        }
+      })
       .then(
         () => undefined,
         () => undefined,
@@ -855,7 +867,7 @@ async function execArchilCommand(
       settled = true;
       clearBackstop();
       rejectGuard(aborted());
-      if (running) void killArchilProcess(running);
+      if (running) killing = killArchilProcess(running);
       guestKill = killGuestProcessGroup();
     };
     opts.signal.addEventListener("abort", onAbort, { once: true });
@@ -863,6 +875,8 @@ async function execArchilCommand(
 
   /** The running process once the SDK has started it; an abort kills it from here. */
   let running: ArchilProcessLike | undefined;
+  /** The process kill in flight, which must finish before the socket is dropped. */
+  let killing: Promise<void> | undefined;
 
   const run = async (): Promise<ExecResult> => {
     let stdout = "";
@@ -893,15 +907,17 @@ async function execArchilCommand(
     running = started;
     if (settled) {
       // Abort or timeout fired while the start was still pending. The guest
-      // may already be running the command, so the process is killed here.
-      await killArchilProcess(started);
+      // may already be running the command, so the process and whatever it
+      // has spawned are killed here.
+      await Promise.all([killArchilProcess(started), killGuestProcessGroup()]);
+      void disconnectArchilProcess(started);
       throw aborted();
     }
     timer = setTimeout(() => {
       if (settled) return;
       settled = true;
       rejectGuard(timedOut());
-      void killArchilProcess(started);
+      killing = killArchilProcess(started);
       guestKill = killGuestProcessGroup();
     }, timeoutMs + EXEC_BACKSTOP_GRACE_MS);
     (timer as { unref?: () => void }).unref?.();
@@ -925,12 +941,16 @@ async function execArchilCommand(
     if (result.status === "timed_out") throw timedOut();
     const reason = result.exitReason ? ` (${result.exitReason})` : "";
     if (result.status === "cancelled") {
-      throw new ProviderAdapterError(
-        "archil",
-        "infra",
-        `Archil process was cancelled before it finished${reason}`,
-        502,
-      );
+      // Something outside this call killed the command, which is not an
+      // Archil outage. Its children may have survived it.
+      await killGuestProcessGroup();
+      return {
+        exitCode: Number.isInteger(result.exitCode) ? result.exitCode! : 137,
+        stdout,
+        stderr:
+          stderr || `Archil process was cancelled before it finished${reason}`,
+        durationMs: Math.max(1, Date.now() - startedAt),
+      };
     }
     if (result.status === "failed") {
       throw new ProviderAdapterError(
@@ -983,6 +1003,12 @@ async function execArchilCommand(
     settled = true;
     clearBackstop();
     if (onAbort) opts.signal?.removeEventListener("abort", onAbort);
+    const process = running;
+    if (process) {
+      void (killing ?? Promise.resolve()).then(() =>
+        disconnectArchilProcess(process),
+      );
+    }
   }
 }
 
@@ -1050,6 +1076,16 @@ function meter(value: unknown): number | null {
     : null;
 }
 
+function isZeroRate(value: unknown): boolean {
+  return typeof value === "number" && value <= 0;
+}
+
+/** An ISO 8601 string or a positive Unix timestamp. */
+function hasReadableAsOf(value: unknown): boolean {
+  if (typeof value === "string") return Number.isFinite(Date.parse(value));
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
 function roundSix(value: number): number {
   return Number(value.toFixed(6));
 }
@@ -1057,9 +1093,9 @@ function roundSix(value: number): number {
 /**
  * Settles cost from the per-sandbox usage endpoint, which reports the
  * account's own rates and the USD cost before allowances. Returns null when
- * a meter cannot be read or nothing has accrued: a session that never
- * crossed a UTC minute boundary bills nothing, and the caller keeps its
- * estimate. Compute only; the root disk's storage is billed elsewhere.
+ * a meter cannot be read, `as_of` is missing or unreadable, the plan prices
+ * compute at zero, or nothing has accrued: a session that never crossed a UTC
+ * minute boundary bills nothing, and the caller keeps its estimate. Compute only; the root disk's storage is billed elsewhere.
  */
 export function archilUsageFromResponse(
   body: unknown,
@@ -1074,6 +1110,11 @@ export function archilUsageFromResponse(
     return null;
   }
   if (vcpuHours === 0 && memoryGiBHours === 0 && cost === 0) return null;
+  if (!hasReadableAsOf(data.as_of)) return null;
+  const rates = recordOf(data.rates);
+  if (isZeroRate(rates.vcpu_hour) && isZeroRate(rates.memory_gib_hour)) {
+    return null;
+  }
   return {
     costUsd: cost,
     exact: true,
@@ -1155,11 +1196,42 @@ function buildArchilSessionHandle(
       404,
     );
 
+  /**
+   * The SDK renames its upload into place inside the guest, and a transfer
+   * cannot be aborted. So the SDK only ever writes a staging file, and the
+   * destination is replaced here, once the transfer met its deadline. A
+   * transfer that lands late is removed instead.
+   */
   const writeBytes = async (path: string, bytes: Uint8Array): Promise<void> => {
+    const staged = `${path.slice(0, path.lastIndexOf("/") + 1)}.kubik-upload-${globalThis.crypto.randomUUID()}`;
+    const discardStaged = async (): Promise<void> => {
+      await execInternal(`rm -f ${shellQuote(staged)}`, {
+        timeoutSeconds: FILE_PROBE_TIMEOUT_SECONDS,
+      }).catch(() => {});
+    };
+    let upload: Promise<void> | undefined;
     try {
-      await withTransferRetry(() => sandbox.files.uploadFile(bytes, path));
+      await withTransferRetry(() => {
+        upload = sandbox.files.uploadFile(bytes, staged);
+        return upload;
+      });
     } catch (error) {
+      void upload?.then(discardStaged, discardStaged);
       throw classifyArchilError(error, { context: "runtime" });
+    }
+    const target = shellQuote(path);
+    const moved = await execInternal(
+      `if [ -d ${target} ]; then echo 'target is a directory' >&2; exit 1; fi; mv -f ${shellQuote(staged)} ${target}`,
+      { timeoutSeconds: FILE_PROBE_TIMEOUT_SECONDS },
+    );
+    if (moved.exitCode !== 0) {
+      await discardStaged();
+      throw new ProviderAdapterError(
+        "archil",
+        "infra",
+        `Archil file upload failed: ${moved.stderr.trim() || `exit code ${moved.exitCode}`}`,
+        502,
+      );
     }
   };
 
@@ -1274,9 +1346,18 @@ function buildArchilSessionHandle(
       if (pid === null) return;
 
       try {
-        await execInternal(buildDetachedPidKillCommand(pid), {
+        const res = await execInternal(buildDetachedPidKillCommand(pid), {
           timeoutSeconds: 15,
         });
+        // The script always exits 0, so anything else means it never finished.
+        if (res.exitCode !== 0) {
+          throw new ProviderAdapterError(
+            "archil",
+            "infra",
+            res.stderr || "Archil detached kill failed",
+            502,
+          );
+        }
       } catch (error) {
         if (isArchilSandboxGone(error)) return;
         throw classifyArchilError(error, { context: "runtime" });
@@ -1370,7 +1451,11 @@ function buildArchilSessionHandle(
       }
       try {
         const hostname = await sandbox.exposePort(validPort);
-        throwIfPreviewAborted(opts?.signal);
+        if (opts?.signal?.aborted) {
+          // A cancelled call must not leave a public port behind.
+          await sandbox.unexposePort(validPort).catch(() => {});
+          throwIfPreviewAborted(opts.signal);
+        }
         // Archil returns a bare hostname; every exposed port is served over TLS.
         const rawUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(hostname)
           ? hostname
