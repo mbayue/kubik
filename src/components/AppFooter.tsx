@@ -126,12 +126,7 @@ export function AppFooter({
         </nav>
       </div>
       <div className="core-footer-art">
-        <DitherScene
-          scene="horizon"
-          focus={[0.5, 0.75]}
-          cubes="drift"
-          className="is-faded"
-        />
+        <DitherScene scene="horizon" focus={[0.5, 0.75]} className="is-faded" />
       </div>
     </footer>
   );

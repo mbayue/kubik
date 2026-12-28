@@ -8,7 +8,7 @@
     else root.classList.remove("dark");
     var meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      meta.setAttribute("content", t === "dark" ? "#080a18" : "#1b35d1");
+      meta.setAttribute("content", t === "dark" ? "#06080d" : "#1b35d1");
     }
   } catch (_e) {}
 })();

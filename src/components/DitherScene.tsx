@@ -1,30 +1,30 @@
 import { useEffect, useRef } from "react";
 import duneUrl from "@/assets/scene-dunes.webp";
+import duneNightUrl from "@/assets/scene-dunes-night.webp";
 import horizonUrl from "@/assets/scene-horizon.webp";
+import horizonNightUrl from "@/assets/scene-horizon-night.webp";
 import relayUrl from "@/assets/scene-relay.webp";
+import relayNightUrl from "@/assets/scene-relay-night.webp";
 import buriedUrl from "@/assets/scene-buried.webp";
+import buriedNightUrl from "@/assets/scene-buried-night.webp";
 import {
   FRAGMENT_SHADER,
   GLYPH_CELL,
   GLYPH_RAMP,
-  MAX_CUBES,
   VERTEX_SHADER,
 } from "@/lib/ditherShader";
-import { sceneCubes, type CubeMotion } from "@/lib/ditherCubes";
 
 const SCENES = {
-  dunes: { url: duneUrl, aspect: 1920 / 1000 },
-  horizon: { url: horizonUrl, aspect: 2000 / 700 },
-  relay: { url: relayUrl, aspect: 1400 / 820 },
-  buried: { url: buriedUrl, aspect: 1280 / 640 },
+  dunes: { day: duneUrl, night: duneNightUrl, aspect: 1920 / 1000 },
+  horizon: { day: horizonUrl, night: horizonNightUrl, aspect: 2000 / 700 },
+  relay: { day: relayUrl, night: relayNightUrl, aspect: 1400 / 820 },
+  buried: { day: buriedUrl, night: buriedNightUrl, aspect: 1280 / 640 },
 } as const;
 
 export interface DitherSceneProps {
   scene: keyof typeof SCENES;
   /** Part of the picture kept when the box crops it, from 0 to 1 on each axis. */
   focus?: readonly [number, number];
-  /** Cubes in the sky: drifting past, or one flying to the gate during a Run. */
-  cubes?: CubeMotion;
   /** Sends light waves across the ground while a Run is active. */
   active?: boolean;
   /** Draws once and then only follows the pointer, for screens people work in. */
@@ -76,14 +76,13 @@ function readColor(style: CSSStyleDeclaration, name: string): number[] {
 }
 
 /**
- * A rendered desert of cube buildings, redrawn live as halftone dots in the
- * light theme and ASCII glyphs in the dark one. Decorative, so it is hidden
+ * A rendered desert of cube buildings: halftone dots by day in the light
+ * theme, and flooded under a moon in fine ASCII glyphs in the dark one. Decorative, so it is hidden
  * from assistive technology; without WebGL 2 the flat scene color stays.
  */
 export function DitherScene({
   scene,
   focus = [0.5, 0.5],
-  cubes = "none",
   active = false,
   calm = false,
   quiet = false,
@@ -127,7 +126,6 @@ export function DitherScene({
       night: uniform("uNight"),
       pulse: uniform("uPulse"),
       pointer: uniform("uPointer"),
-      cubes: uniform("uCubes"),
     };
     gl.uniform1i(uniform("uScene"), 0);
     gl.uniform1i(uniform("uGlyphs"), 1);
@@ -165,12 +163,44 @@ export function DitherScene({
     let startedAt = 0;
     let pulseStart = 0;
 
+    let glyphsReady = false;
+    const loadPicture = (dark: boolean) => {
+      ready = false;
+      const image = new Image();
+      image.crossOrigin = "anonymous";
+      image.onload = async () => {
+        if (!glyphsReady) {
+          await document.fonts
+            .load('600 12px "Geist Mono Variable"')
+            .catch(() => []);
+        }
+        if (disposed || dark !== night) return;
+        if (!glyphsReady) {
+          texture(
+            1,
+            buildGlyphAtlas(Math.min(window.devicePixelRatio || 1, 2)),
+          );
+          glyphsReady = true;
+        }
+        texture(0, image);
+        ready = true;
+        if (startedAt && !reducedMotion) {
+          startedAt = performance.now() - REVEAL_MS * 0.12;
+        }
+        wake();
+      };
+      image.src = SCENES[scene][dark ? "night" : "day"];
+    };
+
+    let night: boolean | null = null;
     const applyTheme = () => {
       const style = getComputedStyle(canvas);
-      gl.uniform1f(
-        at.night,
-        document.documentElement.classList.contains("dark") ? 1 : 0,
-      );
+      const dark = document.documentElement.classList.contains("dark");
+      if (dark !== night) {
+        night = dark;
+        loadPicture(dark);
+      }
+      gl.uniform1f(at.night, dark ? 1 : 0);
       gl.uniform3fv(uniform("uGround"), readColor(style, "--scene-ground"));
       gl.uniform3fv(uniform("uDeep"), readColor(style, "--scene-deep"));
       gl.uniform3fv(uniform("uMid"), readColor(style, "--scene-mid"));
@@ -208,17 +238,6 @@ export function DitherScene({
       gl.uniform1f(at.reveal, 1 - (1 - reveal) ** 2);
       gl.uniform1f(at.pulse, reducedMotion ? -1 : pulse);
       gl.uniform3f(at.pointer, pointer.x, pointer.y, pointer.strength);
-      gl.uniform4fv(
-        at.cubes,
-        sceneCubes({
-          motion: cubes,
-          width,
-          height,
-          seconds: reducedMotion ? 0 : (now - startedAt) / 1000,
-          run: pulseStart && activeRef.current ? pulse % 1 : -1,
-          slots: MAX_CUBES,
-        }),
-      );
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     };
 
@@ -243,26 +262,8 @@ export function DitherScene({
     };
     wakeRef.current = wake;
 
-    applyTheme();
     resize();
-
-    const image = new Image();
-    image.crossOrigin = "anonymous";
-    image.onload = () => {
-      if (disposed) return;
-      texture(0, image);
-      const scale = Math.min(window.devicePixelRatio || 1, 2);
-      const addGlyphs = () => {
-        if (disposed) return;
-        texture(1, buildGlyphAtlas(scale));
-        ready = true;
-        wake();
-      };
-      document.fonts
-        .load('600 12px "Geist Mono Variable"')
-        .then(addGlyphs, addGlyphs);
-    };
-    image.src = SCENES[scene].url;
+    applyTheme();
 
     const resizeObserver = new ResizeObserver(() => {
       resize();
@@ -280,8 +281,6 @@ export function DitherScene({
     viewObserver.observe(box);
     const themeObserver = new MutationObserver(() => {
       applyTheme();
-      if (!reducedMotion) startedAt = performance.now() - REVEAL_MS * 0.12;
-      wake();
     });
     themeObserver.observe(document.documentElement, {
       attributes: true,
@@ -319,7 +318,7 @@ export function DitherScene({
       document.removeEventListener("visibilitychange", wake);
       gl.deleteProgram(program);
     };
-  }, [scene, focusX, focusY, cubes, calm, quiet]);
+  }, [scene, focusX, focusY, calm, quiet]);
 
   return (
     <div aria-hidden="true" className={`dither-scene ${className}`}>

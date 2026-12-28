@@ -3,7 +3,7 @@
 ## Identity & Voice
 
 - **Product:** Kubik (`kubik.my.id`), a real-time Sandbox Router, Side-by-Side Race Playground, and Mission Control console for developers and coding agents.
-- **The sandbox desert:** the product name means cube and the product runs sandboxes, so its picture is a desert of cube buildings. The light theme prints it as halftone dots in cobalt and sand. The dark theme types the same scene at night in ASCII glyphs. The interface around it stays quiet: white or midnight ground, one accent, large medium-weight type.
+- **The sandbox desert:** the product name means cube and the product runs sandboxes, so its picture is a desert of cube buildings. The light theme prints it as halftone dots in cobalt and sand. The dark theme shows the same place at night, flooded and backlit by a moon, in fine ASCII glyphs. The interface around it stays quiet: white or near-black ground, one accent, large medium-weight type.
 - **Copywriting:** Concrete, operator-facing language describing real behavior. Never use AI marketing buzzwords, fabricated statistics or testimonials, decorative emojis, or em dashes in UI copy or `<title>`. Use sentence case everywhere. No numbered or uppercase kickers above headings.
 
 ## Color
@@ -12,18 +12,18 @@ Tokens live in `src/index.css`. `src/lib/theme.ts`, `public/theme-init.js` and t
 
 | Token             | Light (default) | Dark      | Use                                         |
 | ----------------- | --------------- | --------- | ------------------------------------------- |
-| `--signal`        | `#1b35d1`       | `#f5dfa8` | The one accent: selected, primary, live     |
-| `--signal-ink`    | `#ffffff`       | `#0a0e2a` | Text on the accent                          |
-| `--core-paper`    | `#ffffff`       | `#080a18` | Page ground, inset fills                    |
-| `--core-surface`  | `#f3f4fa`       | `#11142a` | Boards (`.core-panel`, `.core-dock`)        |
-| `--core-fg`       | `#0e1230`       | `#eef0ff` | Text                                        |
-| `--core-mute`     | `#545a78`       | `#a3a9cf` | Secondary text                              |
-| `--core-selected` | `#e2e7ff`       | `#232a55` | Selected row                                |
-| `--terminal-bg`   | `#0a0e2a`       | `#04050e` | Command prompts, output, code               |
-| `--scene-ground`  | `#1b35d1`       | `#080a18` | Header, bands, footer, sky of every picture |
-| `--scene-light`   | `#fbecc4`       | `#f5dfa8` | Lit sand and stone                          |
+| `--signal`        | `#1b35d1`       | `#b9d0ff` | The one accent: selected, primary, live     |
+| `--signal-ink`    | `#ffffff`       | `#0a1020` | Text on the accent                          |
+| `--core-paper`    | `#ffffff`       | `#06080d` | Page ground, inset fills                    |
+| `--core-surface`  | `#f3f4fa`       | `#0e1219` | Boards (`.core-panel`, `.core-dock`)        |
+| `--core-fg`       | `#0e1230`       | `#e8edf6` | Text                                        |
+| `--core-mute`     | `#545a78`       | `#98a3b8` | Secondary text                              |
+| `--core-selected` | `#e2e7ff`       | `#1a2740` | Selected row                                |
+| `--terminal-bg`   | `#0a0e2a`       | `#020306` | Command prompts, output, code               |
+| `--scene-ground`  | `#1b35d1`       | `#06080d` | Header, bands, footer, sky of every picture |
+| `--scene-light`   | `#fbecc4`       | `#f2f7ff` | Lit sand, or the moon                       |
 
-- **Sand is for pictures and for the command line.** On light surfaces it appears only inside a scene or as the Run button in a prompt.
+- **Sand is for pictures and for the command line.** On light surfaces it appears only inside a scene or as the Run button in a prompt. The dark theme has no sand color: it is moonlight blue on near-black.
 - **Status uses text color plus a word** (`--status-ok`, `--status-warn`, `--status-err`), never color alone.
 - **Zero-flash theme switching:** the synchronous `<head>` script (`/theme-init.js`) sets `.dark` and `data-theme` on `<html>` before first paint; toggling adds `.theme-switching` briefly to prevent color-transition flashes.
 
@@ -35,9 +35,10 @@ Tokens live in `src/index.css`. `src/lib/theme.ts`, `public/theme-init.js` and t
 
 ## Pictures
 
-- **`DitherScene.tsx`** draws a scene in WebGL 2 from a small grayscale file in `src/assets/scene-*.webp`. Each file is packed: the top two thirds hold brightness, the bottom third holds a sky mask (left) and depth (right). The shader is in `src/lib/ditherShader.ts`.
+- **`DitherScene.tsx`** draws a scene in WebGL 2 from two small grayscale files, `src/assets/scene-*.webp` by day and `scene-*-night.webp` by night. Each file is packed: the top two thirds hold brightness, the bottom third holds a sky mask (left) and, on the right, depth by day or a water mask by night. The shader is in `src/lib/ditherShader.ts`.
+- **Night pictures** keep a soft copy of the picture under the glyphs, so stone and water stay readable in shadow. Never draw them as bright glyphs on a flat ground.
 - **Scenes:** `dunes` (landing hero, Routing), `horizon` (footer, Mission Control, Docs), `relay` with one toppled building between two standing ones (Failover, Race), and `buried` (not found page).
-- **Behavior:** a scene assembles from the left when first shown. The other rendering, glyphs in light and dots in dark, shows through around the pointer. While a Run is active, a cube flies to the gate and light waves cross the ground. Cubes drift over the footer.
+- **Behavior:** a scene assembles from the left when first shown. By day clouds drift and glyphs show through around the pointer; by night clouds pass the moon, the water moves, and the pointer lifts the light. While a Run is active, light waves cross the ground. Nothing else floats over a picture.
 - **Cost:** drawing is capped at 30 frames per second and stops when the scene is off screen or the tab is hidden. `calm` scenes on workspaces stop after they assemble. Without WebGL 2 the flat `--scene-ground` color stays.
 - **Text over a picture** needs clear sky: `quiet` empties the left side, `is-dimmed` fades a band toward its title and totals, and `is-faded` blends the top edge into the header color. Never set text on lit sand.
 - **Dots as a motif:** boot time is always a dot pattern and command time is solid (`.time-boot`, `.time-exec`). Link underlines, Failover links and fleet bars use the same dots.

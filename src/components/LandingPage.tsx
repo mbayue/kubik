@@ -450,7 +450,6 @@ const result = await kubik.run({
         <DitherScene
           scene="dunes"
           focus={[0.72, 0.62]}
-          cubes="deliver"
           quiet
           className="is-faded"
           active={isSubmittedRunActive || submitting}
