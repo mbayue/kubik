@@ -1,3 +1,4 @@
+import type { ByokCredentials } from "../byok.js";
 import { redactSensitiveText } from "../redaction.js";
 import {
   CAPABILITIES,
@@ -217,24 +218,7 @@ export interface ProviderDescriptor {
   baselineExecMs: number;
 }
 
-export interface ProviderCredentials {
-  daytonaApiKey?: string;
-  blaxelApiKey?: string;
-  blaxelWorkspace?: string;
-  instaboxApiKey?: string;
-  boxdApiKey?: string;
-  boxdRegion?: string;
-  luxorApiKey?: string;
-  /** Modal needs both halves of the token pair. */
-  modalTokenId?: string;
-  modalTokenSecret?: string;
-  modalEnvironment?: string;
-  /** Vercel Sandbox needs the token, team and project together. */
-  vercelToken?: string;
-  vercelTeamId?: string;
-  vercelProjectId?: string;
-  /** Fly.io Sprites needs one organization token. */
-  spritesToken?: string;
+export interface ProviderCredentials extends ByokCredentials {
   /** Internal operator settings. Never accepted as HTTP BYOK headers. */
   dockerEnabled?: boolean;
   dockerHost?: string;

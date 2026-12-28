@@ -1,3 +1,7 @@
+import {
+  BYOK_CORS_ALLOW_HEADERS,
+  extractByokHeaders as readByokHeaders,
+} from "@kubik-dev/sdk/byok";
 import { httpRouter } from "convex/server";
 import {
   hashSessionEnvPayload,
@@ -34,13 +38,11 @@ import {
   parseCustomImageRef,
   parseRequiredCapabilities,
 } from "./routing/engine";
-import { validateModalByokPair, validateVercelByokTriple } from "./validators";
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
-  "Access-Control-Allow-Headers":
-    "Content-Type, Authorization, Idempotency-Key, X-Kubik-Daytona-Key, X-Kubik-Blaxel-Key, X-Kubik-Blaxel-Workspace, X-Kubik-Instabox-Key, X-Kubik-Boxd-Key, X-Kubik-Boxd-Region, X-Kubik-Luxor-Key, X-Kubik-Modal-Token-Id, X-Kubik-Modal-Token-Secret, X-Kubik-Modal-Environment, X-Kubik-Vercel-Token, X-Kubik-Vercel-Team-Id, X-Kubik-Vercel-Project-Id, X-Kubik-Sprites-Key",
+  "Access-Control-Allow-Headers": `Content-Type, Authorization, Idempotency-Key, ${BYOK_CORS_ALLOW_HEADERS}`,
   "Access-Control-Max-Age": "86400",
 };
 
@@ -404,103 +406,19 @@ interface ExtractedByok {
   credentials?: ProviderCredentials;
 }
 
-function extractModalByokHeaders(request: Request) {
-  const credentials = {
-    modalTokenId:
-      request.headers.get("x-kubik-modal-token-id")?.trim() ?? undefined,
-    modalTokenSecret:
-      request.headers.get("x-kubik-modal-token-secret")?.trim() ?? undefined,
-    modalEnvironment:
-      request.headers.get("x-kubik-modal-environment")?.trim() ?? undefined,
-  };
-  validateModalByokPair(credentials);
-  return credentials;
-}
-
-function extractVercelByokHeaders(request: Request) {
-  const credentials = {
-    vercelToken:
-      request.headers.get("x-kubik-vercel-token")?.trim() ?? undefined,
-    vercelTeamId:
-      request.headers.get("x-kubik-vercel-team-id")?.trim() ?? undefined,
-    vercelProjectId:
-      request.headers.get("x-kubik-vercel-project-id")?.trim() ?? undefined,
-  };
-  validateVercelByokTriple(credentials);
-  return credentials;
-}
-
 function extractByokHeaders(request: Request): ExtractedByok {
-  const { modalTokenId, modalTokenSecret, modalEnvironment } =
-    extractModalByokHeaders(request);
-  const { vercelToken, vercelTeamId, vercelProjectId } =
-    extractVercelByokHeaders(request);
-  const daytonaApiKey =
-    request.headers.get("x-kubik-daytona-key")?.trim() || undefined;
-  const blaxelApiKey =
-    request.headers.get("x-kubik-blaxel-key")?.trim() || undefined;
-  const blaxelWorkspace =
-    request.headers.get("x-kubik-blaxel-workspace")?.trim() || undefined;
-  const instaboxApiKey =
-    request.headers.get("x-kubik-instabox-key")?.trim() || undefined;
-  const boxdApiKey =
-    request.headers.get("x-kubik-boxd-key")?.trim() || undefined;
-  const boxdRegion =
-    request.headers.get("x-kubik-boxd-region")?.trim() || undefined;
-  const luxorApiKey =
-    request.headers.get("x-kubik-luxor-key")?.trim() || undefined;
-  const spritesToken =
-    request.headers.get("x-kubik-sprites-key")?.trim() || undefined;
-
-  const hasAnyHeader = Boolean(
-    daytonaApiKey ||
-    blaxelApiKey ||
-    blaxelWorkspace ||
-    instaboxApiKey ||
-    boxdApiKey ||
-    boxdRegion ||
-    luxorApiKey ||
-    modalTokenId ||
-    vercelToken ||
-    spritesToken,
-  );
-
-  const byokProviders: ProviderId[] = [];
-  if (daytonaApiKey) byokProviders.push("daytona");
-  if (blaxelApiKey && blaxelWorkspace) byokProviders.push("blaxel");
-  if (instaboxApiKey) byokProviders.push("instabox");
-  if (boxdApiKey) byokProviders.push("boxd");
-  if (luxorApiKey) byokProviders.push("luxor");
-  if (modalTokenId && modalTokenSecret) byokProviders.push("modal");
-  if (vercelToken && vercelTeamId && vercelProjectId) {
-    byokProviders.push("vercel");
+  const { credentials, configuredProviders, hasAnyHeader, error } =
+    readByokHeaders((name) => request.headers.get(name));
+  if (error) {
+    throw new ConvexError({ code: "bad_request", message: error.message });
   }
-  if (spritesToken) byokProviders.push("sprites");
-
   if (!hasAnyHeader) {
     return { hasAnyHeader: false, byokProviders: [] };
   }
-
   return {
     hasAnyHeader: true,
-    byokProviders,
-    credentials: {
-      ...(daytonaApiKey ? { daytonaApiKey } : {}),
-      ...(blaxelApiKey ? { blaxelApiKey } : {}),
-      ...(blaxelWorkspace ? { blaxelWorkspace } : {}),
-      ...(instaboxApiKey ? { instaboxApiKey } : {}),
-      ...(boxdApiKey ? { boxdApiKey } : {}),
-      ...(boxdRegion ? { boxdRegion } : {}),
-      ...(luxorApiKey ? { luxorApiKey } : {}),
-      ...(modalTokenId ? { modalTokenId } : {}),
-      ...(modalTokenSecret ? { modalTokenSecret } : {}),
-      ...(modalEnvironment ? { modalEnvironment } : {}),
-      ...(vercelToken ? { vercelToken } : {}),
-      ...(vercelTeamId ? { vercelTeamId } : {}),
-      ...(vercelProjectId ? { vercelProjectId } : {}),
-      ...(spritesToken ? { spritesToken } : {}),
-      byokOnly: true,
-    },
+    byokProviders: configuredProviders,
+    credentials: { ...credentials, byokOnly: true },
   };
 }
 
@@ -1098,8 +1016,7 @@ http.route({
     try {
       const auth = await authenticateBearerKey(ctx, request);
       if (!auth.ok) return auth.response;
-      extractModalByokHeaders(request);
-      extractVercelByokHeaders(request);
+      extractByokHeaders(request); // rejects partial BYOK sets
       if (!hasScope(auth, "runs")) {
         return errorResponse(
           403,
@@ -1355,8 +1272,7 @@ http.route({
     try {
       const auth = await authenticateBearerKey(ctx, request);
       if (!auth.ok) return auth.response;
-      extractModalByokHeaders(request);
-      extractVercelByokHeaders(request);
+      extractByokHeaders(request); // rejects partial BYOK sets
       if (!hasScope(auth, "runs")) {
         return errorResponse(
           403,

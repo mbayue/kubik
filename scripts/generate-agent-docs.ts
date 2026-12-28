@@ -1,3 +1,7 @@
+import {
+  getProviderByokHeaderNames,
+  getProviderByokSpec,
+} from "../packages/sdk/src/byok.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -151,39 +155,25 @@ function renderLlmsFullTxt(pages: DocPage[]): string {
   return `${intro}\n${body}\n`;
 }
 
-/** Display name used in `X-Kubik-<Id>-Key` headers, for example `Daytona`. */
-function byokHeaderId(providerId: string): string {
-  return providerId.charAt(0).toUpperCase() + providerId.slice(1);
-}
+export { getProviderByokHeaderNames as providerByokHeaderNames };
 
 /**
- * The BYOK headers one Provider accepts. Every single-key Provider takes
- * `X-Kubik-<Id>-Key`; modal and vercel authenticate with multi-header sets.
+ * The BYOK request headers a caller may send for Sessions: each Provider's
+ * primary key (the whole set where partial sets are rejected), then the rest.
  */
-export function providerByokHeaderNames(providerId: string): string[] {
-  if (providerId === "modal") {
-    return [
-      "X-Kubik-Modal-Token-Id",
-      "X-Kubik-Modal-Token-Secret",
-      "X-Kubik-Modal-Environment",
-    ];
-  }
-  if (providerId === "vercel") {
-    return [
-      "X-Kubik-Vercel-Token",
-      "X-Kubik-Vercel-Team-Id",
-      "X-Kubik-Vercel-Project-Id",
-    ];
-  }
-  return [`X-Kubik-${byokHeaderId(providerId)}-Key`];
-}
-
-/** The BYOK request headers a caller may send for Sessions. */
 export function byokHeaderNames(): string[] {
-  const names = CLOUD_PROVIDERS.flatMap((provider) =>
-    providerByokHeaderNames(provider.id),
-  );
-  return [...names, "X-Kubik-Blaxel-Workspace", "X-Kubik-Boxd-Region"];
+  const names = CLOUD_PROVIDERS.map((provider) => ({
+    all: getProviderByokHeaderNames(provider.id),
+    together: getProviderByokSpec(provider.id)?.rejectPartial === true,
+  }));
+  return [
+    ...new Set([
+      ...names.flatMap(({ all, together }) =>
+        together ? all : all.slice(0, 1),
+      ),
+      ...names.flatMap(({ all }) => all),
+    ]),
+  ];
 }
 
 // Public API reference targets the hosted fleet. Local daemons never accept BYOK.

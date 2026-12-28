@@ -76,14 +76,26 @@ export function assertSdkSubpathIsolation(sdkDistDir: string): void {
  * module (`./providers/`, `./standalone/`, `./routing/`) and no Node builtin.
  */
 export function assertSdkRedactionIsSelfContained(sdkDistDir: string): void {
-  const redactionEntry = path.join(sdkDistDir, "redaction.js");
-  if (!fs.existsSync(redactionEntry)) {
+  assertDistEntryHasNoDependencies(sdkDistDir, "redaction");
+}
+
+/** `dist/byok.js` reaches the same surfaces, plus `dist/remote.js`. */
+export function assertSdkByokIsSelfContained(sdkDistDir: string): void {
+  assertDistEntryHasNoDependencies(sdkDistDir, "byok");
+}
+
+function assertDistEntryHasNoDependencies(
+  sdkDistDir: string,
+  name: string,
+): void {
+  const entry = path.join(sdkDistDir, `${name}.js`);
+  if (!fs.existsSync(entry)) {
     throw new Error(
-      "Missing built @kubik-dev/sdk/redaction entry (dist/redaction.js)",
+      `Missing built @kubik-dev/sdk/${name} entry (dist/${name}.js)`,
     );
   }
 
-  const code = fs.readFileSync(redactionEntry, "utf8");
+  const code = fs.readFileSync(entry, "utf8");
   const dependency =
     /(?:^|\n)\s*import\s|\bfrom\s+["']|^\s*export\s+[^;\n]*?\sfrom\s+["']|\brequire\s*\(|\bnode:/m;
   const found = dependency.exec(code);
@@ -93,7 +105,7 @@ export function assertSdkRedactionIsSelfContained(sdkDistDir: string): void {
       .split("\n", 1)[0]
       .trim();
     throw new Error(
-      `SDK redaction regression: packages/sdk/dist/redaction.js must have zero runtime dependencies, found "${line.slice(0, 120)}"`,
+      `SDK ${name} regression: packages/sdk/dist/${name}.js must have zero runtime dependencies, found "${line.slice(0, 120)}"`,
     );
   }
 }

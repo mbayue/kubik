@@ -10,6 +10,10 @@ import {
   type SessionByokCredentials,
 } from "@kubik-dev/sdk/remote";
 import {
+  collectByokSecretValues,
+  extractByokHeaders,
+} from "@kubik-dev/sdk/byok";
+import {
   isLoopbackHost,
   normalizeBindHost,
   type McpRuntimeConfig,
@@ -92,43 +96,17 @@ function parseBearerHeader(
   return { present: true, valid: true, token: match[1] };
 }
 
-const BYOK_HEADER_MAP: ReadonlyArray<
-  readonly [keyof SessionByokCredentials, string, boolean]
-> = [
-  ["daytonaApiKey", "X-Kubik-Daytona-Key", true],
-  ["blaxelApiKey", "X-Kubik-Blaxel-Key", true],
-  ["blaxelWorkspace", "X-Kubik-Blaxel-Workspace", false],
-  ["instaboxApiKey", "X-Kubik-Instabox-Key", true],
-  ["boxdApiKey", "X-Kubik-Boxd-Key", true],
-  ["boxdRegion", "X-Kubik-Boxd-Region", false],
-  ["luxorApiKey", "X-Kubik-Luxor-Key", true],
-  ["modalTokenId", "X-Kubik-Modal-Token-Id", true],
-  ["modalTokenSecret", "X-Kubik-Modal-Token-Secret", true],
-  ["modalEnvironment", "X-Kubik-Modal-Environment", false],
-  ["vercelToken", "X-Kubik-Vercel-Token", true],
-  ["vercelTeamId", "X-Kubik-Vercel-Team-Id", false],
-  ["vercelProjectId", "X-Kubik-Vercel-Project-Id", false],
-  ["spritesToken", "X-Kubik-Sprites-Key", true],
-];
-
 function extractCallerByok(req: Request): {
   remoteByok?: SessionByokCredentials;
   knownSecrets: string[];
 } {
-  const byok: SessionByokCredentials = {};
-  const secrets: string[] = [];
-  for (const [field, headerName, isSecret] of BYOK_HEADER_MAP) {
-    const val = req.header(headerName)?.trim();
-    if (val) {
-      byok[field] = val;
-      if (isSecret) {
-        secrets.push(val);
-      }
-    }
-  }
+  // Partial sets are forwarded as received; the backend rejects them.
+  const { credentials, hasAnyHeader } = extractByokHeaders((name) =>
+    req.header(name),
+  );
   return {
-    remoteByok: Object.keys(byok).length > 0 ? byok : undefined,
-    knownSecrets: secrets,
+    remoteByok: hasAnyHeader ? credentials : undefined,
+    knownSecrets: collectByokSecretValues(credentials),
   };
 }
 

@@ -1,3 +1,4 @@
+import { collectByokSecretValues } from "@kubik-dev/sdk/byok";
 import { isSensitiveKey, redactSensitiveText } from "@kubik-dev/sdk/redaction";
 import { env } from "../_generated/server";
 import type { ProviderCredentials } from "./adapter";
@@ -54,18 +55,7 @@ export function parseSentryDsn(dsn: string): ParsedSentryDsn | null {
 /** BYOK credential values plus shared server secrets, for exact-value redaction. */
 export function collectSecrets(credentials?: ProviderCredentials): string[] {
   return [
-    credentials?.daytonaApiKey,
-    credentials?.blaxelApiKey,
-    credentials?.blaxelWorkspace,
-    credentials?.instaboxApiKey,
-    credentials?.boxdApiKey,
-    credentials?.luxorApiKey,
-    credentials?.modalTokenId,
-    credentials?.modalTokenSecret,
-    credentials?.vercelToken,
-    credentials?.vercelTeamId,
-    credentials?.vercelProjectId,
-    credentials?.spritesToken,
+    ...collectByokSecretValues(credentials, { includeIdentifiers: true }),
     ...collectServerSecrets(),
   ]
     .map((entry) => entry?.trim() ?? "")

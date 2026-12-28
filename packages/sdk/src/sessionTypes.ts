@@ -1,3 +1,4 @@
+import type { ByokCredentials } from "./byok.js";
 import type { PreviewUrl, PreviewUrlOptions } from "./providers/adapter.js";
 import type {
   Capability,
@@ -48,22 +49,7 @@ export type SessionCommandStatus =
   | "lost";
 
 /** Stateless per-request BYOK headers for real-provider sessions. */
-export interface SessionByokCredentials {
-  daytonaApiKey?: string;
-  blaxelApiKey?: string;
-  blaxelWorkspace?: string;
-  instaboxApiKey?: string;
-  boxdApiKey?: string;
-  boxdRegion?: string;
-  luxorApiKey?: string;
-  modalTokenId?: string;
-  modalTokenSecret?: string;
-  modalEnvironment?: string;
-  vercelToken?: string;
-  vercelTeamId?: string;
-  vercelProjectId?: string;
-  spritesToken?: string;
-}
+export type SessionByokCredentials = ByokCredentials;
 
 /** Persistent session record returned by `/v1/sessions` endpoints. */
 export interface SessionInfo {

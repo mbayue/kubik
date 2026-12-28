@@ -1,3 +1,4 @@
+import { buildByokHeaders } from "./byok.js";
 import { KubikError } from "./errors.js";
 import { ASYNC_DISPOSE } from "./lifecycle.js";
 import {
@@ -48,40 +49,7 @@ export interface SessionLifecycleTracker {
   untrackSession(sessionId: string): void;
 }
 
-const BYOK_HEADERS: ReadonlyArray<
-  readonly [keyof SessionByokCredentials, string]
-> = [
-  ["daytonaApiKey", "X-Kubik-Daytona-Key"],
-  ["blaxelApiKey", "X-Kubik-Blaxel-Key"],
-  ["blaxelWorkspace", "X-Kubik-Blaxel-Workspace"],
-  ["instaboxApiKey", "X-Kubik-Instabox-Key"],
-  ["boxdApiKey", "X-Kubik-Boxd-Key"],
-  ["boxdRegion", "X-Kubik-Boxd-Region"],
-  ["luxorApiKey", "X-Kubik-Luxor-Key"],
-  ["modalTokenId", "X-Kubik-Modal-Token-Id"],
-  ["modalTokenSecret", "X-Kubik-Modal-Token-Secret"],
-  ["modalEnvironment", "X-Kubik-Modal-Environment"],
-  ["vercelToken", "X-Kubik-Vercel-Token"],
-  ["vercelTeamId", "X-Kubik-Vercel-Team-Id"],
-  ["vercelProjectId", "X-Kubik-Vercel-Project-Id"],
-  ["spritesToken", "X-Kubik-Sprites-Key"],
-];
-
-export function buildByokHeaders(
-  byok?: SessionByokCredentials,
-): Record<string, string> {
-  if (!byok) {
-    return {};
-  }
-  const headers: Record<string, string> = {};
-  for (const [field, headerName] of BYOK_HEADERS) {
-    const trimmed = byok[field]?.trim();
-    if (trimmed) {
-      headers[headerName] = trimmed;
-    }
-  }
-  return headers;
-}
+export { buildByokHeaders };
 
 function isTerminalCommandStatus(status: SessionCommandStatus): boolean {
   return (

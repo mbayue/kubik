@@ -1,3 +1,10 @@
+import {
+  BYOK_CREDENTIAL_KEYS,
+  validateByokCredentials,
+  type ByokCredentialKey,
+  type ByokCredentials,
+  type ByokProviderId,
+} from "@kubik-dev/sdk/byok";
 import { ConvexError, v } from "convex/values";
 
 export const providerIdValidator = v.union(
@@ -181,67 +188,30 @@ export const sessionCommandStatusValidator = v.union(
   v.literal("lost"),
 );
 
+const optionalString = v.optional(v.string());
+
+/** One optional string per BYOK field, derived from `@kubik-dev/sdk/byok`. */
+export const byokCredentialFields = Object.fromEntries(
+  BYOK_CREDENTIAL_KEYS.map((key) => [key, optionalString]),
+) as Record<ByokCredentialKey, typeof optionalString>;
+
 export const providerCredentialsArgValidator = v.object({
-  daytonaApiKey: v.optional(v.string()),
-  blaxelApiKey: v.optional(v.string()),
-  blaxelWorkspace: v.optional(v.string()),
-  instaboxApiKey: v.optional(v.string()),
-  boxdApiKey: v.optional(v.string()),
-  boxdRegion: v.optional(v.string()),
-  luxorApiKey: v.optional(v.string()),
-  modalTokenId: v.optional(v.string()),
-  modalTokenSecret: v.optional(v.string()),
-  modalEnvironment: v.optional(v.string()),
-  vercelToken: v.optional(v.string()),
-  vercelTeamId: v.optional(v.string()),
-  vercelProjectId: v.optional(v.string()),
-  spritesToken: v.optional(v.string()),
+  ...byokCredentialFields,
   byokOnly: v.optional(v.boolean()),
 });
 
-export function validateModalByokPair(credentials: {
-  modalTokenId?: string;
-  modalTokenSecret?: string;
-  modalEnvironment?: string;
-}): void {
-  const { modalTokenId, modalTokenSecret, modalEnvironment } = credentials;
-  if (
-    (modalTokenId !== undefined ||
-      modalTokenSecret !== undefined ||
-      modalEnvironment !== undefined) &&
-    (!modalTokenId?.trim() || !modalTokenSecret?.trim())
-  ) {
-    throw new ConvexError({
-      code: "bad_request",
-      message:
-        "Modal BYOK requires both a non-empty token ID and token secret.",
-    });
-  }
-}
-
 /**
- * Vercel BYOK needs the token, team and project together: the SDK would
- * otherwise fill a partial set from the operator's environment, so a partial
- * set is rejected instead of being completed or passed on.
+ * Throw `bad_request` for a partial Modal pair or Vercel triple, then return
+ * the Providers whose credentials are complete.
  */
-export function validateVercelByokTriple(credentials: {
-  vercelToken?: string;
-  vercelTeamId?: string;
-  vercelProjectId?: string;
-}): void {
-  const { vercelToken, vercelTeamId, vercelProjectId } = credentials;
-  if (
-    (vercelToken !== undefined ||
-      vercelTeamId !== undefined ||
-      vercelProjectId !== undefined) &&
-    (!vercelToken?.trim() || !vercelTeamId?.trim() || !vercelProjectId?.trim())
-  ) {
-    throw new ConvexError({
-      code: "bad_request",
-      message:
-        "Vercel BYOK requires a non-empty token, team ID and project ID together.",
-    });
+export function assertValidByok(
+  credentials: ByokCredentials,
+): ByokProviderId[] {
+  const result = validateByokCredentials(credentials);
+  if (!result.ok) {
+    throw new ConvexError({ code: "bad_request", message: result.message });
   }
+  return result.configuredProviders;
 }
 
 /**

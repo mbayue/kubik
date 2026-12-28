@@ -16,6 +16,16 @@ import {
   redactDeep,
   redactSensitiveText,
 } from "../../packages/sdk/src/redaction";
+import {
+  buildByokHeaders,
+  BYOK_CORS_ALLOW_HEADERS,
+  collectByokSecretValues,
+  extractByokFromEnv,
+  extractByokHeaders,
+  getProviderByokHeaderNames,
+  getProviderByokSpec,
+  PROVIDER_BYOK_SPECS,
+} from "../../packages/sdk/src/byok";
 import { REMOTE_BYOK_ENV_VARS } from "../../packages/mcp/src/config";
 import {
   CHARACTER_LIMIT as MCP_CHARACTER_LIMIT,
@@ -646,104 +656,85 @@ describe("repoGuardrails", () => {
     }
   });
 
-  it("keeps every cloud Provider's real BYOK headers in Convex HTTP, the MCP package and the MCP Worker", () => {
+  it("derives every cloud Provider's BYOK contract from @kubik-dev/sdk/byok on every surface", () => {
     expect(CLOUD_PROVIDERS.length).toBeGreaterThan(0);
+    expect(PROVIDER_BYOK_SPECS.map((spec) => spec.providerId).sort()).toEqual(
+      CLOUD_PROVIDERS.map((provider) => provider.id).sort(),
+    );
+    const corsHeaders = BYOK_CORS_ALLOW_HEADERS.split(", ");
 
-    /**
-     * The BYOK header contract one Provider exposes over HTTP. Single-key
-     * Providers accept `x-kubik-<id>-key`; modal authenticates with a
-     * two-header token pair plus an optional, non-secret environment header;
-     * vercel authenticates with a token plus required team and project IDs;
-     * sprites takes one Fly.io Sprites organization token under `spritesToken`.
-     */
-    const byokHeaderContract = (
-      id: string,
-    ): Array<{ field: string; header: string; secret: boolean }> =>
-      id === "modal"
-        ? [
-            {
-              field: "modalTokenId",
-              header: "x-kubik-modal-token-id",
-              secret: true,
-            },
-            {
-              field: "modalTokenSecret",
-              header: "x-kubik-modal-token-secret",
-              secret: true,
-            },
-            {
-              field: "modalEnvironment",
-              header: "x-kubik-modal-environment",
-              secret: false,
-            },
-          ]
-        : id === "vercel"
-          ? [
-              {
-                field: "vercelToken",
-                header: "x-kubik-vercel-token",
-                secret: true,
-              },
-              {
-                field: "vercelTeamId",
-                header: "x-kubik-vercel-team-id",
-                secret: false,
-              },
-              {
-                field: "vercelProjectId",
-                header: "x-kubik-vercel-project-id",
-                secret: false,
-              },
-            ]
-          : id === "sprites"
-            ? [
-                {
-                  field: "spritesToken",
-                  header: "x-kubik-sprites-key",
-                  secret: true,
-                },
-              ]
-            : [
-                {
-                  field: `${id}ApiKey`,
-                  header: `x-kubik-${id}-key`,
-                  secret: true,
-                },
-              ];
-
-    const httpSource = readRepoFile("convex/http.ts");
-    const headerMapSources = [
-      "packages/mcp/src/http.ts",
-      "workers/mcp/src/handler.ts",
-    ].map((relPath) => {
-      const map = /const BYOK_HEADER_MAP\b[\s\S]*?=\s*\[([\s\S]*?)\];/.exec(
-        readRepoFile(relPath),
-      )?.[1];
-      expect(map, `${relPath} must define BYOK_HEADER_MAP`).toBeDefined();
-      return { relPath, map: map ?? "" };
-    });
     for (const { id } of CLOUD_PROVIDERS) {
-      for (const { field, header, secret } of byokHeaderContract(id)) {
-        expect(
-          httpSource,
-          `convex/http.ts must read the "${header}" request header for Provider ${id}`,
-        ).toContain(`"${header}"`);
-        for (const { relPath, map } of headerMapSources) {
-          const entry = new RegExp(
-            `\\[\\s*"${field}"\\s*,\\s*"${header}"\\s*,\\s*${secret}\\s*\\]`,
-            "i",
-          );
-          expect(
-            entry.test(map),
-            `${relPath} BYOK_HEADER_MAP must map ${field} to ${header} as a ${secret ? "secret" : "non-secret"} header`,
-          ).toBe(true);
-        }
+      const fields = getProviderByokSpec(id)?.fields ?? [];
+      const creds = Object.fromEntries(
+        fields.map((field) => [field.key, `${field.key}-value`]),
+      );
+      const headers = buildByokHeaders(creds);
+      expect(Object.keys(headers), `${id} headers`).toEqual(
+        getProviderByokHeaderNames(id),
+      );
+      for (const header of Object.keys(headers)) {
+        expect(header, `${id} header convention`).toMatch(
+          new RegExp(`^X-Kubik-${id}-`, "i"),
+        );
+        expect(corsHeaders, `${id} CORS`).toContain(header);
       }
+      expect(
+        extractByokHeaders((name) => headers[name]),
+        `${id} header round trip`,
+      ).toEqual({
+        credentials: creds,
+        configuredProviders: [id],
+        hasAnyHeader: true,
+      });
+      const env = Object.fromEntries(
+        fields.map((field) => [field.remoteEnv, `${field.key}-value`]),
+      );
+      expect(extractByokFromEnv(env, "remote"), `${id} env`).toEqual({
+        credentials: creds,
+        configuredProviders: [id],
+      });
+      expect(
+        collectByokSecretValues(creds).length,
+        `${id} must flag a secret field`,
+      ).toBeGreaterThan(0);
+    }
+
+    const surfaces: ReadonlyArray<readonly [string, readonly string[]]> = [
+      ["packages/sdk/src/sessions.ts", ["buildByokHeaders"]],
+      ["convex/http.ts", ["BYOK_CORS_ALLOW_HEADERS", "extractByokHeaders"]],
+      ["convex/validators.ts", ["validateByokCredentials"]],
+      ["convex/byok.ts", ["normalizeByokCredentials"]],
+      ["convex/sessionRunner.ts", ["normalizeByokCredentials"]],
+      ["convex/providers/sentry.ts", ["collectByokSecretValues"]],
+      ["packages/mcp/src/http.ts", ["extractByokHeaders"]],
+      ["packages/mcp/src/config.ts", ["extractByokFromEnv"]],
+      ["packages/cli/src/config.ts", ["extractByokFromEnv"]],
+      [
+        "workers/mcp/src/handler.ts",
+        ["BYOK_CORS_ALLOW_HEADERS", "extractByokHeaders"],
+      ],
+      ["scripts/generate-agent-docs.ts", ["getProviderByokHeaderNames"]],
+      ["src/lib/byok.ts", ["PROVIDER_BYOK_SPECS"]],
+      ["src/lib/sentry.ts", ["collectByokSecretValues"]],
+    ];
+    for (const [relPath, bindings] of surfaces) {
+      const source = readRepoFile(relPath);
+      expect(source, `${relPath} must import the shared BYOK module`).toMatch(
+        /from "(?:@kubik-dev\/sdk\/byok|\.\/byok\.js|\.\.\/packages\/sdk\/src\/byok\.ts)"/,
+      );
+      for (const binding of bindings) {
+        expect(source, `${relPath} must use ${binding}`).toContain(binding);
+      }
+      // A quoted header name means a second, hand-kept copy of the table.
+      expect(source, `${relPath} must not spell out BYOK headers`).not.toMatch(
+        /["'`]x-kubik-[a-z-]+["'`]/i,
+      );
     }
   });
 
   it("never accepts Docker daemon headers over HTTP", () => {
     for (const file of [
+      "packages/sdk/src/byok.ts",
       "convex/http.ts",
       "packages/mcp/src/http.ts",
       "workers/mcp/src/handler.ts",
@@ -968,16 +959,6 @@ describe("repoGuardrails", () => {
       ],
       sprites: [`fm2_${"A".repeat(20)}`],
     };
-    const providerFields: Record<string, readonly string[]> = {
-      daytona: ["daytonaApiKey"],
-      blaxel: ["blaxelApiKey", "blaxelWorkspace"],
-      instabox: ["instaboxApiKey"],
-      boxd: ["boxdApiKey", "boxdRegion"],
-      luxor: ["luxorApiKey"],
-      modal: ["modalTokenId", "modalTokenSecret", "modalEnvironment"],
-      vercel: ["vercelToken", "vercelTeamId", "vercelProjectId"],
-      sprites: ["spritesToken"],
-    };
     const credentialHeaders: Record<string, readonly string[]> = {
       modal: ["x-kubik-modal-token-id", "x-kubik-modal-token-secret"],
       vercel: [
@@ -998,7 +979,7 @@ describe("repoGuardrails", () => {
         expect(scrubbed, `${id} key ${key}`).not.toContain(key);
         expect(scrubbed, `${id} key ${key}`).toContain("[REDACTED]");
       }
-      for (const field of providerFields[id] ?? []) {
+      for (const { key: field } of getProviderByokSpec(id)?.fields ?? []) {
         expect(
           redactSensitiveText(`{"${field}":"plain-${id}-value-123456"}`),
           `${id} field ${field}`,
@@ -1395,9 +1376,7 @@ describe("repoGuardrails", () => {
       }
       for (const header of byokHeaderNames()) {
         expect(headerNames).toContain(header);
-        expect(readRepoFile("convex/http.ts").toLowerCase()).toContain(
-          header.toLowerCase(),
-        );
+        expect(BYOK_CORS_ALLOW_HEADERS.split(", ")).toContain(header);
       }
       // Fly.io Sprites is a single-header Provider on the standard convention.
       expect(CLOUD_PROVIDERS.map((provider) => provider.id)).toContain(
@@ -1410,10 +1389,6 @@ describe("repoGuardrails", () => {
         JSON.stringify(doc.components.schemas.ProviderId),
         "ProviderId enum must list sprites",
       ).toContain('"sprites"');
-      expect(
-        readRepoFile("convex/http.ts").toLowerCase(),
-        "convex/http.ts CORS must allow X-Kubik-Sprites-Key",
-      ).toContain("x-kubik-sprites-key");
     });
 
     it("describes command starts, nullable Providers, Plan reasons and throttling accurately in OpenAPI", () => {

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   assertCleanSdkDist,
+  assertSdkByokIsSelfContained,
   assertSdkRedactionIsSelfContained,
   assertSdkSubpathIsolation,
 } from "./sdkDistCheck.js";
@@ -67,6 +68,7 @@ if (!fs.existsSync(SDK_DIST)) {
 assertCleanSdkDist(SDK_DIST);
 assertSdkSubpathIsolation(SDK_DIST);
 assertSdkRedactionIsSelfContained(SDK_DIST);
+assertSdkByokIsSelfContained(SDK_DIST);
 assert.doesNotMatch(
   fs.readFileSync(path.join(SDK_DIST, "remote.js"), "utf8"),
   /node:/,
@@ -144,8 +146,13 @@ import { createModalAdapter, MODAL_DESCRIPTOR } from "@kubik-dev/sdk/providers/m
 import { createVercelAdapter, VERCEL_DESCRIPTOR } from "@kubik-dev/sdk/providers/vercel";
 import { createSpritesAdapter, SPRITES_DESCRIPTOR } from "@kubik-dev/sdk/providers/sprites";
 import { createStreamRedactor, DEFAULT_STREAM_REDACTOR_MAX_HOLDBACK_BYTES, isSensitiveKey, redactDeep, redactSensitiveText, redactStreamText } from "@kubik-dev/sdk/redaction";
+import { buildByokHeaders, extractByokHeaders, PROVIDER_BYOK_SPECS, validateByokCredentials } from "@kubik-dev/sdk/byok";
 
 assert.equal(DEFAULT_MAX_RETRIES, 2);
+assert.equal(PROVIDER_BYOK_SPECS.length, 8);
+assert.deepEqual(buildByokHeaders({ spritesToken: " t " }), { "X-Kubik-Sprites-Key": "t" });
+assert.equal(validateByokCredentials({ modalTokenId: "ak-only" }).ok, false);
+assert.deepEqual(extractByokHeaders((name) => (name === "X-Kubik-Daytona-Key" ? "k" : null)).configuredProviders, ["daytona"]);
 assert.equal(DEFAULT_ROUTING_CHAIN.length, 9);
 assert.equal(PROVIDER_CATALOG.length, 9);
 assert.equal(typeof ProviderAdapterError, "function");
@@ -377,9 +384,18 @@ import {
   type StreamRedactor,
   type StreamRedactorOptions,
 } from "@kubik-dev/sdk/redaction";
+import {
+  PROVIDER_BYOK_SPECS,
+  validateByokCredentials,
+  type ByokCredentials,
+  type ByokProviderId,
+} from "@kubik-dev/sdk/byok";
 
 export async function verifyConsumerTypes(): Promise<CloseAllResult> {
   const events: KubikRetryEvent[] = [];
+  const byokCreds: ByokCredentials = { daytonaApiKey: "k" };
+  const byokIds: ByokProviderId[] = PROVIDER_BYOK_SPECS.map((s) => s.providerId);
+  void [validateByokCredentials(byokCreds), byokIds];
   const fileOpts: SessionFileTransferOptions = { timeoutMs: 5000 };
   const ac = new AbortController();
 

@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { PROVIDER_BYOK_SPECS } from "@kubik-dev/sdk/byok";
 import { ShieldCheckIcon, XIcon } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import {
@@ -9,16 +10,12 @@ import {
 } from "@/lib/byok";
 import { useConfirmWindow } from "@/lib/useConfirmWindow";
 
-const BYOK_PROVIDER_LABELS: Record<ByokProviderId, string> = {
-  daytona: "Daytona (BYOK)",
-  blaxel: "Blaxel (BYOK)",
-  instabox: "InstaBox (BYOK)",
-  boxd: "Boxd (BYOK)",
-  luxor: "Luxor (BYOK)",
-  modal: "Modal (BYOK)",
-  vercel: "Vercel (BYOK)",
-  sprites: "Fly.io Sprites (BYOK)",
-};
+const BYOK_PROVIDER_LABELS = Object.fromEntries(
+  PROVIDER_BYOK_SPECS.map((spec) => [
+    spec.providerId,
+    `${spec.shortName} (BYOK)`,
+  ]),
+) as Record<ByokProviderId, string>;
 
 export interface ByokDrawerProps {
   open: boolean;

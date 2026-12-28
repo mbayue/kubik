@@ -1,5 +1,6 @@
 import { isSensitiveKey, redactSensitiveText } from "@kubik-dev/sdk/redaction";
 import type { Breadcrumb, ErrorEvent } from "@sentry/react";
+import { collectByokSecretValues } from "@kubik-dev/sdk/byok";
 import { readSessionByok } from "@/lib/byok";
 
 type SentryRuntimeModule = typeof import("@/lib/sentryRuntime");
@@ -10,20 +11,10 @@ const HEADER_REDACT_PATTERN =
 
 function getActiveSessionSecrets(): string[] {
   const creds = readSessionByok();
-  const secrets = [
-    creds.daytonaApiKey,
-    creds.blaxelApiKey,
-    creds.blaxelWorkspace,
-    creds.instaboxApiKey,
-    creds.boxdApiKey,
-    creds.luxorApiKey,
-    creds.modalTokenId,
-    creds.modalTokenSecret,
-    creds.vercelToken,
-    creds.vercelTeamId,
-    creds.vercelProjectId,
-    creds.spritesToken,
-  ];
+  const secrets: (string | null | undefined)[] = collectByokSecretValues(
+    creds,
+    { includeIdentifiers: true },
+  );
   try {
     const ownerSecret =
       typeof window !== "undefined"

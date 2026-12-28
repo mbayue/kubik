@@ -1,4 +1,9 @@
 import {
+  BYOK_CORS_ALLOW_HEADERS,
+  collectByokSecretValues,
+  extractByokHeaders,
+} from "@kubik-dev/sdk/byok";
+import {
   createMcpHandler,
   validateHostHeader,
   validateOriginHeader,
@@ -24,25 +29,6 @@ export interface McpWorkerConfig {
 
 const DEFAULT_ALLOWED_HOSTS = ["mcp.kubik.my.id"];
 const MAX_WORKER_REQUEST_BODY_BYTES = 6 * 1024 * 1024;
-const BYOK_HEADER_MAP: ReadonlyArray<
-  readonly [keyof SessionByokCredentials, string, boolean]
-> = [
-  ["daytonaApiKey", "X-Kubik-Daytona-Key", true],
-  ["blaxelApiKey", "X-Kubik-Blaxel-Key", true],
-  ["blaxelWorkspace", "X-Kubik-Blaxel-Workspace", false],
-  ["instaboxApiKey", "X-Kubik-Instabox-Key", true],
-  ["boxdApiKey", "X-Kubik-Boxd-Key", true],
-  ["boxdRegion", "X-Kubik-Boxd-Region", false],
-  ["luxorApiKey", "X-Kubik-Luxor-Key", true],
-  ["modalTokenId", "X-Kubik-Modal-Token-Id", true],
-  ["modalTokenSecret", "X-Kubik-Modal-Token-Secret", true],
-  ["modalEnvironment", "X-Kubik-Modal-Environment", false],
-  ["vercelToken", "X-Kubik-Vercel-Token", true],
-  ["vercelTeamId", "X-Kubik-Vercel-Team-Id", false],
-  ["vercelProjectId", "X-Kubik-Vercel-Project-Id", false],
-  ["spritesToken", "X-Kubik-Sprites-Key", true],
-];
-
 const CORS_ALLOWED_HEADERS = [
   "Authorization",
   "Content-Type",
@@ -52,7 +38,7 @@ const CORS_ALLOWED_HEADERS = [
   "MCP-Method",
   "MCP-Name",
   "Last-Event-ID",
-  ...BYOK_HEADER_MAP.map(([, headerName]) => headerName),
+  BYOK_CORS_ALLOW_HEADERS,
 ].join(", ");
 
 function parseCommaList(raw: string | undefined, fallback: string[]): string[] {
@@ -212,22 +198,14 @@ function extractCallerByok(
   headers: Headers,
   callerToken: string,
 ): { remoteByok?: SessionByokCredentials; knownSecrets: string[] } {
-  const byok: SessionByokCredentials = {};
-  const secrets: string[] = [callerToken];
-
-  for (const [field, headerName, isSecret] of BYOK_HEADER_MAP) {
-    const val = headers.get(headerName)?.trim();
-    if (val) {
-      byok[field] = val;
-      if (isSecret) {
-        secrets.push(val);
-      }
-    }
-  }
+  // Partial sets are forwarded as received; the backend rejects them.
+  const { credentials, hasAnyHeader } = extractByokHeaders((name) =>
+    headers.get(name),
+  );
 
   return {
-    remoteByok: Object.keys(byok).length > 0 ? byok : undefined,
-    knownSecrets: secrets,
+    remoteByok: hasAnyHeader ? credentials : undefined,
+    knownSecrets: [callerToken, ...collectByokSecretValues(credentials)],
   };
 }
 
