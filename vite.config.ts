@@ -4,7 +4,7 @@ import tailwindcss from "@tailwindcss/vite";
 import path from "path";
 
 const LATIN_FONT_PRELOAD_RE =
-  /^assets\/(geist|jetbrains-mono)-latin-wght-normal-.*\.woff2$/;
+  /^assets\/(overpass|overpass-mono)-latin-wght-normal-.*\.woff2$/;
 
 function preloadLatinFonts(): Plugin {
   return {

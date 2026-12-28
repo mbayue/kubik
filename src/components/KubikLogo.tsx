@@ -1,16 +1,10 @@
 import type { SVGProps } from "react";
 
-/**
- * Geometric isometric cube emblem from the Core landing design.
- */
+/** Three cube faces: top, left and right. */
 export function KubikLogo(props: SVGProps<SVGSVGElement>) {
   return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" {...props}>
-      <path
-        fill="currentColor"
-        stroke="none"
-        d="M12 0 24 6 12 12 0 6z M0 8l11 5.5v4L0 12zM0 14l11 5.5V24L0 18zM13 13.5 24 8v10l-11 6z"
-      />
+    <svg aria-hidden="true" viewBox="0 0 32 32" fill="currentColor" {...props}>
+      <path d="M16 1 30 8 16 15 2 8zM1 11l14 7v13L1 24zM31 11v13l-14 7V18z" />
     </svg>
   );
 }

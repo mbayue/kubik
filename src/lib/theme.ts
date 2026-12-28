@@ -25,7 +25,7 @@ export function applyTheme(theme: KubikTheme): void {
   if (themeColorMeta) {
     themeColorMeta.setAttribute(
       "content",
-      theme === "dark" ? "#0d1017" : "#f7f7f2",
+      theme === "dark" ? "#212427" : "#ffcf00",
     );
   }
 

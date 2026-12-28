@@ -25,6 +25,7 @@ import {
 } from "@/lib/byok";
 import type { DocSlug } from "@/lib/docsRoutes";
 import { isPlainLeftClick } from "@/lib/navigation";
+import { lineColorStyle } from "@/lib/providerLines";
 import { formatMs } from "@/lib/numberFormat";
 import { useOwnerSecret } from "@/lib/owner";
 import {
@@ -37,6 +38,7 @@ import { parseSdkTabSearch, sdkTabSearchUpdates } from "@/lib/urlState";
 import { useConfirmWindow } from "@/lib/useConfirmWindow";
 import { useCopyFeedback } from "@/lib/useCopyFeedback";
 import { useStableQuery } from "@/lib/useStableQuery";
+import { LineTile } from "./LineTile";
 import { RoutingPolicyBar } from "./RoutingPolicyBar";
 
 type CopyTarget = "rawKey" | "operatorCli" | "sdkSnippet" | "curlSnippet";
@@ -193,6 +195,13 @@ console.log("Exit:", done.command.exitCode);`;
   -H "Content-Type: application/json" \\
   -d '{"provider":"instabox","ttlSeconds":3600}'`;
 
+  const slowestCandidateMs = Math.max(
+    1,
+    ...(routePreview?.candidates ?? []).map(
+      (candidate) => candidate.expectedTotalMs,
+    ),
+  );
+
   async function handleCreateKey(event: FormEvent) {
     event.preventDefault();
     const trimmed = keyName.trim();
@@ -245,21 +254,18 @@ console.log("Exit:", done.command.exitCode);`;
       tabIndex={-1}
       className="core-wrap core-page-shell flex flex-col gap-6 py-6 sm:py-8"
     >
-      <div className="flex flex-col justify-between gap-4 border-b border-[var(--core-line)] pb-6 lg:flex-row lg:items-end">
+      <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
         <div>
-          <div className="core-kicker mb-2">03 / Routing &amp; SDK</div>
           <h1 className="core-workspace-h1">Routing &amp; SDK</h1>
-          <p className="mt-1.5 text-[15px] leading-relaxed text-[var(--core-mute)]">
+          <p className="mt-2 text-[17px] text-[var(--core-mute)]">
             Set the Routing Policy, create API keys, and connect Bun or Node
             agents.
           </p>
         </div>
 
-        <div className="core-panel flex flex-col gap-0.5 px-3.5 py-2.5 font-mono text-[12px] lg:shrink-0">
-          <span className="text-[11px] font-bold tracking-[0.06em] text-[var(--core-mute)] uppercase">
-            HTTP endpoint
-          </span>
-          <strong className="font-medium break-all text-[var(--core-fg)] sm:break-normal">
+        <div className="flex flex-col gap-0.5 lg:shrink-0">
+          <span className="core-label font-sans">HTTP endpoint</span>
+          <strong className="font-mono text-[17px] font-semibold break-all sm:break-normal">
             {httpBaseUrl}
           </strong>
         </div>
@@ -268,7 +274,7 @@ console.log("Exit:", done.command.exitCode);`;
       <SectionErrorBoundary title="Routing policy and preview unavailable">
         <section
           aria-label="Routing policy and live route preview"
-          className="flex flex-col gap-5"
+          className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,26rem)_minmax(0,1fr)]"
         >
           <RoutingPolicyBar
             policy={routingPolicy}
@@ -286,6 +292,9 @@ console.log("Exit:", done.command.exitCode);`;
                   <h2 className="core-panel-title">Route preview</h2>
                   <InlineRefreshingHint active={routePreviewRefreshing} />
                 </div>
+                <span className="text-[14px] text-[var(--core-mute)]">
+                  Estimated time and cost, in the order they are tried
+                </span>
               </div>
 
               {routePreview.candidates.length === 0 ? (
@@ -297,7 +306,7 @@ console.log("Exit:", done.command.exitCode);`;
               ) : (
                 <ul
                   aria-label="Eligible candidate order"
-                  className="divide-y divide-[var(--core-line)]"
+                  className="flex flex-col px-2 pb-3"
                 >
                   {routePreview.candidates.map((candidate, index) => {
                     const isPrimary = index === 0;
@@ -308,35 +317,55 @@ console.log("Exit:", done.command.exitCode);`;
                     return (
                       <li
                         key={candidate.providerId}
-                        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+                        className={`grid grid-cols-[1.25rem_auto_minmax(0,1fr)_auto] items-center gap-x-3 rounded-[6px] px-3 py-3 ${
+                          isPrimary ? "bg-[var(--core-selected)]" : ""
+                        }`}
+                        style={lineColorStyle(candidate.providerId)}
                       >
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="tabular-nums font-mono font-semibold text-[var(--core-accent)]">
-                            {index + 1}.
-                          </span>
-                          <span className="text-[14px] font-semibold text-[var(--core-fg)]">
+                        <span className="text-[17px] font-bold tabular-nums">
+                          {index + 1}
+                        </span>
+                        <LineTile providerId={candidate.providerId} />
+                        <span className="min-w-0">
+                          <span className="block truncate text-[16px] leading-tight font-bold">
                             {candidate.providerName}
                           </span>
                           {(isPrimary || isByok) && (
-                            <span className="font-mono text-xs text-[var(--core-mute)]">
-                              {[isPrimary && "Primary", isByok && "BYOK"]
+                            <span className="text-[13px] leading-tight">
+                              {[
+                                isPrimary && "Gets the next Run",
+                                isByok && "Your key",
+                              ]
                                 .filter(Boolean)
-                                .join(" · ")}
+                                .join(", ")}
                             </span>
                           )}
-                        </div>
-
-                        <div className="tabular-nums flex flex-wrap items-center gap-3 font-mono text-[12px] text-[var(--core-mute)]">
-                          <span>~{formatUsd(candidate.estimatedCostUsd)}</span>
-                          <span>·</span>
-                          <span>
-                            ~{formatMs(candidate.expectedBootMs)} boot
+                        </span>
+                        <span className="text-right text-[14px] leading-tight tabular-nums">
+                          <strong className="block">
+                            {formatMs(candidate.expectedTotalMs)}
+                          </strong>
+                          <span className="text-[13px] text-[var(--core-mute)]">
+                            {formatUsd(candidate.estimatedCostUsd)}
                           </span>
-                          <span>·</span>
-                          <span className="font-semibold text-[var(--core-fg)]">
-                            ~{formatMs(candidate.expectedTotalMs)} total
-                          </span>
-                        </div>
+                        </span>
+                        <span
+                          aria-hidden="true"
+                          className="time-bar col-span-2 col-start-3 mt-2"
+                        >
+                          <span
+                            className="time-boot"
+                            style={{
+                              width: `${(candidate.expectedBootMs / slowestCandidateMs) * 100}%`,
+                            }}
+                          />
+                          <span
+                            className="time-exec"
+                            style={{
+                              width: `${(Math.max(0, candidate.expectedTotalMs - candidate.expectedBootMs) / slowestCandidateMs) * 100}%`,
+                            }}
+                          />
+                        </span>
                       </li>
                     );
                   })}
@@ -356,7 +385,7 @@ console.log("Exit:", done.command.exitCode);`;
             </div>
           </div>
 
-          <div className="flex flex-col gap-4 p-4">
+          <div className="flex flex-col gap-5 px-5 pb-5">
             <p className="text-[13px] text-[var(--core-mute)]">
               Keys are stored as SHA-256 hashes and stay private to this browser
               workspace. SDK and BYOK sandboxes default to private (pass{" "}
@@ -383,7 +412,7 @@ console.log("Exit:", done.command.exitCode);`;
                 }}
                 placeholder="ci-agent…"
                 maxLength={80}
-                className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
+                className="min-h-11 font-mono text-sm"
               />
               <button
                 type="submit"
@@ -412,7 +441,7 @@ console.log("Exit:", done.command.exitCode);`;
               <div
                 role="region"
                 aria-label="Newly generated API key"
-                className="flex flex-col gap-3 rounded-[8px] border border-[var(--core-segment-active-border)] bg-[var(--core-segment-active-bg)] p-4"
+                className="flex flex-col gap-3 rounded-[8px] border border-[var(--signal)] bg-[var(--core-selected)] p-4"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
@@ -424,8 +453,8 @@ console.log("Exit:", done.command.exitCode);`;
                       {createdKey.name}
                     </span>
                     <Badge variant="secondary">New key</Badge>
-                    <span className="font-mono text-xs text-[var(--core-mute)]">
-                      {createdKey.scopes.join(" · ")}
+                    <span className="text-[13px] text-[var(--core-mute)]">
+                      {createdKey.scopes.join(", ")}
                     </span>
                   </div>
                   <button
@@ -451,7 +480,7 @@ console.log("Exit:", done.command.exitCode);`;
                   {createdKey.rawKey}
                 </div>
 
-                <p className="text-xs text-[var(--core-mute)]">
+                <p className="text-[13px] text-[var(--core-mute)]">
                   Shown once. Store safely; Kubik stores only a SHA-256 hash.
                 </p>
               </div>
@@ -475,7 +504,7 @@ console.log("Exit:", done.command.exitCode);`;
               ) : (
                 <ul
                   aria-label="Issued API keys"
-                  className="divide-y divide-[var(--core-line)] overflow-hidden rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)]"
+                  className="divide-y divide-[var(--core-line)] overflow-hidden rounded-[8px] bg-[var(--core-paper)]"
                 >
                   {apiKeys.map((apiKey) => {
                     const isRevoked = apiKey.revokedAt !== null;
@@ -484,7 +513,7 @@ console.log("Exit:", done.command.exitCode);`;
                     return (
                       <li
                         key={apiKey._id}
-                        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+                        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-[13px]"
                       >
                         <div className="flex min-w-0 flex-col gap-1">
                           <div className="flex flex-wrap items-center gap-2">
@@ -495,7 +524,7 @@ console.log("Exit:", done.command.exitCode);`;
                               {apiKey.prefix}…
                             </span>
                             <span
-                              className="font-mono text-[12px] font-semibold"
+                              className="text-[13px] font-semibold"
                               style={{
                                 color: isRevoked
                                   ? "var(--status-err)"
@@ -504,16 +533,15 @@ console.log("Exit:", done.command.exitCode);`;
                             >
                               {isRevoked ? "Revoked" : "Active"}
                             </span>
-                            <span className="font-mono text-xs text-[var(--core-mute)]">
-                              {apiKey.scopes.join(" · ")}
+                            <span className="text-[13px] text-[var(--core-mute)]">
+                              {apiKey.scopes.join(", ")}
                             </span>
                           </div>
 
-                          <div className="tabular-nums flex flex-wrap items-center gap-2 font-mono text-[12px] text-[var(--core-mute)]">
+                          <div className="tabular-nums flex flex-wrap items-center gap-2 text-[13px] text-[var(--core-mute)]">
                             <span>
                               Created: {formatTimestamp(apiKey.createdAt)}
                             </span>
-                            <span>·</span>
                             <span>
                               Last used:{" "}
                               {apiKey.lastUsedAt !== null
@@ -537,7 +565,9 @@ console.log("Exit:", done.command.exitCode);`;
                               </button>
                               <button
                                 type="button"
-                                className="inline-flex min-h-11 items-center rounded-[5px] border border-[var(--status-err)] bg-[var(--core-paper)] px-2.5 text-[12px] font-semibold text-[var(--status-err)] transition-colors hover:bg-[var(--status-err)] hover:text-[var(--core-paper)] sm:min-h-9"
+                                className="core-btn-secondary"
+                                data-size="sm"
+                                data-tone="danger"
                                 aria-label={`Confirm revoke API key ${apiKey.name}`}
                                 onClick={() => {
                                   void handleRevokeKey(apiKey._id);
@@ -555,7 +585,8 @@ console.log("Exit:", done.command.exitCode);`;
                                 );
                               }}
                               type="button"
-                              className="core-chip-btn"
+                              className="core-btn-secondary"
+                              data-size="sm"
                               disabled={isRevoking}
                               aria-label={`Revoke API key ${apiKey.name}`}
                               onClick={() => {
@@ -572,7 +603,7 @@ console.log("Exit:", done.command.exitCode);`;
               )}
             </div>
 
-            <div className="border-t border-[var(--core-line)] pt-4 text-xs">
+            <div className="border-t border-[var(--core-line)] pt-4 text-[13px]">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-col gap-0.5">
                   <span className="font-semibold text-[var(--core-fg)]">
@@ -602,7 +633,7 @@ console.log("Exit:", done.command.exitCode);`;
                   </span>
                 </button>
               </div>
-              <pre className="mt-2 overflow-x-auto overscroll-x-contain rounded-[6px] bg-[var(--core-paper)] px-3.5 py-2.5 font-mono text-[12px] text-[var(--core-fg)]">
+              <pre className="mt-2 overflow-x-auto overscroll-x-contain rounded-[6px] bg-[var(--core-paper)] px-3.5 py-2.5 font-mono text-[13px] text-[var(--core-fg)]">
                 <code>{operatorCliSnippet}</code>
               </pre>
             </div>
@@ -616,9 +647,7 @@ console.log("Exit:", done.command.exitCode);`;
       >
         <div className="core-panel-head">
           <div className="flex flex-wrap items-center gap-3">
-            <h2 className="core-panel-title">
-              Connected TypeScript SDK quickstart
-            </h2>
+            <h2 className="core-panel-title">SDK quickstart</h2>
             <div
               className="core-segment"
               role="group"
@@ -664,7 +693,7 @@ console.log("Exit:", done.command.exitCode);`;
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 p-4 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 px-5 pb-5 lg:grid-cols-2">
           <div className="core-terminal flex flex-col">
             <div className="core-term-head">
               <span className="font-mono text-[13px] font-medium">

@@ -28,7 +28,7 @@ Kubik is a multi-provider sandbox router and operational console built on [Conve
 
 | Route      | View              | Purpose                                                                                                                    |
 | ---------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `/`        | Landing Workbench | Hero command prompt, live reactive Route Preview, collapsible stream output with Run Explanation, and halftone sculpture   |
+| `/`        | Landing Workbench | Hero command prompt, live reactive Route Preview, collapsible stream output with Run Explanation, and Provider route map   |
 | `/console` | Mission Control   | Provider fleet grid, `$0` pre-call fault toggles, Routing Policy bar, live Runs/Sessions inspector, and Run Explanations   |
 | `/race`    | Race Playground   | Parallel 2-to-4 provider command races with boot-vs-command timing bars and 1-click policy promotion                       |
 | `/routing` | Routing & SDK     | Live candidate ranking readout, `kbk_` API key manager, operator CLI snippet, and `@kubik-dev/sdk` quickstarts             |
@@ -65,7 +65,7 @@ flowchart LR
 
 ### Repository layout
 
-- [`src/`](src/): React 19 UI, lazy workspace routes (`/console`, `/race`, `/routing`, `/docs/*`), Core Print-Lab CSS system, and static/parity guardrail tests.
+- [`src/`](src/): React 19 UI, lazy workspace routes (`/console`, `/race`, `/routing`, `/docs/*`), transit-map CSS system, and static/parity guardrail tests.
 - [`convex/`](convex/): Schema, workspace ownership helpers (`ownership.ts`), routing engine, rate limits & budget ledgers (`guardrails.ts`), HTTP router (`http.ts`), Run/Session runners, cron reaper/sweeper, `storeRelayBlob`, and Provider adapters.
 - [`packages/sdk/`](packages/sdk/): Unified `@kubik-dev/sdk` TypeScript client (both direct in-process Standalone mode and zero-dependency `@kubik-dev/sdk/remote` Convex HTTP mode) with `kubik.run()`, `kubik.race()`, and `kubik.sessions` (`SessionHandle` supporting `await using` via `Symbol.asyncDispose`).
 - [`packages/mcp/`](packages/mcp/): `@kubik-dev/mcp` (`kubik-mcp-server`) MCP TypeScript SDK v2 server (`stdio` and Streamable HTTP) layered on `@kubik-dev/sdk` for **Hosted Kubik**, **Self-Hosted** (`KUBIK_BASE_URL`), and **Standalone** workflows.
@@ -335,7 +335,7 @@ bun run selfhost:bootstrap
 
 ## Deployment
 
-Production builds and strict security headers (`Content-Security-Policy` with self-hosted `Geist Variable` and `JetBrains Mono Variable`, `Strict-Transport-Security`, `frame-ancestors https://app.merryshipmas.com` (embedding allowed only for the Merry Shipmas preview), `app.merryshipmas.com` in `script-src`/`connect-src` for the Merry Shipmas user counter (`u.js` sends a random visitor id stored under `ms_uid_v1` in localStorage/sessionStorage/memory, project slug `kubik`, channel `web`, `tester_tag` from the URL and `role` from `data-role` when set, by `sendBeacon` or a credentialed `fetch`; the server also sees IP, User-Agent and Origin; it reads only its own key, accepted risk in ADR 0006), `X-Content-Type-Options: nosniff`, immutable `/assets/*` cache, and SPA rewrites) are configured in [`vercel.json`](vercel.json) and [`.vercelignore`](.vercelignore).
+Production builds and strict security headers (`Content-Security-Policy` with self-hosted `Overpass Variable` and `Overpass Mono Variable`, `Strict-Transport-Security`, `frame-ancestors https://app.merryshipmas.com` (embedding allowed only for the Merry Shipmas preview), `app.merryshipmas.com` in `script-src`/`connect-src` for the Merry Shipmas user counter (`u.js` sends a random visitor id stored under `ms_uid_v1` in localStorage/sessionStorage/memory, project slug `kubik`, channel `web`, `tester_tag` from the URL and `role` from `data-role` when set, by `sendBeacon` or a credentialed `fetch`; the server also sees IP, User-Agent and Origin; it reads only its own key, accepted risk in ADR 0006), `X-Content-Type-Options: nosniff`, immutable `/assets/*` cache, and SPA rewrites) are configured in [`vercel.json`](vercel.json) and [`.vercelignore`](.vercelignore).
 
 ```bash
 # 1. Deploy Convex functions, seed Providers, and sync production env vars
@@ -356,7 +356,7 @@ vercel domains add kubik.my.id
 
 ## Further Documentation
 
-- [`DESIGN.md`](DESIGN.md): Core Print-Lab visual system, typography, contrast, and interaction tokens
+- [`DESIGN.md`](DESIGN.md): Transit-map visual system, typography, contrast, and interaction tokens
 - [`GLOSSARY.md`](GLOSSARY.md): Canonical domain terms and banned synonyms
 - [`CODING_STANDARDS.md`](CODING_STANDARDS.md): Judgement-call engineering rules and runtime boundaries
 - [`hackathon.md`](hackathon.md): Evidence-based Build Break log and partner stack proof

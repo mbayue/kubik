@@ -14,7 +14,7 @@ export interface AppFooterProps {
   onPrefetchByok?: () => void;
 }
 
-/** Persistent Core print-lab footer shared across `/` and all workspace views. */
+/** Footer shared across `/` and all workspace views. */
 export function AppFooter({
   activeView,
   onNavigate,
@@ -23,7 +23,7 @@ export function AppFooter({
   onPrefetchByok,
 }: AppFooterProps) {
   return (
-    <footer className="border-t border-[var(--core-line)] bg-background">
+    <footer className="core-has-tabbar mt-10 border-t border-[var(--core-line)]">
       <div className="core-wrap flex flex-col justify-between gap-4 py-8 text-sm text-[var(--core-mute)] sm:flex-row sm:items-center">
         <div className="flex flex-wrap items-center gap-3">
           <a
@@ -33,14 +33,12 @@ export function AppFooter({
               event.preventDefault();
               onNavigate("landing");
             }}
-            className="inline-flex min-h-11 items-center gap-2 font-display text-[20px] font-[680] tracking-[-1px] text-[var(--core-fg)] transition-colors duration-150 hover:text-[var(--core-accent)] sm:min-h-10"
+            className="inline-flex min-h-11 items-center gap-2 text-[20px] font-extrabold tracking-[-0.04em] text-[var(--core-fg)] sm:min-h-10"
           >
-            <KubikLogo className="h-5 w-5 text-[var(--core-accent)]" />
+            <KubikLogo className="h-5 w-5" />
             <span translate="no">Kubik</span>
           </a>
-          <span className="text-[13px]">
-            Sandbox Router, Race Playground, and Mission Control.
-          </span>
+          <span className="text-[14px]">One command, any sandbox.</span>
         </div>
 
         <nav
@@ -65,9 +63,9 @@ export function AppFooter({
                   event.preventDefault();
                   onNavigate(item.view);
                 }}
-                className={`inline-flex min-h-11 items-center rounded-[5px] px-2.5 text-[13px] transition-colors duration-150 sm:min-h-10 ${
+                className={`inline-flex min-h-11 items-center rounded-[5px] px-2.5 text-[14px] transition-colors duration-150 sm:min-h-10 ${
                   active
-                    ? "font-medium text-[var(--core-accent)]"
+                    ? "font-bold text-[var(--core-fg)]"
                     : "text-[var(--core-mute)] hover:text-[var(--core-fg)]"
                 }`}
               >
@@ -84,7 +82,7 @@ export function AppFooter({
             onFocus={() => {
               onPrefetchByok?.();
             }}
-            className="inline-flex min-h-11 items-center rounded-[5px] px-2.5 text-[13px] text-[var(--core-mute)] transition-colors duration-150 hover:text-[var(--core-fg)] sm:min-h-10"
+            className="inline-flex min-h-11 items-center rounded-[5px] px-2.5 text-[14px] text-[var(--core-mute)] transition-colors duration-150 hover:text-[var(--core-fg)] sm:min-h-10"
           >
             Provider keys (BYOK)
           </button>

@@ -11,7 +11,7 @@ import { useConfirmWindow } from "@/lib/useConfirmWindow";
 
 /** Dark terminal header styles, where `.core-btn-secondary` does not fit. */
 const TERMINAL_CLASSES = {
-  base: "inline-flex min-h-11 items-center gap-1 rounded-[6px] border px-2.5 text-[12px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-7",
+  base: "inline-flex min-h-11 items-center gap-1 rounded-[6px] border px-2.5 text-[13px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-7",
   idle: "border-[var(--terminal-err)] text-[var(--terminal-err)] hover:bg-[var(--terminal-err)]/15",
   armed:
     "border-[var(--terminal-err)] bg-[var(--terminal-err)] text-[var(--terminal-bg)]",

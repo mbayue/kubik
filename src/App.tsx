@@ -14,7 +14,7 @@ import {
   WorkspacePageSkeleton,
 } from "@/components/AsyncStates";
 import { LandingPage } from "@/components/LandingPage";
-import { TopNav } from "@/components/TopNav";
+import { TopNav, WorkspaceTabBar } from "@/components/TopNav";
 import {
   clearSessionByok,
   getActiveByokProviders,
@@ -189,7 +189,6 @@ export default function App() {
             title="Landing overview failed to load"
           >
             <LandingPage
-              theme={theme}
               byokCredentials={byokCredentials}
               onNavigate={handleNavigate}
               onPrefetchView={prefetchView}
@@ -255,6 +254,8 @@ export default function App() {
         }}
         onPrefetchByok={prefetchByokDrawer}
       />
+
+      <WorkspaceTabBar activeView={activeView} onNavigate={handleNavigate} />
 
       <ConnectionStatusBanner />
 

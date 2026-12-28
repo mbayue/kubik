@@ -148,7 +148,7 @@ export function RunExplanationButton({
         {explainButtonLabel(runStatus, attemptCount)}
       </button>
       {errorMessage && (
-        <span role="alert" className="text-[12px] text-[var(--status-err)]">
+        <span role="alert" className="text-[13px] text-[var(--status-err)]">
           {errorMessage}
         </span>
       )}
@@ -271,9 +271,7 @@ function ExplanationCardContent({
         {announceReady ? "Explanation ready" : ""}
       </p>
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-        <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">
-          Why this route
-        </span>
+        <span className="core-label">Why this route</span>
         {streaming && (
           <StreamingElapsed
             label={waiting ? "Waiting for first token…" : "Streaming…"}
@@ -308,7 +306,7 @@ function ExplanationCardContent({
             </button>
           )}
           {retryError && (
-            <span role="alert" className="text-[12px] text-[var(--status-err)]">
+            <span role="alert" className="text-[13px] text-[var(--status-err)]">
               {retryError}
             </span>
           )}
@@ -320,7 +318,7 @@ function ExplanationCardContent({
       )}
 
       {done && (
-        <div className="core-fade-in flex flex-col gap-1 border-t border-[var(--core-line)] pt-2 text-[12px] leading-relaxed text-[var(--core-mute)]">
+        <div className="core-fade-in flex flex-col gap-1 border-t border-[var(--core-line)] pt-2 text-[13px] leading-relaxed text-[var(--core-mute)]">
           <span>
             Written by an AI model on Nebius Token Factory. Check the logs
             before acting on it.
@@ -361,9 +359,9 @@ function StreamingElapsed({
     <>
       <span
         aria-hidden="true"
-        className="tabular-nums font-mono text-[11px] text-[var(--core-mute)]"
+        className="tabular-nums text-[13px] text-[var(--core-mute)]"
       >
-        {label} · {formatMs(elapsedMs)}
+        {label}, {formatMs(elapsedMs)}
       </span>
       <span className="sr-only">{label}</span>
     </>
@@ -397,7 +395,7 @@ function ExplanationBody({
         >
           {parsed.whyProvider && (
             <div className="flex min-w-0 flex-col gap-1">
-              <span className="text-[12px] font-semibold text-[var(--core-fg)]">
+              <span className="text-[13px] font-semibold text-[var(--core-fg)]">
                 Why this Provider
               </span>
               <p className="text-[13px] leading-relaxed break-words whitespace-pre-wrap text-[var(--core-mute)]">
@@ -407,7 +405,7 @@ function ExplanationBody({
           )}
           {parsed.whatHappened && (
             <div className="flex min-w-0 flex-col gap-1">
-              <span className="text-[12px] font-semibold text-[var(--core-fg)]">
+              <span className="text-[13px] font-semibold text-[var(--core-fg)]">
                 What happened
               </span>
               <p className="text-[13px] leading-relaxed break-words whitespace-pre-wrap text-[var(--core-mute)]">
@@ -431,7 +429,7 @@ function FixBlock({ fix }: { fix: string }) {
 
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
-      <span className="text-[12px] font-semibold text-[var(--core-fg)]">
+      <span className="text-[13px] font-semibold text-[var(--core-fg)]">
         Fix
       </span>
       {isCommand ? (
@@ -465,11 +463,11 @@ function FixBlock({ fix }: { fix: string }) {
               {copied ? "Copied fix command to clipboard." : ""}
             </span>
           </div>
-          <p className="text-[12px] text-[var(--core-mute)]">
+          <p className="text-[13px] text-[var(--core-mute)]">
             Suggested from the logs. Check it before running.
           </p>
           {copyError && (
-            <span role="alert" className="text-[12px] text-[var(--status-err)]">
+            <span role="alert" className="text-[13px] text-[var(--status-err)]">
               {copyError}
             </span>
           )}
@@ -504,20 +502,16 @@ function NebiusBadge({
   const shortModel = model.split("/").pop() ?? model;
   return (
     <span
-      className="tabular-nums inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[11px] text-[var(--core-mute)]"
-      title={`Nebius Token Factory · ${model}`}
+      className="tabular-nums inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[13px] text-[var(--core-mute)]"
+      title={`Nebius Token Factory, ${model}`}
     >
       <span className="font-semibold text-[var(--core-accent)]">Nebius</span>
-      <span aria-hidden="true">·</span>
       <span className="break-all">{compact ? shortModel : model}</span>
-      <span aria-hidden="true">·</span>
       <span>{formatMs(ttftMs)} first token</span>
-      <span aria-hidden="true">·</span>
       <span>
         {formatNumber(tokensPerSecond)}
         {NBSP}tok/s
       </span>
-      <span aria-hidden="true">·</span>
       <span>
         {formatNumber(completionTokens)}
         {NBSP}tokens

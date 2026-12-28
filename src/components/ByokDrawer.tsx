@@ -1,9 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import {
-  ARCHIL_SANDBOX_REGIONS,
-  PROVIDER_BYOK_SPECS,
-} from "@kubik-dev/sdk/byok";
+import { ARCHIL_SANDBOX_REGIONS } from "@kubik-dev/sdk/byok";
 import { ShieldCheckIcon, XIcon } from "lucide-react";
+import { LineTile } from "@/components/LineTile";
 import { Input } from "@/components/ui/input";
 import {
   getActiveByokProviders,
@@ -11,14 +9,8 @@ import {
   type ByokProviderId,
   type SessionByokCredentials,
 } from "@/lib/byok";
+import { formatProviderName } from "@/lib/routingLabels";
 import { useConfirmWindow } from "@/lib/useConfirmWindow";
-
-const BYOK_PROVIDER_LABELS = Object.fromEntries(
-  PROVIDER_BYOK_SPECS.map((spec) => [
-    spec.providerId,
-    `${spec.shortName} (BYOK)`,
-  ]),
-) as Record<ByokProviderId, string>;
 
 export interface ByokDrawerProps {
   open: boolean;
@@ -26,6 +18,26 @@ export interface ByokDrawerProps {
   onSave: (creds: SessionByokCredentials) => void;
   onClear: () => void;
   onClose: () => void;
+}
+
+function ProviderHeading({
+  providerId,
+  active,
+}: {
+  providerId: ByokProviderId;
+  active: boolean;
+}) {
+  return (
+    <h3 className="mb-1 flex items-center gap-2.5 text-[17px] font-bold">
+      <LineTile providerId={providerId} muted={!active} />
+      {formatProviderName(providerId)}
+      {active && (
+        <span className="ml-auto text-[14px] font-semibold text-[var(--status-ok)]">
+          Ready
+        </span>
+      )}
+    </h3>
+  );
 }
 
 function ByokDrawerPanel({
@@ -328,10 +340,9 @@ function ByokDrawerPanel({
       >
         <div className="flex items-center justify-between gap-3 border-b border-[var(--core-line)] px-5 py-4">
           <div>
-            <div className="core-kicker mb-1.5">Session credentials</div>
             <h2
               id="byok-drawer-title"
-              className="font-display text-2xl font-[550] leading-none tracking-[-0.03em] text-[var(--core-fg)]"
+              className="text-[28px] font-extrabold leading-none tracking-[-0.025em] text-[var(--core-fg)]"
             >
               Provider keys (BYOK)
             </h2>
@@ -356,7 +367,7 @@ function ByokDrawerPanel({
           >
             <p
               id={discardPromptId}
-              className="text-[13px] font-medium text-[var(--core-fg)]"
+              className="text-[15px] font-semibold text-[var(--core-fg)]"
             >
               Discard unsaved keys?
             </p>
@@ -387,7 +398,7 @@ function ByokDrawerPanel({
           className="flex flex-1 flex-col justify-between overflow-y-auto overscroll-contain p-5"
         >
           <div className="flex flex-col gap-5">
-            <div className="flex items-start gap-2.5 rounded-[8px] border border-[var(--core-line)] bg-[var(--core-paper)] p-3.5 text-xs leading-relaxed text-[var(--core-mute)]">
+            <div className="flex items-start gap-2.5 rounded-[8px] bg-[var(--core-paper)] p-4 text-[14px] leading-snug text-[var(--core-fg)]">
               <ShieldCheckIcon
                 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--core-accent)]"
                 aria-hidden="true"
@@ -399,27 +410,18 @@ function ByokDrawerPanel({
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="font-mono text-[12px] text-[var(--core-mute)]">
-                Unlocked providers:
-              </span>
-              <span className="font-mono text-xs text-[var(--core-fg)]">
-                {draftActive.length === 0
-                  ? "None active"
-                  : draftActive
-                      .map((provider) => BYOK_PROVIDER_LABELS[provider])
-                      .join(", ")}
-              </span>
-            </div>
-
             <div className="flex flex-col gap-4 border-t border-[var(--core-line)] pt-4">
               <div className="flex flex-col gap-1.5">
+                <ProviderHeading
+                  providerId="daytona"
+                  active={draftActive.includes("daytona")}
+                />
                 <label
                   htmlFor={daytonaId}
-                  className="flex items-center justify-between text-xs font-medium text-[var(--core-fg)]"
+                  className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                 >
                   <span>Daytona API key</span>
-                  <span className="font-mono text-[var(--core-mute)]">
+                  <span className="font-mono text-[13px] text-[var(--core-mute)]">
                     DAYTONA_API_KEY
                   </span>
                 </label>
@@ -435,18 +437,22 @@ function ByokDrawerPanel({
                     updateField(setDaytonaApiKey, event.target.value);
                   }}
                   placeholder="dtn_…"
-                  className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
+                  className="min-h-11 bg-[var(--core-surface)] font-mono text-sm"
                 />
               </div>
 
               <div className="flex flex-col gap-4 border-t border-[var(--core-line)] pt-4">
                 <div className="flex flex-col gap-1.5">
+                  <ProviderHeading
+                    providerId="blaxel"
+                    active={draftActive.includes("blaxel")}
+                  />
                   <label
                     htmlFor={blaxelKeyId}
-                    className="flex items-center justify-between text-xs font-medium text-[var(--core-fg)]"
+                    className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                   >
                     <span>Blaxel API key</span>
-                    <span className="font-mono text-[var(--core-mute)]">
+                    <span className="font-mono text-[13px] text-[var(--core-mute)]">
                       BL_API_KEY
                     </span>
                   </label>
@@ -461,17 +467,17 @@ function ByokDrawerPanel({
                       updateField(setBlaxelApiKey, event.target.value);
                     }}
                     placeholder="bl_…"
-                    className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
+                    className="min-h-11 bg-[var(--core-surface)] font-mono text-sm"
                   />
                 </div>
 
                 <div className="flex flex-col gap-1.5">
                   <label
                     htmlFor={blaxelWorkspaceId}
-                    className="flex items-center justify-between text-xs font-medium text-[var(--core-fg)]"
+                    className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                   >
                     <span>Blaxel workspace</span>
-                    <span className="font-mono text-[var(--core-mute)]">
+                    <span className="font-mono text-[13px] text-[var(--core-mute)]">
                       BL_WORKSPACE
                     </span>
                   </label>
@@ -486,7 +492,7 @@ function ByokDrawerPanel({
                       updateField(setBlaxelWorkspace, event.target.value);
                     }}
                     placeholder="my-workspace…"
-                    className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
+                    className="min-h-11 bg-[var(--core-surface)] font-mono text-sm"
                   />
                 </div>
               </div>
@@ -494,7 +500,7 @@ function ByokDrawerPanel({
               {/* Stays mounted so the hint is announced when it appears. */}
               <p
                 role="status"
-                className={partialBlaxel ? "text-xs" : "sr-only"}
+                className={partialBlaxel ? "text-[13px]" : "sr-only"}
                 style={{ color: "var(--status-warn)" }}
               >
                 {partialBlaxel
@@ -503,12 +509,16 @@ function ByokDrawerPanel({
               </p>
 
               <div className="flex flex-col gap-1.5 border-t border-[var(--core-line)] pt-4">
+                <ProviderHeading
+                  providerId="instabox"
+                  active={draftActive.includes("instabox")}
+                />
                 <label
                   htmlFor={instaboxKeyId}
-                  className="flex items-center justify-between text-xs font-medium text-[var(--core-fg)]"
+                  className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                 >
                   <span>InstaBox API key</span>
-                  <span className="font-mono text-[var(--core-mute)]">
+                  <span className="font-mono text-[13px] text-[var(--core-mute)]">
                     INSTABOX_API_KEY
                   </span>
                 </label>
@@ -523,18 +533,22 @@ function ByokDrawerPanel({
                     updateField(setInstaboxApiKey, event.target.value);
                   }}
                   placeholder="ibk_…"
-                  className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
+                  className="min-h-11 bg-[var(--core-surface)] font-mono text-sm"
                 />
               </div>
 
               <div className="flex flex-col gap-4 border-t border-[var(--core-line)] pt-4">
                 <div className="flex flex-col gap-1.5">
+                  <ProviderHeading
+                    providerId="boxd"
+                    active={draftActive.includes("boxd")}
+                  />
                   <label
                     htmlFor={boxdKeyId}
-                    className="flex items-center justify-between text-xs font-medium text-[var(--core-fg)]"
+                    className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                   >
                     <span>Boxd API key</span>
-                    <span className="font-mono text-[var(--core-mute)]">
+                    <span className="font-mono text-[13px] text-[var(--core-mute)]">
                       BOXD_API_KEY
                     </span>
                   </label>
@@ -549,17 +563,17 @@ function ByokDrawerPanel({
                       updateField(setBoxdApiKey, event.target.value);
                     }}
                     placeholder="bxd_…"
-                    className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
+                    className="min-h-11 bg-[var(--core-surface)] font-mono text-sm"
                   />
                 </div>
 
                 <div className="flex flex-col gap-1.5">
                   <label
                     htmlFor={boxdRegionId}
-                    className="flex items-center justify-between text-xs font-medium text-[var(--core-fg)]"
+                    className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                   >
                     <span>Boxd region (optional)</span>
-                    <span className="font-mono text-[var(--core-mute)]">
+                    <span className="font-mono text-[13px] text-[var(--core-mute)]">
                       BOXD_REGION
                     </span>
                   </label>
@@ -574,18 +588,22 @@ function ByokDrawerPanel({
                       updateField(setBoxdRegion, event.target.value);
                     }}
                     placeholder="fra or nyc…"
-                    className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
+                    className="min-h-11 bg-[var(--core-surface)] font-mono text-sm"
                   />
                 </div>
               </div>
 
               <div className="flex flex-col gap-1.5 border-t border-[var(--core-line)] pt-4">
+                <ProviderHeading
+                  providerId="luxor"
+                  active={draftActive.includes("luxor")}
+                />
                 <label
                   htmlFor={luxorKeyId}
-                  className="flex items-center justify-between text-xs font-medium text-[var(--core-fg)]"
+                  className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                 >
                   <span>Luxor API key</span>
-                  <span className="font-mono text-[var(--core-mute)]">
+                  <span className="font-mono text-[13px] text-[var(--core-mute)]">
                     LUXOR_API_KEY
                   </span>
                 </label>
@@ -600,11 +618,15 @@ function ByokDrawerPanel({
                     updateField(setLuxorApiKey, event.target.value);
                   }}
                   placeholder="lx_…"
-                  className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
+                  className="min-h-11 bg-[var(--core-surface)] font-mono text-sm"
                 />
               </div>
 
               <div className="flex flex-col gap-4 border-t border-[var(--core-line)] pt-4">
+                <ProviderHeading
+                  providerId="modal"
+                  active={draftActive.includes("modal")}
+                />
                 {[
                   {
                     name: "modalTokenId",
@@ -648,10 +670,10 @@ function ByokDrawerPanel({
                       <div key={name} className="flex flex-col gap-1.5">
                         <label
                           htmlFor={id}
-                          className="flex items-center justify-between text-xs font-medium text-[var(--core-fg)]"
+                          className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                         >
                           <span>{label}</span>
-                          <span className="font-mono text-[var(--core-mute)]">
+                          <span className="font-mono text-[13px] text-[var(--core-mute)]">
                             {env}
                           </span>
                         </label>
@@ -666,7 +688,7 @@ function ByokDrawerPanel({
                             updateField(setValue, event.target.value)
                           }
                           placeholder={placeholder}
-                          className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
+                          className="min-h-11 bg-[var(--core-surface)] font-mono text-sm"
                         />
                       </div>
                     );
@@ -674,7 +696,7 @@ function ByokDrawerPanel({
                 )}
                 <p
                   role="status"
-                  className={partialModal ? "text-xs" : "sr-only"}
+                  className={partialModal ? "text-[13px]" : "sr-only"}
                   style={{ color: "var(--status-warn)" }}
                 >
                   {partialModal
@@ -684,6 +706,10 @@ function ByokDrawerPanel({
               </div>
 
               <div className="flex flex-col gap-4 border-t border-[var(--core-line)] pt-4">
+                <ProviderHeading
+                  providerId="vercel"
+                  active={draftActive.includes("vercel")}
+                />
                 {[
                   {
                     name: "vercelToken",
@@ -727,10 +753,10 @@ function ByokDrawerPanel({
                       <div key={name} className="flex flex-col gap-1.5">
                         <label
                           htmlFor={id}
-                          className="flex items-center justify-between text-xs font-medium text-[var(--core-fg)]"
+                          className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                         >
                           <span>{label}</span>
-                          <span className="font-mono text-[var(--core-mute)]">
+                          <span className="font-mono text-[13px] text-[var(--core-mute)]">
                             {env}
                           </span>
                         </label>
@@ -745,7 +771,7 @@ function ByokDrawerPanel({
                             updateField(setValue, event.target.value)
                           }
                           placeholder={placeholder}
-                          className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
+                          className="min-h-11 bg-[var(--core-surface)] font-mono text-sm"
                         />
                       </div>
                     );
@@ -753,7 +779,7 @@ function ByokDrawerPanel({
                 )}
                 <p
                   role="status"
-                  className={partialVercel ? "text-xs" : "sr-only"}
+                  className={partialVercel ? "text-[13px]" : "sr-only"}
                   style={{ color: "var(--status-warn)" }}
                 >
                   {partialVercel
@@ -763,12 +789,16 @@ function ByokDrawerPanel({
               </div>
 
               <div className="flex flex-col gap-1.5 border-t border-[var(--core-line)] pt-4">
+                <ProviderHeading
+                  providerId="sprites"
+                  active={draftActive.includes("sprites")}
+                />
                 <label
                   htmlFor={spritesKeyId}
-                  className="flex items-center justify-between text-xs font-medium text-[var(--core-fg)]"
+                  className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                 >
                   <span>Fly.io Sprites token</span>
-                  <span className="font-mono text-[var(--core-mute)]">
+                  <span className="font-mono text-[13px] text-[var(--core-mute)]">
                     SPRITES_TOKEN
                   </span>
                 </label>
@@ -783,17 +813,21 @@ function ByokDrawerPanel({
                     updateField(setSpritesToken, event.target.value);
                   }}
                   placeholder="Sprites API token…"
-                  className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
+                  className="min-h-11 bg-[var(--core-surface)] font-mono text-sm"
                 />
               </div>
 
               <div className="flex flex-col gap-1.5 border-t border-[var(--core-line)] pt-4">
+                <ProviderHeading
+                  providerId="boat"
+                  active={draftActive.includes("boat")}
+                />
                 <label
                   htmlFor={boatKeyId}
-                  className="flex items-center justify-between text-xs font-medium text-[var(--core-fg)]"
+                  className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                 >
                   <span>boat.dev API key</span>
-                  <span className="font-mono text-[var(--core-mute)]">
+                  <span className="font-mono text-[13px] text-[var(--core-mute)]">
                     BOAT_API_KEY
                   </span>
                 </label>
@@ -808,18 +842,22 @@ function ByokDrawerPanel({
                     updateField(setBoatApiKey, event.target.value)
                   }
                   placeholder="boat.dev API key"
-                  className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
+                  className="min-h-11 bg-[var(--core-surface)] font-mono text-sm"
                 />
               </div>
 
               <div className="flex flex-col gap-4 border-t border-[var(--core-line)] pt-4">
                 <div className="flex flex-col gap-1.5">
+                  <ProviderHeading
+                    providerId="archil"
+                    active={draftActive.includes("archil")}
+                  />
                   <label
                     htmlFor={archilKeyId}
-                    className="flex items-center justify-between text-xs font-medium text-[var(--core-fg)]"
+                    className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                   >
                     <span>Archil API key</span>
-                    <span className="font-mono text-[var(--core-mute)]">
+                    <span className="font-mono text-[13px] text-[var(--core-mute)]">
                       ARCHIL_API_KEY
                     </span>
                   </label>
@@ -834,17 +872,17 @@ function ByokDrawerPanel({
                       updateField(setArchilApiKey, event.target.value);
                     }}
                     placeholder="key-…"
-                    className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
+                    className="min-h-11 bg-[var(--core-surface)] font-mono text-sm"
                   />
                 </div>
 
                 <div className="flex flex-col gap-1.5">
                   <label
                     htmlFor={archilRegionId}
-                    className="flex items-center justify-between text-xs font-medium text-[var(--core-fg)]"
+                    className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                   >
                     <span>Archil region</span>
-                    <span className="font-mono text-[var(--core-mute)]">
+                    <span className="font-mono text-[13px] text-[var(--core-mute)]">
                       ARCHIL_REGION
                     </span>
                   </label>
@@ -855,7 +893,7 @@ function ByokDrawerPanel({
                     onChange={(event) => {
                       updateField(setArchilRegion, event.target.value);
                     }}
-                    className="min-h-11 w-full rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-2.5 font-mono text-sm text-[var(--core-fg)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                    className="min-h-11 w-full rounded-[6px] border-[1.5px] border-[var(--core-line-strong)] bg-[var(--core-surface)] px-2.5 font-mono text-sm text-[var(--core-fg)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
                   >
                     <option value="">Select a region</option>
                     {ARCHIL_SANDBOX_REGIONS.map((region) => (
@@ -869,7 +907,7 @@ function ByokDrawerPanel({
                 {/* Stays mounted so the hint is announced when it appears. */}
                 <p
                   role="status"
-                  className={partialArchil ? "text-xs" : "sr-only"}
+                  className={partialArchil ? "text-[13px]" : "sr-only"}
                   style={{ color: "var(--status-warn)" }}
                 >
                   {partialArchil

@@ -7,13 +7,12 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type MouseEvent,
 } from "react";
 import {
   ArrowUpRightIcon,
   CheckIcon,
-  ChevronDownIcon,
   CopyIcon,
-  KeyRoundIcon,
   SlidersHorizontalIcon,
   TerminalIcon,
 } from "lucide-react";
@@ -21,14 +20,12 @@ import { useAction, useMutation, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { EmptyState } from "@/components/AsyncStates";
-import {
-  CoreSculptureCanvas,
-  type CoreActiveLayer,
-} from "@/components/CoreSculptureCanvas";
+import { ChainLine } from "@/components/ChainLine";
 import { KillButton } from "@/components/KillButton";
-import type { LandingRunOptionsSelectItem } from "@/components/LandingRunOptionsPanel";
 import { LogPane } from "@/components/LogPane";
 import type { ProviderSelection } from "@/components/QuickRunBar";
+import { RaceTracks } from "@/components/RaceTracks";
+import { RouteMap } from "@/components/RouteMap";
 import { RunExplanation } from "@/components/RunExplanation";
 import type { AppView } from "@/components/TopNav";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -37,13 +34,9 @@ import {
   getActiveByokProviders,
   type SessionByokCredentials,
 } from "@/lib/byok";
-import { isPlainLeftClick } from "@/lib/navigation";
+import { isPlainLeftClick, viewToPath } from "@/lib/navigation";
 import { useOwnerSecret } from "@/lib/owner";
-import {
-  COMMAND_PRESETS,
-  RACE_PRESETS,
-  type PresetRuntime,
-} from "@/lib/presets";
+import { COMMAND_PRESETS, type PresetRuntime } from "@/lib/presets";
 import {
   loadLandingRunOptionsPanel,
   prefetchLandingRunOptionsPanel,
@@ -51,7 +44,6 @@ import {
 import {
   formatBootStallFallback,
   formatPolicyLabel,
-  formatProviderName,
   formatRunProviderLabel,
   type RoutingStrategy,
 } from "@/lib/routingLabels";
@@ -61,12 +53,10 @@ import {
   hasEligibleByokExecution,
   isActiveRunStatus,
   isByokTarget,
-  formatProviderStatusLabel,
-  providerStatusColor,
   terminalStatusColor,
 } from "@/lib/runDisplay";
 import { submitFormOnModEnter } from "@/lib/keyboard";
-import { formatHourlyUsd, formatMs } from "@/lib/numberFormat";
+import { formatMs, formatNumber, formatSeconds } from "@/lib/numberFormat";
 import {
   buildRunSizeItems,
   formatSubmitError,
@@ -74,7 +64,6 @@ import {
   sizeArgs,
   type SizeChoice,
 } from "@/lib/sandboxSizes";
-import type { KubikTheme } from "@/lib/theme";
 import { useStableQuery } from "@/lib/useStableQuery";
 
 const LandingRunOptionsPanel = lazy(() =>
@@ -84,7 +73,6 @@ const LandingRunOptionsPanel = lazy(() =>
 );
 
 export interface LandingPageProps {
-  theme: KubikTheme;
   byokCredentials: SessionByokCredentials;
   onNavigate: (view: AppView) => void;
   onPrefetchView?: (view: AppView) => void;
@@ -92,30 +80,10 @@ export interface LandingPageProps {
   onPrefetchByok?: () => void;
 }
 
-const POLICY_OPTIONS: ReadonlyArray<{
-  value: RoutingStrategy;
-  label: string;
-  figLabel: string;
-  layer: CoreActiveLayer;
-}> = [
-  {
-    value: "fastest",
-    label: formatPolicyLabel("fastest"),
-    figLabel: "Latency",
-    layer: 0,
-  },
-  {
-    value: "cheapest",
-    label: formatPolicyLabel("cheapest"),
-    figLabel: "Cost",
-    layer: 1,
-  },
-  {
-    value: "failover_chain",
-    label: formatPolicyLabel("failover_chain"),
-    figLabel: "Fallback",
-    layer: 2,
-  },
+const POLICY_OPTIONS: ReadonlyArray<RoutingStrategy> = [
+  "fastest",
+  "cheapest",
+  "failover_chain",
 ];
 
 const HTTP_ENDPOINTS: ReadonlyArray<{
@@ -157,12 +125,10 @@ const HTTP_ENDPOINTS: ReadonlyArray<{
 ];
 
 /**
- * Core landing page at `/` featuring the isometric halftone dither sculpture,
- * live policy-overridable command runner, collapsible secondary controls, and
- * live fleet/benchmark/SDK sections below the fold.
+ * Landing page at `/`: a working command runner wired to a live route map of
+ * every Provider, then failover, the latest Race, and the SDK.
  */
 export function LandingPage({
-  theme,
   byokCredentials,
   onNavigate,
   onPrefetchView,
@@ -222,7 +188,6 @@ export function LandingPage({
     COMMAND_PRESETS[0].runtime,
   );
   const [submittedRunId, setSubmittedRunId] = useState<Id<"runs"> | null>(null);
-  const [runPulseKey, setRunPulseKey] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
   const [killing, setKilling] = useState(false);
@@ -254,14 +219,6 @@ export function LandingPage({
     return submittedRunId ?? runs?.[0]?._id ?? null;
   }, [runs, submittedRunId]);
 
-  const activeRunSummary = useMemo(
-    () =>
-      activeRunId
-        ? (runs?.find((run) => run._id === activeRunId) ?? null)
-        : null,
-    [activeRunId, runs],
-  );
-
   const shouldSubscribeRunDetail = Boolean(
     activeRunId && (outputOpen || submittedRunId !== null),
   );
@@ -273,8 +230,6 @@ export function LandingPage({
       : "skip",
   );
 
-  const activeRunStatus = runDetail?.run.status ?? activeRunSummary?.status;
-
   const isViewingSubmittedRun = Boolean(
     submittedRunId && runDetail && runDetail.run._id === submittedRunId,
   );
@@ -283,86 +238,6 @@ export function LandingPage({
     runDetail &&
     isActiveRunStatus(runDetail.run.status),
   );
-  const isAnyRunActive = Boolean(
-    activeRunStatus && isActiveRunStatus(activeRunStatus),
-  );
-
-  const activePolicyMeta =
-    POLICY_OPTIONS.find((opt) => opt.value === activePolicy) ??
-    POLICY_OPTIONS[0];
-
-  const figCaption = useMemo(() => {
-    if (submitting) {
-      return "Queueing";
-    }
-    if (isViewingSubmittedRun && runDetail) {
-      switch (runDetail.run.status) {
-        case "queued":
-          return "Queued";
-        case "booting":
-          return "Booting";
-        case "running":
-          return "Executing";
-        case "succeeded":
-          return "Lease released";
-        case "killed":
-          return "Run killed";
-        case "failed":
-        case "timed_out":
-          return "Run ended";
-      }
-    }
-    if (selectedTarget !== "auto") {
-      return "Pinned";
-    }
-    return activePolicyMeta.figLabel;
-  }, [
-    activePolicyMeta.figLabel,
-    isViewingSubmittedRun,
-    runDetail,
-    selectedTarget,
-    submitting,
-  ]);
-
-  const selectItems: Array<LandingRunOptionsSelectItem> = [
-    {
-      label: `Auto (${formatPolicyLabel(activePolicy)})`,
-      value: "auto",
-      disabled: false,
-    },
-    ...(providers ?? []).map((provider) => {
-      const isByok = isByokTarget(provider.providerId, byokProviders);
-      if (provider.kind === "local") {
-        return {
-          label: `${provider.name} (Local container)`,
-          value: provider.providerId,
-          disabled: provider.status === "unconfigured",
-        };
-      }
-      if (isByok) {
-        return {
-          label: `${provider.name} (BYOK)`,
-          value: provider.providerId,
-          disabled: false,
-        };
-      }
-      if (budgetStatus?.tripped) {
-        return {
-          label: `${provider.name} (budget cap)`,
-          value: provider.providerId,
-          disabled: true,
-        };
-      }
-      return {
-        label:
-          provider.status === "unconfigured"
-            ? `${provider.name} (unconfigured)`
-            : `${provider.name} (shared keys)`,
-        value: provider.providerId,
-        disabled: provider.status === "unconfigured",
-      };
-    }),
-  ];
 
   const httpBaseUrl = getConvexHttpBaseUrl();
   const sdkSnippet = `import { createKubikClient } from "@kubik-dev/sdk";
@@ -397,7 +272,6 @@ const result = await kubik.run({
     setRunError(null);
     setKillError(null);
     setOutputOpen(true);
-    setRunPulseKey((count) => count + 1);
     try {
       const explicitProvider =
         selectedTarget === "auto" ? null : selectedTarget;
@@ -490,7 +364,7 @@ const result = await kubik.run({
         runDetail.run.exitCode !== null
           ? `Exit ${runDetail.run.exitCode}`
           : runDetail.run.status.replace("_", " ");
-      return `${target} · ${formatMs(totalMs)} · ${formatUsd(runDetail.run.costUsd)} · ${exitLabel}`;
+      return `${target}, ${formatMs(totalMs)}, ${formatUsd(runDetail.run.costUsd)}, ${exitLabel}`;
     }
 
     if (routePreview === undefined) {
@@ -505,10 +379,10 @@ const result = await kubik.run({
       : "";
 
     if (routePreview.strategy === "pinned") {
-      return `${routePreview.providerName}${byokTag} · Pinned · ~${formatMs(routePreview.expectedBootMs)} boot`;
+      return `${routePreview.providerName}${byokTag}, Pinned, about ${formatMs(routePreview.expectedBootMs)} to boot`;
     }
     if (routePreview.strategy === "cheapest") {
-      return `${routePreview.providerName}${byokTag} · ${formatUsd(routePreview.estimatedCostUsd)} estimated`;
+      return `${routePreview.providerName}${byokTag}, ${formatUsd(routePreview.estimatedCostUsd)} estimated`;
     }
     if (routePreview.strategy === "failover_chain") {
       const chainLabel =
@@ -520,11 +394,11 @@ const result = await kubik.run({
           : `${routePreview.providerName}${byokTag}`;
       const fallbackPart =
         routePreview.quickFallbackMs !== null
-          ? ` · ${formatBootStallFallback(routePreview.quickFallbackMs)}`
+          ? `, ${formatBootStallFallback(routePreview.quickFallbackMs)}`
           : "";
       return `${chainLabel}${fallbackPart}`;
     }
-    return `${routePreview.providerName}${byokTag} · ~${formatMs(routePreview.expectedTotalMs)} estimated`;
+    return `${routePreview.providerName}${byokTag}, about ${formatMs(routePreview.expectedTotalMs)} in total`;
   }, [
     byokProviders,
     isViewingSubmittedRun,
@@ -540,102 +414,84 @@ const result = await kubik.run({
     routePreview.providerId === null,
   );
 
-  const configuredCount = useMemo(() => {
-    if (!providers) return 0;
-    return providers.filter(
-      (provider) =>
-        provider.status !== "unconfigured" ||
-        isByokTarget(provider.providerId, byokProviders),
-    ).length;
-  }, [byokProviders, providers]);
-
-  const heroFootStatus = useMemo(() => {
-    const parts: string[] = [];
-    if (byokProviders.length > 0) {
-      parts.push(
-        `BYOK active (${byokProviders.map(formatProviderName).join(", ")})`,
-      );
-    } else {
-      parts.push(
-        configuredCount > 0
-          ? "Shared keys active"
-          : "Add Provider keys (BYOK) to run",
-      );
-    }
-    if (providers && providers.length > 0) {
-      parts.push(`${configuredCount}/${providers.length} providers ready`);
-    }
-    if (leaseSummary) {
-      parts.push(`${leaseSummary.active} active leases`);
-    }
-    return parts.join(" · ");
-  }, [byokProviders, configuredCount, leaseSummary, providers]);
-
   const latestRace = latestRaces?.[0] ?? null;
+  const latestRaceDetail = useQuery(
+    api.races.getRaceDetail,
+    latestRace ? { raceId: latestRace.race._id, ownerSecret } : "skip",
+  );
 
-  const optionsSummary = [
-    selectedTarget !== "auto"
-      ? formatProviderName(selectedTarget)
-      : byokProviders.length > 0
-        ? `${byokProviders.length} BYOK`
-        : null,
-    runSize !== "default" ? runSize : null,
-  ]
-    .filter((part): part is string => part !== null)
-    .join(", ");
+  const runProviderId =
+    isViewingSubmittedRun && runDetail
+      ? (runDetail.run.selectedProvider ?? runDetail.run.pinnedProvider)
+      : null;
+  const mapActiveId = runProviderId ?? routePreview?.providerId ?? null;
+  const chainPreview = routingPolicy?.chain.slice(0, 4) ?? [];
+
+  const optionsSummary = runSize !== "default" ? ` (${runSize})` : "";
+
+  function linkTo(view: Exclude<AppView, "landing">) {
+    return {
+      href: viewToPath(view),
+      onPointerEnter: () => onPrefetchView?.(view),
+      onFocus: () => onPrefetchView?.(view),
+      onClick: (event: MouseEvent<HTMLAnchorElement>) => {
+        if (!isPlainLeftClick(event)) return;
+        event.preventDefault();
+        onNavigate(view);
+      },
+    };
+  }
 
   return (
-    <main
-      id="main-content"
-      tabIndex={-1}
-      className="bg-background text-foreground"
-    >
-      {/* Band 1: Core Hero & Isometric Dither Sculpture */}
+    <main id="main-content" tabIndex={-1}>
       <section
         aria-label="Kubik sandbox router overview"
-        className="core-hero-band border-b border-[var(--core-line)]"
+        className="core-hero-band pt-8 pb-10 sm:pt-12 xl:pb-14"
       >
-        <div className="core-wrap core-hero">
-          <div className="min-w-0">
-            <div className="core-kicker">Sandbox router</div>
+        <div className="core-wrap">
+          <div className="flex flex-col justify-between gap-x-10 gap-y-4 pb-8 xl:flex-row xl:items-end xl:pb-10">
             <h1 className="core-h1">
               One command.
               <br />
-              <span>Any sandbox.</span>
+              Any sandbox.
             </h1>
-            <p className="core-lead">
-              Send code to the fastest or cheapest sandbox. Switch providers
-              automatically if one stalls.
+            <p className="max-w-[34ch] text-[18px] leading-snug font-medium xl:pb-2 xl:text-[21px]">
+              Send code to the fastest or cheapest sandbox. If one stalls, the
+              next one takes over.
             </p>
+          </div>
 
-            <div className="core-play">
-              <div className="core-line">
-                <span className="core-policy-label">Route by</span>
+          <div
+            id="providers"
+            className="core-panel grid grid-cols-1 gap-y-7 rounded-[14px] p-4 sm:p-7 xl:grid-cols-[minmax(0,0.74fr)_minmax(0,1fr)] xl:items-center xl:gap-x-0 xl:p-8"
+          >
+            <div className="min-w-0 xl:pr-3">
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pb-3">
+                <span className="text-[17px] font-bold">Route by</span>
                 <div
                   className="core-segment"
                   role="group"
                   aria-label="Routing policy"
                 >
-                  {POLICY_OPTIONS.map((option) => {
-                    const pressed =
-                      selectedTarget === "auto" &&
-                      activePolicy === option.value;
-                    return (
-                      <button
-                        key={option.value}
-                        type="button"
-                        aria-pressed={pressed}
-                        onClick={() => {
-                          setPolicyOverride(option.value);
-                          setSelectedTarget("auto");
-                          setSubmittedRunId(null);
-                          setRunError(null);
-                        }}
-                      >
-                        {option.label}
-                      </button>
-                    );
-                  })}
+                  {POLICY_OPTIONS.map((strategy) => (
+                    <button
+                      key={strategy}
+                      type="button"
+                      aria-pressed={
+                        selectedTarget === "auto" && activePolicy === strategy
+                      }
+                      onClick={() => {
+                        setPolicyOverride(strategy);
+                        setSelectedTarget("auto");
+                        setSubmittedRunId(null);
+                        setRunError(null);
+                      }}
+                    >
+                      {strategy === "failover_chain"
+                        ? "Failover"
+                        : formatPolicyLabel(strategy)}
+                    </button>
+                  ))}
                 </div>
               </div>
 
@@ -681,8 +537,8 @@ const result = await kubik.run({
                   <svg
                     aria-hidden="true"
                     viewBox="0 0 24 24"
-                    width="15"
-                    height="15"
+                    width="16"
+                    height="16"
                     fill="none"
                   >
                     <path d="M6 5v14l12-7Z" fill="currentColor" />
@@ -711,20 +567,7 @@ const result = await kubik.run({
                 </div>
               )}
 
-              <div className="core-result tabular-nums">
-                <svg
-                  aria-hidden="true"
-                  viewBox="0 0 24 24"
-                  width="16"
-                  height="16"
-                  stroke="currentColor"
-                  fill="none"
-                  strokeWidth="1.75"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M3 12h5c6 0 3-7 9-7h4m-4-3 4 3-4 3M9 12c5 0 2 7 8 7h4m-4-3 4 3-4 3" />
-                </svg>
+              <div className="mt-3 flex min-h-9 items-center gap-3 text-[15px] font-medium tabular-nums">
                 <div
                   role="status"
                   aria-live="polite"
@@ -757,85 +600,56 @@ const result = await kubik.run({
                     </span>
                   )}
                 </div>
-                {isSubmittedRunActive && runDetail && runDetail.run.isOwner && (
-                  <KillButton
-                    key={runDetail.run._id}
-                    kind="run"
-                    compact
-                    killing={killing}
-                    onKill={() => {
-                      void handleKillActiveRun(runDetail.run._id);
-                    }}
-                    getFallbackFocus={() => commandInputRef.current}
-                    className="ml-auto shrink-0"
-                  />
-                )}
+                {!outputOpen &&
+                  isSubmittedRunActive &&
+                  runDetail &&
+                  runDetail.run.isOwner && (
+                    <KillButton
+                      key={runDetail.run._id}
+                      kind="run"
+                      compact
+                      killing={killing}
+                      onKill={() => {
+                        void handleKillActiveRun(runDetail.run._id);
+                      }}
+                      getFallbackFocus={() => commandInputRef.current}
+                      className="ml-auto shrink-0"
+                    />
+                  )}
               </div>
 
-              {/* Quiet secondary disclosure bar keeping single-line stability on mobile */}
-              <div className="mt-3 flex flex-nowrap items-center justify-between gap-2 text-[13px] text-[var(--core-mute)]">
+              <div className="mt-2 flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  className="core-chip-btn"
                   aria-expanded={optionsOpen}
                   aria-controls={optionsPanelId}
                   onPointerEnter={prefetchLandingRunOptionsPanel}
                   onFocus={prefetchLandingRunOptionsPanel}
                   onClick={() => {
-                    prefetchLandingRunOptionsPanel();
                     setOptionsOpen((open) => !open);
                   }}
-                  className="inline-flex min-h-11 min-w-0 items-center gap-1.5 transition-colors hover:text-[var(--core-fg)] sm:min-h-9"
                 >
                   <SlidersHorizontalIcon
-                    className="h-3.5 w-3.5 shrink-0 text-[var(--core-accent)]"
+                    className="h-4 w-4 shrink-0"
                     aria-hidden="true"
                   />
-                  <span className="truncate">
-                    Presets, pin &amp; BYOK
-                    {optionsSummary ? ` (${optionsSummary})` : ""}
-                  </span>
-                  <ChevronDownIcon
-                    className={`h-3.5 w-3.5 shrink-0 transition-transform duration-150 ${
-                      optionsOpen ? "rotate-180" : ""
-                    }`}
-                    aria-hidden="true"
-                  />
+                  Examples and size{optionsSummary}
                 </button>
-
                 <button
                   type="button"
+                  className="core-chip-btn"
                   aria-expanded={outputOpen}
                   aria-controls={outputPanelId}
                   onClick={() => {
                     setOutputOpen((open) => !open);
                   }}
-                  className="inline-flex min-h-11 shrink-0 items-center gap-1.5 transition-colors hover:text-[var(--core-fg)] sm:min-h-9"
                 >
                   <TerminalIcon
-                    className="h-3.5 w-3.5 shrink-0 text-[var(--core-accent)]"
+                    className="h-4 w-4 shrink-0"
                     aria-hidden="true"
                   />
-                  <span className="whitespace-nowrap">
-                    {outputOpen ? (
-                      "Hide output"
-                    ) : (
-                      <>
-                        Live output
-                        {activeRunStatus && (
-                          <span className="hidden sm:inline">
-                            {" "}
-                            ({activeRunStatus.replace("_", " ")})
-                          </span>
-                        )}
-                      </>
-                    )}
-                  </span>
-                  {isAnyRunActive && (
-                    <span
-                      className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--core-accent)]"
-                      aria-hidden="true"
-                    />
-                  )}
+                  {outputOpen ? "Hide output" : "Show output"}
                 </button>
               </div>
 
@@ -847,7 +661,7 @@ const result = await kubik.run({
                       id={optionsPanelId}
                       role="status"
                       aria-busy="true"
-                      className="mt-3 flex flex-col gap-3 rounded-[8px] border border-[var(--core-line)] bg-[var(--core-surface)] p-3.5"
+                      className="mt-3 flex flex-col gap-3 rounded-[8px] bg-[var(--core-paper)] p-4"
                     >
                       <span className="sr-only">Loading run options…</span>
                       <Skeleton className="h-[156px] w-full" />
@@ -858,25 +672,18 @@ const result = await kubik.run({
                     id={optionsPanelId}
                     command={command}
                     runtime={runtime}
-                    selectedTarget={selectedTarget}
-                    selectItems={selectItems}
                     selectedSize={runSize}
                     hasLocal={hasLocal}
                     onSelectSize={(value) => {
                       setChosenRunSize(value);
                       setSubmittedRunId(null);
                     }}
-                    providersReady={Boolean(providers && providers.length > 0)}
                     routePreview={routePreview}
                     byokProviders={byokProviders}
                     onSelectPreset={(preset) => {
                       setCommand(preset.command);
                       setRuntime(preset.runtime);
                       setRunError(null);
-                    }}
-                    onSelectTarget={(value) => {
-                      setSelectedTarget(value);
-                      setSubmittedRunId(null);
                     }}
                     onSelectRuntime={(rt) => {
                       setRuntime(rt);
@@ -893,17 +700,13 @@ const result = await kubik.run({
                   id={outputPanelId}
                   role="region"
                   aria-label="Live sandbox output"
-                  className="mt-3 overflow-hidden rounded-[8px] border border-white/10"
-                  style={{
-                    backgroundColor: "var(--terminal-bg)",
-                    color: "var(--terminal-fg)",
-                  }}
+                  className="core-terminal mt-3"
                 >
-                  <div className="tabular-nums flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-3.5 py-2 text-[12px]">
+                  <div className="tabular-nums flex flex-wrap items-center justify-between gap-2 px-4 pt-3 text-[13px]">
                     <div className="flex flex-wrap items-center gap-2">
                       {runDetail ? (
                         <>
-                          <span className="font-mono font-semibold">
+                          <span className="font-semibold">
                             {formatRunProviderLabel(
                               runDetail.run.selectedProvider ??
                                 runDetail.run.pinnedProvider,
@@ -929,7 +732,7 @@ const result = await kubik.run({
                           </span>
                           <span style={{ color: "var(--terminal-muted)" }}>
                             Boot {formatMs(runDetail.run.bootMs)} / Exec{" "}
-                            {formatMs(runDetail.run.execMs)} ·{" "}
+                            {formatMs(runDetail.run.execMs)},{" "}
                             {formatUsd(runDetail.run.costUsd)}
                           </span>
                         </>
@@ -955,21 +758,7 @@ const result = await kubik.run({
                             getFallbackFocus={() => commandInputRef.current}
                           />
                         )}
-                      <a
-                        href="/console"
-                        onPointerEnter={() => {
-                          onPrefetchView?.("console");
-                        }}
-                        onFocus={() => {
-                          onPrefetchView?.("console");
-                        }}
-                        onClick={(event) => {
-                          if (!isPlainLeftClick(event)) return;
-                          event.preventDefault();
-                          onNavigate("console");
-                        }}
-                        className="inline-flex min-h-11 items-center gap-1 rounded-[4px] border border-white/20 px-2.5 text-[12px] text-[var(--terminal-fg)] no-underline transition-colors hover:border-white/40 hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white sm:min-h-7"
-                      >
+                      <a {...linkTo("console")} className="core-term-btn">
                         <span>Console</span>
                         <ArrowUpRightIcon
                           className="h-3 w-3"
@@ -988,7 +777,7 @@ const result = await kubik.run({
                     }
                     ariaLabel="Streaming terminal logs"
                     rowGapClassName="gap-2.5"
-                    className="min-h-28 max-h-48 overflow-y-auto overscroll-contain px-3.5 py-2.5 font-mono text-[12px] leading-relaxed"
+                    className="min-h-28 max-h-48 overflow-y-auto overscroll-contain px-4 py-3 font-mono text-[13px] leading-relaxed"
                     empty={
                       runs === undefined ? (
                         <Skeleton className="h-9 w-full bg-white/15" />
@@ -1026,142 +815,14 @@ const result = await kubik.run({
                 />
               )}
             </div>
-          </div>
-
-          <div className="core-sculpture">
-            <CoreSculptureCanvas
-              activeLayer={activePolicyMeta.layer}
-              isRunning={isSubmittedRunActive || submitting}
-              runPulseKey={runPulseKey}
-              theme={theme}
-            />
-            <span className="core-cross core-cross-tl" aria-hidden="true">
-              +
-            </span>
-            <span className="core-cross core-cross-tr" aria-hidden="true">
-              +
-            </span>
-            <div className="core-fig">
-              <span>Fig. 01 &nbsp; / &nbsp; Routing</span>
-              <span>{figCaption}</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="core-wrap core-foot">
-          <div className="core-insignia tabular-nums">
-            <i className="core-live" aria-hidden="true" />
-            {providers === undefined ? (
-              <>
-                <Skeleton className="h-4 w-56" />
-                <span className="sr-only">Loading fleet status</span>
-              </>
-            ) : (
-              <span>{heroFootStatus}</span>
-            )}
-          </div>
-          <a
-            href="/routing"
-            onPointerEnter={() => {
-              onPrefetchView?.("routing");
-            }}
-            onFocus={() => {
-              onPrefetchView?.("routing");
-            }}
-            onClick={(event) => {
-              if (!isPlainLeftClick(event)) return;
-              event.preventDefault();
-              onNavigate("routing");
-            }}
-            className="inline-flex min-h-11 items-center gap-1.5 font-mono text-[13px] font-medium text-[var(--core-accent)] no-underline decoration-1 underline-offset-4 hover:underline sm:min-h-10"
-          >
-            <span>TypeScript quickstart</span>
-            <ArrowUpRightIcon className="h-4 w-4" aria-hidden="true" />
-          </a>
-        </div>
-      </section>
-
-      {/* Band 2: Live Fleet & Failover Telemetry */}
-      <section
-        id="providers"
-        aria-label="Mission Control and provider fleet"
-        className="border-b border-[var(--core-line)]"
-      >
-        <div className="core-wrap grid grid-cols-1 gap-10 py-16 lg:grid-cols-12 lg:items-start lg:py-20">
-          <div className="flex min-w-0 flex-col gap-4 lg:col-span-5">
-            <div className="core-kicker mb-0">01 / Fleet &amp; leases</div>
-            <h2 className="font-display text-3xl leading-[1.06] font-[550] tracking-[-0.04em] [text-wrap:balance] text-[var(--core-fg)] sm:text-4xl">
-              Every Provider and Sandbox Lease, live
-            </h2>
-            <p className="text-[15px] leading-relaxed text-[var(--core-mute)]">
-              Two infrastructure failures in a row put a Provider into Cooldown
-              for 60 seconds, and routing skips it. Shared keys have a daily
-              spend cap. You can bring your own keys for cloud Providers such as
-              Modal, Vercel Sandbox or Fly.io Sprites.
-            </p>
-            <div className="flex flex-wrap gap-3 pt-1">
-              <a
-                href="/console"
-                className="core-cta"
-                onPointerEnter={() => {
-                  onPrefetchView?.("console");
-                }}
-                onFocus={() => {
-                  onPrefetchView?.("console");
-                }}
-                onClick={(event) => {
-                  if (!isPlainLeftClick(event)) return;
-                  event.preventDefault();
-                  onNavigate("console");
-                }}
-              >
-                <span>Open Mission Control</span>
-                <ArrowUpRightIcon className="h-4 w-4" aria-hidden="true" />
-              </a>
-              <button
-                type="button"
-                onPointerEnter={() => {
-                  onPrefetchByok?.();
-                }}
-                onFocus={() => {
-                  onPrefetchByok?.();
-                }}
-                onClick={onOpenByok}
-                className="core-btn-secondary"
-              >
-                <KeyRoundIcon
-                  className="h-4 w-4 text-[var(--core-accent)]"
-                  aria-hidden="true"
-                />
-                <span>Provider keys (BYOK)</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="min-w-0 overflow-hidden rounded-[8px] border border-[var(--core-line)] bg-[var(--core-surface)] lg:col-span-7">
-            <div className="tabular-nums flex flex-wrap items-center justify-between gap-2 border-b border-[var(--core-line)] px-4 py-3">
-              <h3 className="font-mono text-[12px] font-bold tracking-[0.08em] text-[var(--core-accent)] uppercase">
-                Provider fleet
-              </h3>
-              {budgetStatus === undefined ? (
-                <Skeleton className="h-4 w-44" />
-              ) : (
-                <span className="font-mono text-[12px] text-[var(--core-mute)]">
-                  Shared-key spend today:{" "}
-                  <strong className="font-semibold text-[var(--core-fg)]">
-                    {formatUsd(budgetStatus.spentUsd, 4)}
-                  </strong>{" "}
-                  /{" "}
-                  {budgetStatus.capUsd === 0
-                    ? "Unlimited"
-                    : formatUsd(budgetStatus.capUsd, 2)}
-                </span>
-              )}
-            </div>
 
             {providers === undefined ? (
-              <div className="p-4">
-                <Skeleton className="h-[147px] w-full rounded-[6px]" />
+              <div
+                role="status"
+                aria-busy="true"
+                aria-label="Providers loading"
+              >
+                <Skeleton className="h-[540px] w-full" />
               </div>
             ) : providers.length === 0 ? (
               <EmptyState
@@ -1169,278 +830,205 @@ const result = await kubik.run({
                 description="Add your own Provider keys (BYOK) to run commands."
                 actionLabel="Provider keys (BYOK)"
                 onAction={onOpenByok}
-                className="flex flex-col items-start gap-2 px-4 py-5"
               />
             ) : (
-              <div className="divide-y divide-[var(--core-line)]">
-                {providers.map((provider) => {
-                  const hasByok = isByokTarget(
-                    provider.providerId,
-                    byokProviders,
-                  );
-                  return (
-                    <div
-                      key={provider._id}
-                      className="tabular-nums flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 px-4 py-3 text-sm"
-                    >
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-[var(--core-fg)]">
-                          {provider.name}
-                        </span>
-                        {hasByok && (
-                          <span className="font-mono text-[12px] text-[var(--core-mute)]">
-                            BYOK
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-4 font-mono text-[12px]">
-                        <span className="text-[var(--core-mute)]">
-                          Boot {formatMs(provider.medianBootMs)} ·{" "}
-                          {formatHourlyUsd(provider.hourlyUsd)}
-                        </span>
-                        <span
-                          className="font-semibold capitalize"
-                          style={{
-                            color: providerStatusColor(
-                              hasByok && provider.status === "unconfigured"
-                                ? "healthy"
-                                : provider.status,
-                            ),
-                          }}
-                        >
-                          {hasByok
-                            ? provider.status === "unconfigured"
-                              ? "Ready (BYOK)"
-                              : `${formatProviderStatusLabel(provider.status)} (BYOK)`
-                            : formatProviderStatusLabel(provider.status)}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+              <RouteMap
+                providers={providers}
+                candidateIds={
+                  selectedTarget === "auto"
+                    ? (routePreview?.candidates.map(
+                        (candidate) => candidate.providerId,
+                      ) ?? [])
+                    : providers
+                        .filter(
+                          (provider) =>
+                            provider.status !== "unconfigured" ||
+                            isByokTarget(provider.providerId, byokProviders),
+                        )
+                        .map((provider) => provider.providerId)
+                }
+                activeId={mapActiveId}
+                pinnedId={selectedTarget === "auto" ? null : selectedTarget}
+                showOrder={activePolicy === "failover_chain"}
+                running={isSubmittedRunActive || submitting}
+                byokProviders={byokProviders}
+                budgetTripped={Boolean(budgetStatus?.tripped)}
+                onPin={(providerId) => {
+                  setSelectedTarget(providerId ?? "auto");
+                  setSubmittedRunId(null);
+                  setRunError(null);
+                }}
+                onAddKey={onOpenByok}
+              />
             )}
-
-            <div className="tabular-nums flex flex-wrap items-center justify-between gap-3 border-t border-[var(--core-line)] bg-background/60 px-4 py-3 font-mono text-[12px] text-[var(--core-mute)]">
-              {leaseSummary === undefined ? (
-                <Skeleton className="h-4 w-64" />
-              ) : (
-                <>
-                  <span>Sandbox leases</span>
-                  <div className="flex flex-wrap items-center gap-2 text-[var(--core-fg)]">
-                    <span>{leaseSummary.active} active</span>
-                    <span
-                      aria-hidden="true"
-                      className="text-[var(--core-mute)]"
-                    >
-                      ·
-                    </span>
-                    <span>{leaseSummary.released} released</span>
-                    <span
-                      aria-hidden="true"
-                      className="text-[var(--core-mute)]"
-                    >
-                      ·
-                    </span>
-                    <span>{leaseSummary.killed} killed</span>
-                    <span
-                      aria-hidden="true"
-                      className="text-[var(--core-mute)]"
-                    >
-                      ·
-                    </span>
-                    <span>{leaseSummary.reaped} reaped</span>
-                  </div>
-                </>
-              )}
-            </div>
           </div>
+
+          <dl className="grid grid-cols-2 gap-x-6 gap-y-4 pt-7 tabular-nums sm:grid-cols-4">
+            {[
+              {
+                label: "Active leases",
+                value: leaseSummary && formatNumber(leaseSummary.active),
+              },
+              {
+                label: "Leases released",
+                value: leaseSummary && formatNumber(leaseSummary.released),
+              },
+              {
+                label: "Shared-key spend today",
+                value: budgetStatus && formatUsd(budgetStatus.spentUsd, 2),
+              },
+              {
+                label: "Daily shared-key cap",
+                value:
+                  budgetStatus &&
+                  (budgetStatus.capUsd === 0
+                    ? "Unlimited"
+                    : formatUsd(budgetStatus.capUsd, 2)),
+              },
+            ].map((stat) => (
+              <div key={stat.label} className="flex flex-col-reverse">
+                <dt className="text-[14px] font-medium">{stat.label}</dt>
+                <dd className="text-[30px] leading-none font-extrabold tracking-[-0.03em]">
+                  {stat.value ?? (
+                    <Skeleton className="my-1 h-6 w-20 bg-current/15" />
+                  )}
+                </dd>
+              </div>
+            ))}
+          </dl>
         </div>
       </section>
 
-      {/* Band 3: Side-by-Side Racing */}
+      <section aria-label="Failover" className="py-16 lg:py-24">
+        <div className="core-wrap grid grid-cols-1 gap-10 lg:grid-cols-2 lg:items-center lg:gap-20">
+          <div className="flex flex-col items-start gap-5">
+            <h2 className="core-section-h2">
+              When a sandbox stalls, the next one takes the Run
+            </h2>
+            <p className="max-w-[56ch] text-[17px] text-[var(--core-mute)]">
+              Failover starts if a Provider errors or takes too long to boot.
+              Two infrastructure failures in a row put it into Cooldown for 60
+              seconds, and routing skips it. If your command exits with an
+              error, it is not run again.
+            </p>
+            <a className="core-cta" {...linkTo("routing")}>
+              Set your Failover chain
+            </a>
+          </div>
+          {routingPolicy === undefined ? (
+            <Skeleton className="h-[230px] w-full" />
+          ) : (
+            <ChainLine
+              chain={chainPreview}
+              notes={chainPreview.map((_, index) =>
+                index === 0
+                  ? `Gets every Run first, with ${formatSeconds(routingPolicy.quickFallbackMs, { trimZero: true })} to boot`
+                  : index === 1
+                    ? "Takes over if the first one stalls"
+                    : `Position ${index + 1}`,
+              )}
+            />
+          )}
+        </div>
+      </section>
+
       <section
         id="race"
         aria-label="Race Playground"
-        className="border-b border-[var(--core-line)]"
+        className="bg-[var(--core-surface)] py-16 lg:py-24"
       >
-        <div className="core-wrap grid grid-cols-1 gap-10 py-16 lg:grid-cols-12 lg:items-start lg:py-20">
-          <div className="flex min-w-0 flex-col gap-4 lg:order-2 lg:col-span-5">
-            <div className="core-kicker mb-0">02 / Parallel racing</div>
-            <h2 className="font-display text-3xl leading-[1.06] font-[550] tracking-[-0.04em] [text-wrap:balance] text-[var(--core-fg)] sm:text-4xl">
-              Compare cold boots side by side
-            </h2>
-            <p className="text-[15px] leading-relaxed text-[var(--core-mute)]">
-              Run one command on 2 to 4 Providers at once. Compare boot time,
-              run time and cost, then promote the winner into your Routing
-              Policy.
+        <div className="core-wrap flex flex-col gap-8">
+          <div className="flex flex-col justify-between gap-5 lg:flex-row lg:items-end">
+            <div className="flex flex-col gap-4">
+              <h2 className="core-section-h2">
+                Race 2 to 4 Providers on one command
+              </h2>
+              <p className="max-w-[60ch] text-[17px] text-[var(--core-mute)]">
+                Compare boot time, run time and cost, then promote the winner
+                into your Routing Policy.
+              </p>
+            </div>
+            <a className="core-cta shrink-0 self-start" {...linkTo("race")}>
+              Open Race Playground
+            </a>
+          </div>
+
+          {latestRaces === undefined ||
+          (latestRace && latestRaceDetail === undefined) ? (
+            <Skeleton className="h-[320px] w-full" />
+          ) : latestRaceDetail && latestRaceDetail.lanes.length > 0 ? (
+            <div className="flex min-w-0 flex-col gap-4">
+              <p className="flex min-w-0 flex-wrap gap-x-3 text-[15px]">
+                <span className="font-bold">Latest race</span>
+                <code className="min-w-0 truncate font-mono text-[14px] text-[var(--core-mute)]">
+                  $ {latestRaceDetail.race.command}
+                </code>
+              </p>
+              <RaceTracks
+                runs={latestRaceDetail.lanes.map((lane) => lane.run)}
+                fastestRunId={
+                  latestRaceDetail.status === "completed"
+                    ? latestRaceDetail.fastestRunId
+                    : null
+                }
+                cheapestRunId={
+                  latestRaceDetail.status === "completed"
+                    ? latestRaceDetail.cheapestRunId
+                    : null
+                }
+              />
+            </div>
+          ) : (
+            <p className="text-[16px] text-[var(--core-mute)]">
+              No races recorded yet. Launch one and its lanes show up here.
             </p>
-            <div className="pt-1">
-              <a
-                href="/race"
-                onPointerEnter={() => {
-                  onPrefetchView?.("race");
-                }}
-                onFocus={() => {
-                  onPrefetchView?.("race");
-                }}
-                onClick={(event) => {
-                  if (!isPlainLeftClick(event)) return;
-                  event.preventDefault();
-                  onNavigate("race");
-                }}
-                className="core-btn-secondary"
-              >
-                <span>Open Race Playground</span>
-                <ArrowUpRightIcon
-                  className="h-4 w-4 text-[var(--core-accent)]"
-                  aria-hidden="true"
-                />
-              </a>
-            </div>
-          </div>
-
-          <div className="min-w-0 overflow-hidden rounded-[8px] border border-[var(--core-line)] bg-[var(--core-surface)] lg:order-1 lg:col-span-7">
-            <div className="tabular-nums flex items-center justify-between gap-2 border-b border-[var(--core-line)] px-4 py-3">
-              <h3 className="font-mono text-[12px] font-bold tracking-[0.08em] text-[var(--core-accent)] uppercase">
-                Curated race workloads
-              </h3>
-              <span className="font-mono text-[12px] text-[var(--core-mute)]">
-                {RACE_PRESETS.length} presets
-              </span>
-            </div>
-
-            <div className="divide-y divide-[var(--core-line)]">
-              {RACE_PRESETS.map((preset) => (
-                <div
-                  key={preset.id}
-                  className="flex min-w-0 flex-col gap-1 px-4 py-3"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-semibold text-[var(--core-fg)]">
-                      {preset.label}
-                    </span>
-                    <span className="font-mono text-[12px] text-[var(--core-accent)]">
-                      {preset.runtime}
-                    </span>
-                  </div>
-                  <p className="text-[13px] text-[var(--core-mute)]">
-                    {preset.description}
-                  </p>
-                  <code className="block w-full truncate font-mono text-[12px] text-[var(--core-fg)]/85">
-                    $ {preset.command}
-                  </code>
-                </div>
-              ))}
-            </div>
-
-            <div className="tabular-nums flex min-h-[45px] flex-wrap items-center justify-between gap-2 border-t border-[var(--core-line)] bg-background/60 px-4 py-3 font-mono text-[12px]">
-              {latestRaces === undefined ? (
-                <Skeleton className="h-4 w-72" />
-              ) : latestRace ? (
-                <>
-                  <span className="text-[var(--core-mute)]">
-                    Latest race:{" "}
-                    <strong className="font-semibold capitalize text-[var(--core-fg)]">
-                      {latestRace.status}
-                    </strong>{" "}
-                    ({latestRace.completedCount}/{latestRace.totalCount}{" "}
-                    finished)
-                  </span>
-                  <div className="flex flex-wrap items-center gap-3 text-[var(--core-fg)]">
-                    {latestRace.fastestProviderId && (
-                      <span>
-                        Fastest:{" "}
-                        {formatProviderName(latestRace.fastestProviderId)}
-                      </span>
-                    )}
-                    {latestRace.cheapestProviderId && (
-                      <span>
-                        Cheapest:{" "}
-                        {formatProviderName(latestRace.cheapestProviderId)}
-                      </span>
-                    )}
-                  </div>
-                </>
-              ) : (
-                <span className="text-[var(--core-mute)]">
-                  No races recorded yet. Launch a race to compare cold boots and
-                  runtime side by side.
-                </span>
-              )}
-            </div>
-          </div>
+          )}
         </div>
       </section>
 
-      {/* Band 4: Connected TypeScript SDK and HTTP API */}
-      <section id="sdk" aria-label="Connected TypeScript SDK and HTTP API">
-        <div className="core-wrap grid grid-cols-1 gap-10 py-16 lg:grid-cols-12 lg:items-start lg:py-20">
-          <div className="flex min-w-0 flex-col gap-4 lg:col-span-5">
-            <div className="core-kicker mb-0">03 / TypeScript SDK</div>
-            <h2 className="font-display text-3xl leading-[1.06] font-[550] tracking-[-0.04em] [text-wrap:balance] text-[var(--core-fg)] sm:text-4xl">
+      <section
+        id="sdk"
+        aria-label="Connected TypeScript SDK and HTTP API"
+        className="py-16 lg:pt-24 lg:pb-14"
+      >
+        <div className="core-wrap grid grid-cols-1 gap-10 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] lg:gap-16">
+          <div className="flex min-w-0 flex-col items-start gap-5">
+            <h2 className="core-section-h2">
               Send Runs from your agents with the TypeScript SDK
             </h2>
-            <p className="text-[15px] leading-relaxed text-[var(--core-mute)]">
+            <p className="max-w-[56ch] text-[17px] text-[var(--core-mute)]">
               Create an API key. Runs follow your Routing Policy and show up in
               Mission Control.
             </p>
-
-            <div className="border-t border-[var(--core-line)] pt-2">
-              <ul className="divide-y divide-[var(--core-line)]">
-                {HTTP_ENDPOINTS.map((endpoint) => (
-                  <li
-                    key={`${endpoint.method}-${endpoint.path}`}
-                    className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 py-2 text-[13px]"
+            <ul className="w-full divide-y divide-[var(--core-line)]">
+              {HTTP_ENDPOINTS.map((endpoint) => (
+                <li
+                  key={`${endpoint.method}-${endpoint.path}`}
+                  className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-0.5 py-2.5 xl:grid-cols-[auto_12rem_minmax(0,1fr)]"
+                >
+                  <span
+                    className="core-docs-method"
+                    data-method={endpoint.method}
                   >
-                    <code className="font-mono font-medium text-[var(--core-fg)]">
-                      {endpoint.method} {endpoint.path}
-                    </code>
-                    <span className="text-[var(--core-mute)]">
-                      {endpoint.summary}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            <div className="pt-1">
-              <a
-                href="/routing"
-                onPointerEnter={() => {
-                  onPrefetchView?.("routing");
-                }}
-                onFocus={() => {
-                  onPrefetchView?.("routing");
-                }}
-                onClick={(event) => {
-                  if (!isPlainLeftClick(event)) return;
-                  event.preventDefault();
-                  onNavigate("routing");
-                }}
-                className="core-btn-secondary"
-              >
-                <span>Open Routing &amp; SDK</span>
-                <ArrowUpRightIcon
-                  className="h-4 w-4 text-[var(--core-accent)]"
-                  aria-hidden="true"
-                />
-              </a>
-            </div>
+                    {endpoint.method}
+                  </span>
+                  <code className="font-mono text-[14px] font-semibold">
+                    {endpoint.path}
+                  </code>
+                  <span className="col-start-2 text-[14px] text-[var(--core-mute)] xl:col-start-3">
+                    {endpoint.summary}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <a className="core-cta" {...linkTo("routing")}>
+              Create an API key
+            </a>
           </div>
 
-          <div
-            className="min-w-0 overflow-hidden rounded-[8px] border border-white/10 lg:col-span-7"
-            style={{
-              backgroundColor: "var(--terminal-bg)",
-              color: "var(--terminal-fg)",
-            }}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-2.5">
-              <span className="font-mono text-[13px] font-medium">
-                @kubik-dev/sdk quickstart
-              </span>
+          <div className="core-terminal min-w-0">
+            <div className="core-term-head">
+              <span>@kubik-dev/sdk quickstart</span>
               <button
                 type="button"
                 onClick={() => {
@@ -1463,7 +1051,7 @@ const result = await kubik.run({
             {copyError && (
               <div
                 role="alert"
-                className="border-b border-white/10 px-4 py-2 text-[13px]"
+                className="px-4 py-2 text-[13px]"
                 style={{ color: "var(--terminal-err)" }}
               >
                 {copyError}

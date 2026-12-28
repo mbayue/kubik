@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { ChevronDownIcon } from "lucide-react";
 import type { Doc } from "../../convex/_generated/dataModel";
 import { EmptyState, ProviderFleetSkeleton } from "@/components/AsyncStates";
+import { LineTile } from "@/components/LineTile";
 import { getRovingIndex } from "@/lib/keyboard";
 import { formatHourlyUsd, formatMs } from "@/lib/numberFormat";
 import {
@@ -50,18 +51,15 @@ interface FaultModeGroupProps {
   faultMode: FaultMode;
   pending: boolean;
   descriptionId: string;
-  /** Compact chips sit on one row in a wide fleet card and wrap instead of overflowing a narrow one. */
-  compact?: boolean;
   onSelect: (mode: FaultMode) => void;
 }
 
-/** Normal / Boot error / Slow boot chips for one Provider, shared by the desktop cards and the mobile disclosure. */
+/** Normal / Boot error / Slow boot chips for one Provider. */
 function FaultModeGroup({
   providerName,
   faultMode,
   pending,
   descriptionId,
-  compact = false,
   onSelect,
 }: FaultModeGroupProps) {
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -89,7 +87,7 @@ function FaultModeGroup({
       aria-label={`Test failover for ${providerName}`}
       aria-describedby={descriptionId}
       aria-busy={pending}
-      className={compact ? "flex flex-wrap gap-1" : "flex flex-wrap gap-1.5"}
+      className="flex flex-wrap gap-1.5"
     >
       {FAULT_OPTIONS.map((option, index) => {
         const active = index === checkedIndex;
@@ -102,8 +100,8 @@ function FaultModeGroup({
             }}
             type="button"
             role="radio"
-            className="core-chip-btn whitespace-nowrap"
-            data-size={compact ? "sm" : undefined}
+            className="core-chip-btn bg-[var(--core-surface)] whitespace-nowrap"
+            data-size="sm"
             data-tone={option.mode === "none" ? undefined : "danger"}
             aria-checked={active}
             aria-disabled={pending || undefined}
@@ -133,12 +131,10 @@ export function ProviderFleetStrip({
 }: ProviderFleetStripProps) {
   const hasCooldown =
     providers?.some((provider) => provider.inCooldown) ?? false;
-  const failoverPanelId = useId();
-  const failoverDescriptionId = useId();
-  const sizeDetailsIdPrefix = useId();
+  const detailsIdPrefix = useId();
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [pendingFaultId, setPendingFaultId] = useState<ProviderId | null>(null);
-  const [mobileFailoverOpen, setMobileFailoverOpen] = useState(false);
+  const [openId, setOpenId] = useState<ProviderId | null>(null);
   const [actionError, setActionError] = useState<{
     providerId: ProviderId;
     message: string;
@@ -201,216 +197,172 @@ export function ProviderFleetStrip({
   }
 
   const configuredCount = providers.filter(
-    (provider) =>
-      provider.status !== "unconfigured" ||
-      Boolean(byokProviders?.includes(provider.providerId)),
+    (provider) => getDisplayStatus(provider, byokProviders) !== "unconfigured",
   ).length;
-  const activeFaultCount = providers.filter(
-    (provider) => provider.faultMode !== "none",
-  ).length;
-  const failoverProviders = providers.filter(
-    (provider) =>
-      getDisplayStatus(provider, byokProviders) !== "unconfigured" ||
-      provider.faultMode !== "none",
-  );
 
   return (
     <section aria-label="Provider fleet" className="core-panel">
       <div className="core-panel-head">
         <h2 className="core-panel-title">Provider fleet</h2>
-        <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
-          {configuredCount}/{providers.length} providers ready
+        <span className="text-[13px] tabular-nums text-[var(--core-mute)]">
+          {configuredCount}/{providers.length} ready
         </span>
       </div>
-      <span id={failoverDescriptionId} className="sr-only">
-        No sandbox cost.
-      </span>
 
-      {/* md (768px) is the console's mobile layout breakpoint, matching MissionControl's order-* switch. The 44px tap-target rule in index.css follows sm (640px). */}
-      <div className="-mr-px -mb-px grid grid-cols-1 md:grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))]">
+      <ul className="flex flex-col px-2 pb-2">
         {providers.map((provider) => {
-          const isByok = Boolean(byokProviders?.includes(provider.providerId));
+          const id = provider.providerId;
+          const isByok = Boolean(byokProviders?.includes(id));
           const displayStatus = getDisplayStatus(provider, byokProviders);
+          const unconfigured = displayStatus === "unconfigured";
           const remainingSeconds =
             provider.inCooldown && provider.cooldownUntil !== null
               ? Math.max(0, Math.ceil((provider.cooldownUntil - nowMs) / 1000))
               : 0;
-          const isFaultPending = pendingFaultId === provider.providerId;
-          const sizeDetailsId = `${sizeDetailsIdPrefix}-${provider.providerId}`;
-          const sizeDetails =
-            formatProviderSizeDetails(provider.providerId) ??
-            `Default: ${formatResources({ vcpu: provider.defaultVcpu, memoryGb: provider.defaultMemoryGb })}.`;
+          const fault = FAULT_OPTIONS.find(
+            (option) =>
+              option.mode === provider.faultMode && option.mode !== "none",
+          );
+          const open = openId === id;
+          const detailsId = `${detailsIdPrefix}-${id}`;
           const providerError =
-            actionError?.providerId === provider.providerId
-              ? actionError.message
-              : null;
+            actionError?.providerId === id ? actionError.message : null;
+          const meta = [
+            provider.kind === "local" && "Local container",
+            isByok && "Your key",
+          ]
+            .filter(Boolean)
+            .join(", ");
 
           return (
-            <div
-              key={provider._id}
-              className="flex flex-col gap-2 px-3.5 py-2.5 shadow-[inset_-1px_-1px_0_var(--core-line)] md:gap-2.5 md:p-4"
-            >
-              <div className="flex items-center justify-between gap-2 md:items-start">
-                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                  <span className="text-[15px] font-semibold text-[var(--core-fg)]">
-                    {provider.name}
-                  </span>
-                  {provider.kind === "local" && (
-                    <span
-                      className="font-mono text-[12px] text-[var(--core-mute)]"
-                      title="Shares the host kernel"
-                    >
-                      Local container
-                    </span>
-                  )}
-                  {isByok && (
-                    <span className="font-mono text-[12px] text-[var(--core-mute)]">
-                      BYOK
-                    </span>
-                  )}
-                  <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)] md:hidden">
-                    {formatMs(provider.medianBootMs)} ·{" "}
-                    {formatHourlyUsd(provider.hourlyUsd)}
-                  </span>
-                </div>
-                <span
-                  className="shrink-0 font-mono text-[12px] font-semibold"
-                  style={{ color: providerStatusColor(displayStatus) }}
-                >
-                  {formatProviderStatusLabel(displayStatus)}
-                </span>
-              </div>
-
-              <div className="tabular-nums hidden items-center justify-between font-mono text-[12px] text-[var(--core-mute)] md:flex">
-                <span>Boot {formatMs(provider.medianBootMs)}</span>
-                <span>{formatHourlyUsd(provider.hourlyUsd)}</span>
-              </div>
-
-              <div className="tabular-nums hidden flex-wrap items-center justify-between gap-x-2 gap-y-0.5 font-mono text-[12px] text-[var(--core-mute)] md:flex">
-                <span>Active leases: {provider.activeLeases}</span>
-                <span title={sizeDetails} aria-describedby={sizeDetailsId}>
-                  {formatProviderSizeRange(provider.providerId) ??
-                    "Default size"}
-                </span>
-                <span id={sizeDetailsId} className="sr-only">
-                  {sizeDetails}
-                </span>
-              </div>
-
+            <li key={provider._id}>
               {/* One live region stays mounted per Provider and only its text changes, so entering cooldown is announced reliably. */}
               <span role="status" className="sr-only">
                 {provider.inCooldown ? `${provider.name} is in cooldown.` : ""}
               </span>
-              {provider.inCooldown && (
-                <div className="flex items-center justify-between gap-2 rounded-[6px] bg-[var(--core-paper)] px-3 py-2">
+              <button
+                type="button"
+                aria-expanded={open}
+                aria-controls={detailsId}
+                onClick={() => {
+                  setOpenId(open ? null : id);
+                }}
+                className="grid min-h-12 w-full cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-2.5 rounded-[6px] px-2 py-1.5 text-left transition-colors hover:bg-[var(--core-paper)]"
+              >
+                <LineTile providerId={id} muted={unconfigured} />
+                <span className="min-w-0">
                   <span
-                    aria-hidden="true"
-                    className="tabular-nums font-mono text-[12px] font-medium"
-                    style={{ color: "var(--status-warn)" }}
+                    className={`block truncate text-[15px] leading-tight font-bold ${
+                      unconfigured ? "text-[var(--core-mute)]" : ""
+                    }`}
                   >
-                    Cooldown: {remainingSeconds}s remaining
+                    {provider.name}
                   </span>
-                </div>
-              )}
+                  <span className="block truncate text-[13px] leading-tight font-medium text-[var(--core-mute)]">
+                    {fault ? (
+                      <span style={{ color: "var(--status-err)" }}>
+                        Test fault: {fault.label}
+                      </span>
+                    ) : provider.inCooldown ? (
+                      <span
+                        aria-hidden="true"
+                        className="tabular-nums"
+                        style={{ color: "var(--status-warn)" }}
+                      >
+                        Cooldown, {remainingSeconds}s left
+                      </span>
+                    ) : (
+                      <span
+                        style={{ color: providerStatusColor(displayStatus) }}
+                      >
+                        {formatProviderStatusLabel(displayStatus)}
+                      </span>
+                    )}
+                    {meta && `, ${meta}`}
+                  </span>
+                </span>
+                <span className="text-right text-[13px] leading-tight tabular-nums">
+                  <span className="block font-semibold">
+                    {formatMs(provider.medianBootMs)}
+                  </span>
+                  <span className="block text-[var(--core-mute)]">
+                    {formatHourlyUsd(provider.hourlyUsd)}
+                  </span>
+                </span>
+                <ChevronDownIcon
+                  className={`h-4 w-4 text-[var(--core-mute)] transition-transform duration-150 ${
+                    open ? "rotate-180" : ""
+                  }`}
+                  aria-hidden="true"
+                />
+              </button>
 
-              {(displayStatus !== "unconfigured" ||
-                provider.faultMode !== "none") && (
-                <div className="mt-auto hidden flex-col gap-2 border-t border-[var(--core-line)] pt-2.5 md:flex">
-                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                    <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">
-                      Test failover
+              <div
+                id={detailsId}
+                hidden={!open}
+                className="mb-2 rounded-[6px] bg-[var(--core-paper)] p-3 text-[14px]"
+              >
+                <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 tabular-nums">
+                  <dt className="text-[var(--core-mute)]">Active leases</dt>
+                  <dd>{provider.activeLeases}</dd>
+                  <dt className="text-[var(--core-mute)]">Sizes</dt>
+                  <dd>
+                    {(
+                      formatProviderSizeRange(id) ?? "Default size only"
+                    ).replace(/^Sizes: /, "")}
+                    <span className="block text-[13px] text-[var(--core-mute)]">
+                      {formatProviderSizeDetails(id) ??
+                        `Default: ${formatResources({ vcpu: provider.defaultVcpu, memoryGb: provider.defaultMemoryGb })}.`}
                     </span>
-                    <span
-                      aria-hidden="true"
-                      className="font-mono text-[11px] text-[var(--core-mute)]"
-                    >
-                      No sandbox cost
-                    </span>
+                  </dd>
+                </dl>
+
+                {(!unconfigured || provider.faultMode !== "none") && (
+                  <div className="mt-3 flex flex-col gap-2">
+                    <p>
+                      <span className="font-bold">Test failover.</span>{" "}
+                      <span
+                        id={`${detailsId}-cost`}
+                        className="text-[var(--core-mute)]"
+                      >
+                        No sandbox cost.
+                      </span>
+                    </p>
+                    <FaultModeGroup
+                      providerName={provider.name}
+                      faultMode={provider.faultMode}
+                      pending={pendingFaultId === id}
+                      descriptionId={`${detailsId}-cost`}
+                      onSelect={(mode) => {
+                        void handleToggleFault(id, mode);
+                      }}
+                    />
                   </div>
-                  <FaultModeGroup
-                    providerName={provider.name}
-                    faultMode={provider.faultMode}
-                    pending={isFaultPending}
-                    descriptionId={failoverDescriptionId}
-                    compact
-                    onSelect={(mode) => {
-                      void handleToggleFault(provider.providerId, mode);
-                    }}
-                  />
-                </div>
-              )}
-
-              {providerError && (
-                <p
-                  role="alert"
-                  className="text-xs"
-                  style={{ color: "var(--status-err)" }}
-                >
-                  {providerError}
-                </p>
-              )}
-            </div>
+                )}
+                {unconfigured && provider.kind !== "local" && onOpenByok && (
+                  <button
+                    type="button"
+                    className="core-btn-secondary mt-3"
+                    data-size="sm"
+                    onClick={onOpenByok}
+                  >
+                    Add your key
+                  </button>
+                )}
+                {providerError && (
+                  <p
+                    role="alert"
+                    className="mt-2 text-[13px]"
+                    style={{ color: "var(--status-err)" }}
+                  >
+                    {providerError}
+                  </p>
+                )}
+              </div>
+            </li>
           );
         })}
-      </div>
-
-      {failoverProviders.length > 0 && (
-        <div className="border-t border-[var(--core-line)] md:hidden">
-          <button
-            type="button"
-            aria-expanded={mobileFailoverOpen}
-            aria-controls={failoverPanelId}
-            onClick={() => {
-              setMobileFailoverOpen((open) => !open);
-            }}
-            className="flex min-h-11 w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-[13px] font-medium text-[var(--core-fg)] transition-colors hover:bg-[var(--core-paper)]/60"
-          >
-            <span className="flex items-center gap-2">
-              <span>Test failover</span>
-              <span className="text-[12px] font-normal text-[var(--core-mute)]">
-                (no sandbox cost)
-              </span>
-              {activeFaultCount > 0 && (
-                <span
-                  className="font-mono text-[12px] font-semibold"
-                  style={{ color: "var(--status-err)" }}
-                >
-                  ({activeFaultCount} active)
-                </span>
-              )}
-            </span>
-            <ChevronDownIcon
-              className={`h-4 w-4 shrink-0 text-[var(--core-mute)] transition-transform duration-150 ${
-                mobileFailoverOpen ? "rotate-180" : ""
-              }`}
-              aria-hidden="true"
-            />
-          </button>
-
-          <div
-            id={failoverPanelId}
-            hidden={!mobileFailoverOpen}
-            className="divide-y divide-[var(--core-line)] border-t border-[var(--core-line)] px-3.5 pb-3"
-          >
-            {failoverProviders.map((provider) => (
-              <div key={provider._id} className="flex flex-col gap-2 py-2.5">
-                <span className="text-[13px] font-semibold text-[var(--core-fg)]">
-                  {provider.name}
-                </span>
-                <FaultModeGroup
-                  providerName={provider.name}
-                  faultMode={provider.faultMode}
-                  pending={pendingFaultId === provider.providerId}
-                  descriptionId={failoverDescriptionId}
-                  onSelect={(mode) => {
-                    void handleToggleFault(provider.providerId, mode);
-                  }}
-                />
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+      </ul>
     </section>
   );
 }

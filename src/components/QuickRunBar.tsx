@@ -1,5 +1,6 @@
 import { useId, useRef, useState } from "react";
 import type { Doc } from "../../convex/_generated/dataModel";
+import { LineTile } from "@/components/LineTile";
 import { SandboxSizeSelect } from "@/components/SandboxSizeSelect";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
@@ -154,132 +155,9 @@ export function QuickRunBar({
   }
 
   return (
-    <section aria-label="Quick run" className="core-panel">
-      <div className="core-panel-head">
-        <div className="flex flex-wrap items-center gap-3">
-          <h2 className="core-panel-title">Quick run</h2>
-          <span className="font-mono text-[12px] text-[var(--core-mute)]">
-            Runtime: {runtime}
-          </span>
-        </div>
-
-        <div
-          role="status"
-          aria-live="polite"
-          className="tabular-nums flex flex-wrap items-center gap-2 font-mono text-[12px] text-[var(--core-mute)]"
-        >
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 24 24"
-            width="16"
-            height="16"
-            stroke="currentColor"
-            fill="none"
-            strokeWidth="1.75"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className="shrink-0 text-[var(--core-accent)]"
-          >
-            <path d="M3 12h5c6 0 3-7 9-7h4m-4-3 4 3-4 3M9 12c5 0 2 7 8 7h4m-4-3 4 3-4 3" />
-          </svg>
-          {routePreview === undefined ? (
-            <Skeleton className="h-4 w-56" />
-          ) : routePreview.providerId ? (
-            <span
-              className={
-                isPreviewRefreshing
-                  ? "opacity-70 transition-opacity duration-150"
-                  : "transition-opacity duration-150"
-              }
-            >
-              Route Preview:{" "}
-              <strong className="font-semibold text-[var(--core-fg)]">
-                {routePreview.providerName}
-                {byokProviders?.includes(routePreview.providerId)
-                  ? " (BYOK)"
-                  : ""}
-              </strong>
-              {routePreview.resources
-                ? ` · ${routePreview.size ?? "default size"} ${formatResources(routePreview.resources)}`
-                : ""}
-              {" · "}~{formatUsd(routePreview.estimatedCostUsd)}
-              {" · "}
-              {formatBootDurationSeconds(routePreview.expectedBootMs)}
-            </span>
-          ) : (
-            <span style={{ color: "var(--status-err)" }}>
-              No route: {routePreview.reason}
-            </span>
-          )}
-        </div>
-      </div>
-
-      <div className="flex flex-col gap-3 p-4">
-        <div className="flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {COMMAND_PRESETS.map((preset) => {
-              const active = command === preset.command;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  className="core-chip-btn"
-                  aria-pressed={active}
-                  onClick={() => {
-                    setCommand(preset.command);
-                    setRuntime(preset.runtime);
-                    setErrorMessage(null);
-                  }}
-                >
-                  {preset.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex w-full flex-col gap-2 sm:flex-row md:w-auto md:shrink-0">
-            <div className="w-full sm:w-56">
-              <SandboxSizeSelect
-                items={sizeItems}
-                value={selectedSize}
-                onValueChange={onSelectSize}
-                ariaLabel="Select Sandbox Size"
-              />
-            </div>
-
-            <div className="w-full sm:w-64">
-              <Select
-                items={selectItems}
-                value={selectedTarget}
-                onValueChange={(value) => {
-                  if (value) onSelectTarget(value);
-                }}
-                disabled={!providers || providers.length === 0}
-              >
-                <SelectTrigger
-                  aria-label="Select sandbox routing target"
-                  className="min-h-11 w-full bg-[var(--core-paper)] text-[13px] sm:min-h-9"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent alignItemWithTrigger={false}>
-                  <SelectGroup>
-                    {selectItems.map((item) => (
-                      <SelectItem
-                        key={item.value}
-                        value={item.value}
-                        disabled={item.disabled}
-                      >
-                        {item.label}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-        </div>
-
+    <section aria-label="Quick run" className="core-panel p-4 sm:p-5">
+      <h2 className="sr-only">Quick run</h2>
+      <div className="flex flex-col gap-4">
         <form
           onSubmit={(event) => {
             void handleSubmit(event);
@@ -321,21 +199,124 @@ export function QuickRunBar({
             <svg
               aria-hidden="true"
               viewBox="0 0 24 24"
-              width="15"
-              height="15"
+              width="16"
+              height="16"
               fill="none"
             >
               <path d="M6 5v14l12-7Z" fill="currentColor" />
             </svg>
-            <span>{submitting ? "Submitting…" : "Execute run"}</span>
+            <span>{submitting ? "Submitting…" : "Run"}</span>
           </button>
         </form>
-
         {errorMessage && (
           <Alert id={errorId} variant="destructive">
             <AlertDescription>{errorMessage}</AlertDescription>
           </Alert>
         )}
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex min-h-7 items-center gap-2.5 text-[15px] tabular-nums text-[var(--core-mute)]"
+        >
+          {routePreview?.providerId && (
+            <LineTile providerId={routePreview.providerId} size="sm" />
+          )}
+          {routePreview === undefined ? (
+            <Skeleton className="h-4 w-56" />
+          ) : routePreview.providerId ? (
+            <span
+              className={
+                isPreviewRefreshing
+                  ? "opacity-70 transition-opacity duration-150"
+                  : "transition-opacity duration-150"
+              }
+            >
+              Next Run goes to{" "}
+              <strong className="font-bold text-[var(--core-fg)]">
+                {routePreview.providerName}
+                {byokProviders?.includes(routePreview.providerId)
+                  ? " (BYOK)"
+                  : ""}
+              </strong>
+              {routePreview.resources
+                ? `, ${routePreview.size ?? "default size"} ${formatResources(routePreview.resources)}`
+                : ""}
+              {", about "}
+              {formatUsd(routePreview.estimatedCostUsd)}
+              {", "}
+              {formatBootDurationSeconds(routePreview.expectedBootMs)}
+            </span>
+          ) : (
+            <span style={{ color: "var(--status-err)" }}>
+              No route: {routePreview.reason}
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {COMMAND_PRESETS.map((preset) => {
+              const active = command === preset.command;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className="core-chip-btn"
+                  aria-pressed={active}
+                  onClick={() => {
+                    setCommand(preset.command);
+                    setRuntime(preset.runtime);
+                    setErrorMessage(null);
+                  }}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex w-full flex-col gap-2 sm:flex-row lg:w-auto lg:shrink-0">
+            <div className="w-full sm:w-56">
+              <SandboxSizeSelect
+                items={sizeItems}
+                value={selectedSize}
+                onValueChange={onSelectSize}
+                ariaLabel="Select Sandbox Size"
+              />
+            </div>
+
+            <div className="w-full sm:w-64">
+              <Select
+                items={selectItems}
+                value={selectedTarget}
+                onValueChange={(value) => {
+                  if (value) onSelectTarget(value);
+                }}
+                disabled={!providers || providers.length === 0}
+              >
+                <SelectTrigger
+                  aria-label="Select sandbox routing target"
+                  className="min-h-11 w-full text-[14px] sm:min-h-9"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent alignItemWithTrigger={false}>
+                  <SelectGroup>
+                    {selectItems.map((item) => (
+                      <SelectItem
+                        key={item.value}
+                        value={item.value}
+                        disabled={item.disabled}
+                      >
+                        {item.label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
   );
