@@ -48,7 +48,7 @@ export function AppFooter({
 
   return (
     <footer
-      className="core-footer core-has-tabbar"
+      className="core-footer"
       data-size={activeView === "landing" ? "full" : undefined}
     >
       <div className="core-wrap grid grid-cols-2 gap-x-6 gap-y-9 pt-14 md:grid-cols-[minmax(0,1fr)_auto_auto_auto] md:gap-x-16 lg:gap-x-24">

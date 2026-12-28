@@ -45,7 +45,7 @@ Tokens live in `src/index.css`. `src/lib/theme.ts`, `public/theme-init.js` and t
 
 ## Layout & Components
 
-- **Shared chrome:** `TopNav` (skip link, wordmark, page links, `Keys` drawer trigger, theme toggle) and `AppFooter` (link columns in the sky above the `horizon` scene). Below `768px` the page links move to `WorkspaceTabBar`, fixed at the bottom.
+- **Shared chrome:** `TopNav` (skip link, wordmark, page links, `Keys` drawer trigger, theme toggle) and `AppFooter` (link columns in the sky above the `horizon` scene). Below `768px` the page links and Provider keys move into a menu in the header. Do not fix a bar to the bottom of the screen.
 - **Landing hero and dock:** the command runner and the fleet sit in `.core-dock`, which overlaps the foot of the picture so the prompt is in the first view.
 - **Fleet board (`FleetBoard.tsx`):** one cell per Provider. The filled cell slides to wherever the next Run goes; picking a cell pins that Provider.
 - **Provider tile (`LineTile.tsx`):** a two-letter code from `src/lib/providerCodes.ts`, always beside the Provider name. Outlined (`muted`) means unavailable.

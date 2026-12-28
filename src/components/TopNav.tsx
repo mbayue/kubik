@@ -1,12 +1,5 @@
-import {
-  BookOpenIcon,
-  FlagIcon,
-  KeyRoundIcon,
-  MoonIcon,
-  SquareTerminalIcon,
-  SunIcon,
-  WaypointsIcon,
-} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { KeyRoundIcon, MenuIcon, MoonIcon, SunIcon, XIcon } from "lucide-react";
 import { KubikLogo } from "@/components/KubikLogo";
 import {
   WORKSPACE_NAV_ITEMS,
@@ -29,7 +22,7 @@ interface TopNavProps {
   onPrefetchByok?: () => void;
 }
 
-/** Header sign shown on every page. Below 768px the workspaces move to `WorkspaceTabBar`. */
+/** Header shown on every page. Below 768px the page links and Provider keys move into a menu. */
 export function TopNav({
   theme,
   onToggleTheme,
@@ -41,9 +34,32 @@ export function TopNav({
   onPrefetchByok,
 }: TopNavProps) {
   const isLanding = activeView === "landing";
+  const [menuOpen, setMenuOpen] = useState(false);
+  const headerRef = useRef<HTMLElement | null>(null);
+  const menuButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setMenuOpen(false);
+      menuButtonRef.current?.focus();
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (!headerRef.current?.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [menuOpen]);
 
   return (
-    <header className="core-header sticky top-0 z-30">
+    <header ref={headerRef} className="core-header sticky top-0 z-30">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-4 focus:z-50 focus:rounded-md focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-primary-foreground"
@@ -58,6 +74,7 @@ export function TopNav({
           onClick={(event) => {
             if (!isPlainLeftClick(event)) return;
             event.preventDefault();
+            setMenuOpen(false);
             onNavigate("landing");
           }}
           className="core-brand min-h-11 shrink-0"
@@ -108,10 +125,10 @@ export function TopNav({
                 ? `Provider keys (BYOK), ${byokCount} active`
                 : "Provider keys (BYOK)"
             }
-            className="core-sign-btn"
+            className="core-sign-btn core-from-md"
           >
             <KeyRoundIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span className="md:hidden lg:inline">
+            <span className="hidden lg:inline">
               {byokCount > 0 ? `Keys (${byokCount})` : "Keys"}
             </span>
           </button>
@@ -137,48 +154,60 @@ export function TopNav({
               <MoonIcon className="h-5 w-5 shrink-0" aria-hidden="true" />
             )}
           </button>
+
+          <button
+            ref={menuButtonRef}
+            type="button"
+            aria-expanded={menuOpen}
+            aria-controls="site-menu"
+            onClick={() => {
+              setMenuOpen((open) => !open);
+            }}
+            className="core-sign-btn md:hidden"
+          >
+            {menuOpen ? (
+              <XIcon className="h-5 w-5 shrink-0" aria-hidden="true" />
+            ) : (
+              <MenuIcon className="h-5 w-5 shrink-0" aria-hidden="true" />
+            )}
+            Menu
+          </button>
         </div>
       </div>
-    </header>
-  );
-}
 
-const TAB_META: Record<
-  (typeof WORKSPACE_NAV_ITEMS)[number]["view"],
-  { label: string; Icon: typeof SunIcon }
-> = {
-  console: { label: "Console", Icon: SquareTerminalIcon },
-  race: { label: "Race", Icon: FlagIcon },
-  routing: { label: "Routing", Icon: WaypointsIcon },
-  docs: { label: "Docs", Icon: BookOpenIcon },
-};
-
-/** Bottom tab bar for phones, hidden from 768px up. */
-export function WorkspaceTabBar({
-  activeView,
-  onNavigate,
-}: Pick<TopNavProps, "activeView" | "onNavigate">) {
-  return (
-    <nav aria-label="Workspaces" className="core-tabbar">
-      {WORKSPACE_NAV_ITEMS.map(({ view, href, label }) => {
-        const { label: shortLabel, Icon } = TAB_META[view];
-        return (
+      <nav
+        id="site-menu"
+        aria-label="Menu"
+        hidden={!menuOpen}
+        className="core-menu md:hidden"
+      >
+        {WORKSPACE_NAV_ITEMS.map((item) => (
           <a
-            key={view}
-            href={href}
-            title={label}
-            aria-current={activeView === view ? "page" : undefined}
+            key={item.view}
+            href={item.href}
+            aria-current={activeView === item.view ? "page" : undefined}
             onClick={(event) => {
               if (!isPlainLeftClick(event)) return;
               event.preventDefault();
-              onNavigate(view);
+              setMenuOpen(false);
+              onNavigate(item.view);
             }}
           >
-            <Icon className="h-5 w-5" aria-hidden="true" />
-            <span>{shortLabel}</span>
+            {item.label}
           </a>
-        );
-      })}
-    </nav>
+        ))}
+        <button
+          type="button"
+          onClick={() => {
+            setMenuOpen(false);
+            onOpenByok();
+          }}
+        >
+          {byokCount > 0
+            ? `Provider keys (${byokCount} active)`
+            : "Provider keys"}
+        </button>
+      </nav>
+    </header>
   );
 }

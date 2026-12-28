@@ -15,7 +15,7 @@ import {
   WorkspacePageSkeleton,
 } from "@/components/AsyncStates";
 import { LandingPage } from "@/components/LandingPage";
-import { TopNav, WorkspaceTabBar } from "@/components/TopNav";
+import { TopNav } from "@/components/TopNav";
 import {
   clearSessionByok,
   getActiveByokProviders,
@@ -264,11 +264,6 @@ export default function App() {
             }}
             onPrefetchByok={prefetchByokDrawer}
             onSelectDoc={handleSelectDoc}
-          />
-
-          <WorkspaceTabBar
-            activeView={activeView}
-            onNavigate={handleNavigate}
           />
 
           <ConnectionStatusBanner />
