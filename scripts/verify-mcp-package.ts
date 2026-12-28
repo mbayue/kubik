@@ -168,7 +168,7 @@ const docker = resolveMcpConfig({ KUBIK_DOCKER_ENABLED: "true" });
 assert.equal(docker.mode, "standalone");
 const standalone = createConfiguredKubikClient(docker);
 const providers = await standalone.providers();
-assert.equal(providers.length, 10);
+assert.equal(providers.length, 11);
 assert.deepEqual(providers.filter(p => p.status === "healthy").map(p => [p.providerId, p.kind]), [["docker", "local"]]);
 const plan = await standalone.plan({ kind: "session", provider: "docker" });
 assert.equal(plan.ok, true);

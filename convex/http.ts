@@ -498,6 +498,7 @@ const VALID_PROVIDERS = new Set<ProviderId>([
   "vercel",
   "sprites",
   "archil",
+  "boat",
   "docker",
 ]);
 const VALID_RUNTIMES = new Set(["bash", "python", "node"]);

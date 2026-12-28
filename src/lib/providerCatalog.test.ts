@@ -50,6 +50,7 @@ describe("Provider catalog check", () => {
       vercel: { vcpu: 1, memoryGb: 2, hourlyUsd: 0.1704 },
       sprites: { vcpu: 1, memoryGb: 2, hourlyUsd: 0.08225 },
       archil: { vcpu: 1, memoryGb: 2, hourlyUsd: 0.095 },
+      boat: { vcpu: 4, memoryGb: 8, hourlyUsd: 0.036 },
     });
     for (const provider of PROVIDER_CATALOG) {
       expect(provider.defaultSize).toEqual({
@@ -77,6 +78,7 @@ describe("Provider catalog check", () => {
       vercel: "provider-template",
       sprites: "oci",
       archil: "oci",
+      boat: "none",
     });
     for (const provider of PROVIDER_CATALOG) {
       expect(provider.capabilities as string[]).not.toContain("custom-image");
@@ -96,6 +98,7 @@ describe("Provider catalog check", () => {
       vercel: ["small", "medium", "large"],
       sprites: ["small", "medium", "large", "xlarge"],
       archil: ["small", "medium", "large", "xlarge"],
+      boat: ["small", "medium", "large"],
     };
     for (const provider of PROVIDER_CATALOG) {
       expect(Object.keys(provider.sizeTable.sizes)).toEqual(

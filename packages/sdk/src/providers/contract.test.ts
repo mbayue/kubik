@@ -25,6 +25,7 @@ import {
   type BlaxelSandboxLike,
   type BlaxelSdkLike,
 } from "./blaxel.js";
+import { createBoatAdapter } from "./boat.js";
 import { createDockerAdapter } from "./docker.js";
 import { createBoxdAdapter, type BoxdClientLike } from "./boxd.js";
 import {
@@ -561,7 +562,18 @@ describe("validateProviderAdapterContract with catalog adapters", () => {
     ).not.toThrow();
   });
 
-  it("accepts all nine real adapters and the Session handles they build", async () => {
+  it("accepts the boat.dev adapter with detached commands and no ports", async () => {
+    const adapter = createBoatAdapter(undefined, {});
+    const handle = await connectHandle(adapter, "bx_23456789", {
+      boatApiKey: "test-key",
+    });
+    expect(typeof handle.getPreviewUrl).toBe("undefined");
+    expect(() =>
+      validateProviderAdapterContract(adapter, handle),
+    ).not.toThrow();
+  });
+
+  it("accepts the nine real adapters with Preview URLs and their Session handles", async () => {
     const cases: RealAdapterCase[] = [
       await buildDaytonaCase(),
       await buildBlaxelCase(),

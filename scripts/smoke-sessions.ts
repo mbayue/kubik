@@ -54,6 +54,7 @@ async function main() {
         spritesToken: process.env.SPRITES_TOKEN,
         archilApiKey: process.env.ARCHIL_API_KEY,
         archilRegion: process.env.ARCHIL_REGION,
+        boatApiKey: process.env.BOAT_API_KEY,
       },
     }),
   );

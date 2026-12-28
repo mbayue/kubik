@@ -100,6 +100,7 @@ describe("Luxor registration", () => {
       "vercel",
       "sprites",
       "archil",
+      "boat",
       "docker",
     ]);
   });

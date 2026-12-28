@@ -532,6 +532,48 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     baselineBootMs: 1063,
     baselineExecMs: 235,
   }),
+  defineProvider({
+    id: "boat",
+    name: "boat.dev",
+    kind: "real",
+    capabilities: ["background"],
+    imageKind: "none",
+    sizeTable: {
+      default: {
+        vcpu: 4,
+        memoryGb: 8,
+        hourlyUsd: 0.036,
+        probedAt: "2026-12-28",
+      },
+      sizes: {
+        small: {
+          vcpu: 2,
+          memoryGb: 4,
+          hourlyUsd: 0.018,
+          probedAt: "2026-12-28",
+        },
+        medium: {
+          vcpu: 2,
+          memoryGb: 4,
+          hourlyUsd: 0.018,
+          probedAt: "2026-12-28",
+        },
+        large: {
+          vcpu: 4,
+          memoryGb: 8,
+          hourlyUsd: 0.036,
+          probedAt: "2026-12-28",
+        },
+      },
+    },
+    pricing: {
+      vcpuHourUsd: 0.0045,
+      gbHourUsd: 0.00225,
+      billingModel: "allocated",
+    },
+    baselineBootMs: 1983,
+    baselineExecMs: 1337,
+  }),
   DOCKER_PROVIDER_DESCRIPTOR,
 ];
 
@@ -851,6 +893,12 @@ export function isProviderConfiguredWithEnv(
     return Boolean(
       creds?.spritesToken?.trim() ||
       (!creds?.byokOnly && env.SPRITES_TOKEN?.trim()),
+    );
+  }
+  if (id === "boat") {
+    return Boolean(
+      creds?.boatApiKey?.trim() ||
+      (!creds?.byokOnly && env.BOAT_API_KEY?.trim()),
     );
   }
   if (id === "archil") {

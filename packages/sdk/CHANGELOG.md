@@ -4,6 +4,8 @@ All notable changes to `@kubik-dev/sdk` are documented in this file.
 
 ## Unreleased
 
+- **boat.dev Provider:** REST adapter at `@kubik-dev/sdk/providers/boat` with no optional dependency. Supports standalone Runs and Sessions with `BOAT_API_KEY`, and hosted BYOK with `X-Kubik-Boat-Key`. Includes native background commands, signed file transfers, TTL extension, and post-delete usage. No preview, Custom Image, or `xlarge` capability.
+
 ### Added
 
 - **Archil Provider:** New adapter at `@kubik-dev/sdk/providers/archil` on the optional `disk@^1.22.0` peer dependency (Node 22.19+ in Standalone mode). `disk` is a generic npm name owned by Archil that publishes its SDK, so pin the version. It supports all four Sandbox Sizes with a 1:1 vCPU and memory mapping, OCI Custom Images through `base_image`, detached Session Commands, native `renewTtl` and public Preview URLs exposed on the running sandbox (`expiresAt: null`; `signed` access fails with `422 preview_unsupported`). Sandboxes are created with `on_timeout: "delete"`, `idle_ttl_seconds: 0` and no `mounts`, and are deleted on every teardown path. `getUsageByRef` reads Archil's per-sandbox usage endpoint and returns its exact compute cost (`exact: true`). Standalone mode reads `ARCHIL_API_KEY` and `ARCHIL_REGION` together. Remote BYOK adds `archilApiKey` and `archilRegion` (both required together, because a key is bound to its region), sent as `X-Kubik-Archil-Key` and `X-Kubik-Archil-Region`. Archil sits after Fly.io Sprites and before Docker in the default routing chain. A Convex deployment lists `disk` in `convex.json` under `node.externalPackages`, the first Kubik Provider to need that setting.

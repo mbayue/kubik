@@ -108,6 +108,7 @@ function makeMockRegistry(
     vercel: makeAdapter("vercel"),
     sprites: makeAdapter("sprites"),
     archil: makeAdapter("archil"),
+    boat: makeAdapter("boat"),
   };
 
   return { adapters, createCalls, killCalls };
@@ -388,12 +389,13 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
   it("enters standalone mode when baseUrl/apiKey are omitted and still validates partial remote options", async () => {
     const standalone = createKubikClient({ env: {} });
     const providers = await standalone.providers();
-    expect(providers).toHaveLength(10);
+    expect(providers).toHaveLength(11);
     expect(providers.map((p) => p.providerId)).toContain("luxor");
     expect(providers.map((p) => p.providerId)).toContain("modal");
     expect(providers.map((p) => p.providerId)).toContain("vercel");
     expect(providers.map((p) => p.providerId)).toContain("sprites");
     expect(providers.map((p) => p.providerId)).toContain("archil");
+    expect(providers.map((p) => p.providerId)).toContain("boat");
     expect(providers.every((p) => p.status === "unconfigured")).toBe(true);
 
     const preview = await standalone.routePreview();
@@ -401,7 +403,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     expect(preview.reason).toBe("No configured providers available");
 
     const zeroArgs = createKubikClient();
-    expect(await zeroArgs.providers()).toHaveLength(10);
+    expect(await zeroArgs.providers()).toHaveLength(11);
 
     // Passing only baseUrl or only apiKey still routes through remote validation.
     expect(() =>
@@ -1837,7 +1839,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
 
     const standalone = createStandaloneClient({ env: {} });
     const list = await standalone.providers();
-    expect(list).toHaveLength(10);
+    expect(list).toHaveLength(11);
     expect(list.every((p) => p.status === "unconfigured")).toBe(true);
     expect(DEFAULT_REQUEST_TIMEOUT_MS).toBe(30_000);
     expect(DEFAULT_POLL_INTERVAL_MS).toBe(200);
@@ -3120,6 +3122,28 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("settles the exact cost from a provider whose usage only reads after teardown", async () => {
+    const handle = makeNoopSessionSandbox();
+    let killed = false;
+    handle.getUsageSummary = async () =>
+      killed ? { costUsd: 0.0042, exact: true } : null;
+    handle.kill = async () => {
+      killed = true;
+    };
+    const { adapters } = makeMockRegistry({
+      instabox: {
+        configured: true,
+        createSessionSandbox: async () => handle,
+      },
+    });
+    const kubik = createKubikClient({ adapters, pollIntervalMs: 1 });
+    const session = await kubik.sessions.create({ ttlSeconds: 300 });
+    const closed = await session.close();
+    expect(closed.costSettled).toBe(true);
+    expect(closed.settledCostUsd).toBe(0.0042);
+    expect(closed.costUsd).toBe(0.0042);
   });
 
   describe("Custom Image Sessions", () => {

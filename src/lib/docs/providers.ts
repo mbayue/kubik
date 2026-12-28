@@ -16,7 +16,7 @@ export function getProvidersDocPage(): DocPage {
         blocks: [
           {
             kind: "paragraph",
-            text: "Hosted Kubik offers Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites and Archil (kind real). Standalone clients and self-hosted Convex deployments can also enable Docker (kind local).",
+            text: "Hosted Kubik offers Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil and boat.dev (kind real). boat.dev is BYOK only on hosted Kubik: a caller must send X-Kubik-Boat-Key, and Kubik never reads a server-side boat.dev key. Standalone clients and self-hosted Convex deployments can also enable Docker (kind local).",
           },
           {
             kind: "table",
@@ -94,6 +94,13 @@ export function getProvidersDocPage(): DocPage {
                 "ports, pause, background",
               ],
               [
+                "boat",
+                "boat.dev REST API (fetch)",
+                "small to large",
+                "$0.018/hr (allocated, small machine)",
+                "background",
+              ],
+              [
                 "docker",
                 "Docker Engine API",
                 "small to xlarge",
@@ -108,7 +115,7 @@ export function getProvidersDocPage(): DocPage {
           },
           {
             kind: "paragraph",
-            text: "imageKind says how a Provider boots images. Daytona, Boxd, Modal, Fly.io Sprites, Archil and opt-in Docker have imageKind oci and can boot Custom Image Sessions from pinned public images. Blaxel, InstaBox, Luxor and Vercel Sandbox are provider-template: they use Provider-managed templates and are skipped for Custom Images. Blaxel cannot run a generic public image without a template built from its sandbox base image. Vercel Sandbox boots exclusively from Vercel Container Registry images (defaulting to the Ubuntu 26.04 universal image with Node 24, Python 3.14 and bash), not arbitrary public OCI registries. Modal pulls any public OCI reference with modal.images.fromRegistry and always runs containers as root (uid 0). Fly.io Sprites passes the reference as config.image_url for linux/amd64 and refuses a latest tag or an unpinned reference. Archil boots the reference as base_image on a linux/amd64 Firecracker microVM; a reference that cannot boot fails the create with a setup error and does not fail over. A Custom Image Session routes only to oci Providers, combined with any size filter, and returns 422 image_unsupported when none is available.",
+            text: "imageKind says how a Provider boots images. Daytona, Boxd, Modal, Fly.io Sprites, Archil and opt-in Docker have imageKind oci and can boot Custom Image Sessions from pinned public images. Blaxel, InstaBox, Luxor and Vercel Sandbox are provider-template: they use Provider-managed templates and are skipped for Custom Images. boat.dev has imageKind none: it boots only its own Ubuntu image and is skipped for Custom Images. Blaxel cannot run a generic public image without a template built from its sandbox base image. Vercel Sandbox boots exclusively from Vercel Container Registry images (defaulting to the Ubuntu 26.04 universal image with Node 24, Python 3.14 and bash), not arbitrary public OCI registries. Modal pulls any public OCI reference with modal.images.fromRegistry and always runs containers as root (uid 0). Fly.io Sprites passes the reference as config.image_url for linux/amd64 and refuses a latest tag or an unpinned reference. Archil boots the reference as base_image on a linux/amd64 Firecracker microVM; a reference that cannot boot fails the create with a setup error and does not fail over. A Custom Image Session routes only to oci Providers, combined with any size filter, and returns 422 image_unsupported when none is available.",
           },
           {
             kind: "paragraph",
@@ -125,6 +132,10 @@ export function getProvidersDocPage(): DocPage {
           {
             kind: "paragraph",
             text: 'Archil sandboxes are Firecracker microVMs that map 1:1 onto all four Sandbox Sizes (default entry and small 1/2 at $0.095/hr, medium 2/4 at $0.19/hr, large 4/8 at $0.38/hr, xlarge 8/16 at $0.76/hr). Billing is allocated ($0.055/vCPU-hr plus $0.020/GiB-hr, metered once per crossed UTC minute while the sandbox runs), so each listed price is the full-session cost at list rates; the root disk\'s storage is billed on top and cannot be attributed to one sandbox. Every sandbox is created with on_timeout: "delete" and idle_ttl_seconds: 0, so Archil itself removes a forgotten sandbox and its root disk when the TTL ends and a detached command is never paused for idling, and it is deleted on every teardown path. mounts is never sent, because a mounted disk outlives its sandbox and keeps billing. Commands run through Archil\'s SDK (the npm package disk) over its WebSocket process protocol; only the per-sandbox usage read uses plain fetch. Standalone mode loads the optional peer disk@^1.22.0, which needs Node 22.19+. Archil is the first Kubik Provider listed in convex.json ("node": { "externalPackages": ["disk"] }): Convex\'s bundler drops the named exports of the SDK\'s dynamic undici import when it splits chunks, and Convex only externalizes packages listed in the root package.json, so undici itself cannot be the entry.',
+          },
+          {
+            kind: "paragraph",
+            text: "boat.dev sandboxes are Linux VMs on bare metal with two machine sizes: small and medium map to the 2 vCPU / 4 GB machine at $0.018/hr, and the default entry and large map to the 4 vCPU / 8 GB machine at $0.036/hr. xlarge is not offered, so a request for it returns 422 size_unsupported. Billing is allocated per second while a sandbox runs, and a stopped sandbox bills nothing. The adapter calls the REST API with plain fetch, so Standalone mode needs no extra package on Node 20+, Bun or Convex. Every sandbox is created with noEnv: true, so the key owner's environment, tokens and in-sandbox API key never enter the VM, and with snapshots and monitoring off, a native TTL and an idempotency key, then deleted with a confirm header on every teardown path. Files and archives stage through a private guest directory and signed HTTPS URLs on box-node subdomains of boat.dev. Preview URLs are not offered: a preview request on a boat.dev Session returns 422 preview_unsupported. Hosted Kubik is BYOK only for boat.dev, so a caller must send X-Kubik-Boat-Key and Kubik never reads a server-side boat.dev key; standalone clients may use BOAT_API_KEY.",
           },
           {
             kind: "paragraph",
@@ -261,6 +272,11 @@ export function getProvidersDocPage(): DocPage {
                 "archil",
                 "Region the key was created in (aws-us-east-1, aws-us-west-2 or aws-eu-west-1); must be paired with X-Kubik-Archil-Key",
               ],
+              [
+                "X-Kubik-Boat-Key",
+                "boat",
+                "boat.dev API key. Required for hosted boat.dev Sessions.",
+              ],
             ],
           },
         ],
@@ -308,6 +324,10 @@ export function getProvidersDocPage(): DocPage {
                 label: "Archil",
                 text: "Uses Archil's SDK (the npm package disk@^1.22.0, an optional peer loaded only when Archil is routed to; Node 22.19+ in Standalone mode) with the key and its region passed explicitly on every client, so the SDK's ARCHIL_API_KEY and ARCHIL_REGION fallbacks and its process-wide default client are never used. A key is bound to the region it was created in, so both are required together and a partial pair is rejected instead of being completed from the operator environment. Every sandbox is created with on_timeout: \"delete\", idle_ttl_seconds: 0, a bounded max_ttl_seconds, a kubik- name prefix and no mounts, then deleted on every teardown path; any create failure also sweeps the sandbox's unique name, because a sandbox whose image fails to boot is not reaped promptly. Commands run through bash -c with the command passed in env, so no quoting layer can alter it, and a non-zero exit is classified from its exit code. Detached Session Commands use the shared file-backed guest scripts, since a detached process does not keep a sandbox awake. Files and archives move through the SDK's process stdio with a 10 minute bound and one retry when the process socket drops. renewTtl is native (POST .../timeout, capped at 36 hours after the sandbox's session started) and returns providerRenewed: false with a note when the plan's TTL cap refuses it. getUsageByRef reads the per-sandbox usage endpoint, which reports Archil's own USD cost for compute only (exact: true) and is read before the sandbox is deleted; it returns null when a Session never crossed a UTC minute boundary and so accrued nothing. Per-request BYOK requires X-Kubik-Archil-Key and X-Kubik-Archil-Region together.",
               },
+              {
+                label: "boat.dev",
+                text: "Calls the boat.dev REST API with plain fetch pinned to https://boat.dev/api/v1, so there is no Provider SDK or optional peer package and nothing is added to externalPackages; the same adapter runs on Node 20+, Bun and in Convex Node actions. Hosted Kubik is BYOK only: the caller's X-Kubik-Boat-Key is used and any server-side BOAT_API_KEY is ignored, while Standalone clients may use BOAT_API_KEY. Every sandbox is created with noEnv: true, snapshots: false, monitoring: false, a kubik-<uuid> name, a kubik label and an Idempotency-Key, so a retried create never makes a second billed sandbox and the key owner's environment never enters the VM. Commands run as env -u ASCII_TOKEN -- bash -c, and foreground exec is a detached command under a guest timeout, so the in-sandbox hosting token is never visible to user code. Files and archives stage through an owner-only mktemp directory and signed HTTPS URLs on box-node subdomains of boat.dev that never receive the bearer key. A failed create is recovered by replaying the POST with the same idempotency key and then listing by name and label, and the delete always sends X-Ascii-Confirm-Delete with the exact target ID. getUsageByRef reports boat.dev's post-delete meter as exact and returns null until the sandbox is gone.",
+              },
             ],
           },
         ],
@@ -318,7 +338,7 @@ export function getProvidersDocPage(): DocPage {
         blocks: [
           {
             kind: "paragraph",
-            text: "The Kubik HTTP API sends Cache-Control: no-store on 200 preview responses.",
+            text: "The Kubik HTTP API sends Cache-Control: no-store on 200 preview responses. boat.dev Sessions do not support Preview URLs.",
           },
           {
             kind: "bullets",
@@ -358,6 +378,10 @@ export function getProvidersDocPage(): DocPage {
               {
                 label: "Archil",
                 text: "Preview URLs are public HTTPS links (*.archil.app) exposed on demand on the running sandbox, without recreating it, and returned with expiresAt: null. Archil's private access takes a port token in the X-Archil-Token header, which a browser cannot send when opening a URL, so explicit signed access returns 422 preview_unsupported.",
+              },
+              {
+                label: "boat.dev",
+                text: "Preview URLs are not offered. Any preview request on a boat.dev Session returns 422 preview_unsupported, because boat.dev's hosted port URLs did not pass the live reachability probe.",
               },
               {
                 label: "Docker",

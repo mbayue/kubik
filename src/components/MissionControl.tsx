@@ -74,6 +74,8 @@ import {
 import { useCopyFeedback } from "@/lib/useCopyFeedback";
 import { useIdLookup } from "@/lib/useIdLookup";
 import { useStableQuery } from "@/lib/useStableQuery";
+import type { ProviderId } from "../../packages/sdk/src/providers/adapter";
+import { PROVIDER_CATALOG_BY_ID } from "../../packages/sdk/src/providers/catalog";
 import { KillButton } from "./KillButton";
 import { LogPane } from "./LogPane";
 import { ProviderFleetStrip } from "./ProviderFleetStrip";
@@ -163,6 +165,17 @@ function PreviewUrlResult({ preview }: { preview: SessionPreview }) {
         </p>
       )}
     </div>
+  );
+}
+
+/** Only Providers that expose guest ports can hand out preview URLs. */
+function providerOffersPreviews(
+  providerId: ProviderId,
+): providerId is ByokProviderId {
+  return (
+    providerId !== "docker" &&
+    (PROVIDER_CATALOG_BY_ID.get(providerId)?.capabilities.includes("ports") ??
+      false)
   );
 }
 
@@ -1563,7 +1576,9 @@ export function MissionControl({
                     sessionDetail.session.isOwner &&
                     sessionDetail.session.status === "ready" &&
                     sessionDetail.session.selectedProvider &&
-                    sessionDetail.session.selectedProvider !== "docker" && (
+                    providerOffersPreviews(
+                      sessionDetail.session.selectedProvider,
+                    ) && (
                       <SessionPreviewControl
                         key={activeSessionId}
                         sessionId={activeSessionId}

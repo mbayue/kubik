@@ -13,6 +13,7 @@ describe("BYOK_FIELDS", () => {
       "archilRegion",
       "blaxelApiKey",
       "blaxelWorkspace",
+      "boatApiKey",
       "boxdApiKey",
       "boxdRegion",
       "daytonaApiKey",

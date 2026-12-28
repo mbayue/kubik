@@ -976,7 +976,7 @@ describe("Ticket 03: Routing Policy, Failover, Cooldown, and Route Preview", () 
     const ownerSecret = "modal-routing-owner-secret-17";
 
     const policy = await t.query(api.routing.getRoutingPolicy, { ownerSecret });
-    expect(policy.chain.at(-1)).toBe("archil");
+    expect(policy.chain.at(-1)).toBe("boat");
     const preview = await t.query(api.routing.getRoutePreview, { ownerSecret });
     expect(preview.providerId).toBe("boxd");
     expect(preview.candidates.map((c) => c.providerId)).toEqual([

@@ -378,20 +378,28 @@ export function createStandaloneSessionsNamespace(
       let settledCostUsd = stored.info.settledCostUsd;
       let costSettled = stored.info.costSettled;
       let costUsd = stored.info.costUsd;
+      // Set once a close reads an exact provider usage summary.
+      let usageExact = false;
+
+      /** Reads the provider's settled usage, preferring its exact cost. */
+      const readUsage = async (target: SessionSandboxHandle): Promise<void> => {
+        try {
+          const summary = await target.getUsageSummary?.();
+          if (summary && summary.costUsd !== null) {
+            settledCostUsd = summary.costUsd;
+            costUsd = summary.costUsd;
+            costSettled = true;
+            usageExact = true;
+          }
+        } catch {
+          // Fall back to the elapsed-time estimate when the usage read fails.
+        }
+      };
 
       if (providerId && sandbox) {
         const adapter = state.adapters[providerId];
-        if (targetStatus === "closed" && sandbox.getUsageSummary) {
-          try {
-            const summary = await sandbox.getUsageSummary();
-            if (summary && summary.costUsd !== null) {
-              settledCostUsd = summary.costUsd;
-              costUsd = summary.costUsd;
-              costSettled = true;
-            }
-          } catch {
-            // Fall back to elapsed-time estimate when provider usage endpoint fails.
-          }
+        if (targetStatus === "closed") {
+          await readUsage(sandbox);
         }
         if (!costSettled) {
           const activeMs = Math.max(
@@ -417,6 +425,12 @@ export function createStandaloneSessionsNamespace(
         }
 
         await sandbox.kill().catch(() => {});
+        // Some providers settle their meter only once the sandbox is torn
+        // down (boat.dev reports running: true until the delete lands), so
+        // the read above can return nothing; re-read after the kill.
+        if (targetStatus === "closed" && !usageExact) {
+          await readUsage(sandbox);
+        }
         await sandbox.dispose?.().catch(() => {});
         state.adjustLeases(providerId, -1);
       }

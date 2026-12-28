@@ -959,6 +959,7 @@ describe("repoGuardrails", () => {
       ],
       sprites: [`fm2_${"A".repeat(20)}`],
       archil: ["key-AbCd1234EfGh5678IjKl9012MnOp"],
+      boat: ["boat_AbCd1234EfGh5678IjKl9012MnOp3456QrStUvWx"],
     };
     const credentialHeaders: Record<string, readonly string[]> = {
       modal: ["x-kubik-modal-token-id", "x-kubik-modal-token-secret"],
@@ -969,6 +970,7 @@ describe("repoGuardrails", () => {
       ],
       sprites: ["x-kubik-sprites-key"],
       archil: ["x-kubik-archil-key"],
+      boat: ["x-kubik-boat-key"],
     };
 
     for (const { id } of CLOUD_PROVIDERS) {
@@ -1007,6 +1009,12 @@ describe("repoGuardrails", () => {
         `${id} preview host`,
       ).toBe("https://8787-[REDACTED].daytonaproxy01.net/?_token=[REDACTED]");
     }
+
+    // `boat_` and `box_` also prefix ordinary identifiers, so only a
+    // credential-length body is scrubbed.
+    expect(
+      redactSensitiveText("boat_registration_number box_office_total"),
+    ).toBe("boat_registration_number box_office_total");
 
     const previewAndSchemes = [
       "https://p.example/app?bl_preview_token=preview_secret_1&x=1",

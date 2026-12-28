@@ -961,6 +961,51 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it("routes Console Boat Runs with the caller key while keeping Boat unconfigured for shared Runs", async () => {
+    const onCreateCreds = vi.fn();
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        mockOptions: {
+          boat: {
+            configured: (creds) => Boolean(creds?.boatApiKey),
+            onCreateCreds,
+          },
+        },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const args = {
+      command: "printf hello",
+      runtime: "bash",
+      providerId: "boat",
+      ownerSecret: "boat-run-byok-owner",
+    } as const;
+    const runId = await t.action(api.byok.executeRunWithByok, {
+      ...args,
+      credentials: { boatApiKey: " caller-boat-key " },
+    });
+    const detail = await t.query(api.runs.getRunDetail, {
+      runId,
+      ownerSecret: args.ownerSecret,
+    });
+    expect(detail?.run).toMatchObject({
+      selectedProvider: "boat",
+      status: "succeeded",
+    });
+    expect(onCreateCreds).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        boatApiKey: "caller-boat-key",
+        byokOnly: true,
+      }),
+    );
+    expect(JSON.stringify(detail)).not.toContain("caller-boat-key");
+    const providers = await t.query(api.providers.listProviders, {});
+    expect(
+      providers.find((provider) => provider.providerId === "boat")?.status,
+    ).toBe("unconfigured");
+  });
+
   it("treats Archil as a real Provider and requires the key and region for BYOK Runs", async () => {
     const onCreateCreds = vi.fn();
     setProviderRegistryForTests(
