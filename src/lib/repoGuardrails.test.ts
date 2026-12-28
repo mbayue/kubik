@@ -11,6 +11,21 @@ import {
   DEFAULT_WAIT_TIMEOUT_MS,
   PROVIDER_CATALOG,
 } from "../../packages/sdk/src/index";
+import {
+  isSensitiveKey,
+  redactDeep,
+  redactSensitiveText,
+} from "../../packages/sdk/src/redaction";
+import {
+  buildByokHeaders,
+  BYOK_CORS_ALLOW_HEADERS,
+  collectByokSecretValues,
+  extractByokFromEnv,
+  extractByokHeaders,
+  getProviderByokHeaderNames,
+  getProviderByokSpec,
+  PROVIDER_BYOK_SPECS,
+} from "../../packages/sdk/src/byok";
 import { REMOTE_BYOK_ENV_VARS } from "../../packages/mcp/src/config";
 import {
   CHARACTER_LIMIT as MCP_CHARACTER_LIMIT,
@@ -641,104 +656,85 @@ describe("repoGuardrails", () => {
     }
   });
 
-  it("keeps every cloud Provider's real BYOK headers in Convex HTTP, the MCP package and the MCP Worker", () => {
+  it("derives every cloud Provider's BYOK contract from @kubik-dev/sdk/byok on every surface", () => {
     expect(CLOUD_PROVIDERS.length).toBeGreaterThan(0);
+    expect(PROVIDER_BYOK_SPECS.map((spec) => spec.providerId).sort()).toEqual(
+      CLOUD_PROVIDERS.map((provider) => provider.id).sort(),
+    );
+    const corsHeaders = BYOK_CORS_ALLOW_HEADERS.split(", ");
 
-    /**
-     * The BYOK header contract one Provider exposes over HTTP. Single-key
-     * Providers accept `x-kubik-<id>-key`; modal authenticates with a
-     * two-header token pair plus an optional, non-secret environment header;
-     * vercel authenticates with a token plus required team and project IDs;
-     * sprites takes one Fly.io Sprites organization token under `spritesToken`.
-     */
-    const byokHeaderContract = (
-      id: string,
-    ): Array<{ field: string; header: string; secret: boolean }> =>
-      id === "modal"
-        ? [
-            {
-              field: "modalTokenId",
-              header: "x-kubik-modal-token-id",
-              secret: true,
-            },
-            {
-              field: "modalTokenSecret",
-              header: "x-kubik-modal-token-secret",
-              secret: true,
-            },
-            {
-              field: "modalEnvironment",
-              header: "x-kubik-modal-environment",
-              secret: false,
-            },
-          ]
-        : id === "vercel"
-          ? [
-              {
-                field: "vercelToken",
-                header: "x-kubik-vercel-token",
-                secret: true,
-              },
-              {
-                field: "vercelTeamId",
-                header: "x-kubik-vercel-team-id",
-                secret: false,
-              },
-              {
-                field: "vercelProjectId",
-                header: "x-kubik-vercel-project-id",
-                secret: false,
-              },
-            ]
-          : id === "sprites"
-            ? [
-                {
-                  field: "spritesToken",
-                  header: "x-kubik-sprites-key",
-                  secret: true,
-                },
-              ]
-            : [
-                {
-                  field: `${id}ApiKey`,
-                  header: `x-kubik-${id}-key`,
-                  secret: true,
-                },
-              ];
-
-    const httpSource = readRepoFile("convex/http.ts");
-    const headerMapSources = [
-      "packages/mcp/src/http.ts",
-      "workers/mcp/src/handler.ts",
-    ].map((relPath) => {
-      const map = /const BYOK_HEADER_MAP\b[\s\S]*?=\s*\[([\s\S]*?)\];/.exec(
-        readRepoFile(relPath),
-      )?.[1];
-      expect(map, `${relPath} must define BYOK_HEADER_MAP`).toBeDefined();
-      return { relPath, map: map ?? "" };
-    });
     for (const { id } of CLOUD_PROVIDERS) {
-      for (const { field, header, secret } of byokHeaderContract(id)) {
-        expect(
-          httpSource,
-          `convex/http.ts must read the "${header}" request header for Provider ${id}`,
-        ).toContain(`"${header}"`);
-        for (const { relPath, map } of headerMapSources) {
-          const entry = new RegExp(
-            `\\[\\s*"${field}"\\s*,\\s*"${header}"\\s*,\\s*${secret}\\s*\\]`,
-            "i",
-          );
-          expect(
-            entry.test(map),
-            `${relPath} BYOK_HEADER_MAP must map ${field} to ${header} as a ${secret ? "secret" : "non-secret"} header`,
-          ).toBe(true);
-        }
+      const fields = getProviderByokSpec(id)?.fields ?? [];
+      const creds = Object.fromEntries(
+        fields.map((field) => [field.key, `${field.key}-value`]),
+      );
+      const headers = buildByokHeaders(creds);
+      expect(Object.keys(headers), `${id} headers`).toEqual(
+        getProviderByokHeaderNames(id),
+      );
+      for (const header of Object.keys(headers)) {
+        expect(header, `${id} header convention`).toMatch(
+          new RegExp(`^X-Kubik-${id}-`, "i"),
+        );
+        expect(corsHeaders, `${id} CORS`).toContain(header);
       }
+      expect(
+        extractByokHeaders((name) => headers[name]),
+        `${id} header round trip`,
+      ).toEqual({
+        credentials: creds,
+        configuredProviders: [id],
+        hasAnyHeader: true,
+      });
+      const env = Object.fromEntries(
+        fields.map((field) => [field.remoteEnv, `${field.key}-value`]),
+      );
+      expect(extractByokFromEnv(env, "remote"), `${id} env`).toEqual({
+        credentials: creds,
+        configuredProviders: [id],
+      });
+      expect(
+        collectByokSecretValues(creds).length,
+        `${id} must flag a secret field`,
+      ).toBeGreaterThan(0);
+    }
+
+    const surfaces: ReadonlyArray<readonly [string, readonly string[]]> = [
+      ["packages/sdk/src/sessions.ts", ["buildByokHeaders"]],
+      ["convex/http.ts", ["BYOK_CORS_ALLOW_HEADERS", "extractByokHeaders"]],
+      ["convex/validators.ts", ["validateByokCredentials"]],
+      ["convex/byok.ts", ["normalizeByokCredentials"]],
+      ["convex/sessionRunner.ts", ["normalizeByokCredentials"]],
+      ["convex/providers/sentry.ts", ["collectByokSecretValues"]],
+      ["packages/mcp/src/http.ts", ["extractByokHeaders"]],
+      ["packages/mcp/src/config.ts", ["extractByokFromEnv"]],
+      ["packages/cli/src/config.ts", ["extractByokFromEnv"]],
+      [
+        "workers/mcp/src/handler.ts",
+        ["BYOK_CORS_ALLOW_HEADERS", "extractByokHeaders"],
+      ],
+      ["scripts/generate-agent-docs.ts", ["getProviderByokHeaderNames"]],
+      ["src/lib/byok.ts", ["PROVIDER_BYOK_SPECS"]],
+      ["src/lib/sentry.ts", ["collectByokSecretValues"]],
+    ];
+    for (const [relPath, bindings] of surfaces) {
+      const source = readRepoFile(relPath);
+      expect(source, `${relPath} must import the shared BYOK module`).toMatch(
+        /from "(?:@kubik-dev\/sdk\/byok|\.\/byok\.js|\.\.\/packages\/sdk\/src\/byok\.ts)"/,
+      );
+      for (const binding of bindings) {
+        expect(source, `${relPath} must use ${binding}`).toContain(binding);
+      }
+      // A quoted header name means a second, hand-kept copy of the table.
+      expect(source, `${relPath} must not spell out BYOK headers`).not.toMatch(
+        /["'`]x-kubik-[a-z-]+["'`]/i,
+      );
     }
   });
 
   it("never accepts Docker daemon headers over HTTP", () => {
     for (const file of [
+      "packages/sdk/src/byok.ts",
       "convex/http.ts",
       "packages/mcp/src/http.ts",
       "workers/mcp/src/handler.ts",
@@ -748,50 +744,331 @@ describe("repoGuardrails", () => {
     expect(byokHeaderNames().join(",")).not.toMatch(/x-kubik-docker/i);
   });
 
-  it("keeps the key-prefix redaction regex identical across Convex, Sentry, MCP and CLI redaction", () => {
-    const keyPrefixLiteral = /\/\(\?<!\[A-Za-z0-9\]\)\(\?:.*?\/[dgimsuvy]*/;
-    const extracted = [
+  it("routes every redaction surface through @kubik-dev/sdk/redaction with zero hand-copied patterns", () => {
+    const sharedModule = "packages/sdk/src/redaction.ts";
+    const thinCallers = [
       "convex/http.ts",
       "convex/providers/sentry.ts",
       "src/lib/sentry.ts",
-      "packages/mcp/src/redact.ts",
-      "packages/cli/src/redact.ts",
       "packages/sdk/src/providers/adapter.ts",
       "packages/sdk/src/providers/streamRedactor.ts",
-    ].map((relPath) => {
-      const literal = keyPrefixLiteral.exec(readRepoFile(relPath))?.[0];
-      expect(
-        literal,
-        `${relPath} must define the key-prefix redaction regex`,
-      ).toBeDefined();
-      return { relPath, literal };
-    });
-    const [reference, ...rest] = extracted;
-    expect(reference.literal).toBeDefined();
-    for (const { relPath, literal } of rest) {
-      expect(
-        literal,
-        `${relPath} key-prefix redaction regex must match ${reference.relPath}`,
-      ).toBe(reference.literal);
+      "packages/mcp/src/redact.ts",
+      "packages/cli/src/redact.ts",
+    ];
+    const sharedModuleSources = new Set([
+      "@kubik-dev/sdk/redaction",
+      "../redaction.js",
+    ]);
+    const sharedExports = new Set([
+      "createStreamRedactor",
+      "DEFAULT_STREAM_REDACTOR_MAX_HOLDBACK_BYTES",
+      "isSensitiveKey",
+      "redactDeep",
+      "redactSensitiveText",
+      "redactStreamText",
+      "stripAnsiSequences",
+      "StreamRedactor",
+      "StreamRedactorOptions",
+    ]);
+    const handCopiedPatternName =
+      /^(?:KEY_PREFIX|SENSITIVE_FIELD|SENSITIVE_PARAM|SENSITIVE_KEY|PREVIEW_TOKEN_HEADER|PREVIEW_TOKEN_PARAM|PREVIEW_HOST|VERCEL_CREDENTIAL_HEADER|SPRITES_CREDENTIAL_HEADER|BEARER|FLY_TOKEN)_PATTERN$/;
+    /**
+     * One marker per rule family, each pinning a fragment only that rule uses.
+     * `Bearer\s+` alone is not a marker because it is also the request auth
+     * parser in convex/http.ts.
+     */
+    const handCopiedPatternSources = [
+      /kbk\|dtn\|bl\|ibk\|bxd/,
+      /Bearer\\s\+\[A-Za-z0-9\._~\+\/=-\]/,
+      /FlyV1\\s\+/,
+      /x-\[a-z0-9-\]\*-preview-token/,
+      /x-api-key\|api\[-_\]\?key/,
+      /set-cookie\|cookie\)\\s\*/,
+      /bl_preview_token\|_modal_connect_token\|_token/,
+      /daytonaproxy\\d\+\\\.net/,
+      /"\(\?:spritesToken\|/,
+      /\|ownerSecret\)=/,
+      /--user\(\?:\\s\+\|=\)/,
+      /\[\^\/\\s:@'"\]\+:\)\(\[\^@\\s\/'"\]\+\)\(@\)/,
+    ];
+    const isHandCopied = (source: string): boolean =>
+      handCopiedPatternSources.some((marker) => marker.test(source));
+    // The detector is proven against the literal sources the seven callers
+    // used to carry, so it can never pass by matching nothing.
+    for (const retired of [
+      "(?<![A-Za-z0-9])(?:(?:kbk|dtn|bl|ibk|bxd)_(?!preview_token\\b)[A-Za-z0-9._-]{3,})",
+      "Bearer\\s+[A-Za-z0-9._~+/=-]{4,}",
+      "FlyV1\\s+\\S+",
+      "((?:x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id)\\s*[:=]\\s*)([^\\s,;\"'}]+)",
+      "((?:x-api-key|api[-_]?key|x-auth-token)\\s*:\\s*)([^\\s]+)",
+      "((?:set-cookie|cookie)\\s*:\\s*)([^'\"\\r\\n}]+)",
+      "((?:bl_preview_token|_modal_connect_token|_token)=)([^&#\\s\"']+)",
+      "(\\b\\d+-)[A-Za-z0-9_-]{8,}(\\.(?:daytonaproxy\\d+\\.net)\\b)",
+      '("(?:spritesToken|daytonaApiKey|apiKey)"\\s*:\\s*")((?:\\\\.|[^"\\\\])*)(")',
+      "((?:api[-_]?key|token|secret|authorization|ownerSecret)=)([^&\\s\"']+)",
+      "((?:-u(?:\\s+|=)?|--user(?:\\s+|=))['\"]?[A-Za-z0-9._][^:\\s'\"]*:)([^\\s'\"]+)",
+      "(https?:\\/\\/[^/\\s:@'\"]+:)([^@\\s/'\"]+)(@)",
+    ]) {
+      expect(isHandCopied(retired), `detector must flag ${retired}`).toBe(true);
     }
+    // The key-prefix alternation only exists once the tables are joined at
+    // runtime, so no source file may spell it out in a regex or a string.
+    const keyPrefixAlternation = "kbk|dtn|bl|ibk|bxd";
+
+    for (const relPath of thinCallers) {
+      const sourceFile = ts.createSourceFile(
+        relPath,
+        readRepoFile(relPath),
+        ts.ScriptTarget.Latest,
+        true,
+        relPath.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+      );
+      const sharedBindings: string[] = [];
+      const regexSources: string[] = [];
+      const declaredNames: string[] = [];
+      const collectNamed = (names: ts.NamedImports | ts.NamedExports) => {
+        for (const element of names.elements) {
+          sharedBindings.push(element.name.text);
+        }
+      };
+      const visit = (node: ts.Node) => {
+        if (
+          ts.isImportDeclaration(node) &&
+          node.moduleSpecifier !== undefined &&
+          ts.isStringLiteral(node.moduleSpecifier) &&
+          sharedModuleSources.has(node.moduleSpecifier.text)
+        ) {
+          const bindings = node.importClause?.namedBindings;
+          if (bindings && ts.isNamedImports(bindings)) {
+            collectNamed(bindings);
+          }
+        }
+        if (
+          ts.isExportDeclaration(node) &&
+          node.moduleSpecifier !== undefined &&
+          ts.isStringLiteral(node.moduleSpecifier) &&
+          sharedModuleSources.has(node.moduleSpecifier.text)
+        ) {
+          const clause = node.exportClause;
+          if (clause && ts.isNamedExports(clause)) {
+            collectNamed(clause);
+          }
+        }
+        if (ts.isRegularExpressionLiteral(node)) {
+          regexSources.push(node.text);
+        }
+        if (
+          ts.isNewExpression(node) &&
+          node.expression.getText(sourceFile) === "RegExp" &&
+          node.arguments?.[0] &&
+          ts.isStringLiteral(node.arguments[0])
+        ) {
+          regexSources.push(node.arguments[0].text.replace(/\\\\/g, "\\"));
+        }
+        if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+          declaredNames.push(node.name.text);
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(sourceFile);
+
+      expect(
+        sharedBindings.length,
+        `${relPath} must import named redaction bindings from @kubik-dev/sdk/redaction`,
+      ).toBeGreaterThan(0);
+      for (const binding of sharedBindings) {
+        expect(
+          sharedExports.has(binding),
+          `${relPath} imports unknown redaction binding ${binding}`,
+        ).toBe(true);
+      }
+      expect(
+        declaredNames.filter((name) => handCopiedPatternName.test(name)),
+        `${relPath} must not declare a local copy of a shared redaction pattern`,
+      ).toEqual([]);
+      expect(
+        regexSources.filter(isHandCopied),
+        `${relPath} must not inline a shared redaction regex`,
+      ).toEqual([]);
+    }
+
+    const runtimeSources = [
+      ...collectSourceFiles("src"),
+      ...collectSourceFiles("convex"),
+      ...collectSourceFiles("packages/sdk/src"),
+      ...collectSourceFiles("packages/mcp/src"),
+      ...collectSourceFiles("packages/cli/src"),
+      ...collectSourceFiles("workers/api-proxy/src"),
+      ...collectSourceFiles("workers/mcp/src"),
+    ];
+    const toPosix = (relPath: string): string =>
+      relPath.split(path.sep).join("/");
+    expect(runtimeSources.map(toPosix)).toContain(sharedModule);
+    for (const relPath of runtimeSources) {
+      expect(
+        readRepoFile(relPath),
+        `${toPosix(relPath)} must not hand-copy the key-prefix alternation`,
+      ).not.toContain(keyPrefixAlternation);
+    }
+    for (const prefix of [
+      '"kbk"',
+      '"dtn"',
+      '"bl"',
+      '"ibk"',
+      '"bxd"',
+      '"lx"',
+      '"tk"',
+      '"ak"',
+      '"as"',
+      '"vcp"',
+      '"vci"',
+      '"vca"',
+      '"vcr"',
+      '"vck"',
+      '"fm2"',
+    ]) {
+      expect(
+        readRepoFile(sharedModule),
+        `${sharedModule} lists ${prefix}`,
+      ).toContain(prefix);
+    }
+
+    const sdkPackage = JSON.parse(
+      readRepoFile("packages/sdk/package.json"),
+    ) as { exports: Record<string, { types?: string; default?: string }> };
+    expect(sdkPackage.exports["./redaction"]).toEqual({
+      types: "./dist/redaction.d.ts",
+      default: "./dist/redaction.js",
+    });
   });
 
-  it("keeps the full string redaction chain identical between convex/providers/sentry.ts and src/lib/sentry.ts", () => {
-    const extractChain = (relPath: string): string => {
-      const src = readRepoFile(relPath).replace(/\r\n/g, "\n");
-      const match =
-        /scrubbed = scrubbed\.replace\(\n\s*\/Bearer[\s\S]*?\n\s*return scrubbed;/.exec(
-          src,
-        );
-      expect(
-        match,
-        `${relPath} must contain the shared scrubbed.replace chain`,
-      ).not.toBeNull();
-      return match![0];
+  it("redacts every cloud Provider's keys, headers and fields through the shared module", () => {
+    const providerKeys: Record<string, readonly string[]> = {
+      daytona: ["dtn_abc123def456"],
+      blaxel: ["bl_workspace_abcdef123456"],
+      instabox: ["ibk_9b8c7d6e5f4a"],
+      boxd: ["bxd_1122334455aabb"],
+      luxor: ["lx_abcdefghij0123456789"],
+      modal: ["ak-0123456789abcdef", "as-fedcba9876543210"],
+      vercel: [
+        "vcp_abcdefghij0123456789",
+        "vci_abcdefghij0123456789",
+        "vca_0123456789abcdefghij",
+        "vcr_0123456789abcdefghij",
+        "vck_0123456789abcdefghij",
+      ],
+      sprites: [`fm2_${"A".repeat(20)}`],
     };
-    expect(extractChain("src/lib/sentry.ts")).toBe(
-      extractChain("convex/providers/sentry.ts"),
+    const credentialHeaders: Record<string, readonly string[]> = {
+      modal: ["x-kubik-modal-token-id", "x-kubik-modal-token-secret"],
+      vercel: [
+        "x-kubik-vercel-token",
+        "x-kubik-vercel-team-id",
+        "x-kubik-vercel-project-id",
+      ],
+      sprites: ["x-kubik-sprites-key"],
+    };
+
+    for (const { id } of CLOUD_PROVIDERS) {
+      const keys = providerKeys[id];
+      expect(keys, `missing key fixture for Provider ${id}`).toBeDefined();
+      for (const key of keys ?? []) {
+        const scrubbed = redactSensitiveText(
+          `Provider ${id} rejected ${key} today`,
+        );
+        expect(scrubbed, `${id} key ${key}`).not.toContain(key);
+        expect(scrubbed, `${id} key ${key}`).toContain("[REDACTED]");
+      }
+      for (const { key: field } of getProviderByokSpec(id)?.fields ?? []) {
+        expect(
+          redactSensitiveText(`{"${field}":"plain-${id}-value-123456"}`),
+          `${id} field ${field}`,
+        ).toBe(`{"${field}":"[REDACTED]"}`);
+        expect(
+          redactDeep({ [field]: `plain-${id}-value`, safe: "visible" }),
+          `${id} deep field ${field}`,
+        ).toEqual({ [field]: "[REDACTED]", safe: "visible" });
+      }
+      for (const header of credentialHeaders[id] ?? []) {
+        expect(
+          redactSensitiveText(`${header}: plain-${id}-header`),
+          `${id} header ${header}`,
+        ).toBe(`${header}: [REDACTED]`);
+      }
+      expect(
+        redactSensitiveText(`x-${id}-preview-token: header-secret-${id}`),
+      ).toBe(`x-${id}-preview-token: [REDACTED]`);
+      expect(
+        redactSensitiveText(
+          `https://8787-${id}previewlabel.daytonaproxy01.net/?_token=tok_${id}_123456`,
+        ),
+        `${id} preview host`,
+      ).toBe("https://8787-[REDACTED].daytonaproxy01.net/?_token=[REDACTED]");
+    }
+
+    const previewAndSchemes = [
+      "https://p.example/app?bl_preview_token=preview_secret_1&x=1",
+      "x-blaxel-preview-token: header_secret_3",
+      "Authorization: Bearer abc.def.ghi-123",
+      "short Bearer ab",
+      "FlyV1 opaque-macaroon",
+      "x-kubik-sprites-key=plain-query",
+      "https://8787-instaboxsecretvalue.instabox.tech/x",
+      "-u alice:opaque-basic-05",
+      "https://carol:opaque-url-07@api.example.com:8443/v1/items",
+      "curl -H 'x-api-key: opaque-header-secret-01'",
+      "-H 'Cookie: sid=session_opaque_10; theme=secret_cookie_14'",
+      '{"x-api-key":"opaque-json-key-12","set-cookie":"json_set_cookie_16"}',
+    ].join(" ");
+    const scrubbedPreview = redactSensitiveText(previewAndSchemes);
+    for (const secret of [
+      "preview_secret_1",
+      "header_secret_3",
+      "abc.def.ghi-123",
+      "Bearer ab",
+      "opaque-macaroon",
+      "plain-query",
+      "instaboxsecretvalue",
+      "opaque-basic-05",
+      "opaque-url-07",
+      "opaque-header-secret-01",
+      "session_opaque_10",
+      "secret_cookie_14",
+      "opaque-json-key-12",
+      "json_set_cookie_16",
+    ]) {
+      expect(scrubbedPreview).not.toContain(secret);
+    }
+    expect(scrubbedPreview).toContain("bl_preview_token=[REDACTED]");
+    expect(scrubbedPreview).toContain("Bearer [REDACTED]");
+    expect(scrubbedPreview).toContain("FlyV1 [REDACTED]");
+    expect(scrubbedPreview).toContain(
+      "https://carol:[REDACTED]@api.example.com:8443",
     );
+
+    // Sentry scrubs any property whose name merely looks secret-bearing, while
+    // API output keeps flags and name lists such as `isByok` readable.
+    for (const key of [
+      "password",
+      "cookie",
+      "sprites-key",
+      "sprites-token",
+      "credentials",
+      "byok",
+    ]) {
+      expect(isSensitiveKey(key), `isSensitiveKey(${key})`).toBe(true);
+    }
+    expect(isSensitiveKey("providerId")).toBe(false);
+    expect(redactDeep({ isByok: true, secretNames: ["DB_PASSWORD"] })).toEqual({
+      isByok: true,
+      secretNames: ["DB_PASSWORD"],
+    });
+
+    const worker = readRepoFile("workers/mcp/src/handler.ts");
+    expect(worker).toMatch(
+      /import\s*\{[^}]*\bredactSensitiveText\b[^}]*\}\s*from\s*"@kubik-dev\/mcp\/server"/,
+    );
+    expect(worker).toContain("redactSensitiveText(");
   });
   it("never passes env or secrets into ctx.scheduler.runAfter for pollSessionCommand", () => {
     const runnerSrc = readRepoFile("convex/sessionRunner.ts");
@@ -817,43 +1094,6 @@ describe("repoGuardrails", () => {
         "pollSessionCommand scheduled args must not contain secrets",
       ).not.toMatch(/\bsecrets\b/);
     }
-  });
-
-  it("keeps Preview token redaction patterns in every telemetry and HTTP helper", () => {
-    const sources = [
-      "convex/providers/sentry.ts",
-      "convex/http.ts",
-      "src/lib/sentry.ts",
-      "packages/mcp/src/redact.ts",
-      "packages/cli/src/redact.ts",
-      "packages/sdk/src/providers/adapter.ts",
-      "packages/sdk/src/providers/streamRedactor.ts",
-    ];
-    const requiredPatterns = [
-      String.raw`/((?:bl_preview_token|_modal_connect_token|_token)=)([^&#\s"']+)/gi`,
-      String.raw`/((?:x-[a-z0-9-]*-preview-token|x-kubik-modal-token-id|x-kubik-modal-token-secret)\s*[:=]\s*)([^\s,;"'}]+)/gi`,
-      String.raw`/((?:x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id)\s*[:=]\s*)([^\s,;"'}]+)/gi`,
-      // Fly.io Sprites: the single BYOK header, the `FlyV1` scheme and the
-      // length-guarded `fm2_` macaroon prefix.
-      String.raw`/((?:x-kubik-sprites-key)\s*[:=]\s*)([^\s,;"'}]+)/gi`,
-      String.raw`/FlyV1\s+\S+/gi`,
-      String.raw`fm2_[A-Za-z0-9+\u002f=_-]{20,}`,
-      String.raw`/(\b\d+-)[A-Za-z0-9_-]{8,}(\.(?:daytonaproxy\d+\.net|instabox\.tech)\b)/gi`,
-      "x-kubik-modal-token-id|x-kubik-modal-token-secret|x-kubik-vercel-token|x-kubik-vercel-team-id|x-kubik-vercel-project-id",
-      "spritesToken",
-    ];
-
-    for (const relPath of sources) {
-      const source = readRepoFile(relPath);
-      for (const pattern of requiredPatterns) {
-        expect(source, relPath).toContain(pattern);
-      }
-    }
-    const worker = readRepoFile("workers/mcp/src/handler.ts");
-    expect(worker).toMatch(
-      /import\s*\{[^}]*\bredactSensitiveText\b[^}]*\}\s*from\s*"@kubik-dev\/mcp\/server"/,
-    );
-    expect(worker).toContain("redactSensitiveText(");
   });
 
   it("preserves modifier/middle clicks on SPA navigation links via isPlainLeftClick", () => {
@@ -1136,9 +1376,7 @@ describe("repoGuardrails", () => {
       }
       for (const header of byokHeaderNames()) {
         expect(headerNames).toContain(header);
-        expect(readRepoFile("convex/http.ts").toLowerCase()).toContain(
-          header.toLowerCase(),
-        );
+        expect(BYOK_CORS_ALLOW_HEADERS.split(", ")).toContain(header);
       }
       // Fly.io Sprites is a single-header Provider on the standard convention.
       expect(CLOUD_PROVIDERS.map((provider) => provider.id)).toContain(
@@ -1151,10 +1389,6 @@ describe("repoGuardrails", () => {
         JSON.stringify(doc.components.schemas.ProviderId),
         "ProviderId enum must list sprites",
       ).toContain('"sprites"');
-      expect(
-        readRepoFile("convex/http.ts").toLowerCase(),
-        "convex/http.ts CORS must allow X-Kubik-Sprites-Key",
-      ).toContain("x-kubik-sprites-key");
     });
 
     it("describes command starts, nullable Providers, Plan reasons and throttling accurately in OpenAPI", () => {

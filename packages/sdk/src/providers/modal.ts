@@ -1,7 +1,6 @@
 import {
   assertHttpsPreviewUrl,
   assertPreviewPort,
-  assertRemoteByteCountWithinLimit,
   assertRemoteRegularFileProbeWithinLimit,
   buildRemoteRegularFileSizeProbeCommand,
   IMAGE_SESSION_CREATE_DEADLINE_MS,
@@ -27,21 +26,27 @@ import {
   type SessionSandboxHandle,
   type SizeTableEntry,
 } from "./adapter.js";
-import {
-  assertSafeSandboxPath,
-  createTarGz,
-  extractTarGz,
-  shellQuote,
-} from "./archive.js";
-import { buildBoxdDetachedStartScript } from "./boxd.js";
+import { assertSafeSandboxPath, shellQuote } from "./archive.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
-import { wrapWithProcessGroup } from "./daytona.js";
+import {
+  buildDetachedPidKillCommand,
+  buildFileBackedDetachedPollScript,
+  buildFileBackedDetachedStartScript,
+  buildProcessGroupKillCommand,
+  downloadGuestArchive,
+  GUEST_JOBS_DIR,
+  guestPgidFile,
+  parseDetachedRemotePid,
+  parseFileBackedDetachedPollOutput,
+  parseFileBackedDetachedStartPid,
+  uploadGuestArchive,
+  wrapWithProcessGroup,
+} from "./guestExec.js";
 import {
   getDefaultProcessEnv,
   importOptionalPackage,
   type ProviderEnv,
 } from "./env.js";
-import { base64ToUint8Array, decodeUtf8BoundarySafe } from "./utf8.js";
 
 export const MODAL_DESCRIPTOR: ProviderDescriptor = PROVIDER_CATALOG.find(
   (p) => p.id === "modal",
@@ -63,9 +68,6 @@ const MODAL_MIN_TIMEOUT_SECONDS = 60;
 const RUN_TIMEOUT_MARGIN_SECONDS = 60;
 /** Backstop past the SDK's own exec deadline. */
 const EXEC_BACKSTOP_GRACE_MS = 5_000;
-const MODAL_JOBS_DIR = "/tmp/.kubik-jobs";
-/** Prefix for the remote process-group PID file used by wrapWithProcessGroup. */
-const MODAL_PGID_FILE_PREFIX = "/tmp/.kubik-pgid-";
 /** Bound for the best-effort guest process-group kill after abort/timeout. */
 const GUEST_KILL_BUDGET_MS = 3_000;
 
@@ -485,12 +487,6 @@ async function drainTextStream(
   return collected;
 }
 
-/** Derives the remote process-group PID file path for one exec invocation. */
-function modalPgidFile(token: string): string {
-  const safeToken = token.replace(/[^a-zA-Z0-9_-]/g, "");
-  return `${MODAL_PGID_FILE_PREFIX}${safeToken}`;
-}
-
 export interface ModalExecCommandOptions {
   /**
    * Wrap the command in a PID-file process group so caller abort and timeout
@@ -534,7 +530,7 @@ async function execModalCommand(
   if (opts.signal?.aborted) throw aborted();
 
   const pgidFile = wrapProcessGroup
-    ? modalPgidFile(globalThis.crypto.randomUUID())
+    ? guestPgidFile(globalThis.crypto.randomUUID())
     : null;
   let settled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -559,19 +555,7 @@ async function execModalCommand(
    */
   const killGuestProcessGroup = (): void => {
     if (!pgidFile) return;
-    const file = shellQuote(pgidFile);
-    const killScript = [
-      `pid=$(cat ${file} 2>/dev/null || true)`,
-      `case "$pid" in`,
-      `  ''|*[!0-9]*) ;;`,
-      `  *)`,
-      `    kill -TERM -"$pid" "$pid" 2>/dev/null || true`,
-      `    sleep 0.2`,
-      `    kill -KILL -"$pid" "$pid" 2>/dev/null || true`,
-      `    ;;`,
-      `esac`,
-      `rm -f ${file}`,
-    ].join("\n");
+    const killScript = buildProcessGroupKillCommand({ pidFile: pgidFile });
     const killExec = sandbox
       .exec(["sh", "-c", killScript], { timeoutMs: GUEST_KILL_BUDGET_MS })
       .then((proc) =>
@@ -687,139 +671,6 @@ async function execModalCommand(
   }
 }
 
-/**
- * Builds a BusyBox-safe detached poll script for Modal. Modal is
- * `imageKind: "oci"`, so Alpine/BusyBox images are possible and GNU `dd`
- * flags (`iflag=skip_bytes,count_bytes`) may be unavailable. Each slice falls
- * back to `tail -c +N | head -c M`, mirroring `detachedLogs.ts`. The output
- * format matches the Boxd job directory layout (`STATUS`/`OUT`/`ERR` lines).
- */
-function buildModalDetachedPollScript(
-  jobDir: string,
-  stdoutOffset: number,
-  stderrOffset: number,
-  maxBytes: number,
-): string {
-  const safeJobDir = assertSafeSandboxPath(jobDir);
-  const outOff = Math.max(0, Math.floor(stdoutOffset));
-  const errOff = Math.max(0, Math.floor(stderrOffset));
-  const maxSlice = Math.max(1, Math.floor(maxBytes));
-
-  return [
-    `d=${shellQuote(safeJobDir)}`,
-    `if [ ! -d "$d" ]; then echo "STATUS missing"; exit 0; fi`,
-    `st="lost"`,
-    `if [ -s "$d/exit" ]; then st="exited $(cat -- "$d/exit")";`,
-    `elif [ "$(cat -- "$d/boot" 2>/dev/null)" = "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo noboot)" ] && p=$(cat -- "$d/pid" 2>/dev/null) && [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then st="running";`,
-    `elif [ -s "$d/exit" ]; then st="exited $(cat -- "$d/exit")"; fi`,
-    `osz=0; ob64=""`,
-    `if [ -f "$d/out" ]; then osz=$(stat -c %s -- "$d/out" 2>/dev/null || wc -c < "$d/out" | tr -d ' '); ob64=$({ dd iflag=skip_bytes,count_bytes skip=${outOff} count=${maxSlice} bs=65536 status=none < "$d/out" 2>/dev/null || tail -c +${outOff + 1} "$d/out" 2>/dev/null | head -c ${maxSlice}; } | base64 2>/dev/null | tr -d '\\r\\n'); fi`,
-    `esz=0; eb64=""`,
-    `if [ -f "$d/err" ]; then esz=$(stat -c %s -- "$d/err" 2>/dev/null || wc -c < "$d/err" | tr -d ' '); eb64=$({ dd iflag=skip_bytes,count_bytes skip=${errOff} count=${maxSlice} bs=65536 status=none < "$d/err" 2>/dev/null || tail -c +${errOff + 1} "$d/err" 2>/dev/null | head -c ${maxSlice}; } | base64 2>/dev/null | tr -d '\\r\\n'); fi`,
-    `echo "STATUS $st"`,
-    `echo "OUT $osz $ob64"`,
-    `echo "ERR $esz $eb64"`,
-  ].join("\n");
-}
-
-/**
- * Parses Modal detached poll output, failing closed with a 502 infra error on
- * any malformed input: a missing STATUS/OUT/ERR line, a non-numeric or
- * out-of-range byte count, or an empty slice while unread bytes remain (which
- * means the probe silently failed, e.g. BusyBox `dd` without the fallback).
- */
-function parseModalDetachedPollOutput(
-  rawStdout: string,
-  stdoutOffset: number,
-  stderrOffset: number,
-): DetachedPollResult {
-  const fail = (detail: string): ProviderAdapterError =>
-    new ProviderAdapterError(
-      "modal",
-      "infra",
-      `Modal detached poll returned malformed output: ${detail}`,
-      502,
-    );
-
-  const lines = rawStdout.split(/\r?\n/);
-  const statusLine = lines.find((line) => line.startsWith("STATUS "));
-  const outLine = lines.find((line) => line.startsWith("OUT "));
-  const errLine = lines.find((line) => line.startsWith("ERR "));
-  if (!statusLine) throw fail("missing STATUS line");
-  if (!outLine) throw fail("missing OUT line");
-  if (!errLine) throw fail("missing ERR line");
-
-  const statusBody = statusLine.slice("STATUS ".length).trim();
-  if (statusBody === "missing" || statusBody === "lost") {
-    return {
-      status: "lost",
-      stdoutChunk: "",
-      stderrChunk: "",
-      nextStdoutOffset: stdoutOffset,
-      nextStderrOffset: stderrOffset,
-    };
-  }
-
-  const outMatch = /^OUT\s+(\d+)\s*(.*)$/.exec(outLine);
-  const errMatch = /^ERR\s+(\d+)\s*(.*)$/.exec(errLine);
-  if (!outMatch) throw fail(`non-numeric OUT line: ${outLine}`);
-  if (!errMatch) throw fail(`non-numeric ERR line: ${errLine}`);
-
-  const totalOutBytes = Number.parseInt(outMatch[1], 10);
-  const totalErrBytes = Number.parseInt(errMatch[1], 10);
-  if (!Number.isSafeInteger(totalOutBytes) || totalOutBytes < 0) {
-    throw fail(`out-of-range OUT byte count: ${outMatch[1]}`);
-  }
-  if (!Number.isSafeInteger(totalErrBytes) || totalErrBytes < 0) {
-    throw fail(`out-of-range ERR byte count: ${errMatch[1]}`);
-  }
-
-  const outB64 = outMatch[2].trim();
-  const errB64 = errMatch[2].trim();
-  const outBytes = outB64 ? base64ToUint8Array(outB64) : new Uint8Array(0);
-  const errBytes = errB64 ? base64ToUint8Array(errB64) : new Uint8Array(0);
-
-  if (totalOutBytes > stdoutOffset && outBytes.length === 0) {
-    throw fail(
-      `empty OUT slice with ${totalOutBytes - stdoutOffset} unread bytes`,
-    );
-  }
-  if (totalErrBytes > stderrOffset && errBytes.length === 0) {
-    throw fail(
-      `empty ERR slice with ${totalErrBytes - stderrOffset} unread bytes`,
-    );
-  }
-
-  const exitedMatch = /^exited\s+(-?\d+)/.exec(statusBody);
-  const cmdExited = exitedMatch !== null;
-  const exitCode = exitedMatch
-    ? Number.parseInt(exitedMatch[1], 10)
-    : undefined;
-
-  const hasMoreOut = stdoutOffset + outBytes.length < totalOutBytes;
-  const hasMoreErr = stderrOffset + errBytes.length < totalErrBytes;
-
-  const outDecoded = decodeUtf8BoundarySafe(outBytes, cmdExited && !hasMoreOut);
-  const errDecoded = decodeUtf8BoundarySafe(errBytes, cmdExited && !hasMoreErr);
-
-  const nextStdoutOffset = stdoutOffset + outDecoded.consumedBytes;
-  const nextStderrOffset = stderrOffset + errDecoded.consumedBytes;
-
-  const fullyDrained =
-    cmdExited &&
-    nextStdoutOffset >= totalOutBytes &&
-    nextStderrOffset >= totalErrBytes;
-
-  return {
-    status: fullyDrained ? "exited" : "running",
-    ...(fullyDrained ? { exitCode: exitCode ?? 0 } : {}),
-    stdoutChunk: outDecoded.text,
-    stderrChunk: errDecoded.text,
-    nextStdoutOffset,
-    nextStderrOffset,
-  };
-}
-
 function buildModalSessionHandle(
   client: ModalClientLike,
   sandbox: ModalSandboxLike,
@@ -842,15 +693,6 @@ function buildModalSessionHandle(
       wrapProcessGroup: false,
     });
 
-  const archiveTempPath = () =>
-    `/tmp/kubik-arc-${globalThis.crypto.randomUUID()}.tar.gz`;
-
-  const removeTempFile = async (tmpPath: string): Promise<void> => {
-    await execInternal(`rm -f ${shellQuote(tmpPath)}`, {
-      timeoutSeconds: 15,
-    }).catch(() => {});
-  };
-
   const fileTooLarge = (label: "Remote file" | "Archive", maxBytes: number) =>
     new ProviderAdapterError(
       "modal",
@@ -871,29 +713,15 @@ function buildModalSessionHandle(
       const cmdToken = (opts?.cmdId ?? globalThis.crypto.randomUUID())
         .replace(/[^a-zA-Z0-9_-]/g, "")
         .slice(0, 48);
-      const startScript = buildBoxdDetachedStartScript(
-        `${MODAL_JOBS_DIR}/${cmdToken}`,
-        command,
-        opts?.cwd,
+      const res = await execInternal(
+        buildFileBackedDetachedStartScript({
+          jobDir: `${GUEST_JOBS_DIR}/${cmdToken}`,
+          command,
+          cwd: opts?.cwd,
+        }),
+        { timeoutSeconds: 30 },
       );
-      const res = await execInternal(startScript, { timeoutSeconds: 30 });
-      if (res.exitCode !== 0) {
-        throw new ProviderAdapterError(
-          "modal",
-          "infra",
-          res.stderr || "Modal detached job failed to start",
-          500,
-        );
-      }
-      const pid = Number.parseInt(res.stdout.trim(), 10);
-      if (!Number.isSafeInteger(pid) || pid <= 0) {
-        throw new ProviderAdapterError(
-          "modal",
-          "infra",
-          `Invalid Modal detached PID: ${res.stdout.trim()}`,
-          500,
-        );
-      }
+      const pid = parseFileBackedDetachedStartPid("modal", res);
       return { remoteCommandRef: `${cmdToken}:${pid}`, pid };
     },
 
@@ -914,8 +742,8 @@ function buildModalSessionHandle(
       if (!/^[a-zA-Z0-9_-]{4,64}$/.test(cmdToken)) {
         return lost;
       }
-      const pollScript = buildModalDetachedPollScript(
-        `${MODAL_JOBS_DIR}/${cmdToken}`,
+      const pollScript = buildFileBackedDetachedPollScript(
+        `${GUEST_JOBS_DIR}/${cmdToken}`,
         opts.stdoutOffset,
         opts.stderrOffset,
         opts.maxBytes,
@@ -932,11 +760,7 @@ function buildModalSessionHandle(
             502,
           );
         }
-        return parseModalDetachedPollOutput(
-          res.stdout,
-          opts.stdoutOffset,
-          opts.stderrOffset,
-        );
+        return parseFileBackedDetachedPollOutput("modal", res.stdout, opts);
       } catch (error) {
         if (isModalSandboxGone(error)) return lost;
         throw classifyModalError(error);
@@ -944,17 +768,13 @@ function buildModalSessionHandle(
     },
 
     async killDetached(remoteCommandRef: string): Promise<void> {
-      const colonIdx = remoteCommandRef.indexOf(":");
-      const pidText = colonIdx > 0 ? remoteCommandRef.slice(colonIdx + 1) : "";
-      if (!/^\d+$/.test(pidText)) return;
-      const pid = Number.parseInt(pidText, 10);
-      if (!Number.isSafeInteger(pid) || pid <= 0) return;
+      const pid = parseDetachedRemotePid(remoteCommandRef);
+      if (pid === null) return;
 
       try {
-        await execInternal(
-          `kill -TERM -- -${pid} 2>/dev/null || true; sleep 0.2; kill -KILL -- -${pid} 2>/dev/null || true`,
-          { timeoutSeconds: 15 },
-        );
+        await execInternal(buildDetachedPidKillCommand(pid), {
+          timeoutSeconds: 15,
+        });
       } catch (error) {
         if (isModalSandboxGone(error)) return;
         throw classifyModalError(error);
@@ -989,63 +809,37 @@ function buildModalSessionHandle(
     },
 
     async uploadArchive(dir: string, tarGzBytes: Uint8Array): Promise<void> {
-      const safeDir = assertSafeSandboxPath(dir);
-      const entries = await extractTarGz(tarGzBytes, 64 * 1024 * 1024);
-      const sanitizedTarGz = await createTarGz(entries);
-      const tmpPath = archiveTempPath();
-      try {
-        await sandbox.filesystem.writeBytes(sanitizedTarGz, tmpPath);
-        const unpackRes = await execInternal(
-          `mkdir -p ${shellQuote(safeDir)} && tar -xzf ${shellQuote(tmpPath)} -C ${shellQuote(safeDir)}`,
-          { timeoutSeconds: 60 },
-        );
-        if (unpackRes.exitCode !== 0) {
-          throw new ProviderAdapterError(
-            "modal",
-            "setup",
-            unpackRes.stderr || `Failed to unpack archive into ${safeDir}`,
-            400,
-          );
-        }
-      } catch (error) {
-        throw classifyModalError(error);
-      } finally {
-        await removeTempFile(tmpPath);
-      }
+      await uploadGuestArchive({
+        providerId: "modal",
+        dir,
+        tarGzBytes,
+        writeBytes: async (path, bytes) => {
+          try {
+            await sandbox.filesystem.writeBytes(bytes, path);
+          } catch (error) {
+            throw classifyModalError(error);
+          }
+        },
+        exec: execInternal,
+        timeoutSeconds: 60,
+      });
     },
 
     async downloadArchive(dir: string, maxBytes: number): Promise<Uint8Array> {
-      const safeDir = assertSafeSandboxPath(dir);
-      const tmpPath = archiveTempPath();
-      try {
-        const packRes = await execInternal(
-          `tar -czf ${shellQuote(tmpPath)} -C ${shellQuote(safeDir)} . && wc -c < ${shellQuote(tmpPath)}`,
-          { timeoutSeconds: 60 },
-        );
-        if (packRes.exitCode !== 0) {
-          throw new ProviderAdapterError(
-            "modal",
-            "setup",
-            packRes.stderr || `Failed to pack archive from ${safeDir}`,
-            404,
-          );
-        }
-        assertRemoteByteCountWithinLimit(
-          packRes.stdout,
-          maxBytes,
-          "modal",
-          "Archive",
-        );
-        const bytes = await sandbox.filesystem.readBytes(tmpPath);
-        if (bytes.byteLength > maxBytes) {
-          throw fileTooLarge("Archive", maxBytes);
-        }
-        return bytes;
-      } catch (error) {
-        throw classifyModalError(error);
-      } finally {
-        await removeTempFile(tmpPath);
-      }
+      return await downloadGuestArchive({
+        providerId: "modal",
+        dir,
+        maxBytes,
+        exec: execInternal,
+        readBytes: async (path) => {
+          try {
+            return await sandbox.filesystem.readBytes(path);
+          } catch (error) {
+            throw classifyModalError(error);
+          }
+        },
+        timeoutSeconds: 60,
+      });
     },
 
     async renewTtl(): Promise<{ providerRenewed: boolean; note?: string }> {

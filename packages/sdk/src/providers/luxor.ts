@@ -33,10 +33,10 @@ import {
   shellQuote,
 } from "./archive.js";
 import {
-  buildBoxdDetachedPollScript,
-  buildBoxdDetachedStartScript,
-  parseBoxdDetachedPollOutput,
-} from "./boxd.js";
+  buildFileBackedDetachedPollScript,
+  buildFileBackedDetachedStartScript,
+  parseFileBackedDetachedPollOutput,
+} from "./guestExec.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
 import {
   getDefaultProcessEnv,
@@ -552,11 +552,11 @@ function buildLuxorSessionHandle(
       const cmdToken = (opts?.cmdId ?? globalThis.crypto.randomUUID())
         .replace(/[^a-zA-Z0-9_-]/g, "")
         .slice(0, 48);
-      const startScript = buildBoxdDetachedStartScript(
-        `${LUXOR_JOBS_DIR}/${cmdToken}`,
+      const startScript = buildFileBackedDetachedStartScript({
+        jobDir: `${LUXOR_JOBS_DIR}/${cmdToken}`,
         command,
-        opts?.cwd,
-      );
+        cwd: opts?.cwd,
+      });
 
       const res = await execForeground(startScript, { timeoutSeconds: 30 });
       if (res.exitCode !== 0) {
@@ -597,7 +597,7 @@ function buildLuxorSessionHandle(
         return lost;
       }
 
-      const pollScript = buildBoxdDetachedPollScript(
+      const pollScript = buildFileBackedDetachedPollScript(
         `${LUXOR_JOBS_DIR}/${cmdToken}`,
         opts.stdoutOffset,
         opts.stderrOffset,
@@ -607,11 +607,10 @@ function buildLuxorSessionHandle(
         const res = await execLuxorCommand(session, pollScript, {
           timeoutSeconds: 15,
         });
-        return parseBoxdDetachedPollOutput(
-          res.stdout,
-          opts.stdoutOffset,
-          opts.stderrOffset,
-        );
+        return parseFileBackedDetachedPollOutput("luxor", res.stdout, {
+          stdoutOffset: opts.stdoutOffset,
+          stderrOffset: opts.stderrOffset,
+        });
       } catch (error) {
         if (isLuxorSessionGone(error)) return lost;
         throw classifyLuxorError(error);

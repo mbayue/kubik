@@ -7,7 +7,6 @@
 import {
   assertHttpsPreviewUrl,
   assertPreviewPort,
-  assertRemoteByteCountWithinLimit,
   assertRemoteRegularFileProbeWithinLimit,
   buildRemoteRegularFileSizeProbeCommand,
   IMAGE_SESSION_CREATE_DEADLINE_MS,
@@ -35,17 +34,24 @@ import {
   type SessionSandboxHandle,
   type SizeTableEntry,
 } from "./adapter.js";
-import {
-  assertSafeSandboxPath,
-  createTarGz,
-  extractTarGz,
-  shellQuote,
-} from "./archive.js";
-import { buildBoxdDetachedStartScript } from "./boxd.js";
+import { assertSafeSandboxPath, shellQuote } from "./archive.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
-import { wrapWithProcessGroup } from "./daytona.js";
+import {
+  buildDetachedPidKillCommand,
+  buildFileBackedDetachedPollScript,
+  buildFileBackedDetachedStartScript,
+  buildProcessGroupKillCommand,
+  downloadGuestArchive,
+  GUEST_JOBS_DIR,
+  guestPgidFile,
+  parseDetachedRemotePid,
+  parseFileBackedDetachedPollOutput,
+  parseFileBackedDetachedStartPid,
+  uploadGuestArchive,
+  wrapWithProcessGroup,
+} from "./guestExec.js";
 import { getDefaultProcessEnv, type ProviderEnv } from "./env.js";
-import { base64ToUint8Array, decodeUtf8BoundarySafe } from "./utf8.js";
+import { base64ToUint8Array } from "./utf8.js";
 
 export const SPRITES_DESCRIPTOR: ProviderDescriptor = PROVIDER_CATALOG.find(
   (p) => p.id === "sprites",
@@ -82,9 +88,6 @@ export const SPRITES_MAX_PREVIEW_PORTS = 31;
 /** Backstop past the server's own exec deadline. */
 const EXEC_BACKSTOP_GRACE_MS = 5_000;
 const RUN_TIMEOUT_MARGIN_SECONDS = 60;
-const SPRITES_JOBS_DIR = "/tmp/.kubik-jobs";
-/** Prefix for the remote process-group PID file used by wrapWithProcessGroup. */
-const SPRITES_PGID_FILE_PREFIX = "/tmp/.kubik-pgid-";
 /** Bound for the best-effort guest process-group kill after abort or timeout. */
 const GUEST_KILL_BUDGET_MS = 3_000;
 /** Longest Sprite name the API accepts. */
@@ -793,10 +796,6 @@ function execUnderBash(command: string): string {
   return `if command -v bash >/dev/null 2>&1; then exec bash -c ${quoted}; else eval ${quoted}; fi`;
 }
 
-function spritesPgidFile(token: string): string {
-  return `${SPRITES_PGID_FILE_PREFIX}${token.replace(/[^a-zA-Z0-9_-]/g, "")}`;
-}
-
 function base64EventBytes(event: SpritesExecEvent): Uint8Array {
   return base64ToUint8Array(event.data ?? "");
 }
@@ -842,7 +841,7 @@ async function execSpritesCommand(
   const pgidFile =
     execOpts?.wrapProcessGroup === false
       ? null
-      : spritesPgidFile(globalThis.crypto.randomUUID());
+      : guestPgidFile(globalThis.crypto.randomUUID());
   let settled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
@@ -867,19 +866,7 @@ async function execSpritesCommand(
   /** Best-effort guest process-group kill, bounded to about 3 s and never throwing. */
   const killGuestProcessGroup = (): Promise<void> => {
     if (!pgidFile) return Promise.resolve();
-    const file = shellQuote(pgidFile);
-    const killScript = [
-      `pid=$(cat ${file} 2>/dev/null || true)`,
-      `case "$pid" in`,
-      `  ''|*[!0-9]*) ;;`,
-      `  *)`,
-      `    kill -TERM -"$pid" "$pid" 2>/dev/null || true`,
-      `    sleep 0.2`,
-      `    kill -KILL -"$pid" "$pid" 2>/dev/null || true`,
-      `    ;;`,
-      `esac`,
-      `rm -f ${file}`,
-    ].join("\n");
+    const killScript = buildProcessGroupKillCommand({ pidFile: pgidFile });
     const killExec = streamSpritesExec(
       ctx,
       name,
@@ -1131,10 +1118,9 @@ function buildCreateBody(
 }
 
 /**
- * Builds a BusyBox and uutils-safe detached poll script. The `dd` slice falls
- * back to `tail -c +N | head -c M` for images whose `dd` lacks
- * `iflag=skip_bytes,count_bytes`. The output format matches the Boxd job
- * directory layout (`STATUS`/`OUT`/`ERR` lines).
+ * Builds the BusyBox-safe detached poll script. The canonical implementation
+ * lives in `guestExec.js`; this wrapper keeps the Sprites export surface
+ * stable. See `buildFileBackedDetachedPollScript` for the shared contract.
  */
 export function buildSpritesDetachedPollScript(
   jobDir: string,
@@ -1142,128 +1128,28 @@ export function buildSpritesDetachedPollScript(
   stderrOffset: number,
   maxBytes: number,
 ): string {
-  const safeJobDir = assertSafeSandboxPath(jobDir);
-  const outOff = Math.max(0, Math.floor(stdoutOffset));
-  const errOff = Math.max(0, Math.floor(stderrOffset));
-  const maxSlice = Math.max(1, Math.floor(maxBytes));
-  const slice = (file: string, offset: number): string =>
-    `{ dd iflag=skip_bytes,count_bytes skip=${offset} count=${maxSlice} bs=65536 status=none < "$d/${file}" 2>/dev/null || tail -c +${offset + 1} "$d/${file}" 2>/dev/null | head -c ${maxSlice}; } | base64 2>/dev/null | tr -d '\\r\\n'`;
-  const sizeOf = (file: string): string =>
-    `$(stat -c %s -- "$d/${file}" 2>/dev/null || wc -c < "$d/${file}" | tr -d ' ')`;
-  return [
-    `d=${shellQuote(safeJobDir)}`,
-    `if [ ! -d "$d" ]; then echo "STATUS missing"; exit 0; fi`,
-    `st="lost"`,
-    `if [ -s "$d/exit" ]; then st="exited $(cat -- "$d/exit")";`,
-    `elif [ "$(cat -- "$d/boot" 2>/dev/null)" = "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo noboot)" ] && p=$(cat -- "$d/pid" 2>/dev/null) && [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then st="running";`,
-    `fi`,
-    `osz=0; ob64=""`,
-    `if [ -f "$d/out" ]; then osz=${sizeOf("out")}; ob64=$(${slice("out", outOff)}); fi`,
-    `esz=0; eb64=""`,
-    `if [ -f "$d/err" ]; then esz=${sizeOf("err")}; eb64=$(${slice("err", errOff)}); fi`,
-    `echo "STATUS $st"`,
-    `echo "OUT $osz $ob64"`,
-    `echo "ERR $esz $eb64"`,
-  ].join("\n");
+  return buildFileBackedDetachedPollScript(
+    jobDir,
+    stdoutOffset,
+    stderrOffset,
+    maxBytes,
+  );
 }
 
 /**
- * Parses Sprites detached poll output, failing closed with a 502 infra error
- * on any malformed input: a missing STATUS, OUT or ERR line, a non-numeric or
- * out-of-range byte count, or an empty slice while unread bytes remain (which
- * means the probe silently failed). A job whose directory is gone is lost.
+ * Parses a detached job poll, failing closed with a 502 infra error on
+ * malformed output; see `parseFileBackedDetachedPollOutput` for the shared
+ * contract.
  */
 export function parseSpritesDetachedPollOutput(
   rawStdout: string,
   stdoutOffset: number,
   stderrOffset: number,
 ): DetachedPollResult {
-  const fail = (detail: string): ProviderAdapterError =>
-    new ProviderAdapterError(
-      "sprites",
-      "infra",
-      `Sprites detached poll returned malformed output: ${detail}`,
-      502,
-    );
-  const lost: DetachedPollResult = {
-    status: "lost",
-    stdoutChunk: "",
-    stderrChunk: "",
-    nextStdoutOffset: stdoutOffset,
-    nextStderrOffset: stderrOffset,
-  };
-
-  const lines = rawStdout.split(/\r?\n/);
-  const statusLine = lines.find((line) => line.startsWith("STATUS "));
-  if (!statusLine) throw fail("missing STATUS line");
-  // The probe exits right after this line when the job directory is gone,
-  // so a lost job is reported before any OUT or ERR line is required.
-  const statusBody = statusLine.slice("STATUS ".length).trim();
-  if (statusBody === "missing" || statusBody === "lost") return lost;
-
-  const outLine = lines.find((line) => line.startsWith("OUT "));
-  const errLine = lines.find((line) => line.startsWith("ERR "));
-  if (!outLine) throw fail("missing OUT line");
-  if (!errLine) throw fail("missing ERR line");
-
-  const outMatch = /^OUT\s+(\d+)\s*(.*)$/.exec(outLine);
-  const errMatch = /^ERR\s+(\d+)\s*(.*)$/.exec(errLine);
-  if (!outMatch) throw fail(`non-numeric OUT line: ${outLine}`);
-  if (!errMatch) throw fail(`non-numeric ERR line: ${errLine}`);
-
-  const totalOutBytes = Number.parseInt(outMatch[1], 10);
-  const totalErrBytes = Number.parseInt(errMatch[1], 10);
-  if (!Number.isSafeInteger(totalOutBytes) || totalOutBytes < 0) {
-    throw fail(`out-of-range OUT byte count: ${outMatch[1]}`);
-  }
-  if (!Number.isSafeInteger(totalErrBytes) || totalErrBytes < 0) {
-    throw fail(`out-of-range ERR byte count: ${errMatch[1]}`);
-  }
-
-  const outB64 = outMatch[2].trim();
-  const errB64 = errMatch[2].trim();
-  const outBytes = outB64 ? base64ToUint8Array(outB64) : new Uint8Array(0);
-  const errBytes = errB64 ? base64ToUint8Array(errB64) : new Uint8Array(0);
-
-  if (totalOutBytes > stdoutOffset && outBytes.length === 0) {
-    throw fail(
-      `empty OUT slice with ${totalOutBytes - stdoutOffset} unread bytes`,
-    );
-  }
-  if (totalErrBytes > stderrOffset && errBytes.length === 0) {
-    throw fail(
-      `empty ERR slice with ${totalErrBytes - stderrOffset} unread bytes`,
-    );
-  }
-
-  const exitedMatch = /^exited\s+(-?\d+)/.exec(statusBody);
-  const cmdExited = exitedMatch !== null;
-  const exitCode = exitedMatch
-    ? Number.parseInt(exitedMatch[1], 10)
-    : undefined;
-
-  const hasMoreOut = stdoutOffset + outBytes.length < totalOutBytes;
-  const hasMoreErr = stderrOffset + errBytes.length < totalErrBytes;
-
-  const outDecoded = decodeUtf8BoundarySafe(outBytes, cmdExited && !hasMoreOut);
-  const errDecoded = decodeUtf8BoundarySafe(errBytes, cmdExited && !hasMoreErr);
-
-  const nextStdoutOffset = stdoutOffset + outDecoded.consumedBytes;
-  const nextStderrOffset = stderrOffset + errDecoded.consumedBytes;
-
-  const fullyDrained =
-    cmdExited &&
-    nextStdoutOffset >= totalOutBytes &&
-    nextStderrOffset >= totalErrBytes;
-
-  return {
-    status: fullyDrained ? "exited" : "running",
-    ...(fullyDrained ? { exitCode: exitCode ?? 0 } : {}),
-    stdoutChunk: outDecoded.text,
-    stderrChunk: errDecoded.text,
-    nextStdoutOffset,
-    nextStderrOffset,
-  };
+  return parseFileBackedDetachedPollOutput("sprites", rawStdout, {
+    stdoutOffset,
+    stderrOffset,
+  });
 }
 
 type ExecInternal = (
@@ -1651,13 +1537,6 @@ function buildSpritesSessionHandle(
       wrapProcessGroup: false,
     });
 
-  const archiveTempPath = () =>
-    `/tmp/kubik-arc-${globalThis.crypto.randomUUID()}.tar.gz`;
-  const removeTempFile = async (tmpPath: string): Promise<void> => {
-    await execInternal(`rm -f ${shellQuote(tmpPath)}`, {
-      timeoutSeconds: 15,
-    }).catch(() => {});
-  };
   // Service registrations are queued so each reads, registers and publishes
   // in turn.
   let previewQueue: Promise<void> = Promise.resolve();
@@ -1679,30 +1558,14 @@ function buildSpritesSessionHandle(
         .replace(/[^a-zA-Z0-9_-]/g, "")
         .slice(0, 48);
       const res = await execInternal(
-        buildBoxdDetachedStartScript(
-          `${SPRITES_JOBS_DIR}/${cmdToken}`,
+        buildFileBackedDetachedStartScript({
+          jobDir: `${GUEST_JOBS_DIR}/${cmdToken}`,
           command,
-          opts?.cwd,
-        ),
+          cwd: opts?.cwd,
+        }),
         { timeoutSeconds: 30 },
       );
-      if (res.exitCode !== 0) {
-        throw new ProviderAdapterError(
-          "sprites",
-          "infra",
-          res.stderr || "Sprites detached job failed to start",
-          500,
-        );
-      }
-      const pid = Number.parseInt(res.stdout.trim(), 10);
-      if (!Number.isSafeInteger(pid) || pid <= 0) {
-        throw new ProviderAdapterError(
-          "sprites",
-          "infra",
-          `Invalid Sprites detached PID: ${res.stdout.trim()}`,
-          500,
-        );
-      }
+      const pid = parseFileBackedDetachedStartPid("sprites", res);
       return { remoteCommandRef: `${cmdToken}:${pid}`, pid };
     },
 
@@ -1725,8 +1588,8 @@ function buildSpritesSessionHandle(
       }
       try {
         const res = await execInternal(
-          buildSpritesDetachedPollScript(
-            `${SPRITES_JOBS_DIR}/${cmdToken}`,
+          buildFileBackedDetachedPollScript(
+            `${GUEST_JOBS_DIR}/${cmdToken}`,
             opts.stdoutOffset,
             opts.stderrOffset,
             opts.maxBytes,
@@ -1743,11 +1606,7 @@ function buildSpritesSessionHandle(
             502,
           );
         }
-        return parseSpritesDetachedPollOutput(
-          res.stdout,
-          opts.stdoutOffset,
-          opts.stderrOffset,
-        );
+        return parseFileBackedDetachedPollOutput("sprites", res.stdout, opts);
       } catch (error) {
         if (isSpritesSandboxGone(error)) return lost;
         throw classifySpritesError(error, { context: "runtime" });
@@ -1755,18 +1614,12 @@ function buildSpritesSessionHandle(
     },
 
     async killDetached(remoteCommandRef: string): Promise<void> {
-      const colonIdx = remoteCommandRef.indexOf(":");
-      const pidText = colonIdx > 0 ? remoteCommandRef.slice(colonIdx + 1) : "";
-      if (!/^\d+$/.test(pidText)) return;
-      const pid = Number.parseInt(pidText, 10);
-      if (!Number.isSafeInteger(pid) || pid <= 0) return;
+      const pid = parseDetachedRemotePid(remoteCommandRef);
+      if (pid === null) return;
       try {
-        await execInternal(
-          // `/bin/sh` is dash, which rejects `-- -PID`. The bare PID covers a
-          // job that is not a process group leader.
-          `kill -TERM -${pid} ${pid} 2>/dev/null || true; sleep 0.2; kill -KILL -${pid} ${pid} 2>/dev/null || true`,
-          { timeoutSeconds: 15 },
-        );
+        await execInternal(buildDetachedPidKillCommand(pid), {
+          timeoutSeconds: 15,
+        });
       } catch (error) {
         if (isSpritesSandboxGone(error)) return;
         throw classifySpritesError(error, { context: "runtime" });
@@ -1800,65 +1653,27 @@ function buildSpritesSessionHandle(
     },
 
     async uploadArchive(dir: string, tarGzBytes: Uint8Array): Promise<void> {
-      const safeDir = assertSafeSandboxPath(dir);
-      const entries = await extractTarGz(tarGzBytes, 64 * 1024 * 1024);
-      const sanitizedTarGz = await createTarGz(entries);
-      const tmpPath = archiveTempPath();
-      try {
-        await writeBytesAsUser(
-          ctx,
-          name,
-          execInternal,
-          tmpPath,
-          sanitizedTarGz,
-        );
-        const unpackRes = await execInternal(
-          `mkdir -p ${shellQuote(safeDir)} && tar -xzf ${shellQuote(tmpPath)} -C ${shellQuote(safeDir)}`,
-          { timeoutSeconds: FILE_EXEC_TIMEOUT_SECONDS },
-        );
-        if (unpackRes.exitCode !== 0) {
-          throw new ProviderAdapterError(
-            "sprites",
-            "setup",
-            unpackRes.stderr || `Failed to unpack archive into ${safeDir}`,
-            400,
-          );
-        }
-      } finally {
-        await removeTempFile(tmpPath);
-      }
+      await uploadGuestArchive({
+        providerId: "sprites",
+        dir,
+        tarGzBytes,
+        writeBytes: (path, bytes) =>
+          writeBytesAsUser(ctx, name, execInternal, path, bytes),
+        exec: execInternal,
+        timeoutSeconds: FILE_EXEC_TIMEOUT_SECONDS,
+      });
     },
 
     async downloadArchive(dir: string, maxBytes: number): Promise<Uint8Array> {
-      const safeDir = assertSafeSandboxPath(dir);
-      const tmpPath = archiveTempPath();
-      try {
-        const packRes = await execInternal(
-          `tar -czf ${shellQuote(tmpPath)} -C ${shellQuote(safeDir)} . && wc -c < ${shellQuote(tmpPath)}`,
-          { timeoutSeconds: FILE_EXEC_TIMEOUT_SECONDS },
-        );
-        if (packRes.exitCode !== 0) {
-          throw new ProviderAdapterError(
-            "sprites",
-            "setup",
-            packRes.stderr || `Failed to pack archive from ${safeDir}`,
-            404,
-          );
-        }
-        assertRemoteByteCountWithinLimit(
-          packRes.stdout,
-          maxBytes,
-          "sprites",
-          "Archive",
-        );
-        return await readRemoteBytes(
-          execInternal,
-          tmpPath,
-          Number.parseInt(packRes.stdout.trim(), 10),
-        );
-      } finally {
-        await removeTempFile(tmpPath);
-      }
+      return await downloadGuestArchive({
+        providerId: "sprites",
+        dir,
+        maxBytes,
+        exec: execInternal,
+        readBytes: (path, probedBytes) =>
+          readRemoteBytes(execInternal, path, probedBytes),
+        timeoutSeconds: FILE_EXEC_TIMEOUT_SECONDS,
+      });
     },
 
     async renewTtl(

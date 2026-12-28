@@ -1,3 +1,4 @@
+import { PROVIDER_BYOK_SPECS } from "@kubik-dev/sdk/byok";
 import type { Doc } from "../../convex/_generated/dataModel";
 import type { ByokProviderId } from "./byok";
 import { formatSeconds, formatUsd, NBSP } from "./numberFormat";
@@ -265,16 +266,9 @@ export function formatCountdownMs(remainingMs: number): string {
   return `${minutes}m ${String(seconds).padStart(2, "0")}s`;
 }
 
-const REAL_BYOK_PROVIDERS: ReadonlySet<string> = new Set<ByokProviderId>([
-  "daytona",
-  "blaxel",
-  "instabox",
-  "boxd",
-  "luxor",
-  "modal",
-  "vercel",
-  "sprites",
-]);
+const REAL_BYOK_PROVIDERS: ReadonlySet<string> = new Set(
+  PROVIDER_BYOK_SPECS.map((spec) => spec.providerId),
+);
 
 function isByokProviderId(
   providerId: Doc<"providers">["providerId"],

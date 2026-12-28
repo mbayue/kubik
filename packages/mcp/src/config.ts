@@ -7,6 +7,12 @@ import {
   type SessionByokCredentials,
   type StandaloneRoutingPolicy,
 } from "@kubik-dev/sdk";
+import {
+  BYOK_REMOTE_ENV_VARS,
+  BYOK_SECRET_ENV_KEYS,
+  BYOK_STANDALONE_ENV_KEYS,
+  extractByokFromEnv,
+} from "@kubik-dev/sdk/byok";
 import { isProviderConfiguredWithEnv } from "@kubik-dev/sdk/providers/catalog";
 import {
   DEFAULT_KUBIK_HTTP_URL,
@@ -46,28 +52,8 @@ const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const PROVIDER_SET = new Set<string>(PROVIDER_IDS);
 const POLICY_SET = new Set<string>(ROUTING_POLICIES);
 
-const REMOTE_BYOK_ENV_FIELDS: ReadonlyArray<
-  readonly [keyof SessionByokCredentials, string, string]
-> = [
-  ["daytonaApiKey", "KUBIK_BYOK_DAYTONA_API_KEY", "DAYTONA_API_KEY"],
-  ["blaxelApiKey", "KUBIK_BYOK_BL_API_KEY", "BL_API_KEY"],
-  ["blaxelWorkspace", "KUBIK_BYOK_BL_WORKSPACE", "BL_WORKSPACE"],
-  ["instaboxApiKey", "KUBIK_BYOK_INSTABOX_API_KEY", "INSTABOX_API_KEY"],
-  ["boxdApiKey", "KUBIK_BYOK_BOXD_API_KEY", "BOXD_API_KEY"],
-  ["boxdRegion", "KUBIK_BYOK_BOXD_REGION", "BOXD_REGION"],
-  ["luxorApiKey", "KUBIK_BYOK_LUXOR_API_KEY", "LUXOR_API_KEY"],
-  ["modalTokenId", "KUBIK_BYOK_MODAL_TOKEN_ID", "MODAL_TOKEN_ID"],
-  ["modalTokenSecret", "KUBIK_BYOK_MODAL_TOKEN_SECRET", "MODAL_TOKEN_SECRET"],
-  ["modalEnvironment", "KUBIK_BYOK_MODAL_ENVIRONMENT", "MODAL_ENVIRONMENT"],
-  ["vercelToken", "KUBIK_BYOK_VERCEL_TOKEN", "VERCEL_TOKEN"],
-  ["vercelTeamId", "KUBIK_BYOK_VERCEL_TEAM_ID", "VERCEL_TEAM_ID"],
-  ["vercelProjectId", "KUBIK_BYOK_VERCEL_PROJECT_ID", "VERCEL_PROJECT_ID"],
-  ["spritesToken", "KUBIK_BYOK_SPRITES_KEY", "SPRITES_TOKEN"],
-];
-
-/** Canonical explicit Remote BYOK environment variable names supported by `@kubik-dev/mcp`. */
-export const REMOTE_BYOK_ENV_VARS: readonly string[] =
-  REMOTE_BYOK_ENV_FIELDS.map(([, explicitKey]) => explicitKey);
+/** Canonical explicit Remote BYOK environment variable names. */
+export const REMOTE_BYOK_ENV_VARS: readonly string[] = BYOK_REMOTE_ENV_VARS;
 
 /** Returns true when `host` refers strictly to a loopback address. */
 export function isLoopbackHost(host: string): boolean {
@@ -176,23 +162,7 @@ function validateRemoteBaseUrl(rawUrl: string): string {
 
 function collectProviderEnv(env: McpEnvMap): ProviderEnv {
   const out: ProviderEnv = {};
-  for (const key of [
-    "DAYTONA_API_KEY",
-    "BL_API_KEY",
-    "BL_WORKSPACE",
-    "BL_REGION",
-    "INSTABOX_API_KEY",
-    "BOXD_API_KEY",
-    "BOXD_REGION",
-    "LUXOR_API_KEY",
-    "MODAL_TOKEN_ID",
-    "MODAL_TOKEN_SECRET",
-    "MODAL_ENVIRONMENT",
-    "VERCEL_TOKEN",
-    "VERCEL_TEAM_ID",
-    "VERCEL_PROJECT_ID",
-    "SPRITES_TOKEN",
-  ] as const) {
+  for (const key of [...BYOK_STANDALONE_ENV_KEYS, "BL_REGION"] as const) {
     const val = readTrimmed(env, key);
     if (val !== undefined) out[key] = val;
   }
@@ -211,65 +181,14 @@ function resolveRemoteByok(env: McpEnvMap): SessionByokCredentials | undefined {
       "KUBIK_REMOTE_BYOK",
     ) === true;
 
-  const pick = (explicitKey: string, ambientKey: string): string | undefined =>
-    readTrimmed(env, explicitKey) ??
-    (allowAmbientFallback ? readTrimmed(env, ambientKey) : undefined);
-
-  const byok: SessionByokCredentials = {};
-  for (const [field, explicitKey, ambientKey] of REMOTE_BYOK_ENV_FIELDS) {
-    const val = pick(explicitKey, ambientKey);
-    if (val !== undefined) {
-      byok[field] = val;
-    }
+  const { credentials, error } = extractByokFromEnv(
+    env,
+    allowAmbientFallback ? "ambient" : "remote",
+  );
+  if (error) {
+    throw new Error(error.message);
   }
-
-  if (Boolean(byok.blaxelApiKey) !== Boolean(byok.blaxelWorkspace)) {
-    const vars = allowAmbientFallback
-      ? "KUBIK_BYOK_BL_API_KEY/BL_API_KEY and KUBIK_BYOK_BL_WORKSPACE/BL_WORKSPACE"
-      : "KUBIK_BYOK_BL_API_KEY and KUBIK_BYOK_BL_WORKSPACE";
-    throw new Error(
-      `Incomplete Blaxel Remote BYOK configuration: ${vars} must be set together.`,
-    );
-  }
-  if (byok.boxdRegion && !byok.boxdApiKey) {
-    const keyVar = allowAmbientFallback
-      ? "KUBIK_BYOK_BOXD_API_KEY (or BOXD_API_KEY)"
-      : "KUBIK_BYOK_BOXD_API_KEY";
-    throw new Error(
-      `Incomplete Boxd Remote BYOK configuration: ${keyVar} is required when Boxd region is set.`,
-    );
-  }
-  if (Boolean(byok.modalTokenId) !== Boolean(byok.modalTokenSecret)) {
-    const vars = allowAmbientFallback
-      ? "KUBIK_BYOK_MODAL_TOKEN_ID/MODAL_TOKEN_ID and KUBIK_BYOK_MODAL_TOKEN_SECRET/MODAL_TOKEN_SECRET"
-      : "KUBIK_BYOK_MODAL_TOKEN_ID and KUBIK_BYOK_MODAL_TOKEN_SECRET";
-    throw new Error(
-      `Incomplete Modal Remote BYOK configuration: ${vars} must be set together.`,
-    );
-  }
-  if (byok.modalEnvironment && !byok.modalTokenId) {
-    const vars = allowAmbientFallback
-      ? "KUBIK_BYOK_MODAL_TOKEN_ID (or MODAL_TOKEN_ID) and KUBIK_BYOK_MODAL_TOKEN_SECRET (or MODAL_TOKEN_SECRET)"
-      : "KUBIK_BYOK_MODAL_TOKEN_ID and KUBIK_BYOK_MODAL_TOKEN_SECRET";
-    throw new Error(
-      `Incomplete Modal Remote BYOK configuration: ${vars} are required when Modal environment is set.`,
-    );
-  }
-  const vercelFields = [
-    byok.vercelToken,
-    byok.vercelTeamId,
-    byok.vercelProjectId,
-  ];
-  if (vercelFields.some(Boolean) && !vercelFields.every(Boolean)) {
-    const vars = allowAmbientFallback
-      ? "KUBIK_BYOK_VERCEL_TOKEN/VERCEL_TOKEN, KUBIK_BYOK_VERCEL_TEAM_ID/VERCEL_TEAM_ID and KUBIK_BYOK_VERCEL_PROJECT_ID/VERCEL_PROJECT_ID"
-      : "KUBIK_BYOK_VERCEL_TOKEN, KUBIK_BYOK_VERCEL_TEAM_ID and KUBIK_BYOK_VERCEL_PROJECT_ID";
-    throw new Error(
-      `Incomplete Vercel Remote BYOK configuration: ${vars} must be set together.`,
-    );
-  }
-
-  return Object.keys(byok).length > 0 ? byok : undefined;
+  return Object.keys(credentials).length > 0 ? credentials : undefined;
 }
 
 function resolveStandalonePolicy(
@@ -344,28 +263,7 @@ function resolveStandalonePolicy(
 
 /** Collect known runtime credential secrets from env for stderr/response redaction. */
 export function collectKnownSecrets(env: McpEnvMap = process.env): string[] {
-  const keys = [
-    "KUBIK_API_KEY",
-    "MCP_AUTH_TOKEN",
-    "DAYTONA_API_KEY",
-    "BL_API_KEY",
-    "INSTABOX_API_KEY",
-    "BOXD_API_KEY",
-    "LUXOR_API_KEY",
-    "MODAL_TOKEN_ID",
-    "MODAL_TOKEN_SECRET",
-    "VERCEL_TOKEN",
-    "SPRITES_TOKEN",
-    "KUBIK_BYOK_DAYTONA_API_KEY",
-    "KUBIK_BYOK_BL_API_KEY",
-    "KUBIK_BYOK_INSTABOX_API_KEY",
-    "KUBIK_BYOK_BOXD_API_KEY",
-    "KUBIK_BYOK_LUXOR_API_KEY",
-    "KUBIK_BYOK_MODAL_TOKEN_ID",
-    "KUBIK_BYOK_MODAL_TOKEN_SECRET",
-    "KUBIK_BYOK_VERCEL_TOKEN",
-    "KUBIK_BYOK_SPRITES_KEY",
-  ];
+  const keys = ["KUBIK_API_KEY", "MCP_AUTH_TOKEN", ...BYOK_SECRET_ENV_KEYS];
   const secrets: string[] = [];
   for (const key of keys) {
     const val = readTrimmed(env, key);

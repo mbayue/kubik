@@ -1,9 +1,5 @@
-import type {
-  Plan,
-  PlanReason,
-  ProviderId,
-  SessionByokCredentials,
-} from "@kubik-dev/sdk";
+import type { Plan, PlanReason, ProviderId } from "@kubik-dev/sdk";
+import { getConfiguredByokProviders } from "@kubik-dev/sdk/byok";
 import type { KubikCliMode } from "../config.js";
 import { CliError, type CliErrorCode } from "../errors.js";
 import {
@@ -36,19 +32,6 @@ function planReasonToCliErrorCode(reason: PlanReason): CliErrorCode {
   }
 }
 
-const BYOK_FIELD_PROVIDERS: ReadonlyArray<
-  readonly [keyof SessionByokCredentials, ProviderId]
-> = [
-  ["daytonaApiKey", "daytona"],
-  ["blaxelApiKey", "blaxel"],
-  ["instaboxApiKey", "instabox"],
-  ["boxdApiKey", "boxd"],
-  ["luxorApiKey", "luxor"],
-  ["modalTokenId", "modal"],
-  ["vercelToken", "vercel"],
-  ["spritesToken", "sprites"],
-];
-
 /** Structured `kubik status` report (also the `--json` payload after `ok`). */
 export interface CliStatusReport {
   mode: KubikCliMode;
@@ -79,14 +62,9 @@ export async function statusCommand(ctx: CliCommandContext): Promise<number> {
     client.plan({ kind: "run" }),
   ]);
 
-  const byokProviders: ProviderId[] = [];
-  if (config.remoteByok) {
-    for (const [field, providerId] of BYOK_FIELD_PROVIDERS) {
-      if (config.remoteByok[field] && !byokProviders.includes(providerId)) {
-        byokProviders.push(providerId);
-      }
-    }
-  }
+  const byokProviders: ProviderId[] = config.remoteByok
+    ? getConfiguredByokProviders(config.remoteByok)
+    : [];
 
   const report: CliStatusReport = {
     mode: config.mode,

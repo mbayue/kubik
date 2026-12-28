@@ -287,7 +287,9 @@ describe("Modal Convex provider adapter", () => {
     );
     expect(sandbox.exec).toHaveBeenNthCalledWith(
       3,
-      expect.arrayContaining([expect.stringContaining("kill -TERM -- -4242")]),
+      expect.arrayContaining([
+        expect.stringContaining("kill -TERM -4242 4242"),
+      ]),
       { timeoutMs: 15_000 },
     );
     await session.dispose?.();

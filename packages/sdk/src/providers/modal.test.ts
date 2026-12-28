@@ -524,7 +524,7 @@ describe("Modal detached commands", () => {
       }),
     ).resolves.toMatchObject({ status: "exited", exitCode: 3 });
     await handle.killDetached(started.remoteCommandRef);
-    expect(execs.at(-1)!.argv.at(-1)).toContain("kill -TERM -- -42");
+    expect(execs.at(-1)!.argv.at(-1)).toContain("kill -TERM -42 42");
   });
 
   it("reports lost and ignores a kill once the Sandbox is gone", async () => {

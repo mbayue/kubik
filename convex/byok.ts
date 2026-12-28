@@ -1,5 +1,9 @@
 "use node";
 
+import {
+  getConfiguredByokProviders,
+  normalizeByokCredentials,
+} from "@kubik-dev/sdk/byok";
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -12,8 +16,8 @@ import {
   routingStrategyValidator,
   runtimeValidator,
   sandboxSizeValidator,
-  validateModalByokPair,
-  validateVercelByokTriple,
+  assertValidByok,
+  byokCredentialFields,
 } from "./validators";
 
 export { redactByokSecrets } from "./providers/executor";
@@ -28,74 +32,16 @@ export const executeRunWithByok = action({
     timeoutSeconds: v.optional(v.number()),
     ownerSecret: v.string(),
     visibility: v.optional(resourceVisibilityValidator),
-    credentials: v.object({
-      daytonaApiKey: v.optional(v.string()),
-      blaxelApiKey: v.optional(v.string()),
-      blaxelWorkspace: v.optional(v.string()),
-      instaboxApiKey: v.optional(v.string()),
-      boxdApiKey: v.optional(v.string()),
-      boxdRegion: v.optional(v.string()),
-      luxorApiKey: v.optional(v.string()),
-      modalTokenId: v.optional(v.string()),
-      modalTokenSecret: v.optional(v.string()),
-      modalEnvironment: v.optional(v.string()),
-      vercelToken: v.optional(v.string()),
-      vercelTeamId: v.optional(v.string()),
-      vercelProjectId: v.optional(v.string()),
-      spritesToken: v.optional(v.string()),
-    }),
+    credentials: v.object(byokCredentialFields),
   },
   returns: v.id("runs"),
   handler: async (ctx, args): Promise<Id<"runs">> => {
-    validateModalByokPair(args.credentials);
-    validateVercelByokTriple(args.credentials);
+    assertValidByok(args.credentials);
     const credentials: ProviderCredentials = {
-      daytonaApiKey: args.credentials.daytonaApiKey?.trim() || undefined,
-      blaxelApiKey: args.credentials.blaxelApiKey?.trim() || undefined,
-      blaxelWorkspace: args.credentials.blaxelWorkspace?.trim() || undefined,
-      instaboxApiKey: args.credentials.instaboxApiKey?.trim() || undefined,
-      boxdApiKey: args.credentials.boxdApiKey?.trim() || undefined,
-      boxdRegion: args.credentials.boxdRegion?.trim() || undefined,
-      luxorApiKey: args.credentials.luxorApiKey?.trim() || undefined,
-      modalTokenId: args.credentials.modalTokenId?.trim() || undefined,
-      modalTokenSecret: args.credentials.modalTokenSecret?.trim() || undefined,
-      modalEnvironment: args.credentials.modalEnvironment?.trim() || undefined,
-      vercelToken: args.credentials.vercelToken?.trim() || undefined,
-      vercelTeamId: args.credentials.vercelTeamId?.trim() || undefined,
-      vercelProjectId: args.credentials.vercelProjectId?.trim() || undefined,
-      spritesToken: args.credentials.spritesToken?.trim() || undefined,
+      ...normalizeByokCredentials(args.credentials),
       byokOnly: true,
     };
-
-    const byokProviders: ProviderId[] = [];
-    if (credentials.daytonaApiKey) {
-      byokProviders.push("daytona");
-    }
-    if (credentials.blaxelApiKey && credentials.blaxelWorkspace) {
-      byokProviders.push("blaxel");
-    }
-    if (credentials.instaboxApiKey) {
-      byokProviders.push("instabox");
-    }
-    if (credentials.boxdApiKey) {
-      byokProviders.push("boxd");
-    }
-    if (credentials.luxorApiKey) {
-      byokProviders.push("luxor");
-    }
-    if (credentials.modalTokenId && credentials.modalTokenSecret) {
-      byokProviders.push("modal");
-    }
-    if (
-      credentials.vercelToken &&
-      credentials.vercelTeamId &&
-      credentials.vercelProjectId
-    ) {
-      byokProviders.push("vercel");
-    }
-    if (credentials.spritesToken) {
-      byokProviders.push("sprites");
-    }
+    const byokProviders: ProviderId[] = getConfiguredByokProviders(credentials);
 
     if (byokProviders.length === 0) {
       throw new ConvexError({

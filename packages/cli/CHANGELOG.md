@@ -13,6 +13,7 @@ All notable changes to `@kubik-dev/cli` (`kubik`) are documented in this file.
 ### Changed
 
 - **Redaction:** error envelopes redact Fly `fm2_` tokens (bare and behind a `FlyV1` scheme), the `spritesToken` field and `X-Kubik-Sprites-Key` header values, Vercel token prefixes (`vcp_`, `vci_`, `vca_`, `vcr_`, `vck_`), Vercel credential fields and `X-Kubik-Vercel-Token`/`X-Kubik-Vercel-Team-Id`/`X-Kubik-Vercel-Project-Id` header values, plus Modal `ak-`/`as-` token pairs and `X-Kubik-Modal-Token-Id`/`X-Kubik-Modal-Token-Secret` header values.
+- **Shared redaction & BYOK schema:** Redaction rules and BYOK credential/header specs now come from the dependency-free `@kubik-dev/sdk/redaction` and `@kubik-dev/sdk/byok` subpaths (raise `@kubik-dev/sdk` dependency floor to `^0.10.0` in the next lockstep release before publishing), so error envelopes additionally scrub third-party auth headers (`x-api-key`, `Private-Token`, `Proxy-Authorization`, ...), `Cookie` and `Set-Cookie` headers, curl `-u`/`--user` credentials and URL userinfo, and match caller-supplied secrets in their URI-encoded, JSON-escaped and base64 spellings.
 
 ## 0.3.0 - 2026-12-27
 

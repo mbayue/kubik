@@ -68,3 +68,44 @@ export function assertSdkSubpathIsolation(sdkDistDir: string): void {
     );
   }
 }
+
+/**
+ * Ensures `dist/redaction.js` stays self-contained. The shared redaction rules
+ * are imported by Convex, both Sentry reporters, the MCP server, the CLI and
+ * the browser bundle, so the file may depend on nothing at all: no sibling
+ * module (`./providers/`, `./standalone/`, `./routing/`) and no Node builtin.
+ */
+export function assertSdkRedactionIsSelfContained(sdkDistDir: string): void {
+  assertDistEntryHasNoDependencies(sdkDistDir, "redaction");
+}
+
+/** `dist/byok.js` reaches the same surfaces, plus `dist/remote.js`. */
+export function assertSdkByokIsSelfContained(sdkDistDir: string): void {
+  assertDistEntryHasNoDependencies(sdkDistDir, "byok");
+}
+
+function assertDistEntryHasNoDependencies(
+  sdkDistDir: string,
+  name: string,
+): void {
+  const entry = path.join(sdkDistDir, `${name}.js`);
+  if (!fs.existsSync(entry)) {
+    throw new Error(
+      `Missing built @kubik-dev/sdk/${name} entry (dist/${name}.js)`,
+    );
+  }
+
+  const code = fs.readFileSync(entry, "utf8");
+  const dependency =
+    /(?:^|\n)\s*import\s|\bfrom\s+["']|^\s*export\s+[^;\n]*?\sfrom\s+["']|\brequire\s*\(|\bnode:/m;
+  const found = dependency.exec(code);
+  if (found) {
+    const line = code
+      .slice(code.lastIndexOf("\n", found.index) + 1)
+      .split("\n", 1)[0]
+      .trim();
+    throw new Error(
+      `SDK ${name} regression: packages/sdk/dist/${name}.js must have zero runtime dependencies, found "${line.slice(0, 120)}"`,
+    );
+  }
+}

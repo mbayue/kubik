@@ -3,7 +3,6 @@ import {
   assertPreviewPort,
   isPreviewAbortError,
   throwIfPreviewAborted,
-  assertRemoteByteCountWithinLimit,
   assertRemoteRegularFileProbeWithinLimit,
   buildRemoteRegularFileSizeProbeCommand,
   resolveSessionPreviewTtlSeconds,
@@ -27,20 +26,19 @@ import {
   type SessionExecOptions,
   type SessionSandboxHandle,
 } from "./adapter.js";
-import {
-  assertSafeSandboxPath,
-  createTarGz,
-  extractTarGz,
-  shellQuote,
-} from "./archive.js";
+import { assertSafeSandboxPath, shellQuote } from "./archive.js";
 import {
   buildBoundedLogSlicePollCommand,
   buildDetachedLogCleanupCommand,
   detachedLogDirForToken,
+  downloadGuestArchive,
+  guestPgidFile,
   parseBoundedLogSliceOutput,
   sanitizeDetachedLogToken,
+  uploadGuestArchive,
   wrapDetachedCommandWithLogFiles,
-} from "./detachedLogs.js";
+  wrapWithProcessGroup,
+} from "./guestExec.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
 import {
   getDefaultProcessEnv,
@@ -309,49 +307,16 @@ function wrapCommandWithCwd(command: string, cwd?: string): string {
   return `cd ${shellQuote(safeCwd)} && (\n${command}\n)`;
 }
 
-const DAYTONA_PGID_FILE_PREFIX = "/tmp/.kubik-pgid-";
-
-/** Derives the remote process-group PID file path for a session token. */
-function daytonaPgidFile(token: string): string {
-  const safeToken = token.replace(/[^a-zA-Z0-9_-]/g, "");
-  return `${DAYTONA_PGID_FILE_PREFIX}${safeToken}`;
-}
-
 /**
  * Wraps `command` so the remote POSIX shell records the process-group leader
  * PID into `pgidFile` before running it, removes the file on normal exit, and
  * propagates the command's exact exit code.
  *
- * Both branches record the PID of the very shell that runs the command, so no
- * intermediate child sits between the PID file and the executed command. When
- * `setsid --wait` is available the recorded shell is also a session and process
- * group leader and stays alive until the command finishes; plain `setsid` would
- * fork and exit immediately if called by a process group leader. Only opt in
- * to the BusyBox fallback when the caller guarantees a non-leader child.
+ * The canonical implementation lives in `guestExec.js`; this module keeps
+ * re-exporting it because `@kubik-dev/sdk/providers/daytona` consumers import
+ * it from here.
  */
-export function wrapWithProcessGroup(
-  command: string,
-  pgidFile: string,
-  allowPlainSetsid = false,
-): string {
-  const file = shellQuote(pgidFile);
-  const runner = `sh -c 'echo $$ > "$1"; __kubik_cmd=$2; shift 2; eval "$__kubik_cmd"' _ "$__kubik_pgid_file" ${shellQuote(command)}`;
-  const busyboxBranch = allowPlainSetsid
-    ? `elif command -v setsid >/dev/null 2>&1; then\n  ( setsid ${runner} ); __kubik_status=$?\n`
-    : "";
-  return `(
-__kubik_pgid_file=${file}
-if command -v setsid >/dev/null 2>&1 && setsid --wait true >/dev/null 2>&1; then
-  setsid --wait ${runner}
-  __kubik_status=$?
-${busyboxBranch}else
-  ${runner}
-  __kubik_status=$?
-fi
-rm -f "$__kubik_pgid_file"
-exit "$__kubik_status"
-)`;
-}
+export { wrapWithProcessGroup };
 
 /**
  * Terminates the remote process group recorded in `pgidFile` with `TERM` and
@@ -433,7 +398,7 @@ function buildDaytonaSessionHandle(
         .replace(/[^a-zA-Z0-9_-]/g, "")
         .slice(0, 24);
       const daytonaSessId = `kubik-${token}-${globalThis.crypto.randomUUID().slice(0, 8)}`;
-      const pgidFile = daytonaPgidFile(daytonaSessId);
+      const pgidFile = guestPgidFile(daytonaSessId);
 
       try {
         const logToken = sanitizeDetachedLogToken(
@@ -675,7 +640,7 @@ function buildDaytonaSessionHandle(
       try {
         await killProcessGroup(
           sandbox,
-          daytonaPgidFile(daytonaSessId),
+          guestPgidFile(daytonaSessId),
           logToken ? detachedLogDirForToken(logToken) : undefined,
         );
         await sandbox.process.deleteSession?.(daytonaSessId);
@@ -744,9 +709,6 @@ function buildDaytonaSessionHandle(
     },
 
     async uploadArchive(dir: string, tarGzBytes: Uint8Array): Promise<void> {
-      const safeDir = assertSafeSandboxPath(dir);
-      const entries = await extractTarGz(tarGzBytes, 64 * 1024 * 1024);
-      const sanitizedTarGz = await createTarGz(entries);
       if (typeof sandbox.fs.uploadFile !== "function") {
         throw new ProviderAdapterError(
           "daytona",
@@ -755,72 +717,31 @@ function buildDaytonaSessionHandle(
           501,
         );
       }
-      await execForeground(`mkdir -p ${shellQuote(safeDir)}`, {
-        timeoutSeconds: 30,
+      await uploadGuestArchive({
+        providerId: "daytona",
+        dir,
+        tarGzBytes,
+        writeBytes: (path, bytes) =>
+          sandbox.fs.uploadFile!(toUploadPayload(bytes), path),
+        exec: execForeground,
+        timeoutSeconds: 60,
       });
-
-      const tmpPath = `/tmp/kubik-arc-${globalThis.crypto.randomUUID()}.tar.gz`;
-      try {
-        await sandbox.fs.uploadFile(toUploadPayload(sanitizedTarGz), tmpPath);
-        const unpackRes = await execForeground(
-          `mkdir -p ${shellQuote(safeDir)} && tar -xzf ${shellQuote(tmpPath)} -C ${shellQuote(safeDir)}`,
-          { timeoutSeconds: 60 },
-        );
-        if (unpackRes.exitCode !== 0) {
-          throw new ProviderAdapterError(
-            "daytona",
-            "setup",
-            unpackRes.stderr || `Failed to unpack archive into ${safeDir}`,
-            400,
-          );
-        }
-      } finally {
-        await execForeground(`rm -f ${shellQuote(tmpPath)}`, {
-          timeoutSeconds: 15,
-        }).catch(() => {});
-      }
     },
 
     async downloadArchive(dir: string, maxBytes: number): Promise<Uint8Array> {
-      const safeDir = assertSafeSandboxPath(dir);
-      const tmpPath = `/tmp/kubik-arc-${globalThis.crypto.randomUUID()}.tar.gz`;
       try {
-        const packRes = await execForeground(
-          `tar -czf ${shellQuote(tmpPath)} -C ${shellQuote(safeDir)} . && wc -c < ${shellQuote(tmpPath)}`,
-          { timeoutSeconds: 60 },
-        );
-        if (packRes.exitCode !== 0) {
-          throw new ProviderAdapterError(
-            "daytona",
-            "setup",
-            packRes.stderr || `Failed to pack archive from ${safeDir}`,
-            404,
-          );
-        }
-        assertRemoteByteCountWithinLimit(
-          packRes.stdout,
+        return await downloadGuestArchive({
+          providerId: "daytona",
+          dir,
           maxBytes,
-          "daytona",
-          "Archive",
-        );
-        const raw = await sandbox.fs.downloadFile(tmpPath);
-        const bytes = toRawBytes(raw);
-        if (bytes.byteLength > maxBytes) {
-          throw new ProviderAdapterError(
-            "daytona",
-            "setup",
-            `Archive exceeds ${maxBytes} bytes limit`,
-            413,
-          );
-        }
-        return bytes;
+          exec: execForeground,
+          readBytes: async (path) =>
+            toRawBytes(await sandbox.fs.downloadFile(path)),
+          timeoutSeconds: 60,
+        });
       } catch (error) {
         if (error instanceof ProviderAdapterError) throw error;
         throw classifyDaytonaError(error);
-      } finally {
-        await execForeground(`rm -f ${shellQuote(tmpPath)}`, {
-          timeoutSeconds: 15,
-        }).catch(() => {});
       }
     },
 
@@ -992,7 +913,7 @@ async function execViaSession(
 ): Promise<ExecResult> {
   const startedAt = Date.now();
   const sessionId = `kubik-${globalThis.crypto.randomUUID()}`;
-  const pgidFile = daytonaPgidFile(sessionId);
+  const pgidFile = guestPgidFile(sessionId);
   const proc = sbx.process;
   let stdout = "";
   let stderr = "";

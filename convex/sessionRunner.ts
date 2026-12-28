@@ -1,5 +1,6 @@
 "use node";
 
+import { normalizeByokCredentials } from "@kubik-dev/sdk/byok";
 import { isProviderConfiguredWithEnv } from "@kubik-dev/sdk/providers/catalog";
 import { redactStreamText } from "@kubik-dev/sdk/providers/streamRedactor";
 import {
@@ -62,8 +63,7 @@ import {
   previewAccessRequestValidator,
   previewUrlResultValidator,
   providerCredentialsArgValidator,
-  validateModalByokPair,
-  validateVercelByokTriple,
+  assertValidByok,
   providerIdValidator,
   runtimeValidator,
   sandboxSizeValidator,
@@ -286,23 +286,9 @@ function toProviderCredentials(
   input?: ProviderCredentials,
 ): ProviderCredentials | undefined {
   if (!input) return undefined;
-  validateModalByokPair(input);
-  validateVercelByokTriple(input);
+  assertValidByok(input);
   return {
-    daytonaApiKey: input.daytonaApiKey?.trim() || undefined,
-    blaxelApiKey: input.blaxelApiKey?.trim() || undefined,
-    blaxelWorkspace: input.blaxelWorkspace?.trim() || undefined,
-    instaboxApiKey: input.instaboxApiKey?.trim() || undefined,
-    boxdApiKey: input.boxdApiKey?.trim() || undefined,
-    boxdRegion: input.boxdRegion?.trim() || undefined,
-    luxorApiKey: input.luxorApiKey?.trim() || undefined,
-    modalTokenId: input.modalTokenId?.trim() || undefined,
-    modalTokenSecret: input.modalTokenSecret?.trim() || undefined,
-    modalEnvironment: input.modalEnvironment?.trim() || undefined,
-    vercelToken: input.vercelToken?.trim() || undefined,
-    vercelTeamId: input.vercelTeamId?.trim() || undefined,
-    vercelProjectId: input.vercelProjectId?.trim() || undefined,
-    spritesToken: input.spritesToken?.trim() || undefined,
+    ...normalizeByokCredentials(input),
     byokOnly: input.byokOnly ?? true,
   };
 }

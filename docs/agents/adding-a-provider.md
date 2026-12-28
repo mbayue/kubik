@@ -1,8 +1,8 @@
 # Adding a Provider
 
-Template: copy the adapter whose SDK is closest. Prefer one with per-client credentials and no global SDK state (not Blaxel), an exact cost API for `getUsageByRef` (Boxd, InstaBox, Luxor), and a VM-by-id lifecycle with an extendable deadline (Boxd, Luxor). Every adapter has the same shape: a pure adapter in `packages/sdk/src/providers/<id>.ts` with an injectable client factory, plus a thin Convex wrapper `convex/providers/<id>.ts` that statically imports the SDK so Convex esbuild bundles it. For detached Session Commands, reuse the start/poll/parse helpers exported from `packages/sdk/src/providers/boxd.ts`.
+Template: copy the adapter whose SDK is closest. Prefer one with per-client credentials and no global SDK state (not Blaxel), an exact cost API for `getUsageByRef` (Boxd, InstaBox, Luxor), and a VM-by-id lifecycle with an extendable deadline (Boxd, Luxor). Every adapter has the same shape: a pure adapter in `packages/sdk/src/providers/<id>.ts` with an injectable client factory, plus a thin Convex wrapper `convex/providers/<id>.ts` that statically imports the SDK so Convex esbuild bundles it. For detached Session Commands and guest archives, reuse the helpers exported from `packages/sdk/src/providers/guestExec.ts`.
 
-Find every hardcoded provider list with `git grep -i -w <existing provider>` and update each hit. The lists below are the known touchpoints. `src/lib/repoGuardrails.test.ts` fails if a catalog Provider lacks its BYOK header in any header map, a Race example lists an unknown id or more than 4, or the redaction regex copies drift.
+Find every hardcoded provider list with `git grep -i -w <existing provider>` and update each hit. The lists below are the known touchpoints. `src/lib/repoGuardrails.test.ts` fails if a catalog Provider lacks its `byok.ts` entry or a surface keeps its own BYOK table, a Race example lists an unknown id or more than 4, or the redaction regex copies drift.
 
 ## New files for the Provider
 
@@ -58,6 +58,10 @@ A create-time bad, unknown or unpullable image error (400, 404 or 422) is a `set
 
 The catalog check test (`src/lib/providerCatalog.test.ts`) fails when a Provider's table is missing, below a size's minimum, unpriced or unprobed, or its image kind is not declared.
 
+## BYOK credentials
+
+Add one entry to `SPEC_TABLE` in `packages/sdk/src/byok.ts`: credential keys, headers, environment variables, `required`/`secret`/`identifier` flags and `rejectPartial`. Types, Convex validators, HTTP header parsing and CORS, the MCP server and Worker, the CLI, OpenAPI parameters, the Console's normalization and labels, and exact-value redaction all derive from it. Still by hand: the field names (and any secret header) in `packages/sdk/src/redaction.ts`, the drawer inputs in `src/components/ByokDrawer.tsx`, the entry count in `byok.test.ts` and `scripts/verify-sdk-package.ts`, and `isProviderConfiguredWithEnv`.
+
 ## SDK (`packages/sdk/`)
 
 - `src/providers/adapter.ts`: `ProviderId`, `ProviderCredentials`.
@@ -69,10 +73,10 @@ The catalog check test (`src/lib/providerCatalog.test.ts`) fails when a Provider
 - `src/standalone/index.ts`: registry.
 - `src/standalone/state.ts`: `providerOrder`, `unlockedByokProviders`.
 - `src/testHelpers.ts`: names `Record`.
-- `src/sessions.ts`, `src/sessionTypes.ts`: Session BYOK header map.
+- `src/byok.ts`: see BYOK credentials above.
 - `package.json`: optional `peerDependencies` + `peerDependenciesMeta`, `keywords`, `description`, `./providers/<id>` export.
 - `README.md`, `CHANGELOG.md`.
-- Tests asserting provider counts or chains: `src/standalone.test.ts`. BYOK header map field count: `src/sessions.test.ts`. Supported sizes and image kinds: `src/lib/providerCatalog.test.ts`. Size create arguments and size rejections: `convex/providers/<id>.test.ts`.
+- Tests asserting provider counts or chains: `src/standalone.test.ts`. BYOK header count: `src/sessions.test.ts`. Supported sizes and image kinds: `src/lib/providerCatalog.test.ts`. Size create arguments and size rejections: `convex/providers/<id>.test.ts`.
 
 ## Scripts and root
 
@@ -87,10 +91,9 @@ The catalog check test (`src/lib/providerCatalog.test.ts`) fails when a Provider
 
 - `providers/nodeRegistry.ts`.
 - `convex.config.ts`: `defineApp` env, `v.optional`.
-- `validators.ts`: literal and credential field.
+- `validators.ts`: literal.
 - `guardrails.ts`: `isRealProvider`.
-- `byok.ts`, `sessionRunner.ts`.
-- `http.ts`: `VALID_PROVIDERS`, BYOK header `x-kubik-<id>-key`, CORS allow-headers, `byokProviders`, redaction regex (credential field names and key prefixes).
+- `http.ts`: `VALID_PROVIDERS`, redaction rules live in `@kubik-dev/sdk/redaction`.
 - `providers/sentry.ts`: redaction.
 - Test registries (`Record<ProviderId, ...>`), `test.setup.ts` ids, `routing/engine.test.ts` defaults `Record`.
 - Count and chain assertions: `runs.test.ts` (seed count, backfilled chain), `http.test.ts` (`/v1/providers` length).
@@ -99,18 +102,17 @@ The catalog check test (`src/lib/providerCatalog.test.ts`) fails when a Provider
 ## Frontend (`src/`)
 
 - Data-driven, no edit: fleet grid and Race lane picker (`providers:listProviders`, alphabetical by id). The Race picker preselects only the first four providers by id. The fleet grid auto-fills its columns; after adding, screenshot the `/console` fleet at 1600 and 1280 px and check the wrapped row keeps its hairlines.
-- `lib/runDisplay.ts`: `REAL_BYOK_PROVIDERS`.
-- `lib/byok.ts`, `components/ByokDrawer.tsx`.
+- `components/ByokDrawer.tsx`: inputs for the new fields.
 - `components/RoutingSdkView.tsx`, `LandingPage.tsx`, `MissionControl.tsx`: copy. Do not hardcode a provider count.
 - `lib/sentry.ts` and `lib/sentry.test.ts`: key and header regexes.
 - `lib/docs/{providers,quickstart,routing,sdk,mcp,security,api}.ts`.
 
 ## MCP and Workers
 
-- `packages/mcp/src/`: `constants.ts` (`PROVIDER_IDS`), `schemas.ts`, `prompts.ts`, `tools/providers.ts`, `server.ts`, `config.ts` (BYOK env map), `redact.ts`, `http.ts` (header map); tests in `config.test.ts` and `http.test.ts`.
+- `packages/mcp/src/`: `constants.ts` (`PROVIDER_IDS`), `schemas.ts`, `prompts.ts`, `tools/providers.ts`, `server.ts`, `redact.ts`; tests in `config.test.ts` and `http.test.ts`.
 - `packages/mcp/package.json`: optional peer dependency, description, keywords.
 - `packages/mcp/README.md` (provider list, BYOK headers, Standalone SDKs and env vars) and `packages/mcp/CHANGELOG.md` (Unreleased entry).
-- `workers/mcp/src/handler.ts` (header map) and `handler.test.ts`.
+- `workers/mcp/src/handler.test.ts` (the handler itself derives headers from `byok.ts`).
 - `workers/api-proxy/` forwards all headers (no allowlist): no edit.
 
 ## Docs

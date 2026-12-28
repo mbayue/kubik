@@ -440,7 +440,7 @@ describe("Vercel Convex provider adapter", () => {
     });
 
     await session.killDetached(started.remoteCommandRef);
-    expect(scriptOf(fake.execs.at(-1)!)).toContain("kill -TERM -- -4242");
+    expect(scriptOf(fake.execs.at(-1)!)).toContain("kill -TERM -4242 4242");
     await session.dispose?.();
   });
 

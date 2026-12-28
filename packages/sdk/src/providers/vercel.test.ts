@@ -1106,7 +1106,7 @@ describe("Vercel detached commands", () => {
       }),
     ).resolves.toMatchObject({ status: "exited", exitCode: 3 });
     await handle.killDetached(started.remoteCommandRef);
-    expect(scriptOf(execs.at(-1)!)).toContain("kill -TERM -- -42");
+    expect(scriptOf(execs.at(-1)!)).toContain("kill -TERM -42 42");
   });
 
   it("fails a detached start that does not return a PID", async () => {
