@@ -273,7 +273,14 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
       retryable: false,
       details: {
         image,
-        providers: ["archil", "boxd", "daytona", "modal", "sprites"],
+        providers: [
+          "archil",
+          "boxd",
+          "daytona",
+          "modal",
+          "smolmachines",
+          "sprites",
+        ],
       },
     });
 
@@ -283,7 +290,14 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
       code: "image_unsupported",
       details: {
         image,
-        providers: ["archil", "boxd", "daytona", "modal", "sprites"],
+        providers: [
+          "archil",
+          "boxd",
+          "daytona",
+          "modal",
+          "smolmachines",
+          "sprites",
+        ],
       },
     });
 
@@ -367,6 +381,7 @@ describe("Sessions HTTP API & Ephemeral Storage Relay (Ticket 05)", () => {
       "boxd",
       "daytona",
       "modal",
+      "smolmachines",
       "sprites",
     ]);
   });

@@ -798,7 +798,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     expect(capabilitiesOf("boxd")).toContain("custom-image");
     expect(capabilitiesOf("blaxel")).not.toContain("custom-image");
     expect(capabilitiesOf("instabox")).not.toContain("custom-image");
-    expect(capabilitiesOf("smolmachines")).toEqual(["pause"]);
+    expect(capabilitiesOf("smolmachines")).toEqual(["pause", "custom-image"]);
 
     const plan = await kubik.plan({
       kind: "session",
@@ -3444,7 +3444,15 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       expect(unpinned.retryable).toBe(false);
       expect(unpinned.details).toEqual({
         image: IMAGE,
-        providers: ["daytona", "boxd", "modal", "sprites", "archil", "docker"],
+        providers: [
+          "daytona",
+          "boxd",
+          "modal",
+          "sprites",
+          "archil",
+          "smolmachines",
+          "docker",
+        ],
       });
 
       const imagePlan = await kubik.plan({ kind: "session", image: IMAGE });
@@ -3467,7 +3475,15 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       expect(pinned.code).toBe("image_unsupported");
       expect(pinned.details).toEqual({
         image: IMAGE,
-        providers: ["daytona", "boxd", "modal", "sprites", "archil", "docker"],
+        providers: [
+          "daytona",
+          "boxd",
+          "modal",
+          "sprites",
+          "archil",
+          "smolmachines",
+          "docker",
+        ],
       });
     });
 
