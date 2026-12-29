@@ -304,6 +304,10 @@ html:not(.dark) .hour-dusk {
   margin: 0 auto;
 }
 
+.core-docs-grid {
+  @apply mx-auto grid w-full max-w-[1320px] grid-cols-1 items-start gap-8 md:grid-cols-[220px_minmax(0,1fr)] xl:grid-cols-[240px_minmax(0,1fr)_200px];
+}
+
 .core-page-shell {
   min-height: calc(100svh - 68px);
 }
@@ -1322,15 +1326,17 @@ html:not(.dark) .hour-dusk {
   align-items: center;
   justify-content: center;
   min-width: 3.25rem;
+  border: 1px solid var(--core-line-strong);
   border-radius: 3px;
   padding: 0.2rem 0.45rem;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 550;
   background: var(--core-paper);
 }
 
 .core-docs-method[data-method="POST"] {
+  border-color: var(--signal);
   background: var(--signal);
   color: var(--signal-ink);
 }

@@ -214,7 +214,8 @@ export function ConnectionStatusBanner() {
           onClick={() => {
             window.location.reload();
           }}
-          className="core-chip-btn shrink-0 min-h-9 px-2.5 text-[13px]"
+          className="core-chip-btn shrink-0"
+          data-size="sm"
         >
           Reload
         </button>
@@ -419,11 +420,11 @@ export function WorkspacePageSkeleton({ view }: { view: RouteView }) {
         id="main-content"
         tabIndex={-1}
         aria-busy="true"
-        className="core-wrap core-page-shell flex flex-col gap-6 py-8 sm:py-12"
+        className="core-wrap core-page-shell flex flex-col gap-6 pb-10"
       >
-        <div className="border-b border-[var(--core-line)] pb-6">
+        <PageBand>
           <Skeleton className="h-24 w-full max-w-2xl" />
-        </div>
+        </PageBand>
         <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
           <Skeleton className="h-[172px] w-full rounded-[4px]" />
           <div className="core-panel p-5">
@@ -440,14 +441,16 @@ export function WorkspacePageSkeleton({ view }: { view: RouteView }) {
         id="main-content"
         tabIndex={-1}
         aria-busy="true"
-        className="core-wrap core-page-shell flex flex-col gap-6 py-7 sm:py-9"
+        className="core-wrap core-page-shell flex flex-col gap-6 pb-10"
       >
-        <div className="border-b border-[var(--core-line)] pb-6">
+        <PageBand>
           <Skeleton className="h-24 w-full max-w-3xl" />
-        </div>
-        <div className="grid grid-cols-1 items-start gap-8 md:grid-cols-[220px_minmax(0,1fr)] xl:grid-cols-[240px_minmax(0,1fr)_200px]">
+          <Skeleton className="h-11 w-48" />
+        </PageBand>
+        <Skeleton className="h-11 w-full md:hidden" />
+        <div className="core-docs-grid">
           <Skeleton className="hidden h-72 w-full rounded-[4px] md:block" />
-          <Skeleton className="h-[484px] w-full max-w-[78ch] rounded-[4px]" />
+          <Skeleton className="h-[484px] w-full rounded-[4px]" />
           <Skeleton className="hidden h-16 w-full xl:block" />
         </div>
       </main>
@@ -473,7 +476,10 @@ export function WorkspacePageSkeleton({ view }: { view: RouteView }) {
           </div>
           <div className="flex flex-col gap-0.5 lg:shrink-0">
             <span className="core-label font-sans">HTTP endpoint</span>
-            <strong className="font-mono text-[17px] font-semibold break-all sm:break-normal">
+            <strong
+              translate="no"
+              className="font-mono text-[17px] font-semibold break-all sm:break-normal"
+            >
               {httpBaseUrl}
             </strong>
           </div>

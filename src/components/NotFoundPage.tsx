@@ -78,7 +78,10 @@ export function NotFoundPage({
 
         <div className="flex min-w-0 flex-col gap-0.5 lg:max-w-md lg:shrink-0">
           <span className="core-label font-sans">Requested path</span>
-          <strong className="font-mono text-[17px] font-semibold break-all text-[var(--core-fg)]">
+          <strong
+            translate="no"
+            className="font-mono text-[17px] font-semibold break-all text-[var(--core-fg)]"
+          >
             {displayPath}
           </strong>
         </div>
@@ -96,7 +99,7 @@ export function NotFoundPage({
                 className="break-all"
                 style={{ color: "var(--terminal-muted)" }}
               >
-                path: {displayPath}
+                path: <span translate="no">{displayPath}</span>
               </div>
               <div
                 className="break-words"

@@ -434,11 +434,18 @@ export function DocsPage({
       case "table":
         return (
           <div key={blockKey} className="core-panel overflow-hidden">
-            <div className="core-panel-head">
-              <span className="core-panel-title">{block.caption}</span>
-            </div>
-            <div className="overflow-x-auto overscroll-x-contain">
-              <table className="w-full min-w-[520px] tabular-nums border-collapse text-left text-[14px]">
+            <div
+              role="region"
+              aria-labelledby={blockKey + "-caption"}
+              tabIndex={0}
+              className="overflow-x-auto overscroll-x-contain focus-visible:outline-offset-[-3px]"
+            >
+              <table className="w-full min-w-[520px] md:min-w-0 tabular-nums border-collapse text-left text-[14px] [overflow-wrap:anywhere]">
+                <caption id={blockKey + "-caption"} className="text-left">
+                  <span className="core-panel-head">
+                    <span className="core-panel-title">{block.caption}</span>
+                  </span>
+                </caption>
                 <thead>
                   <tr className="border-b border-[var(--core-line)] bg-[var(--core-paper)]">
                     {block.columns.map((col) => (
@@ -490,10 +497,14 @@ export function DocsPage({
                     <span
                       className="core-docs-method"
                       data-method={endpoint.method}
+                      translate="no"
                     >
                       {endpoint.method}
                     </span>
-                    <code className="text-[13px] font-semibold break-all text-[var(--core-fg)]">
+                    <code
+                      translate="no"
+                      className="text-[13px] font-semibold break-all text-[var(--core-fg)]"
+                    >
                       {endpoint.path}
                     </code>
                   </div>
@@ -525,7 +536,8 @@ export function DocsPage({
                     key={item.label}
                     type="button"
                     onClick={() => handleAction(item.target)}
-                    className="core-btn-secondary min-h-11 px-4 text-[13px]"
+                    className="core-btn-secondary"
+                    data-size="sm"
                   >
                     {item.label}
                   </button>
@@ -544,7 +556,8 @@ export function DocsPage({
                     event.preventDefault();
                     handleAction(item.target);
                   }}
-                  className="core-btn-secondary min-h-11 px-4 text-[13px]"
+                  className="core-btn-secondary"
+                  data-size="sm"
                 >
                   {item.label}
                 </a>
@@ -576,7 +589,10 @@ export function DocsPage({
         <div className="flex shrink-0 flex-wrap items-end gap-5">
           <div className="flex flex-col gap-0.5">
             <span className="core-label">HTTP endpoint</span>
-            <span className="font-mono text-[16px] font-semibold break-all text-[var(--core-fg)]">
+            <span
+              translate="no"
+              className="font-mono text-[16px] font-semibold break-all text-[var(--core-fg)]"
+            >
               {httpBaseUrl}
             </span>
           </div>
@@ -641,7 +657,7 @@ export function DocsPage({
         )}
       </div>
 
-      <div className="grid grid-cols-1 items-start gap-8 md:grid-cols-[220px_minmax(0,1fr)] xl:grid-cols-[240px_minmax(0,1fr)_200px]">
+      <div className="core-docs-grid">
         <aside className="sticky top-20 hidden max-h-[calc(100dvh-8rem)] overflow-y-auto overscroll-contain p-1 pr-2 md:block">
           <DocsNavPanel
             pages={pages}
@@ -653,7 +669,7 @@ export function DocsPage({
           />
         </aside>
 
-        <article className="flex min-w-0 max-w-[78ch] flex-col gap-12">
+        <article className="flex min-w-0 flex-col gap-12">
           {activePage.sections.map((section) => (
             <section
               key={section.id}
