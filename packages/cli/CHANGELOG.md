@@ -4,6 +4,9 @@ All notable changes to `@kubik-dev/cli` (`kubik`) are documented in this file.
 
 ## Unreleased
 
+- **Standalone shutdown:** The CLI shares the SDK's 30-second deadline for teardown and pending Archil and Daytona recovery. It warns on stderr in human mode when `unconfirmedCleanups` is positive. Redacted SDK diagnostics also use stderr, keeping `--json` stdout parseable.
+- **Failed creates:** Recovery reports are capped at 60 seconds. Late Archil creates are still deleted in the background, and Archil deletes run one at a time. Daytona recovery deletes only exact `kubik-create` label matches from lookup results.
+
 ### Added
 
 - **boat.dev Provider:** Use `--provider boat` for Standalone Runs with `BOAT_API_KEY`. Set `KUBIK_BYOK_BOAT_API_KEY` for Remote Sessions.

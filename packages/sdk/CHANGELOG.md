@@ -4,7 +4,8 @@ All notable changes to `@kubik-dev/sdk` are documented in this file.
 
 ## Unreleased
 
-- **Pending cleanup tracking (`CloseAllResult.unconfirmedCleanups`):** `CloseAllResult` adds a required `unconfirmedCleanups: number` field. Each Standalone client tracks background failed-create reconciliations (starting with Archil), waits for them up to 30 seconds in `closeAll()` and `await using`, logs redacted reports for incomplete cleanups, and counts cleanups that are still running at the limit or settled as `incomplete`. Remote clients return `0`.
+- **Failed-create reconciliation:** Archil and Daytona generate a recovery report within 60 seconds. Archil matches the exact sandbox name and deletes matching sandboxes one at a time. An Archil create that succeeds after the cap is still deleted in the background. Daytona's lookup only deletes exact `kubik-create` label matches. Incomplete reports go to stderr after redaction. Set `NODE_DEBUG=kubik` to see settled reports there too.
+- **Pending cleanup tracking (`CloseAllResult.unconfirmedCleanups`):** Standalone clients track Archil and Daytona recovery. `closeAll()` and `await using` share a 30-second limit for Run and Session teardown and pending recovery. The result lists unfinished teardown in `errors` and counts pending or incomplete recovery in `unconfirmedCleanups`. Remote clients return `0` for that field.
 - **Redaction key patterns:** `@kubik-dev/sdk/redaction` exports `SECRET_KEY_PATTERNS` and the `SecretKeyPattern` type for consumers that need the shared Provider key-prefix rules.
 - **boat.dev Provider:** REST adapter at `@kubik-dev/sdk/providers/boat` with no optional dependency. Supports standalone Runs and Sessions with `BOAT_API_KEY`, and hosted BYOK with `X-Kubik-Boat-Key`. Includes native background commands, signed file transfers, TTL extension, and post-delete usage. No preview, Custom Image, or `xlarge` capability.
 

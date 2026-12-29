@@ -4,6 +4,9 @@ All notable changes to `@kubik-dev/mcp` (`kubik-mcp-server`) are documented in t
 
 ## Unreleased
 
+- **Standalone shutdown:** The MCP teardown log includes `unconfirmedCleanups` for pending or incomplete Archil and Daytona recovery, alongside the Run and Session teardown counts. Teardown and recovery share a 30-second limit.
+- **Failed creates:** Recovery reports are capped at 60 seconds. Late Archil creates are still deleted in the background, and Archil deletes run one at a time. Daytona recovery deletes only exact `kubik-create` label matches from lookup results.
+
 ### Added
 
 - **boat.dev Provider:** Use `provider: "boat"` in Standalone mode with `BOAT_API_KEY`. For Remote Sessions, set `KUBIK_BYOK_BOAT_API_KEY` or send `X-Kubik-Boat-Key` over HTTP.
