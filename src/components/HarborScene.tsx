@@ -206,9 +206,16 @@ export function HarborScene({
         1,
         Math.min((window.devicePixelRatio || 1) * zoom, 3),
       );
-      canvas.width = Math.round(width * scale);
-      canvas.height = Math.round(height * scale);
-      gl.viewport(0, 0, canvas.width, canvas.height);
+      const pixelWidth = Math.round(width * scale);
+      const pixelHeight = Math.round(height * scale);
+      // Assigning a canvas size clears it, even to the same value, so only resize on a real change.
+      const resized =
+        canvas.width !== pixelWidth || canvas.height !== pixelHeight;
+      if (resized) {
+        canvas.width = pixelWidth;
+        canvas.height = pixelHeight;
+        gl.viewport(0, 0, canvas.width, canvas.height);
+      }
 
       const { aspect } = next.picture;
       const focus = next.focus ?? [0.5, 1];
@@ -340,6 +347,13 @@ export function HarborScene({
 
     const resizeObserver = new ResizeObserver(() => {
       layout();
+      // A resize clears the canvas; redraw before this frame paints so the page
+      // background never flashes through while a panel opens or closes.
+      if (ready && visible && !document.hidden) {
+        const now = performance.now();
+        draw(now, Math.min(100, now - lastDraw));
+        lastDraw = now;
+      }
       wake();
     });
     resizeObserver.observe(box);
