@@ -32,9 +32,29 @@ import {
   type ArchilSandboxLike,
 } from "./archil.js";
 
+const reconcileCalls = vi.hoisted(() => ({
+  reports: [] as Array<Promise<unknown>>,
+}));
+
+vi.mock("./failedCreateReconciliation.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("./failedCreateReconciliation.js")>();
+  return {
+    ...actual,
+    reconcileFailedCreate: (
+      ...args: Parameters<typeof actual.reconcileFailedCreate>
+    ) => {
+      const result = actual.reconcileFailedCreate(...args);
+      reconcileCalls.reports.push(result);
+      return result;
+    },
+  };
+});
+
 afterEach(() => {
   vi.useRealTimers();
   vi.doUnmock("disk");
+  reconcileCalls.reports.length = 0;
 });
 
 const ENV = {
@@ -784,6 +804,103 @@ describe("Archil create failures never leak a sandbox", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(api.listed).toEqual([{ name: api.created[0].name }]);
     expect(leftover.remove).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends recovery at the 60 s cap with an incomplete report and no name sweep when a late create never answers", async () => {
+    vi.useFakeTimers();
+    const late = makeFakeSandbox();
+    let resolveCreate!: (sandbox: ArchilSandboxLike) => void;
+    const api = makeFakeArchil(
+      () =>
+        new Promise<ArchilSandboxLike>((resolve) => {
+          resolveCreate = resolve;
+        }),
+    );
+    const adapter = createArchilAdapter(() => api.client, ENV);
+    const rejection = expect(
+      adapter.createSessionSandbox!({
+        ...SESSION_SPEC,
+        createTimeoutMs: 1000,
+      }),
+    ).rejects.toMatchObject({ status: 504 });
+    await vi.advanceTimersByTimeAsync(1000);
+    await rejection;
+
+    expect(reconcileCalls.reports).toHaveLength(1);
+    let settled = false;
+    void reconcileCalls.reports[0].then(() => {
+      settled = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(settled).toBe(false);
+    expect(api.list).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toBe(true);
+    await expect(reconcileCalls.reports[0]).resolves.toMatchObject({
+      status: "incomplete",
+      reason: "budget",
+      found: 0,
+      deleted: 0,
+      foreign: 0,
+      lookupAttempts: 0,
+      failures: [{ phase: "late" }],
+    });
+    expect(api.list).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+
+    resolveCreate(late.sandbox);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(late.remove).not.toHaveBeenCalled();
+    expect(api.list).not.toHaveBeenCalled();
+  });
+
+  it("awaits sequential deletes before rethrowing the original create error", async () => {
+    const first = makeFakeSandbox(undefined, { status: "failed" });
+    const second = makeFakeSandbox(undefined, { status: "failed" });
+    let releaseFirstDelete!: () => void;
+    first.remove.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseFirstDelete = resolve;
+        }),
+    );
+    const api = makeFakeArchil(async () => {
+      throw archilApiError(500, undefined, "create failed");
+    });
+    api.state.listing = [first.sandbox, second.sandbox];
+    const adapter = createArchilAdapter(() => api.client, ENV);
+
+    let rejected = false;
+    const pending = adapter
+      .create({ runId: "r", attemptNumber: 1, timeoutSeconds: 10 })
+      .catch((error: unknown) => {
+        rejected = true;
+        throw error;
+      });
+
+    await vi.waitFor(() => expect(first.remove).toHaveBeenCalledTimes(1));
+    expect(second.remove).not.toHaveBeenCalled();
+    expect(rejected).toBe(false);
+
+    releaseFirstDelete();
+    await expect(pending).rejects.toMatchObject({
+      providerId: "archil",
+      failureClass: "infra",
+      status: 500,
+      message: "create failed",
+    });
+    expect(second.remove).toHaveBeenCalledTimes(1);
+    expect(reconcileCalls.reports).toHaveLength(1);
+    await expect(reconcileCalls.reports[0]).resolves.toEqual({
+      status: "settled",
+      found: 2,
+      deleted: 2,
+      foreign: 0,
+      lookupAttempts: 1,
+      failures: [],
+    });
   });
 
   it("classifies a size Archil refuses as infra so the next Provider is tried", async () => {
