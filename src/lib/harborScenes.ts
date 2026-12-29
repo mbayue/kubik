@@ -50,7 +50,7 @@ export function pickShot(scene: HarborSceneName): SceneShot {
             picture: BAY_TALL,
             top: isPhone() ? 0.115 : 0,
             horizon: 0.54,
-            moon: [0.6, 0.2, 0.05],
+            moon: [0.555, 0.178, 0.045],
             sun: [0.13, 0.32, 0.06],
             lamp: [0.335, 0.25],
           }
@@ -59,7 +59,7 @@ export function pickShot(scene: HarborSceneName): SceneShot {
             // Short, wide windows lose water, not sky, so the town stays below the headline.
             focus: [0.6, 0],
             horizon: 0.405,
-            moon: [0.6, 0.115, 0.04],
+            moon: [0.548, 0.1, 0.04],
             sun: [0.262, 0.385, 0.055],
             lamp: [0.33, 0.366],
           };

@@ -23,6 +23,8 @@ void main(){vec2 p=vec2(gl_FragCoord.x,uSize.y*uScale-gl_FragCoord.y)/uScale;flo
  float bn=texelFetch(uNoise,ivec2(mod(c,64.)),0).r;float l=0.;
  vec2 w=vec2((u.x-.5)*uAspect,u.y-uHorizon);vec2 qd=max(max(uQuiet.xy-q,q-uQuiet.zw),0.);float open_=uQuiet.z>0.?smoothstep(6.,70.,length(qd)):1.; // keeps light and haze off the text
  if(sky){l=1.-nt;
+  // shading behind the town, so its pale walls stand out from the sky
+  if(nt<.5)l=min(l,step(bn,mix(1.,t,open_*smoothstep(0.,70.,q.y))+.004));
   // evening haze at the horizon
   float hd=(uHorizon-v.y);float haze=open_*du*.5*smoothstep(.17,.0,hd);l=min(l,step(bn,1.-haze));l=mix(l,0.,step(.5,nt));
   if(nt>.5){vec2 sc=floor(p/26.);float h=h1(sc+4.);if(h>.80&&open_>.5){vec2 d=abs(p-(sc+vec2(h1(sc+1.),h1(sc+2.))*.7+.15)*26.);float tw=.7+.5*sin(uTime*1.3+h*90.);float r=h>.965?2.6*tw:.75;l=max(l,step(h>.965?d.x*d.y*3.+max(d.x,d.y)*.55:max(d.x,d.y),h>.965?r*.6:r));}}
