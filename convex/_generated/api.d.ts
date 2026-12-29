@@ -36,6 +36,7 @@ import type * as providers_modal from "../providers/modal.js";
 import type * as providers_nodeRegistry from "../providers/nodeRegistry.js";
 import type * as providers_registry from "../providers/registry.js";
 import type * as providers_sentry from "../providers/sentry.js";
+import type * as providers_smolmachines from "../providers/smolmachines.js";
 import type * as providers_sprites from "../providers/sprites.js";
 import type * as providers_utf8 from "../providers/utf8.js";
 import type * as providers_vercel from "../providers/vercel.js";
@@ -85,6 +86,7 @@ declare const fullApi: ApiFromModules<{
   "providers/nodeRegistry": typeof providers_nodeRegistry;
   "providers/registry": typeof providers_registry;
   "providers/sentry": typeof providers_sentry;
+  "providers/smolmachines": typeof providers_smolmachines;
   "providers/sprites": typeof providers_sprites;
   "providers/utf8": typeof providers_utf8;
   "providers/vercel": typeof providers_vercel;
