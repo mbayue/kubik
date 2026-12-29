@@ -56,20 +56,21 @@ export function pickShot(scene: HarborSceneName): SceneShot {
           }
         : {
             picture: BAY,
-            focus: [0.6, 1],
+            // Short, wide windows lose water, not sky, so the town stays below the headline.
+            focus: [0.6, 0],
             horizon: 0.405,
             moon: [0.6, 0.115, 0.04],
-            sun: [0.235, 0.385, 0.055],
+            sun: [0.262, 0.385, 0.055],
             lamp: [0.33, 0.366],
           };
     case "strip":
       return isPhone()
         ? { picture: BAY_TALL, top: 0.16, horizon: 0.54 }
-        : { picture: BAY, focus: [0.6, 0.46], horizon: 0.405 };
+        : { picture: BAY, top: 0.295, horizon: 0.405 };
     case "lighthouse":
       return {
         picture: LIGHTHOUSE,
-        focus: [window.innerWidth < 1024 ? 0.6 : 0.5, 1],
+        focus: [window.innerWidth < 1024 ? 0.6 : 0.5, 0.1],
         horizon: 0.7,
         lamp: [0.566, 0.198],
         beams: true,
@@ -130,7 +131,9 @@ export function placeBoat(
   const eased = trip * trip * (3 - 2 * trip);
   return [
     from[0] + (to[0] - from[0]) * eased,
-    from[1] + (to[1] - from[1]) * eased,
+    Math.min(from[1], height * 0.95) +
+      (Math.min(to[1], height * 0.88) - Math.min(from[1], height * 0.95)) *
+        eased,
     width * (tall ? 0.155 : 0.052) * (1 - 0.22 * eased),
   ];
 }
