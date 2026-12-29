@@ -47,6 +47,13 @@ export interface KubikClient extends RunsOperations {
    * Waits for background failed-create cleanups (including detached late-create
    * deletes) to settle within `opts.timeoutMs` or until `opts.signal` aborts.
    * Returns redacted descriptors for any cleanups still pending or unconfirmed.
+   *
+   * Note on drain semantics: `closeAll()` drains already-settled `"incomplete"`
+   * entries once into `CloseAllResult.pendingCleanups`, so a subsequent
+   * `waitForPendingCleanups()` will not return those earlier `"incomplete"`
+   * entries again. Combine `closed.pendingCleanups.filter((c) => c.status === "incomplete")`
+   * with the returned list to report every leftover.
+   *
    * Remote clients resolve immediately with an empty list.
    */
   waitForPendingCleanups(
