@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
+import { isInEmDashScope } from "../../scripts/em-dash-scope";
 import {
   DEFAULT_MAX_RETRIES,
   DEFAULT_POLL_INTERVAL_MS,
@@ -278,6 +279,7 @@ describe("repoGuardrails", () => {
     expect(files.length).toBeGreaterThan(0);
 
     for (const relPath of files) {
+      expect(isInEmDashScope(relPath), relPath).toBe(true);
       const content = readRepoFile(relPath);
       expect(content, `${relPath} contains em dash`).not.toContain("\u2014");
       expect(content, `${relPath} contains transition-all`).not.toContain(
@@ -291,6 +293,7 @@ describe("repoGuardrails", () => {
       ...collectSourceFiles("workers/mcp/src"),
       ...collectSourceFiles("packages/mcp/src"),
     ]) {
+      expect(isInEmDashScope(relPath), relPath).toBe(true);
       const content = readRepoFile(relPath);
       expect(content, `${relPath} contains em dash`).not.toContain("\u2014");
     }
@@ -308,9 +311,13 @@ describe("repoGuardrails", () => {
       "packages/cli/CHANGELOG.md",
       "packages/cli/package.json",
     ]) {
+      expect(isInEmDashScope(readmeRel), readmeRel).toBe(true);
       const readme = readRepoFile(readmeRel);
       expect(readme, `${readmeRel} contains em dash`).not.toContain("\u2014");
     }
+
+    expect(isInEmDashScope("scripts/generate-agent-docs.ts")).toBe(true);
+    expect(isInEmDashScope("packages/cli/package.json")).toBe(true);
 
     const rootReadme = readRepoFile("README.md");
     const headingSlugs = new Set<string>();

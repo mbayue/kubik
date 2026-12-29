@@ -27,6 +27,7 @@ import {
   getActiveByokProviders,
   type SessionByokCredentials,
 } from "@/lib/byok";
+import { PROVIDER_BYOK_SPECS } from "@kubik-dev/sdk/byok";
 import { formatMs, formatSeconds } from "@/lib/numberFormat";
 import { useOwnerSecret } from "@/lib/owner";
 import {
@@ -182,7 +183,7 @@ function providerOffersPreviews(
   providerId: ProviderId,
 ): providerId is ByokProviderId {
   return (
-    providerId !== "docker" &&
+    PROVIDER_BYOK_SPECS.some((spec) => spec.providerId === providerId) &&
     (PROVIDER_CATALOG_BY_ID.get(providerId)?.capabilities.includes("ports") ??
       false)
   );
