@@ -18,4 +18,4 @@ Ship Week 1 as a zero-login public Mission Control workspace backed by deploymen
 
 - boat.dev (`boat`) accepts caller keys for Console Runs and hosted Sessions. Standalone clients can use their own local key. The shared fleet, hosted HTTP Runs, and hosted Races have no boat.dev credentials.
 
-- Smol Machines (`smolmachines`) supports caller-key Runs only. Hosted deployments do not use a shared Smol key, and Sessions are not yet supported.
+- Smol Machines (`smolmachines`) supports caller-key Runs and Sessions. Hosted deployments do not use a shared Smol key.

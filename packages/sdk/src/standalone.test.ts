@@ -808,47 +808,26 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     expect(["daytona", "boxd"]).toContain(plan.placement?.providerId);
   });
 
-  it("routes a Run-only Provider for Runs and skips it for Sessions", async () => {
+  it("routes Smol Machines for Runs and Sessions", async () => {
     const { adapters } = makeMockRegistry({
-      smolmachines: { configured: true },
-      daytona: {
+      smolmachines: {
         configured: true,
         createSessionSandbox: async () => makeNoopSessionSandbox(),
       },
     });
     const kubik = createKubikClient({
       adapters,
-      policy: {
-        strategy: "failover_chain",
-        chain: ["smolmachines", "daytona"],
-      },
+      policy: { strategy: "failover_chain", chain: ["smolmachines"] },
     });
     const run = await kubik.run({ command: "printf hello" });
     expect(run).toMatchObject({ run: { selectedProvider: "smolmachines" } });
     expect(await kubik.plan({ kind: "session" })).toMatchObject({
-      placement: { providerId: "daytona" },
+      ok: true,
+      placement: { providerId: "smolmachines" },
     });
-    expect(
-      await kubik.plan({ kind: "session", provider: "smolmachines" }),
-    ).toMatchObject({
-      ok: false,
-      reason: "no_provider",
-      message: 'Provider "Smol Machines" does not support Sessions',
-    });
-    const sessionPlan = await kubik.plan({ kind: "session" });
-    expect(
-      sessionPlan.walk.find((entry) => entry.providerId === "smolmachines"),
-    ).toMatchObject({ reason: "sessions_unsupported" });
-    await expect(
-      kubik.sessions.create({ provider: "smolmachines" }),
-    ).rejects.toMatchObject({
-      status: 422,
-      code: "no_provider",
-      message: 'Provider "Smol Machines" does not support Sessions',
-    });
-    const session = await kubik.sessions.create({});
+    const session = await kubik.sessions.create({ provider: "smolmachines" });
     try {
-      expect(session.info.selectedProvider).toBe("daytona");
+      expect(session.info.selectedProvider).toBe("smolmachines");
     } finally {
       await session.close();
     }

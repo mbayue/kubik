@@ -101,7 +101,7 @@ boat.dev uses its REST API with no optional package. Standalone credentials are 
 
 ### Smol Machines
 
-Pin a Run to `smolmachines` or add it to your Routing Policy chain. Standalone clients use `smolmachinesApiKey` or `SMOL_CLOUD_TOKEN`. For hosted Console Runs, enter your own key in the key drawer. The Provider supports all four Sandbox Sizes, defaults to `small`, and reports settled cost after deleting the machine. The adapter uses the REST API with no optional package. Sessions are unsupported.
+Pin a Run to `smolmachines` or add it to your Routing Policy chain. Standalone clients use `smolmachinesApiKey` or `SMOL_CLOUD_TOKEN`. For hosted Console Runs, enter your own key in the key drawer; hosted Sessions take it in the `X-Kubik-Smolmachines-Key` header. The Provider supports all four Sandbox Sizes, defaults to `small`, and reports settled cost after deleting the machine. The adapter uses the REST API with no optional package. Sessions support commands, files and archives, up to Kubik's maximum Session lifetime. Smol fixes a machine's hard TTL at creation, so renewal reports `providerRenewed: false` and Kubik enforces the deadline. Detached Session Commands, Preview URLs and Custom Images are not yet supported.
 
 The adapter pins `docker.io/library/node:22-bookworm-slim` to the OCI manifest digest. To resolve the pin, request an anonymous Docker Hub pull token for `repository:library/node:pull`, then send a HEAD request to `registry-1.docker.io/v2/library/node/manifests/22-bookworm-slim` accepting OCI indexes and Docker manifest lists. Use the returned `Docker-Content-Digest` header.
 

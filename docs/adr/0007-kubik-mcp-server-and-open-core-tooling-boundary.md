@@ -19,4 +19,4 @@ Expose Kubik's routing, racing, ephemeral **Runs**, and stateful **Sessions** to
 
 - boat.dev keys are scrubbed by the length-guarded `boat_` key rule, the `boatApiKey` field, and the `X-Kubik-Boat-Key` header. The Remote Session client forwards per-request keys through the shared BYOK configuration.
 
-- Smol Machines credentials (`smk_` keys, the `smolmachinesApiKey` field and `X-Kubik-Smolmachines-Key` header) and signed port-link hosts are redacted. Smol Machines Sessions are not yet supported.
+- Smol Machines credentials (`smk_` keys, the `smolmachinesApiKey` field and `X-Kubik-Smolmachines-Key` header) and signed port-link hosts are redacted.

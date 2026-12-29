@@ -462,7 +462,7 @@ function handleFor(
           if (!isStatus(error, 501)) throw error;
           supported = false;
           const exitCode = await api.sse(
-            // SSE has no exec DELETE; machine deletion stops the command.
+            // SSE has no exec DELETE; machine deletion or timeoutSeconds stops it.
             `${path}/exec/stream`,
             {
               method: "POST",
@@ -546,8 +546,8 @@ function handleFor(
   };
 }
 
-function unsupported(feature: string, failureClass: "setup" | "infra") {
-  return providerError(`${feature} are not supported yet`, 501, failureClass);
+function unsupported(feature: string) {
+  return providerError(`${feature} are not supported yet`, 501, "setup");
 }
 
 function sessionHandleFor(
@@ -598,13 +598,13 @@ function sessionHandleFor(
     getUsageSummary,
     // Detached commands are a later ticket.
     async startDetached() {
-      throw unsupported("Detached commands", "setup");
+      throw unsupported("Detached commands");
     },
     async pollDetached() {
-      throw unsupported("Detached commands", "setup");
+      throw unsupported("Detached commands");
     },
     async killDetached() {
-      throw unsupported("Detached commands", "setup");
+      throw unsupported("Detached commands");
     },
     writeFile: (file, bytes) => upload(file, bytes, MAX_SESSION_TRANSFER_BYTES),
     async readFile(file, maxBytes) {
@@ -788,8 +788,8 @@ export function createSmolmachinesAdapter(
       return handle;
     },
     async createSessionSandbox(spec, creds) {
-      // Custom Images are a later ticket; infra lets routing fail over.
-      if (spec.image) throw unsupported("Custom Images", "infra");
+      // Custom Images are a later ticket; the catalog keeps routing away.
+      if (spec.image) throw unsupported("Custom Images");
       const { api, handle, getUsage } = await provision(
         {
           size: spec.size,

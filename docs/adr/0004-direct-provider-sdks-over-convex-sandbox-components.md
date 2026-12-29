@@ -20,4 +20,4 @@ Wrap official provider TypeScript SDKs (`@daytonaio/sdk`, `@blaxel/core`, `@insf
 
 - boat.dev (`boat`) uses REST and the caller's key for hosted requests. Creation disables account environment inheritance, snapshots, and monitoring. Teardown confirms the exact sandbox ID, since auto-stop retains its disk. See `docs/research/boat-sandbox.md`.
 
-- Smol Machines (`smolmachines`) uses the REST API with plain `fetch` and supports BYOK Runs only.
+- Smol Machines (`smolmachines`) uses the REST API with plain `fetch` and supports BYOK Runs and Sessions.

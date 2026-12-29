@@ -112,7 +112,7 @@ function renderLlmsTxt(pages: DocPage[]): string {
   const lines = [
     "# Kubik",
     "",
-    "> Hosted Kubik routes commands to Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil and boat.dev. boat.dev is BYOK only on hosted Kubik: the caller sends X-Kubik-Boat-Key, and it offers no Preview URLs, Custom Images or the xlarge Sandbox Size. Standalone and self-hosted users can opt in to Docker for trusted workloads. Local containers share the host kernel and lack VM isolation.",
+    "> Hosted Kubik routes commands to Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil, boat.dev and Smol Machines. boat.dev is BYOK only on hosted Kubik: the caller sends X-Kubik-Boat-Key, and it offers no Preview URLs, Custom Images or the xlarge Sandbox Size. Smol Machines is also BYOK only: the caller sends X-Kubik-Smolmachines-Key, and it does not yet offer Preview URLs, Custom Images or detached Session Commands. Standalone and self-hosted users can opt in to Docker for trusted workloads. Local containers share the host kernel and lack VM isolation.",
     "",
     "Use Plan (`POST /v1/plan`, `kubik.plan()`, `kubik_plan`) to check whether a Run, Race or Session can be placed before creating it, and `require` to route only to Providers with the capabilities you need.",
     "",
@@ -1332,13 +1332,9 @@ function buildOperations(): OperationSpec[] {
 }
 
 function byokParameterRefs(): Json[] {
-  return byokHeaderNames()
-    .filter(
-      (name) => !getProviderByokHeaderNames("smolmachines").includes(name),
-    )
-    .map((name) => ({
-      $ref: `#/components/parameters/${name.replace(/-/g, "")}`,
-    }));
+  return byokHeaderNames().map((name) => ({
+    $ref: `#/components/parameters/${name.replace(/-/g, "")}`,
+  }));
 }
 
 /** Builds the OpenAPI 3.1 description of every `/v1/*` route. */

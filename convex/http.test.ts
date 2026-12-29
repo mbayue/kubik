@@ -394,7 +394,20 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     expect((await instaboxPreview.json()).strategy).toBe("pinned");
   });
 
-  it("rejects a Session pinned to Smol Machines", async () => {
+  it("creates a BYOK Session pinned to Smol Machines", async () => {
+    let receivedCreds: ProviderCredentials | undefined;
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        mockOptions: {
+          smolmachines: {
+            configured: true,
+            onCreateCreds: (creds) => {
+              receivedCreds = creds;
+            },
+          },
+        },
+      }),
+    );
     const t = createKubikConvexTest();
     await t.mutation(internal.providers.seedProviders, {});
     const { rawKey } = await t.mutation(internal.apiKeys.internalCreateApiKey, {
@@ -410,13 +423,11 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
       },
       body: JSON.stringify({ provider: "smolmachines" }),
     });
-    expect(response.status).toBe(422);
+    expect(response.status).toBe(201);
     expect(await response.json()).toMatchObject({
-      error: {
-        code: "no_provider",
-        message: 'Provider "Smol Machines" does not support Sessions',
-      },
+      session: { selectedProvider: "smolmachines", status: "ready" },
     });
+    expect(receivedCreds).toMatchObject({ smolmachinesApiKey: "caller-key" });
   });
 
   it("reads X-Kubik-Luxor-Key into session-only credentials and adds luxor to the BYOK provider list", async () => {

@@ -80,7 +80,7 @@ describe("Provider catalog check", () => {
       sprites: "oci",
       archil: "oci",
       boat: "none",
-      smolmachines: "oci",
+      smolmachines: "none",
     });
     for (const provider of PROVIDER_CATALOG) {
       expect(provider.capabilities as string[]).not.toContain("custom-image");

@@ -559,7 +559,7 @@ describe("Smol Machines Session adapter", () => {
         { ...sessionSpec, image: "alpine:3.22" },
         credentials,
       ),
-    ).rejects.toMatchObject({ status: 501, failureClass: "infra" });
+    ).rejects.toMatchObject({ status: 501, failureClass: "setup" });
     expect(fetch).not.toHaveBeenCalled();
   });
 
