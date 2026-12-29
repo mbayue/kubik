@@ -480,6 +480,9 @@ function sessionFixture(
     state?: string;
     shell?: (script: string) => Response;
     file?: () => Response | Promise<Response>;
+    transport?: "resumable" | "sse";
+    cleanup?: () => Response | Promise<Response>;
+    preflight?: (signal: AbortSignal) => Response | Promise<Response>;
   } = {},
 ) {
   const { adapter, fetch } = fixture();
@@ -492,12 +495,22 @@ function sessionFixture(
       return method === "PUT"
         ? noContent()
         : (options.file?.() ?? new Response("data"));
-    if (url.pathname.endsWith("/execs")) {
+    if (url.pathname.endsWith("/exec")) {
+      commands.push(JSON.parse(requestBody(init?.body)));
+      return options.cleanup?.() ?? Response.json({ exitCode: 0 });
+    }
+    if (url.pathname.endsWith("/execs") && options.transport === "sse")
+      return problem(501, "unsupported");
+    if (
+      url.pathname.endsWith("/execs") ||
+      url.pathname.endsWith("/exec/stream")
+    ) {
       const body = JSON.parse(requestBody(init?.body));
       commands.push(body);
       return options.shell?.(body.command[2]) ?? finished();
     }
     if (method === "DELETE") return noContent();
+    if (options.preflight) return options.preflight(init!.signal!);
     return Response.json({
       id: "machine-1",
       state: options.state ?? "started",
@@ -510,7 +523,15 @@ function sessionFixture(
       headers: new Headers(init?.headers),
       body: init?.body,
     }));
-  const open = () => adapter.createSessionSandbox!(sessionSpec, credentials);
+  const open = (
+    trackPendingCleanup?: Parameters<
+      NonNullable<typeof adapter.createSessionSandbox>
+    >[0]["trackPendingCleanup"],
+  ) =>
+    adapter.createSessionSandbox!(
+      { ...sessionSpec, trackPendingCleanup },
+      credentials,
+    );
   return { adapter, fetch, commands, requests, open };
 }
 
@@ -566,14 +587,14 @@ describe("Smol Machines Session adapter", () => {
   it("runs resumable execs with a cwd and reports exit 124 as a timeout", async () => {
     const { open, commands, requests } = sessionFixture({
       shell: (script) =>
-        script === "slow" ? finished("", 124) : finished("ok"),
+        script.includes("slow") ? finished("", 124) : finished("ok"),
     });
     const handle = await open();
     await expect(
       handle.exec("pwd", { cwd: "/work", timeoutSeconds: 30 }),
     ).resolves.toMatchObject({ stdout: "ok", exitCode: 0 });
     expect(commands[0]).toMatchObject({
-      command: ["bash", "-lc", "pwd"],
+      command: ["sh", "-c", expect.stringContaining("setsid --wait")],
       cwd: "/work",
     });
     expect(requests().at(-1)).toMatchObject({
@@ -585,25 +606,123 @@ describe("Smol Machines Session adapter", () => {
     ).rejects.toMatchObject({ status: 408, failureClass: "command" });
   });
 
-  it("sends DELETE when a Session exec is aborted", async () => {
+  it.each(["resumable", "sse"] as const)(
+    "stops the process group and tracks pending cleanup on %s abort",
+    async (transport) => {
+      const controller = new AbortController();
+      let completeCleanup!: (response: Response) => void;
+      const track = vi.fn();
+      const { open, commands, requests } = sessionFixture({
+        transport,
+        shell: () => {
+          if (transport === "resumable") {
+            controller.abort();
+            return Response.json({ done: false, next: 0, output: [] });
+          }
+          return new Response(
+            new ReadableStream({
+              pull() {
+                controller.abort();
+              },
+            }),
+          );
+        },
+        cleanup: () =>
+          new Promise((resolve) => {
+            completeCleanup = resolve;
+          }),
+      });
+      const handle = await open(track);
+      await expect(
+        handle.exec("sleep 30", {
+          timeoutSeconds: 30,
+          signal: controller.signal,
+        }),
+      ).rejects.toMatchObject({ status: 408 });
+      expect(track).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(completeCleanup).toBeTypeOf("function"));
+      const pgidFile = commands[0].command[2].match(
+        /\/tmp\/\.kubik-exec-[\w-]+\.pid/,
+      )?.[0];
+      expect(pgidFile).toBeDefined();
+      const cleanup = commands[1].command[2];
+      expect(cleanup).toContain(pgidFile);
+      expect(cleanup).toContain("kill -TERM");
+      expect(cleanup).toContain("kill -KILL");
+      expect(requests().filter((r) => r.method === "DELETE")).toHaveLength(0);
+      completeCleanup(Response.json({ exitCode: 0 }));
+      await expect(track.mock.calls[0][0]).resolves.toMatchObject({
+        status: "settled",
+      });
+      expect(requests().filter((r) => r.method === "DELETE")).toHaveLength(
+        transport === "resumable" ? 1 : 0,
+      );
+    },
+  );
+
+  it.each(["resumable", "sse"] as const)(
+    "stops the process group on %s timeout",
+    async (transport) => {
+      const { open, commands, requests } = sessionFixture({
+        transport,
+        shell: () =>
+          transport === "resumable"
+            ? finished("", 124)
+            : new Response('event: exit\ndata: {"exitCode":124}\n\n'),
+      });
+      const handle = await open();
+      await expect(
+        handle.exec("sleep 30", { timeoutSeconds: 1 }),
+      ).rejects.toMatchObject({ status: 408, failureClass: "command" });
+      expect(commands[1].command[2]).toContain("kill -TERM");
+      expect(commands[1].command[2]).toContain("kill -KILL");
+      expect(requests().filter((r) => r.method === "DELETE")).toHaveLength(
+        transport === "resumable" ? 1 : 0,
+      );
+    },
+  );
+
+  it("passes caller abort to the exec state check", async () => {
     const controller = new AbortController();
-    const { open, requests } = sessionFixture({
-      shell: () => {
-        controller.abort();
-        return Response.json({ done: false, next: 0, output: [] });
-      },
+    const { open, commands } = sessionFixture({
+      preflight: (signal) =>
+        new Promise((_, reject) => {
+          signal.addEventListener(
+            "abort",
+            () => reject(new Error("Preflight aborted")),
+            {
+              once: true,
+            },
+          );
+          controller.abort();
+        }),
     });
     const handle = await open();
     await expect(
-      handle.exec("sleep 30", {
-        timeoutSeconds: 30,
-        signal: controller.signal,
-      }),
+      handle.exec("true", { timeoutSeconds: 30, signal: controller.signal }),
     ).rejects.toMatchObject({ status: 408 });
-    expect(requests().at(-1)).toMatchObject({
-      method: "DELETE",
-      url: expect.stringContaining("/execs/"),
-    });
+    expect(commands).toHaveLength(0);
+  });
+
+  it("stops state-check retries when the Session closes", async () => {
+    vi.useFakeTimers();
+    try {
+      const preflight = vi.fn(() => problem(503, "unavailable"));
+      const { open, commands } = sessionFixture({ preflight });
+      const handle = await open();
+      const checked = expect(
+        handle.exec("true", { timeoutSeconds: 30 }),
+      ).rejects.toMatchObject({ status: 408 });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(preflight).toHaveBeenCalledTimes(1);
+      await handle.kill();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await checked;
+      expect(preflight).toHaveBeenCalledTimes(1);
+      expect(commands).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("never touches a stopped machine, and renews without any request", async () => {
@@ -652,6 +771,72 @@ describe("Smol Machines Session adapter", () => {
     await expect(handle.writeFile("../x", new Uint8Array(1))).rejects.toThrow();
   });
 
+  it("reports a missing file as a 404 setup error from GET", async () => {
+    const file = vi.fn(() => problem(404, "file not found"));
+    const { open } = sessionFixture({
+      shell: () => finished("MISSING\n"),
+      file,
+    });
+    const handle = await open();
+    await expect(handle.readFile("missing", 10)).rejects.toMatchObject({
+      status: 404,
+      failureClass: "setup",
+    });
+    expect(file).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels a headerless file download that exceeds the byte limit", async () => {
+    const cancel = vi.fn();
+    const { open } = sessionFixture({
+      shell: () => finished("4\n"),
+      file: () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new Uint8Array(4));
+              controller.enqueue(new Uint8Array(7));
+            },
+            cancel,
+          }),
+        ),
+    });
+    const handle = await open();
+    await expect(handle.readFile("growing", 10)).rejects.toMatchObject({
+      status: 413,
+    });
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels a stalled body when the transfer deadline expires", async () => {
+    vi.useFakeTimers();
+    try {
+      const cancel = vi.fn();
+      const { open } = sessionFixture({
+        shell: () => finished("4\n"),
+        file: () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(new Uint8Array(2));
+              },
+              cancel,
+            }),
+          ),
+      });
+      const handle = await open();
+      const download = expect(
+        handle.readFile("stalled", 10),
+      ).rejects.toMatchObject({ status: 408 });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(cancel).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await download;
+      expect(cancel).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("enforces the 25 MiB file cap before transfer", async () => {
     const { open, requests } = sessionFixture({
       shell: () => finished(`${25 * MIB + 1}\n`),
@@ -673,7 +858,9 @@ describe("Smol Machines Session adapter", () => {
       "/work",
       await createTarGz([{ path: "a.txt", bytes: new Uint8Array([1]) }]),
     );
-    const put = requests().find((r) => r.method === "PUT")!;
+    const puts = () => requests().filter((r) => r.method === "PUT");
+    expect(puts()).toHaveLength(1);
+    const [put] = puts();
     expect(put.url).toContain("/files/tmp/kubik-arc-");
     expect(put.headers.get("Content-Length")).toBe(
       String((put.body as Uint8Array).byteLength),
@@ -682,12 +869,13 @@ describe("Smol Machines Session adapter", () => {
     await expect(
       handle.uploadArchive("/work", new Uint8Array(64 * MIB + 1)),
     ).rejects.toMatchObject({ status: 413 });
+    expect(puts()).toHaveLength(1);
   });
 
   it("probes the archive size and enforces 64 MiB before download", async () => {
     const { open, commands, requests } = sessionFixture({
       shell: (script) =>
-        finished(script.startsWith("tar -czf") ? `${64 * MIB + 1}\n` : ""),
+        finished(script.includes("tar -czf") ? `${64 * MIB + 1}\n` : ""),
     });
     const handle = await open();
     await expect(
@@ -703,7 +891,7 @@ describe("Smol Machines Session adapter", () => {
       let delayMs = 100_000;
       const { open, fetch } = sessionFixture({
         shell: (script) =>
-          finished(script.startsWith("tar -czf") ? `${64 * MIB}\n` : ""),
+          finished(script.includes("tar -czf") ? `${64 * MIB}\n` : ""),
         file: () =>
           new Promise((resolve) => {
             setTimeout(() => resolve(new Response("archive")), delayMs);

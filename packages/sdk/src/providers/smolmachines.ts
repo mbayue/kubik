@@ -22,7 +22,12 @@ import {
   observeCleanupReport,
   reconcileFailedCreate,
 } from "./failedCreateReconciliation.js";
-import { downloadGuestArchive, uploadGuestArchive } from "./guestExec.js";
+import {
+  buildProcessGroupKillCommand,
+  downloadGuestArchive,
+  uploadGuestArchive,
+  wrapWithProcessGroup,
+} from "./guestExec.js";
 
 const ORIGIN = "https://api.smolmachines.com";
 // Pinned default image, verified with the required guest tools.
@@ -40,6 +45,7 @@ const TRANSFER_TIMEOUT_MS_PER_MIB = 1_500;
 const MAX_ARCHIVE_TRANSFER_BYTES = 64 * 1024 * 1024;
 const ARCHIVE_EXEC_TIMEOUT_SECONDS = 120;
 const PROBE_EXEC_TIMEOUT_SECONDS = 15;
+const GUEST_STOP_TIMEOUT_MS = 3_000;
 const ID = "smolmachines";
 export const SMOLMACHINES_DESCRIPTOR = PROVIDER_CATALOG.find(
   (entry) => entry.id === ID,
@@ -149,11 +155,26 @@ function tooLarge(maxBytes: number) {
   );
 }
 
+function cancelReaderOnAbort<T>(
+  reader: ReadableStreamDefaultReader<T>,
+  signal: AbortSignal,
+) {
+  const cancel = () => {
+    void reader.cancel().catch(() => {});
+  };
+  signal.addEventListener("abort", cancel, { once: true });
+  if (signal.aborted) cancel();
+  return () => {
+    signal.removeEventListener("abort", cancel);
+    cancel();
+  };
+}
+
 function client(fetcher: typeof fetch, key: string) {
   async function request<T>(
     path: string,
     options: RequestOptions,
-    read: (response: Response) => Promise<T>,
+    read: (response: Response, signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
     const {
       method = "GET",
@@ -208,7 +229,7 @@ function client(fetcher: typeof fetch, key: string) {
           throw error;
         }
         if (response.ok) {
-          const result = await read(response);
+          const result = await read(response, signal);
           signal.throwIfAborted();
           return result;
         }
@@ -249,28 +270,55 @@ function client(fetcher: typeof fetch, key: string) {
   }
 
   return {
-    upload(path: string, bytes: Uint8Array) {
+    upload(path: string, bytes: Uint8Array, signal: AbortSignal) {
       return request(
         path,
         {
           method: "PUT",
           bytes,
+          signal,
           timeoutMs: transferTimeoutMs(bytes.byteLength),
         },
         async () => {},
       );
     },
-    download(path: string, expectedBytes: number, maxBytes: number) {
+    download(
+      path: string,
+      expectedBytes: number,
+      maxBytes: number,
+      signal: AbortSignal,
+    ) {
       return request(
         path,
-        { timeoutMs: transferTimeoutMs(expectedBytes) },
-        async (response) => {
+        { signal, timeoutMs: transferTimeoutMs(expectedBytes) },
+        async (response, requestSignal) => {
           if (Number(response.headers.get("Content-Length")) > maxBytes) {
-            await response.body?.cancel();
+            void response.body?.cancel().catch(() => {});
             throw tooLarge(maxBytes);
           }
-          const result = new Uint8Array(await response.arrayBuffer());
-          if (result.byteLength > maxBytes) throw tooLarge(maxBytes);
+          if (!response.body) return new Uint8Array();
+          const reader = response.body.getReader();
+          const finish = cancelReaderOnAbort(reader, requestSignal);
+          const chunks: Uint8Array[] = [];
+          let length = 0;
+          try {
+            while (true) {
+              const { value, done } = await reader.read();
+              requestSignal.throwIfAborted();
+              if (done) break;
+              length += value.byteLength;
+              if (length > maxBytes) throw tooLarge(maxBytes);
+              chunks.push(value);
+            }
+          } finally {
+            finish();
+          }
+          const result = new Uint8Array(length);
+          let offset = 0;
+          for (const chunk of chunks) {
+            result.set(chunk, offset);
+            offset += chunk.byteLength;
+          }
           return result;
         },
       );
@@ -285,8 +333,8 @@ function client(fetcher: typeof fetch, key: string) {
       options: RequestOptions,
       emit: (stream: "stdout" | "stderr", text: string) => void,
     ) {
-      return request(path, options, (response) =>
-        readExecEvents(response, emit, key),
+      return request(path, options, (response, signal) =>
+        readExecEvents(response, emit, key, signal),
       );
     },
   };
@@ -296,9 +344,11 @@ async function readExecEvents(
   response: Response,
   emit: (stream: "stdout" | "stderr", text: string) => void,
   key: string,
+  signal: AbortSignal,
 ): Promise<number> {
   if (!response.body) throw providerError("Missing exec event stream");
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  const finish = cancelReaderOnAbort(reader, signal);
   let pending = "";
   let event = "";
   let data: string[] = [];
@@ -325,6 +375,7 @@ async function readExecEvents(
   try {
     while (true) {
       const { value, done } = await reader.read();
+      signal.throwIfAborted();
       if (done) break;
       pending += value;
       let end: number;
@@ -336,7 +387,7 @@ async function readExecEvents(
     }
     throw providerError("Exec event stream ended before exit");
   } finally {
-    await reader.cancel().catch(() => {});
+    finish();
   }
 }
 
@@ -375,12 +426,25 @@ async function remove(api: SmolClient, path: string, signal?: AbortSignal) {
   }
 }
 
+// The API has no running-state condition for exec or file calls. An external stop
+// can still race between this check and a request that would wake the machine.
+async function assertStarted(
+  api: SmolClient,
+  path: string,
+  signal: AbortSignal,
+) {
+  const machine = await api.json<Machine>(path, { signal });
+  if (machine?.state !== "started")
+    throw providerError("Machine is not running", 409);
+}
+
 function handleFor(
   id: string,
   api: SmolClient,
   key: string,
   destroy: () => Promise<void>,
   getUsageSummary: () => Promise<ProviderUsageSummary | null>,
+  session?: { trackPendingCleanup?: TrackPendingCleanup },
 ): SandboxHandle {
   const path = machinePath(id);
   const active = new Set<{
@@ -407,14 +471,56 @@ function handleFor(
       ]);
       const execId = crypto.randomUUID();
       const execPath = `${path}/execs/${encodeURIComponent(execId)}`;
+      const pgidFile = "/tmp/.kubik-exec-" + execId + ".pid";
+      const cancelledFile = shellQuote(pgidFile + ".cancelled");
       let supported = true;
       let sent = false;
+      let stopGroup = false;
       let stopping: Promise<unknown> | undefined;
       const running = {
         abort,
         stop: () => {
-          if (!sent || !supported) return Promise.resolve();
-          stopping ??= remove(api, execPath);
+          stopGroup ||= signal.aborted;
+          if (!sent) return Promise.resolve();
+          stopping ??= (async () => {
+            try {
+              if (session && stopGroup) {
+                const cleanupSignal = AbortSignal.timeout(
+                  GUEST_STOP_TIMEOUT_MS,
+                );
+                await assertStarted(api, path, cleanupSignal);
+                // The marker closes the race with an exec that starts after this cleanup.
+                const cleanup = await api.json<{ exitCode: number }>(
+                  path + "/exec",
+                  {
+                    method: "POST",
+                    signal: cleanupSignal,
+                    body: {
+                      command: [
+                        "sh",
+                        "-c",
+                        ": > " +
+                          cancelledFile +
+                          " || exit 1\n" +
+                          buildProcessGroupKillCommand({ pidFile: pgidFile }),
+                      ],
+                      timeoutSeconds: GUEST_STOP_TIMEOUT_MS / 1000,
+                    },
+                  },
+                );
+                if (cleanup?.exitCode !== 0)
+                  throw providerError("Guest process cleanup failed");
+              }
+            } finally {
+              if (supported) {
+                await remove(
+                  api,
+                  execPath,
+                  AbortSignal.timeout(GUEST_STOP_TIMEOUT_MS),
+                );
+              }
+            }
+          })();
           return stopping;
         },
       };
@@ -429,7 +535,19 @@ function handleFor(
         (stream === "stdout" ? opts.onStdout : opts.onStderr)?.(text);
       };
       const body = {
-        command: ["bash", "-lc", command],
+        command: [
+          session ? "sh" : "bash",
+          session ? "-c" : "-lc",
+          session
+            ? wrapWithProcessGroup(
+                "if [ -e " +
+                  cancelledFile +
+                  " ]; then exit 125; fi\nexec bash -lc " +
+                  shellQuote(command),
+                pgidFile,
+              )
+            : command,
+        ],
         timeoutSeconds: opts.timeoutSeconds,
         ...(opts.cwd?.trim() ? { cwd: assertSafeSandboxPath(opts.cwd) } : {}),
       };
@@ -449,6 +567,7 @@ function handleFor(
       active.add(running);
       try {
         if (signal.aborted) throw providerError("Exec aborted", 408);
+        if (session) await assertStarted(api, path, signal);
         sent = true;
         let poll;
         try {
@@ -461,8 +580,10 @@ function handleFor(
         } catch (error) {
           if (!isStatus(error, 501)) throw error;
           supported = false;
+          sent = false;
+          if (session) await assertStarted(api, path, signal);
+          sent = true;
           const exitCode = await api.sse(
-            // SSE has no exec DELETE; machine deletion or timeoutSeconds stops it.
             `${path}/exec/stream`,
             {
               method: "POST",
@@ -472,6 +593,7 @@ function handleFor(
             },
             emit,
           );
+          stopGroup = exitCode === 124;
           return result(exitCode);
         }
         while (poll) {
@@ -499,6 +621,7 @@ function handleFor(
                 ),
               );
             }
+            stopGroup = poll.exitCode === 124;
             return result(poll.exitCode!);
           }
           if (!Number.isSafeInteger(poll.next) || poll.next < 0)
@@ -510,6 +633,7 @@ function handleFor(
         }
         throw providerError("Missing exec response");
       } catch (error) {
+        stopGroup = true;
         if (
           deadline.aborted &&
           !abort.signal.aborted &&
@@ -522,9 +646,28 @@ function handleFor(
         try {
           flush();
         } finally {
-          // A Run's machine delete, or the exec timeout, also stops the process.
-          await running.stop().catch(() => {});
-          active.delete(running);
+          const cleanup = running.stop();
+          if (sent && stopGroup && session?.trackPendingCleanup) {
+            const followUp = cleanup.then(
+              () => "settled" as const,
+              () => "unconfirmed" as const,
+            );
+            session.trackPendingCleanup(
+              followUp.then((status) => ({
+                status: status === "settled" ? "settled" : "incomplete",
+                found: 0,
+                deleted: 0,
+                foreign: 0,
+                lookupAttempts: 0,
+                failures: [],
+              })),
+              { provider: ID, followUp },
+            );
+            void followUp.then(() => active.delete(running));
+          } else {
+            await cleanup.catch(() => {});
+            active.delete(running);
+          }
         }
       }
     },
@@ -558,19 +701,18 @@ function sessionHandleFor(
   getUsageSummary: () => Promise<ProviderUsageSummary | null>,
 ): SessionSandboxHandle {
   const path = machinePath(run.nativeId);
-  // Exec and file calls wake a stopped machine, so check its state first.
-  async function assertStarted() {
-    const machine = await api.json<Machine>(path);
-    if (machine?.state !== "started")
-      throw providerError("Machine is not running", 409);
-  }
+  const closing = new AbortController();
   function filePath(file: string) {
     const segments = assertSafeSandboxPath(file).slice(1).split("/");
     return `${path}/files/${segments.map(encodeURIComponent).join("/")}`;
   }
   async function exec(command: string, opts: SessionExecOptions) {
-    await assertStarted();
-    const result = await run.exec(command, opts);
+    const result = await run.exec(command, {
+      ...opts,
+      signal: opts.signal
+        ? AbortSignal.any([opts.signal, closing.signal])
+        : closing.signal,
+    });
     if (result.timedOut)
       throw providerError(
         `Command timed out after ${opts.timeoutSeconds}s`,
@@ -582,19 +724,22 @@ function sessionHandleFor(
   async function upload(file: string, bytes: Uint8Array, maxBytes: number) {
     if (bytes.byteLength > maxBytes) throw tooLarge(maxBytes);
     const target = filePath(file);
-    await assertStarted();
-    await api.upload(target, bytes);
+    await assertStarted(api, path, closing.signal);
+    await api.upload(target, bytes, closing.signal);
   }
   async function download(file: string, size: number, maxBytes: number) {
     const target = filePath(file);
-    await assertStarted();
-    return api.download(target, size, maxBytes);
+    await assertStarted(api, path, closing.signal);
+    return api.download(target, size, maxBytes, closing.signal);
   }
 
   return {
     nativeId: run.nativeId,
     exec,
-    kill: () => run.kill(),
+    kill: () => {
+      closing.abort();
+      return run.kill();
+    },
     getUsageSummary,
     // Detached commands are a later ticket.
     async startDetached() {
@@ -702,6 +847,7 @@ export function createSmolmachinesAdapter(
     timeoutMs?: number;
     signal?: AbortSignal;
     trackPendingCleanup?: TrackPendingCleanup;
+    session?: boolean;
   }
   // Runs and Sessions share create, failed-create recovery and teardown.
   async function provision(spec: CreateRequest, creds?: ProviderCredentials) {
@@ -736,7 +882,16 @@ export function createSmolmachinesAdapter(
       return {
         api,
         getUsage,
-        handle: handleFor(id, api, key, () => destroy(api, id, key), getUsage),
+        handle: handleFor(
+          id,
+          api,
+          key,
+          () => destroy(api, id, key),
+          getUsage,
+          spec.session
+            ? { trackPendingCleanup: spec.trackPendingCleanup }
+            : undefined,
+        ),
       };
     } catch (error) {
       if (
@@ -794,6 +949,7 @@ export function createSmolmachinesAdapter(
         {
           size: spec.size,
           ttlSeconds: Math.ceil(spec.maxTtlSeconds),
+          session: true,
           timeoutMs: spec.createTimeoutMs,
           signal: spec.signal,
           trackPendingCleanup: spec.trackPendingCleanup,
@@ -808,7 +964,7 @@ export function createSmolmachinesAdapter(
       const api = client(fetcher, key);
       const getUsage = () => getUsageByRef(id, creds);
       return sessionHandleFor(
-        handleFor(id, api, key, () => destroy(api, id, key), getUsage),
+        handleFor(id, api, key, () => destroy(api, id, key), getUsage, {}),
         api,
         getUsage,
       );
