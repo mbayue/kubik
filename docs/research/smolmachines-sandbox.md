@@ -234,9 +234,10 @@ Native job reads map directly onto `stdoutOffset` and `stderrOffset`. Use a `set
 - **Public:** `public: true` at create, or `POST /v1/machines/{id}/public` (needs a published port and a lowercase DNS-safe name). `url` is the ingress URL of the first port only.
 - **Port links (login-free):** `POST /v1/machines/{id}/port-links` returns `urls` keyed by port, `https://p<port>-<token>.<appsDomain>`. With `{"ttlSeconds": 60..86400, "port": N}` each call issues a new expiring link and `expiresAt`; without a body the link lasts until `DELETE .../port-links` (`openapi: CreatePortLinksRequest`, `PortLinksResponse`).
 - **Kubik mapping:**
-  - `signed` (and `auto`): port link with `ttlSeconds` from `resolveSessionPreviewTtlSeconds` (Kubik's 60 to 3600 clamp fits), returning the native `expiresAt`.
+  - `signed` (and `auto`): port link with `ttlSeconds` from `resolveSessionPreviewTtlSeconds` (Kubik's 60 to 3600 clamp fits), returning the native `expiresAt`. With less than 60 s left on the Session, the adapter fails with `session_expired` and sends no request.
   - `public`: `public: true` exposes every published port and only `url` covers the first one, so either use non-expiring port links or treat `public` as unsupported. Recommend returning a signed link for `auto` and `preview_unsupported` for explicit `public` until probed.
 - **Security gotcha:** the `cloud-machine` packet states that ingress "forwards the caller's `authorization` header, the account key, to whatever listens". Never send the API key to a preview URL or proxy user traffic through the connect route.
+- **Concurrent port updates (limitation, 2026-12-29):** `PUT ports` replaces the whole list and the request carries no version. The adapter runs updates to one machine in turn within one process. The API's 409 only covers writers whose PUTs overlap. A PUT that starts after another writer's PUT finished still replaces that writer's port.
 - **Idle interaction:** a published port makes the machine subject to a platform idle stop unless the plan allows always-on (Pro does) and `autoStopSeconds: 0` or an explicit value is set.
 - **Custom domains:** supported (`/v1/custom-domains`), public only. Not needed.
 

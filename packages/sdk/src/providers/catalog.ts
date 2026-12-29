@@ -578,7 +578,7 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     id: "smolmachines",
     name: "Smol Machines",
     kind: "real",
-    capabilities: ["pause", "background"],
+    capabilities: ["ports", "pause", "background"],
     // Set only after the live image probe printed PASS for the pinned image.
     imageKind: "oci",
     sizeTable: {

@@ -27,6 +27,18 @@ describe("Backend redacted Sentry reporter", () => {
     expect(result).not.toContain("p8080-secret");
   });
 
+  it("scrubs Smol port links from messages and event data", () => {
+    // Includes characters outside base64url, as the live token did.
+    const token = "Ab1_-~!*=+".repeat(5);
+    const url = `https://p3000-${token}.apps.smolmachines.com/path`;
+    expect(redactBackendText(`preview ${url} failed`)).not.toContain(token);
+    expect(
+      JSON.stringify(
+        redactBackendRecord({ error: url, details: { links: [url] } }),
+      ),
+    ).not.toContain(token);
+  });
+
   it("scrubs Modal token prefixes, raw token fields, headers, and signed preview URLs", () => {
     const raw =
       'as-needed ak-ABCDEFGHIJKLMNOPQRSTUV as-abcdefghijklmnopqrstuv {"modalTokenId":"raw-id","modalTokenSecret":"raw-secret","x-kubik-modal-token-id":"raw-header-id"} X-Kubik-Modal-Token-Secret: raw-header-secret https://preview.w.modal.host/?_modal_connect_token=raw-preview';

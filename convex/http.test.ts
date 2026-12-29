@@ -471,14 +471,13 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     expect((await renew()).status).toBe(409);
   });
 
-  it.each(["ports"] as const)(
-    "keeps Smol Machines out of hosted Session placement for %s",
+  it.each(["ports", "background"] as const)(
+    "places a hosted Session that requires %s on Smol Machines",
     async (capability) => {
-      const createSmol = vi.fn();
       setProviderRegistryForTests(
         createMockProviderRegistry({
           mockOptions: {
-            smolmachines: { configured: true, onCreateCreds: createSmol },
+            smolmachines: { configured: true },
             daytona: { configured: true },
           },
         }),
@@ -494,49 +493,21 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
       });
       const { rawKey } = await t.mutation(
         internal.apiKeys.internalCreateApiKey,
-        {
-          name: "smol-capabilities",
-          scopes: ["sessions"],
-        },
+        { name: "smol-capabilities", scopes: ["sessions"] },
       );
-      const post = (path: string, body: object) =>
-        t.fetch(path, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${rawKey}`,
-            "Content-Type": "application/json",
-            "X-Kubik-Smolmachines-Key": "caller-key",
-          },
-          body: JSON.stringify(body),
-        });
-      const require = [capability];
-      expect(
-        await (
-          await post("/v1/plan", { kind: "session", require: ["background"] })
-        ).json(),
-      ).toMatchObject({ ok: true, placement: { providerId: "smolmachines" } });
-      expect(
-        await (await post("/v1/plan", { kind: "session" })).json(),
-      ).toMatchObject({
+      const plan = await t.fetch("/v1/plan", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${rawKey}`,
+          "Content-Type": "application/json",
+          "X-Kubik-Smolmachines-Key": "caller-key",
+        },
+        body: JSON.stringify({ kind: "session", require: [capability] }),
+      });
+      expect(await plan.json()).toMatchObject({
         ok: true,
         placement: { providerId: "smolmachines" },
       });
-      for (const provider of ["smolmachines", undefined]) {
-        const requested = { provider, require };
-        const plan = await post("/v1/plan", { kind: "session", ...requested });
-        expect(plan.status).toBe(200);
-        expect(await plan.json()).toMatchObject({
-          ok: false,
-          reason: "capabilities_unsupported",
-          placement: null,
-        });
-        const create = await post("/v1/sessions", requested);
-        expect(create.status).toBe(422);
-        expect(await create.json()).toMatchObject({
-          error: { code: "capabilities_unsupported" },
-        });
-      }
-      expect(createSmol).not.toHaveBeenCalled();
     },
   );
 

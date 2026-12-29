@@ -799,6 +799,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     expect(capabilitiesOf("blaxel")).not.toContain("custom-image");
     expect(capabilitiesOf("instabox")).not.toContain("custom-image");
     expect(capabilitiesOf("smolmachines")).toEqual([
+      "ports",
       "pause",
       "background",
       "custom-image",
@@ -843,16 +844,15 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     }
   });
 
-  it.each(["ports"] as const)(
-    "keeps Smol Machines out of standalone Session placement for %s",
+  it.each(["ports", "background"] as const)(
+    "places a standalone Session that requires %s on Smol Machines",
     async (capability) => {
-      const createSmol = vi.fn(async () => makeNoopSessionSandbox());
       const { adapters } = makeMockRegistry({
-        smolmachines: { configured: true, createSessionSandbox: createSmol },
-        daytona: {
+        smolmachines: {
           configured: true,
           createSessionSandbox: async () => makeNoopSessionSandbox(),
         },
+        daytona: { configured: true },
       });
       const client = createKubikClient({
         adapters,
@@ -862,23 +862,13 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
         },
       });
       const require = [capability];
-      const pinned = { provider: "smolmachines" as const, require };
-      expect(await client.plan({ kind: "session", ...pinned })).toMatchObject({
-        ok: false,
-        reason: "capabilities_unsupported",
-        placement: null,
-      });
-      await expect(client.sessions.create(pinned)).rejects.toMatchObject({
-        code: "capabilities_unsupported",
-      });
       expect(await client.plan({ kind: "session", require })).toMatchObject({
         ok: true,
-        placement: { providerId: "daytona" },
+        placement: { providerId: "smolmachines" },
       });
       const session = await client.sessions.create({ require });
       try {
-        expect(session.info.selectedProvider).toBe("daytona");
-        expect(createSmol).not.toHaveBeenCalled();
+        expect(session.info.selectedProvider).toBe("smolmachines");
       } finally {
         await session.close();
       }

@@ -89,7 +89,7 @@ Hosted Kubik uses the cloud Providers below. Standalone clients and self-hosted 
 | `vercel`       | `@vercel/sandbox`                           | `small` to `large`  | `$0.1704/hr` (active-cpu)    | `ports`, `background`                 | [`vercel.ts`](convex/providers/vercel.ts)             |
 | `sprites`      | Sprites 2 REST API (`fetch`)                | `small` to `xlarge` | `$0.08225/hr` (active-cpu)   | `ports`, `background`                 | [`sprites.ts`](convex/providers/sprites.ts)           |
 | `boat`         | boat.dev REST API (`fetch`)                 | `small` to `large`  | `$0.018/hr` (allocated)      | `background`                          | [`boat.ts`](convex/providers/boat.ts)                 |
-| `smolmachines` | Smol Machines REST API (`fetch`, BYOK only) | `small` to `xlarge` | `$0.07/hr` (active-cpu)      | `pause`                               | [`smolmachines.ts`](convex/providers/smolmachines.ts) |
+| `smolmachines` | Smol Machines REST API (`fetch`, BYOK only) | `small` to `xlarge` | `$0.07/hr` (active-cpu)      | `ports`, `pause`                      | [`smolmachines.ts`](convex/providers/smolmachines.ts) |
 | `archil`       | `disk` (Archil SDK)                         | `small` to `xlarge` | `$0.095/hr` (allocated)      | `ports`, `pause`, `background`        | [`archil.ts`](convex/providers/archil.ts)             |
 | `docker`       | Docker Engine API                           | `small` to `xlarge` | `$0/hr` (allocated)          | `background`                          | [`docker.ts`](convex/providers/docker.ts)             |
 
@@ -99,7 +99,7 @@ A Luxor workspace that has never purchased credits can only reach common develop
 
 Fly.io Sprites is reached over its REST API with plain `fetch`, so Standalone mode needs no extra package for it. Every Sprite is created with an ephemeral disk and deleted on teardown.
 
-Smol Machines supports BYOK Runs and Sessions using the caller key, and Custom Image Sessions boot any public OCI image you pin. Detached Session Commands and Preview URLs are not yet supported. Standalone clients use `SMOL_CLOUD_TOKEN`, and hosted Kubik never uses a shared Smol key.
+Smol Machines supports BYOK Runs and Sessions using the caller key, including detached Session Commands, and Custom Image Sessions boot any public OCI image you pin. Preview URLs are signed and expiring; explicit `public` access is not supported. Standalone clients use `SMOL_CLOUD_TOKEN`, and hosted Kubik never uses a shared Smol key.
 
 boat.dev uses REST and a caller-supplied key. The Console supports BYOK Runs, hosted HTTP supports BYOK Sessions, and Standalone clients can use `BOAT_API_KEY`. Kubik maps `small` and `medium` to boat's 2 vCPU / 4 GB machine. The default and `large` use 4 vCPU / 8 GB. Preview URLs and Custom Images are unavailable.
 
