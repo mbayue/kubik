@@ -17,11 +17,11 @@ import {
 } from "./failedCreateReconciliation.js";
 
 const ORIGIN = "https://api.smolmachines.com";
-// Docker Hub distribution API: anonymous manifest HEAD, Docker-Content-Digest.
+// Pinned default image, verified with the required guest tools.
 const DEFAULT_IMAGE =
   "docker.io/library/node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e";
 // Six calls per operation on 2026-12-28, docs/research/smolmachines-sandbox.md:
-// create to ready <= 2,721 ms, exec start <= 317 ms, poll <= 262 ms,
+// create to ready <= 5,295 ms, exec start <= 317 ms, poll <= 262 ms,
 // delete <= 420 ms. The API can hold exec polling for up to 25 seconds.
 const API_TIMEOUT_MS = 30_000;
 const CREATE_TIMEOUT_MS = 60_000;
@@ -143,16 +143,31 @@ function client(fetcher: typeof fetch, key: string) {
         const url = new URL(path, ORIGIN);
         if (url.origin !== ORIGIN)
           throw providerError("Invalid API origin", 400, "setup");
-        const response = await fetcher(url, {
-          method,
-          redirect: "error",
-          headers: {
-            Authorization: `Bearer ${key}`,
-            ...(body ? { "Content-Type": "application/json" } : {}),
-          },
-          body: body ? JSON.stringify(body) : undefined,
-          signal,
-        });
+        let response: Response;
+        try {
+          response = await fetcher(url, {
+            method,
+            redirect: "error",
+            headers: {
+              Authorization: `Bearer ${key}`,
+              ...(body ? { "Content-Type": "application/json" } : {}),
+            },
+            body: body ? JSON.stringify(body) : undefined,
+            signal,
+          });
+        } catch (error) {
+          const waitMs = retryDelay(null, attempt);
+          if (
+            !signal.aborted &&
+            method === "GET" &&
+            attempt < 2 &&
+            Date.now() - start + waitMs < timeoutMs
+          ) {
+            await delay(waitMs, undefined, { signal });
+            continue;
+          }
+          throw error;
+        }
         if (response.ok) {
           const result = await read(response);
           signal.throwIfAborted();
@@ -186,7 +201,9 @@ function client(fetcher: typeof fetch, key: string) {
         );
       }
       if (error instanceof ProviderAdapterError) throw error;
-      throw providerError("API request failed");
+      throw providerError(
+        `API request failed: ${redactSensitiveText(error instanceof Error ? error.message : String(error), [key])}`,
+      );
     } finally {
       clearTimeout(timer);
     }
@@ -379,6 +396,7 @@ function handleFor(
           if (!isStatus(error, 501)) throw error;
           supported = false;
           const exitCode = await api.sse(
+            // SSE has no exec DELETE; machine deletion stops the command.
             `${path}/exec/stream`,
             {
               method: "POST",
@@ -391,10 +409,6 @@ function handleFor(
           return result(exitCode);
         }
         while (poll) {
-          if (poll.lost)
-            throw providerError(
-              `Exec output lost at offsets ${poll.lost.from} to ${poll.lost.to}`,
-            );
           for (const chunk of poll.output) {
             if (chunk.stream !== "stdout" && chunk.stream !== "stderr")
               throw providerError("Invalid exec output stream");
@@ -406,6 +420,10 @@ function handleFor(
               decoders[chunk.stream].decode(bytes, { stream: true }),
             );
           }
+          if (poll.lost)
+            throw providerError(
+              `Exec output lost at offsets ${poll.lost.from} to ${poll.lost.to}`,
+            );
           if (poll.done) {
             if (!Number.isInteger(poll.exitCode)) {
               throw providerError(
@@ -569,6 +587,7 @@ export function createSmolmachinesAdapter(
             describe: (resource) => resource.id,
             retry: { attempts: 6, delaysMs: [500, 1500, 4000, 9000, 15000] },
           });
+          // Create is synchronous, so there is no detached late-create follow-up.
           observeCleanupReport(cleanup, spec.trackPendingCleanup, [key], {
             provider: ID,
             target: name,

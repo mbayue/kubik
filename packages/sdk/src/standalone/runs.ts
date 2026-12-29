@@ -490,6 +490,8 @@ export function createStandaloneRunsOperations(
             isTerminalRunStatus(stored.run.status)
           ) {
             attempt.status = "killed";
+            attempt.execMs = execMs;
+            attempt.costUsd = costUsd;
             attempt.completedAt = Date.now();
             return;
           }
@@ -530,12 +532,6 @@ export function createStandaloneRunsOperations(
         } catch (error) {
           const now = Date.now();
           const finalBootMs = bootMs || Math.max(1, now - attemptStartedAt);
-          if (stored.run.cancelRequestedAt !== null) {
-            attempt.status = "killed";
-            attempt.bootMs = finalBootMs;
-            attempt.completedAt = now;
-            return;
-          }
 
           const failureClass: FailureClass =
             error instanceof ProviderAdapterError
@@ -559,6 +555,8 @@ export function createStandaloneRunsOperations(
           if (stored.run.cancelRequestedAt !== null) {
             attempt.status = "killed";
             attempt.bootMs = finalBootMs;
+            attempt.execMs = measuredExecMs;
+            attempt.costUsd = measuredCostUsd;
             attempt.completedAt = Date.now();
             return;
           }

@@ -828,6 +828,17 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     expect(await kubik.plan({ kind: "session" })).toMatchObject({
       placement: { providerId: "daytona" },
     });
+    const sessionPlan = await kubik.plan({ kind: "session" });
+    expect(
+      sessionPlan.walk.find((entry) => entry.providerId === "smolmachines"),
+    ).toMatchObject({ reason: "sessions_unsupported" });
+    await expect(
+      kubik.sessions.create({ provider: "smolmachines" }),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: "no_provider",
+      message: 'Provider "Smol Machines" does not support Sessions',
+    });
     const session = await kubik.sessions.create({});
     try {
       expect(session.info.selectedProvider).toBe("daytona");

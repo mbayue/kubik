@@ -295,7 +295,7 @@ export interface SessionExecOptions extends ExecOptions {
 
 export interface ExecResult {
   exitCode: number;
-  /** The Provider confirmed that the command hit its execution deadline. */
+  /** The Provider reported a timeout, or mapped an exit code to one. */
   timedOut?: boolean;
   stdout: string;
   stderr: string;

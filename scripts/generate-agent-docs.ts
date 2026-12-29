@@ -431,6 +431,7 @@ function buildSchemas(): Json {
           type: "string",
           enum: [
             "unconfigured",
+            "sessions_unsupported",
             "budget_exceeded",
             "not_pinned",
             "not_in_race",
@@ -1331,9 +1332,11 @@ function buildOperations(): OperationSpec[] {
 }
 
 function byokParameterRefs(): Json[] {
-  return byokHeaderNames().map((name) => ({
-    $ref: `#/components/parameters/${name.replace(/-/g, "")}`,
-  }));
+  return byokHeaderNames()
+    .filter((name) => name !== "X-Kubik-Smolmachines-Key")
+    .map((name) => ({
+      $ref: `#/components/parameters/${name.replace(/-/g, "")}`,
+    }));
 }
 
 /** Builds the OpenAPI 3.1 description of every `/v1/*` route. */

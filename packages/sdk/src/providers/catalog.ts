@@ -578,6 +578,7 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     id: "smolmachines",
     name: "Smol Machines",
     kind: "real",
+    // Ticket 02 must remove this flag when Sessions are implemented.
     supportsSessions: false,
     capabilities: ["ports", "pause", "background"],
     imageKind: "oci",

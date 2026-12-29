@@ -163,9 +163,6 @@
             "$ref": "#/components/parameters/XKubikBoatKey"
           },
           {
-            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
-          },
-          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -531,9 +528,6 @@
             "$ref": "#/components/parameters/XKubikBoatKey"
           },
           {
-            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
-          },
-          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -712,9 +706,6 @@
             "$ref": "#/components/parameters/XKubikBoatKey"
           },
           {
-            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
-          },
-          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -809,9 +800,6 @@
           },
           {
             "$ref": "#/components/parameters/XKubikBoatKey"
-          },
-          {
-            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -960,9 +948,6 @@
             "$ref": "#/components/parameters/XKubikBoatKey"
           },
           {
-            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
-          },
-          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -1074,9 +1059,6 @@
             "$ref": "#/components/parameters/XKubikBoatKey"
           },
           {
-            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
-          },
-          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -1175,9 +1157,6 @@
             "$ref": "#/components/parameters/XKubikBoatKey"
           },
           {
-            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
-          },
-          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -1274,9 +1253,6 @@
           },
           {
             "$ref": "#/components/parameters/XKubikBoatKey"
-          },
-          {
-            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -1395,9 +1371,6 @@
           },
           {
             "$ref": "#/components/parameters/XKubikBoatKey"
-          },
-          {
-            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -1539,9 +1512,6 @@
             "$ref": "#/components/parameters/XKubikBoatKey"
           },
           {
-            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
-          },
-          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -1644,9 +1614,6 @@
           },
           {
             "$ref": "#/components/parameters/XKubikBoatKey"
-          },
-          {
-            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -1755,9 +1722,6 @@
           },
           {
             "$ref": "#/components/parameters/XKubikBoatKey"
-          },
-          {
-            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -1884,9 +1848,6 @@
             "$ref": "#/components/parameters/XKubikBoatKey"
           },
           {
-            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
-          },
-          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -1994,9 +1955,6 @@
           },
           {
             "$ref": "#/components/parameters/XKubikBoatKey"
-          },
-          {
-            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -2121,9 +2079,6 @@
           },
           {
             "$ref": "#/components/parameters/XKubikBoatKey"
-          },
-          {
-            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -2922,6 +2877,7 @@
             "type": "string",
             "enum": [
               "unconfigured",
+              "sessions_unsupported",
               "budget_exceeded",
               "not_pinned",
               "not_in_race",

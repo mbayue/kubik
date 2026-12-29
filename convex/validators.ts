@@ -312,6 +312,7 @@ export const planWalkEntryValidator = v.object({
   reason: v.optional(
     v.union(
       v.literal("unconfigured"),
+      v.literal("sessions_unsupported"),
       v.literal("budget_exceeded"),
       v.literal("not_pinned"),
       v.literal("not_in_race"),

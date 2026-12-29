@@ -1475,6 +1475,21 @@ export function createStandaloneSessionsNamespace(
         );
       }
 
+      if (
+        opts.provider &&
+        !providerSupportsSessions({ providerId: opts.provider })
+      ) {
+        const target = state
+          .routingSnapshots()
+          .find((p) => p.providerId === opts.provider);
+        throw new KubikError(
+          422,
+          "no_provider",
+          `Provider "${target?.name ?? opts.provider}" does not support Sessions`,
+          false,
+        );
+      }
+
       const routingSnapshots = state
         .routingSnapshots(hasSessionByok ? sessionCreds : undefined)
         .filter(

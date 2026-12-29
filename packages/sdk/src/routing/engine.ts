@@ -1081,6 +1081,7 @@ export type PlanReason =
 
 export type PlanSkipReason =
   | "unconfigured"
+  | "sessions_unsupported"
   | "budget_exceeded"
   | "not_pinned"
   | "not_in_race"
@@ -1192,10 +1193,10 @@ function walkProvider(
   if (input.byokOnly && !byokSet.has(provider.providerId)) {
     return skipped("byok_required");
   }
-  if (
-    (input.kind === "session" && !providerSupportsSessions(provider)) ||
-    !isProviderConfigured(provider, byokSet)
-  ) {
+  if (input.kind === "session" && !providerSupportsSessions(provider)) {
+    return skipped("sessions_unsupported");
+  }
+  if (!isProviderConfigured(provider, byokSet)) {
     return skipped("unconfigured");
   }
   if (!isProviderBudgetAllowed(provider, byokSet, budgetExhaustedForReal)) {

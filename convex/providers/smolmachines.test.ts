@@ -88,6 +88,8 @@ describe("Smol Machines Run adapter", () => {
     [400, "bad request", "setup"],
     [401, "bad key", "setup"],
     [402, "out of credit", "infra"],
+    [404, "missing", "setup"],
+
     [422, "registry pull refused", "setup"],
     [422, "invalid labels", "setup"],
     [422, "concurrency limit reached", "infra"],

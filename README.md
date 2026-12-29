@@ -78,19 +78,20 @@ flowchart LR
 
 Hosted Kubik uses the cloud Providers below. Standalone clients and self-hosted Convex deployments can also enable Docker through the same `SandboxProviderAdapter` interface.
 
-| Provider ID | SDK or API                   | Sandbox Sizes       | Default rate & billing model | Capabilities                          | Adapter                                       |
-| ----------- | ---------------------------- | ------------------- | ---------------------------- | ------------------------------------- | --------------------------------------------- |
-| `daytona`   | `@daytonaio/sdk`             | `small` to `large`  | `$0.0666/hr` (allocated)     | `ports`, `pause`, `background`        | [`daytona.ts`](convex/providers/daytona.ts)   |
-| `blaxel`    | `@blaxel/core`               | `small` to `medium` | `$0.0830/hr` (allocated)     | `ports`, `background`                 | [`blaxel.ts`](convex/providers/blaxel.ts)     |
-| `instabox`  | `@insforge/instabox-sdk`     | `small` to `large`  | `$0.0340/hr` (allocated)     | `ports`, `pause`, `background`, `gpu` | [`instabox.ts`](convex/providers/instabox.ts) |
-| `boxd`      | `@boxd-sh/sdk`               | `small` to `xlarge` | `$0.2060/hr` (active-cpu)    | `ports`, `pause`, `background`        | [`boxd.ts`](convex/providers/boxd.ts)         |
-| `luxor`     | `@luxorai/sandbox`           | `small` to `xlarge` | `$0.0666/hr` (allocated)     | `ports`, `pause`, `background`        | [`luxor.ts`](convex/providers/luxor.ts)       |
-| `modal`     | `modal`                      | `small` to `xlarge` | `$0.1659/hr` (allocated)     | `ports`, `background`, `gpu`          | [`modal.ts`](convex/providers/modal.ts)       |
-| `vercel`    | `@vercel/sandbox`            | `small` to `large`  | `$0.1704/hr` (active-cpu)    | `ports`, `background`                 | [`vercel.ts`](convex/providers/vercel.ts)     |
-| `sprites`   | Sprites 2 REST API (`fetch`) | `small` to `xlarge` | `$0.08225/hr` (active-cpu)   | `ports`, `background`                 | [`sprites.ts`](convex/providers/sprites.ts)   |
-| `boat`      | boat.dev REST API (`fetch`)  | `small` to `large`  | `$0.018/hr` (allocated)      | `background`                          | [`boat.ts`](convex/providers/boat.ts)         |
-| `archil`    | `disk` (Archil SDK)          | `small` to `xlarge` | `$0.095/hr` (allocated)      | `ports`, `pause`, `background`        | [`archil.ts`](convex/providers/archil.ts)     |
-| `docker`    | Docker Engine API            | `small` to `xlarge` | `$0/hr` (allocated)          | `background`                          | [`docker.ts`](convex/providers/docker.ts)     |
+| Provider ID    | SDK or API                                  | Sandbox Sizes       | Default rate & billing model | Capabilities                          | Adapter                                               |
+| -------------- | ------------------------------------------- | ------------------- | ---------------------------- | ------------------------------------- | ----------------------------------------------------- |
+| `daytona`      | `@daytonaio/sdk`                            | `small` to `large`  | `$0.0666/hr` (allocated)     | `ports`, `pause`, `background`        | [`daytona.ts`](convex/providers/daytona.ts)           |
+| `blaxel`       | `@blaxel/core`                              | `small` to `medium` | `$0.0830/hr` (allocated)     | `ports`, `background`                 | [`blaxel.ts`](convex/providers/blaxel.ts)             |
+| `instabox`     | `@insforge/instabox-sdk`                    | `small` to `large`  | `$0.0340/hr` (allocated)     | `ports`, `pause`, `background`, `gpu` | [`instabox.ts`](convex/providers/instabox.ts)         |
+| `boxd`         | `@boxd-sh/sdk`                              | `small` to `xlarge` | `$0.2060/hr` (active-cpu)    | `ports`, `pause`, `background`        | [`boxd.ts`](convex/providers/boxd.ts)                 |
+| `luxor`        | `@luxorai/sandbox`                          | `small` to `xlarge` | `$0.0666/hr` (allocated)     | `ports`, `pause`, `background`        | [`luxor.ts`](convex/providers/luxor.ts)               |
+| `modal`        | `modal`                                     | `small` to `xlarge` | `$0.1659/hr` (allocated)     | `ports`, `background`, `gpu`          | [`modal.ts`](convex/providers/modal.ts)               |
+| `vercel`       | `@vercel/sandbox`                           | `small` to `large`  | `$0.1704/hr` (active-cpu)    | `ports`, `background`                 | [`vercel.ts`](convex/providers/vercel.ts)             |
+| `sprites`      | Sprites 2 REST API (`fetch`)                | `small` to `xlarge` | `$0.08225/hr` (active-cpu)   | `ports`, `background`                 | [`sprites.ts`](convex/providers/sprites.ts)           |
+| `boat`         | boat.dev REST API (`fetch`)                 | `small` to `large`  | `$0.018/hr` (allocated)      | `background`                          | [`boat.ts`](convex/providers/boat.ts)                 |
+| `smolmachines` | Smol Machines REST API (`fetch`, BYOK only) | `small` to `xlarge` | `$0.07/hr` (active CPU)      | Runs only                             | [`smolmachines.ts`](convex/providers/smolmachines.ts) |
+| `archil`       | `disk` (Archil SDK)                         | `small` to `xlarge` | `$0.095/hr` (allocated)      | `ports`, `pause`, `background`        | [`archil.ts`](convex/providers/archil.ts)             |
+| `docker`       | Docker Engine API                           | `small` to `xlarge` | `$0/hr` (allocated)          | `background`                          | [`docker.ts`](convex/providers/docker.ts)             |
 
 Every Run, Race and Session can ask for a Sandbox Size: `small` (1 vCPU / 2 GB), `medium` (2 / 4), `large` (4 / 8) or `xlarge` (8 / 16). A size is a minimum. Kubik routes only to Providers that can meet it, returns the `size` and `resources` actually given, and lists each Provider's size table and prices on `GET /v1/providers`. Without a size, each Provider uses its default entry. On kubik.my.id, shared keys can request up to `large`; `xlarge` needs BYOK keys.
 

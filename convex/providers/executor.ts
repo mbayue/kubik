@@ -363,13 +363,9 @@ export async function executeRunCandidates(
             ...(sizeEntry ? { size: sizeEntry } : {}),
             faultMode: faultDoc.faultMode,
             faultSlowBootMs: faultDoc.faultSlowBootMs,
-            ...(providerId === "smolmachines"
-              ? {
-                  trackPendingCleanup: (cleanup) => {
-                    pendingCleanups.push(cleanup);
-                  },
-                }
-              : {}),
+            trackPendingCleanup: (cleanup) => {
+              pendingCleanups.push(cleanup);
+            },
           },
           hasMoreCandidates ? args.quickFallbackMs : null,
           args.credentials,
