@@ -856,9 +856,7 @@ async function reconcileFailedDaytonaCreate(
 ): Promise<void> {
   await reconcileFailedCreate<DaytonaSandboxLike>({
     lookup: () => client.list({ labels: { "kubik-create": tag } }),
-    // Real Daytona Sandbox items always carry `labels`; minimal test fakes omit it behind a tag-filtered `list`.
-    owns: (sandbox) =>
-      sandbox.labels === undefined || sandbox.labels["kubik-create"] === tag,
+    owns: (sandbox) => sandbox.labels?.["kubik-create"] === tag,
     remove: (sandbox) => sandbox.delete(),
     describe: (sandbox) => sandbox.id,
     retry: isDaytonaSetupStatus(extractHttpStatus(error))

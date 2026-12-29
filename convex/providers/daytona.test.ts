@@ -64,6 +64,7 @@ describe("Daytona adapter (Ticket 05)", () => {
       async function* iter(): AsyncGenerator<DaytonaSandboxLike> {
         yield {
           id: "sbx-orphan-1",
+          labels: { "kubik-create": createdTag },
           process: {
             executeCommand: async () => ({ exitCode: 0, result: "" }),
           },
@@ -1062,6 +1063,7 @@ describe("Daytona process-group kill and orphan recovery (Ticket 02)", () => {
       expect(query?.labels?.["kubik-create"]).toBe(createdTag);
       const orphan: DaytonaSandboxLike = {
         id: "sbx-retry-orphan-1",
+        labels: { "kubik-create": createdTag },
         process: {
           executeCommand: async () => ({ exitCode: 0, result: "" }),
         },
@@ -1187,6 +1189,7 @@ describe("Daytona process-group kill and orphan recovery (Ticket 02)", () => {
         if (attempt >= 2) {
           yield {
             id: "sbx-lag-orphan-1",
+            labels: { "kubik-create": createdTag },
             process: {
               executeCommand: async () => ({ exitCode: 0, result: "" }),
             },
@@ -1299,6 +1302,7 @@ describe("Daytona process-group kill and orphan recovery (Ticket 02)", () => {
           async function* iter(): AsyncGenerator<DaytonaSandboxLike> {
             yield {
               id: "sbx-hung-delete-1",
+              labels: { "kubik-create": createdTag },
               process: {
                 executeCommand: async () => ({ exitCode: 0, result: "" }),
               },
@@ -1403,7 +1407,7 @@ describe("Daytona process-group kill and orphan recovery (Ticket 02)", () => {
         fs: { downloadFile: async () => "" },
         delete: foreignDeleted,
       };
-      const unlabeled = {
+      const unlabeled: DaytonaSandboxLike = {
         id: "sbx-unlabeled-1",
         labels: {},
         process: {
@@ -1412,7 +1416,15 @@ describe("Daytona process-group kill and orphan recovery (Ticket 02)", () => {
         fs: { downloadFile: async () => "" },
         delete: foreignDeleted,
       };
-      const owned = {
+      const missingLabels: DaytonaSandboxLike = {
+        id: "sbx-missing-labels-1",
+        process: {
+          executeCommand: async () => ({ exitCode: 0, result: "" }),
+        },
+        fs: { downloadFile: async () => "" },
+        delete: foreignDeleted,
+      };
+      const owned: DaytonaSandboxLike = {
         id: "sbx-owned-1",
         labels: { "kubik-create": createdTag },
         process: {
@@ -1424,6 +1436,7 @@ describe("Daytona process-group kill and orphan recovery (Ticket 02)", () => {
       async function* iter(): AsyncGenerator<DaytonaSandboxLike> {
         yield foreign;
         yield unlabeled;
+        yield missingLabels;
         yield owned;
       }
       return iter();
