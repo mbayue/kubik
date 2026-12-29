@@ -536,7 +536,7 @@ export function formatPlanMarkdown(plan: Plan): string {
       "## Provider walk",
       ...plan.walk.map(
         (entry) =>
-          `- \`${entry.providerId}\`: ${entry.verdict === "eligible" ? "eligible" : `skipped (${entry.reason ?? "unknown"})`}`,
+          `- \`${entry.providerId}\`: ${entry.verdict === "eligible" ? "eligible" : `skipped (${entry.reason ?? "unknown"})${entry.reason === "sessions_unsupported" ? ": Provider does not support Sessions" : ""}`}`,
       ),
     );
   }

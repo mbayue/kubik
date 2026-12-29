@@ -10,6 +10,7 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import {
+  adjustRealProviderSpend,
   clampTimeoutSeconds,
   enforceSharedRunGuardrails,
   getDailyBudgetCapUsd,
@@ -1120,6 +1121,25 @@ export const internalCompleteAttempt = internalMutation({
       attempt.status === "timed_out";
 
     if (alreadyTerminatedByControl) {
+      if (attempt.status === "killed" && args.execMs > 0) {
+        await ctx.db.patch("attempts", args.attemptId, {
+          bootMs: args.bootMs,
+          execMs: args.execMs,
+          costUsd: args.costUsd,
+        });
+        await ctx.db.patch("runs", args.runId, {
+          costUsd: Number(
+            (run.costUsd - attempt.costUsd + args.costUsd).toFixed(6),
+          ),
+        });
+        if (!run.isByok && isRealProvider(args.providerId)) {
+          await adjustRealProviderSpend(ctx, {
+            deltaUsd: args.costUsd - attempt.costUsd,
+            recordedAt: attempt.completedAt ?? now,
+            now,
+          });
+        }
+      }
       return null;
     }
 

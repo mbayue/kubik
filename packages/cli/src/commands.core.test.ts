@@ -454,6 +454,26 @@ describe("plan command", () => {
     expect(lastEnvelope(io).error.code).toBe("bad_request");
   });
 
+  it("explains an unsupported Session provider in the walk", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps({
+      plan: async () =>
+        makePlan({
+          kind: "session",
+          walk: [
+            {
+              providerId: "smolmachines",
+              providerName: "Smol Machines",
+              verdict: "skipped",
+              reason: "sessions_unsupported",
+            },
+          ],
+        }),
+    });
+    await runCli(["plan", "session"], io, deps);
+    expect(io.stdoutText()).toContain("Provider does not support Sessions");
+  });
+
   it("renders a human-readable plan", async () => {
     const io = makeMockCliIo(REMOTE_ENV);
     const { deps } = remoteDeps();

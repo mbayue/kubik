@@ -962,6 +962,35 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it("does not use a shared Smol key for hosted Runs", async () => {
+    vi.stubEnv("SMOL_CLOUD_TOKEN", "fake-shared-token");
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    setProviderRegistryForTests({
+      ...createMockProviderRegistry(),
+      smolmachines: createSmolmachinesAdapter(fetch),
+    });
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    expect(
+      (await t.query(api.providers.listProviders, {})).find(
+        (p) => p.providerId === "smolmachines",
+      )?.status,
+    ).toBe("unconfigured");
+    await expect(
+      t.mutation(api.runs.submitRun, {
+        command: "true",
+        runtime: "bash",
+        providerId: "smolmachines",
+      }),
+    ).rejects.toMatchObject({
+      data: {
+        code: "no_provider",
+        message: 'Provider "Smol Machines" is not configured',
+      },
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("refuses shared Smol credentials and settles a caller's timed-out Run", async () => {
     vi.stubEnv("SMOL_CLOUD_TOKEN", "fake-shared-token");
     expect(createSmolmachinesAdapter().configured()).toBe(false);

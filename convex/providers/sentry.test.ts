@@ -18,6 +18,15 @@ afterEach(() => {
 });
 
 describe("Backend redacted Sentry reporter", () => {
+  it("scrubs Smol credentials and signed hosts", () => {
+    const key = "smk_" + "a".repeat(32);
+    const raw = `${key} X-Kubik-Smolmachines-Key: plain-value https://p8080-secret.apps.smolmachines.com/`;
+    const result = redactBackendText(raw);
+    expect(result).not.toContain(key);
+    expect(result).not.toContain("plain-value");
+    expect(result).not.toContain("p8080-secret");
+  });
+
   it("scrubs Modal token prefixes, raw token fields, headers, and signed preview URLs", () => {
     const raw =
       'as-needed ak-ABCDEFGHIJKLMNOPQRSTUV as-abcdefghijklmnopqrstuv {"modalTokenId":"raw-id","modalTokenSecret":"raw-secret","x-kubik-modal-token-id":"raw-header-id"} X-Kubik-Modal-Token-Secret: raw-header-secret https://preview.w.modal.host/?_modal_connect_token=raw-preview';

@@ -11,6 +11,16 @@ import {
 } from "./sentry";
 
 describe("Frontend Sentry BYOK & API key scrubbing", () => {
+  it("scrubs Smol credentials and signed hosts", () => {
+    const key = "smk_" + "a".repeat(32);
+    const cleaned = scrubSentryString(
+      `${key} X-Kubik-Smolmachines-Key: plain-value https://p8080-secret.apps.smolmachines.com/`,
+    );
+    expect(cleaned).not.toContain(key);
+    expect(cleaned).not.toContain("plain-value");
+    expect(cleaned).not.toContain("p8080-secret");
+  });
+
   it("scrubs Modal tokens from raw text and request headers", () => {
     const event: ErrorEvent = {
       type: undefined,

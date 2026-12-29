@@ -106,6 +106,37 @@ describe("Smol Machines Run adapter", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it("retries a failed network GET and classifies exhausted HTTP failures", async () => {
+    const { adapter, fetch } = fixture();
+    fetch
+      .mockRejectedValueOnce(new Error("network failure"))
+      .mockResolvedValueOnce(
+        Response.json({ id: "machine-1", state: "stopped" }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          usage: { totalUptimeSeconds: 1, cpuHours: 0, memoryGbHours: 0 },
+          cost: { totalMicros: 1 },
+        }),
+      );
+    await expect(
+      adapter.getUsageByRef!("machine-1", credentials),
+    ).resolves.toMatchObject({ costUsd: 0.000001 });
+    expect(fetch).toHaveBeenCalledTimes(3);
+    for (const status of [429, 500, 503]) {
+      fetch.mockImplementation(
+        async () =>
+          new Response(JSON.stringify({ detail: "failure" }), {
+            status,
+            headers: { "Retry-After": "0" },
+          }),
+      );
+      await expect(
+        adapter.getUsageByRef!("machine-1", credentials),
+      ).rejects.toMatchObject({ status, failureClass: "infra" });
+    }
+  });
+
   it("refuses redirects even if the transport returns one", async () => {
     const { adapter, fetch } = fixture();
     fetch.mockResolvedValueOnce(
@@ -230,6 +261,34 @@ describe("Smol Machines Run adapter", () => {
       ).toHaveLength(1);
     },
   );
+
+  it("retries a failed network poll without restarting the command", async () => {
+    const { adapter, fetch } = fixture();
+    fetch
+      .mockResolvedValueOnce(machine())
+      .mockResolvedValueOnce(
+        Response.json({ done: false, next: 0, output: [] }),
+      )
+      .mockRejectedValueOnce(new Error("network failure"))
+      .mockResolvedValueOnce(
+        Response.json({ done: true, next: 0, output: [], exitCode: 0 }),
+      )
+      .mockResolvedValueOnce(noContent());
+    const handle = await adapter.create(spec, credentials);
+    await expect(
+      handle.exec("true", { timeoutSeconds: 30 }),
+    ).resolves.toMatchObject({ exitCode: 0 });
+    expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual([
+      "POST",
+      "POST",
+      "GET",
+      "GET",
+      "DELETE",
+    ]);
+    expect(requestUrl(fetch.mock.calls[2][0])).toBe(
+      requestUrl(fetch.mock.calls[3][0]),
+    );
+  });
 
   it("drains output with a shared cursor and preserves stream boundaries and timeout exit", async () => {
     const { adapter, fetch } = fixture();

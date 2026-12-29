@@ -17,3 +17,5 @@ Ship Week 1 as a zero-login public Mission Control workspace backed by deploymen
 - BYOK Runs execute directly inside a public Node action (never passing credentials through `ctx.scheduler` arguments or database mutations) so user keys never enter Convex tables or `_scheduled_functions`; native provider TTLs backstop cleanup alongside lease reaping if a BYOK action terminates unexpectedly.
 
 - boat.dev (`boat`) accepts caller keys for Console Runs and hosted Sessions. Standalone clients can use their own local key. The shared fleet, hosted HTTP Runs, and hosted Races have no boat.dev credentials.
+
+- Smol Machines (`smolmachines`) supports caller-key Runs only. Hosted deployments do not use a shared Smol key, and Sessions are not yet supported.

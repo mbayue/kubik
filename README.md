@@ -17,7 +17,7 @@ _One command. Any sandbox. Real-time sandbox router, race playground, 1h+ statef
 
 <br />
 
-Kubik is a multi-provider sandbox router and operational console built on [Convex](https://www.convex.dev/). It routes ephemeral commands (`Runs`), parallel multi-provider `Races`, and 1h+ stateful workspaces (`Sessions`) across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), [Boxd](https://boxd.sh/), [Luxor](https://luxor.ai/), [Modal](https://modal.com/), [Vercel Sandbox](https://vercel.com/docs/sandbox), [Fly.io Sprites](https://fly.io/sprites), [Archil](https://archil.com/), and [boat.dev](https://boat.dev/), with redacted error telemetry via [Sentry](https://sentry.io/).
+Kubik is a multi-provider sandbox router and operational console built on [Convex](https://www.convex.dev/). It routes ephemeral commands (`Runs`), parallel multi-provider `Races`, and 1h+ stateful workspaces (`Sessions`) across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), [Boxd](https://boxd.sh/), [Luxor](https://luxor.ai/), [Modal](https://modal.com/), [Vercel Sandbox](https://vercel.com/docs/sandbox), [Fly.io Sprites](https://fly.io/sprites), [Archil](https://archil.com/), [boat.dev](https://boat.dev/), and Smol Machines, with redacted error telemetry via [Sentry](https://sentry.io/).
 
 > [!NOTE]
 > Kubik opens in zero-login workspace isolation: each browser workspace holds a SHA-256-hashed `kubik_owner_secret` so private runs, BYOK credentials, fault toggles, Routing Policies, and API keys stay isolated while public UI demos remain inspectable read-only. Shared deployment keys are protected by `@convex-dev/rate-limiter` (per-visitor Run limits plus global ceilings), `5s` to `60s` timeout clamping, and separate daily USD circuit breakers (`$2.00/day` for Runs, `$5.00/day` for Sessions, and a `$2.00/day` sub-cap with up to 3 active UI demo sessions that never take the slot reserved for operator Sessions).
@@ -98,6 +98,8 @@ Every Run, Race and Session can ask for a Sandbox Size: `small` (1 vCPU / 2 GB),
 A Luxor workspace that has never purchased credits can only reach common developer services, so commands that download from other hosts fail there.
 
 Fly.io Sprites is reached over its REST API with plain `fetch`, so Standalone mode needs no extra package for it. Every Sprite is created with an ephemeral disk and deleted on teardown.
+
+Smol Machines supports BYOK Runs using the caller key; Sessions are not yet supported. Standalone clients use `SMOL_CLOUD_TOKEN`, and hosted Kubik never uses a shared Smol key.
 
 boat.dev uses REST and a caller-supplied key. The Console supports BYOK Runs, hosted HTTP supports BYOK Sessions, and Standalone clients can use `BOAT_API_KEY`. Kubik maps `small` and `medium` to boat's 2 vCPU / 4 GB machine. The default and `large` use 4 vCPU / 8 GB. Preview URLs and Custom Images are unavailable.
 
@@ -301,6 +303,7 @@ See [`.env.example`](.env.example) and [`.env.convex.example`](.env.convex.examp
 | `SPRITES_TOKEN`                                       | Convex env | Optional | Shared server credential for Fly.io Sprites (plain `fetch` REST adapter, no Provider SDK; BYOK header `X-Kubik-Sprites-Key`)                                             |
 | `ARCHIL_API_KEY`, `ARCHIL_REGION`                     | Convex env | Optional | Shared server credentials for Archil (both required together; BYOK headers `X-Kubik-Archil-Key` + `X-Kubik-Archil-Region`)                                               |
 | `BOAT_API_KEY`                                        | Standalone | Optional | boat.dev key for Standalone clients only. Hosted Kubik is BYOK only for boat.dev and never reads a server-side key (BYOK header `X-Kubik-Boat-Key`)                      |
+| `SMOL_CLOUD_TOKEN`                                    | Standalone | Optional | Smol Machines key for Standalone Runs. Hosted Kubik requires caller credentials and does not use a shared key.                                                           |
 | `KUBIK_DOCKER_ENABLED`                                | Process    | Optional | Disabled by default. Set to `1` or `true` to enable Docker                                                                                                               |
 | `DOCKER_HOST`                                         | Process    | Optional | Engine endpoint override only. Defaults to the OS socket or named pipe                                                                                                   |
 | `KUBIK_DOCKER_IMAGE`                                  | Process    | Optional | Override the default image. An explicit Session image takes priority                                                                                                     |

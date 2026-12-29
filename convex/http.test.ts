@@ -82,6 +82,9 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     expect(
       preflight.headers.get("Access-Control-Allow-Headers")?.toLowerCase(),
     ).not.toContain("docker");
+    expect(preflight.headers.get("Access-Control-Allow-Headers")).toContain(
+      "X-Kubik-Smolmachines-Key",
+    );
   });
 
   it("issues kbk_ API keys once, never exposes keyHash in listApiKeys, handles CORS preflight, and rejects missing/revoked keys with 401", async () => {
@@ -389,6 +392,31 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     });
     expect(instaboxPreview.status).toBe(200);
     expect((await instaboxPreview.json()).strategy).toBe("pinned");
+  });
+
+  it("rejects a Session pinned to Smol Machines", async () => {
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "smol-session",
+      scopes: ["sessions"],
+    });
+    const response = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${rawKey}`,
+        "Content-Type": "application/json",
+        "X-Kubik-Smolmachines-Key": "caller-key",
+      },
+      body: JSON.stringify({ provider: "smolmachines" }),
+    });
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({
+      error: {
+        code: "no_provider",
+        message: 'Provider "Smol Machines" does not support Sessions',
+      },
+    });
   });
 
   it("reads X-Kubik-Luxor-Key into session-only credentials and adds luxor to the BYOK provider list", async () => {
@@ -930,6 +958,10 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     ],
     ['{"vercelToken":"vercel-plain-token-99"}', /vercel-plain-token-99/],
     ['{"spritesToken":"plain-secret-99"}', /plain-secret-99/],
+    ['{"smolmachinesApiKey":"plain-smol-secret"}', /plain-smol-secret/],
+    ["X-Kubik-Smolmachines-Key: plain-smol-header", /plain-smol-header/],
+    ["smk_" + "a".repeat(32), new RegExp("smk_" + "a".repeat(32))],
+    ["https://p8080-secret.apps.smolmachines.com/", /p8080-secret/],
     // No `key-` prefix, so only the field and header rules can catch these.
     ['{"archilApiKey":"plain-secret-99"}', /plain-secret-99/],
     ["X-Kubik-Archil-Key: plain-header-99", /plain-header-99/],

@@ -451,6 +451,33 @@ export async function executeRunCandidates(
         await flushLogs().catch(() => {});
         if (error instanceof RunCancelledError) {
           cancelledMidExec = true;
+          const execMs = execStartedAt
+            ? Math.max(1, Date.now() - execStartedAt)
+            : 0;
+          const costUsd = execStartedAt
+            ? await settleRunCostUsd(
+                handle,
+                estimateRunCostUsd(
+                  adapter.descriptor,
+                  bootMs + execMs,
+                  sizeEntry,
+                ),
+              )
+            : 0;
+          await ctx.runMutation(internal.runs.internalCompleteAttempt, {
+            runId: args.runId,
+            attemptId,
+            providerId,
+            status: "failed",
+            bootMs,
+            execMs,
+            costUsd,
+            exitCode: null,
+            failureClass: null,
+            errorMessage: null,
+            finalizeRun: false,
+            faultInjected: faultDoc.faultMode !== "none",
+          });
         } else {
           const failureClass =
             error instanceof ProviderAdapterError

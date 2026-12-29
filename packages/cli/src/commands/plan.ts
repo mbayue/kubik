@@ -44,7 +44,9 @@ function formatPlanHuman(plan: Plan, knownSecrets: readonly string[]): string {
       plan.walk.map((entry) => [
         entry.providerId,
         entry.verdict,
-        entry.reason ?? "-",
+        entry.reason === "sessions_unsupported"
+          ? "sessions_unsupported: Provider does not support Sessions"
+          : (entry.reason ?? "-"),
       ]),
       knownSecrets,
     );

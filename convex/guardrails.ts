@@ -566,6 +566,22 @@ export async function recordRealProviderSpend(
   return null;
 }
 
+/** Adjust a previously recorded cancellation estimate without counting another Run. */
+export async function adjustRealProviderSpend(
+  ctx: MutationCtx,
+  args: { deltaUsd: number; recordedAt: number; now: number },
+): Promise<void> {
+  const deltaMicroUsd = Math.round(args.deltaUsd * 1_000_000);
+  if (deltaMicroUsd === 0) return;
+  const dayKey = getUtcDayKey(args.recordedAt);
+  await shardedCounter.add(ctx, runBudgetSpendKey(dayKey), deltaMicroUsd);
+  await ctx.scheduler.runAfter(
+    0,
+    internal.guardrails.internalSyncRunBudgetCap,
+    { dayKey, now: args.now },
+  );
+}
+
 /**
  * Reads the exact sharded totals and updates the `budgetLedger` row only when
  * needed: one anchor insert per UTC day (so queries can find the latest day

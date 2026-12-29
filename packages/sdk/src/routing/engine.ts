@@ -1346,6 +1346,11 @@ export function computePlan(rawInput: PlanInput): PlanResult {
 
   function failFromSkip(entry: PlanWalkEntry): PlanResult {
     switch (entry.reason) {
+      case "sessions_unsupported":
+        return fail(
+          "no_provider",
+          `Provider "${entry.providerName}" does not support Sessions`,
+        );
       case "byok_required":
         return fail(
           "byok_required",

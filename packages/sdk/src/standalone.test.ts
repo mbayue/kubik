@@ -828,6 +828,13 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     expect(await kubik.plan({ kind: "session" })).toMatchObject({
       placement: { providerId: "daytona" },
     });
+    expect(
+      await kubik.plan({ kind: "session", provider: "smolmachines" }),
+    ).toMatchObject({
+      ok: false,
+      reason: "no_provider",
+      message: 'Provider "Smol Machines" does not support Sessions',
+    });
     const sessionPlan = await kubik.plan({ kind: "session" });
     expect(
       sessionPlan.walk.find((entry) => entry.providerId === "smolmachines"),
@@ -1828,6 +1835,9 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
                 releaseExec = resolve;
               });
             },
+            async closeWithUsage() {
+              return { costUsd: 0.0123, exact: true, currency: "USD" };
+            },
             async kill() {
               execKillCount += 1;
             },
@@ -1870,6 +1880,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
 
     const detailB = await kubik.getRun(subB.runId);
     expect(detailB.run.status).toBe("killed");
+    expect(detailB.attempts[0].costUsd).toBe(0.0123);
     expect(execKillCount).toBe(1);
     expect(detailB.leases[0].status).toBe("killed");
     expect(detailB.logs.some((l) => l.text === "Lease killed")).toBe(true);

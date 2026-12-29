@@ -263,6 +263,12 @@ describe("kubik-mcp server (tools, runs, races)", () => {
               verdict: "skipped",
               reason: "capabilities_unsupported",
             },
+            {
+              providerId: "smolmachines",
+              providerName: "Smol Machines",
+              verdict: "skipped",
+              reason: "sessions_unsupported",
+            },
           ],
         };
       },
@@ -337,6 +343,9 @@ describe("kubik-mcp server (tools, runs, races)", () => {
       const planText = (planMd.content[0] as { text: string }).text;
       expect(planText).toContain("not placeable");
       expect(planText).toContain("skipped (capabilities_unsupported)");
+      expect(planText).toContain(
+        "sessions_unsupported): Provider does not support Sessions",
+      );
       expect(seenPlans[1].kind).toBe("run");
       expect("require" in seenPlans[1]).toBe(false);
 
