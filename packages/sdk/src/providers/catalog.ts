@@ -579,8 +579,8 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     name: "Smol Machines",
     kind: "real",
     capabilities: ["pause"],
-    // Ticket 05 sets "oci" again once the adapter boots Custom Images.
-    imageKind: "none",
+    // Set only after the live image probe printed PASS for the pinned image.
+    imageKind: "oci",
     sizeTable: {
       default: {
         vcpu: 1,

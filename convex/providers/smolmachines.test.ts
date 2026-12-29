@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createTarGz } from "../../packages/sdk/src/providers/archive";
 import { createSmolmachinesAdapter } from "../../packages/sdk/src/providers/smolmachines";
+import { verifyImageSessionTools } from "../../packages/sdk/src/routing/engine";
 
 const key = "fake-smol-key";
 const credentials = { smolmachinesApiKey: key };
@@ -573,17 +574,6 @@ describe("Smol Machines Session adapter", () => {
     );
   });
 
-  it("rejects a Custom Image without creating a machine", async () => {
-    const { adapter, fetch } = fixture();
-    await expect(
-      adapter.createSessionSandbox!(
-        { ...sessionSpec, image: "alpine:3.22" },
-        credentials,
-      ),
-    ).rejects.toMatchObject({ status: 501, failureClass: "setup" });
-    expect(fetch).not.toHaveBeenCalled();
-  });
-
   it("runs resumable execs with a cwd and reports exit 124 as a timeout", async () => {
     const { open, commands, requests } = sessionFixture({
       shell: (script) =>
@@ -919,5 +909,180 @@ describe("Smol Machines Session adapter", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("Smol Machines Custom Image Sessions", () => {
+  const image = "node:22.11.0-bookworm";
+  const imageSpec = { ...sessionSpec, image };
+
+  // The lookup returns the machine the create named, so reconciliation deletes
+  // it at once instead of polling an empty listing.
+  function imageFixture(
+    reply: (signal?: AbortSignal) => Response | Promise<Response>,
+  ) {
+    const { adapter, fetch } = fixture();
+    let name = "";
+    fetch.mockImplementation(async (input, init) => {
+      const url = new URL(requestUrl(input));
+      if (init?.method === "POST") {
+        name = JSON.parse(requestBody(init.body)).name;
+        return reply(init.signal ?? undefined);
+      }
+      if (init?.method === "GET" && url.pathname === "/v1/machines")
+        return Response.json([{ id: "owned", name }]);
+      return noContent();
+    });
+    return { adapter, fetch };
+  }
+
+  it("boots the requested image pinned to amd64 and the default image otherwise", async () => {
+    const { adapter, fetch } = imageFixture(machine);
+    await adapter.createSessionSandbox!(imageSpec, credentials);
+    await adapter.createSessionSandbox!(sessionSpec, credentials);
+    expect(JSON.parse(requestBody(fetch.mock.calls[0][1]?.body))).toMatchObject(
+      {
+        source: { type: "image", reference: image, arch: "amd64" },
+        command: ["sh", "-c", expect.stringContaining("sleep")],
+        ttlSeconds: 14_400,
+        start: true,
+        waitReady: true,
+        ephemeral: true,
+        autoStopSeconds: 0,
+        network: { mode: "open" },
+      },
+    );
+    expect(
+      JSON.parse(requestBody(fetch.mock.calls[1][1]?.body)).source,
+    ).toEqual({
+      type: "image",
+      arch: "amd64",
+      reference: expect.stringContaining("node:22-bookworm-slim@sha256:"),
+    });
+  });
+
+  it("honours createTimeoutMs: a create that never answers is cut off and its machine deleted", async () => {
+    const { adapter, fetch } = imageFixture(
+      (signal) =>
+        new Promise<Response>((_, reject) =>
+          signal?.addEventListener("abort", () => reject(new Error("aborted"))),
+        ),
+    );
+    await expect(
+      adapter.createSessionSandbox!(
+        { ...imageSpec, createTimeoutMs: 50 },
+        credentials,
+      ),
+    ).rejects.toMatchObject({ status: 408, failureClass: "infra" });
+    expect(fetch.mock.calls.map(([, init]) => init?.method ?? "GET")).toEqual([
+      "POST",
+      "GET",
+      "DELETE",
+    ]);
+  });
+
+  it("fails a create the caller aborted in flight, and deletes the machine", async () => {
+    const controller = new AbortController();
+    const { adapter, fetch } = imageFixture(() => {
+      controller.abort();
+      return machine();
+    });
+    await expect(
+      adapter.createSessionSandbox!(
+        { ...imageSpec, signal: controller.signal },
+        credentials,
+      ),
+    ).rejects.toMatchObject({ status: 408 });
+    expect(fetch.mock.calls.map(([, init]) => init?.method ?? "GET")).toEqual([
+      "POST",
+      "GET",
+      "DELETE",
+    ]);
+  });
+
+  it("does not create a Custom Image once the caller has already aborted", async () => {
+    const { adapter, fetch } = imageFixture(machine);
+    await expect(
+      adapter.createSessionSandbox!(
+        { ...imageSpec, signal: AbortSignal.abort() },
+        credentials,
+      ),
+    ).rejects.toMatchObject({ status: 408 });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  // A registry refusal, a schema 422, a 400 or a 404 is setup and never fails
+  // over. Quota, capacity and 5xx are infra and fail over to the next oci Provider.
+  it.each([
+    [400, "bad reference", "setup", 1],
+    [404, "image not found", "setup", 1],
+    [422, "manifest unknown: registry refused the pull", "setup", 1],
+    [422, "source.reference is not a valid OCI reference", "setup", 1],
+    [422, "concurrency limit reached: 4 running", "infra", 1],
+    [402, "out of credit", "infra", 1],
+    [503, "temporarily unavailable", "infra", 3],
+  ])(
+    "classifies a %s %s Custom Image create as %s",
+    async (status, detail, failureClass, requests) => {
+      const { adapter, fetch } = imageFixture(() => problem(status, detail));
+      await expect(
+        adapter.createSessionSandbox!(imageSpec, credentials),
+      ).rejects.toMatchObject({
+        status,
+        failureClass,
+        message: expect.stringContaining(detail),
+      });
+      // Reconciliation runs only for ambiguous failures: 408, 409 and 5xx.
+      expect(fetch).toHaveBeenCalledTimes(requests);
+    },
+  );
+
+  it("fails as setup when the image lacks a required tool, and tears the machine down", async () => {
+    const { open, requests } = sessionFixture({
+      shell: (script) =>
+        script.includes("command -v")
+          ? finished("setsid\ndd\n")
+          : finished("ok"),
+    });
+    const handle = await open();
+    await expect(
+      verifyImageSessionTools({ handle, providerId: "smolmachines" }),
+    ).rejects.toMatchObject({
+      failureClass: "setup",
+      status: 422,
+      message: expect.stringContaining("setsid, dd"),
+    });
+    expect(requests().at(-1)).toMatchObject({
+      method: "DELETE",
+      url: origin + "/v1/machines/machine-1?includeUsage=true",
+    });
+  });
+
+  it("accepts an image that has every required tool", async () => {
+    const { open } = sessionFixture({
+      shell: (script) =>
+        script.includes("command -v") ? finished("") : finished("ok"),
+    });
+    const handle = await open();
+    await expect(
+      verifyImageSessionTools({ handle, providerId: "smolmachines" }),
+    ).resolves.toBeUndefined();
+  });
+
+  it("tears the machine down and fails over as infra when the tool check hits a transient error", async () => {
+    const { open, requests } = sessionFixture({
+      shell: (script) =>
+        script.includes("command -v")
+          ? problem(500, "node restarting")
+          : finished("ok"),
+    });
+    const handle = await open();
+    await expect(
+      verifyImageSessionTools({ handle, providerId: "smolmachines" }),
+    ).rejects.toMatchObject({ failureClass: "infra" });
+    expect(requests().at(-1)).toMatchObject({
+      method: "DELETE",
+      url: origin + "/v1/machines/machine-1?includeUsage=true",
+    });
   });
 });

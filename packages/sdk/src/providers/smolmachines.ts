@@ -843,6 +843,8 @@ export function createSmolmachinesAdapter(
   }
   interface CreateRequest {
     size?: SizeTableEntry;
+    /** Public pinned OCI reference; the default image when omitted. */
+    image?: string;
     ttlSeconds: number;
     timeoutMs?: number;
     signal?: AbortSignal;
@@ -864,7 +866,11 @@ export function createSmolmachinesAdapter(
         body: {
           name,
           labels: { "kubik-create": name, "smol.recovery": "off" },
-          source: { type: "image", reference: DEFAULT_IMAGE, arch: "amd64" },
+          source: {
+            type: "image",
+            reference: spec.image ?? DEFAULT_IMAGE,
+            arch: "amd64",
+          },
           command: ["sh", "-c", "while :; do sleep 3600; done"],
           resources: { cpus: size.vcpu, memoryMb: size.memoryGb * 1024 },
           network: { mode: "open" },
@@ -877,6 +883,9 @@ export function createSmolmachinesAdapter(
       });
       if (!machine?.id || !machine.ready)
         throw providerError("Machine did not become ready");
+      // The caller gave up while the create was in flight: fail into the
+      // reconciliation below so the machine is deleted by its exact name.
+      if (spec.signal?.aborted) throw providerError("Create aborted", 408);
       const id = machine.id;
       const getUsage = () => getUsageByRef(id, creds);
       return {
@@ -943,11 +952,10 @@ export function createSmolmachinesAdapter(
       return handle;
     },
     async createSessionSandbox(spec, creds) {
-      // Custom Images are a later ticket; the catalog keeps routing away.
-      if (spec.image) throw unsupported("Custom Images");
       const { api, handle, getUsage } = await provision(
         {
           size: spec.size,
+          image: spec.image,
           ttlSeconds: Math.ceil(spec.maxTtlSeconds),
           session: true,
           timeoutMs: spec.createTimeoutMs,
