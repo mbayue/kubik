@@ -798,7 +798,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     expect(capabilitiesOf("boxd")).toContain("custom-image");
     expect(capabilitiesOf("blaxel")).not.toContain("custom-image");
     expect(capabilitiesOf("instabox")).not.toContain("custom-image");
-    expect(capabilitiesOf("smolmachines")).toEqual(["pause"]);
+    expect(capabilitiesOf("smolmachines")).toEqual(["pause", "background"]);
 
     const plan = await kubik.plan({
       kind: "session",
@@ -825,7 +825,13 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       ok: true,
       placement: { providerId: "smolmachines" },
     });
-    const session = await kubik.sessions.create({ provider: "smolmachines" });
+    expect(
+      await kubik.plan({ kind: "session", require: ["background"] }),
+    ).toMatchObject({ ok: true, placement: { providerId: "smolmachines" } });
+    const session = await kubik.sessions.create({
+      provider: "smolmachines",
+      require: ["background"],
+    });
     try {
       expect(session.info.selectedProvider).toBe("smolmachines");
     } finally {
@@ -833,7 +839,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     }
   });
 
-  it.each(["ports", "background"] as const)(
+  it.each(["ports"] as const)(
     "keeps Smol Machines out of standalone Session placement for %s",
     async (capability) => {
       const createSmol = vi.fn(async () => makeNoopSessionSandbox());

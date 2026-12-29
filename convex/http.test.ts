@@ -471,7 +471,7 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     expect((await renew()).status).toBe(409);
   });
 
-  it.each(["ports", "background"] as const)(
+  it.each(["ports"] as const)(
     "keeps Smol Machines out of hosted Session placement for %s",
     async (capability) => {
       const createSmol = vi.fn();
@@ -510,6 +510,11 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
           body: JSON.stringify(body),
         });
       const require = [capability];
+      expect(
+        await (
+          await post("/v1/plan", { kind: "session", require: ["background"] })
+        ).json(),
+      ).toMatchObject({ ok: true, placement: { providerId: "smolmachines" } });
       expect(
         await (await post("/v1/plan", { kind: "session" })).json(),
       ).toMatchObject({

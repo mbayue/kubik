@@ -17,6 +17,7 @@ import {
 } from "./adapter.js";
 import { assertSafeSandboxPath, shellQuote } from "./archive.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
+import { base64ToUint8Array, decodeUtf8BoundarySafe } from "./utf8.js";
 import { getDefaultProcessEnv, type ProviderEnv } from "./env.js";
 import {
   observeCleanupReport,
@@ -702,6 +703,21 @@ function sessionHandleFor(
 ): SessionSandboxHandle {
   const path = machinePath(run.nativeId);
   const closing = new AbortController();
+  function detachedRef(ref: string) {
+    const match = /^([a-f0-9]{32}):(.+)$/.exec(ref);
+    if (!match)
+      throw providerError("Invalid detached command reference", 400, "setup");
+    return {
+      token: match[1],
+      job: `${path}/jobs/${encodeURIComponent(match[2])}`,
+    };
+  }
+  function detachedFiles(token: string) {
+    return {
+      pid: `/tmp/.kubik-smol-${token}.pid`,
+      cancelled: `/tmp/.kubik-smol-${token}.cancelled`,
+    };
+  }
   function filePath(file: string) {
     const segments = assertSafeSandboxPath(file).slice(1).split("/");
     return `${path}/files/${segments.map(encodeURIComponent).join("/")}`;
@@ -741,15 +757,134 @@ function sessionHandleFor(
       return run.kill();
     },
     getUsageSummary,
-    // Detached commands are a later ticket.
-    async startDetached() {
-      throw unsupported("Detached commands");
+    async startDetached(command, opts) {
+      await assertStarted(api, path, closing.signal);
+      const token = crypto.randomUUID().replaceAll("-", "");
+      const files = detachedFiles(token);
+      const guarded = `if [ -e ${shellQuote(files.cancelled)} ]; then exit 143; fi\nbash -lc ${shellQuote(command)}\n__kubik_exit=$?\nexit "$__kubik_exit"`;
+      const response = await api.json<{ id: string }>(`${path}/jobs`, {
+        method: "POST",
+        signal: closing.signal,
+        body: {
+          command: ["sh", "-c", wrapWithProcessGroup(guarded, files.pid)],
+          ...(opts?.cwd?.trim()
+            ? { cwd: assertSafeSandboxPath(opts.cwd) }
+            : {}),
+        },
+      });
+      if (!response || typeof response.id !== "string" || !response.id)
+        throw providerError("Invalid detached job response");
+      return { remoteCommandRef: `${token}:${response.id}` };
     },
-    async pollDetached() {
-      throw unsupported("Detached commands");
+    async pollDetached(ref, opts) {
+      const { token, job } = detachedRef(ref);
+      const machine = await api.json<Machine>(path, { signal: closing.signal });
+      if (machine?.state !== "started")
+        return {
+          status: "lost",
+          stdoutChunk: "",
+          stderrChunk: "",
+          nextStdoutOffset: opts.stdoutOffset,
+          nextStderrOffset: opts.stderrOffset,
+        };
+      const state = await api.json<{ state: string; exitCode?: number }>(job, {
+        signal: closing.signal,
+      });
+      if (state?.state === "lost")
+        return {
+          status: "lost",
+          stdoutChunk: "",
+          stderrChunk: "",
+          nextStdoutOffset: opts.stdoutOffset,
+          nextStderrOffset: opts.stderrOffset,
+        };
+      if (state?.state !== "running" && state?.state !== "exited")
+        throw providerError("Invalid detached job state");
+      const read = async (stream: "stdout" | "stderr", offset: number) => {
+        const query = new URLSearchParams({
+          stream,
+          offset: String(offset),
+          limit: String(
+            Math.max(1, Math.min(1048576, Math.floor(opts.maxBytes))),
+          ),
+        });
+        const out = await api.json<{
+          dataB64: string;
+          nextOffset: number;
+          eof: boolean;
+          lost?: { from: number; to: number } | null;
+        }>(`${job}/output?${query.toString()}`, { signal: closing.signal });
+        if (
+          !out ||
+          typeof out.dataB64 !== "string" ||
+          !Number.isSafeInteger(out.nextOffset) ||
+          out.nextOffset < offset ||
+          typeof out.eof !== "boolean"
+        )
+          throw providerError("Invalid detached job output");
+        const bytes = base64ToUint8Array(out.dataB64);
+        const decoded = decodeUtf8BoundarySafe(bytes, out.eof);
+        const next = out.nextOffset - (bytes.length - decoded.consumedBytes);
+        if (next < offset) throw providerError("Invalid detached job offset");
+        const gap = out.lost
+          ? `[Smol Machines output gap: bytes ${out.lost.from} to ${out.lost.to} lost]\n`
+          : "";
+        return {
+          text: gap + decoded.text,
+          next,
+          eof: out.eof && next === out.nextOffset,
+        };
+      };
+      const [out, err] = await Promise.all([
+        read("stdout", opts.stdoutOffset),
+        read("stderr", opts.stderrOffset),
+      ]);
+      const exited = state.state === "exited" && out.eof && err.eof;
+      let exitCode = state.exitCode;
+      if (exited) {
+        const marker = await exec(
+          `if [ -e ${shellQuote(detachedFiles(token).cancelled)} ]; then printf cancelled; fi`,
+          { timeoutSeconds: PROBE_EXEC_TIMEOUT_SECONDS },
+        );
+        if (marker.exitCode !== 0)
+          throw providerError("Detached cancellation probe failed");
+        if (marker.stdout === "cancelled") exitCode = 143;
+        if (!Number.isInteger(exitCode))
+          throw providerError("Invalid detached exit code");
+      }
+      return {
+        status: exited ? "exited" : "running",
+        ...(exited ? { exitCode } : {}),
+        stdoutChunk: out.text,
+        stderrChunk: err.text,
+        nextStdoutOffset: out.next,
+        nextStderrOffset: err.next,
+      };
     },
-    async killDetached() {
-      throw unsupported("Detached commands");
+    async killDetached(ref) {
+      const { token } = detachedRef(ref);
+      const files = detachedFiles(token);
+      // The cancellation marker also closes the race with a job that has not started.
+      // Verify the recorded leader and process group before signalling it.
+      const script = [
+        `: > ${shellQuote(files.cancelled)} || exit 1`,
+        `p=$(cat ${shellQuote(files.pid)} 2>/dev/null || true)`,
+        `case "$p" in ''|*[!0-9]*) exit 0;; esac`,
+        `test -r /proc/$p/cmdline || exit 0`,
+        `tr "\\000" " " < /proc/$p/cmdline | grep -F -- ${shellQuote(files.pid)} >/dev/null || exit 0`,
+        `stat=$(cat /proc/$p/stat) || exit 1`,
+        `stat=\${stat##*) }`,
+        `set -- $stat`,
+        `[ "$3" = "$p" ] || exit 1`,
+        `kill -TERM -- -"$p" 2>/dev/null || true`,
+        `sleep 1`,
+        `if kill -0 -- -"$p" 2>/dev/null; then kill -KILL -- -"$p" 2>/dev/null || true; fi`,
+      ].join("\n");
+      const result = await exec(script, {
+        timeoutSeconds: PROBE_EXEC_TIMEOUT_SECONDS,
+      });
+      if (result.exitCode !== 0)
+        throw providerError("Detached process cleanup failed");
     },
     writeFile: (file, bytes) => upload(file, bytes, MAX_SESSION_TRANSFER_BYTES),
     async readFile(file, maxBytes) {

@@ -478,6 +478,7 @@ const finished = (stdout = "", exitCode = 0) =>
 function sessionFixture(
   options: {
     state?: string;
+    job?: (url: URL, init?: RequestInit) => Response;
     shell?: (script: string) => Response;
     file?: () => Response | Promise<Response>;
     transport?: "resumable" | "sse";
@@ -491,6 +492,7 @@ function sessionFixture(
     const url = new URL(requestUrl(input));
     const method = init?.method ?? "GET";
     if (url.pathname === "/v1/machines" && method === "POST") return machine();
+    if (url.pathname.includes("/jobs")) return options.job!(url, init);
     if (url.pathname.includes("/files/"))
       return method === "PUT"
         ? noContent()
@@ -919,5 +921,136 @@ describe("Smol Machines Session adapter", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("Smol Machines detached Session Commands", () => {
+  it("starts a native job and polls each stream by offset with explicit gaps", async () => {
+    const f = sessionFixture({
+      job: (url, init) => {
+        if (init?.method === "POST")
+          return Response.json({ id: "job-1" }, { status: 202 });
+        if (!url.pathname.endsWith("/output"))
+          return Response.json({ state: "running" });
+        return url.searchParams.get("stream") === "stdout"
+          ? Response.json({
+              dataB64: btoa("hello"),
+              nextOffset: 15,
+              eof: false,
+              lost: { from: 3, to: 10 },
+            })
+          : Response.json({ dataB64: btoa("err"), nextOffset: 10, eof: false });
+      },
+    });
+    const h = await f.open();
+    const { remoteCommandRef } = await h.startDetached("echo hello", {
+      cwd: "/tmp",
+    });
+    const result = await h.pollDetached(remoteCommandRef, {
+      stdoutOffset: 3,
+      stderrOffset: 7,
+      maxBytes: 100,
+    });
+    expect(result).toMatchObject({
+      status: "running",
+      stdoutChunk: "[Smol Machines output gap: bytes 3 to 10 lost]\nhello",
+      stderrChunk: "err",
+      nextStdoutOffset: 15,
+      nextStderrOffset: 10,
+    });
+    const requests = f.requests().filter((r) => r.url.includes("/jobs"));
+    expect(JSON.parse(requestBody(requests[0].body))).toMatchObject({
+      cwd: "/tmp",
+      command: ["sh", "-c", expect.stringContaining("setsid --wait")],
+    });
+    const outputs = requests.filter((r) => r.url.includes("/output"));
+    expect(
+      outputs.map((r) => new URL(r.url).searchParams.get("offset")),
+    ).toEqual(["3", "7"]);
+    expect(outputs.every((r) => !new URL(r.url).searchParams.has("wait"))).toBe(
+      true,
+    );
+  });
+
+  it.each([15, 9])(
+    "records cancellation separately from exit %s",
+    async (code) => {
+      let cancelled = false;
+      const f = sessionFixture({
+        job: (url, init) =>
+          init?.method === "POST"
+            ? Response.json({ id: "job" }, { status: 202 })
+            : url.pathname.endsWith("/output")
+              ? Response.json({ dataB64: "", nextOffset: 0, eof: true })
+              : Response.json({ state: "exited", exitCode: code }),
+        shell: (script) => {
+          if (script.includes("kill -TERM")) {
+            cancelled = true;
+            expect(script).toContain("/proc/$p/cmdline");
+            expect(script).toContain("sleep 1");
+            expect(script).toContain("kill -KILL");
+            return finished();
+          }
+          return finished(cancelled ? "cancelled" : "");
+        },
+      });
+      const h = await f.open();
+      const { remoteCommandRef } = await h.startDetached("sleep 5");
+      await h.killDetached(remoteCommandRef);
+      expect(
+        await h.pollDetached(remoteCommandRef, {
+          stdoutOffset: 0,
+          stderrOffset: 0,
+          maxBytes: 100,
+        }),
+      ).toMatchObject({ status: "exited", exitCode: 143 });
+    },
+  );
+
+  it.each([15, 9])(
+    "preserves an ordinary exit %s without a cancellation record",
+    async (code) => {
+      const f = sessionFixture({
+        job: (url, init) =>
+          init?.method === "POST"
+            ? Response.json({ id: "job" }, { status: 202 })
+            : url.pathname.endsWith("/output")
+              ? Response.json({ dataB64: "", nextOffset: 0, eof: true })
+              : Response.json({ state: "exited", exitCode: code }),
+        shell: () => finished(),
+      });
+      const h = await f.open();
+      const { remoteCommandRef } = await h.startDetached("exit 9");
+      expect(
+        await h.pollDetached(remoteCommandRef, {
+          stdoutOffset: 0,
+          stderrOffset: 0,
+          maxBytes: 100,
+        }),
+      ).toMatchObject({ status: "exited", exitCode: code });
+    },
+  );
+
+  it("reports a lost job without reading output", async () => {
+    const f = sessionFixture({
+      job: (url, init) =>
+        init?.method === "POST"
+          ? Response.json({ id: "job" }, { status: 202 })
+          : Response.json({ state: "lost" }),
+    });
+    const h = await f.open();
+    const { remoteCommandRef } = await h.startDetached("sleep 5");
+    expect(
+      await h.pollDetached(remoteCommandRef, {
+        stdoutOffset: 2,
+        stderrOffset: 4,
+        maxBytes: 100,
+      }),
+    ).toMatchObject({
+      status: "lost",
+      nextStdoutOffset: 2,
+      nextStderrOffset: 4,
+    });
+    expect(f.requests().some((r) => r.url.includes("/output"))).toBe(false);
   });
 });

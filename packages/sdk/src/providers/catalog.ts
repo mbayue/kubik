@@ -578,7 +578,7 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     id: "smolmachines",
     name: "Smol Machines",
     kind: "real",
-    capabilities: ["pause"],
+    capabilities: ["pause", "background"],
     // Ticket 05 sets "oci" again once the adapter boots Custom Images.
     imageKind: "none",
     sizeTable: {

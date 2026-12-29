@@ -112,7 +112,7 @@ describe("Provider catalog check", () => {
 
   it("records the probed Smol Machines full-use prices", () => {
     const provider = PROVIDER_CATALOG.find((p) => p.id === "smolmachines")!;
-    expect(provider.capabilities).toEqual(["pause"]);
+    expect(provider.capabilities).toEqual(["pause", "background"]);
     expect(provider.pricing).toMatchObject({
       billingModel: "active-cpu",
       vcpuHourUsd: 0.05,
