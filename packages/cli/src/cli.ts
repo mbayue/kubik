@@ -67,8 +67,6 @@ export interface CliDeps extends CliCommandDeps {
   clientFactory?: (config: CliRuntimeConfig) => KubikClient;
   /** Overrides the environment map (defaults to `io.env`). */
   env?: CliEnvMap;
-  /** Overrides the 120 s Standalone shutdown wait for pending failed-create cleanups. */
-  pendingCleanupWaitMs?: number;
   /** Notifies the executable when Standalone teardown leaves work outstanding. */
   onUnfinishedShutdown?: () => void;
 }
@@ -188,8 +186,7 @@ export async function runCli(
             try {
               remainingAfterWait = await client
                 .waitForPendingCleanups({
-                  timeoutMs:
-                    deps.pendingCleanupWaitMs ?? CLI_PENDING_CLEANUP_WAIT_MS,
+                  timeoutMs: CLI_PENDING_CLEANUP_WAIT_MS,
                   signal: waitController.signal,
                 })
                 .catch(() => stillPending);

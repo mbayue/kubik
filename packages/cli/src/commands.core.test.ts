@@ -1594,7 +1594,7 @@ describe("standalone late cleanup wait and named warnings", () => {
 
   it("ends the wait early when a late Archil create answers after 60 s and is deleted, with no leftover warning", async () => {
     vi.useFakeTimers();
-    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     let resolveCreate!: (sb: ArchilSandboxLike) => void;
     let createdName = "";
     let deletedCount = 0;
@@ -1647,6 +1647,7 @@ describe("standalone late cleanup wait and named warnings", () => {
     await expect(cliPromise).resolves.toBe(0);
     expect(deletedCount).toBe(1);
     expect(unfinished).toBe(0);
+    expect(warnSpy).not.toHaveBeenCalled();
     expect(io.stderrLines()).toEqual([
       "kubik: waiting for 1 sandbox cleanup (Ctrl-C to skip)",
     ]);
@@ -1737,61 +1738,64 @@ describe("standalone late cleanup wait and named warnings", () => {
     expect(stderr).not.toContain(secret);
   });
 
-  it("skips straight to the named warning on SIGINT during the cleanup wait", async () => {
-    vi.useFakeTimers();
-    const io = makeMockCliIo(STANDALONE_ENV);
-    let unfinished = 0;
-    let aborted = false;
+  it.each(["SIGINT", "SIGTERM"] as const)(
+    "skips straight to the named warning on %s during the cleanup wait",
+    async (signal) => {
+      vi.useFakeTimers();
+      const io = makeMockCliIo(STANDALONE_ENV);
+      let unfinished = 0;
+      let aborted = false;
 
-    const pendingItem = {
-      provider: "archil",
-      target: "kubik-sigint-99",
-      status: "pending" as const,
-    };
+      const pendingItem = {
+        provider: "archil",
+        target: "kubik-sigint-99",
+        status: "pending" as const,
+      };
 
-    const { deps } = remoteDeps(
-      {
-        closeAll: async () => ({
-          closedSessions: 0,
-          killedRuns: 0,
-          errors: [],
-          unconfirmedCleanups: 1,
-          pendingCleanups: [pendingItem],
-        }),
-        waitForPendingCleanups: (opts) =>
-          new Promise((resolve) => {
-            opts?.signal?.addEventListener(
-              "abort",
-              () => {
-                aborted = true;
-                resolve([pendingItem]);
-              },
-              { once: true },
-            );
+      const { deps } = remoteDeps(
+        {
+          closeAll: async () => ({
+            closedSessions: 0,
+            killedRuns: 0,
+            errors: [],
+            unconfirmedCleanups: 1,
+            pendingCleanups: [pendingItem],
           }),
-      },
-      {
-        onUnfinishedShutdown: () => {
-          unfinished += 1;
+          waitForPendingCleanups: (opts) =>
+            new Promise((resolve) => {
+              opts?.signal?.addEventListener(
+                "abort",
+                () => {
+                  aborted = true;
+                  resolve([pendingItem]);
+                },
+                { once: true },
+              );
+            }),
         },
-      },
-    );
+        {
+          onUnfinishedShutdown: () => {
+            unfinished += 1;
+          },
+        },
+      );
 
-    const cliPromise = runCli(["status"], io, deps);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(io.stderrLines()).toEqual([
-      "kubik: waiting for 1 sandbox cleanup (Ctrl-C to skip)",
-    ]);
+      const cliPromise = runCli(["status"], io, deps);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(io.stderrLines()).toEqual([
+        "kubik: waiting for 1 sandbox cleanup (Ctrl-C to skip)",
+      ]);
 
-    io.triggerSignal("SIGINT");
-    await expect(cliPromise).resolves.toBe(0);
-    expect(aborted).toBe(true);
-    expect(unfinished).toBe(1);
-    expect(io.stderrLines()).toEqual([
-      "kubik: waiting for 1 sandbox cleanup (Ctrl-C to skip)",
-      "kubik: warning: archil sandbox kubik-sigint-99 may still exist; delete it in the Archil dashboard",
-    ]);
-  });
+      io.triggerSignal(signal);
+      await expect(cliPromise).resolves.toBe(0);
+      expect(aborted).toBe(true);
+      expect(unfinished).toBe(1);
+      expect(io.stderrLines()).toEqual([
+        "kubik: waiting for 1 sandbox cleanup (Ctrl-C to skip)",
+        "kubik: warning: archil sandbox kubik-sigint-99 may still exist; delete it in the Archil dashboard",
+      ]);
+    },
+  );
 
   it("keeps --json stdout strictly valid JSON while waiting and warning on stderr", async () => {
     vi.useFakeTimers();
