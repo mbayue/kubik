@@ -1484,6 +1484,32 @@ describe("race SIGINT mode-aware teardown", () => {
   });
 });
 
+describe("closeAll incomplete shutdown", () => {
+  it("signals the CLI entry point when teardown is unfinished and keeps JSON parseable", async () => {
+    const io = makeMockCliIo(STANDALONE_ENV);
+    let unfinished = 0;
+    const onUnfinishedShutdown = () => {
+      unfinished += 1;
+    };
+    const { deps } = remoteDeps({
+      closeAll: async () => ({
+        closedSessions: 0,
+        killedRuns: 0,
+        errors: [
+          { kind: "run", id: "run-hanging", message: "Shutdown timed out" },
+        ],
+        unconfirmedCleanups: 0,
+      }),
+    });
+
+    expect(
+      await runCli(["--json", "status"], io, { ...deps, onUnfinishedShutdown }),
+    ).toBe(0);
+    expect(JSON.parse(io.stdoutText())).toMatchObject({ ok: true });
+    expect(unfinished).toBe(1);
+  });
+});
+
 describe("closeAll unconfirmed cleanups warning", () => {
   it("warns on stderr in human mode and stays quiet in --json mode", async () => {
     const humanIo = makeMockCliIo(STANDALONE_ENV);

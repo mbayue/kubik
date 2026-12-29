@@ -29,6 +29,8 @@ export interface CliDeps extends CliCommandDeps {
   clientFactory?: (config: CliRuntimeConfig) => KubikClient;
   /** Overrides the environment map (defaults to `io.env`). */
   env?: CliEnvMap;
+  /** Notifies the executable when Standalone teardown leaves work outstanding. */
+  onUnfinishedShutdown?: () => void;
 }
 
 /** Routes a validated top-level command to its command module. */
@@ -119,6 +121,13 @@ export async function runCli(
       // best-effort kill for the active Run, so closing again is safe there.
       if (!ctx.detached) {
         const res = await client.closeAll().catch(() => null);
+        if (
+          config.mode === "standalone" &&
+          res &&
+          (res.errors.length > 0 || res.unconfirmedCleanups > 0)
+        ) {
+          deps.onUnfinishedShutdown?.();
+        }
         if (res && res.unconfirmedCleanups > 0 && !jsonMode) {
           io.stderr.write(
             `kubik: warning: ${res.unconfirmedCleanups} sandbox cleanup${res.unconfirmedCleanups === 1 ? "" : "s"} could not be confirmed.\n`,
