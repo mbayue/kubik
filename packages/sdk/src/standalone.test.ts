@@ -798,7 +798,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     expect(capabilitiesOf("boxd")).toContain("custom-image");
     expect(capabilitiesOf("blaxel")).not.toContain("custom-image");
     expect(capabilitiesOf("instabox")).not.toContain("custom-image");
-    expect(capabilitiesOf("smolmachines")).toEqual(["pause"]);
+    expect(capabilitiesOf("smolmachines")).toEqual(["ports", "pause"]);
 
     const plan = await kubik.plan({
       kind: "session",
@@ -833,7 +833,35 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     }
   });
 
-  it.each(["ports", "background"] as const)(
+  it("places a standalone Session that requires ports on Smol Machines", async () => {
+    const { adapters } = makeMockRegistry({
+      smolmachines: {
+        configured: true,
+        createSessionSandbox: async () => makeNoopSessionSandbox(),
+      },
+      daytona: { configured: true },
+    });
+    const client = createKubikClient({
+      adapters,
+      policy: {
+        strategy: "failover_chain",
+        chain: ["smolmachines", "daytona"],
+      },
+    });
+    const require = ["ports" as const];
+    expect(await client.plan({ kind: "session", require })).toMatchObject({
+      ok: true,
+      placement: { providerId: "smolmachines" },
+    });
+    const session = await client.sessions.create({ require });
+    try {
+      expect(session.info.selectedProvider).toBe("smolmachines");
+    } finally {
+      await session.close();
+    }
+  });
+
+  it.each(["background"] as const)(
     "keeps Smol Machines out of standalone Session placement for %s",
     async (capability) => {
       const createSmol = vi.fn(async () => makeNoopSessionSandbox());

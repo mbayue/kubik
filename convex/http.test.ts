@@ -471,7 +471,44 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     expect((await renew()).status).toBe(409);
   });
 
-  it.each(["ports", "background"] as const)(
+  it("places a hosted Session that requires ports on Smol Machines", async () => {
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        mockOptions: {
+          smolmachines: { configured: true },
+          daytona: { configured: true },
+        },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    await t.run(async (ctx) => {
+      const policy = await ctx.db.query("routingPolicies").first();
+      await ctx.db.patch("routingPolicies", policy!._id, {
+        strategy: "failover_chain",
+        chain: ["smolmachines", "daytona"],
+      });
+    });
+    const { rawKey } = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "smol-ports",
+      scopes: ["sessions"],
+    });
+    const plan = await t.fetch("/v1/plan", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${rawKey}`,
+        "Content-Type": "application/json",
+        "X-Kubik-Smolmachines-Key": "caller-key",
+      },
+      body: JSON.stringify({ kind: "session", require: ["ports"] }),
+    });
+    expect(await plan.json()).toMatchObject({
+      ok: true,
+      placement: { providerId: "smolmachines" },
+    });
+  });
+
+  it.each(["background"] as const)(
     "keeps Smol Machines out of hosted Session placement for %s",
     async (capability) => {
       const createSmol = vi.fn();

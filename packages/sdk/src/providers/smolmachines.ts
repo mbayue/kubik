@@ -1,11 +1,19 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { redactSensitiveText } from "../redaction.js";
 import {
+  assertHttpsPreviewUrl,
+  assertPreviewPort,
   assertRemoteRegularFileProbeWithinLimit,
   buildRemoteRegularFileSizeProbeCommand,
   MAX_SESSION_TRANSFER_BYTES,
+  PREVIEW_MIN_TTL_SECONDS,
+  previewUnsupportedError,
   ProviderAdapterError,
+  resolveSessionPreviewTtlSeconds,
+  throwIfPreviewAborted,
+  type AdapterPreviewUrlOptions,
   type ExecResult,
+  type PreviewUrl,
   type ProviderCredentials,
   type ProviderUsageSummary,
   type SandboxHandle,
@@ -46,6 +54,8 @@ const MAX_ARCHIVE_TRANSFER_BYTES = 64 * 1024 * 1024;
 const ARCHIVE_EXEC_TIMEOUT_SECONDS = 120;
 const PROBE_EXEC_TIMEOUT_SECONDS = 15;
 const GUEST_STOP_TIMEOUT_MS = 3_000;
+const MAX_PUBLISHED_PORTS = 16;
+const PORT_UPDATE_ATTEMPTS = 3;
 const ID = "smolmachines";
 export const SMOLMACHINES_DESCRIPTOR = PROVIDER_CATALOG.find(
   (entry) => entry.id === ID,
@@ -56,6 +66,12 @@ interface Machine {
   name: string;
   ready: boolean;
   state?: string;
+  ports?: Array<{ port: number }>;
+}
+
+interface PortLinks {
+  urls?: Record<string, string>;
+  expiresAt?: string | null;
 }
 
 interface Problem {
@@ -689,6 +705,94 @@ function handleFor(
   };
 }
 
+// `PUT ports` replaces the whole list, so updates to one machine run in turn
+// within this process. The API answers 409 when another writer gets in between.
+const portUpdates = new Map<string, Promise<unknown>>();
+
+async function publishPort(
+  api: SmolClient,
+  path: string,
+  port: number,
+  signal: AbortSignal,
+) {
+  const update = async () => {
+    for (let attempt = 1; ; attempt++) {
+      const machine = await api.json<Machine>(path, { signal });
+      // A stopped machine is left stopped: it could not serve the link anyway.
+      if (machine?.state !== "started")
+        throw providerError("Machine is not running", 409);
+      const ports = (machine.ports ?? []).map((entry) => ({
+        port: entry.port,
+      }));
+      if (ports.some((entry) => entry.port === port)) return;
+      if (ports.length >= MAX_PUBLISHED_PORTS)
+        throw previewUnsupportedError(
+          ID,
+          `Smol Machines: a machine can publish at most ${MAX_PUBLISHED_PORTS} ports`,
+        );
+      try {
+        await api.json(path + "/ports", {
+          method: "PUT",
+          body: { ports: [...ports, { port }] },
+          signal,
+        });
+        return;
+      } catch (error) {
+        if (!isStatus(error, 409) || attempt >= PORT_UPDATE_ATTEMPTS)
+          throw error;
+      }
+    }
+  };
+  const next = (portUpdates.get(path) ?? Promise.resolve()).then(
+    update,
+    update,
+  );
+  portUpdates.set(path, next);
+  try {
+    await next;
+  } finally {
+    if (portUpdates.get(path) === next) portUpdates.delete(path);
+  }
+}
+
+// A port link is a login-free credential: it goes to the caller and nowhere
+// else, and Kubik never requests it, so the API key cannot reach the guest.
+async function issuePortLink(
+  api: SmolClient,
+  path: string,
+  port: number,
+  signal: AbortSignal,
+  opts?: AdapterPreviewUrlOptions,
+): Promise<PreviewUrl> {
+  // The API refuses less than 60 s. A shorter remaining Session lifetime still
+  // ends the link, because closing the Session deletes the machine.
+  const ttlSeconds = Math.max(
+    PREVIEW_MIN_TTL_SECONDS,
+    resolveSessionPreviewTtlSeconds(ID, opts),
+  );
+  const links = await api
+    .json<PortLinks>(path + "/port-links", {
+      method: "POST",
+      body: { ttlSeconds, port },
+      signal,
+    })
+    .catch((error: unknown) => {
+      // Without an HTTP status the message may quote part of the response.
+      if (error instanceof ProviderAdapterError && error.status !== undefined)
+        throw error;
+      throw providerError("Port link request failed");
+    });
+  const expiresAt = Date.parse(links?.expiresAt ?? "");
+  if (!Number.isFinite(expiresAt))
+    throw providerError("Port link response has no expiry", 502);
+  return {
+    url: assertHttpsPreviewUrl(ID, links?.urls?.[String(port)] ?? ""),
+    expiresAt,
+    access: "signed",
+    port,
+  };
+}
+
 function unsupported(feature: string) {
   return providerError(`${feature} are not supported yet`, 501, "setup");
 }
@@ -741,6 +845,27 @@ function sessionHandleFor(
       return run.kill();
     },
     getUsageSummary,
+    async getPreviewUrl(port, opts) {
+      const validPort = assertPreviewPort(ID, port);
+      if (opts?.access === "public")
+        throw previewUnsupportedError(
+          ID,
+          'Smol Machines does not support public preview URLs; request access "signed" or "auto"',
+        );
+      // Fails an expired Session before any request.
+      resolveSessionPreviewTtlSeconds(ID, opts);
+      const signal = opts?.signal
+        ? AbortSignal.any([opts.signal, closing.signal])
+        : closing.signal;
+      try {
+        throwIfPreviewAborted(signal);
+        await publishPort(api, path, validPort, signal);
+        return await issuePortLink(api, path, validPort, signal, opts);
+      } catch (error) {
+        throwIfPreviewAborted(opts?.signal);
+        throw error;
+      }
+    },
     // Detached commands are a later ticket.
     async startDetached() {
       throw unsupported("Detached commands");

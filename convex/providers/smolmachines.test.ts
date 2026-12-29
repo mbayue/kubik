@@ -921,3 +921,208 @@ describe("Smol Machines Session adapter", () => {
     }
   });
 });
+
+describe("Smol Machines preview URLs", () => {
+  const linkHost = "p3000-AbC123_secret-token.apps.smolmachines.com";
+  const linkUrl = `https://${linkHost}`;
+  const expiresAt = "2026-12-27T17:11:27Z";
+  const linkResponse = (port = 3000) =>
+    Response.json({ urls: { [port]: linkUrl }, expiresAt });
+
+  /** A Session whose machine publishes `ports`; `put` and `link` override replies. */
+  async function previewSession(
+    options: {
+      ports?: number[];
+      state?: string;
+      put?: () => Response;
+      link?: () => Response;
+    } = {},
+  ) {
+    const { adapter, fetch } = fixture();
+    let ports = (options.ports ?? []).map((port) => ({ port, hostPort: 4000 }));
+    fetch.mockImplementation(async (input, init) => {
+      const path = new URL(requestUrl(input)).pathname;
+      const method = init?.method ?? "GET";
+      if (path.endsWith("/port-links"))
+        return (
+          options.link?.() ??
+          linkResponse(JSON.parse(requestBody(init?.body)).port)
+        );
+      if (path.endsWith("/ports")) {
+        const refused = options.put?.();
+        if (refused) return refused;
+        ports = JSON.parse(requestBody(init?.body)).ports;
+        return Response.json({ id: "machine-1" });
+      }
+      if (method !== "GET") return noContent();
+      return Response.json({
+        id: "machine-1",
+        state: options.state ?? "started",
+        ports,
+      });
+    });
+    const handle = await adapter.connectSessionSandbox!(
+      "machine-1",
+      credentials,
+    );
+    const calls = (suffix: string) =>
+      fetch.mock.calls
+        .filter(([input]) => requestUrl(input).endsWith(suffix))
+        .map(([, init]) => JSON.parse(requestBody(init?.body)));
+    return { handle, fetch, calls, ports: () => ports.map((p) => p.port) };
+  }
+
+  it("merges the port into the published list and returns the native expiry", async () => {
+    const { handle, calls } = await previewSession({ ports: [8080] });
+    await expect(handle.getPreviewUrl!(3000)).resolves.toEqual({
+      url: linkUrl,
+      expiresAt: Date.parse(expiresAt),
+      access: "signed",
+      port: 3000,
+    });
+    expect(calls("/ports")).toEqual([
+      { ports: [{ port: 8080 }, { port: 3000 }] },
+    ]);
+    expect(calls("/port-links")).toEqual([{ ttlSeconds: 900, port: 3000 }]);
+    await handle.getPreviewUrl!(3000, { access: "signed" });
+    expect(calls("/ports")).toHaveLength(1);
+  });
+
+  it("keeps every port when previews of one machine overlap", async () => {
+    const { handle, ports } = await previewSession();
+    await Promise.all([
+      handle.getPreviewUrl!(3000),
+      handle.getPreviewUrl!(3001).catch(() => {}),
+    ]);
+    expect(ports()).toEqual([3000, 3001]);
+  });
+
+  it("re-reads the list when another writer changed it", async () => {
+    let refusals = 1;
+    const { handle, calls } = await previewSession({
+      put: () => (refusals-- > 0 ? problem(409, "ports changed") : undefined!),
+    });
+    await handle.getPreviewUrl!(3000);
+    expect(calls("/ports")).toHaveLength(2);
+  });
+
+  it("publishes at most 16 ports and keeps the ones already published", async () => {
+    const full = Array.from({ length: 16 }, (_, index) => 3000 + index);
+    const { handle, calls } = await previewSession({ ports: full });
+    await expect(handle.getPreviewUrl!(9000)).rejects.toMatchObject({
+      status: 422,
+      code: "preview_unsupported",
+    });
+    await expect(handle.getPreviewUrl!(3000)).resolves.toMatchObject({
+      port: 3000,
+    });
+    expect(calls("/ports")).toHaveLength(0);
+  });
+
+  it.each([
+    [1, 60],
+    [60, 60],
+    [1200, 1200],
+    [9000, 3600],
+  ])("clamps a %i s TTL to %i s", async (ttlSeconds, sent) => {
+    const { handle, calls } = await previewSession();
+    await handle.getPreviewUrl!(3000, { ttlSeconds });
+    expect(calls("/port-links")[0].ttlSeconds).toBe(sent);
+  });
+
+  it("limits the TTL to the Session lifetime, never below the API minimum", async () => {
+    const { handle, calls, fetch } = await previewSession();
+    await handle.getPreviewUrl!(3000, {
+      sessionExpiresAt: Date.now() + 120_500,
+    });
+    await handle.getPreviewUrl!(3000, {
+      sessionExpiresAt: Date.now() + 10_500,
+    });
+    expect(calls("/port-links").map((body) => body.ttlSeconds)).toEqual([
+      120, 60,
+    ]);
+    fetch.mockClear();
+    await expect(
+      handle.getPreviewUrl!(3000, { sessionExpiresAt: Date.now() }),
+    ).rejects.toMatchObject({ code: "session_expired" });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("refuses explicit public access and bad ports without a request", async () => {
+    const { handle, fetch } = await previewSession();
+    await expect(
+      handle.getPreviewUrl!(3000, { access: "public" }),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: "preview_unsupported",
+      failureClass: "setup",
+    });
+    await expect(handle.getPreviewUrl!(0)).rejects.toMatchObject({
+      status: 400,
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("leaves a stopped machine alone", async () => {
+    const { handle, fetch } = await previewSession({ state: "stopped" });
+    await expect(handle.getPreviewUrl!(3000)).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects with AbortError when the caller aborts", async () => {
+    const controller = new AbortController();
+    const { handle } = await previewSession({
+      link: () => {
+        controller.abort();
+        return linkResponse();
+      },
+    });
+    await expect(
+      handle.getPreviewUrl!(3000, { signal: controller.signal }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("never sends a request, or the key, to a preview host", async () => {
+    const { handle, fetch } = await previewSession();
+    await handle.getPreviewUrl!(3000);
+    for (const [input, init] of fetch.mock.calls) {
+      const url = new URL(requestUrl(input));
+      const authorized = new Headers(init?.headers).has("Authorization");
+      expect(url.hostname.endsWith(".apps.smolmachines.com")).toBe(false);
+      expect(url.pathname).not.toContain("/connect");
+      expect(authorized && url.origin !== origin).toBe(false);
+      expect(init?.redirect).toBe("error");
+    }
+  });
+
+  it.each([
+    ["an API error quoting the link", () => problem(500, `failed ${linkUrl}`)],
+    ["a truncated body", () => new Response(`{"urls":{"3000":"${linkUrl}`)],
+    ["a missing expiry", () => Response.json({ urls: { 3000: linkUrl } })],
+    [
+      "a non-HTTPS link",
+      () => Response.json({ urls: { 3000: `http://${linkHost}` }, expiresAt }),
+    ],
+    ["a missing link", () => Response.json({ urls: {}, expiresAt })],
+  ])("keeps the link out of errors and logs on %s", async (_name, link) => {
+    const spies = (["log", "info", "warn", "error", "debug"] as const).map(
+      (method) => vi.spyOn(console, method).mockImplementation(() => {}),
+    );
+    try {
+      const { handle } = await previewSession({ link });
+      const error = await handle.getPreviewUrl!(3000).then(
+        () => {
+          throw new Error("Expected the preview to fail");
+        },
+        (caught: unknown) => caught as Error,
+      );
+      expect(error.name).toBe("ProviderAdapterError");
+      expect(`${error.message}\n${error.stack}`).not.toContain("secret-token");
+      for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+});
