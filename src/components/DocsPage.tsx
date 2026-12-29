@@ -461,25 +461,28 @@ export function DocsPage({
       case "table":
         return (
           <div key={blockKey} className="core-panel overflow-hidden">
+            <div className="core-panel-head">
+              <span id={blockKey + "-caption"} className="core-panel-title">
+                {block.caption}
+              </span>
+            </div>
             <div
               role="region"
               aria-labelledby={blockKey + "-caption"}
               tabIndex={0}
               className="overflow-x-auto overscroll-x-contain focus-visible:outline-offset-[-3px]"
             >
-              <table className="w-full min-w-[520px] md:min-w-0 tabular-nums border-collapse text-left text-[14px] [overflow-wrap:anywhere]">
-                <caption id={blockKey + "-caption"} className="text-left">
-                  <span className="core-panel-head">
-                    <span className="core-panel-title">{block.caption}</span>
-                  </span>
-                </caption>
+              <table
+                aria-labelledby={blockKey + "-caption"}
+                className="w-full min-w-[520px] md:min-w-0 tabular-nums border-collapse text-left text-[14px]"
+              >
                 <thead>
                   <tr className="border-b border-[var(--core-line)] bg-[var(--core-paper)]">
                     {block.columns.map((col) => (
                       <th
                         key={col}
                         scope="col"
-                        className="px-4 py-2.5 core-label"
+                        className="px-4 py-2.5 core-label first:whitespace-nowrap"
                       >
                         {col}
                       </th>
@@ -494,7 +497,7 @@ export function DocsPage({
                           key={`${blockKey}-r-${rowIdx}-c-${cellIdx}`}
                           className={`px-4 py-2.5 leading-[1.5] ${
                             cellIdx === 0
-                              ? "text-[13px] font-semibold text-[var(--core-fg)]"
+                              ? "text-[13px] font-semibold whitespace-nowrap text-[var(--core-fg)]"
                               : "text-[var(--core-fg)]"
                           }`}
                         >
