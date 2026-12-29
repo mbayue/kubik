@@ -10,6 +10,11 @@ The workflow for every code change and child agent run in this repository.
 6. **Ask before merge.** Get an explicit yes from the user before merging.
 7. **Ask for every external side effect.** Ask before each production deploy, environment variable change, npm release or external submission. Each one needs its own fresh yes; one approval never covers the next.
 
+## Writing a child brief
+
+- **Security tooling scope and fail-closed tests.** Any brief for security tooling (secret scanners, redaction, guardrail scripts, permission checks) must state what the tool must catch, what it must never miss (for example: staged content as well as worktree content, and untracked files), and how to test that it fails closed.
+- **Final message as report.** Every brief must tell the child that its final message is its report: what changed, files touched, the commands run with pass or fail, and any open issues. Nothing should come after the report.
+
 ## Windows commit messages
 
 On Windows, write commit messages to a file and run `git commit -F <file>`. Piping a PowerShell here-string to `git commit -F -` fails silently.
