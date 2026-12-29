@@ -197,14 +197,16 @@ The live rate card returned `cpuHourMicros: 50000`, `memoryGbHourMicros: 10000`,
 
 ### Detached jobs (native)
 
-| Kubik method    | Smol Cloud                                                                                                                                                                                                                               |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `startDetached` | `POST .../jobs` `{command, cwd, env, user, timeoutSeconds}` returns 202 with `id`. No PID is reported. Requires `sh`                                                                                                                     |
-| `pollDetached`  | `GET .../jobs/{job_id}` for `state` (`running`, `exited` + `exitCode`, `lost` + `lostReason`), then `GET .../jobs/{job_id}/output?stream=stdout\|stderr&offset=&limit=` (default 262,144, max 1,048,576; `dataB64`, `nextOffset`, `eof`) |
-| `killDetached`  | `POST .../jobs/{job_id}/cancel` sends `SIGTERM`; recorded exit 143                                                                                                                                                                       |
+| Kubik method    | Smol Cloud                                                                                                                                    |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `startDetached` | `POST .../jobs` `{command, cwd, env, user, timeoutSeconds}` returns 202 with `id`. No PID is reported. Requires `sh`                          |
+| `pollDetached`  | `GET .../jobs/{job_id}` for state, then `GET .../jobs/{job_id}/output?stream=stdout\|stderr&offset=&limit=` (default 262,144, max 1,048,576)  |
+| `killDetached`  | A separate Bash exec verifies the guest process group and sends TERM, then KILL if members remain. Native cancel can leave descendants alive. |
 
 Native job reads map directly onto `stdoutOffset` and `stderrOffset`. Use a `setsid` wrapper and verify its PGID before signalling the group. Caveats:
 
+- `MachineJobOutput` includes `offset`, `nextOffset`, `data`, optional `dataB64`, `eof`, `stream` and `size`. It has no `lost` field. Kubik inserts a gap marker when the response starts after the requested offset so detached polls can still deliver the available logs. Resumable exec uses the reported `lost` range to fail an exec whose complete output cannot be returned.
+- The normal job wrapper removes its PID file. The cancellation marker remains in guest `/tmp` for subsequent polls and jobs cancelled before launch. Teardown retains the verified PGID if descendants may still be present so a retry can signal them after the leader disappears. Any remaining marker and PGID files are removed with the ephemeral machine.
 - Native cancel sent `SIGTERM` and left a child alive. A second exec with TERM/KILL escalation cleared the tested group. See [process-group cancellation](#process-group-cancellation).
 - A job is `lost` if the machine stops or restarts.
 - Reading job output **wakes a stopped machine**, which restarts billing.
