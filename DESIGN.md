@@ -20,10 +20,10 @@ Tokens live in `src/index.css`. `src/lib/theme.ts`, `public/theme-init.js` and t
 | `--sea`         | `#1c3aa9` | `#43258f` | `#1a2a6c` | Ground of a Race (`.core-sea`)                      |
 | `--terminal-bg` | `#1c3aa9` | `#43258f` | `#060c2b` | Output and code                                     |
 
-- **One ink per hour.** Red is for flags, the Provider that gets the next Run, and focus. Do not add another accent.
+- **One ink per hour.** Red is for flags, the Provider that gets the next Run, and focus on paper. Use pale ink for focus on the Race sea and white inside terminals.
 - **The landing page travels** from the chosen hour into dusk and then night. `hour-dusk` and `dark` also work on a single section, and in the night theme every section stays night.
 - **Status uses text color plus a word** (`--status-ok`, `--status-warn`, `--status-err`), never color alone.
-- **Zero-flash theme switching:** the synchronous `<head>` script (`/theme-init.js`) sets `.dark` and `data-theme` on `<html>` before first paint. Paper and ink are registered properties, so a change of hour fades.
+- **Zero-flash theme switching:** the synchronous `<head>` script (`/theme-init.js`) sets `.dark` and `data-theme` on `<html>` before first paint. The stored hour wins. Without one, use the system color scheme and follow changes until an hour is selected. Sync the theme-color meta tag with the chosen hour. Paper and ink are registered properties, so a change of hour fades.
 
 ## Typography
 
@@ -38,8 +38,8 @@ Tokens live in `src/index.css`. `src/lib/theme.ts`, `public/theme-init.js` and t
 - **Always dots.** Shapes come from tone, never from drawn outlines, and must be recognizable at a glance on a phone. Phones get their own tall pictures.
 - **Scenes:** `bay` (landing hero), `strip` (workspace bands), `lighthouse` (Failover) and `anchorage` (footer).
 - **One focal point per scene.** Only `lighthouse` has turning beams. No labels, badges or cards float on a picture; the command box is the one exception.
-- **Behavior:** water moves, and while a Run is active the hero's boat sails to the quay. `--hour` on the nearest ancestor sets day, dusk or night. Text marked `data-scene-text` keeps beams and haze away from it.
-- **Cost:** drawing is capped at 30 frames per second and stops when the scene is off screen or the tab is hidden. `calm` scenes stop after they appear. Without WebGL 2 the flat paper color stays.
+- **Behavior:** scenes settle after their intro. While a Run is active, the hero water continues moving and the boat sails to the quay. It returns when the Run ends. `--hour` on the nearest ancestor sets day, dusk or night. Text marked `data-scene-text` keeps beams and haze away from it.
+- **Cost:** drawing is capped at 30 frames per second and stops when the scene is off screen or the tab is hidden. Idle scenes redraw for resizing and hour changes. Without WebGL 2 the flat paper color stays.
 - **Dots as a motif:** boot time is always dotted and command time is solid (`.time-boot`, `.time-exec`, the wake of a racing boat).
 
 ## Layout & Components
@@ -64,6 +64,8 @@ Tokens live in `src/index.css`. `src/lib/theme.ts`, `public/theme-init.js` and t
 - **One dialog:** the `ByokDrawer` slide-over is the only modal. Selectable rows are clickable across their full width.
 
 ## Motion & Accessibility
+
+- **Tabs:** when a switcher changes a content panel, use labelled tabs and panels with a roving tab stop. Left, Right, Home and End focus and activate tabs. Wrap tab rows where needed and keep the active terminal tab filled with terminal ink on hover.
 
 - **Motion library:** `motion` drives layout animation such as the reordering timetable. Its features load as a separate chunk (`src/lib/motionFeatures.ts`), so use the `m` components, never `motion.*`. Content must never depend on that chunk to become visible; scroll reveals use the CSS-based `Reveal.tsx`.
 - Use explicit property transitions, never `transition-all`. Under `prefers-reduced-motion: reduce`, scenes draw one still frame, reveals are skipped and `MotionConfig` turns layout animation off.

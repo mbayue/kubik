@@ -35,7 +35,13 @@ import {
   prefetchByokDrawer,
   prefetchView,
 } from "@/lib/routePreload";
-import { applyTheme, readStoredTheme, type KubikTheme } from "@/lib/theme";
+import {
+  applyTheme,
+  COLOR_SCHEME_QUERY,
+  getPreferredTheme,
+  readStoredTheme,
+  type KubikTheme,
+} from "@/lib/theme";
 import { useDelayedFlag } from "@/lib/useStableQuery";
 
 const MissionControl = lazy(() =>
@@ -73,7 +79,10 @@ const loadMotionFeatures = () =>
   import("@/lib/motionFeatures").then((module) => module.default);
 
 export default function App() {
-  const [theme, setTheme] = useState<KubikTheme>(() => readStoredTheme());
+  const [theme, setTheme] = useState<KubikTheme>(getPreferredTheme);
+  const [hasExplicitTheme, setHasExplicitTheme] = useState(
+    () => readStoredTheme() !== null,
+  );
   const [pathname, setPathname] = useState<string>(() =>
     typeof window === "undefined" ? "/" : window.location.pathname,
   );
@@ -111,7 +120,22 @@ export default function App() {
     }
   }, [activeView]);
 
+  useEffect(() => {
+    if (hasExplicitTheme) return;
+    const scheme = window.matchMedia(COLOR_SCHEME_QUERY);
+    const followScheme = () => {
+      const next = scheme.matches ? "dark" : "light";
+      if (document.documentElement.dataset.theme !== next)
+        applyTheme(next, false);
+      setTheme(next);
+    };
+    followScheme();
+    scheme.addEventListener("change", followScheme);
+    return () => scheme.removeEventListener("change", followScheme);
+  }, [hasExplicitTheme]);
+
   function handleSelectTheme(next: KubikTheme) {
+    setHasExplicitTheme(true);
     applyTheme(next);
     setTheme(next);
   }

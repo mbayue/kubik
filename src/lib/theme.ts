@@ -15,16 +15,28 @@ const HEADER_COLORS: Record<KubikTheme, string> = {
 
 const STORAGE_KEY = "kubik_theme";
 
-export function readStoredTheme(): KubikTheme {
+export const COLOR_SCHEME_QUERY = "(prefers-color-scheme: dark)";
+
+export function readStoredTheme(): KubikTheme | null {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    return raw === "dark" || raw === "dusk" ? raw : "light";
+    return raw === "light" || raw === "dusk" || raw === "dark" ? raw : null;
   } catch {
-    return "light";
+    return null;
   }
 }
 
-export function applyTheme(theme: KubikTheme): void {
+export function getPreferredTheme(): KubikTheme {
+  return (
+    readStoredTheme() ??
+    (typeof window !== "undefined" &&
+    window.matchMedia(COLOR_SCHEME_QUERY).matches
+      ? "dark"
+      : "light")
+  );
+}
+
+export function applyTheme(theme: KubikTheme, persist = true): void {
   const root = document.documentElement;
   root.classList.add("theme-switching");
   root.dataset.theme = theme;
@@ -34,10 +46,12 @@ export function applyTheme(theme: KubikTheme): void {
     .querySelector('meta[name="theme-color"]')
     ?.setAttribute("content", HEADER_COLORS[theme]);
 
-  try {
-    localStorage.setItem(STORAGE_KEY, theme);
-  } catch {
-    // Ignore storage quota or private-mode restrictions.
+  if (persist) {
+    try {
+      localStorage.setItem(STORAGE_KEY, theme);
+    } catch {
+      // Ignore storage quota or private-mode restrictions.
+    }
   }
 
   window.requestAnimationFrame(() => {

@@ -60,18 +60,31 @@ function loadImage(url: string): Promise<HTMLImageElement> {
 
 function buildProgram(gl: WebGL2RenderingContext): WebGLProgram | null {
   const program = gl.createProgram();
+  if (!program) return null;
+  const shaders: WebGLShader[] = [];
   for (const [type, source] of [
     [gl.VERTEX_SHADER, VERTEX_SHADER],
     [gl.FRAGMENT_SHADER, FRAGMENT_SHADER],
   ] as const) {
     const shader = gl.createShader(type);
-    if (!shader) return null;
+    if (!shader) {
+      for (const created of shaders) gl.deleteShader(created);
+      gl.deleteProgram(program);
+      return null;
+    }
+    shaders.push(shader);
     gl.shaderSource(shader, source);
     gl.compileShader(shader);
     gl.attachShader(program, shader);
   }
   gl.linkProgram(program);
-  return gl.getProgramParameter(program, gl.LINK_STATUS) ? program : null;
+  for (const shader of shaders) {
+    gl.detachShader(program, shader);
+    gl.deleteShader(shader);
+  }
+  if (gl.getProgramParameter(program, gl.LINK_STATUS)) return program;
+  gl.deleteProgram(program);
+  return null;
 }
 
 /**
@@ -118,12 +131,18 @@ export function HarborScene({
       else if (values.length === 3) gl.uniform3fv(at, values);
       else gl.uniform4fv(at, values);
     };
+    const textures = new Map<number, WebGLTexture>();
     const upload = (unit: number, name: string, image: TexImageSource) => {
       const noise = unit === 1;
       const filter = noise ? gl.NEAREST : gl.LINEAR;
       const wrap = noise ? gl.REPEAT : gl.CLAMP_TO_EDGE;
+      const texture = gl.createTexture();
+      if (!texture) return false;
+      const previous = textures.get(unit);
+      if (previous) gl.deleteTexture(previous);
+      textures.set(unit, texture);
       gl.activeTexture(gl.TEXTURE0 + unit);
-      gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+      gl.bindTexture(gl.TEXTURE_2D, texture);
       gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
       gl.texImage2D(
         gl.TEXTURE_2D,
@@ -138,11 +157,13 @@ export function HarborScene({
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
       gl.uniform1i(gl.getUniformLocation(program, name), unit);
+      return true;
     };
 
-    const reducedMotion = window.matchMedia(
+    const motionPreference = window.matchMedia(
       "(prefers-reduced-motion: reduce)",
-    ).matches;
+    );
+    let reducedMotion = motionPreference.matches;
     const readHour = () =>
       Number(getComputedStyle(canvas).getPropertyValue("--hour")) || 0;
 
@@ -167,9 +188,7 @@ export function HarborScene({
         loadImage(noiseUrl),
       ]);
       if (disposed || shot?.picture !== next.picture) return;
-      upload(0, "uTones", picture);
-      upload(1, "uNoise", noise);
-      ready = true;
+      ready = upload(0, "uTones", picture) && upload(1, "uNoise", noise);
       wake();
     };
 
@@ -183,7 +202,10 @@ export function HarborScene({
       shot = next;
 
       const zoom = box.currentCSSZoom ?? 1;
-      const scale = Math.min((window.devicePixelRatio || 1) * zoom, 3);
+      const scale = Math.max(
+        1,
+        Math.min((window.devicePixelRatio || 1) * zoom, 3),
+      );
       canvas.width = Math.round(width * scale);
       canvas.height = Math.round(height * scale);
       gl.viewport(0, 0, canvas.width, canvas.height);
@@ -241,7 +263,8 @@ export function HarborScene({
       const height = box.clientHeight;
       if (!width || !height) return;
       if (!startedAt) {
-        startedAt = calm && printed.has(scene) ? now - REVEAL_MS : now;
+        startedAt =
+          reducedMotion || (calm && printed.has(scene)) ? now - REVEAL_MS : now;
         printed.add(scene);
       }
       if (hour !== hourTo) {
@@ -249,11 +272,21 @@ export function HarborScene({
         hour = hourFrom + (hourTo - hourFrom) * step * step * (3 - 2 * step);
       }
       const sailing = activeRef.current && !reducedMotion;
-      trip = sailing
-        ? Math.min(1, trip + elapsed / SAIL_MS)
-        : Math.max(0, trip - elapsed / RETURN_MS);
+      trip = reducedMotion
+        ? activeRef.current
+          ? 1
+          : 0
+        : sailing
+          ? Math.min(1, trip + elapsed / SAIL_MS)
+          : Math.max(0, trip - elapsed / RETURN_MS);
 
-      set("uTime", calm || reducedMotion ? 4 : now / 1000);
+      const revealing = now - startedAt < REVEAL_MS;
+      set(
+        "uTime",
+        !calm && !reducedMotion && (revealing || sailing || trip > 0)
+          ? now / 1000
+          : 4,
+      );
       set("uHour", hour);
       set(
         "uReveal",
@@ -273,9 +306,13 @@ export function HarborScene({
       if (now - lastDraw >= FRAME_MS - 2) {
         draw(now, Math.min(100, now - lastDraw));
         lastDraw = now;
-        const still =
-          reducedMotion || (calm && now - startedAt > REVEAL_MS + 100);
-        if (still && hour === hourTo) return;
+        const moving =
+          !reducedMotion &&
+          (activeRef.current ||
+            trip > 0 ||
+            now - startedAt < REVEAL_MS ||
+            hour !== hourTo);
+        if (!moving) return;
       }
       frame = requestAnimationFrame(tick);
     };
@@ -283,12 +320,26 @@ export function HarborScene({
       if (!frame && !disposed) frame = requestAnimationFrame(tick);
     };
     wakeRef.current = wake;
+    const onMotionChange = () => {
+      reducedMotion = motionPreference.matches;
+      if (reducedMotion) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+        if (startedAt)
+          startedAt = Math.min(startedAt, performance.now() - REVEAL_MS);
+        hour = hourTo;
+        trip = activeRef.current ? 1 : 0;
+        if (ready && visible && !document.hidden) draw(performance.now(), 0);
+      } else {
+        wake();
+      }
+    };
+    motionPreference.addEventListener("change", onMotionChange);
 
     layout();
 
     const resizeObserver = new ResizeObserver(() => {
       layout();
-      if (ready) draw(performance.now(), 0);
       wake();
     });
     resizeObserver.observe(box);
@@ -322,6 +373,8 @@ export function HarborScene({
       viewObserver.disconnect();
       themeObserver.disconnect();
       document.removeEventListener("visibilitychange", wake);
+      motionPreference.removeEventListener("change", onMotionChange);
+      for (const texture of textures.values()) gl.deleteTexture(texture);
       gl.deleteProgram(program);
     };
   }, [scene, calm]);
