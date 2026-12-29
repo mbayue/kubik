@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createTarGz } from "../../packages/sdk/src/providers/archive";
 import { createSmolmachinesAdapter } from "../../packages/sdk/src/providers/smolmachines";
+import { createStreamRedactor } from "../../packages/sdk/src/providers/streamRedactor";
 
 const key = "fake-smol-key";
 const credentials = { smolmachinesApiKey: key };
@@ -923,6 +924,15 @@ describe("Smol Machines Session adapter", () => {
 });
 
 describe("Smol Machines preview URLs", () => {
+  it("redacts a link split across stream chunks", () => {
+    const token = "Ab1_-~!*=+".repeat(5);
+    const redactor = createStreamRedactor();
+    const text = `see https://p3000-${token}.apps.smolmachines.com/ now`;
+    const output =
+      [...text].map((chunk) => redactor.push(chunk)).join("") +
+      redactor.flush();
+    expect(output).toBe("see https://[REDACTED]/ now");
+  });
   const linkHost = "p3000-AbC123_secret-token.apps.smolmachines.com";
   const linkUrl = `https://${linkHost}`;
   const expiresAt = "2026-12-27T17:11:27Z";

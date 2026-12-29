@@ -28,7 +28,8 @@ describe("Backend redacted Sentry reporter", () => {
   });
 
   it("scrubs Smol port links from messages and event data", () => {
-    const token = "Ab1_-".repeat(10);
+    // Includes characters outside base64url, as the live token did.
+    const token = "Ab1_-~!*=+".repeat(5);
     const url = `https://p3000-${token}.apps.smolmachines.com/path`;
     expect(redactBackendText(`preview ${url} failed`)).not.toContain(token);
     expect(

@@ -418,10 +418,11 @@ const REDACTION_RULES: readonly RedactionRule[] = [
   },
   jsonStringFieldRule(SENSITIVE_FIELD_NAMES),
   {
-    pattern: /\bp\d+-[A-Za-z0-9_-]+\.apps\.smolmachines\.com\b/gi,
+    // The observed link token falls outside base64url, so take any host character.
+    pattern: /\bp\d+-[^\s"'<>./\\:@?#]+\.apps\.smolmachines\.com\b/gi,
     replacement: REDACTED,
     tails: [
-      /(^|[^A-Za-z0-9])p\d{0,5}(?:-[A-Za-z0-9_-]{0,63}(?:\.[A-Za-z0-9.]*)?)?$/i,
+      /(^|[^A-Za-z0-9])p\d{0,5}(?:-[^\s"'<>./\\:@?#]{0,63}(?:\.[A-Za-z0-9.]*)?)?$/i,
     ],
   },
   queryParamRule(SENSITIVE_PARAM_NAMES, String.raw`[^&\s"']+`, "^A-Za-z0-9"),
