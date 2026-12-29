@@ -664,6 +664,13 @@ async function executeBootSession(
               providerId,
               sandboxRef: handle.nativeId,
               bootMs,
+              // The TTL starts at machine creation. The pre-request clock is a conservative bound.
+              ...(providerId === "smolmachines"
+                ? {
+                    providerDeadlineAt:
+                      bootStartedAt + Math.ceil(args.maxTtlSeconds) * 1000,
+                  }
+                : {}),
               skipReaper: args.skipReaper,
               faultInjected: faultDoc.faultMode !== "none",
             },

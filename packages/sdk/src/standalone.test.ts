@@ -798,7 +798,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     expect(capabilitiesOf("boxd")).toContain("custom-image");
     expect(capabilitiesOf("blaxel")).not.toContain("custom-image");
     expect(capabilitiesOf("instabox")).not.toContain("custom-image");
-    expect(capabilitiesOf("smolmachines")).not.toContain("custom-image");
+    expect(capabilitiesOf("smolmachines")).toEqual(["pause"]);
 
     const plan = await kubik.plan({
       kind: "session",
@@ -830,6 +830,91 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       expect(session.info.selectedProvider).toBe("smolmachines");
     } finally {
       await session.close();
+    }
+  });
+
+  it.each(["ports", "background"] as const)(
+    "keeps Smol Machines out of standalone Session placement for %s",
+    async (capability) => {
+      const createSmol = vi.fn(async () => makeNoopSessionSandbox());
+      const { adapters } = makeMockRegistry({
+        smolmachines: { configured: true, createSessionSandbox: createSmol },
+        daytona: {
+          configured: true,
+          createSessionSandbox: async () => makeNoopSessionSandbox(),
+        },
+      });
+      const client = createKubikClient({
+        adapters,
+        policy: {
+          strategy: "failover_chain",
+          chain: ["smolmachines", "daytona"],
+        },
+      });
+      const require = [capability];
+      const pinned = { provider: "smolmachines" as const, require };
+      expect(await client.plan({ kind: "session", ...pinned })).toMatchObject({
+        ok: false,
+        reason: "capabilities_unsupported",
+        placement: null,
+      });
+      await expect(client.sessions.create(pinned)).rejects.toMatchObject({
+        code: "capabilities_unsupported",
+      });
+      expect(await client.plan({ kind: "session", require })).toMatchObject({
+        ok: true,
+        placement: { providerId: "daytona" },
+      });
+      const session = await client.sessions.create({ require });
+      try {
+        expect(session.info.selectedProvider).toBe("daytona");
+        expect(createSmol).not.toHaveBeenCalled();
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  it("clamps standalone Smol Sessions to the original machine lifetime", async () => {
+    const start = Date.now();
+    let machineDeadline = 0;
+    const renewTtl = vi.fn(async (_ttl: number) => ({
+      providerRenewed: false,
+    }));
+    const { adapters } = makeMockRegistry({
+      smolmachines: {
+        configured: true,
+        createSessionSandbox: async (spec) => {
+          machineDeadline = Date.now() + spec.maxTtlSeconds * 1000;
+          return { ...makeNoopSessionSandbox(), renewTtl };
+        },
+      },
+    });
+    const client = createKubikClient({ adapters });
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    try {
+      const session = await client.sessions.create({
+        provider: "smolmachines",
+        ttlSeconds: 86_400,
+      });
+      try {
+        vi.setSystemTime(machineDeadline - 5_000);
+        await expect(session.renewTtl(600)).resolves.toMatchObject({
+          ttlSeconds: 5,
+          ttlDeadlineAt: machineDeadline,
+          providerRenewed: false,
+        });
+        expect(renewTtl).toHaveBeenCalledWith(5, start);
+        vi.setSystemTime(machineDeadline);
+        await expect(session.renewTtl(600)).rejects.toMatchObject({
+          code: "conflict",
+        });
+      } finally {
+        await session.close();
+      }
+    } finally {
+      vi.useRealTimers();
     }
   });
 

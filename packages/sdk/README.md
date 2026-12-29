@@ -214,7 +214,7 @@ await using session = await kubik.sessions.create({
 
 > A Luxor workspace that has never purchased credits can only reach common developer services, so commands that download from other hosts fail there.
 
-Remote sessions accept per-request BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key` + `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Luxor-Key`, `X-Kubik-Modal-Token-Id` + `X-Kubik-Modal-Token-Secret` with optional `X-Kubik-Modal-Environment`, `X-Kubik-Vercel-Token` + `X-Kubik-Vercel-Team-Id` + `X-Kubik-Vercel-Project-Id`, `X-Kubik-Sprites-Key`, or `X-Kubik-Archil-Key` + `X-Kubik-Archil-Region` (both required together), or `X-Kubik-Boat-Key`) or the `byok` option. BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
+Remote sessions accept per-request BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key` + `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Luxor-Key`, `X-Kubik-Modal-Token-Id` + `X-Kubik-Modal-Token-Secret` with optional `X-Kubik-Modal-Environment`, `X-Kubik-Vercel-Token` + `X-Kubik-Vercel-Team-Id` + `X-Kubik-Vercel-Project-Id`, `X-Kubik-Sprites-Key`, or `X-Kubik-Archil-Key` + `X-Kubik-Archil-Region` (both required together), `X-Kubik-Boat-Key`, or `X-Kubik-Smolmachines-Key`) or the `byok` option. BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
 
 ```ts
 // Auto-closes remote sandboxes on block exit via Symbol.asyncDispose

@@ -232,6 +232,7 @@ export default defineSchema({
     cancelRequestedAt: v.union(v.number(), v.null()),
     ttlSeconds: v.number(),
     ttlDeadlineAt: v.number(),
+    providerDeadlineAt: v.optional(v.number()),
     createdAt: v.number(),
     readyAt: v.union(v.number(), v.null()),
     closedAt: v.union(v.number(), v.null()),

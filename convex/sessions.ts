@@ -798,6 +798,7 @@ export const internalMarkSessionReady = internalMutation({
     providerId: providerIdValidator,
     sandboxRef: v.string(),
     bootMs: v.number(),
+    providerDeadlineAt: v.optional(v.number()),
     skipReaper: v.optional(v.boolean()),
     faultInjected: v.optional(v.boolean()),
   },
@@ -809,8 +810,10 @@ export const internalMarkSessionReady = internalMutation({
   handler: async (ctx, args) => {
     const now = Date.now();
     const session = await ctx.db.get("sessions", args.sessionId);
-    const expiresAt =
-      now + (session?.ttlSeconds ?? SESSION_DEFAULT_TTL_SECONDS) * 1000;
+    const expiresAt = Math.min(
+      now + (session?.ttlSeconds ?? SESSION_DEFAULT_TTL_SECONDS) * 1000,
+      args.providerDeadlineAt ?? Infinity,
+    );
 
     if (
       !session ||
@@ -846,6 +849,7 @@ export const internalMarkSessionReady = internalMutation({
       bootMs: args.bootMs,
       readyAt: now,
       ttlDeadlineAt: expiresAt,
+      providerDeadlineAt: args.providerDeadlineAt,
     });
 
     const leaseId = await ctx.db.insert("sandboxLeases", {
@@ -1472,12 +1476,21 @@ async function planSessionTtlRenewal(
   }
 
   const now = Date.now();
-  const hardCapAt = session.createdAt + HARD_SESSION_MAX_TTL_SECONDS * 1000;
+  const sessionCapAt = session.createdAt + HARD_SESSION_MAX_TTL_SECONDS * 1000;
+  // Legacy Smol records have no fixed deadline on file. Keep their current expiry as an upper bound.
+  const providerCapAt =
+    providerId === "smolmachines"
+      ? (session.providerDeadlineAt ?? session.ttlDeadlineAt)
+      : Infinity;
+  const hardCapAt = Math.min(sessionCapAt, providerCapAt);
   const remainingSeconds = Math.floor((hardCapAt - now) / 1000);
   if (remainingSeconds <= 0) {
     throw new ConvexError({
       code: "conflict",
-      message: "Session has reached the 24-hour maximum lifetime limit",
+      message:
+        providerCapAt < sessionCapAt
+          ? "Session has reached the Provider lifetime limit"
+          : "Session has reached the 24-hour maximum lifetime limit",
     });
   }
   const ttlSeconds = Math.min(

@@ -229,6 +229,7 @@ export interface StoredSession {
   nextCommandNumber: number;
   byok?: ProviderCredentials;
   sandbox: SessionSandboxHandle | null;
+  providerDeadlineAt?: number;
   reapTimer: ReturnType<typeof setTimeout> | null;
   inFlightClose: Promise<SessionCloseResult> | null;
   /** SHA-256 of the canonical session env/secrets payload, for idempotency replays. */

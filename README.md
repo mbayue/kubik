@@ -89,7 +89,7 @@ Hosted Kubik uses the cloud Providers below. Standalone clients and self-hosted 
 | `vercel`       | `@vercel/sandbox`                           | `small` to `large`  | `$0.1704/hr` (active-cpu)    | `ports`, `background`                 | [`vercel.ts`](convex/providers/vercel.ts)             |
 | `sprites`      | Sprites 2 REST API (`fetch`)                | `small` to `xlarge` | `$0.08225/hr` (active-cpu)   | `ports`, `background`                 | [`sprites.ts`](convex/providers/sprites.ts)           |
 | `boat`         | boat.dev REST API (`fetch`)                 | `small` to `large`  | `$0.018/hr` (allocated)      | `background`                          | [`boat.ts`](convex/providers/boat.ts)                 |
-| `smolmachines` | Smol Machines REST API (`fetch`, BYOK only) | `small` to `xlarge` | `$0.07/hr` (active CPU)      | Runs and Sessions                     | [`smolmachines.ts`](convex/providers/smolmachines.ts) |
+| `smolmachines` | Smol Machines REST API (`fetch`, BYOK only) | `small` to `xlarge` | `$0.07/hr` (active-cpu)      | `pause`                               | [`smolmachines.ts`](convex/providers/smolmachines.ts) |
 | `archil`       | `disk` (Archil SDK)                         | `small` to `xlarge` | `$0.095/hr` (allocated)      | `ports`, `pause`, `background`        | [`archil.ts`](convex/providers/archil.ts)             |
 | `docker`       | Docker Engine API                           | `small` to `xlarge` | `$0/hr` (allocated)          | `background`                          | [`docker.ts`](convex/providers/docker.ts)             |
 

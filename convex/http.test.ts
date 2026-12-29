@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import { env } from "./_generated/server";
-import { getUtcDayKey } from "./guardrails";
+import { getSessionMaxTtlSeconds, getUtcDayKey } from "./guardrails";
 import type {
   ProviderCredentials,
   ProviderRegistry,
@@ -396,39 +396,144 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
 
   it("creates a BYOK Session pinned to Smol Machines", async () => {
     let receivedCreds: ProviderCredentials | undefined;
-    setProviderRegistryForTests(
-      createMockProviderRegistry({
-        mockOptions: {
-          smolmachines: {
-            configured: true,
-            onCreateCreds: (creds) => {
-              receivedCreds = creds;
-            },
+    const registry = createMockProviderRegistry({
+      mockOptions: {
+        smolmachines: {
+          configured: true,
+          onCreateCreds: (creds) => {
+            receivedCreds = creds;
           },
         },
-      }),
+      },
+    });
+    const createSmol = registry.smolmachines.createSessionSandbox!.bind(
+      registry.smolmachines,
     );
+    const start = Date.now();
+    const maxTtl = getSessionMaxTtlSeconds();
+    registry.smolmachines.createSessionSandbox = async (spec, creds) => {
+      expect(spec.maxTtlSeconds).toBe(maxTtl);
+      // The machine TTL starts before Kubik marks the Session ready.
+      vi.setSystemTime(start + 4_000);
+      return createSmol(spec, creds);
+    };
+    const connectSmol = registry.smolmachines.connectSessionSandbox!.bind(
+      registry.smolmachines,
+    );
+    registry.smolmachines.connectSessionSandbox = async (ref, creds) => ({
+      ...(await connectSmol(ref, creds)),
+      renewTtl: async () => ({ providerRenewed: false }),
+    });
+    setProviderRegistryForTests(registry);
     const t = createKubikConvexTest();
     await t.mutation(internal.providers.seedProviders, {});
     const { rawKey } = await t.mutation(internal.apiKeys.internalCreateApiKey, {
       name: "smol-session",
       scopes: ["sessions"],
     });
+    const headers = {
+      Authorization: `Bearer ${rawKey}`,
+      "Content-Type": "application/json",
+      "X-Kubik-Smolmachines-Key": "caller-key",
+    };
     const response = await t.fetch("/v1/sessions", {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${rawKey}`,
-        "Content-Type": "application/json",
-        "X-Kubik-Smolmachines-Key": "caller-key",
-      },
-      body: JSON.stringify({ provider: "smolmachines" }),
+      headers,
+      body: JSON.stringify({ provider: "smolmachines", ttlSeconds: maxTtl }),
     });
     expect(response.status).toBe(201);
-    expect(await response.json()).toMatchObject({
-      session: { selectedProvider: "smolmachines", status: "ready" },
+    const created = await response.json();
+    const deadline = start + maxTtl * 1000;
+    expect(created).toMatchObject({
+      session: {
+        selectedProvider: "smolmachines",
+        status: "ready",
+        ttlDeadlineAt: deadline,
+      },
     });
     expect(receivedCreds).toMatchObject({ smolmachinesApiKey: "caller-key" });
+
+    const renew = () =>
+      t.fetch(`/v1/sessions/${created.session._id}/renew`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ ttlSeconds: 600 }),
+      });
+    vi.setSystemTime(deadline - 5_000);
+    const renewed = await renew();
+    expect(renewed.status).toBe(200);
+    expect(await renewed.json()).toMatchObject({
+      ttlDeadlineAt: deadline,
+      ttlSeconds: 5,
+      providerRenewed: false,
+    });
+    vi.setSystemTime(deadline);
+    expect((await renew()).status).toBe(409);
   });
+
+  it.each(["ports", "background"] as const)(
+    "keeps Smol Machines out of hosted Session placement for %s",
+    async (capability) => {
+      const createSmol = vi.fn();
+      setProviderRegistryForTests(
+        createMockProviderRegistry({
+          mockOptions: {
+            smolmachines: { configured: true, onCreateCreds: createSmol },
+            daytona: { configured: true },
+          },
+        }),
+      );
+      const t = createKubikConvexTest();
+      await t.mutation(internal.providers.seedProviders, {});
+      await t.run(async (ctx) => {
+        const policy = await ctx.db.query("routingPolicies").first();
+        await ctx.db.patch("routingPolicies", policy!._id, {
+          strategy: "failover_chain",
+          chain: ["smolmachines", "daytona"],
+        });
+      });
+      const { rawKey } = await t.mutation(
+        internal.apiKeys.internalCreateApiKey,
+        {
+          name: "smol-capabilities",
+          scopes: ["sessions"],
+        },
+      );
+      const post = (path: string, body: object) =>
+        t.fetch(path, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${rawKey}`,
+            "Content-Type": "application/json",
+            "X-Kubik-Smolmachines-Key": "caller-key",
+          },
+          body: JSON.stringify(body),
+        });
+      const require = [capability];
+      expect(
+        await (await post("/v1/plan", { kind: "session" })).json(),
+      ).toMatchObject({
+        ok: true,
+        placement: { providerId: "smolmachines" },
+      });
+      for (const provider of ["smolmachines", undefined]) {
+        const requested = { provider, require };
+        const plan = await post("/v1/plan", { kind: "session", ...requested });
+        expect(plan.status).toBe(200);
+        expect(await plan.json()).toMatchObject({
+          ok: false,
+          reason: "capabilities_unsupported",
+          placement: null,
+        });
+        const create = await post("/v1/sessions", requested);
+        expect(create.status).toBe(422);
+        expect(await create.json()).toMatchObject({
+          error: { code: "capabilities_unsupported" },
+        });
+      }
+      expect(createSmol).not.toHaveBeenCalled();
+    },
+  );
 
   it("reads X-Kubik-Luxor-Key into session-only credentials and adds luxor to the BYOK provider list", async () => {
     let receivedCreds: ProviderCredentials | undefined;

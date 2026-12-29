@@ -611,16 +611,16 @@ async function parseSessionEnvRequest(
 }
 
 /**
- * Strips `ownerId`, `apiKeyId`, and the internal `envHash` (ADR-0012) from a
- * doc before it leaves the HTTP boundary. `envNames` and `secretNames` stay.
+ * Strips ownership and internal metadata from documents at the HTTP boundary.
  */
 function sanitizeHttpDoc<T extends Record<string, unknown>>(
   doc: T,
-): Omit<T, "ownerId" | "apiKeyId" | "envHash"> {
+): Omit<T, "ownerId" | "apiKeyId" | "envHash" | "providerDeadlineAt"> {
   const {
     ownerId: _ownerId,
     apiKeyId: _apiKeyId,
     envHash: _envHash,
+    providerDeadlineAt: _providerDeadlineAt,
     ...rest
   } = doc;
   return rest;
