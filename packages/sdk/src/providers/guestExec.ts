@@ -197,6 +197,50 @@ export function buildProcessGroupKillCommand(
   ].join("\n");
 }
 
+/**
+ * Cancels a setsid-wrapped job. Run under Bash for its NUL-delimited
+ * cmdline reader and support for negative group targets with `kill --`.
+ * The wrapper passes the PID file as argv[4]. After verifying that leader,
+ * keep its PGID and start time so a retry can reach surviving group members.
+ */
+export function buildDetachedProcessGroupKillCommand(files: {
+  pid: string;
+  cancelled: string;
+  verifiedGroup: string;
+}): string {
+  const pidFile = shellQuote(files.pid);
+  const verifiedGroup = shellQuote(files.verifiedGroup);
+  return [
+    `umask 077`,
+    `: >> ${shellQuote(files.cancelled)} || exit 1`,
+    `read -r p started 2>/dev/null < ${verifiedGroup} || { p=$(cat ${pidFile} 2>/dev/null || true); started=; }`,
+    `case "$p" in ''|*[!0-9]*) exit 0;; esac`,
+    `[ "$p" -gt 1 ] || exit 0`,
+    `if [ -z "$started" ]; then`,
+    `  mapfile -d '' -t argv 2>/dev/null < /proc/$p/cmdline || exit 0`,
+    `  [ "\${argv[4]}" = ${pidFile} ] || exit 0`,
+    `fi`,
+    `if [ -z "$started" ] || [ -d "/proc/$p" ]; then`,
+    `  stat=$(cat /proc/$p/stat 2>/dev/null) || exit 0`,
+    `  stat=\${stat##*) }`,
+    `  set -- $stat`,
+    `  [ "$3" = "$p" ] && [ "$4" = "$p" ] || exit 0`,
+    `  if [ -z "$started" ]; then`,
+    `    printf '%s %s\\n' "$p" "\${20}" > ${verifiedGroup} || exit 1`,
+    `  else`,
+    `    [ "\${20}" = "$started" ] || exit 0`,
+    `  fi`,
+    `fi`,
+    `kill -TERM -- -"$p" 2>/dev/null || true`,
+    `sleep 1`,
+    `if kill -0 -- -"$p" 2>/dev/null; then`,
+    `  kill -KILL -- -"$p" 2>/dev/null || true`,
+    `else`,
+    `  rm -f ${verifiedGroup}`,
+    `fi`,
+  ].join("\n");
+}
+
 // ---------------------------------------------------------------------------
 // Bounded detached log slices (token log directories).
 // ---------------------------------------------------------------------------

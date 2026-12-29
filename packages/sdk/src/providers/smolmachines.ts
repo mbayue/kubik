@@ -24,6 +24,7 @@ import {
   reconcileFailedCreate,
 } from "./failedCreateReconciliation.js";
 import {
+  buildDetachedProcessGroupKillCommand,
   buildProcessGroupKillCommand,
   downloadGuestArchive,
   uploadGuestArchive,
@@ -703,6 +704,7 @@ function sessionHandleFor(
 ): SessionSandboxHandle {
   const path = machinePath(run.nativeId);
   const closing = new AbortController();
+  const cancellationReads = new Map<string, Promise<boolean>>();
   function detachedRef(ref: string) {
     const match = /^([a-f0-9]{32}):(.+)$/.exec(ref);
     if (!match)
@@ -716,6 +718,7 @@ function sessionHandleFor(
     return {
       pid: `/tmp/.kubik-smol-${token}.pid`,
       cancelled: `/tmp/.kubik-smol-${token}.cancelled`,
+      verifiedGroup: `/tmp/.kubik-smol-${token}.pgid`,
     };
   }
   function filePath(file: string) {
@@ -736,6 +739,23 @@ function sessionHandleFor(
         "command",
       );
     return result;
+  }
+  function wasDetachedCancelled(ref: string, token: string): Promise<boolean> {
+    const cached = cancellationReads.get(ref);
+    if (cached) return cached;
+    const read = exec(
+      `if [ -e ${shellQuote(detachedFiles(token).cancelled)} ]; then printf cancelled; fi`,
+      { timeoutSeconds: PROBE_EXEC_TIMEOUT_SECONDS },
+    ).then((marker) => {
+      if (marker.exitCode !== 0)
+        throw providerError("Detached cancellation probe failed");
+      return marker.stdout === "cancelled";
+    });
+    cancellationReads.set(ref, read);
+    void read.catch(() => {
+      if (cancellationReads.get(ref) === read) cancellationReads.delete(ref);
+    });
+    return read;
   }
   async function upload(file: string, bytes: Uint8Array, maxBytes: number) {
     if (bytes.byteLength > maxBytes) throw tooLarge(maxBytes);
@@ -778,7 +798,12 @@ function sessionHandleFor(
     },
     async pollDetached(ref, opts) {
       const { token, job } = detachedRef(ref);
-      const machine = await api.json<Machine>(path, { signal: closing.signal });
+      const machine = await api
+        .json<Machine>(path, { signal: closing.signal })
+        .catch((error: unknown) => {
+          if (isStatus(error, 404)) return undefined;
+          throw error;
+        });
       if (machine?.state !== "started")
         return {
           status: "lost",
@@ -809,26 +834,33 @@ function sessionHandleFor(
           ),
         });
         const out = await api.json<{
-          dataB64: string;
+          dataB64?: string;
+          offset: number;
           nextOffset: number;
           eof: boolean;
-          lost?: { from: number; to: number } | null;
         }>(`${job}/output?${query.toString()}`, { signal: closing.signal });
         if (
           !out ||
-          typeof out.dataB64 !== "string" ||
+          !Number.isSafeInteger(out.offset) ||
+          out.offset < offset ||
           !Number.isSafeInteger(out.nextOffset) ||
-          out.nextOffset < offset ||
+          out.nextOffset < out.offset ||
+          (typeof out.dataB64 !== "string" &&
+            (out.dataB64 !== undefined || out.nextOffset !== offset)) ||
           typeof out.eof !== "boolean"
         )
           throw providerError("Invalid detached job output");
-        const bytes = base64ToUint8Array(out.dataB64);
+        const bytes = base64ToUint8Array(out.dataB64 ?? "");
+        if (bytes.length !== out.nextOffset - out.offset)
+          throw providerError("Invalid detached job offset");
         const decoded = decodeUtf8BoundarySafe(bytes, out.eof);
         const next = out.nextOffset - (bytes.length - decoded.consumedBytes);
-        if (next < offset) throw providerError("Invalid detached job offset");
-        const gap = out.lost
-          ? `[Smol Machines output gap: bytes ${out.lost.from} to ${out.lost.to} lost]\n`
-          : "";
+        // Detached polls deliver partial history with a visible marker. A
+        // resumable exec promises complete output and fails on a lost range.
+        const gap =
+          out.offset > offset
+            ? `[Smol Machines output gap: bytes ${offset} to ${out.offset} lost]\n`
+            : "";
         return {
           text: gap + decoded.text,
           next,
@@ -842,13 +874,7 @@ function sessionHandleFor(
       const exited = state.state === "exited" && out.eof && err.eof;
       let exitCode = state.exitCode;
       if (exited) {
-        const marker = await exec(
-          `if [ -e ${shellQuote(detachedFiles(token).cancelled)} ]; then printf cancelled; fi`,
-          { timeoutSeconds: PROBE_EXEC_TIMEOUT_SECONDS },
-        );
-        if (marker.exitCode !== 0)
-          throw providerError("Detached cancellation probe failed");
-        if (marker.stdout === "cancelled") exitCode = 143;
+        if (await wasDetachedCancelled(ref, token)) exitCode = 143;
         if (!Number.isInteger(exitCode))
           throw providerError("Invalid detached exit code");
       }
@@ -862,29 +888,21 @@ function sessionHandleFor(
       };
     },
     async killDetached(ref) {
-      const { token } = detachedRef(ref);
-      const files = detachedFiles(token);
-      // The cancellation marker also closes the race with a job that has not started.
-      // Verify the recorded leader and process group before signalling it.
-      const script = [
-        `: > ${shellQuote(files.cancelled)} || exit 1`,
-        `p=$(cat ${shellQuote(files.pid)} 2>/dev/null || true)`,
-        `case "$p" in ''|*[!0-9]*) exit 0;; esac`,
-        `test -r /proc/$p/cmdline || exit 0`,
-        `tr "\\000" " " < /proc/$p/cmdline | grep -F -- ${shellQuote(files.pid)} >/dev/null || exit 0`,
-        `stat=$(cat /proc/$p/stat) || exit 1`,
-        `stat=\${stat##*) }`,
-        `set -- $stat`,
-        `[ "$3" = "$p" ] || exit 1`,
-        `kill -TERM -- -"$p" 2>/dev/null || true`,
-        `sleep 1`,
-        `if kill -0 -- -"$p" 2>/dev/null; then kill -KILL -- -"$p" 2>/dev/null || true; fi`,
-      ].join("\n");
-      const result = await exec(script, {
-        timeoutSeconds: PROBE_EXEC_TIMEOUT_SECONDS,
+      const { token, job } = detachedRef(ref);
+      const state = await api.json<{ state: string }>(job, {
+        signal: closing.signal,
       });
-      if (result.exitCode !== 0)
-        throw providerError("Detached process cleanup failed");
+      if (state?.state === "exited" || state?.state === "lost") return;
+      const script = buildDetachedProcessGroupKillCommand(detachedFiles(token));
+      try {
+        const result = await exec(script, {
+          timeoutSeconds: PROBE_EXEC_TIMEOUT_SECONDS,
+        });
+        if (result.exitCode !== 0)
+          throw providerError("Detached process cleanup failed");
+      } finally {
+        cancellationReads.delete(ref);
+      }
     },
     writeFile: (file, bytes) => upload(file, bytes, MAX_SESSION_TRANSFER_BYTES),
     async readFile(file, maxBytes) {
