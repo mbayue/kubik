@@ -32,29 +32,9 @@ import {
   type ArchilSandboxLike,
 } from "./archil.js";
 
-const reconcileCalls = vi.hoisted(() => ({
-  reports: [] as Array<Promise<unknown>>,
-}));
-
-vi.mock("./failedCreateReconciliation.js", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("./failedCreateReconciliation.js")>();
-  return {
-    ...actual,
-    reconcileFailedCreate: (
-      ...args: Parameters<typeof actual.reconcileFailedCreate>
-    ) => {
-      const result = actual.reconcileFailedCreate(...args);
-      reconcileCalls.reports.push(result);
-      return result;
-    },
-  };
-});
-
 afterEach(() => {
   vi.useRealTimers();
   vi.doUnmock("disk");
-  reconcileCalls.reports.length = 0;
 });
 
 const ENV = {
@@ -811,7 +791,7 @@ describe("Archil create failures never leak a sandbox", () => {
     expect(leftover.remove).toHaveBeenCalledTimes(1);
   });
 
-  it("ends recovery at the 60 s cap with an incomplete report and no name sweep when a late create never answers", async () => {
+  it("reports at the 60 s cap and deletes a later create exactly once", async () => {
     vi.useFakeTimers();
     const late = makeFakeSandbox();
     let resolveCreate!: (sandbox: ArchilSandboxLike) => void;
@@ -822,18 +802,20 @@ describe("Archil create failures never leak a sandbox", () => {
       });
     });
     const adapter = createArchilAdapter(() => api.client, ENV);
+    const reports: Promise<unknown>[] = [];
     const rejection = expect(
       adapter.createSessionSandbox!({
         ...SESSION_SPEC,
         createTimeoutMs: 1000,
+        trackPendingCleanup: (report) => reports.push(report),
       }),
     ).rejects.toMatchObject({ status: 504 });
     await vi.advanceTimersByTimeAsync(1000);
     await rejection;
 
-    expect(reconcileCalls.reports).toHaveLength(1);
+    expect(reports).toHaveLength(1);
     let settled = false;
-    void reconcileCalls.reports[0].then(() => {
+    void reports[0].then(() => {
       settled = true;
     });
 
@@ -843,7 +825,7 @@ describe("Archil create failures never leak a sandbox", () => {
 
     await vi.advanceTimersByTimeAsync(1);
     expect(settled).toBe(true);
-    await expect(reconcileCalls.reports[0]).resolves.toMatchObject({
+    await expect(reports[0]).resolves.toMatchObject({
       status: "incomplete",
       reason: "budget",
       found: 0,
@@ -857,7 +839,7 @@ describe("Archil create failures never leak a sandbox", () => {
 
     resolveCreate(late.sandbox);
     await vi.advanceTimersByTimeAsync(0);
-    expect(late.remove).not.toHaveBeenCalled();
+    expect(late.remove).toHaveBeenCalledOnce();
     expect(api.list).not.toHaveBeenCalled();
   });
 
@@ -876,12 +858,29 @@ describe("Archil create failures never leak a sandbox", () => {
       second.state.name = request.name;
       throw archilApiError(500, undefined, "create failed");
     });
-    api.state.listing = [first.sandbox, second.sandbox];
+    api.state.listing = [
+      first.sandbox,
+      {
+        ...second.sandbox,
+        id: "second",
+        get name() {
+          return second.state.name;
+        },
+      },
+    ];
     const adapter = createArchilAdapter(() => api.client, ENV);
+    const reports: Promise<unknown>[] = [];
 
+    const controller = new AbortController();
     let rejected = false;
     const pending = adapter
-      .create({ runId: "r", attemptNumber: 1, timeoutSeconds: 10 })
+      .create({
+        runId: "r",
+        attemptNumber: 1,
+        timeoutSeconds: 10,
+        signal: controller.signal,
+        trackPendingCleanup: (report) => reports.push(report),
+      })
       .catch((error: unknown) => {
         rejected = true;
         throw error;
@@ -891,6 +890,7 @@ describe("Archil create failures never leak a sandbox", () => {
     expect(second.remove).not.toHaveBeenCalled();
     expect(rejected).toBe(false);
 
+    controller.abort();
     releaseFirstDelete();
     await expect(pending).rejects.toMatchObject({
       providerId: "archil",
@@ -899,8 +899,9 @@ describe("Archil create failures never leak a sandbox", () => {
       message: "create failed",
     });
     expect(second.remove).toHaveBeenCalledTimes(1);
-    expect(reconcileCalls.reports).toHaveLength(1);
-    await expect(reconcileCalls.reports[0]).resolves.toEqual({
+    expect(api.list).toHaveBeenCalledOnce();
+    expect(reports).toHaveLength(1);
+    await expect(reports[0]).resolves.toEqual({
       status: "settled",
       found: 2,
       deleted: 2,
@@ -918,9 +919,15 @@ describe("Archil create failures never leak a sandbox", () => {
     });
     api.state.listing = [foreign.sandbox];
     const adapter = createArchilAdapter(() => api.client, ENV);
+    const reports: Promise<unknown>[] = [];
 
     await expect(
-      adapter.create({ runId: "r", attemptNumber: 1, timeoutSeconds: 10 }),
+      adapter.create({
+        runId: "r",
+        attemptNumber: 1,
+        timeoutSeconds: 10,
+        trackPendingCleanup: (report) => reports.push(report),
+      }),
     ).rejects.toMatchObject({
       providerId: "archil",
       failureClass: "infra",
@@ -928,8 +935,8 @@ describe("Archil create failures never leak a sandbox", () => {
       message: "create failed",
     });
     expect(foreign.remove).not.toHaveBeenCalled();
-    expect(reconcileCalls.reports).toHaveLength(1);
-    await expect(reconcileCalls.reports[0]).resolves.toEqual({
+    expect(reports).toHaveLength(1);
+    await expect(reports[0]).resolves.toEqual({
       status: "settled",
       found: 0,
       deleted: 0,

@@ -12,6 +12,8 @@
  * Sandbox commands run over the SDK's WebSocket process protocol, so there is
  * no REST-only path. The one REST call the SDK does not expose, per-sandbox
  * usage, is read with plain `fetch` against the region's pinned control plane.
+ * Failed-create reports are capped at 60 s. A create that succeeds later is
+ * still deleted in the background using the handle returned by that create.
  */
 import {
   assertHttpsPreviewUrl,
@@ -42,6 +44,7 @@ import {
   type SessionExecOptions,
   type SessionSandboxHandle,
   type SizeTableEntry,
+  type TrackPendingCleanup,
 } from "./adapter.js";
 import { ARCHIL_SANDBOX_REGIONS } from "../byok.js";
 import { assertSafeSandboxPath, shellQuote } from "./archive.js";
@@ -68,6 +71,7 @@ import {
 import {
   reconcileFailedCreate,
   type LateCreate,
+  observeCleanupReport,
   type ReconcileReport,
 } from "./failedCreateReconciliation.js";
 
@@ -573,11 +577,12 @@ function reconcileArchilFailedCreate(
   client: ArchilClientLike,
   name: string,
   lateCreate?: Promise<LateCreate<ArchilSandboxLike>>,
+  remove = deleteArchilSandbox,
 ): Promise<ReconcileReport> {
   return reconcileFailedCreate({
     lookup: () => client.sandboxes.list({ name }),
     owns: (sandbox) => sandbox.name === name,
-    remove: deleteArchilSandbox,
+    remove,
     describe: (sandbox) => sandbox.id,
     lateCreate,
     retry: { attempts: 1 },
@@ -643,8 +648,8 @@ function cancelledBootError(): ProviderAdapterError {
  * failure short of a name collision may have left a sandbox behind, so the
  * name is reconciled within a 60 s cap. After a deadline or an abort,
  * reconciliation waits for the SDK's answer (up to the same 60 s cap), which
- * may still turn out to be a name collision; a create that never answers is
- * left to `maxTtlSeconds`.
+ * may still turn out to be a name collision. A success after the cap is
+ * deleted in the background. A create that never answers relies on `maxTtlSeconds`.
  */
 async function createArchilSandbox(
   client: ArchilClientLike,
@@ -652,7 +657,8 @@ async function createArchilSandbox(
   opts: {
     deadlineMs?: number;
     signal?: AbortSignal;
-    trackPendingCleanup?: (cleanup: Promise<ReconcileReport>) => void;
+    trackPendingCleanup?: TrackPendingCleanup;
+    extraSecrets?: readonly string[];
   } = {},
 ): Promise<ArchilSandboxLike> {
   // Checked before anything is sent: the SDK's create cannot be aborted.
@@ -672,12 +678,27 @@ async function createArchilSandbox(
     if (cleanupStarted) return;
     cleanupStarted = true;
     // Register synchronously so a closeAll() abort never misses this cleanup.
+    let deleteStarted = false;
     const cleanup = reconcileArchilFailedCreate(
       client,
       name,
       mapLateArchilCreate(pending),
+      (sandbox) => {
+        deleteStarted = true;
+        return deleteArchilSandbox(sandbox);
+      },
     );
-    opts.trackPendingCleanup?.(cleanup);
+    observeCleanupReport(cleanup, opts.trackPendingCleanup, opts.extraSecrets);
+    void cleanup
+      .then(() => pending)
+      .then((sandbox) => {
+        if (!deleteStarted) return deleteArchilSandbox(sandbox);
+      })
+      .catch(() => {});
+  };
+  const detachCreateListeners = () => {
+    clearTimeout(timer);
+    if (onAbort) opts.signal?.removeEventListener("abort", onAbort);
   };
   let sandbox: ArchilSandboxLike;
   try {
@@ -717,20 +738,26 @@ async function createArchilSandbox(
       }),
     ]);
   } catch (error) {
+    detachCreateListeners();
     if (timedOut || cancelled) {
       // The caller is told at once; the cleanup is not awaited.
       startBackgroundCleanup();
     } else if (!isArchilNameConflict(error)) {
-      await reconcileArchilFailedCreate(client, name);
+      const cleanup = reconcileArchilFailedCreate(client, name);
+      observeCleanupReport(
+        cleanup,
+        opts.trackPendingCleanup,
+        opts.extraSecrets,
+      );
+      await cleanup;
     }
     throw classifyArchilError(error, { context: "create" });
   } finally {
-    clearTimeout(timer);
-    if (onAbort) opts.signal?.removeEventListener("abort", onAbort);
+    detachCreateListeners();
   }
 
   if (opts.signal?.aborted) {
-    await deleteArchilSandbox(sandbox).catch(() => {});
+    startBackgroundCleanup();
     throw cancelledBootError();
   }
   return sandbox;
@@ -1553,6 +1580,7 @@ export function createArchilAdapter(
             deadlineMs: spec.createTimeoutMs,
             signal: spec.signal,
             trackPendingCleanup: spec.trackPendingCleanup,
+            extraSecrets: [resolved.apiKey],
           },
         );
       } catch (error) {
@@ -1619,6 +1647,7 @@ export function createArchilAdapter(
               (spec.image ? IMAGE_SESSION_CREATE_DEADLINE_MS : undefined),
             signal: spec.signal,
             trackPendingCleanup: spec.trackPendingCleanup,
+            extraSecrets: [resolved.apiKey],
           },
         );
       } catch (error) {
