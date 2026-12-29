@@ -1,32 +1,42 @@
 import { describe, expect, it } from "vitest";
+import { PROVIDER_CATALOG } from "../../packages/sdk/src/providers/catalog";
+import { PROVIDER_BYOK_SPECS } from "../../packages/sdk/src/byok";
 import {
   BYOK_FIELDS,
   getActiveByokProviders,
+  type SessionByokCredentials,
   isByokDraftDirty,
   writeSessionByok,
 } from "./byok";
 
 describe("BYOK_FIELDS", () => {
-  it("lists every SessionByokCredentials field once", () => {
-    expect([...BYOK_FIELDS].sort()).toEqual([
-      "archilApiKey",
-      "archilRegion",
-      "blaxelApiKey",
-      "blaxelWorkspace",
-      "boatApiKey",
-      "boxdApiKey",
-      "boxdRegion",
-      "daytonaApiKey",
-      "instaboxApiKey",
-      "luxorApiKey",
-      "modalEnvironment",
-      "modalTokenId",
-      "modalTokenSecret",
-      "spritesToken",
-      "vercelProjectId",
-      "vercelTeamId",
-      "vercelToken",
-    ]);
+  it("lists each BYOK field once, and every cloud Provider has a BYOK spec that unlocks from its required fields", () => {
+    expect(new Set(BYOK_FIELDS).size).toBe(BYOK_FIELDS.length);
+
+    const cloudProviderIds = PROVIDER_CATALOG.filter(
+      (p) => p.kind === "real",
+    ).map((p) => p.id);
+    expect(PROVIDER_BYOK_SPECS.map((s) => s.providerId).sort()).toEqual(
+      [...cloudProviderIds].sort(),
+    );
+
+    for (const spec of PROVIDER_BYOK_SPECS) {
+      expect(spec.fields.some((f) => f.required && f.secret)).toBe(true);
+
+      const credentials: SessionByokCredentials = Object.fromEntries(
+        spec.fields
+          .filter((field) => field.required)
+          .map((field) => [field.key, "fixture-value"]),
+      );
+      expect(getActiveByokProviders(credentials)).toEqual([spec.providerId]);
+
+      const requiredFields = spec.fields.filter((field) => field.required);
+      if (requiredFields.length >= 2) {
+        const partial = { ...credentials };
+        delete partial[requiredFields[0].key];
+        expect(getActiveByokProviders(partial)).toEqual([]);
+      }
+    }
   });
 });
 

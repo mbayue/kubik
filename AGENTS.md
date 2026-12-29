@@ -23,6 +23,7 @@ work.
 - Domain docs (`GLOSSARY.md`, `docs/adr/`): `docs/agents/domain.md`
 - Design & coding standards (UI, docs, `convex/`): `CODING_STANDARDS.md`, `DESIGN.md`, `GLOSSARY.md`
 - Adding or changing a Provider: follow `docs/agents/adding-a-provider.md`.
+- Making any code change or starting a child agent: follow `docs/agents/change-workflow.md`.
 
 ## Non-discoverable environment gotchas
 

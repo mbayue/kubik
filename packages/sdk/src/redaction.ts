@@ -245,20 +245,41 @@ function authSchemeRule(scheme: string, token: string): RedactionRule {
   };
 }
 
+function keyFamilyLead(family: (typeof KEY_FAMILIES)[number]): string {
+  return family.leftBoundary ?? "A-Za-z0-9";
+}
+
+function keyFamilyPatternSource(family: (typeof KEY_FAMILIES)[number]): string {
+  return `(?<![${keyFamilyLead(family)}])(?:${family.prefixes.join("|")})${family.separator}${family.body}`;
+}
+
+export interface SecretKeyPattern {
+  /** Safe label for CI logs (never includes a matched value). */
+  readonly name: string;
+  readonly pattern: RegExp;
+}
+
+/**
+ * Key-prefix credential patterns derived from `KEY_FAMILIES` for repository
+ * secret scanning. Shares `keyFamilyPatternSource` with `keyPrefixRule` so the
+ * scanner and redactor cannot drift. Only key material (never header names or
+ * prose) is matched here.
+ */
+export const SECRET_KEY_PATTERNS: readonly SecretKeyPattern[] =
+  KEY_FAMILIES.map((family) => ({
+    name: `provider-key:${family.prefixes.join("|")}`,
+    pattern: new RegExp(keyFamilyPatternSource(family), "g"),
+  }));
+
 function keyPrefixRule(): RedactionRule {
-  const familyLead = (family: (typeof KEY_FAMILIES)[number]) =>
-    family.leftBoundary ?? "A-Za-z0-9";
-  const families = KEY_FAMILIES.map(
-    (family) =>
-      `(?<![${familyLead(family)}])(?:${family.prefixes.join("|")})${family.separator}${family.body}`,
-  );
+  const families = KEY_FAMILIES.map(keyFamilyPatternSource);
   return {
     pattern: new RegExp(`(?:${families.join("|")})`, "g"),
     replacement: REDACTED,
     tails: KEY_FAMILIES.map(
       (family) =>
         new RegExp(
-          `(^|[^${familyLead(family)}])(?:${family.prefixes.join("|")})${family.separator}${openEnded(family.body)}$`,
+          `(^|[^${keyFamilyLead(family)}])(?:${family.prefixes.join("|")})${family.separator}${openEnded(family.body)}$`,
         ),
     ),
   };

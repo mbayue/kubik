@@ -31,7 +31,7 @@ import {
   type ProviderId,
   type SandboxSize,
 } from "./providers/adapter";
-import { withCatalogDescriptor } from "./providers/registry";
+import { PROVIDER_CATALOG, withCatalogDescriptor } from "./providers/registry";
 import { collectServerSecrets } from "./providers/sentry";
 import { storeRelayBlob } from "./relayStorage";
 import {
@@ -488,19 +488,7 @@ function assertSessionOperationAccess(
   return null;
 }
 
-const VALID_PROVIDERS = new Set<ProviderId>([
-  "daytona",
-  "blaxel",
-  "instabox",
-  "boxd",
-  "luxor",
-  "modal",
-  "vercel",
-  "sprites",
-  "archil",
-  "boat",
-  "docker",
-]);
+const VALID_PROVIDERS = new Set<ProviderId>(PROVIDER_CATALOG.map((p) => p.id));
 const VALID_RUNTIMES = new Set(["bash", "python", "node"]);
 const VALID_STRATEGIES = new Set(["fastest", "cheapest", "failover_chain"]);
 

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { PROVIDER_CATALOG } from "../../packages/sdk/src/providers/catalog";
 import {
   buildRunSizeItems,
   buildSharedSizeItems,
@@ -77,19 +78,10 @@ describe("Size select options", () => {
 });
 
 describe("Race lanes by size", () => {
-  it("keeps every Provider enabled at the default size", () => {
-    for (const id of [
-      "daytona",
-      "blaxel",
-      "instabox",
-      "boxd",
-      "luxor",
-      "modal",
-      "vercel",
-      "sprites",
-      "archil",
-      "boat",
-    ] as const) {
+  it("keeps every cloud Provider enabled at the default size", () => {
+    const cloudProviders = PROVIDER_CATALOG.filter((p) => p.kind === "real");
+    expect(cloudProviders.length).toBeGreaterThan(0);
+    for (const { id } of cloudProviders) {
       expect(raceLaneSizeBlockReason(id, undefined)).toBeNull();
     }
   });

@@ -2,7 +2,7 @@
 
 Template: copy the adapter whose SDK is closest. Prefer one with per-client credentials and no global SDK state (not Blaxel), an exact cost API for `getUsageByRef` (Boxd, InstaBox, Luxor), and a VM-by-id lifecycle with an extendable deadline (Boxd, Luxor). Every adapter has the same shape: a pure adapter in `packages/sdk/src/providers/<id>.ts` with an injectable client factory, plus a thin Convex wrapper `convex/providers/<id>.ts` that statically imports the SDK so Convex esbuild bundles it. For detached Session Commands and guest archives, reuse the helpers exported from `packages/sdk/src/providers/guestExec.ts`.
 
-Find every hardcoded provider list with `git grep -i -w <existing provider>` and update each hit. The lists below are the known touchpoints. `src/lib/repoGuardrails.test.ts` fails if a catalog Provider lacks its `byok.ts` entry or a surface keeps its own BYOK table, a Race example lists an unknown id or more than 4, or the redaction regex copies drift.
+Find every hardcoded provider list with `git grep -i -w <existing provider>` and update each hit. For any list of Providers or BYOK fields, prefer deriving from `PROVIDER_CATALOG` / `PROVIDER_CATALOG_BY_ID` (`packages/sdk/src/providers/catalog.ts`) or `PROVIDER_BYOK_SPECS` (`packages/sdk/src/byok.ts`) rather than typing provider ids out. The lists below are the known touchpoints. `src/lib/repoGuardrails.test.ts` fails if a catalog Provider lacks its `byok.ts` entry or a surface keeps its own BYOK table, a Race example lists an unknown id or more than 4, or the redaction regex copies drift.
 
 ## New files for the Provider
 
@@ -60,7 +60,7 @@ The catalog check test (`src/lib/providerCatalog.test.ts`) fails when a Provider
 
 ## BYOK credentials
 
-Add one entry to `SPEC_TABLE` in `packages/sdk/src/byok.ts`: credential keys, headers, environment variables, `required`/`secret`/`identifier` flags and `rejectPartial`. Types, Convex validators, HTTP header parsing and CORS, the MCP server and Worker, the CLI, OpenAPI parameters, the Console's normalization and labels, and exact-value redaction all derive from it. Still by hand: the field names (and any secret header) in `packages/sdk/src/redaction.ts`, the drawer inputs in `src/components/ByokDrawer.tsx`, the entry count in `byok.test.ts` and `scripts/verify-sdk-package.ts`, and `isProviderConfiguredWithEnv`.
+Add one entry to `SPEC_TABLE` in `packages/sdk/src/byok.ts`: credential keys, headers, environment variables, `required`/`secret`/`identifier` flags and `rejectPartial`. Types, Convex validators, HTTP header parsing and CORS, the MCP server and Worker, the CLI, OpenAPI parameters, the Console's normalization and labels, and exact-value redaction all derive from it. Still by hand: the field names (and any secret header) in `packages/sdk/src/redaction.ts`, the drawer inputs in `src/components/ByokDrawer.tsx`, the counts in `scripts/verify-sdk-package.ts`, and `isProviderConfiguredWithEnv`.
 
 ## SDK (`packages/sdk/`)
 
@@ -72,7 +72,6 @@ Add one entry to `SPEC_TABLE` in `packages/sdk/src/byok.ts`: credential keys, he
 - `src/providers/env.ts`: `ProviderEnv`.
 - `src/routing/engine.ts`: default chain.
 - `src/standalone/index.ts`: registry.
-- `src/standalone/state.ts`: `providerOrder`, `unlockedByokProviders`.
 - `src/testHelpers.ts`: names `Record`.
 - `src/byok.ts`: see BYOK credentials above.
 - `package.json`: optional `peerDependencies` + `peerDependenciesMeta`, `keywords`, `description`, `./providers/<id>` export.
@@ -93,8 +92,9 @@ Add one entry to `SPEC_TABLE` in `packages/sdk/src/byok.ts`: credential keys, he
 - `providers/nodeRegistry.ts`.
 - `convex.config.ts`: `defineApp` env, `v.optional`.
 - `validators.ts`: literal.
-- `guardrails.ts`: `isRealProvider`.
-- `http.ts`: `VALID_PROVIDERS`, redaction rules live in `@kubik-dev/sdk/redaction`.
+- `guardrails.ts`: `isRealProvider` derives from the Provider catalog.
+- `providers/registry.ts`: per-id routing and lifecycle rules, including the Docker and boat branches.
+- `http.ts`: redaction rules live in `@kubik-dev/sdk/redaction` (`VALID_PROVIDERS` derives from the catalog).
 - `providers/sentry.ts`: redaction.
 - Test registries (`Record<ProviderId, ...>`), `test.setup.ts` ids, `routing/engine.test.ts` defaults `Record`.
 - Count and chain assertions: `runs.test.ts` (seed count, backfilled chain), `http.test.ts` (`/v1/providers` length).
@@ -111,6 +111,7 @@ Add one entry to `SPEC_TABLE` in `packages/sdk/src/byok.ts`: credential keys, he
 ## MCP and Workers
 
 - `packages/mcp/src/`: `constants.ts` (`PROVIDER_IDS`), `schemas.ts`, `prompts.ts`, `tools/providers.ts`, `server.ts`, `redact.ts`; tests in `config.test.ts` and `http.test.ts`.
+- `packages/cli/src/constants.ts`: `PROVIDER_IDS`.
 - `packages/mcp/package.json`: optional peer dependency, description, keywords.
 - `packages/mcp/README.md` (provider list, BYOK headers, Standalone SDKs and env vars) and `packages/mcp/CHANGELOG.md` (Unreleased entry).
 - `workers/mcp/src/handler.test.ts` (the handler itself derives headers from `byok.ts`).

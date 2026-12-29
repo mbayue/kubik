@@ -90,19 +90,20 @@ describe("Luxor registration", () => {
   });
 
   it("places Modal, Vercel, Sprites and Archil after Luxor in the default routing chain", () => {
-    expect(DEFAULT_ROUTING_CHAIN).toEqual([
-      "daytona",
-      "blaxel",
-      "instabox",
-      "boxd",
-      "luxor",
-      "modal",
-      "vercel",
-      "sprites",
-      "archil",
-      "boat",
-      "docker",
-    ]);
+    const catalogIds = PROVIDER_CATALOG.map((p) => p.id);
+    expect(DEFAULT_ROUTING_CHAIN).toHaveLength(catalogIds.length);
+    expect(new Set(DEFAULT_ROUTING_CHAIN).size).toBe(
+      DEFAULT_ROUTING_CHAIN.length,
+    );
+    expect([...DEFAULT_ROUTING_CHAIN].sort()).toEqual([...catalogIds].sort());
+
+    const luxorIndex = DEFAULT_ROUTING_CHAIN.indexOf("luxor");
+    expect(luxorIndex).toBeGreaterThanOrEqual(0);
+    for (const follower of ["modal", "vercel", "sprites", "archil"] as const) {
+      expect(DEFAULT_ROUTING_CHAIN.indexOf(follower)).toBeGreaterThan(
+        luxorIndex,
+      );
+    }
   });
 
   it("is configured from the BYOK key or LUXOR_API_KEY, and byokOnly never falls back to the env key", () => {

@@ -13,6 +13,7 @@ import {
   resetProviderRegistryForTests,
   setProviderRegistryForTests,
 } from "./providers/registry";
+import { DEFAULT_ROUTING_CHAIN } from "./routing/engine";
 import {
   createKubikConvexTest,
   createMockProviderAdapter,
@@ -976,7 +977,14 @@ describe("Ticket 03: Routing Policy, Failover, Cooldown, and Route Preview", () 
     const ownerSecret = "modal-routing-owner-secret-17";
 
     const policy = await t.query(api.routing.getRoutingPolicy, { ownerSecret });
-    expect(policy.chain.at(-1)).toBe("boat");
+    const realIds = new Set(
+      PROVIDER_CATALOG.filter((p) => p.kind === "real").map((p) => p.id),
+    );
+    expect(policy.chain).toEqual(
+      DEFAULT_ROUTING_CHAIN.filter((id) => realIds.has(id)),
+    );
+    expect(policy.chain.length).toBe(realIds.size);
+    expect(new Set(policy.chain).size).toBe(policy.chain.length);
     const preview = await t.query(api.routing.getRoutePreview, { ownerSecret });
     expect(preview.providerId).toBe("boxd");
     expect(preview.candidates.map((c) => c.providerId)).toEqual([
