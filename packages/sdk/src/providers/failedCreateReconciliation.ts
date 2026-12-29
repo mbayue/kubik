@@ -1,7 +1,4 @@
-import type {
-  PendingCleanupMetadata,
-  TrackPendingCleanup,
-} from "./adapter.js";
+import type { PendingCleanupMetadata, TrackPendingCleanup } from "./adapter.js";
 import { redactDeep, redactSensitiveText } from "../redaction.js";
 import type { PendingCleanupInfo } from "../types.js";
 
