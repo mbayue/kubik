@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from "react";
 import type { Doc } from "../../convex/_generated/dataModel";
-import { LineTile } from "@/components/LineTile";
+import { ProviderFlag } from "@/components/ProviderFlag";
 import { SandboxSizeSelect } from "@/components/SandboxSizeSelect";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
@@ -219,7 +219,7 @@ export function QuickRunBar({
           className="flex min-h-7 items-center gap-2.5 text-[15px] tabular-nums text-[var(--core-mute)]"
         >
           {routePreview?.providerId && (
-            <LineTile providerId={routePreview.providerId} size="sm" />
+            <ProviderFlag providerId={routePreview.providerId} size="sm" />
           )}
           {routePreview === undefined ? (
             <Skeleton className="h-4 w-56" />

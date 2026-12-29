@@ -1,4 +1,4 @@
-import { LineTile } from "@/components/LineTile";
+import { ProviderFlag } from "@/components/ProviderFlag";
 import { useId, useState } from "react";
 import { ArrowDownIcon, ArrowUpIcon } from "lucide-react";
 import type { Doc } from "../../convex/_generated/dataModel";
@@ -216,7 +216,7 @@ export function RoutingPolicyBar({
                       />
                     )}
                     <span className="relative inline-flex">
-                      <LineTile providerId={providerId} />
+                      <ProviderFlag providerId={providerId} />
                     </span>
                     <span className="min-w-0 flex-1 truncate text-[15px] font-semibold">
                       {providerName}

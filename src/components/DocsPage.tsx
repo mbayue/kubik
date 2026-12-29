@@ -91,14 +91,14 @@ function DocsNavPanel({
           }}
           placeholder="Filter guides…"
           aria-label="Filter documentation"
-          className="min-h-11 bg-[var(--core-surface)] pr-12 pl-9 text-sm md:pr-9"
+          className="min-h-11 bg-[var(--core-paper)] pr-12 pl-9 text-sm md:pr-9"
         />
         {hasFilter && (
           <button
             type="button"
             onClick={() => onSearchChange("")}
             aria-label="Clear documentation filter"
-            className="absolute top-1/2 right-0 inline-flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-[5px] text-[var(--core-mute)] transition-colors hover:text-[var(--core-fg)] md:right-1.5 md:h-8 md:w-8"
+            className="absolute top-1/2 right-0 inline-flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-[4px] text-[var(--core-mute)] transition-colors hover:text-[var(--core-fg)] md:right-1.5 md:h-8 md:w-8"
           >
             <XIcon className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -146,10 +146,10 @@ function DocsNavPanel({
                             event.preventDefault();
                             onPickDoc(page.slug);
                           }}
-                          className={`flex min-h-11 items-center justify-between gap-2 rounded-[6px] px-3 py-2 text-[15px] font-semibold transition-colors md:min-h-9 ${
+                          className={`flex min-h-11 items-center justify-between gap-2 rounded-[4px] px-3 py-2 text-[15px] font-semibold transition-colors md:min-h-9 ${
                             isActive
                               ? "bg-[var(--signal)] text-[var(--signal-ink)]"
-                              : "text-[var(--core-fg)] hover:bg-[var(--core-surface)]"
+                              : "text-[var(--core-fg)] hover:bg-[var(--core-selected)]"
                           }`}
                         >
                           <span className="truncate">{page.title}</span>
@@ -409,7 +409,7 @@ export function DocsPage({
           <div
             key={blockKey}
             role="note"
-            className="rounded-[8px] bg-[var(--core-selected)] p-5"
+            className="rounded-[4px] bg-[var(--core-selected)] p-5"
           >
             <p className="mb-1 text-[16px] font-semibold">
               {isWarn && <span className="sr-only">Important: </span>}
@@ -565,7 +565,7 @@ export function DocsPage({
       tabIndex={-1}
       className="core-wrap core-page-shell flex flex-col gap-6 pb-10"
     >
-      <PageBand scene="horizon" focus={[1, 0.62]}>
+      <PageBand>
         <div className="flex max-w-3xl flex-col gap-2">
           <h1 className="core-workspace-h1 font-display">{activePage.title}</h1>
           <p className="text-[18px] leading-[1.45] text-[var(--core-mute)]">
@@ -663,7 +663,7 @@ export function DocsPage({
             >
               <h2
                 id={`heading-${section.id}`}
-                className="text-[28px] leading-tight font-medium tracking-[-0.02em] text-balance text-[var(--core-fg)]"
+                className="font-display text-[30px] leading-tight tracking-[-0.02em] text-balance"
               >
                 {section.title}
               </h2>

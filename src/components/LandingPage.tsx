@@ -19,7 +19,7 @@ import {
 import { useAction, useMutation, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
-import { DitherScene } from "@/components/DitherScene";
+import { HarborScene } from "@/components/HarborScene";
 import { FleetBoard } from "@/components/FleetBoard";
 import { EmptyState } from "@/components/AsyncStates";
 import { ChainLine } from "@/components/ChainLine";
@@ -126,9 +126,26 @@ const HTTP_ENDPOINTS: ReadonlyArray<{
   },
 ];
 
+const COUNT_WORDS = [
+  "Two",
+  "Three",
+  "Four",
+  "Five",
+  "Six",
+  "Seven",
+  "Eight",
+  "Nine",
+  "Ten",
+  "Eleven",
+  "Twelve",
+];
+
+const formatCount = (count: number) =>
+  COUNT_WORDS[count - 2] ?? formatNumber(count);
+
 /**
- * Landing page at `/`: a working command runner wired to a live route map of
- * every Provider, then failover, the latest Race, and the SDK.
+ * Landing page at `/`: a working command runner wired to a live timetable
+ * of every Provider, then the latest Race, the SDK and Failover, from day to night.
  */
 export function LandingPage({
   byokCredentials,
@@ -427,7 +444,7 @@ const result = await kubik.run({
       ? (runDetail.run.selectedProvider ?? runDetail.run.pinnedProvider)
       : null;
   const mapActiveId = runProviderId ?? routePreview?.providerId ?? null;
-  const chainPreview = routingPolicy?.chain.slice(0, 4) ?? [];
+  const chainPreview = routingPolicy?.chain.slice(0, 3) ?? [];
 
   const optionsSummary = runSize !== "default" ? ` (${runSize})` : "";
 
@@ -447,62 +464,20 @@ const result = await kubik.run({
   return (
     <main id="main-content" tabIndex={-1}>
       <section aria-label="Kubik sandbox router overview" className="core-hero">
-        <DitherScene
-          scene="dunes"
-          focus={[0.72, 0.62]}
-          quiet
-          className="is-faded"
-          active={isSubmittedRunActive || submitting}
-        />
-        <div className="core-wrap core-hero-copy">
-          <h1 className="core-h1">
-            <span className="core-rise">One command.</span>
-            <span className="core-rise" style={{ animationDelay: "90ms" }}>
-              Any sandbox.
-            </span>
-          </h1>
-          <p
-            className="core-rise max-w-[36ch] text-[18px] md:max-lg:max-w-[28ch] leading-snug lg:text-[21px]"
-            style={{ animationDelay: "200ms" }}
-          >
-            Send code to the fastest or cheapest sandbox. If one stalls, the
-            next one takes over.
-          </p>
-        </div>
-      </section>
+        <HarborScene scene="bay" active={isSubmittedRunActive || submitting} />
+        <div className="core-wrap core-hero-inner">
+          <div className="core-hero-text" data-scene-text="">
+            <h1 className="core-h1">
+              <span>Every sandbox,</span>
+              <span>one harbor</span>
+            </h1>
+            <p>
+              Send a command. Kubik docks it at the fastest or cheapest sandbox,
+              and moves it on if one stalls.
+            </p>
+          </div>
 
-      <section aria-label="Run a command" className="core-wrap core-dock-wrap">
-        <div id="providers" className="core-dock">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pb-3">
-              <span className="text-[17px] font-semibold">Route by</span>
-              <div
-                className="core-segment"
-                role="group"
-                aria-label="Routing policy"
-              >
-                {POLICY_OPTIONS.map((strategy) => (
-                  <button
-                    key={strategy}
-                    type="button"
-                    aria-pressed={
-                      selectedTarget === "auto" && activePolicy === strategy
-                    }
-                    onClick={() => {
-                      setPolicyOverride(strategy);
-                      setSelectedTarget("auto");
-                      setSubmittedRunId(null);
-                      setRunError(null);
-                    }}
-                  >
-                    {strategy === "failover_chain"
-                      ? "Failover"
-                      : formatPolicyLabel(strategy)}
-                  </button>
-                ))}
-              </div>
-            </div>
-
+          <section aria-label="Run a command" className="core-dock">
             <form
               onSubmit={(event) => {
                 void handleExecuteRun(event);
@@ -555,6 +530,34 @@ const result = await kubik.run({
               </button>
             </form>
 
+            <div className="mt-2 -ml-2.5">
+              <div
+                className="core-segment"
+                role="group"
+                aria-label="Routing policy"
+              >
+                {POLICY_OPTIONS.map((strategy) => (
+                  <button
+                    key={strategy}
+                    type="button"
+                    aria-pressed={
+                      selectedTarget === "auto" && activePolicy === strategy
+                    }
+                    onClick={() => {
+                      setPolicyOverride(strategy);
+                      setSelectedTarget("auto");
+                      setSubmittedRunId(null);
+                      setRunError(null);
+                    }}
+                  >
+                    {strategy === "failover_chain"
+                      ? "Failover"
+                      : formatPolicyLabel(strategy)}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {runError && (
               <div className="mt-3">
                 <Alert id={runErrorId} variant="destructive">
@@ -575,7 +578,7 @@ const result = await kubik.run({
               </div>
             )}
 
-            <div className="mt-3 flex min-h-9 items-center gap-3 text-[15px] font-medium tabular-nums">
+            <div className="mt-1 flex min-h-9 items-center gap-3 text-[16px] tabular-nums">
               <div
                 role="status"
                 aria-live="polite"
@@ -664,7 +667,7 @@ const result = await kubik.run({
                     id={optionsPanelId}
                     role="status"
                     aria-busy="true"
-                    className="mt-3 flex flex-col gap-3 rounded-[8px] bg-[var(--core-paper)] p-4"
+                    className="mt-3 flex flex-col gap-3 rounded-[4px] bg-[var(--core-paper)] p-4"
                   >
                     <span className="sr-only">Loading run options…</span>
                     <Skeleton className="h-[156px] w-full" />
@@ -817,51 +820,75 @@ const result = await kubik.run({
                 className="mt-3"
               />
             )}
-          </div>
+          </section>
+        </div>
+      </section>
 
-          {providers === undefined ? (
-            <div role="status" aria-busy="true" aria-label="Providers loading">
-              <Skeleton className="h-[336px] w-full" />
-            </div>
-          ) : providers.length === 0 ? (
-            <EmptyState
-              title="No Providers are set up on this deployment"
-              description="Add your own Provider keys (BYOK) to run commands."
-              actionLabel="Provider keys (BYOK)"
-              onAction={onOpenByok}
-            />
-          ) : (
-            <FleetBoard
-              providers={providers}
-              candidateIds={
-                selectedTarget === "auto"
-                  ? (routePreview?.candidates.map(
-                      (candidate) => candidate.providerId,
-                    ) ?? [])
-                  : providers
-                      .filter(
-                        (provider) =>
-                          provider.status !== "unconfigured" ||
-                          isByokTarget(provider.providerId, byokProviders),
-                      )
-                      .map((provider) => provider.providerId)
-              }
-              activeId={mapActiveId}
-              pinnedId={selectedTarget === "auto" ? null : selectedTarget}
-              showOrder={activePolicy === "failover_chain"}
-              byokProviders={byokProviders}
-              budgetTripped={Boolean(budgetStatus?.tripped)}
-              onPin={(providerId) => {
-                setSelectedTarget(providerId ?? "auto");
-                setSubmittedRunId(null);
-                setRunError(null);
-              }}
-              onAddKey={onOpenByok}
-            />
-          )}
+      <section
+        id="providers"
+        aria-label="Provider fleet"
+        className="core-wrap py-20 lg:py-32"
+      >
+        <div className="grid grid-cols-1 gap-10 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-20">
+          <div className="lg:sticky lg:top-28 lg:self-start">
+            <h2 className="core-section-h2">
+              {providers && providers.length > 1
+                ? `${formatCount(providers.length)} Providers on one waterfront`
+                : "Every Provider on one waterfront"}
+            </h2>
+            <p className="mt-5 max-w-[42ch] text-[18px] text-[var(--core-mute)]">
+              See how fast each one boots and what it costs. The list follows
+              your Routing Policy. Pick a Provider to pin the next Run to it.
+            </p>
+          </div>
+          <div className="min-w-0">
+            {providers === undefined ? (
+              <div
+                role="status"
+                aria-busy="true"
+                aria-label="Providers loading"
+              >
+                <Skeleton className="h-[620px] w-full" />
+              </div>
+            ) : providers.length === 0 ? (
+              <EmptyState
+                title="No Providers are set up on this deployment"
+                description="Add your own Provider keys (BYOK) to run commands."
+                actionLabel="Provider keys (BYOK)"
+                onAction={onOpenByok}
+              />
+            ) : (
+              <FleetBoard
+                providers={providers}
+                candidateIds={
+                  selectedTarget === "auto"
+                    ? (routePreview?.candidates.map(
+                        (candidate) => candidate.providerId,
+                      ) ?? [])
+                    : providers
+                        .filter(
+                          (provider) =>
+                            provider.status !== "unconfigured" ||
+                            isByokTarget(provider.providerId, byokProviders),
+                        )
+                        .map((provider) => provider.providerId)
+                }
+                activeId={mapActiveId}
+                pinnedId={selectedTarget === "auto" ? null : selectedTarget}
+                byokProviders={byokProviders}
+                budgetTripped={Boolean(budgetStatus?.tripped)}
+                onPin={(providerId) => {
+                  setSelectedTarget(providerId ?? "auto");
+                  setSubmittedRunId(null);
+                  setRunError(null);
+                }}
+                onAddKey={onOpenByok}
+              />
+            )}
+          </div>
         </div>
 
-        <dl className="grid grid-cols-2 gap-x-6 gap-y-5 px-1 pt-10 tabular-nums sm:grid-cols-4">
+        <dl className="grid grid-cols-2 gap-x-6 gap-y-5 pt-14 tabular-nums sm:grid-cols-4">
           {[
             {
               label: "Active leases",
@@ -884,11 +911,9 @@ const result = await kubik.run({
                   : formatUsd(budgetStatus.capUsd, 2)),
             },
           ].map((stat) => (
-            <div key={stat.label} className="flex flex-col-reverse">
-              <dt className="mt-1.5 text-[14px] text-[var(--core-mute)]">
-                {stat.label}
-              </dt>
-              <dd className="text-[34px] leading-none font-medium tracking-[-0.03em]">
+            <div key={stat.label} className="flex flex-col-reverse justify-end">
+              <dt className="mt-1.5 text-[16px]">{stat.label}</dt>
+              <dd className="font-display text-[42px] leading-none tracking-[-0.02em]">
                 {stat.value ?? (
                   <Skeleton className="my-1 h-6 w-20 bg-current/15" />
                 )}
@@ -898,111 +923,68 @@ const result = await kubik.run({
         </dl>
       </section>
 
-      <section aria-label="Failover" className="pt-20 lg:pt-32">
-        <div className="core-wrap grid grid-cols-1 gap-10 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] lg:items-center lg:gap-16">
-          <div className="core-art aspect-[5/4] lg:aspect-[6/5]">
-            <DitherScene scene="relay" focus={[0.45, 0.6]} />
-          </div>
-          <Reveal className="flex flex-col gap-10">
-            <div className="flex flex-col items-start gap-5">
-              <h2 className="core-section-h2">
-                When a sandbox stalls, the next one takes the Run
-              </h2>
-              <p className="max-w-[56ch] text-[17px] text-[var(--core-mute)]">
-                Failover starts if a Provider errors or takes too long to boot.
-                Two infrastructure failures in a row put it into Cooldown for 60
-                seconds, and routing skips it. If your command exits with an
-                error, it is not run again.
-              </p>
-              <a className="core-cta" {...linkTo("routing")}>
-                Set your Failover chain
+      <section id="race" aria-label="Race Playground" className="hour-dusk">
+        <div className="core-sea py-18 lg:py-28">
+          <div className="core-wrap relative flex flex-col gap-10">
+            <div className="flex flex-col justify-between gap-5 lg:flex-row lg:items-end">
+              <div className="flex flex-col gap-4">
+                <h2 className="core-section-h2">Race them on one command</h2>
+                <p className="max-w-[46ch] text-[18px]">
+                  Two to four Providers start together, and the one furthest
+                  right is the fastest. The solid wake shows when your command
+                  was running.
+                </p>
+              </div>
+              <a className="core-cta shrink-0 self-start" {...linkTo("race")}>
+                Open Race Playground
               </a>
             </div>
-            {routingPolicy === undefined ? (
-              <Skeleton className="h-[230px] w-full" />
+
+            {latestRaces === undefined ||
+            (latestRace && latestRaceDetail === undefined) ? (
+              <Skeleton className="h-[432px] w-full" />
+            ) : latestRaceDetail && latestRaceDetail.lanes.length > 0 ? (
+              <div className="flex min-w-0 flex-col gap-4">
+                <p className="flex min-w-0 flex-wrap gap-x-3 text-[15px]">
+                  <span className="font-semibold">Latest race</span>
+                  <code className="min-w-0 truncate font-mono text-[14px] text-[var(--core-mute)]">
+                    $ {latestRaceDetail.race.command}
+                  </code>
+                </p>
+                <RaceTracks
+                  runs={latestRaceDetail.lanes.map((lane) => lane.run)}
+                  fastestRunId={
+                    latestRaceDetail.status === "completed"
+                      ? latestRaceDetail.fastestRunId
+                      : null
+                  }
+                  cheapestRunId={
+                    latestRaceDetail.status === "completed"
+                      ? latestRaceDetail.cheapestRunId
+                      : null
+                  }
+                />
+              </div>
             ) : (
-              <ChainLine
-                chain={chainPreview}
-                notes={chainPreview.map((_, index) =>
-                  index === 0
-                    ? `Gets every Run first, with ${formatSeconds(routingPolicy.quickFallbackMs, { trimZero: true })} to boot`
-                    : index === 1
-                      ? "Takes over if the first one stalls"
-                      : `Position ${index + 1}`,
-                )}
-              />
+              <p className="text-[16px] text-[var(--core-mute)]">
+                No races recorded yet. Launch one and its lanes show up here.
+              </p>
             )}
-          </Reveal>
-        </div>
-      </section>
-
-      <section
-        id="race"
-        aria-label="Race Playground"
-        className="py-20 lg:py-32"
-      >
-        <Reveal className="core-wrap flex flex-col gap-10">
-          <div className="flex flex-col justify-between gap-5 lg:flex-row lg:items-end">
-            <div className="flex flex-col gap-4">
-              <h2 className="core-section-h2">
-                Race 2 to 4 Providers on one command
-              </h2>
-              <p className="max-w-[60ch] text-[17px] text-[var(--core-mute)]">
-                Compare boot time, run time and cost, then promote the winner
-                into your Routing Policy.
-              </p>
-            </div>
-            <a className="core-cta shrink-0 self-start" {...linkTo("race")}>
-              Open Race Playground
-            </a>
           </div>
-
-          {latestRaces === undefined ||
-          (latestRace && latestRaceDetail === undefined) ? (
-            <Skeleton className="h-[320px] w-full" />
-          ) : latestRaceDetail && latestRaceDetail.lanes.length > 0 ? (
-            <div className="flex min-w-0 flex-col gap-4">
-              <p className="flex min-w-0 flex-wrap gap-x-3 text-[15px]">
-                <span className="font-semibold">Latest race</span>
-                <code className="min-w-0 truncate font-mono text-[14px] text-[var(--core-mute)]">
-                  $ {latestRaceDetail.race.command}
-                </code>
-              </p>
-              <RaceTracks
-                runs={latestRaceDetail.lanes.map((lane) => lane.run)}
-                fastestRunId={
-                  latestRaceDetail.status === "completed"
-                    ? latestRaceDetail.fastestRunId
-                    : null
-                }
-                cheapestRunId={
-                  latestRaceDetail.status === "completed"
-                    ? latestRaceDetail.cheapestRunId
-                    : null
-                }
-              />
-            </div>
-          ) : (
-            <p className="text-[16px] text-[var(--core-mute)]">
-              No races recorded yet. Launch one and its lanes show up here.
-            </p>
-          )}
-        </Reveal>
+        </div>
       </section>
 
       <section
         id="sdk"
         aria-label="Connected TypeScript SDK and HTTP API"
-        className="pb-20 lg:pb-32"
+        className="hour-dusk bg-[var(--core-paper)] py-20 text-[var(--core-fg)] lg:py-32"
       >
         <Reveal className="core-wrap grid grid-cols-1 gap-10 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] lg:gap-16">
           <div className="flex min-w-0 flex-col items-start gap-5">
-            <h2 className="core-section-h2">
-              Send Runs from your agents with the TypeScript SDK
-            </h2>
-            <p className="max-w-[56ch] text-[17px] text-[var(--core-mute)]">
-              Create an API key. Runs follow your Routing Policy and show up in
-              Mission Control.
+            <h2 className="core-section-h2">Send Runs from your agents</h2>
+            <p className="max-w-[46ch] text-[18px] text-[var(--core-mute)]">
+              Create an API key and call the TypeScript SDK. Every Run follows
+              your Routing Policy and lands in Mission Control.
             </p>
             <ul className="w-full divide-y divide-[var(--core-line)]">
               {HTTP_ENDPOINTS.map((endpoint) => (
@@ -1067,6 +1049,43 @@ const result = await kubik.run({
             </pre>
           </div>
         </Reveal>
+      </section>
+      <section aria-label="Failover" className="core-lighthouse dark">
+        <HarborScene scene="lighthouse" />
+        <div className="core-wrap relative py-14 lg:py-20">
+          <div
+            className="flex flex-col items-start gap-6 lg:max-w-[470px]"
+            data-scene-text=""
+          >
+            <h2 className="core-section-h2 lg:text-[clamp(34px,3.8vw,58px)]">
+              If one goes dark, the light turns to the next
+            </h2>
+            <p className="max-w-[44ch] text-[18px] text-[var(--core-mute)]">
+              Two infrastructure failures in a row put a Provider into Cooldown
+              for 60 seconds, and routing skips it. If your own command exits
+              with an error, it is not run again.
+            </p>
+            <div className="w-full">
+              {routingPolicy === undefined ? (
+                <Skeleton className="h-[230px] w-full" />
+              ) : (
+                <ChainLine
+                  chain={chainPreview}
+                  notes={chainPreview.map((_, index) =>
+                    index === 0
+                      ? `Gets every Run first, with ${formatSeconds(routingPolicy.quickFallbackMs, { trimZero: true })} to boot`
+                      : index === 1
+                        ? "Takes over if the first one stalls"
+                        : "Takes over if both stall",
+                  )}
+                />
+              )}
+            </div>
+            <a className="core-cta" {...linkTo("routing")}>
+              Set your Failover chain
+            </a>
+          </div>
+        </div>
       </section>
     </main>
   );

@@ -111,8 +111,7 @@ export default function App() {
     }
   }, [activeView]);
 
-  function handleToggleTheme() {
-    const next: KubikTheme = theme === "dark" ? "light" : "dark";
+  function handleSelectTheme(next: KubikTheme) {
     applyTheme(next);
     setTheme(next);
   }
@@ -175,7 +174,7 @@ export default function App() {
 
           <TopNav
             theme={theme}
-            onToggleTheme={handleToggleTheme}
+            onSelectTheme={handleSelectTheme}
             activeView={activeView}
             onNavigate={handleNavigate}
             onPrefetchView={prefetchView}

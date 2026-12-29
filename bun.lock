@@ -14,7 +14,8 @@
         "@convex-dev/sharded-counter": "0.2.4",
         "@daytonaio/sdk": "^0.241.0",
         "@fontsource-variable/geist-mono": "6.0.1",
-        "@fontsource-variable/host-grotesk": "6.0.0",
+        "@fontsource-variable/instrument-sans": "6.0.0",
+        "@fontsource/hedvig-letters-serif": "6.0.0",
         "@insforge/instabox-sdk": "^0.11.0",
         "@kubik-dev/sdk": "workspace:*",
         "@luxorai/sandbox": "^1.12.3",
@@ -390,7 +391,9 @@
 
     "@fontsource-variable/geist-mono": ["@fontsource-variable/geist-mono@6.0.1", "", {}, "sha512-Co7agl6kVwqt2vxr8w+FNJ00PeGAwctARJOR4zEVJfQwRxIl88ZZ65CmnUhDABkdnWKF3JLh1hLUYXQCiBc8JA=="],
 
-    "@fontsource-variable/host-grotesk": ["@fontsource-variable/host-grotesk@6.0.0", "", {}, "sha512-BIO11AJH0lXGrXncMfbYgnuOhUuu64aiYlIEyf7gTbxu7IUvg8guq1WSX+CtT53ytFTkL+JTeEEHWlKC5UdvgQ=="],
+    "@fontsource-variable/instrument-sans": ["@fontsource-variable/instrument-sans@6.0.0", "", {}, "sha512-UJWJYFz3JCywONO20dGkJZKIUUgQqQ0RmjMrI57pbz+YbujPUWU1bwyvLo+/mNy/e0Hi6H7qJwVdtkD0zrQn2A=="],
+
+    "@fontsource/hedvig-letters-serif": ["@fontsource/hedvig-letters-serif@6.0.0", "", {}, "sha512-txIQjbQRf58KqNeUZf7QGvhaEK/Xp0uY7/GEYpcldSblyCM1GQ3QNI23pXu8VnoHNggbrNoA5RCG5XsAgcDycw=="],
 
     "@grpc/grpc-js": ["@grpc/grpc-js@1.14.7", "", { "dependencies": { "@grpc/proto-loader": "^0.8.0", "@js-sdsl/ordered-map": "^4.4.2" } }, "sha512-W4W/fcBMGRVtG6dW2c7cw2mnpS3hvbBd+oQXjh2iYFTZDk1JJmcNqkM5KSaPubQpamlUUurrlb7G1s9NJeERmQ=="],
 

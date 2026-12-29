@@ -1,5 +1,5 @@
 import type { MouseEvent } from "react";
-import { DitherScene } from "@/components/DitherScene";
+import { HarborScene } from "@/components/HarborScene";
 import { KubikLogo } from "@/components/KubikLogo";
 import type { DocSlug } from "@/lib/docsRoutes";
 import {
@@ -30,7 +30,7 @@ const PROJECT_LINKS = [
   { href: "https://www.npmjs.com/package/@kubik-dev/sdk", label: "npm" },
 ] as const;
 
-/** Footer shared by every page: links in the sky, the desert of sandboxes below. */
+/** Footer shared by every page: links in the night sky, the bay asleep below. */
 export function AppFooter({
   activeView,
   onNavigate,
@@ -48,10 +48,10 @@ export function AppFooter({
 
   return (
     <footer
-      className="core-footer"
+      className="core-footer dark"
       data-size={activeView === "landing" ? "full" : undefined}
     >
-      <div className="core-wrap grid grid-cols-2 gap-x-6 gap-y-9 pt-14 md:grid-cols-[minmax(0,1fr)_auto_auto_auto] md:gap-x-16 lg:gap-x-24">
+      <div className="core-wrap grid grid-cols-2 gap-x-6 gap-y-9 pt-16 lg:pt-22 md:grid-cols-[minmax(0,1fr)_auto_auto_auto] md:gap-x-16 lg:gap-x-24">
         <div className="col-span-2 md:col-span-1">
           <a
             href="/"
@@ -61,7 +61,7 @@ export function AppFooter({
             <KubikLogo />
             <span translate="no">Kubik</span>
           </a>
-          <p className="mt-3 max-w-[30ch] text-[16px] leading-snug text-[var(--scene-soft)]">
+          <p className="mt-3 max-w-[30ch] text-[16px] leading-snug">
             One command, any sandbox. Route code by speed, cost or failover.
           </p>
         </div>
@@ -126,7 +126,7 @@ export function AppFooter({
         </nav>
       </div>
       <div className="core-footer-art">
-        <DitherScene scene="horizon" focus={[0.5, 0.75]} className="is-faded" />
+        <HarborScene scene="anchorage" />
       </div>
     </footer>
   );

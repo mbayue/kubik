@@ -26,13 +26,13 @@ Kubik is a multi-provider sandbox router and operational console built on [Conve
 
 ### Five-route web console
 
-| Route      | View              | Purpose                                                                                                                              |
-| ---------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `/`        | Landing Workbench | Hero command prompt, live reactive Route Preview, collapsible stream output with Run Explanation, and live halftone or ASCII artwork |
-| `/console` | Mission Control   | Provider fleet grid, `$0` pre-call fault toggles, Routing Policy bar, live Runs/Sessions inspector, and Run Explanations             |
-| `/race`    | Race Playground   | Parallel 2-to-4 provider command races with boot-vs-command timing bars and 1-click policy promotion                                 |
-| `/routing` | Routing & SDK     | Live candidate ranking readout, `kbk_` API key manager, operator CLI snippet, and `@kubik-dev/sdk` quickstarts                       |
-| `/docs/*`  | Developer Docs    | Searchable 8-guide reference covering Quickstart, Routing, Providers & BYOK, Sessions, `/v1/*` API, SDK, MCP, and Security           |
+| Route      | View              | Purpose                                                                                                                          |
+| ---------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `/`        | Landing Workbench | Hero command prompt, live reactive Route Preview, collapsible stream output with Run Explanation, and a live dotted harbor scene |
+| `/console` | Mission Control   | Provider fleet grid, `$0` pre-call fault toggles, Routing Policy bar, live Runs/Sessions inspector, and Run Explanations         |
+| `/race`    | Race Playground   | Parallel 2-to-4 provider command races with boot-vs-command timing bars and 1-click policy promotion                             |
+| `/routing` | Routing & SDK     | Live candidate ranking readout, `kbk_` API key manager, operator CLI snippet, and `@kubik-dev/sdk` quickstarts                   |
+| `/docs/*`  | Developer Docs    | Searchable 8-guide reference covering Quickstart, Routing, Providers & BYOK, Sessions, `/v1/*` API, SDK, MCP, and Security       |
 
 ### Core platform guarantees
 
@@ -335,7 +335,7 @@ bun run selfhost:bootstrap
 
 ## Deployment
 
-Production builds and strict security headers (`Content-Security-Policy` with self-hosted `Host Grotesk Variable` and `Geist Mono Variable`, `Strict-Transport-Security`, `frame-ancestors https://app.merryshipmas.com` (embedding allowed only for the Merry Shipmas preview), `app.merryshipmas.com` in `script-src`/`connect-src` for the Merry Shipmas user counter (`u.js` sends a random visitor id stored under `ms_uid_v1` in localStorage/sessionStorage/memory, project slug `kubik`, channel `web`, `tester_tag` from the URL and `role` from `data-role` when set, by `sendBeacon` or a credentialed `fetch`; the server also sees IP, User-Agent and Origin; it reads only its own key, accepted risk in ADR 0006), `X-Content-Type-Options: nosniff`, immutable `/assets/*` cache, and SPA rewrites) are configured in [`vercel.json`](vercel.json) and [`.vercelignore`](.vercelignore).
+Production builds and strict security headers (`Content-Security-Policy` with self-hosted `Hedvig Letters Serif`, `Instrument Sans Variable` and `Geist Mono Variable`, `Strict-Transport-Security`, `frame-ancestors https://app.merryshipmas.com` (embedding allowed only for the Merry Shipmas preview), `app.merryshipmas.com` in `script-src`/`connect-src` for the Merry Shipmas user counter (`u.js` sends a random visitor id stored under `ms_uid_v1` in localStorage/sessionStorage/memory, project slug `kubik`, channel `web`, `tester_tag` from the URL and `role` from `data-role` when set, by `sendBeacon` or a credentialed `fetch`; the server also sees IP, User-Agent and Origin; it reads only its own key, accepted risk in ADR 0006), `X-Content-Type-Options: nosniff`, immutable `/assets/*` cache, and SPA rewrites) are configured in [`vercel.json`](vercel.json) and [`.vercelignore`](.vercelignore).
 
 ```bash
 # 1. Deploy Convex functions, seed Providers, and sync production env vars

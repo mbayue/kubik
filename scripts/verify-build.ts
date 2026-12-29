@@ -53,7 +53,8 @@ if (!fs.existsSync(indexHtmlPath)) {
 const indexHtml = fs.readFileSync(indexHtmlPath, "utf8");
 const linkTags = indexHtml.match(/<link\b[^>]*>/gi) ?? [];
 for (const fontPrefix of [
-  "host-grotesk-latin-wght-normal-",
+  "instrument-sans-latin-wght-normal-",
+  "hedvig-letters-serif-latin-400-normal-",
   "geist-mono-latin-wght-normal-",
 ]) {
   const hrefPattern = new RegExp(

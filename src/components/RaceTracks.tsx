@@ -1,10 +1,11 @@
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { Doc } from "../../convex/_generated/dataModel";
-import { LineTile } from "@/components/LineTile";
-import { Badge } from "@/components/ui/badge";
+import { ProviderFlag } from "@/components/ProviderFlag";
+import { Waves } from "@/components/Waves";
 import { formatMs } from "@/lib/numberFormat";
-import { buildTimeTicks } from "@/lib/raceScale";
+import { fastestTotalMs, laneProgress, wakeShare } from "@/lib/raceLanes";
 import { formatRunProviderLabel } from "@/lib/routingLabels";
-import { formatUsd, runStatusColor } from "@/lib/runDisplay";
+import { formatUsd } from "@/lib/runDisplay";
 
 export interface RaceTrackRun {
   _id: string;
@@ -23,137 +24,104 @@ export interface RaceTracksProps {
   cheapestRunId: string | null;
 }
 
-/** Every lane of a Race on one shared time axis: hatched while booting, solid while the command runs. */
+function Boat() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 74 78" className="race-lane-boat">
+      <path d="M35 4v52H9z" fill="#fcf4e2" />
+      <path d="M40 11v45h22z" fill="#fcf4e2" opacity=".85" />
+      <path d="M4 60h66l-9 13H14z" fill="#0b1540" />
+      <path d="M36.500 0v60" stroke="#0b1540" strokeWidth="2" />
+      <path d="M37 0h12l-3 4 3 4H37z" fill="#ff5a3d" />
+    </svg>
+  );
+}
+
+/**
+ * Every lane of a Race as a boat on the same distance of water, so the fastest
+ * one is furthest right. Dotted water is boot time, the solid wake is the
+ * command. Meant for a `.core-sea` ground.
+ */
 export function RaceTracks({
   runs,
   fastestRunId,
   cheapestRunId,
 }: RaceTracksProps) {
-  const maxMs = Math.max(1, ...runs.map((run) => run.bootMs + run.execMs));
-  const ticks = buildTimeTicks(maxMs);
+  const listRef = useRef<HTMLUListElement | null>(null);
+  const [started, setStarted] = useState(false);
+  const fastestMs = fastestTotalMs(runs);
+
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry?.isIntersecting) return;
+        setStarted(true);
+        observer.disconnect();
+      },
+      { threshold: 0.3 },
+    );
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, []);
 
   return (
-    <div className="flex flex-col">
-      <ul className="flex flex-col gap-4 md:gap-0">
+    <div className="relative">
+      <Waves />
+      <ul ref={listRef} className="race-lanes">
         {runs.map((run) => {
           const providerId = run.selectedProvider ?? run.pinnedProvider;
           const name = formatRunProviderLabel(providerId);
           const totalMs = run.bootMs + run.execMs;
-          const succeeded = run.status === "succeeded";
+          const progress = started ? laneProgress(run, fastestMs) : 0;
+          const awards = [
+            run._id === fastestRunId && "Fastest",
+            run._id === cheapestRunId && "Cheapest",
+          ].filter(Boolean);
           return (
-            <li
-              key={run._id}
-              className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 md:grid-cols-[11rem_minmax(0,1fr)_13rem]"
-            >
-              <div className="flex min-w-0 items-center gap-2.5 md:h-16">
-                <LineTile providerId={providerId} />
-                <span className="min-w-0">
-                  <span className="block truncate text-[16px] leading-tight font-semibold">
-                    {name}
+            <li key={run._id} className="race-lane">
+              <span className="race-lane-name">
+                <ProviderFlag providerId={providerId} size="sm" />
+                {name}
+                {awards.length > 0 && (
+                  <span className="font-sans text-[15px] font-semibold tracking-normal">
+                    {awards.join(", ")}
                   </span>
-                  {!succeeded && (
-                    <span
-                      className="block text-[13px] leading-tight font-semibold capitalize"
-                      style={{ color: runStatusColor(run.status) }}
-                    >
-                      {run.status.replace("_", " ")}
-                    </span>
-                  )}
-                </span>
-                {run._id === fastestRunId && (
-                  <Badge variant="secondary" className="md:hidden">
-                    Fastest
-                  </Badge>
                 )}
-                {run._id === cheapestRunId && (
-                  <Badge variant="outline" className="md:hidden">
-                    Cheapest
-                  </Badge>
-                )}
-              </div>
-
-              <div className="relative order-3 col-span-2 h-7 md:order-none md:col-span-1 md:h-16">
-                {ticks.map((tick) => (
-                  <span
-                    key={tick}
-                    aria-hidden="true"
-                    className="absolute inset-y-0 hidden w-px bg-[var(--core-line)] md:block"
-                    style={{ left: `${(tick / maxMs) * 100}%` }}
-                  />
-                ))}
+              </span>
+              <div
+                role="img"
+                aria-label={`${name} timing: Boot ${formatMs(run.bootMs)}, Exec ${formatMs(run.execMs)}, Total ${formatMs(totalMs)}`}
+                className="race-lane-course"
+              >
+                <div className="race-lane-rope" />
                 <div
-                  role="img"
-                  aria-label={`${name} timing: Boot ${formatMs(run.bootMs)}, Exec ${formatMs(run.execMs)}, Total ${formatMs(totalMs)}`}
-                  className="absolute inset-y-0 left-0 flex w-full items-center"
+                  className="race-lane-sail"
+                  style={
+                    {
+                      "--at": progress,
+                      "--exec": wakeShare(run, progress),
+                    } as CSSProperties
+                  }
                 >
-                  <div
-                    className="time-boot h-7 rounded-l-[4px] transition-[width] duration-300"
-                    style={{ width: `${(run.bootMs / maxMs) * 100}%` }}
-                  />
-                  <div
-                    className="time-exec h-7 rounded-r-[4px] transition-[width] duration-300"
-                    style={{ width: `${(run.execMs / maxMs) * 100}%` }}
-                  />
+                  <div className="race-lane-wake" />
+                  <Boat />
                 </div>
               </div>
-
-              <div className="flex items-center gap-3 text-right tabular-nums md:text-left">
-                <span>
-                  <span className="block text-[17px] leading-tight font-semibold">
-                    {totalMs > 0 ? formatMs(totalMs) : "Waiting"}
-                  </span>
-                  <span className="text-[13px] text-[var(--core-mute)]">
-                    {formatUsd(run.costUsd)}
-                  </span>
-                </span>
-                <span className="hidden flex-col items-start gap-1 md:flex">
-                  {run._id === fastestRunId && (
-                    <Badge variant="secondary">Fastest</Badge>
-                  )}
-                  {run._id === cheapestRunId && (
-                    <Badge variant="outline">Cheapest</Badge>
-                  )}
-                </span>
-              </div>
+              <span className="race-lane-time">
+                <b>
+                  {run.status === "succeeded"
+                    ? formatMs(totalMs)
+                    : run.status
+                        .replace("_", " ")
+                        .replace(/^./, (c) => c.toUpperCase())}
+                </b>
+                {formatUsd(run.costUsd)}
+              </span>
             </li>
           );
         })}
       </ul>
-
-      <div
-        aria-hidden="true"
-        className="hidden gap-x-4 text-[13px] text-[var(--core-mute)] tabular-nums md:grid md:grid-cols-[11rem_minmax(0,1fr)_13rem]"
-      >
-        <span />
-        <div className="relative h-6 border-t-2 border-[var(--core-fg)]">
-          {ticks.map((tick) => (
-            <span
-              key={tick}
-              className="absolute top-1 -translate-x-1/2 whitespace-nowrap first:translate-x-0"
-              style={{ left: `${(tick / maxMs) * 100}%` }}
-            >
-              {formatMs(tick)}
-            </span>
-          ))}
-        </div>
-      </div>
-
-      <p className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-1 text-[13px] text-[var(--core-mute)]">
-        <span className="inline-flex items-center gap-2">
-          <span
-            aria-hidden="true"
-            className="time-boot h-3 w-6 rounded-[2px]"
-          />
-          Boot
-        </span>
-        <span className="inline-flex items-center gap-2">
-          <span
-            aria-hidden="true"
-            className="time-exec h-3 w-6 rounded-[2px]"
-          />
-          Command
-        </span>
-      </p>
     </div>
   );
 }

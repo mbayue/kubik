@@ -236,10 +236,14 @@ describe("repoGuardrails", () => {
       /<meta\b[^>]*\bname="theme-color"[^>]*>/i,
     )?.[0];
     expect(themeColorMeta).toBeDefined();
-    expect(themeColorMeta).toMatch(/\bcontent="#1b35d1"/i);
+    expect(themeColorMeta).toMatch(/\bcontent="#fcf4e2"/i);
     const themeInit = readRepoFile("public/theme-init.js");
-    expect(themeInit).toContain("#06080d");
-    expect(themeInit).toContain("#1b35d1");
+    const themeModule = readRepoFile("src/lib/theme.ts");
+    for (const color of ["#fcf4e2", "#ffdcc0", "#0b1540"]) {
+      expect(themeInit).toContain(color);
+      expect(themeModule).toContain(color);
+      expect(html).toContain(color);
+    }
     expect(fs.existsSync(path.join(REPO_ROOT, "public/robots.txt"))).toBe(true);
     expect(readRepoFile("public/robots.txt")).toContain("User-agent:");
 

@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { ChevronDownIcon } from "lucide-react";
 import type { Doc } from "../../convex/_generated/dataModel";
 import { EmptyState, ProviderFleetSkeleton } from "@/components/AsyncStates";
-import { LineTile } from "@/components/LineTile";
+import { ProviderFlag } from "@/components/ProviderFlag";
 import { getRovingIndex } from "@/lib/keyboard";
 import { formatHourlyUsd, formatMs } from "@/lib/numberFormat";
 import {
@@ -100,7 +100,7 @@ function FaultModeGroup({
             }}
             type="button"
             role="radio"
-            className="core-chip-btn bg-[var(--core-surface)] whitespace-nowrap"
+            className="core-chip-btn bg-[var(--core-paper)] whitespace-nowrap"
             data-size="sm"
             data-tone={option.mode === "none" ? undefined : "danger"}
             aria-checked={active}
@@ -247,9 +247,9 @@ export function ProviderFleetStrip({
                 onClick={() => {
                   setOpenId(open ? null : id);
                 }}
-                className="grid min-h-12 w-full cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-2.5 rounded-[6px] px-2 py-1.5 text-left transition-colors hover:bg-[var(--core-paper)]"
+                className="grid min-h-12 w-full cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-2.5 rounded-[4px] px-2 py-1.5 text-left transition-colors hover:bg-[var(--core-selected)]"
               >
-                <LineTile providerId={id} muted={unconfigured} />
+                <ProviderFlag providerId={id} muted={unconfigured} />
                 <span className="min-w-0">
                   <span
                     className={`block truncate text-[15px] leading-tight font-semibold ${
@@ -300,7 +300,7 @@ export function ProviderFleetStrip({
               <div
                 id={detailsId}
                 hidden={!open}
-                className="mb-2 rounded-[6px] bg-[var(--core-paper)] p-3 text-[14px]"
+                className="mb-2 rounded-[4px] bg-[var(--core-paper)] p-3 text-[14px]"
               >
                 <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 tabular-nums">
                   <dt className="text-[var(--core-mute)]">Active leases</dt>

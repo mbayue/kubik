@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ARCHIL_SANDBOX_REGIONS } from "@kubik-dev/sdk/byok";
 import { ShieldCheckIcon, XIcon } from "lucide-react";
-import { LineTile } from "@/components/LineTile";
+import { ProviderFlag } from "@/components/ProviderFlag";
 import { Input } from "@/components/ui/input";
 import {
   getActiveByokProviders,
@@ -29,7 +29,7 @@ function ProviderHeading({
 }) {
   return (
     <h3 className="mb-1 flex items-center gap-2.5 text-[17px] font-semibold">
-      <LineTile providerId={providerId} muted={!active} />
+      <ProviderFlag providerId={providerId} muted={!active} />
       {formatProviderName(providerId)}
       {active && (
         <span className="ml-auto text-[14px] font-semibold text-[var(--status-ok)]">
@@ -327,7 +327,7 @@ function ByokDrawerPanel({
       <div
         aria-hidden="true"
         onClick={() => requestClose("button")}
-        className="fixed inset-0 bg-black/45 backdrop-blur-xs dark:bg-black/65"
+        className="fixed inset-0 bg-[color-mix(in_srgb,var(--sea)_55%,transparent)] dark:bg-black/65"
       />
 
       <div
@@ -336,13 +336,13 @@ function ByokDrawerPanel({
         tabIndex={-1}
         aria-modal="true"
         aria-labelledby="byok-drawer-title"
-        className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-[var(--core-line)] bg-[var(--core-surface)] text-[var(--core-fg)] shadow-xl outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ring)]"
+        className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-[var(--core-line)] bg-[var(--core-paper)] text-[var(--core-fg)] shadow-xl outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ring)]"
       >
         <div className="flex items-center justify-between gap-3 border-b border-[var(--core-line)] px-5 py-4">
           <div>
             <h2
               id="byok-drawer-title"
-              className="text-[28px] font-medium leading-none tracking-[-0.025em] text-[var(--core-fg)]"
+              className="font-display text-[30px] leading-tight tracking-[-0.02em] text-[var(--core-fg)]"
             >
               Provider keys (BYOK)
             </h2>
@@ -398,7 +398,7 @@ function ByokDrawerPanel({
           className="flex flex-1 flex-col justify-between overflow-y-auto overscroll-contain p-5"
         >
           <div className="flex flex-col gap-5">
-            <div className="flex items-start gap-2.5 rounded-[8px] bg-[var(--core-paper)] p-4 text-[14px] leading-snug text-[var(--core-fg)]">
+            <div className="flex items-start gap-2.5 rounded-[4px] bg-[var(--core-paper)] p-4 text-[14px] leading-snug text-[var(--core-fg)]">
               <ShieldCheckIcon
                 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--core-accent)]"
                 aria-hidden="true"
@@ -437,7 +437,7 @@ function ByokDrawerPanel({
                     updateField(setDaytonaApiKey, event.target.value);
                   }}
                   placeholder="dtn_…"
-                  className="min-h-11 bg-[var(--core-surface)] font-mono text-sm"
+                  className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
                 />
               </div>
 
@@ -467,7 +467,7 @@ function ByokDrawerPanel({
                       updateField(setBlaxelApiKey, event.target.value);
                     }}
                     placeholder="bl_…"
-                    className="min-h-11 bg-[var(--core-surface)] font-mono text-sm"
+                    className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
                   />
                 </div>
 
@@ -492,7 +492,7 @@ function ByokDrawerPanel({
                       updateField(setBlaxelWorkspace, event.target.value);
                     }}
                     placeholder="my-workspace…"
-                    className="min-h-11 bg-[var(--core-surface)] font-mono text-sm"
+                    className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
                   />
                 </div>
               </div>
@@ -533,7 +533,7 @@ function ByokDrawerPanel({
                     updateField(setInstaboxApiKey, event.target.value);
                   }}
                   placeholder="ibk_…"
-                  className="min-h-11 bg-[var(--core-surface)] font-mono text-sm"
+                  className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
                 />
               </div>
 
@@ -563,7 +563,7 @@ function ByokDrawerPanel({
                       updateField(setBoxdApiKey, event.target.value);
                     }}
                     placeholder="bxd_…"
-                    className="min-h-11 bg-[var(--core-surface)] font-mono text-sm"
+                    className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
                   />
                 </div>
 
@@ -588,7 +588,7 @@ function ByokDrawerPanel({
                       updateField(setBoxdRegion, event.target.value);
                     }}
                     placeholder="fra or nyc…"
-                    className="min-h-11 bg-[var(--core-surface)] font-mono text-sm"
+                    className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
                   />
                 </div>
               </div>
@@ -618,7 +618,7 @@ function ByokDrawerPanel({
                     updateField(setLuxorApiKey, event.target.value);
                   }}
                   placeholder="lx_…"
-                  className="min-h-11 bg-[var(--core-surface)] font-mono text-sm"
+                  className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
                 />
               </div>
 
@@ -688,7 +688,7 @@ function ByokDrawerPanel({
                             updateField(setValue, event.target.value)
                           }
                           placeholder={placeholder}
-                          className="min-h-11 bg-[var(--core-surface)] font-mono text-sm"
+                          className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
                         />
                       </div>
                     );
@@ -771,7 +771,7 @@ function ByokDrawerPanel({
                             updateField(setValue, event.target.value)
                           }
                           placeholder={placeholder}
-                          className="min-h-11 bg-[var(--core-surface)] font-mono text-sm"
+                          className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
                         />
                       </div>
                     );
@@ -813,7 +813,7 @@ function ByokDrawerPanel({
                     updateField(setSpritesToken, event.target.value);
                   }}
                   placeholder="Sprites API token…"
-                  className="min-h-11 bg-[var(--core-surface)] font-mono text-sm"
+                  className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
                 />
               </div>
 
@@ -842,7 +842,7 @@ function ByokDrawerPanel({
                     updateField(setBoatApiKey, event.target.value)
                   }
                   placeholder="boat.dev API key"
-                  className="min-h-11 bg-[var(--core-surface)] font-mono text-sm"
+                  className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
                 />
               </div>
 
@@ -872,7 +872,7 @@ function ByokDrawerPanel({
                       updateField(setArchilApiKey, event.target.value);
                     }}
                     placeholder="key-…"
-                    className="min-h-11 bg-[var(--core-surface)] font-mono text-sm"
+                    className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
                   />
                 </div>
 
@@ -893,7 +893,7 @@ function ByokDrawerPanel({
                     onChange={(event) => {
                       updateField(setArchilRegion, event.target.value);
                     }}
-                    className="min-h-11 w-full rounded-[6px] border-[1.5px] border-[var(--core-line-strong)] bg-[var(--core-surface)] px-2.5 font-mono text-sm text-[var(--core-fg)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                    className="min-h-11 w-full rounded-[4px] border-[1.5px] border-[var(--core-line-strong)] bg-[var(--core-paper)] px-2.5 font-mono text-sm text-[var(--core-fg)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
                   >
                     <option value="">Select a region</option>
                     {ARCHIL_SANDBOX_REGIONS.map((region) => (

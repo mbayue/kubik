@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { KeyRoundIcon, MenuIcon, MoonIcon, SunIcon, XIcon } from "lucide-react";
+import { KeyRoundIcon, MenuIcon, XIcon } from "lucide-react";
 import { KubikLogo } from "@/components/KubikLogo";
 import {
   WORKSPACE_NAV_ITEMS,
@@ -7,13 +7,13 @@ import {
   type AppView,
   type RouteView,
 } from "@/lib/navigation";
-import type { KubikTheme } from "@/lib/theme";
+import { THEMES, type KubikTheme } from "@/lib/theme";
 
 export type { AppView };
 
 interface TopNavProps {
   theme: KubikTheme;
-  onToggleTheme: () => void;
+  onSelectTheme: (theme: KubikTheme) => void;
   activeView: RouteView;
   onNavigate: (view: AppView) => void;
   onPrefetchView?: (view: AppView) => void;
@@ -25,7 +25,7 @@ interface TopNavProps {
 /** Header shown on every page. Below 768px the page links and Provider keys move into a menu. */
 export function TopNav({
   theme,
-  onToggleTheme,
+  onSelectTheme,
   activeView,
   onNavigate,
   onPrefetchView,
@@ -34,6 +34,8 @@ export function TopNav({
   onPrefetchByok,
 }: TopNavProps) {
   const isLanding = activeView === "landing";
+  const themeIndex = THEMES.findIndex((item) => item.id === theme);
+  const nextTheme = THEMES[(themeIndex + 1) % THEMES.length];
   const [menuOpen, setMenuOpen] = useState(false);
   const headerRef = useRef<HTMLElement | null>(null);
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -67,7 +69,7 @@ export function TopNav({
         Skip to content
       </a>
 
-      <div className="core-wrap flex min-h-16 items-center justify-between gap-3">
+      <div className="core-wrap flex min-h-17 items-center justify-between gap-3">
         <a
           href="/"
           aria-current={isLanding ? "page" : undefined}
@@ -85,7 +87,7 @@ export function TopNav({
 
         <nav
           aria-label="Primary"
-          className="mr-auto ml-6 hidden items-center gap-1 md:flex lg:ml-10"
+          className="mr-auto ml-4 hidden items-center md:flex lg:ml-6"
         >
           {WORKSPACE_NAV_ITEMS.map((item) => (
             <a
@@ -110,7 +112,7 @@ export function TopNav({
           ))}
         </nav>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
             onClick={onOpenByok}
@@ -128,31 +130,45 @@ export function TopNav({
             className="core-sign-btn core-from-md"
           >
             <KeyRoundIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span className="hidden lg:inline">
+            <span className="hidden xl:inline">
               {byokCount > 0 ? `Keys (${byokCount})` : "Keys"}
             </span>
           </button>
 
+          <div
+            role="group"
+            aria-label="Time of day"
+            className="core-from-wide flex"
+          >
+            {THEMES.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                aria-pressed={item.id === theme}
+                onClick={() => {
+                  onSelectTheme(item.id);
+                }}
+                className="core-hour"
+              >
+                <span
+                  aria-hidden="true"
+                  className="hour-disc"
+                  data-hour={item.id}
+                />
+                {item.label}
+              </button>
+            ))}
+          </div>
           <button
             type="button"
-            onClick={onToggleTheme}
-            aria-label={
-              theme === "dark"
-                ? "Switch to light theme"
-                : "Switch to dark theme"
-            }
-            title={
-              theme === "dark"
-                ? "Switch to light theme"
-                : "Switch to dark theme"
-            }
-            className="core-sign-btn px-0"
+            onClick={() => {
+              onSelectTheme(nextTheme.id);
+            }}
+            aria-label={`${THEMES[themeIndex].label}. Switch to ${nextTheme.label.toLowerCase()}`}
+            className="core-sign-btn core-below-wide"
           >
-            {theme === "dark" ? (
-              <SunIcon className="h-5 w-5 shrink-0" aria-hidden="true" />
-            ) : (
-              <MoonIcon className="h-5 w-5 shrink-0" aria-hidden="true" />
-            )}
+            <span aria-hidden="true" className="hour-disc" data-hour={theme} />
+            {THEMES[themeIndex].label}
           </button>
 
           <button
@@ -163,7 +179,7 @@ export function TopNav({
             onClick={() => {
               setMenuOpen((open) => !open);
             }}
-            className="core-sign-btn md:hidden"
+            className="core-sign-btn core-below-md"
           >
             {menuOpen ? (
               <XIcon className="h-5 w-5 shrink-0" aria-hidden="true" />

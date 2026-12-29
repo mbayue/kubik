@@ -1,44 +1,36 @@
 import type { Doc } from "../../convex/_generated/dataModel";
-import { LineTile } from "@/components/LineTile";
+import { ProviderFlag } from "@/components/ProviderFlag";
 import { formatProviderName } from "@/lib/routingLabels";
 
 type ProviderId = Doc<"providers">["providerId"];
 
-/** The Failover chain as one line of stops, first Provider at the top. */
+const PLACES = ["first", "second", "third", "fourth"];
+
+/** The Failover chain as a short list, first Provider at the top. */
 export function ChainLine({
   chain,
   notes,
 }: {
   chain: ReadonlyArray<ProviderId>;
-  /** Short text beside each stop, by position. */
+  /** Short text under each Provider, by position. */
   notes?: ReadonlyArray<string>;
 }) {
   return (
-    <ol aria-label="Failover chain order" className="flex flex-col">
+    <ol aria-label="Failover chain order" className="chain-list">
       {chain.map((providerId, index) => (
-        <li
-          key={providerId}
-          className="relative grid grid-cols-[36px_minmax(0,1fr)] gap-x-4 pb-7 last:pb-0"
-        >
-          {index < chain.length - 1 && (
-            <span
-              aria-hidden="true"
-              className="absolute top-4 bottom-0 left-[17px] w-0.5 chain-link"
-            />
-          )}
-          <span className="relative">
-            <LineTile providerId={providerId} size="lg" />
-          </span>
+        <li key={providerId}>
+          <ProviderFlag providerId={providerId} size="lg" />
           <span className="min-w-0">
-            <span className="block text-[20px] leading-tight font-semibold">
+            <span className="block font-display text-[24px] leading-tight tracking-[-0.02em]">
               {formatProviderName(providerId)}
             </span>
             {notes?.[index] && (
-              <span className="text-[15px] text-[var(--core-mute)]">
-                {notes[index]}
-              </span>
+              <span className="text-[15px]">{notes[index]}</span>
             )}
           </span>
+          <b className="self-start pt-1 text-[15px] font-semibold">
+            {PLACES[index] ?? index + 1}
+          </b>
         </li>
       ))}
     </ol>

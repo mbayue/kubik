@@ -17,7 +17,7 @@ import {
   RecentRacesSkeleton,
   SectionErrorBoundary,
 } from "@/components/AsyncStates";
-import { LineTile } from "@/components/LineTile";
+import { ProviderFlag } from "@/components/ProviderFlag";
 import { RaceTracks } from "@/components/RaceTracks";
 import { SandboxSizeSelect } from "@/components/SandboxSizeSelect";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -385,7 +385,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
       tabIndex={-1}
       className="core-wrap core-page-shell flex flex-col gap-6 pb-10"
     >
-      <PageBand scene="relay" focus={[0.5, 0.42]}>
+      <PageBand>
         <div>
           <h1 className="core-workspace-h1">Race Playground</h1>
           <p className="mt-2 max-w-[60ch] text-[17px] text-[var(--core-mute)]">
@@ -465,7 +465,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
           </div>
           {providers === undefined ? (
             <div role="status" aria-busy="true" aria-label="Providers loading">
-              <Skeleton className="h-11 w-full rounded-[5px] sm:h-9" />
+              <Skeleton className="h-11 w-full rounded-[4px] sm:h-9" />
             </div>
           ) : providers.length === 0 ? (
             <div className="text-[13px] text-[var(--core-mute)]">
@@ -526,7 +526,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                       handleToggleProvider(provider.providerId);
                     }}
                   >
-                    <LineTile
+                    <ProviderFlag
                       providerId={provider.providerId}
                       size="sm"
                       muted={!isSelected}
@@ -636,13 +636,13 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
             {recentStripScroll.canLeft && (
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-y-0 left-0 z-10 w-10 bg-gradient-to-r from-[var(--core-surface)] to-transparent"
+                className="pointer-events-none absolute inset-y-0 left-0 z-10 w-10 bg-gradient-to-r from-[var(--core-paper)] to-transparent"
               />
             )}
             {recentStripScroll.canRight && (
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-y-0 right-0 z-10 w-10 bg-gradient-to-l from-[var(--core-surface)] to-transparent"
+                className="pointer-events-none absolute inset-y-0 right-0 z-10 w-10 bg-gradient-to-l from-[var(--core-paper)] to-transparent"
               />
             )}
             <div
@@ -665,7 +665,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                       setManualRaceId(item.race._id);
                       setPromoteError(null);
                     }}
-                    className={`flex min-h-11 w-64 shrink-0 flex-col justify-between gap-1.5 cursor-pointer rounded-[6px] px-3.5 py-3 text-left transition-colors ${
+                    className={`flex min-h-11 w-64 shrink-0 flex-col justify-between gap-1.5 cursor-pointer rounded-[4px] px-3.5 py-3 text-left transition-colors ${
                       selected
                         ? "bg-[var(--core-selected)] shadow-[inset_0_0_0_2px_var(--signal)]"
                         : "bg-[var(--core-paper)] hover:bg-[var(--core-selected)]"
@@ -691,7 +691,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
 
                     <div className="flex items-center gap-1">
                       {item.race.providerIds.map((id) => (
-                        <LineTile key={id} providerId={id} size="sm" />
+                        <ProviderFlag key={id} providerId={id} size="sm" />
                       ))}
                     </div>
                     <div className="tabular-nums flex items-center justify-between gap-2 text-[13px] text-[var(--core-mute)]">
@@ -736,10 +736,10 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
           >
             {/* Lane names are h3 under this h2, ahead of the Promote h2 later in the section. */}
             <h2 className="sr-only">Race results</h2>
-            <div className="core-panel flex flex-col gap-6 p-5 sm:p-7">
+            <div className="core-sea flex flex-col gap-6 rounded-[4px] p-5 sm:p-7">
               <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
                 <span
-                  className="text-[26px] leading-none font-medium tracking-[-0.02em] capitalize"
+                  className="font-display text-[34px] leading-none tracking-[-0.02em] capitalize"
                   style={{ color: raceStatusColor(detail.status) }}
                 >
                   {detail.status}
@@ -910,7 +910,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                     >
                       <div className="core-panel-head" data-nowrap="">
                         <h3 className="flex min-w-0 items-center gap-2.5 text-[17px] font-semibold">
-                          <LineTile providerId={providerId} />
+                          <ProviderFlag providerId={providerId} />
                           <span className="truncate">{providerName}</span>
                         </h3>
                         <span

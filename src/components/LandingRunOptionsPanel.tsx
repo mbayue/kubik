@@ -69,7 +69,7 @@ export function LandingRunOptionsPanel({
       id={id}
       role="region"
       aria-label="Run options"
-      className="mt-3 flex flex-col gap-3 rounded-[8px] bg-[var(--core-paper)] p-4 text-[14px]"
+      className="mt-3 flex flex-col gap-3 rounded-[4px] bg-[var(--core-paper)] p-4 text-[14px]"
     >
       <div className="flex flex-col gap-1.5">
         <span id={presetsLabelId} className="core-label">
@@ -113,7 +113,7 @@ export function LandingRunOptionsPanel({
         <div className="flex flex-col gap-1.5">
           <span className="core-label">Runtime</span>
           <div
-            className="core-segment bg-[var(--core-surface)] [&>button]:flex-1"
+            className="core-segment [&>button]:flex-1"
             role="group"
             aria-label="Command runtime"
           >

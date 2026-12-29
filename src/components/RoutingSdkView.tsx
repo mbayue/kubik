@@ -37,7 +37,7 @@ import { parseSdkTabSearch, sdkTabSearchUpdates } from "@/lib/urlState";
 import { useConfirmWindow } from "@/lib/useConfirmWindow";
 import { useCopyFeedback } from "@/lib/useCopyFeedback";
 import { useStableQuery } from "@/lib/useStableQuery";
-import { LineTile } from "./LineTile";
+import { ProviderFlag } from "./ProviderFlag";
 import { RoutingPolicyBar } from "./RoutingPolicyBar";
 import { PageBand } from "@/components/PageBand";
 
@@ -254,7 +254,7 @@ console.log("Exit:", done.command.exitCode);`;
       tabIndex={-1}
       className="core-wrap core-page-shell flex flex-col gap-6 pb-10"
     >
-      <PageBand scene="dunes" focus={[0.5, 0.5]}>
+      <PageBand>
         <div>
           <h1 className="core-workspace-h1">Routing &amp; SDK</h1>
           <p className="mt-2 max-w-[60ch] text-[17px] text-[var(--core-mute)]">
@@ -317,14 +317,14 @@ console.log("Exit:", done.command.exitCode);`;
                     return (
                       <li
                         key={candidate.providerId}
-                        className={`grid grid-cols-[1.25rem_auto_minmax(0,1fr)_auto] items-center gap-x-3 rounded-[6px] px-3 py-3 ${
+                        className={`grid grid-cols-[1.25rem_auto_minmax(0,1fr)_auto] items-center gap-x-3 rounded-[4px] px-3 py-3 ${
                           isPrimary ? "bg-[var(--core-selected)]" : ""
                         }`}
                       >
                         <span className="text-[17px] font-semibold tabular-nums">
                           {index + 1}
                         </span>
-                        <LineTile providerId={candidate.providerId} />
+                        <ProviderFlag providerId={candidate.providerId} />
                         <span className="min-w-0">
                           <span className="block truncate text-[16px] leading-tight font-semibold">
                             {candidate.providerName}
@@ -440,7 +440,7 @@ console.log("Exit:", done.command.exitCode);`;
               <div
                 role="region"
                 aria-label="Newly generated API key"
-                className="flex flex-col gap-3 rounded-[8px] border border-[var(--signal)] bg-[var(--core-selected)] p-4"
+                className="flex flex-col gap-3 rounded-[4px] border border-[var(--signal)] bg-[var(--core-selected)] p-4"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
@@ -492,7 +492,7 @@ console.log("Exit:", done.command.exitCode);`;
                   aria-busy="true"
                   aria-label="API keys loading"
                 >
-                  <Skeleton className="h-[123px] w-full rounded-[6px]" />
+                  <Skeleton className="h-[123px] w-full rounded-[4px]" />
                 </div>
               ) : apiKeys.length === 0 ? (
                 <EmptyState
@@ -503,7 +503,7 @@ console.log("Exit:", done.command.exitCode);`;
               ) : (
                 <ul
                   aria-label="Issued API keys"
-                  className="divide-y divide-[var(--core-line)] overflow-hidden rounded-[8px] bg-[var(--core-paper)]"
+                  className="divide-y divide-[var(--core-line)] overflow-hidden rounded-[4px] bg-[var(--core-paper)]"
                 >
                   {apiKeys.map((apiKey) => {
                     const isRevoked = apiKey.revokedAt !== null;
@@ -632,7 +632,7 @@ console.log("Exit:", done.command.exitCode);`;
                   </span>
                 </button>
               </div>
-              <pre className="mt-2 overflow-x-auto overscroll-x-contain rounded-[6px] bg-[var(--core-paper)] px-3.5 py-2.5 font-mono text-[13px] text-[var(--core-fg)]">
+              <pre className="mt-2 overflow-x-auto overscroll-x-contain rounded-[4px] bg-[var(--core-paper)] px-3.5 py-2.5 font-mono text-[13px] text-[var(--core-fg)]">
                 <code>{operatorCliSnippet}</code>
               </pre>
             </div>

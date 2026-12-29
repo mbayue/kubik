@@ -119,7 +119,7 @@ Add one entry to `SPEC_TABLE` in `packages/sdk/src/byok.ts`: credential keys, he
 
 - `README.md` env and providers tables, `.env.example`, `.env.convex.example`.
 - `src/lib/docs/providers.ts`: provider table size range and rate.
-- `src/lib/providerCodes.ts`: the Provider's two-letter tile code, different from the others (its test checks the entry).
+- `src/lib/providerFlags.ts`: the Provider's signal flag, different from the others (its test checks the entry).
 - `GLOSSARY.md`: Provider id list.
 - ADRs: `docs/adr/0003` (provider ids), `0004` (SDK list, "N Providers", env vars, bundling notes), `0007` (scrubbed key prefixes). `0005` only if the Provider changes the Session lifecycle.
 

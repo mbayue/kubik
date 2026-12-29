@@ -76,7 +76,7 @@ import { useIdLookup } from "@/lib/useIdLookup";
 import { useStableQuery } from "@/lib/useStableQuery";
 import type { ProviderId } from "../../packages/sdk/src/providers/adapter";
 import { PROVIDER_CATALOG_BY_ID } from "../../packages/sdk/src/providers/catalog";
-import { LineTile } from "./LineTile";
+import { ProviderFlag } from "./ProviderFlag";
 import { KillButton } from "./KillButton";
 import { LogPane } from "./LogPane";
 import { ProviderFleetStrip } from "./ProviderFleetStrip";
@@ -287,7 +287,7 @@ function SessionPreviewControl({
           Access
           <select
             name="previewAccess"
-            className="h-11 rounded-[6px] border-[1.5px] border-[var(--core-line-strong)] bg-[var(--core-surface)] px-2.5 text-sm text-[var(--core-fg)] focus-visible:outline-2 focus-visible:outline-ring sm:h-9"
+            className="h-11 rounded-[4px] border-[1.5px] border-[var(--core-line-strong)] bg-[var(--core-paper)] px-2.5 text-sm text-[var(--core-fg)] focus-visible:outline-2 focus-visible:outline-ring sm:h-9"
             value={access}
             disabled={pending}
             onChange={(event) => {
@@ -707,7 +707,7 @@ export function MissionControl({
       tabIndex={-1}
       className="core-wrap core-page-shell flex flex-col gap-6 pb-10"
     >
-      <PageBand scene="horizon" focus={[0.35, 0.72]}>
+      <PageBand>
         <div>
           <h1 className="core-workspace-h1">Mission Control</h1>
           <p className="mt-2 max-w-[60ch] text-[17px] text-[var(--core-mute)]">
@@ -728,7 +728,7 @@ export function MissionControl({
             >
               <span className="core-label">Shared-key spend today</span>
               <span
-                className="block text-[22px] leading-tight font-medium tracking-[-0.02em]"
+                className="block font-display text-[25px] leading-tight tracking-[-0.02em]"
                 style={{
                   color: budgetStatus.tripped ? "var(--status-err)" : undefined,
                 }}
@@ -771,7 +771,7 @@ export function MissionControl({
           {leaseSummary ? (
             <dl
               aria-label="Sandbox leases"
-              className="flex gap-6 [&_dd]:text-[22px] [&_dd]:leading-tight [&_dd]:font-medium [&_dd]:tracking-[-0.02em]"
+              className="flex gap-6 [&_dd]:font-display [&_dd]:text-[25px] [&_dd]:leading-tight [&_dd]:tracking-[-0.02em]"
             >
               {(["active", "released", "killed", "reaped"] as const).map(
                 (key) => (
@@ -960,10 +960,10 @@ export function MissionControl({
                             className={`flex min-h-11 w-full shrink-0 cursor-pointer items-start gap-3 px-5 py-3.5 text-left transition-colors focus-visible:outline-offset-[-2px] ${
                               selected
                                 ? "bg-[var(--core-selected)]"
-                                : "hover:bg-[var(--core-paper)]"
+                                : "hover:bg-[var(--core-selected)]"
                             }`}
                           >
-                            <LineTile
+                            <ProviderFlag
                               providerId={
                                 run.selectedProvider ?? run.pinnedProvider
                               }
@@ -1091,7 +1091,7 @@ export function MissionControl({
 
                       <div className="flex flex-wrap items-center gap-2">
                         <span
-                          className="text-[22px] leading-none font-medium tracking-[-0.02em] capitalize"
+                          className="font-display text-[25px] leading-none tracking-[-0.02em] capitalize"
                           style={{
                             color: runStatusColor(runDetail.run.status),
                           }}
@@ -1117,7 +1117,7 @@ export function MissionControl({
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-2 overflow-x-auto rounded-[6px] bg-[var(--core-paper)] px-3.5 py-2.5 font-mono text-[13px] text-[var(--core-fg)]">
+                      <div className="flex items-center gap-2 overflow-x-auto rounded-[4px] bg-[var(--core-paper)] px-3.5 py-2.5 font-mono text-[13px] text-[var(--core-fg)]">
                         <span
                           className="font-semibold text-[var(--core-accent)]"
                           aria-hidden="true"
@@ -1160,7 +1160,7 @@ export function MissionControl({
                                 >
                                   <div className="flex flex-wrap items-center justify-between gap-2">
                                     <span className="flex flex-wrap items-center gap-2 text-[15px]">
-                                      <LineTile
+                                      <ProviderFlag
                                         providerId={attempt.providerId}
                                       />
                                       <span>
@@ -1312,10 +1312,10 @@ export function MissionControl({
                             className={`flex min-h-11 w-full shrink-0 cursor-pointer items-start gap-3 px-5 py-3.5 text-left transition-colors focus-visible:outline-offset-[-2px] ${
                               selected
                                 ? "bg-[var(--core-selected)]"
-                                : "hover:bg-[var(--core-paper)]"
+                                : "hover:bg-[var(--core-selected)]"
                             }`}
                           >
-                            <LineTile
+                            <ProviderFlag
                               providerId={
                                 sess.selectedProvider ?? sess.pinnedProvider
                               }
@@ -1477,7 +1477,7 @@ export function MissionControl({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">
                           <span
-                            className="text-[22px] leading-none font-medium tracking-[-0.02em] capitalize"
+                            className="font-display text-[25px] leading-none tracking-[-0.02em] capitalize"
                             style={{
                               color: sessionStatusColor(
                                 sessionDetail.session.status,
@@ -1530,7 +1530,7 @@ export function MissionControl({
                         </span>
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] bg-[var(--core-paper)] px-3.5 py-2.5 text-[13px] text-[var(--core-mute)]">
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[4px] bg-[var(--core-paper)] px-3.5 py-2.5 text-[13px] text-[var(--core-mute)]">
                         <span className="min-w-0 truncate">
                           Sandbox:{" "}
                           <strong className="text-[var(--core-fg)]">

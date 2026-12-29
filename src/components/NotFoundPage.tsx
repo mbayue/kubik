@@ -67,7 +67,7 @@ export function NotFoundPage({
       tabIndex={-1}
       className="core-wrap core-page-shell flex flex-col gap-6 pb-10"
     >
-      <PageBand scene="buried" focus={[0.8, 0.5]}>
+      <PageBand>
         <div className="min-w-0">
           <h1 className="core-workspace-h1">Page not found</h1>
           <p className="mt-1.5 max-w-2xl text-[15px] leading-relaxed text-[var(--core-mute)]">
@@ -176,7 +176,7 @@ export function NotFoundPage({
                     event.preventDefault();
                     onNavigate(item.view);
                   }}
-                  className="flex min-h-11 items-center justify-between gap-3 px-5 py-3 transition-colors duration-150 hover:bg-[var(--core-paper)]"
+                  className="flex min-h-11 items-center justify-between gap-3 px-5 py-3 transition-colors duration-150 hover:bg-[var(--core-selected)]"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-baseline gap-2">

@@ -9,7 +9,7 @@ import {
 import type { SizeChoice, SizeSelectItem } from "@/lib/sandboxSizes";
 
 const TRIGGER_CLASS =
-  "min-h-11 w-full bg-[var(--core-surface)] text-[14px] sm:min-h-9";
+  "min-h-11 w-full bg-[var(--core-paper)] text-[14px] sm:min-h-9";
 
 export interface SandboxSizeSelectProps {
   items: SizeSelectItem[];
