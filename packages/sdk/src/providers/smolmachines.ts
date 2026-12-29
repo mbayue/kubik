@@ -706,7 +706,9 @@ function handleFor(
 }
 
 // `PUT ports` replaces the whole list, so updates to one machine run in turn
-// within this process. The API answers 409 when another writer gets in between.
+// within this process. The API's 409 only covers writers whose PUTs overlap. A
+// PUT that starts after another writer's PUT finished still replaces that
+// writer's port, because the request carries no version.
 const portUpdates = new Map<string, Promise<unknown>>();
 
 async function publishPort(
@@ -714,8 +716,10 @@ async function publishPort(
   path: string,
   port: number,
   signal: AbortSignal,
+  callerSignal?: AbortSignal,
 ) {
   const update = async () => {
+    signal.throwIfAborted();
     for (let attempt = 1; ; attempt++) {
       const machine = await api.json<Machine>(path, { signal });
       // A stopped machine is left stopped: it could not serve the link anyway.
@@ -748,11 +752,44 @@ async function publishPort(
     update,
   );
   portUpdates.set(path, next);
-  try {
-    await next;
-  } finally {
+  // The entry leaves when the update settles, not when its caller stops waiting,
+  // so a later update still queues behind one that is running.
+  const release = () => {
     if (portUpdates.get(path) === next) portUpdates.delete(path);
+  };
+  void next.then(release, release);
+  await abortable(next, callerSignal);
+}
+
+/** Stops waiting for `work` when `signal` aborts; `work` itself carries on. */
+async function abortable(work: Promise<unknown>, signal?: AbortSignal) {
+  if (!signal) return void (await work);
+  let abort = () => {};
+  const aborted = new Promise<never>((_resolve, reject) => {
+    abort = () => reject(providerError("Request aborted", 408));
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) abort();
+  });
+  try {
+    await Promise.race([work, aborted]);
+  } finally {
+    signal.removeEventListener("abort", abort);
   }
+}
+
+// The shared clamp goes below the API's 60 s minimum only when the Session has
+// less than that left, and a link must not outlive its Session.
+function portLinkTtlSeconds(opts?: AdapterPreviewUrlOptions) {
+  const ttlSeconds = resolveSessionPreviewTtlSeconds(ID, opts);
+  if (ttlSeconds < PREVIEW_MIN_TTL_SECONDS)
+    throw new ProviderAdapterError(
+      ID,
+      "setup",
+      "Session expires too soon to request a preview URL",
+      409,
+      "session_expired",
+    );
+  return ttlSeconds;
 }
 
 // A port link is a login-free credential: it goes to the caller and nowhere
@@ -764,12 +801,7 @@ async function issuePortLink(
   signal: AbortSignal,
   opts?: AdapterPreviewUrlOptions,
 ): Promise<PreviewUrl> {
-  // The API refuses less than 60 s. A shorter remaining Session lifetime still
-  // ends the link, because closing the Session deletes the machine.
-  const ttlSeconds = Math.max(
-    PREVIEW_MIN_TTL_SECONDS,
-    resolveSessionPreviewTtlSeconds(ID, opts),
-  );
+  const ttlSeconds = portLinkTtlSeconds(opts);
   const links = await api
     .json<PortLinks>(path + "/port-links", {
       method: "POST",
@@ -783,8 +815,8 @@ async function issuePortLink(
       throw providerError("Port link request failed");
     });
   const expiresAt = Date.parse(links?.expiresAt ?? "");
-  if (!Number.isFinite(expiresAt))
-    throw providerError("Port link response has no expiry", 502);
+  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now())
+    throw providerError("Port link response has no future expiry", 502);
   return {
     url: assertHttpsPreviewUrl(ID, links?.urls?.[String(port)] ?? ""),
     expiresAt,
@@ -852,14 +884,14 @@ function sessionHandleFor(
           ID,
           'Smol Machines does not support public preview URLs; request access "signed" or "auto"',
         );
-      // Fails an expired Session before any request.
-      resolveSessionPreviewTtlSeconds(ID, opts);
+      // Fails a Session with too little time left before any request.
+      portLinkTtlSeconds(opts);
       const signal = opts?.signal
         ? AbortSignal.any([opts.signal, closing.signal])
         : closing.signal;
       try {
         throwIfPreviewAborted(signal);
-        await publishPort(api, path, validPort, signal);
+        await publishPort(api, path, validPort, signal, opts?.signal);
         return await issuePortLink(api, path, validPort, signal, opts);
       } catch (error) {
         throwIfPreviewAborted(opts?.signal);
