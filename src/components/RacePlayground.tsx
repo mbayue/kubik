@@ -17,9 +17,10 @@ import {
   RecentRacesSkeleton,
   SectionErrorBoundary,
 } from "@/components/AsyncStates";
+import { ProviderFlag } from "@/components/ProviderFlag";
+import { RaceTracks } from "@/components/RaceTracks";
 import { SandboxSizeSelect } from "@/components/SandboxSizeSelect";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   getActiveByokProviders,
@@ -27,7 +28,6 @@ import {
 } from "@/lib/byok";
 import { useOwnerSecret } from "@/lib/owner";
 import { submitFormOnModEnter } from "@/lib/keyboard";
-import { formatMs } from "@/lib/numberFormat";
 import {
   formatPolicyLabel,
   formatProviderName,
@@ -69,6 +69,7 @@ import {
 import { useIdLookup } from "@/lib/useIdLookup";
 import { useStableQuery } from "@/lib/useStableQuery";
 import { LogPane } from "./LogPane";
+import { PageBand } from "@/components/PageBand";
 
 type ProviderId = Doc<"providers">["providerId"];
 type RaceStatus = "running" | "completed" | "failed";
@@ -333,13 +334,6 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
     }
   }
 
-  const maxTotalMs = detail
-    ? Math.max(
-        1,
-        ...detail.lanes.map((lane) => lane.run.bootMs + lane.run.execMs),
-      )
-    : 1;
-
   const recentRacesCount = recentRaces?.length ?? 0;
 
   useEffect(() => {
@@ -378,10 +372,6 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
     selectedProviders.length >= MAX_RACE_PROVIDERS &&
     configuredProviderIds.length > MAX_RACE_PROVIDERS;
 
-  const hasWinnerBadges =
-    detail?.status === "completed" &&
-    (detail.fastestRunId !== null || detail.cheapestRunId !== null);
-
   const laneGridCols =
     detail && detail.lanes.length <= 2
       ? "md:grid-cols-2"
@@ -393,26 +383,194 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
     <main
       id="main-content"
       tabIndex={-1}
-      className="core-wrap core-page-shell flex flex-col gap-6 py-6 sm:py-8"
+      className="core-wrap core-page-shell flex flex-col gap-6 pb-10"
     >
-      <div className="flex flex-col justify-between gap-4 border-b border-[var(--core-line)] pb-6 lg:flex-row lg:items-end">
+      <PageBand>
         <div>
-          <div className="core-kicker mb-2">02 / Race playground</div>
           <h1 className="core-workspace-h1">Race Playground</h1>
-          <p className="mt-1.5 text-[15px] leading-relaxed text-[var(--core-mute)]">
+          <p className="mt-2 max-w-[60ch] text-[17px] text-[var(--core-mute)]">
             Run one command on 2 to 4 Providers at once and compare boot time,
             run time and cost.
           </p>
         </div>
-      </div>
+      </PageBand>
 
-      <section aria-label="Race configuration" className="core-panel">
-        <div className="core-panel-head">
-          <h2 className="core-panel-title">Race configuration</h2>
+      <section
+        aria-label="Race configuration"
+        className="core-panel flex flex-col gap-5 p-4 sm:p-5"
+      >
+        <form
+          onSubmit={(event) => {
+            void handleLaunchRace(event);
+          }}
+          className="core-prompt"
+        >
+          <b className="core-prompt-dollar" aria-hidden="true">
+            $
+          </b>
+          <input
+            type="text"
+            name="raceCommand"
+            ref={commandInputRef}
+            autoComplete="off"
+            spellCheck={false}
+            aria-label="Race command"
+            value={command}
+            onChange={(event) => {
+              const nextValue = event.target.value;
+              setCommand(nextValue);
+              if (presetId !== null) {
+                const current = RACE_PRESETS.find((p) => p.id === presetId);
+                if (!current || current.command !== nextValue) {
+                  setPresetId(null);
+                }
+              }
+              if (errorMessage) setErrorMessage(null);
+            }}
+            onKeyDown={submitFormOnModEnter}
+            placeholder="uname -a && python3 --version && node -v…"
+            className="core-prompt-input"
+          />
+
+          <button
+            type="submit"
+            aria-busy={submitting}
+            disabled={submitting || !providers || providers.length === 0}
+            className="core-prompt-cta"
+          >
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              width="15"
+              height="15"
+              fill="none"
+            >
+              <path d="M6 5v14l12-7Z" fill="currentColor" />
+            </svg>
+            <span>{submitting ? "Launching…" : "Launch race"}</span>
+          </button>
+        </form>
+        {errorMessage && (
+          <Alert variant="destructive">
+            <AlertDescription>{errorMessage}</AlertDescription>
+          </Alert>
+        )}
+        <div className="flex flex-col gap-2.5">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-4">
+            <h2 className="core-panel-title">Providers to race</h2>
+            <span className="text-[14px] tabular-nums text-[var(--core-mute)]">
+              {selectedProviders.length} of {MAX_RACE_PROVIDERS} picked, at
+              least {MIN_RACE_PROVIDERS} needed
+            </span>
+          </div>
+          {providers === undefined ? (
+            <div role="status" aria-busy="true" aria-label="Providers loading">
+              <Skeleton className="h-11 w-full rounded-[4px] sm:h-9" />
+            </div>
+          ) : providers.length === 0 ? (
+            <div className="text-[13px] text-[var(--core-mute)]">
+              No Providers are set up on this deployment. Add your own Provider
+              keys (BYOK) to run commands.
+            </div>
+          ) : (
+            <div
+              role="group"
+              aria-label="Select providers for race"
+              className="flex flex-wrap items-center gap-2"
+            >
+              {providers.map((provider) => {
+                const isUnconfigured = provider.status === "unconfigured";
+                const isBudgetLocked =
+                  Boolean(budgetStatus?.tripped) && provider.kind === "real";
+                const sizeBlockReason = raceLaneSizeBlockReason(
+                  provider.providerId,
+                  raceSizeArg,
+                );
+                const isBlocked =
+                  isUnconfigured || isBudgetLocked || sizeBlockReason !== null;
+                const isSelected =
+                  !isBlocked && selectedProviders.includes(provider.providerId);
+                const disabledByLimit =
+                  !isSelected && selectedProviders.length >= MAX_RACE_PROVIDERS;
+                const disabledReason = getRaceProviderDisabledReason({
+                  isUnconfigured,
+                  isBudgetLocked,
+                  sizeBlockReason,
+                  isSelected,
+                  selectedCount: selectedProviders.length,
+                });
+                const statusLabel =
+                  provider.status !== "healthy"
+                    ? formatProviderStatusLabel(provider.status)
+                    : null;
+
+                return (
+                  <button
+                    key={provider._id}
+                    type="button"
+                    className="core-chip-btn"
+                    data-leading-icon
+                    aria-pressed={isSelected}
+                    aria-label={
+                      disabledReason !== null
+                        ? `${provider.name} (${disabledReason})`
+                        : statusLabel !== null
+                          ? `Toggle ${provider.name} (${statusLabel})`
+                          : `Toggle ${provider.name}`
+                    }
+                    title={disabledReason ?? undefined}
+                    aria-describedby={
+                      disabledByLimit ? providerLimitHintId : undefined
+                    }
+                    disabled={isBlocked || disabledByLimit || submitting}
+                    onClick={() => {
+                      handleToggleProvider(provider.providerId);
+                    }}
+                  >
+                    <ProviderFlag
+                      providerId={provider.providerId}
+                      size="sm"
+                      muted={!isSelected}
+                    />
+                    <span>{provider.name}</span>
+                    {isBlocked && disabledReason !== null ? (
+                      <span className="text-[13px]">({disabledReason})</span>
+                    ) : (
+                      statusLabel !== null && (
+                        <span className="text-[13px]">({statusLabel})</span>
+                      )
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {hasLimitDisabledProvider && (
+            <p
+              id={providerLimitHintId}
+              className="text-[13px] text-[var(--core-mute)]"
+            >
+              Deselect a Provider to pick another.
+            </p>
+          )}
+
+          {providers &&
+            providers.length > 0 &&
+            selectedProviders.length < MIN_RACE_PROVIDERS && (
+              <p className="text-[13px] text-[var(--core-mute)]">
+                {configuredProviderIds.length < MIN_RACE_PROVIDERS
+                  ? raceSizeArg
+                    ? `At least ${MIN_RACE_PROVIDERS} configured Providers with the ${raceSizeArg} size are required to launch a race.`
+                    : `At least ${MIN_RACE_PROVIDERS} configured Providers are required to launch a race.`
+                  : `Select at least ${MIN_RACE_PROVIDERS} Providers to launch a race.`}
+              </p>
+            )}
         </div>
 
-        <div className="flex flex-col gap-4 p-4">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_auto]">
           <div className="flex flex-col gap-2">
+            <span className="core-label">Example commands</span>
             <div
               role="group"
               aria-label="Curated race presets"
@@ -436,216 +594,28 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
               })}
             </div>
 
-            <p className="min-h-5 text-[13px] text-[var(--core-mute)]">
+            <p className="text-[14px] text-[var(--core-mute)]">
               {activePreset?.description ?? "Custom command"}
             </p>
           </div>
-
-          <div className="flex flex-col gap-2 border-t border-[var(--core-line)] pt-3.5">
-            <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">
-              Sandbox Size
-            </span>
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
-              <div className="w-full sm:w-56">
-                <SandboxSizeSelect
-                  items={raceSizeItems}
-                  value={raceSize}
-                  onValueChange={(value) => {
-                    setRaceSize(value);
-                    setErrorMessage(null);
-                  }}
-                  ariaLabel="Select Sandbox Size for every lane"
-                  disabled={submitting}
-                />
-              </div>
-              <p className="text-[13px] text-[var(--core-mute)]">
-                Providers without this size are disabled.
-              </p>
+          <div className="flex flex-col gap-2">
+            <span className="core-label">Size for every lane</span>
+            <div className="w-full sm:w-56">
+              <SandboxSizeSelect
+                items={raceSizeItems}
+                value={raceSize}
+                onValueChange={(value) => {
+                  setRaceSize(value);
+                  setErrorMessage(null);
+                }}
+                ariaLabel="Select Sandbox Size for every lane"
+                disabled={submitting}
+              />
             </div>
+            <p className="max-w-56 text-[13px] text-[var(--core-mute)]">
+              Providers without this size are disabled.
+            </p>
           </div>
-
-          <div className="flex flex-col gap-2 border-t border-[var(--core-line)] pt-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">
-                Providers to race
-              </span>
-              <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
-                {selectedProviders.length}/{MAX_RACE_PROVIDERS} selected (
-                {MIN_RACE_PROVIDERS} to {MAX_RACE_PROVIDERS} required)
-              </span>
-            </div>
-
-            {providers === undefined ? (
-              <div
-                role="status"
-                aria-busy="true"
-                aria-label="Providers loading"
-              >
-                <Skeleton className="h-11 w-full rounded-[5px] sm:h-9" />
-              </div>
-            ) : providers.length === 0 ? (
-              <div className="text-xs text-[var(--core-mute)]">
-                No Providers are set up on this deployment. Add your own
-                Provider keys (BYOK) to run commands.
-              </div>
-            ) : (
-              <div
-                role="group"
-                aria-label="Select providers for race"
-                className="flex flex-wrap items-center gap-2"
-              >
-                {providers.map((provider) => {
-                  const isUnconfigured = provider.status === "unconfigured";
-                  const isBudgetLocked =
-                    Boolean(budgetStatus?.tripped) && provider.kind === "real";
-                  const sizeBlockReason = raceLaneSizeBlockReason(
-                    provider.providerId,
-                    raceSizeArg,
-                  );
-                  const isBlocked =
-                    isUnconfigured ||
-                    isBudgetLocked ||
-                    sizeBlockReason !== null;
-                  const isSelected =
-                    !isBlocked &&
-                    selectedProviders.includes(provider.providerId);
-                  const disabledByLimit =
-                    !isSelected &&
-                    selectedProviders.length >= MAX_RACE_PROVIDERS;
-                  const disabledReason = getRaceProviderDisabledReason({
-                    isUnconfigured,
-                    isBudgetLocked,
-                    sizeBlockReason,
-                    isSelected,
-                    selectedCount: selectedProviders.length,
-                  });
-                  const statusLabel =
-                    provider.status !== "healthy"
-                      ? formatProviderStatusLabel(provider.status)
-                      : null;
-
-                  return (
-                    <button
-                      key={provider._id}
-                      type="button"
-                      className="core-chip-btn"
-                      aria-pressed={isSelected}
-                      aria-label={
-                        disabledReason !== null
-                          ? `${provider.name} (${disabledReason})`
-                          : statusLabel !== null
-                            ? `Toggle ${provider.name} (${statusLabel})`
-                            : `Toggle ${provider.name}`
-                      }
-                      title={disabledReason ?? undefined}
-                      aria-describedby={
-                        disabledByLimit ? providerLimitHintId : undefined
-                      }
-                      disabled={isBlocked || disabledByLimit || submitting}
-                      onClick={() => {
-                        handleToggleProvider(provider.providerId);
-                      }}
-                    >
-                      <span>{provider.name}</span>
-                      {isBlocked && disabledReason !== null ? (
-                        <span className="font-mono text-[11px]">
-                          ({disabledReason})
-                        </span>
-                      ) : (
-                        statusLabel !== null && (
-                          <span
-                            className="font-mono text-[11px]"
-                            style={{ color: "var(--status-warn)" }}
-                          >
-                            ({statusLabel})
-                          </span>
-                        )
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {hasLimitDisabledProvider && (
-              <p
-                id={providerLimitHintId}
-                className="text-xs text-[var(--core-mute)]"
-              >
-                Deselect a Provider to pick another.
-              </p>
-            )}
-
-            {providers &&
-              providers.length > 0 &&
-              selectedProviders.length < MIN_RACE_PROVIDERS && (
-                <p className="text-xs text-[var(--core-mute)]">
-                  {configuredProviderIds.length < MIN_RACE_PROVIDERS
-                    ? raceSizeArg
-                      ? `At least ${MIN_RACE_PROVIDERS} configured Providers with the ${raceSizeArg} size are required to launch a race.`
-                      : `At least ${MIN_RACE_PROVIDERS} configured Providers are required to launch a race.`
-                    : `Select at least ${MIN_RACE_PROVIDERS} Providers to launch a race.`}
-                </p>
-              )}
-          </div>
-
-          <form
-            onSubmit={(event) => {
-              void handleLaunchRace(event);
-            }}
-            className="core-prompt"
-          >
-            <b className="core-prompt-dollar" aria-hidden="true">
-              $
-            </b>
-            <input
-              type="text"
-              name="raceCommand"
-              ref={commandInputRef}
-              autoComplete="off"
-              spellCheck={false}
-              aria-label="Race command"
-              value={command}
-              onChange={(event) => {
-                const nextValue = event.target.value;
-                setCommand(nextValue);
-                if (presetId !== null) {
-                  const current = RACE_PRESETS.find((p) => p.id === presetId);
-                  if (!current || current.command !== nextValue) {
-                    setPresetId(null);
-                  }
-                }
-                if (errorMessage) setErrorMessage(null);
-              }}
-              onKeyDown={submitFormOnModEnter}
-              placeholder="uname -a && python3 --version && node -v…"
-              className="core-prompt-input"
-            />
-
-            <button
-              type="submit"
-              aria-busy={submitting}
-              disabled={submitting || !providers || providers.length === 0}
-              className="core-prompt-cta"
-            >
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 24 24"
-                width="15"
-                height="15"
-                fill="none"
-              >
-                <path d="M6 5v14l12-7Z" fill="currentColor" />
-              </svg>
-              <span>{submitting ? "Launching…" : "Launch race"}</span>
-            </button>
-          </form>
-
-          {errorMessage && (
-            <Alert variant="destructive">
-              <AlertDescription>{errorMessage}</AlertDescription>
-            </Alert>
-          )}
         </div>
       </section>
 
@@ -655,10 +625,10 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
         <section aria-label="Recent races" className="core-panel">
           <div className="core-panel-head">
             <h2 className="core-panel-title">Recent races</h2>
-            <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
+            <span className="tabular-nums text-[13px] text-[var(--core-mute)]">
               {recentRaces.length} recorded
               {(recentStripScroll.canLeft || recentStripScroll.canRight) && (
-                <span> · Scroll →</span>
+                <span>, scroll for more</span>
               )}
             </span>
           </div>
@@ -667,18 +637,18 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
             {recentStripScroll.canLeft && (
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-y-0 left-0 z-10 w-10 bg-gradient-to-r from-[var(--core-surface)] to-transparent"
+                className="pointer-events-none absolute inset-y-0 left-0 z-10 w-10 bg-gradient-to-r from-[var(--core-paper)] to-transparent"
               />
             )}
             {recentStripScroll.canRight && (
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-y-0 right-0 z-10 w-10 bg-gradient-to-l from-[var(--core-surface)] to-transparent"
+                className="pointer-events-none absolute inset-y-0 right-0 z-10 w-10 bg-gradient-to-l from-[var(--core-paper)] to-transparent"
               />
             )}
             <div
               ref={recentRacesStripRef}
-              className="flex gap-2.5 overflow-x-auto overscroll-x-contain p-4"
+              className="flex gap-2.5 overflow-x-auto overscroll-x-contain px-5 pt-1 pb-5"
             >
               {recentRaces.map((item) => {
                 const selected = activeRaceId === item.race._id;
@@ -696,13 +666,13 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                       setManualRaceId(item.race._id);
                       setPromoteError(null);
                     }}
-                    className={`flex min-h-11 w-64 shrink-0 flex-col justify-between gap-1.5 rounded-[6px] border px-3.5 py-2.5 text-left transition-colors ${
+                    className={`flex min-h-11 w-64 shrink-0 flex-col justify-between gap-1.5 cursor-pointer rounded-[4px] px-3.5 py-3 text-left transition-colors ${
                       selected
-                        ? "border-[var(--core-segment-active-border)] bg-[var(--core-segment-active-bg)]"
-                        : "border-[var(--core-line)] bg-[var(--core-paper)] hover:border-[var(--core-fg)] hover:bg-[var(--core-surface)]"
+                        ? "bg-[var(--core-selected)] shadow-[inset_0_0_0_2px_var(--signal)]"
+                        : "bg-[var(--core-paper)] hover:bg-[var(--core-selected)]"
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center justify-between gap-2 text-[15px]">
                       <span
                         className={`truncate font-semibold ${
                           selected
@@ -713,15 +683,22 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                         {title}
                       </span>
                       <span
-                        className="shrink-0 font-mono text-[11px] font-semibold capitalize"
+                        className="shrink-0 text-[13px] font-semibold capitalize"
                         style={{ color: raceStatusColor(item.status) }}
                       >
                         {item.status}
                       </span>
                     </div>
 
-                    <div className="tabular-nums flex items-center justify-between gap-2 font-mono text-[11px] text-[var(--core-mute)]">
-                      <span className="truncate">{item.race.command}</span>
+                    <div className="flex items-center gap-1">
+                      {item.race.providerIds.map((id) => (
+                        <ProviderFlag key={id} providerId={id} size="sm" />
+                      ))}
+                    </div>
+                    <div className="tabular-nums flex items-center justify-between gap-2 text-[13px] text-[var(--core-mute)]">
+                      <span className="truncate font-mono">
+                        {item.race.command}
+                      </span>
                       <span className="shrink-0">
                         {item.completedCount}/{item.totalCount} lanes
                       </span>
@@ -741,7 +718,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
           <section aria-label="Empty race state" className="core-panel">
             <EmptyState
               title="No races recorded yet"
-              description="Choose a preset or command above, select 2 to 4 providers, and click Launch race to stream parallel runs side by side."
+              description="Choose a preset or command above, select 2 to 4 providers, and select Launch race to stream parallel runs side by side."
             />
           </section>
         ) : detail === undefined ? (
@@ -760,38 +737,34 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
           >
             {/* Lane names are h3 under this h2, ahead of the Promote h2 later in the section. */}
             <h2 className="sr-only">Race results</h2>
-            <div className="core-panel flex flex-col justify-between gap-3 px-4 py-3 sm:flex-row sm:items-center">
-              <div className="flex flex-wrap items-center gap-2.5 text-xs">
+            <div className="core-sea flex flex-col gap-6 rounded-[4px] p-5 sm:p-7">
+              <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
                 <span
-                  className="font-mono text-sm font-semibold capitalize"
+                  className="font-display text-[34px] leading-none tracking-[-0.02em] capitalize"
                   style={{ color: raceStatusColor(detail.status) }}
                 >
                   {detail.status}
                 </span>
-                <span className="text-[var(--core-mute)]">·</span>
-                <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
-                  {detail.completedCount}/{detail.totalCount} lanes completed
-                </span>
-                <span className="text-[var(--core-mute)]">·</span>
-                <span className="font-mono text-[12px] text-[var(--core-mute)]">
-                  Runtime: {detail.race.runtime}
-                </span>
-                <span className="text-[var(--core-mute)]">·</span>
-                <span className="font-mono text-[12px] text-[var(--core-mute)]">
-                  Size: {detail.race.size ?? "default"}
+                <span className="text-[15px] tabular-nums text-[var(--core-mute)]">
+                  {detail.completedCount} of {detail.totalCount} lanes finished,{" "}
+                  {detail.race.runtime}, {detail.race.size ?? "default"} size
                 </span>
                 <InlineRefreshingHint active={detailRefreshing} />
+                <code className="min-w-0 basis-full truncate font-mono text-[14px]">
+                  $ {detail.race.command}
+                </code>
               </div>
-
-              <div className="min-w-0 truncate rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] px-3 py-1.5 font-mono text-[12px] text-[var(--core-fg)]">
-                <span
-                  className="font-bold text-[var(--core-accent)]"
-                  aria-hidden="true"
-                >
-                  $
-                </span>{" "}
-                {detail.race.command}
-              </div>
+              {detail.lanes.length > 0 && (
+                <RaceTracks
+                  runs={detail.lanes.map((lane) => lane.run)}
+                  fastestRunId={
+                    detail.status === "completed" ? detail.fastestRunId : null
+                  }
+                  cheapestRunId={
+                    detail.status === "completed" ? detail.cheapestRunId : null
+                  }
+                />
+              )}
             </div>
 
             {detail.status === "failed" && (
@@ -803,202 +776,6 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
               </Alert>
             )}
 
-            {detail.lanes.length === 0 ? (
-              <div className="core-panel p-6 text-sm text-[var(--core-mute)]">
-                Waiting for race lanes to start…
-              </div>
-            ) : (
-              <div className={`grid grid-cols-1 gap-5 ${laneGridCols}`}>
-                {detail.lanes.map((lane) => {
-                  const providerId =
-                    lane.run.selectedProvider ?? lane.run.pinnedProvider;
-                  const providerDoc = providerId
-                    ? providersById.get(providerId)
-                    : undefined;
-                  const providerName =
-                    providerDoc?.name ?? providerId ?? "unknown";
-
-                  const isFastest =
-                    detail.status === "completed" &&
-                    detail.fastestRunId === lane.run._id;
-                  const isCheapest =
-                    detail.status === "completed" &&
-                    detail.cheapestRunId === lane.run._id;
-
-                  const totalMs = lane.run.bootMs + lane.run.execMs;
-                  const bootWidthPct = Math.min(
-                    100,
-                    (lane.run.bootMs / maxTotalMs) * 100,
-                  );
-                  const execWidthPct = Math.min(
-                    Math.max(0, 100 - bootWidthPct),
-                    (lane.run.execMs / maxTotalMs) * 100,
-                  );
-                  const lease = lane.leases[0] ?? null;
-                  const requestedSize = detail.race.size ?? "default";
-                  const laneSize = lane.run.size ?? "default";
-                  const showLaneSize = laneSize !== requestedSize;
-
-                  return (
-                    <article
-                      key={lane.run._id}
-                      aria-label={`${providerName} race lane`}
-                      className="core-panel flex flex-col"
-                    >
-                      <div className="core-panel-head" data-nowrap="">
-                        <h3 className="min-w-0 truncate text-[15px] font-semibold text-[var(--core-fg)]">
-                          {providerName}
-                        </h3>
-                        <span
-                          className="shrink-0 whitespace-nowrap font-mono text-[12px] font-semibold capitalize"
-                          style={{ color: runStatusColor(lane.run.status) }}
-                        >
-                          {lane.run.status.replace("_", " ")}
-                        </span>
-                      </div>
-
-                      <div className="flex flex-1 flex-col gap-3 p-4">
-                        <div className="flex flex-col gap-1.5">
-                          <div
-                            role="img"
-                            aria-label={`${providerName} timing: Boot ${formatMs(lane.run.bootMs)}, Exec ${formatMs(lane.run.execMs)}, Total ${formatMs(totalMs)}`}
-                            className="relative h-2.5 w-full overflow-hidden rounded-[4px] border border-[var(--core-line)] bg-[var(--core-paper)]"
-                          >
-                            <div
-                              className="absolute inset-y-0 left-0 w-full origin-left transition-transform duration-300"
-                              style={{
-                                transform: `scaleX(${Math.max(0, Math.min(1, bootWidthPct / 100))})`,
-                                backgroundColor: "var(--status-warn)",
-                              }}
-                            />
-                            <div
-                              className="absolute inset-y-0 left-0 w-full origin-left transition-transform duration-300"
-                              style={{
-                                transform: `translateX(${bootWidthPct}%) scaleX(${Math.max(0, Math.min(1, execWidthPct / 100))})`,
-                                backgroundColor: "var(--status-ok)",
-                              }}
-                            />
-                          </div>
-
-                          <div className="tabular-nums flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-[12px] text-[var(--core-mute)]">
-                            <span className="inline-flex items-center gap-1.5">
-                              <span
-                                aria-hidden="true"
-                                className="inline-block size-2 rounded-[1px]"
-                                style={{
-                                  backgroundColor: "var(--status-warn)",
-                                }}
-                              />
-                              Boot {formatMs(lane.run.bootMs)}
-                            </span>
-                            <span className="inline-flex items-center gap-1.5">
-                              <span
-                                aria-hidden="true"
-                                className="inline-block size-2 rounded-[1px]"
-                                style={{ backgroundColor: "var(--status-ok)" }}
-                              />
-                              Exec {formatMs(lane.run.execMs)}
-                            </span>
-                            <span className="font-semibold text-[var(--core-fg)]">
-                              Total {formatMs(totalMs)}
-                            </span>
-                          </div>
-                        </div>
-
-                        {hasWinnerBadges && (
-                          // Every lane reserves this row so the Exit/Cost rows and output panes line up across lanes.
-                          <div className="flex h-5 flex-nowrap items-center gap-1.5">
-                            {isFastest && (
-                              <Badge variant="secondary">
-                                <TrophyIcon
-                                  data-icon="inline-start"
-                                  aria-hidden="true"
-                                />
-                                Fastest
-                              </Badge>
-                            )}
-                            {isCheapest && (
-                              <Badge variant="outline">
-                                <CoinsIcon
-                                  data-icon="inline-start"
-                                  aria-hidden="true"
-                                />
-                                Cheapest
-                              </Badge>
-                            )}
-                          </div>
-                        )}
-
-                        <div className="tabular-nums flex flex-wrap items-center justify-between gap-2 border-y border-[var(--core-line)] py-2 font-mono text-[12px] text-[var(--core-mute)]">
-                          <span>Exit: {lane.run.exitCode ?? "pending"}</span>
-                          <span>Cost: {formatUsd(lane.run.costUsd)}</span>
-                          {showLaneSize && (
-                            <span>
-                              Size:{" "}
-                              {lane.run.resources
-                                ? formatResources(lane.run.resources)
-                                : laneSize}
-                            </span>
-                          )}
-                          <span>
-                            Lease:{" "}
-                            <span
-                              className="font-semibold capitalize"
-                              style={{
-                                color: lease
-                                  ? leaseStatusColor(lease.status)
-                                  : "var(--core-mute)",
-                              }}
-                            >
-                              {lease ? lease.status : "pending"}
-                            </span>
-                          </span>
-                        </div>
-
-                        {lane.run.errorMessage && (
-                          <p
-                            className="text-xs break-words"
-                            style={{ color: "var(--status-err)" }}
-                          >
-                            {lane.run.errorMessage}
-                          </p>
-                        )}
-
-                        <div className="core-terminal flex flex-1 flex-col">
-                          <div className="core-term-head">
-                            <span
-                              className="font-mono text-[11px] font-medium"
-                              style={{ color: "var(--terminal-muted)" }}
-                            >
-                              Output
-                            </span>
-                            <span
-                              className="tabular-nums font-mono text-[11px]"
-                              style={{ color: "var(--terminal-muted)" }}
-                            >
-                              {lane.logs.length} chunks
-                            </span>
-                          </div>
-
-                          <LogPane
-                            logs={lane.logs}
-                            ariaLabel={`${providerName} streaming logs`}
-                            rowGapClassName="gap-2.5"
-                            className={`${isActiveRunStatus(lane.run.status) ? "min-h-48 " : ""}max-h-80 flex-1 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-[12px] leading-relaxed`}
-                            empty={
-                              <div style={{ color: "var(--terminal-muted)" }}>
-                                Waiting for output…
-                              </div>
-                            }
-                          />
-                        </div>
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-            )}
-
             {detail.status === "completed" && (
               <section
                 aria-label="Promote race winner to Routing Policy"
@@ -1006,25 +783,26 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
               >
                 <div className="core-panel-head">
                   <h2 className="core-panel-title">
-                    Promote to Routing Policy
+                    Use this result for routing
                   </h2>
-                  <span className="tabular-nums font-mono text-[12px] text-[var(--core-mute)]">
-                    Current:{" "}
-                    <strong className="font-semibold text-[var(--core-fg)]">
+                  <span className="text-[14px] text-[var(--core-mute)]">
+                    Routing by{" "}
+                    <strong className="text-[var(--core-fg)]">
                       {routingPolicy
                         ? formatPolicyLabel(routingPolicy.strategy)
                         : "loading…"}
-                    </strong>
-                    {" · "}Route Preview:{" "}
-                    <strong className="font-semibold text-[var(--core-accent)]">
+                    </strong>{" "}
+                    now. Next Run goes to{" "}
+                    <strong className="text-[var(--core-fg)]">
                       {routePreview === undefined
                         ? "loading…"
                         : (routePreview.providerName ?? "none")}
                     </strong>
+                    .
                   </span>
                 </div>
 
-                <div className="flex flex-col gap-3 p-4">
+                <div className="flex flex-col gap-3 px-5 pb-5">
                   <div className="flex flex-wrap items-center gap-2.5">
                     <button
                       type="button"
@@ -1034,10 +812,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                         void handlePromotePolicy(detail.race._id, "fastest");
                       }}
                     >
-                      <TrophyIcon
-                        className="h-4 w-4 text-[var(--core-accent)]"
-                        aria-hidden="true"
-                      />
+                      <TrophyIcon className="h-4 w-4" aria-hidden="true" />
                       <span>
                         {promotingStrategy === "fastest"
                           ? "Promoting…"
@@ -1053,10 +828,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                         void handlePromotePolicy(detail.race._id, "cheapest");
                       }}
                     >
-                      <CoinsIcon
-                        className="h-4 w-4 text-[var(--core-accent)]"
-                        aria-hidden="true"
-                      />
+                      <CoinsIcon className="h-4 w-4" aria-hidden="true" />
                       <span>
                         {promotingStrategy === "cheapest"
                           ? "Promoting…"
@@ -1103,6 +875,116 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                     )}
                 </div>
               </section>
+            )}
+
+            {detail.lanes.length === 0 ? (
+              <div className="core-panel p-6 text-sm text-[var(--core-mute)]">
+                Waiting for race lanes to start…
+              </div>
+            ) : (
+              <div className={`grid grid-cols-1 gap-5 ${laneGridCols}`}>
+                {detail.lanes.map((lane) => {
+                  const providerId =
+                    lane.run.selectedProvider ?? lane.run.pinnedProvider;
+                  const providerDoc = providerId
+                    ? providersById.get(providerId)
+                    : undefined;
+                  const providerName =
+                    providerDoc?.name ?? providerId ?? "unknown";
+
+                  const lease = lane.leases[0] ?? null;
+                  const requestedSize = detail.race.size ?? "default";
+                  const laneSize = lane.run.size ?? "default";
+                  const showLaneSize = laneSize !== requestedSize;
+
+                  return (
+                    <article
+                      key={lane.run._id}
+                      aria-label={`${providerName} race lane`}
+                      className="core-panel flex flex-col"
+                    >
+                      <div className="core-panel-head" data-nowrap="">
+                        <h3 className="flex min-w-0 items-center gap-2.5 text-[17px] font-semibold">
+                          <ProviderFlag providerId={providerId} />
+                          <span className="truncate">{providerName}</span>
+                        </h3>
+                        <span
+                          className="shrink-0 text-[14px] font-semibold whitespace-nowrap capitalize"
+                          style={{ color: runStatusColor(lane.run.status) }}
+                        >
+                          {lane.run.status.replace("_", " ")}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-1 flex-col gap-3 px-5 pb-5">
+                        <div className="tabular-nums flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-[var(--core-mute)]">
+                          <span>Exit: {lane.run.exitCode ?? "pending"}</span>
+                          <span>Cost: {formatUsd(lane.run.costUsd)}</span>
+                          {showLaneSize && (
+                            <span>
+                              Size:{" "}
+                              {lane.run.resources
+                                ? formatResources(lane.run.resources)
+                                : laneSize}
+                            </span>
+                          )}
+                          <span>
+                            Lease:{" "}
+                            <span
+                              className="font-semibold capitalize"
+                              style={{
+                                color: lease
+                                  ? leaseStatusColor(lease.status)
+                                  : "var(--core-mute)",
+                              }}
+                            >
+                              {lease ? lease.status : "pending"}
+                            </span>
+                          </span>
+                        </div>
+
+                        {lane.run.errorMessage && (
+                          <p
+                            className="text-[13px] break-words"
+                            style={{ color: "var(--status-err)" }}
+                          >
+                            {lane.run.errorMessage}
+                          </p>
+                        )}
+
+                        <div className="core-terminal flex flex-1 flex-col">
+                          <div className="core-term-head">
+                            <span
+                              className="font-mono text-[13px] font-medium"
+                              style={{ color: "var(--terminal-muted)" }}
+                            >
+                              Output
+                            </span>
+                            <span
+                              className="tabular-nums text-[13px]"
+                              style={{ color: "var(--terminal-muted)" }}
+                            >
+                              {lane.logs.length} chunks
+                            </span>
+                          </div>
+
+                          <LogPane
+                            logs={lane.logs}
+                            ariaLabel={`${providerName} streaming logs`}
+                            rowGapClassName="gap-2.5"
+                            className={`${isActiveRunStatus(lane.run.status) ? "min-h-48 " : ""}max-h-80 flex-1 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-[14px] leading-relaxed`}
+                            empty={
+                              <div style={{ color: "var(--terminal-muted)" }}>
+                                Waiting for output…
+                              </div>
+                            }
+                          />
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
             )}
           </section>
         )}

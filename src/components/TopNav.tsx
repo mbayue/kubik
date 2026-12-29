@@ -1,9 +1,5 @@
-import {
-  ArrowUpRightIcon,
-  KeyRoundIcon,
-  MoonIcon,
-  SunIcon,
-} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { KeyRoundIcon, MenuIcon, XIcon } from "lucide-react";
 import { KubikLogo } from "@/components/KubikLogo";
 import {
   WORKSPACE_NAV_ITEMS,
@@ -11,13 +7,13 @@ import {
   type AppView,
   type RouteView,
 } from "@/lib/navigation";
-import type { KubikTheme } from "@/lib/theme";
+import { THEMES, type KubikTheme } from "@/lib/theme";
 
 export type { AppView };
 
 interface TopNavProps {
   theme: KubikTheme;
-  onToggleTheme: () => void;
+  onSelectTheme: (theme: KubikTheme) => void;
   activeView: RouteView;
   onNavigate: (view: AppView) => void;
   onPrefetchView?: (view: AppView) => void;
@@ -26,10 +22,10 @@ interface TopNavProps {
   onPrefetchByok?: () => void;
 }
 
-/** Persistent application header aligned with the Core print-lab visual language. */
+/** Header shown on every page. Below 768px the page links and Provider keys move into a menu. */
 export function TopNav({
   theme,
-  onToggleTheme,
+  onSelectTheme,
   activeView,
   onNavigate,
   onPrefetchView,
@@ -38,9 +34,34 @@ export function TopNav({
   onPrefetchByok,
 }: TopNavProps) {
   const isLanding = activeView === "landing";
+  const themeIndex = THEMES.findIndex((item) => item.id === theme);
+  const nextTheme = THEMES[(themeIndex + 1) % THEMES.length];
+  const [menuOpen, setMenuOpen] = useState(false);
+  const headerRef = useRef<HTMLElement | null>(null);
+  const menuButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setMenuOpen(false);
+      menuButtonRef.current?.focus();
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (!headerRef.current?.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [menuOpen]);
 
   return (
-    <header className="core-header sticky top-0 z-30 backdrop-blur-md">
+    <header ref={headerRef} className="core-header sticky top-0 z-30">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-4 focus:z-50 focus:rounded-md focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-primary-foreground"
@@ -48,16 +69,17 @@ export function TopNav({
         Skip to content
       </a>
 
-      <div className="core-wrap core-header-inner flex flex-wrap items-center justify-between gap-x-2 gap-y-1 py-2 md:flex-nowrap md:py-0">
+      <div className="core-wrap flex min-h-17 items-center justify-between gap-3">
         <a
           href="/"
           aria-current={isLanding ? "page" : undefined}
           onClick={(event) => {
             if (!isPlainLeftClick(event)) return;
             event.preventDefault();
+            setMenuOpen(false);
             onNavigate("landing");
           }}
-          className="core-brand order-1 min-h-11 shrink-0"
+          className="core-brand min-h-11 shrink-0"
         >
           <KubikLogo />
           <span translate="no">Kubik</span>
@@ -65,50 +87,32 @@ export function TopNav({
 
         <nav
           aria-label="Primary"
-          className="order-3 flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-0.5 border-t border-[var(--core-line)] pt-1.5 pb-1 sm:justify-start sm:gap-5 md:order-2 md:mr-auto md:ml-3 md:w-auto md:flex-nowrap md:gap-4 md:overflow-visible md:border-t-0 md:py-0 lg:ml-[5.5vw] lg:gap-[2.6vw]"
+          className="mr-auto ml-4 hidden items-center md:flex lg:ml-6"
         >
-          {WORKSPACE_NAV_ITEMS.map((item) => {
-            if (isLanding && item.view === "console") {
-              return (
-                <a
-                  key="providers"
-                  href="#providers"
-                  className="inline-flex min-h-11 shrink-0 items-center text-[13px] sm:text-[14px] font-[550] tracking-[-0.02em] text-[var(--core-fg)] whitespace-nowrap decoration-2 underline-offset-8 hover:underline"
-                >
-                  Providers
-                </a>
-              );
-            }
-            const active = activeView === item.view;
-            return (
-              <a
-                key={item.view}
-                href={item.href}
-                aria-current={active ? "page" : undefined}
-                onPointerEnter={() => {
-                  onPrefetchView?.(item.view);
-                }}
-                onFocus={() => {
-                  onPrefetchView?.(item.view);
-                }}
-                onClick={(event) => {
-                  if (!isPlainLeftClick(event)) return;
-                  event.preventDefault();
-                  onNavigate(item.view);
-                }}
-                className={`inline-flex min-h-11 shrink-0 items-center text-[13px] sm:text-[14px] font-[550] tracking-[-0.02em] whitespace-nowrap decoration-2 underline-offset-8 ${
-                  active
-                    ? "text-[var(--core-accent)] underline"
-                    : "text-[var(--core-fg)] hover:underline"
-                }`}
-              >
-                {item.label}
-              </a>
-            );
-          })}
+          {WORKSPACE_NAV_ITEMS.map((item) => (
+            <a
+              key={item.view}
+              href={item.href}
+              aria-current={activeView === item.view ? "page" : undefined}
+              onPointerEnter={() => {
+                onPrefetchView?.(item.view);
+              }}
+              onFocus={() => {
+                onPrefetchView?.(item.view);
+              }}
+              onClick={(event) => {
+                if (!isPlainLeftClick(event)) return;
+                event.preventDefault();
+                onNavigate(item.view);
+              }}
+              className="core-nav-link"
+            >
+              {item.label}
+            </a>
+          ))}
         </nav>
 
-        <div className="order-2 flex shrink-0 items-center gap-1 sm:gap-2 lg:gap-3 md:order-3">
+        <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
             onClick={onOpenByok}
@@ -120,74 +124,106 @@ export function TopNav({
             }}
             aria-label={
               byokCount > 0
-                ? `Provider keys (BYOK) · ${byokCount} active`
+                ? `Provider keys (BYOK), ${byokCount} active`
                 : "Provider keys (BYOK)"
             }
-            className={`inline-flex min-h-11 items-center gap-1.5 rounded-[6px] border px-2.5 text-[13px] font-[540] tracking-[-0.015em] transition-colors duration-150 sm:px-3 md:min-h-10 ${
-              byokCount > 0
-                ? "border-[var(--core-segment-active-border)] bg-[var(--core-segment-active-bg)] text-[var(--core-accent)] hover:border-[var(--core-accent)]"
-                : "border-[var(--core-line)] bg-transparent text-[var(--core-fg)] hover:border-[var(--core-fg)] hover:bg-[var(--core-surface)]"
-            }`}
+            className="core-sign-btn core-from-md"
           >
-            <KeyRoundIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="hidden sm:inline">BYOK</span>
-            {byokCount > 0 && (
-              <span className="hidden sm:inline tabular-nums font-mono text-[12px] font-semibold">
-                ({byokCount})
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            aria-label={
-              theme === "dark"
-                ? "Switch to light theme"
-                : "Switch to dark theme"
-            }
-            title={
-              theme === "dark"
-                ? "Switch to light theme"
-                : "Switch to dark theme"
-            }
-            className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-[6px] border border-[var(--core-line)] bg-transparent px-2.5 text-[13px] font-[540] text-[var(--core-fg)] transition-colors duration-150 hover:border-[var(--core-fg)] hover:bg-[var(--core-surface)] md:min-h-10 md:min-w-10"
-          >
-            {theme === "dark" ? (
-              <SunIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
-            ) : (
-              <MoonIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
-            )}
-            <span className="sr-only">
-              {theme === "dark" ? "Light" : "Dark"}
+            <KeyRoundIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="hidden xl:inline">
+              {byokCount > 0 ? `Keys (${byokCount})` : "Keys"}
             </span>
           </button>
 
-          {isLanding && (
-            <a
-              href="/console"
-              onPointerEnter={() => {
-                onPrefetchView?.("console");
-              }}
-              onFocus={() => {
-                onPrefetchView?.("console");
-              }}
-              onClick={(event) => {
-                if (!isPlainLeftClick(event)) return;
-                event.preventDefault();
-                onNavigate("console");
-              }}
-              className="core-cta core-console-button"
-            >
-              <span>Open console</span>
-              <ArrowUpRightIcon
-                className="h-4 w-4 shrink-0"
-                aria-hidden="true"
-              />
-            </a>
-          )}
+          <div
+            role="group"
+            aria-label="Time of day"
+            className="core-from-wide flex"
+          >
+            {THEMES.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                aria-pressed={item.id === theme}
+                onClick={() => {
+                  onSelectTheme(item.id);
+                }}
+                className="core-hour"
+              >
+                <span
+                  aria-hidden="true"
+                  className="hour-disc"
+                  data-hour={item.id}
+                />
+                {item.label}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              onSelectTheme(nextTheme.id);
+            }}
+            aria-label={`${THEMES[themeIndex].label}. Switch to ${nextTheme.label.toLowerCase()}`}
+            className="core-sign-btn core-below-wide"
+          >
+            <span aria-hidden="true" className="hour-disc" data-hour={theme} />
+            {THEMES[themeIndex].label}
+          </button>
+
+          <button
+            ref={menuButtonRef}
+            type="button"
+            aria-expanded={menuOpen}
+            aria-controls="site-menu"
+            onClick={() => {
+              setMenuOpen((open) => !open);
+            }}
+            className="core-sign-btn core-below-md"
+          >
+            {menuOpen ? (
+              <XIcon className="h-5 w-5 shrink-0" aria-hidden="true" />
+            ) : (
+              <MenuIcon className="h-5 w-5 shrink-0" aria-hidden="true" />
+            )}
+            Menu
+          </button>
         </div>
       </div>
+
+      <nav
+        id="site-menu"
+        aria-label="Menu"
+        hidden={!menuOpen}
+        className="core-menu md:hidden"
+      >
+        {WORKSPACE_NAV_ITEMS.map((item) => (
+          <a
+            key={item.view}
+            href={item.href}
+            aria-current={activeView === item.view ? "page" : undefined}
+            onClick={(event) => {
+              if (!isPlainLeftClick(event)) return;
+              event.preventDefault();
+              setMenuOpen(false);
+              onNavigate(item.view);
+            }}
+          >
+            {item.label}
+          </a>
+        ))}
+        <button
+          type="button"
+          onClick={() => {
+            setMenuOpen(false);
+            onOpenByok();
+          }}
+        >
+          {byokCount > 0
+            ? `Provider keys (${byokCount} active)`
+            : "Provider keys"}
+        </button>
+      </nav>
     </header>
   );
 }

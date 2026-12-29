@@ -2,7 +2,7 @@ export interface SentryErrorFallbackProps {
   onReset: () => void;
 }
 
-/** Core Print-Lab error boundary recovery screen rendered on unexpected UI crashes. */
+/** Recovery screen rendered on unexpected UI crashes. */
 export function SentryErrorFallback({ onReset }: SentryErrorFallbackProps) {
   return (
     <main
@@ -18,13 +18,12 @@ export function SentryErrorFallback({ onReset }: SentryErrorFallbackProps) {
         >
           <div className="core-panel-head">
             <span className="core-panel-title">Runtime error boundary</span>
-            <span className="font-mono text-[12px] text-[var(--core-mute)]">
+            <span className="text-[13px] text-[var(--core-mute)]">
               Kubik UI
             </span>
           </div>
 
-          <div className="flex flex-col gap-4 p-6">
-            <div className="core-kicker mb-0">Runtime recovery</div>
+          <div className="flex flex-col gap-4 px-5 pb-6">
             <h1 id="sentry-fallback-title" className="core-workspace-h1">
               Something went wrong
             </h1>

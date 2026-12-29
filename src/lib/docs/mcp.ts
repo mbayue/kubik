@@ -1,3 +1,7 @@
+import {
+  providerCredentialsTable,
+  remoteByokHeadersTable,
+} from "./providerCredentials";
 import type { DocPage } from "./types";
 
 export function getMcpDocPage(): DocPage {
@@ -49,11 +53,10 @@ curl -sS -X POST https://mcp.kubik.my.id \\
             ],
           },
           {
-            kind: "callout",
-            tone: "note",
-            title: "Optional per-request BYOK headers",
-            text: "Self-serve API keys with sessions:demo scope can pass X-Kubik-Daytona-Key, X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace, X-Kubik-Instabox-Key, X-Kubik-Boxd-Key (+ optional X-Kubik-Boxd-Region), X-Kubik-Luxor-Key, X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret (+ optional X-Kubik-Modal-Environment), X-Kubik-Vercel-Token + X-Kubik-Vercel-Team-Id + X-Kubik-Vercel-Project-Id (all three required together), X-Kubik-Sprites-Key, X-Kubik-Archil-Key + X-Kubik-Archil-Region (both required together), or X-Kubik-Boat-Key headers to provision real-provider Sessions without persisting keys on the server. In Remote mode, BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits (see Security & self-hosting).",
+            kind: "paragraph",
+            text: "Self-serve API keys with sessions:demo scope can send these headers to provision real-provider Sessions without storing credentials on the server. In Remote mode, BYOK covers Sessions only. Cloud Runs and Races use the deployment's shared keys and limits (see Security & self-hosting).",
           },
+          remoteByokHeadersTable,
           {
             kind: "actions",
             items: [
@@ -162,14 +165,30 @@ curl -sS -X POST https://mcp.kubik.my.id \\
             kind: "callout",
             tone: "warning",
             title: "Local Docker over stdio",
-            text: 'Use a running Docker Engine for trusted workloads. Each container shares the host kernel and lacks VM isolation. Set provider to "docker" on kubik_create_run or kubik_create_session to prevent cloud failover. Docker costs $0, supports OCI Custom Images and has no Preview URLs. Hosted MCP has no Docker Provider or Docker BYOK header.',
+            text: "Use a running Docker Engine for trusted workloads. Each container shares the host kernel and lacks VM isolation.",
           },
           {
-            kind: "callout",
-            tone: "note",
-            title: "Optional peer Provider packages",
-            text: "Remote modes install zero cloud Provider SDKs. Only Standalone mode loads @daytonaio/sdk, @blaxel/core, @insforge/instabox-sdk, @boxd-sh/sdk, @luxorai/sandbox, modal, @vercel/sandbox or disk for the Providers you enable (Luxor and Modal require Node 22+ or Bun; Vercel Sandbox requires Node 22.19+ and does not load under Bun's undici shim; disk is Archil's SDK, published under a generic npm name, and requires Node 22.19+). Fly.io Sprites and boat.dev need no package in any mode: their adapters call the REST API with plain fetch on Node 20+, Bun or Convex. Shared credentials use env vars such as LUXOR_API_KEY, MODAL_TOKEN_ID + MODAL_TOKEN_SECRET, VERCEL_TOKEN + VERCEL_TEAM_ID + VERCEL_PROJECT_ID, SPRITES_TOKEN and ARCHIL_API_KEY + ARCHIL_REGION; boat.dev has no shared credential on hosted Kubik (BYOK only, with BOAT_API_KEY read only by Standalone clients); per-request BYOK uses X-Kubik-Luxor-Key, the X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret pair, the X-Kubik-Vercel-Token + X-Kubik-Vercel-Team-Id + X-Kubik-Vercel-Project-Id triple, X-Kubik-Sprites-Key, the X-Kubik-Archil-Key + X-Kubik-Archil-Region pair, or X-Kubik-Boat-Key.",
+            kind: "bullets",
+            items: [
+              {
+                label: "Pin local execution",
+                text: 'Set provider to "docker" on kubik_create_run or kubik_create_session to prevent cloud failover.',
+              },
+              {
+                label: "Capabilities",
+                text: "Docker costs $0 and supports OCI Custom Images. It has no Preview URLs.",
+              },
+              {
+                label: "Hosted MCP",
+                text: "Docker and Docker BYOK headers are unavailable.",
+              },
+            ],
           },
+          {
+            kind: "paragraph",
+            text: "Remote modes install zero cloud Provider SDKs. In Standalone mode, install the optional peer packages for the Providers you enable.",
+          },
+          providerCredentialsTable,
         ],
       },
       {

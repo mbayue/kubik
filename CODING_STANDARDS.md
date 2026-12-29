@@ -5,7 +5,7 @@ Judgement-call engineering conventions and review rules that complement TypeScri
 ## Vocabulary & Design Authority
 
 - **Domain terms:** Follow [`GLOSSARY.md`](GLOSSARY.md) across UI copy, API responses, docs, and new identifiers. Use `Provider`, `Run`, `Attempt`, `Race`, `Routing Policy`, `Route Preview`, `Plan`, `Cooldown`, `Sandbox Lease`, `Session`, `Session Command`, and `Preview URL` instead of banned synonyms.
-- **Visual, copy, & accessibility rules:** Follow [`DESIGN.md`](DESIGN.md) (sentence case for headings/buttons, `>= 13px` interactive text above the fold, `>= 44px` mobile tap targets, and no nested bordered cards inside `.core-panel`).
+- **Visual, copy, & accessibility rules:** Follow [`DESIGN.md`](DESIGN.md) (sentence case for headings/buttons, `>= 13px` interactive text above the fold, `>= 44px` mobile tap targets, and no panel nested in a `.core-panel`).
 - **Live regions & confirmations:** Keep high-volume terminal streams out of live announcements (`role="log"` requires `aria-live="off"`), keep ticking countdowns out of `role="status"` text (pair a static `sr-only` message with an `aria-hidden` visual timer), and restore keyboard focus when a confirmation closes, falling back to an enabled control when the trigger is disabled or removed.
 
 ## Architecture & Module Boundaries
@@ -16,9 +16,9 @@ Judgement-call engineering conventions and review rules that complement TypeScri
 
 ## Canvas Rendering
 
-- **Compositing order:** Preserve per-draw compositing order when batching translucent or overlapping canvas draws.
 - **Backing store:** Keep the canvas backing store at least the CSS layout size (`dpr >= 1`); cap DPR only above 1.
-- **Cancellation:** Cancel stale in-flight animation-frame work when superseding a paint or returning from a cached-size hit; preserve matching in-flight jobs on deduplicated returns.
+- **Idle work:** Stop the frame loop when a canvas is off screen, the tab is hidden, or nothing is changing, and wake it from the event that changes something.
+- **Cleanup:** Cancel pending animation frames, disconnect observers and delete GPU programs on unmount.
 
 ## Convex & Sandbox Provider Discipline
 

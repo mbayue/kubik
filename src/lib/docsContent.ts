@@ -98,7 +98,7 @@ export function filterDocsIndex(
   return results;
 }
 
-/** Return the full suite of 8 Core Print-Lab developer guides with live base URL examples. */
+/** Return the full suite of 8 developer guides with live base URL examples. */
 export function getDocsPages(httpBaseUrl: string): DocPage[] {
   const base = httpBaseUrl.replace(/\/+$/, "");
 

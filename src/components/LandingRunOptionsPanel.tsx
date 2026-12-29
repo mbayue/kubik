@@ -1,16 +1,7 @@
 import { useId } from "react";
 import { KeyRoundIcon } from "lucide-react";
 import type { Doc } from "../../convex/_generated/dataModel";
-import type { ProviderSelection } from "@/components/QuickRunBar";
 import { SandboxSizeSelect } from "@/components/SandboxSizeSelect";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import {
   COMMAND_PRESETS,
   type CommandPreset,
@@ -30,22 +21,13 @@ type ProviderId = Doc<"providers">["providerId"];
 
 const RUNTIMES: ReadonlyArray<PresetRuntime> = ["bash", "python", "node"];
 
-export interface LandingRunOptionsSelectItem {
-  label: string;
-  value: ProviderSelection;
-  disabled?: boolean;
-}
-
 export interface LandingRunOptionsPanelProps {
   /** Target of the disclosure button's `aria-controls`. */
   id?: string;
   command: string;
   runtime: PresetRuntime;
-  selectedTarget: ProviderSelection;
-  selectItems: Array<LandingRunOptionsSelectItem>;
   selectedSize: SizeChoice;
   hasLocal?: boolean;
-  providersReady: boolean;
   routePreview:
     | {
         providerId: ProviderId | null;
@@ -58,34 +40,28 @@ export interface LandingRunOptionsPanelProps {
     | undefined;
   byokProviders: ReadonlyArray<string>;
   onSelectPreset: (preset: CommandPreset) => void;
-  onSelectTarget: (target: ProviderSelection) => void;
   onSelectSize: (size: SizeChoice) => void;
   onSelectRuntime: (runtime: PresetRuntime) => void;
   onOpenByok: () => void;
   onPrefetchByok?: () => void;
 }
 
-/** Lazy-loaded hero options drawer containing presets, provider pin selector, Sandbox Size, runtime, and BYOK trigger. */
+/** Lazy-loaded hero options: example commands, Sandbox Size, runtime, and BYOK trigger. Pinning happens on the route map. */
 export function LandingRunOptionsPanel({
   id,
   command,
   runtime,
-  selectedTarget,
-  selectItems,
   selectedSize,
   hasLocal,
-  providersReady,
   routePreview,
   byokProviders,
   onSelectPreset,
-  onSelectTarget,
   onSelectSize,
   onSelectRuntime,
   onOpenByok,
   onPrefetchByok,
 }: LandingRunOptionsPanelProps) {
   const presetsLabelId = useId();
-  const providerPinLabelId = useId();
   const sizeItems = buildRunSizeItems(byokProviders.length > 0, hasLocal);
   const previewSize = routePreview ? describePreviewSize(routePreview) : null;
   return (
@@ -93,14 +69,11 @@ export function LandingRunOptionsPanel({
       id={id}
       role="region"
       aria-label="Run options"
-      className="mt-3 flex flex-col gap-3 rounded-[8px] border border-[var(--core-line)] bg-[var(--core-surface)] p-3.5 text-[13px]"
+      className="mt-3 flex flex-col gap-3 rounded-[4px] bg-[var(--core-paper)] p-4 text-[14px]"
     >
       <div className="flex flex-col gap-1.5">
-        <span
-          id={presetsLabelId}
-          className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase"
-        >
-          Command presets
+        <span id={presetsLabelId} className="core-label">
+          Example commands
         </span>
         <div
           role="group"
@@ -128,61 +101,17 @@ export function LandingRunOptionsPanel({
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="flex flex-col gap-1.5">
-          <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">
-            Sandbox Size
-          </span>
+          <span className="core-label">Sandbox Size</span>
           <SandboxSizeSelect
             items={sizeItems}
             value={selectedSize}
             onValueChange={onSelectSize}
             ariaLabel="Select Sandbox Size"
-            triggerClassName="rounded-[6px] border-[var(--core-line)]"
           />
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <span
-            id={providerPinLabelId}
-            className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase"
-          >
-            Provider pin
-          </span>
-          <Select
-            items={selectItems}
-            value={selectedTarget}
-            onValueChange={(value) => {
-              if (value) {
-                onSelectTarget(value);
-              }
-            }}
-            disabled={!providersReady}
-          >
-            <SelectTrigger
-              aria-labelledby={providerPinLabelId}
-              className="min-h-11 w-full rounded-[6px] border-[var(--core-line)] bg-background text-[13px] sm:min-h-9"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent alignItemWithTrigger={false}>
-              <SelectGroup>
-                {selectItems.map((item) => (
-                  <SelectItem
-                    key={item.value}
-                    value={item.value}
-                    disabled={item.disabled}
-                  >
-                    {item.label}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        </div>
-
-        <div className="flex flex-col gap-1.5 sm:col-span-2">
-          <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[var(--core-mute)] uppercase">
-            Runtime
-          </span>
+          <span className="core-label">Runtime</span>
           <div
             className="core-segment [&>button]:flex-1"
             role="group"
@@ -204,14 +133,14 @@ export function LandingRunOptionsPanel({
         </div>
       </div>
 
-      <div className="tabular-nums flex flex-wrap items-center justify-between gap-2 border-t border-[var(--core-line)] pt-2.5 text-[12px] text-[var(--core-mute)]">
+      <div className="tabular-nums flex flex-wrap items-center justify-between gap-2 border-t border-[var(--core-line)] pt-2.5 text-[13px] text-[var(--core-mute)]">
         <div className="flex flex-wrap items-center gap-2">
           {routePreview?.providerId ? (
             <span>
-              {routePreview.reason} · Boot ~
-              {formatMs(routePreview.expectedBootMs)} ·{" "}
+              {routePreview.reason}, Boot ~
+              {formatMs(routePreview.expectedBootMs)},{" "}
               {formatUsd(routePreview.estimatedCostUsd)}
-              {previewSize ? ` · ${previewSize}` : ""}
+              {previewSize ? `, ${previewSize}` : ""}
             </span>
           ) : routePreview ? (
             <span style={{ color: "var(--status-err)" }}>
@@ -231,7 +160,7 @@ export function LandingRunOptionsPanel({
             onPrefetchByok?.();
           }}
           onClick={onOpenByok}
-          className="inline-flex min-h-11 items-center gap-1 text-[13px] font-medium text-[var(--core-accent)] underline underline-offset-4 transition-colors hover:text-[var(--core-fg)] sm:min-h-9"
+          className="inline-flex min-h-11 items-center gap-1 text-[14px] font-semibold text-[var(--core-fg)] underline underline-offset-4 transition-colors hover:text-[var(--status-err)] sm:min-h-9"
         >
           <KeyRoundIcon className="h-3.5 w-3.5" aria-hidden="true" />
           <span>

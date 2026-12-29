@@ -5,6 +5,7 @@ import {
   viewToPath,
   type AppView,
 } from "@/lib/navigation";
+import { PageBand } from "@/components/PageBand";
 
 export interface NotFoundPageProps {
   pathname: string;
@@ -52,7 +53,7 @@ function formatRequestedPath(raw: string): string {
   return `${trimmed.slice(0, 117)}…`;
 }
 
-/** Dedicated Core Print-Lab 404 Not Found recovery view for unknown SPA routes. */
+/** Dedicated 404 Not Found recovery view for unknown SPA routes. */
 export function NotFoundPage({
   pathname,
   onNavigate,
@@ -64,11 +65,10 @@ export function NotFoundPage({
     <main
       id="main-content"
       tabIndex={-1}
-      className="core-wrap core-page-shell flex flex-col gap-6 py-8 sm:py-12"
+      className="core-wrap core-page-shell flex flex-col gap-6 pb-10"
     >
-      <div className="flex flex-col justify-between gap-4 border-b border-[var(--core-line)] pb-6 lg:flex-row lg:items-end">
+      <PageBand>
         <div className="min-w-0">
-          <div className="core-kicker mb-2">404 / Route not found</div>
           <h1 className="core-workspace-h1">Page not found</h1>
           <p className="mt-1.5 max-w-2xl text-[15px] leading-relaxed text-[var(--core-mute)]">
             No page matches this path. Return to the overview or open one of the
@@ -76,15 +76,16 @@ export function NotFoundPage({
           </p>
         </div>
 
-        <div className="core-panel flex min-w-0 flex-col gap-0.5 px-3.5 py-2.5 font-mono text-[12px] lg:max-w-md lg:shrink-0">
-          <span className="text-[11px] font-bold tracking-[0.06em] text-[var(--core-mute)] uppercase">
-            Requested path
-          </span>
-          <strong className="font-medium break-all text-[var(--core-fg)]">
+        <div className="flex min-w-0 flex-col gap-0.5 lg:max-w-md lg:shrink-0">
+          <span className="core-label font-sans">Requested path</span>
+          <strong
+            translate="no"
+            className="font-mono text-[17px] font-semibold break-all text-[var(--core-fg)]"
+          >
             {displayPath}
           </strong>
         </div>
-      </div>
+      </PageBand>
 
       <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
         <div className="flex min-w-0 flex-col gap-4">
@@ -95,6 +96,7 @@ export function NotFoundPage({
             </div>
             <div className="flex flex-col gap-1.5 px-4 py-4 font-mono text-[13px] leading-relaxed">
               <div
+                translate="no"
                 className="break-all"
                 style={{ color: "var(--terminal-muted)" }}
               >
@@ -157,7 +159,7 @@ export function NotFoundPage({
             <h2 id="not-found-routes-heading" className="core-panel-title">
               Available pages
             </h2>
-            <span className="font-mono text-[12px] text-[var(--core-mute)]">
+            <span className="text-[13px] text-[var(--core-mute)]">
               {RECOVERY_ROUTES.length} pages
             </span>
           </div>
@@ -178,18 +180,21 @@ export function NotFoundPage({
                     event.preventDefault();
                     onNavigate(item.view);
                   }}
-                  className="flex min-h-11 items-center justify-between gap-3 px-4 py-3 transition-colors duration-150 hover:bg-[var(--core-paper)]"
+                  className="flex min-h-11 items-center justify-between gap-3 px-5 py-3 transition-colors duration-150 hover:bg-[var(--core-selected)]"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-baseline gap-2">
-                      <span className="text-[14px] font-medium text-[var(--core-fg)]">
+                      <span className="text-[17px] font-semibold text-[var(--core-fg)]">
                         {item.label}
                       </span>
-                      <span className="font-mono text-[12px] text-[var(--core-accent)]">
+                      <span
+                        translate="no"
+                        className="font-mono text-[13px] text-[var(--core-mute)]"
+                      >
                         {item.href}
                       </span>
                     </div>
-                    <p className="mt-0.5 text-[13px] leading-snug text-[var(--core-mute)]">
+                    <p className="mt-0.5 text-[15px] leading-snug text-[var(--core-mute)]">
                       {item.description}
                     </p>
                   </div>

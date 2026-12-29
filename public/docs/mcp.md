@@ -38,8 +38,22 @@ curl -sS -X POST https://mcp.kubik.my.id \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 ```
 
-> **Note: Optional per-request BYOK headers**
-> Self-serve API keys with sessions:demo scope can pass X-Kubik-Daytona-Key, X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace, X-Kubik-Instabox-Key, X-Kubik-Boxd-Key (+ optional X-Kubik-Boxd-Region), X-Kubik-Luxor-Key, X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret (+ optional X-Kubik-Modal-Environment), X-Kubik-Vercel-Token + X-Kubik-Vercel-Team-Id + X-Kubik-Vercel-Project-Id (all three required together), X-Kubik-Sprites-Key, X-Kubik-Archil-Key + X-Kubik-Archil-Region (both required together), or X-Kubik-Boat-Key headers to provision real-provider Sessions without persisting keys on the server. In Remote mode, BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits (see Security & self-hosting).
+Self-serve API keys with sessions:demo scope can send these headers to provision real-provider Sessions without storing credentials on the server. In Remote mode, BYOK covers Sessions only. Cloud Runs and Races use the deployment's shared keys and limits (see Security & self-hosting).
+
+**Optional per-request BYOK headers**
+
+| Provider | BYOK headers |
+| --- | --- |
+| Daytona | X-Kubik-Daytona-Key |
+| Blaxel | Use together: X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace |
+| InstaBox | X-Kubik-Instabox-Key |
+| Boxd | X-Kubik-Boxd-Key, X-Kubik-Boxd-Region (optional) |
+| Luxor | X-Kubik-Luxor-Key |
+| Modal | Use together: X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret, X-Kubik-Modal-Environment (optional) |
+| Vercel Sandbox | Use together: X-Kubik-Vercel-Token + X-Kubik-Vercel-Team-Id + X-Kubik-Vercel-Project-Id |
+| Fly.io Sprites | X-Kubik-Sprites-Key |
+| Archil | Use together: X-Kubik-Archil-Key + X-Kubik-Archil-Region |
+| boat.dev | X-Kubik-Boat-Key (required on hosted Kubik for Runs and Sessions) |
 
 Related: [Review Sessions guide](https://kubik.my.id/docs/sessions.md) | [Open Security & self-hosting](https://kubik.my.id/docs/security.md)
 
@@ -128,10 +142,29 @@ Run kubik-mcp-server locally over standard input/output via npx -y @kubik-dev/mc
 ```
 
 > **Warning: Local Docker over stdio**
-> Use a running Docker Engine for trusted workloads. Each container shares the host kernel and lacks VM isolation. Set provider to "docker" on kubik_create_run or kubik_create_session to prevent cloud failover. Docker costs $0, supports OCI Custom Images and has no Preview URLs. Hosted MCP has no Docker Provider or Docker BYOK header.
+> Use a running Docker Engine for trusted workloads. Each container shares the host kernel and lacks VM isolation.
 
-> **Note: Optional peer Provider packages**
-> Remote modes install zero cloud Provider SDKs. Only Standalone mode loads @daytonaio/sdk, @blaxel/core, @insforge/instabox-sdk, @boxd-sh/sdk, @luxorai/sandbox, modal, @vercel/sandbox or disk for the Providers you enable (Luxor and Modal require Node 22+ or Bun; Vercel Sandbox requires Node 22.19+ and does not load under Bun's undici shim; disk is Archil's SDK, published under a generic npm name, and requires Node 22.19+). Fly.io Sprites and boat.dev need no package in any mode: their adapters call the REST API with plain fetch on Node 20+, Bun or Convex. Shared credentials use env vars such as LUXOR_API_KEY, MODAL_TOKEN_ID + MODAL_TOKEN_SECRET, VERCEL_TOKEN + VERCEL_TEAM_ID + VERCEL_PROJECT_ID, SPRITES_TOKEN and ARCHIL_API_KEY + ARCHIL_REGION; boat.dev has no shared credential on hosted Kubik (BYOK only, with BOAT_API_KEY read only by Standalone clients); per-request BYOK uses X-Kubik-Luxor-Key, the X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret pair, the X-Kubik-Vercel-Token + X-Kubik-Vercel-Team-Id + X-Kubik-Vercel-Project-Id triple, X-Kubik-Sprites-Key, the X-Kubik-Archil-Key + X-Kubik-Archil-Region pair, or X-Kubik-Boat-Key.
+- **Pin local execution:** Set provider to "docker" on kubik_create_run or kubik_create_session to prevent cloud failover.
+- **Capabilities:** Docker costs $0 and supports OCI Custom Images. It has no Preview URLs.
+- **Hosted MCP:** Docker and Docker BYOK headers are unavailable.
+
+Remote modes install zero cloud Provider SDKs. In Standalone mode, install the optional peer packages for the Providers you enable.
+
+**Provider keys and BYOK headers**
+
+| Provider | Deployment env vars | BYOK headers | Standalone package and runtime |
+| --- | --- | --- | --- |
+| Daytona | DAYTONA_API_KEY | X-Kubik-Daytona-Key | @daytonaio/sdk |
+| Blaxel | BL_API_KEY + BL_WORKSPACE | Use together: X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace | @blaxel/core |
+| InstaBox | INSTABOX_API_KEY | X-Kubik-Instabox-Key | @insforge/instabox-sdk |
+| Boxd | BOXD_API_KEY, BOXD_REGION (optional) | X-Kubik-Boxd-Key, X-Kubik-Boxd-Region (optional) | @boxd-sh/sdk |
+| Luxor | LUXOR_API_KEY | X-Kubik-Luxor-Key | @luxorai/sandbox. Requires Node 22+ or Bun. |
+| Modal | MODAL_TOKEN_ID + MODAL_TOKEN_SECRET, MODAL_ENVIRONMENT (optional) | Use together: X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret, X-Kubik-Modal-Environment (optional) | modal. Requires Node 22+ or Bun. |
+| Vercel Sandbox | VERCEL_TOKEN + VERCEL_TEAM_ID + VERCEL_PROJECT_ID | Use together: X-Kubik-Vercel-Token + X-Kubik-Vercel-Team-Id + X-Kubik-Vercel-Project-Id | @vercel/sandbox. Requires Node 22.19+. Bun's undici shim does not support Dispatcher1Wrapper. |
+| Fly.io Sprites | SPRITES_TOKEN | X-Kubik-Sprites-Key | No package. The adapter uses fetch on Node 20+, Bun or Convex. |
+| Archil | ARCHIL_API_KEY + ARCHIL_REGION | Use together: X-Kubik-Archil-Key + X-Kubik-Archil-Region | disk (^1.22.0), the npm package for Archil's SDK. Requires Node 22.19+. Use the region that issued the API key. |
+| boat.dev | None on hosted Kubik. Standalone clients can read BOAT_API_KEY. | X-Kubik-Boat-Key (required on hosted Kubik for Runs and Sessions) | No package. The adapter uses fetch on Node 20+, Bun or Convex. No Preview URLs, Custom Images or xlarge Sandbox Size. |
+| Docker | KUBIK_DOCKER_ENABLED | None | No package. Requires a running Docker Engine. |
 
 ## Self-hosted Streamable HTTP & Cloudflare Worker
 
