@@ -1265,6 +1265,196 @@ describe("Daytona process-group kill and orphan recovery (Ticket 02)", () => {
     expect(sleepMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { path: "create", hang: "lookup" },
+    { path: "createSessionSandbox", hang: "delete" },
+  ] as const)(
+    "caps failed-$path recovery at 60 s when $hang hangs and rethrows the original create error",
+    async ({ path, hang }) => {
+      vi.useFakeTimers();
+      try {
+        let rejectHung!: (reason: unknown) => void;
+        const hung = new Promise<never>((_resolve, reject) => {
+          rejectHung = reject;
+        });
+        let createdTag = "";
+        const createMock = vi.fn(
+          async (params?: { labels?: Record<string, string> }) => {
+            createdTag = params?.labels?.["kubik-create"] ?? "";
+            throw Object.assign(new Error("Boot failed mid-provision"), {
+              statusCode: 503,
+            });
+          },
+        );
+        const orphanDeleted = vi.fn(() => hung);
+        const listMock = vi.fn(function (query?: {
+          labels?: Record<string, string>;
+        }) {
+          expect(query?.labels?.["kubik-create"]).toBe(createdTag);
+          if (hang === "lookup") {
+            return {
+              [Symbol.asyncIterator]: () => ({ next: () => hung }),
+            };
+          }
+          async function* iter(): AsyncGenerator<DaytonaSandboxLike> {
+            yield {
+              id: "sbx-hung-delete-1",
+              process: {
+                executeCommand: async () => ({ exitCode: 0, result: "" }),
+              },
+              fs: { downloadFile: async () => "" },
+              delete: orphanDeleted,
+            };
+          }
+          return iter();
+        });
+
+        const adapter = createDaytonaAdapter(async () => ({
+          create: createMock,
+          get: vi.fn(),
+          list: listMock,
+        }));
+
+        let settled = false;
+        const pending =
+          path === "create"
+            ? adapter.create(
+                {
+                  runId: "run_cap",
+                  attemptNumber: 1,
+                  timeoutSeconds: 30,
+                },
+                { daytonaApiKey: "dt_byok" },
+              )
+            : adapter.createSessionSandbox!(
+                {
+                  sessionId: "sess_cap",
+                  ttlSeconds: 3600,
+                  maxTtlSeconds: 14400,
+                  attemptNumber: 1,
+                },
+                { daytonaApiKey: "dt_byok" },
+              );
+        const observed = pending.then(
+          () => {
+            settled = true;
+          },
+          (error: unknown) => {
+            settled = true;
+            throw error;
+          },
+        );
+        observed.catch(() => {});
+
+        await vi.advanceTimersByTimeAsync(59_999);
+        expect(settled).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toBe(true);
+        await expect(observed).rejects.toMatchObject({
+          providerId: "daytona",
+          failureClass: "infra",
+          status: 503,
+          message: "Boot failed mid-provision",
+        });
+        expect(listMock).toHaveBeenCalledTimes(1);
+        if (hang === "delete") {
+          expect(orphanDeleted).toHaveBeenCalledTimes(1);
+        }
+        expect(vi.getTimerCount()).toBe(0);
+
+        rejectHung(new Error("late rejection after 60 s cap"));
+        await vi.advanceTimersByTimeAsync(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("deletes only tag-matching sandboxes and retries across 404 delete errors with 500 ms and 1,000 ms delays", async () => {
+    const sleepMock = vi.fn(async (_ms: number) => {});
+    const foreignDeleted = vi.fn(async () => {});
+    const ownedDeleted = vi.fn(async () => {
+      if (ownedDeleted.mock.calls.length < 3) {
+        throw Object.assign(new Error("Sandbox not found"), {
+          statusCode: 404,
+        });
+      }
+    });
+    let createdTag = "";
+    const createMock = vi.fn(
+      async (params?: { labels?: Record<string, string> }) => {
+        createdTag = params?.labels?.["kubik-create"] ?? "";
+        throw Object.assign(new Error("Upstream provisioning unavailable"), {
+          statusCode: 504,
+        });
+      },
+    );
+    const listMock = vi.fn(function (query?: {
+      labels?: Record<string, string>;
+    }) {
+      expect(query?.labels?.["kubik-create"]).toBe(createdTag);
+      const foreign = {
+        id: "sbx-foreign-1",
+        labels: { "kubik-create": "foreign-attempt-tag" },
+        process: {
+          executeCommand: async () => ({ exitCode: 0, result: "" }),
+        },
+        fs: { downloadFile: async () => "" },
+        delete: foreignDeleted,
+      };
+      const unlabeled = {
+        id: "sbx-unlabeled-1",
+        labels: {},
+        process: {
+          executeCommand: async () => ({ exitCode: 0, result: "" }),
+        },
+        fs: { downloadFile: async () => "" },
+        delete: foreignDeleted,
+      };
+      const owned = {
+        id: "sbx-owned-1",
+        labels: { "kubik-create": createdTag },
+        process: {
+          executeCommand: async () => ({ exitCode: 0, result: "" }),
+        },
+        fs: { downloadFile: async () => "" },
+        delete: ownedDeleted,
+      };
+      async function* iter(): AsyncGenerator<DaytonaSandboxLike> {
+        yield foreign;
+        yield unlabeled;
+        yield owned;
+      }
+      return iter();
+    });
+
+    const adapter = createDaytonaAdapter(
+      async () => ({
+        create: createMock,
+        get: vi.fn(),
+        list: listMock,
+      }),
+      { sleep: sleepMock },
+    );
+
+    await expect(
+      adapter.create(
+        { runId: "run_404_retry", attemptNumber: 1, timeoutSeconds: 30 },
+        { daytonaApiKey: "dt_byok" },
+      ),
+    ).rejects.toMatchObject({
+      providerId: "daytona",
+      failureClass: "infra",
+      status: 504,
+    });
+
+    expect(foreignDeleted).not.toHaveBeenCalled();
+    expect(ownedDeleted).toHaveBeenCalledTimes(3);
+    expect(listMock).toHaveBeenCalledTimes(3);
+    expect(sleepMock.mock.calls).toEqual([[500], [1_000]]);
+  });
+
   it("clears positional parameters in wrapWithProcessGroup before evaluating the user command", () => {
     const wrapped = wrapWithProcessGroup(
       'echo "[$#:$1:$2]"',
