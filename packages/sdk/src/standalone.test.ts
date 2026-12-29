@@ -119,6 +119,7 @@ function makeMockRegistry(
     sprites: makeAdapter("sprites"),
     archil: makeAdapter("archil"),
     boat: makeAdapter("boat"),
+    smolmachines: makeAdapter("smolmachines"),
   };
 
   return { adapters, createCalls, killCalls };
@@ -399,7 +400,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
   it("enters standalone mode when baseUrl/apiKey are omitted and still validates partial remote options", async () => {
     const standalone = createKubikClient({ env: {} });
     const providers = await standalone.providers();
-    expect(providers).toHaveLength(11);
+    expect(providers).toHaveLength(12);
     expect(providers.map((p) => p.providerId)).toContain("luxor");
     expect(providers.map((p) => p.providerId)).toContain("modal");
     expect(providers.map((p) => p.providerId)).toContain("vercel");
@@ -413,7 +414,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     expect(preview.reason).toBe("No configured providers available");
 
     const zeroArgs = createKubikClient();
-    expect(await zeroArgs.providers()).toHaveLength(11);
+    expect(await zeroArgs.providers()).toHaveLength(12);
 
     // Passing only baseUrl or only apiKey still routes through remote validation.
     expect(() =>
@@ -797,6 +798,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     expect(capabilitiesOf("boxd")).toContain("custom-image");
     expect(capabilitiesOf("blaxel")).not.toContain("custom-image");
     expect(capabilitiesOf("instabox")).not.toContain("custom-image");
+    expect(capabilitiesOf("smolmachines")).not.toContain("custom-image");
 
     const plan = await kubik.plan({
       kind: "session",
@@ -804,6 +806,34 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     });
     expect(plan).toMatchObject({ ok: true });
     expect(["daytona", "boxd"]).toContain(plan.placement?.providerId);
+  });
+
+  it("routes a Run-only Provider for Runs and skips it for Sessions", async () => {
+    const { adapters } = makeMockRegistry({
+      smolmachines: { configured: true },
+      daytona: {
+        configured: true,
+        createSessionSandbox: async () => makeNoopSessionSandbox(),
+      },
+    });
+    const kubik = createKubikClient({
+      adapters,
+      policy: {
+        strategy: "failover_chain",
+        chain: ["smolmachines", "daytona"],
+      },
+    });
+    const run = await kubik.run({ command: "printf hello" });
+    expect(run).toMatchObject({ run: { selectedProvider: "smolmachines" } });
+    expect(await kubik.plan({ kind: "session" })).toMatchObject({
+      placement: { providerId: "daytona" },
+    });
+    const session = await kubik.sessions.create({});
+    try {
+      expect(session.info.selectedProvider).toBe("daytona");
+    } finally {
+      await session.close();
+    }
   });
 
   it("returns 409 idempotency_conflict when require differs on Runs, Races and Sessions", async () => {
@@ -1849,7 +1879,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
 
     const standalone = createStandaloneClient({ env: {} });
     const list = await standalone.providers();
-    expect(list).toHaveLength(11);
+    expect(list).toHaveLength(12);
     expect(list.every((p) => p.status === "unconfigured")).toBe(true);
     expect(DEFAULT_REQUEST_TIMEOUT_MS).toBe(30_000);
     expect(DEFAULT_POLL_INTERVAL_MS).toBe(200);

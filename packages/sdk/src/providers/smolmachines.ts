@@ -1,0 +1,587 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { redactSensitiveText } from "../redaction.js";
+import {
+  ProviderAdapterError,
+  type ExecOptions,
+  type ExecResult,
+  type ProviderCredentials,
+  type ProviderUsageSummary,
+  type SandboxHandle,
+  type SandboxProviderAdapter,
+} from "./adapter.js";
+import { PROVIDER_CATALOG } from "./catalog.js";
+import { getDefaultProcessEnv, type ProviderEnv } from "./env.js";
+import {
+  observeCleanupReport,
+  reconcileFailedCreate,
+} from "./failedCreateReconciliation.js";
+
+const ORIGIN = "https://api.smolmachines.com";
+// Docker Hub distribution API: anonymous manifest HEAD, Docker-Content-Digest.
+const DEFAULT_IMAGE =
+  "docker.io/library/node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e";
+// Six calls per operation on 2026-12-28, docs/research/smolmachines-sandbox.md:
+// create to ready <= 2,721 ms, exec start <= 317 ms, poll <= 262 ms,
+// delete <= 420 ms. The API can hold exec polling for up to 25 seconds.
+const API_TIMEOUT_MS = 30_000;
+const CREATE_TIMEOUT_MS = 60_000;
+const RUN_TTL_GRACE_SECONDS = 60;
+const ID = "smolmachines";
+export const SMOLMACHINES_DESCRIPTOR = PROVIDER_CATALOG.find(
+  (entry) => entry.id === ID,
+)!;
+
+interface Machine {
+  id: string;
+  name: string;
+  ready: boolean;
+  state?: string;
+}
+
+interface Problem {
+  code?: string;
+  detail?: string;
+  retryable?: boolean;
+}
+
+interface Usage {
+  usage?: {
+    totalUptimeSeconds: number;
+    cpuHours: number;
+    memoryGbHours: number;
+  };
+  cost?: { totalMicros: number };
+}
+
+interface ExecPoll {
+  done: boolean;
+  next: number;
+  output: Array<{ stream: "stdout" | "stderr"; data: string }>;
+  exitCode?: number | null;
+  lost?: { from: number; to: number } | null;
+  error?: string | null;
+}
+
+interface RequestOptions {
+  method?: "GET" | "POST" | "DELETE";
+  body?: object;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  idempotent?: boolean;
+}
+
+const REGISTRY_REFUSAL =
+  /\b(?:image|manifest|registry|repository|pull(?:ing)?)\b/i;
+const RESOURCE_REFUSAL =
+  /\b(?:quota|concurrency limit reached|capacity|no ready\b[^.]*\bnode|plan\b[^.]*\b(?:limits?|allows?|supports?|maximum|size|cpu|memory)|(?:size|cpu|memory|resources?)\b[^.]*\b(?:exceeds?|limits?|not allowed|not supported|too (?:large|small)))\b/i;
+
+function providerError(
+  message: string,
+  status?: number,
+  failureClass: "command" | "setup" | "infra" = "infra",
+) {
+  return new ProviderAdapterError(
+    ID,
+    failureClass,
+    `Smol Machines: ${message}`,
+    status,
+  );
+}
+
+function requestError(status: number, problem: Problem, key: string) {
+  const detail = typeof problem.detail === "string" ? problem.detail : "";
+  const resourceRefusal =
+    status === 422 &&
+    !REGISTRY_REFUSAL.test(detail) &&
+    RESOURCE_REFUSAL.test(detail);
+  const setup = [400, 401, 403, 404, 422].includes(status) && !resourceRefusal;
+  const message = detail || `HTTP ${status}`;
+  return providerError(
+    redactSensitiveText(message, [key]),
+    status,
+    setup ? "setup" : "infra",
+  );
+}
+
+function retryDelay(header: string | null, attempt: number) {
+  if (header !== null) {
+    const ms = /^\d+$/.test(header)
+      ? Number(header) * 1000
+      : Date.parse(header) - Date.now();
+    if (Number.isFinite(ms)) return Math.max(0, ms);
+  }
+  return 200 * 2 ** attempt;
+}
+
+function machinePath(id: string) {
+  if (!id || id === "." || id === "..")
+    throw providerError("Invalid machine reference", 400, "setup");
+  return "/v1/machines/" + encodeURIComponent(id);
+}
+
+function client(fetcher: typeof fetch, key: string) {
+  async function request<T>(
+    path: string,
+    options: RequestOptions,
+    read: (response: Response) => Promise<T>,
+  ): Promise<T> {
+    const {
+      method = "GET",
+      body,
+      signal: external,
+      timeoutMs = API_TIMEOUT_MS,
+    } = options;
+    const timeout = new AbortController();
+    const start = Date.now();
+    const timer = setTimeout(() => timeout.abort(), timeoutMs);
+    const signal = external
+      ? AbortSignal.any([external, timeout.signal])
+      : timeout.signal;
+    try {
+      for (let attempt = 0; ; attempt++) {
+        signal.throwIfAborted();
+        const url = new URL(path, ORIGIN);
+        if (url.origin !== ORIGIN)
+          throw providerError("Invalid API origin", 400, "setup");
+        const response = await fetcher(url, {
+          method,
+          redirect: "error",
+          headers: {
+            Authorization: `Bearer ${key}`,
+            ...(body ? { "Content-Type": "application/json" } : {}),
+          },
+          body: body ? JSON.stringify(body) : undefined,
+          signal,
+        });
+        if (response.ok) {
+          const result = await read(response);
+          signal.throwIfAborted();
+          return result;
+        }
+        const problem: Problem =
+          (await response.json().catch(() => null)) ?? {};
+        signal.throwIfAborted();
+        const retry =
+          response.status === 429 ||
+          ((options.idempotent ?? method !== "POST") &&
+            [502, 503, 504].includes(response.status) &&
+            !(
+              response.status === 503 && problem.code === "machine_interrupted"
+            ));
+        const waitMs = retryDelay(response.headers.get("Retry-After"), attempt);
+        if (
+          !retry ||
+          attempt >= 2 ||
+          Date.now() - start + waitMs >= timeoutMs
+        ) {
+          throw requestError(response.status, problem, key);
+        }
+        await delay(waitMs, undefined, { signal });
+      }
+    } catch (error) {
+      if (signal.aborted) {
+        throw providerError(
+          external?.aborted ? "Request aborted" : "Request timed out",
+          408,
+        );
+      }
+      if (error instanceof ProviderAdapterError) throw error;
+      throw providerError("API request failed");
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return {
+    json<T>(path: string, options: RequestOptions = {}) {
+      return request<T | undefined>(path, options, async (response) =>
+        response.status === 204 ? undefined : ((await response.json()) as T),
+      );
+    },
+    sse(
+      path: string,
+      options: RequestOptions,
+      emit: (stream: "stdout" | "stderr", text: string) => void,
+    ) {
+      return request(path, options, (response) =>
+        readExecEvents(response, emit, key),
+      );
+    },
+  };
+}
+
+async function readExecEvents(
+  response: Response,
+  emit: (stream: "stdout" | "stderr", text: string) => void,
+  key: string,
+): Promise<number> {
+  if (!response.body) throw providerError("Missing exec event stream");
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let pending = "";
+  let event = "";
+  let data: string[] = [];
+  function readLine(line: string) {
+    if (!line) {
+      const value = data.join("\n");
+      const type = event;
+      event = "";
+      data = [];
+      if (type === "stdout" || type === "stderr") emit(type, value);
+      if (type === "error")
+        throw providerError(redactSensitiveText(value, [key]));
+      if (type === "exit") {
+        const payload = JSON.parse(value) as { exitCode?: number };
+        if (Number.isInteger(payload.exitCode)) return payload.exitCode;
+      }
+    } else if (line.startsWith("event:")) {
+      event = line.slice(6).replace(/^ /, "");
+    } else if (line.startsWith("data:")) {
+      data.push(line.slice(5).replace(/^ /, ""));
+    }
+    return undefined;
+  }
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      pending += value;
+      let end: number;
+      while ((end = pending.indexOf("\n")) !== -1) {
+        const exitCode = readLine(pending.slice(0, end).replace(/\r$/, ""));
+        if (exitCode !== undefined) return exitCode;
+        pending = pending.slice(end + 1);
+      }
+    }
+    throw providerError("Exec event stream ended before exit");
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
+function settledUsage(result?: Usage): ProviderUsageSummary | null {
+  const { usage, cost } = result ?? {};
+  if (
+    !usage ||
+    !cost ||
+    !Number.isFinite(cost.totalMicros) ||
+    !Number.isFinite(usage.totalUptimeSeconds) ||
+    (usage.totalUptimeSeconds === 0 && cost.totalMicros === 0)
+  )
+    return null;
+  return {
+    costUsd: cost.totalMicros / 1e6,
+    exact: true,
+    vcpuSeconds: usage.cpuHours * 3600,
+    memGiBSeconds: usage.memoryGbHours * 3600,
+    runningSeconds: usage.totalUptimeSeconds,
+    currency: "usd",
+  };
+}
+
+function isStatus(error: unknown, status: number) {
+  return error instanceof ProviderAdapterError && error.status === status;
+}
+
+type SmolClient = ReturnType<typeof client>;
+
+async function remove(api: SmolClient, path: string, signal?: AbortSignal) {
+  try {
+    return await api.json<Usage>(path, { method: "DELETE", signal });
+  } catch (error) {
+    if (!isStatus(error, 404)) throw error;
+    return undefined;
+  }
+}
+
+function handleFor(
+  id: string,
+  api: SmolClient,
+  key: string,
+  destroy: () => Promise<void>,
+  getUsageSummary: () => Promise<ProviderUsageSummary | null>,
+): SandboxHandle {
+  const path = machinePath(id);
+  const active = new Set<{
+    abort: AbortController;
+    stop: () => Promise<unknown>;
+  }>();
+  let killed = false;
+  let deletion: Promise<void> | undefined;
+  return {
+    nativeId: id,
+    async closeWithUsage() {
+      await this.kill();
+      return getUsageSummary();
+    },
+    async exec(command: string, opts: ExecOptions): Promise<ExecResult> {
+      if (killed) throw providerError("Machine is closing", 409);
+      const started = Date.now();
+      const abort = new AbortController();
+      const deadline = AbortSignal.timeout((opts.timeoutSeconds + 5) * 1000);
+      const signal = AbortSignal.any([
+        abort.signal,
+        deadline,
+        ...(opts.signal ? [opts.signal] : []),
+      ]);
+      const execId = crypto.randomUUID();
+      const execPath = `${path}/execs/${encodeURIComponent(execId)}`;
+      let supported = true;
+      let sent = false;
+      let stopping: Promise<unknown> | undefined;
+      const running = {
+        abort,
+        stop: () => {
+          if (!sent || !supported) return Promise.resolve();
+          stopping ??= remove(api, execPath);
+          return stopping;
+        },
+      };
+      const output = { stdout: "", stderr: "" };
+      const decoders = {
+        stdout: new TextDecoder("utf-8", { ignoreBOM: true }),
+        stderr: new TextDecoder("utf-8", { ignoreBOM: true }),
+      };
+      const emit = (stream: "stdout" | "stderr", text: string) => {
+        if (!text) return;
+        output[stream] += text;
+        (stream === "stdout" ? opts.onStdout : opts.onStderr)?.(text);
+      };
+      const body = {
+        command: ["bash", "-lc", command],
+        timeoutSeconds: opts.timeoutSeconds,
+      };
+      const flush = () => {
+        for (const stream of ["stdout", "stderr"] as const)
+          emit(stream, decoders[stream].decode());
+      };
+      const result = (exitCode: number): ExecResult => {
+        flush();
+        return {
+          ...output,
+          exitCode,
+          durationMs: Date.now() - started,
+          ...(exitCode === 124 ? { timedOut: true } : {}),
+        };
+      };
+      active.add(running);
+      try {
+        if (signal.aborted) throw providerError("Exec aborted", 408);
+        sent = true;
+        let poll;
+        try {
+          poll = await api.json<ExecPoll>(`${path}/execs`, {
+            method: "POST",
+            body: { ...body, execId },
+            signal,
+            idempotent: true,
+          });
+        } catch (error) {
+          if (!isStatus(error, 501)) throw error;
+          supported = false;
+          const exitCode = await api.sse(
+            `${path}/exec/stream`,
+            {
+              method: "POST",
+              body,
+              signal,
+              timeoutMs: (opts.timeoutSeconds + 5) * 1000,
+            },
+            emit,
+          );
+          return result(exitCode);
+        }
+        while (poll) {
+          if (poll.lost)
+            throw providerError(
+              `Exec output lost at offsets ${poll.lost.from} to ${poll.lost.to}`,
+            );
+          for (const chunk of poll.output) {
+            if (chunk.stream !== "stdout" && chunk.stream !== "stderr")
+              throw providerError("Invalid exec output stream");
+            const bytes = Uint8Array.from(atob(chunk.data), (character) =>
+              character.charCodeAt(0),
+            );
+            emit(
+              chunk.stream,
+              decoders[chunk.stream].decode(bytes, { stream: true }),
+            );
+          }
+          if (poll.done) {
+            if (!Number.isInteger(poll.exitCode)) {
+              throw providerError(
+                redactSensitiveText(
+                  poll.error || "Exec stopped without an exit code",
+                  [key],
+                ),
+              );
+            }
+            return result(poll.exitCode!);
+          }
+          if (!Number.isSafeInteger(poll.next) || poll.next < 0)
+            throw providerError("Invalid exec cursor");
+          poll = await api.json<ExecPoll>(
+            `${execPath}?after=${poll.next}&wait=20`,
+            { signal },
+          );
+        }
+        throw providerError("Missing exec response");
+      } catch (error) {
+        if (
+          deadline.aborted &&
+          !abort.signal.aborted &&
+          !opts.signal?.aborted &&
+          isStatus(error, 408)
+        )
+          return result(124);
+        throw error;
+      } finally {
+        try {
+          flush();
+        } finally {
+          // The machine delete in the Run teardown also stops any remaining process.
+          await running.stop().catch(() => {});
+          active.delete(running);
+        }
+      }
+    },
+    async kill() {
+      killed = true;
+      deletion ??= (async () => {
+        const running = [...active];
+        for (const exec of running) exec.abort.abort();
+        await Promise.allSettled(running.map((exec) => exec.stop()));
+        await destroy();
+      })();
+      try {
+        await deletion;
+      } catch (error) {
+        deletion = undefined;
+        throw error;
+      }
+    },
+  };
+}
+
+export function createSmolmachinesAdapter(
+  fetcher: typeof fetch = globalThis.fetch,
+  env: ProviderEnv = getDefaultProcessEnv(),
+  namePrefix: "kubik-" | "kubik-probe-" = "kubik-",
+): SandboxProviderAdapter {
+  const token = (creds?: ProviderCredentials) =>
+    creds?.smolmachinesApiKey?.trim() ||
+    (!creds?.byokOnly ? env.SMOL_CLOUD_TOKEN?.trim() : undefined);
+  const requireToken = (creds?: ProviderCredentials) => {
+    const key = token(creds);
+    if (!key) throw providerError("An API key is required", 401, "setup");
+    return key;
+  };
+  const settled = new Map<
+    string,
+    { key: string; usage: ProviderUsageSummary | null }
+  >();
+  async function destroy(api: SmolClient, id: string, key: string) {
+    const result = await remove(api, machinePath(id) + "?includeUsage=true");
+    if (!result) return;
+    settled.delete(id);
+    settled.set(id, { key, usage: settledUsage(result) });
+    const oldest = settled.keys().next();
+    if (settled.size > 128 && !oldest.done) settled.delete(oldest.value);
+  }
+  async function getUsageByRef(id: string, creds?: ProviderCredentials) {
+    const key = requireToken(creds);
+    const cached = settled.get(id);
+    if (cached?.key === key) {
+      settled.delete(id);
+      return cached.usage;
+    }
+    const api = client(fetcher, key);
+    const path = machinePath(id);
+    try {
+      const machine = await api.json<Machine>(path).catch((error: unknown) => {
+        if (isStatus(error, 404)) return undefined;
+        throw error;
+      });
+      if (machine && machine.state !== "stopped") return null;
+      return settledUsage(await api.json<Usage>(path + "/usage"));
+    } catch (error) {
+      if (isStatus(error, 404)) return null;
+      throw error;
+    }
+  }
+  return {
+    descriptor: SMOLMACHINES_DESCRIPTOR,
+    configured: (creds) => Boolean(token(creds)),
+    async create(spec, creds) {
+      const key = requireToken(creds);
+      if (spec.signal?.aborted) throw providerError("Create aborted", 408);
+      const api = client(fetcher, key);
+      const name = namePrefix + crypto.randomUUID();
+      const size = spec.size ?? SMOLMACHINES_DESCRIPTOR.sizeTable!.default;
+      try {
+        const machine = await api.json<Machine>("/v1/machines", {
+          method: "POST",
+          signal: spec.signal,
+          timeoutMs: spec.createTimeoutMs ?? CREATE_TIMEOUT_MS,
+          body: {
+            name,
+            labels: { "kubik-create": name, "smol.recovery": "off" },
+            source: { type: "image", reference: DEFAULT_IMAGE, arch: "amd64" },
+            command: ["sh", "-c", "while :; do sleep 3600; done"],
+            resources: { cpus: size.vcpu, memoryMb: size.memoryGb * 1024 },
+            network: { mode: "open" },
+            ephemeral: true,
+            start: true,
+            waitReady: true,
+            autoStopSeconds: 0,
+            ttlSeconds: spec.timeoutSeconds + RUN_TTL_GRACE_SECONDS,
+          },
+        });
+        if (!machine?.id || !machine.ready)
+          throw providerError("Machine did not become ready");
+        const id = machine.id;
+        return handleFor(
+          id,
+          api,
+          key,
+          () => destroy(api, id, key),
+          () => getUsageByRef(id, creds),
+        );
+      } catch (error) {
+        if (
+          error instanceof ProviderAdapterError &&
+          (error.status === undefined ||
+            [408, 409].includes(error.status) ||
+            error.status >= 500)
+        ) {
+          const cleanup = reconcileFailedCreate<Machine>({
+            lookup: async (signal) =>
+              (await api.json<Machine[]>(
+                `/v1/machines?name=${encodeURIComponent(name)}`,
+                { signal },
+              )) ?? [],
+            owns: (resource) =>
+              resource.name === name &&
+              typeof resource.id === "string" &&
+              resource.id !== "",
+            remove: async (resource, signal) => {
+              await remove(api, machinePath(resource.id), signal);
+            },
+            describe: (resource) => resource.id,
+            retry: { attempts: 6, delaysMs: [500, 1500, 4000, 9000, 15000] },
+          });
+          observeCleanupReport(cleanup, spec.trackPendingCleanup, [key], {
+            provider: ID,
+            target: name,
+          });
+          if (!spec.trackPendingCleanup) await cleanup;
+        }
+        throw error;
+      }
+    },
+    killByRef: async (id, creds) => {
+      const key = requireToken(creds);
+      await destroy(client(fetcher, key), id, key);
+    },
+    getUsageByRef,
+  };
+}

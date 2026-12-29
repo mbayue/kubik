@@ -58,6 +58,7 @@ import {
   narrowPoolBySizeAndImage,
   normalizeRequire,
   parseCustomImageRef,
+  providerSupportsSessions,
   resolveProviderSizeEntry,
   sameImage,
   sameRequire,
@@ -415,9 +416,11 @@ async function planAndCreateSessionInternal(
   const eligiblePool = assertWebsiteSizeAllowed({
     source: args.source,
     size: args.size,
-    pool: args.isByok
-      ? providers.filter((p) => byokSet.has(p.providerId))
-      : providers,
+    pool: providers.filter(
+      (p) =>
+        providerSupportsSessions(p) &&
+        (!args.isByok || byokSet.has(p.providerId)),
+    ),
     byokProviders,
     pinnedProvider: args.providerId,
   });
@@ -428,6 +431,12 @@ async function planAndCreateSessionInternal(
       throw new ConvexError({
         code: "bad_request",
         message: `Provider "${args.providerId}" is not seeded yet`,
+      });
+    }
+    if (!providerSupportsSessions(target)) {
+      throw new ConvexError({
+        code: "no_provider",
+        message: `Provider "${target.name}" does not support Sessions`,
       });
     }
     const unlockedByByok = byokSet.has(args.providerId);
@@ -452,7 +461,10 @@ async function planAndCreateSessionInternal(
   }
 
   const detailsPool = providers.filter(
-    (p) => isVisibleProvider(p) && (!args.isByok || p.kind === "real"),
+    (p) =>
+      providerSupportsSessions(p) &&
+      isVisibleProvider(p) &&
+      (!args.isByok || p.kind === "real"),
   );
   const imageUnsupported = findImageUnsupported({
     pool: narrowPoolBySizeAndImage(eligiblePool, { size: args.size }),

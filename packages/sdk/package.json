@@ -137,6 +137,10 @@
       "types": "./dist/providers/sprites.d.ts",
       "default": "./dist/providers/sprites.js"
     },
+    "./providers/smolmachines": {
+      "types": "./dist/providers/smolmachines.d.ts",
+      "default": "./dist/providers/smolmachines.js"
+    },
     "./providers/boat": {
       "types": "./dist/providers/boat.d.ts",
       "default": "./dist/providers/boat.js"

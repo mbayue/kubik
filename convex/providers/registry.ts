@@ -81,5 +81,6 @@ export function isProviderConfigured(
   if (testOverrideRegistry) {
     return testOverrideRegistry[id].configured(creds);
   }
-  return isProviderConfiguredWithEnv(id, creds, id === "boat" ? {} : env);
+  const hostedByokOnly = id === "boat" || id === "smolmachines";
+  return isProviderConfiguredWithEnv(id, creds, hostedByokOnly ? {} : env);
 }

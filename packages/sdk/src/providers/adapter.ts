@@ -202,6 +202,7 @@ export interface ProviderDescriptor {
   kind: ProviderKind;
   capabilities: Capability[];
   imageKind: ImageKind;
+  supportsSessions?: false;
   sizeTable: ProviderSizeTable;
   /** Derived from `sizeTable.default`; `hourlyUsd` mirrors its price. */
   pricing: {
@@ -294,6 +295,8 @@ export interface SessionExecOptions extends ExecOptions {
 
 export interface ExecResult {
   exitCode: number;
+  /** The Provider confirmed that the command hit its execution deadline. */
+  timedOut?: boolean;
   stdout: string;
   stderr: string;
   durationMs: number;
@@ -332,6 +335,16 @@ export interface SandboxHandle {
   readonly nativeId: string;
   exec(command: string, opts: ExecOptions): Promise<ExecResult>;
   kill(): Promise<void>;
+  /** Tear down this Run's sandbox and read settled usage, when supported. */
+  closeWithUsage?(): Promise<ProviderUsageSummary | null>;
+}
+
+export async function settleRunCostUsd(
+  handle: SandboxHandle | null | undefined,
+  estimate: number,
+): Promise<number> {
+  const usage = await handle?.closeWithUsage?.().catch(() => null);
+  return usage?.exact ? (usage.costUsd ?? estimate) : estimate;
 }
 
 export interface SessionSandboxHandle extends SandboxHandle {

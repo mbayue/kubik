@@ -146,6 +146,17 @@ function makeProvider(
       inCooldown: false,
       cooldownUntil: null,
     },
+    smolmachines: {
+      providerId: "smolmachines",
+      name: "Smol Machines",
+      kind: "real",
+      status: "unconfigured",
+      hourlyUsd: 0.07,
+      medianBootMs: 1596,
+      medianExecMs: 325,
+      inCooldown: false,
+      cooldownUntil: null,
+    },
     boat: {
       providerId: "boat",
       name: "boat.dev",

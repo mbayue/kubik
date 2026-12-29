@@ -48,6 +48,7 @@ describe("Mission Control tracer bullet", () => {
       "instabox",
       "luxor",
       "modal",
+      "smolmachines",
       "sprites",
       "vercel",
     ]);
@@ -71,7 +72,7 @@ describe("Mission Control tracer bullet", () => {
     vi.stubEnv("KUBIK_DOCKER_ENABLED", "1");
     await t.mutation(internal.providers.seedProviders, {});
     const enabled = await t.query(api.providers.listProviders, {});
-    expect(enabled).toHaveLength(11);
+    expect(enabled).toHaveLength(12);
     expect(enabled.find((p) => p.providerId === "docker")).toMatchObject({
       _id: docker!._id,
       kind: "local",
@@ -86,14 +87,14 @@ describe("Mission Control tracer bullet", () => {
     expect(await t.query(api.providers.listProviders, {})).toEqual(hosted);
   });
 
-  it("seeds all ten cloud Providers cleanly and stays idempotent", async () => {
+  it("seeds all eleven cloud Providers cleanly and stays idempotent", async () => {
     const t = createKubikConvexTest();
 
     await t.mutation(internal.providers.seedProviders, {});
     await t.mutation(internal.providers.seedProviders, {});
 
     const providers = await t.query(api.providers.listProviders, {});
-    expect(providers).toHaveLength(10);
+    expect(providers).toHaveLength(11);
 
     const byId = new Map(providers.map((p) => [p.providerId, p]));
     expect(byId.get("archil")).toMatchObject({

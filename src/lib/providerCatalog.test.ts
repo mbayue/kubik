@@ -51,6 +51,7 @@ describe("Provider catalog check", () => {
       sprites: { vcpu: 1, memoryGb: 2, hourlyUsd: 0.08225 },
       archil: { vcpu: 1, memoryGb: 2, hourlyUsd: 0.095 },
       boat: { vcpu: 4, memoryGb: 8, hourlyUsd: 0.036 },
+      smolmachines: { vcpu: 1, memoryGb: 2, hourlyUsd: 0.07 },
     });
     for (const provider of PROVIDER_CATALOG) {
       expect(provider.defaultSize).toEqual({
@@ -79,6 +80,7 @@ describe("Provider catalog check", () => {
       sprites: "oci",
       archil: "oci",
       boat: "none",
+      smolmachines: "oci",
     });
     for (const provider of PROVIDER_CATALOG) {
       expect(provider.capabilities as string[]).not.toContain("custom-image");
@@ -99,12 +101,29 @@ describe("Provider catalog check", () => {
       sprites: ["small", "medium", "large", "xlarge"],
       archil: ["small", "medium", "large", "xlarge"],
       boat: ["small", "medium", "large"],
+      smolmachines: ["small", "medium", "large", "xlarge"],
     };
     for (const provider of PROVIDER_CATALOG) {
       expect(Object.keys(provider.sizeTable.sizes)).toEqual(
         expectedSizes[provider.id],
       );
     }
+  });
+
+  it("records the probed Smol Machines full-use prices", () => {
+    const provider = PROVIDER_CATALOG.find((p) => p.id === "smolmachines")!;
+    expect(provider.capabilities).toEqual(["ports", "pause", "background"]);
+    expect(provider.pricing).toMatchObject({
+      billingModel: "active-cpu",
+      vcpuHourUsd: 0.05,
+      gbHourUsd: 0.01,
+    });
+    expect(
+      Object.values(provider.sizeTable.sizes).map((entry) => [
+        entry.hourlyUsd,
+        entry.probedAt,
+      ]),
+    ).toEqual([0.07, 0.14, 0.28, 0.56].map((price) => [price, "2026-12-27"]));
   });
 
   it("accepts zero only for local Providers and rejects negative local prices", () => {

@@ -50,6 +50,7 @@ import {
   narrowPoolBySizeAndImage,
   normalizeRequire,
   parseCustomImageRef,
+  providerSupportsSessions,
   resolveProviderSizeEntry,
   sameImage,
   sameRequire,
@@ -1474,11 +1475,16 @@ export function createStandaloneSessionsNamespace(
         );
       }
 
-      const routingSnapshots = hasSessionByok
-        ? state
-            .routingSnapshots(sessionCreds)
-            .filter((p) => unlockedSet.has(p.providerId))
-        : state.routingSnapshots();
+      const routingSnapshots = state
+        .routingSnapshots(hasSessionByok ? sessionCreds : undefined)
+        .filter(
+          (p) =>
+            providerSupportsSessions(p) &&
+            (!hasSessionByok || unlockedSet.has(p.providerId)),
+        );
+      const detailsPool = state
+        .routingSnapshots()
+        .filter(providerSupportsSessions);
 
       // Size, image and capability filters combine: each check runs over the
       // Providers the earlier filters left, so the error names the filter that
@@ -1498,7 +1504,7 @@ export function createStandaloneSessionsNamespace(
         image: opts.image,
         byokProviders: unlocked,
         pinned: opts.provider ?? null,
-        detailsPool: state.routingSnapshots(),
+        detailsPool,
       });
       if (imageUnsupported) {
         throw imageUnsupportedError(imageUnsupported);
@@ -1512,7 +1518,7 @@ export function createStandaloneSessionsNamespace(
         require,
         byokProviders: unlocked,
         pinned: opts.provider ?? null,
-        detailsPool: state.routingSnapshots(),
+        detailsPool,
       });
       if (capabilitiesUnsupported) {
         throw capabilitiesUnsupportedError(capabilitiesUnsupported);

@@ -2,6 +2,7 @@ import { createAbortError, KubikError, throwIfAborted } from "../errors.js";
 import {
   estimateRunCostUsd,
   ProviderAdapterError,
+  settleRunCostUsd,
   type FailureClass,
   type ProviderId,
   type SandboxHandle,
@@ -474,6 +475,16 @@ export function createStandaloneRunsOperations(
             },
           });
 
+          const execMs = Math.max(1, execRes.durationMs);
+          const costUsd = await settleRunCostUsd(
+            handle,
+            estimateRunCostUsd(
+              adapter.descriptor,
+              bootMs + execMs,
+              requestedSizeEntry,
+            ),
+          );
+
           if (
             stored.run.cancelRequestedAt !== null ||
             isTerminalRunStatus(stored.run.status)
@@ -483,23 +494,23 @@ export function createStandaloneRunsOperations(
             return;
           }
 
-          const execMs = Math.max(1, execRes.durationMs);
-          const costUsd = estimateRunCostUsd(
-            adapter.descriptor,
-            bootMs + execMs,
-            requestedSizeEntry,
-          );
           const isSuccess = execRes.exitCode === 0;
           const completedAt = Date.now();
 
           attempt.execMs = execMs;
           attempt.costUsd = costUsd;
           attempt.exitCode = execRes.exitCode;
-          attempt.status = isSuccess ? "succeeded" : "failed";
+          attempt.status = execRes.timedOut
+            ? "timed_out"
+            : isSuccess
+              ? "succeeded"
+              : "failed";
           attempt.failureClass = isSuccess ? null : "command";
           attempt.errorMessage = isSuccess
             ? null
-            : `Process exited with code ${execRes.exitCode}`;
+            : execRes.timedOut
+              ? `Command timed out after ${timeoutSeconds}s`
+              : `Process exited with code ${execRes.exitCode}`;
           attempt.completedAt = completedAt;
 
           stored.run.execMs = execMs;
@@ -535,12 +546,22 @@ export function createStandaloneRunsOperations(
           const ranExec = execStartedAt > 0 && bootMs > 0;
           const measuredExecMs = ranExec ? Math.max(1, now - execStartedAt) : 0;
           const measuredCostUsd = ranExec
-            ? estimateRunCostUsd(
-                adapter.descriptor,
-                finalBootMs + measuredExecMs,
-                requestedSizeEntry,
+            ? await settleRunCostUsd(
+                handle,
+                estimateRunCostUsd(
+                  adapter.descriptor,
+                  finalBootMs + measuredExecMs,
+                  requestedSizeEntry,
+                ),
               )
             : 0;
+
+          if (stored.run.cancelRequestedAt !== null) {
+            attempt.status = "killed";
+            attempt.bootMs = finalBootMs;
+            attempt.completedAt = Date.now();
+            return;
+          }
 
           appendRunLog(stored, "stderr", message, attemptId);
 

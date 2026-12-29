@@ -60,7 +60,7 @@ try {
   const structured = providersJson.structuredContent as {
     providers: Array<{ providerId: string; kind: string; status: string }>;
   };
-  assert.equal(structured.providers.length, 11);
+  assert.equal(structured.providers.length, 12);
   assert.ok(
     structured.providers.some((provider) => provider.providerId === "boat"),
   );

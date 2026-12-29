@@ -20,6 +20,7 @@ export interface ProviderEnv {
   ARCHIL_API_KEY?: string;
   ARCHIL_REGION?: string;
   BOAT_API_KEY?: string;
+  SMOL_CLOUD_TOKEN?: string;
   KUBIK_DOCKER_ENABLED?: string;
   DOCKER_HOST?: string;
   KUBIK_DOCKER_IMAGE?: string;

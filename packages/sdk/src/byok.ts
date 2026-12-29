@@ -288,6 +288,22 @@ const SPEC_TABLE = [
       },
     ],
   },
+  {
+    providerId: "smolmachines",
+    displayName: "Smol Machines",
+    shortName: "Smol Machines",
+    rejectPartial: false,
+    fields: [
+      {
+        key: "smolmachinesApiKey",
+        header: "X-Kubik-Smolmachines-Key",
+        remoteEnv: "KUBIK_BYOK_SMOLMACHINES_API_KEY",
+        standaloneEnv: "SMOL_CLOUD_TOKEN",
+        required: true,
+        secret: true,
+      },
+    ],
+  },
 ] as const satisfies readonly SpecShape[];
 
 type TableField = (typeof SPEC_TABLE)[number]["fields"][number];

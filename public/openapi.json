@@ -163,6 +163,9 @@
             "$ref": "#/components/parameters/XKubikBoatKey"
           },
           {
+            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
+          },
+          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -528,6 +531,9 @@
             "$ref": "#/components/parameters/XKubikBoatKey"
           },
           {
+            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
+          },
+          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -706,6 +712,9 @@
             "$ref": "#/components/parameters/XKubikBoatKey"
           },
           {
+            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
+          },
+          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -800,6 +809,9 @@
           },
           {
             "$ref": "#/components/parameters/XKubikBoatKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -948,6 +960,9 @@
             "$ref": "#/components/parameters/XKubikBoatKey"
           },
           {
+            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
+          },
+          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -1059,6 +1074,9 @@
             "$ref": "#/components/parameters/XKubikBoatKey"
           },
           {
+            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
+          },
+          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -1157,6 +1175,9 @@
             "$ref": "#/components/parameters/XKubikBoatKey"
           },
           {
+            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
+          },
+          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -1253,6 +1274,9 @@
           },
           {
             "$ref": "#/components/parameters/XKubikBoatKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -1371,6 +1395,9 @@
           },
           {
             "$ref": "#/components/parameters/XKubikBoatKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -1512,6 +1539,9 @@
             "$ref": "#/components/parameters/XKubikBoatKey"
           },
           {
+            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
+          },
+          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -1614,6 +1644,9 @@
           },
           {
             "$ref": "#/components/parameters/XKubikBoatKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -1722,6 +1755,9 @@
           },
           {
             "$ref": "#/components/parameters/XKubikBoatKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -1848,6 +1884,9 @@
             "$ref": "#/components/parameters/XKubikBoatKey"
           },
           {
+            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
+          },
+          {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
           },
           {
@@ -1955,6 +1994,9 @@
           },
           {
             "$ref": "#/components/parameters/XKubikBoatKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -2079,6 +2121,9 @@
           },
           {
             "$ref": "#/components/parameters/XKubikBoatKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
           },
           {
             "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
@@ -2271,6 +2316,15 @@
           "type": "string"
         }
       },
+      "XKubikSmolmachinesKey": {
+        "name": "X-Kubik-Smolmachines-Key",
+        "in": "header",
+        "required": false,
+        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "schema": {
+          "type": "string"
+        }
+      },
       "XKubikBlaxelWorkspace": {
         "name": "X-Kubik-Blaxel-Workspace",
         "in": "header",
@@ -2425,7 +2479,8 @@
           "vercel",
           "sprites",
           "archil",
-          "boat"
+          "boat",
+          "smolmachines"
         ],
         "description": "Hosted kubik.my.id supports the cloud IDs listed here. Self-hosted deployments can also enable docker for $0 containers that share the host kernel without VM isolation. Docker has no BYOK header."
       },

@@ -8,6 +8,7 @@ import type {
 import { createArchilAdapter } from "./archil";
 import { createBlaxelAdapter } from "./blaxel";
 import { createBoatAdapter } from "./boat";
+import { createSmolmachinesAdapter } from "./smolmachines";
 import { createBoxdAdapter } from "./boxd";
 import { createDaytonaAdapter } from "./daytona";
 import { createDockerAdapter } from "./docker";
@@ -36,6 +37,7 @@ function getDefaultNodeRegistry(): ProviderRegistry {
     sprites: createSpritesAdapter(),
     archil: createArchilAdapter(),
     boat: createBoatAdapter(),
+    smolmachines: createSmolmachinesAdapter(),
     docker: createDockerAdapter(),
   };
 

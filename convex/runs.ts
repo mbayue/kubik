@@ -1089,7 +1089,11 @@ export const internalCompleteAttempt = internalMutation({
     runId: v.id("runs"),
     attemptId: v.id("attempts"),
     providerId: providerIdValidator,
-    status: v.union(v.literal("succeeded"), v.literal("failed")),
+    status: v.union(
+      v.literal("succeeded"),
+      v.literal("failed"),
+      v.literal("timed_out"),
+    ),
     bootMs: v.number(),
     execMs: v.number(),
     costUsd: v.number(),

@@ -513,6 +513,14 @@ export function resolveProviderImageKind(
   );
 }
 
+export function providerSupportsSessions({
+  providerId,
+}: {
+  providerId: ProviderId;
+}): boolean {
+  return PROVIDER_CATALOG_BY_ID.get(providerId)?.supportsSessions !== false;
+}
+
 export function isProviderImageSupported(
   provider: Pick<RoutingProviderSnapshot, "providerId" | "imageKind">,
   image?: string,
@@ -520,7 +528,10 @@ export function isProviderImageSupported(
   if (!image) {
     return true;
   }
-  return resolveProviderImageKind(provider) === "oci";
+  return (
+    providerSupportsSessions(provider) &&
+    resolveProviderImageKind(provider) === "oci"
+  );
 }
 
 export interface ImageUnsupportedCheck {
@@ -638,6 +649,7 @@ export function resolveProviderCapabilities(
     [];
   const resolved = [...base];
   if (
+    providerSupportsSessions(provider) &&
     resolveProviderImageKind(provider) === "oci" &&
     !resolved.includes("custom-image")
   ) {
@@ -1180,7 +1192,10 @@ function walkProvider(
   if (input.byokOnly && !byokSet.has(provider.providerId)) {
     return skipped("byok_required");
   }
-  if (!isProviderConfigured(provider, byokSet)) {
+  if (
+    (input.kind === "session" && !providerSupportsSessions(provider)) ||
+    !isProviderConfigured(provider, byokSet)
+  ) {
     return skipped("unconfigured");
   }
   if (!isProviderBudgetAllowed(provider, byokSet, budgetExhaustedForReal)) {
@@ -1242,9 +1257,11 @@ export function computePlan(rawInput: PlanInput): PlanResult {
   const byokOnly = Boolean(input.byokOnly);
   const budgetExhaustedForReal = Boolean(input.budgetExhaustedForReal);
   // The Providers a real submit would route over; the walk still lists every Provider.
-  const pool = byokOnly
-    ? input.providers.filter((provider) => byokSet.has(provider.providerId))
-    : input.providers;
+  const pool = input.providers.filter(
+    (provider) =>
+      (input.kind !== "session" || providerSupportsSessions(provider)) &&
+      (!byokOnly || byokSet.has(provider.providerId)),
+  );
   const strategy: PlanResult["strategy"] = isRace
     ? "race"
     : input.pinnedProvider

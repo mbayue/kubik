@@ -574,6 +574,51 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     baselineBootMs: 1983,
     baselineExecMs: 1337,
   }),
+  defineProvider({
+    id: "smolmachines",
+    name: "Smol Machines",
+    kind: "real",
+    supportsSessions: false,
+    capabilities: ["ports", "pause", "background"],
+    imageKind: "oci",
+    sizeTable: {
+      default: {
+        vcpu: 1,
+        memoryGb: 2,
+        hourlyUsd: 0.07,
+        probedAt: "2026-12-27",
+      },
+      sizes: {
+        small: {
+          vcpu: 1,
+          memoryGb: 2,
+          hourlyUsd: 0.07,
+          probedAt: "2026-12-27",
+        },
+        medium: {
+          vcpu: 2,
+          memoryGb: 4,
+          hourlyUsd: 0.14,
+          probedAt: "2026-12-27",
+        },
+        large: {
+          vcpu: 4,
+          memoryGb: 8,
+          hourlyUsd: 0.28,
+          probedAt: "2026-12-27",
+        },
+        xlarge: {
+          vcpu: 8,
+          memoryGb: 16,
+          hourlyUsd: 0.56,
+          probedAt: "2026-12-27",
+        },
+      },
+    },
+    pricing: { vcpuHourUsd: 0.05, gbHourUsd: 0.01, billingModel: "active-cpu" },
+    baselineBootMs: 1596,
+    baselineExecMs: 325,
+  }),
   DOCKER_PROVIDER_DESCRIPTOR,
 ];
 
@@ -701,6 +746,7 @@ export function validateProviderAdapterContract(
   const capabilities = new Set<string>(descriptor.capabilities);
   if (
     descriptor.imageKind === "oci" &&
+    descriptor.supportsSessions !== false &&
     typeof adapter.createSessionSandbox !== "function"
   ) {
     throw new Error(
@@ -893,6 +939,12 @@ export function isProviderConfiguredWithEnv(
     return Boolean(
       creds?.spritesToken?.trim() ||
       (!creds?.byokOnly && env.SPRITES_TOKEN?.trim()),
+    );
+  }
+  if (id === "smolmachines") {
+    return Boolean(
+      creds?.smolmachinesApiKey?.trim() ||
+      (!creds?.byokOnly && env.SMOL_CLOUD_TOKEN?.trim()),
     );
   }
   if (id === "boat") {

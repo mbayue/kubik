@@ -18,6 +18,7 @@ export const providerIdValidator = v.union(
   v.literal("sprites"),
   v.literal("archil"),
   v.literal("boat"),
+  v.literal("smolmachines"),
   v.literal("docker"),
 );
 

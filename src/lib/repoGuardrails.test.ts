@@ -967,6 +967,7 @@ describe("repoGuardrails", () => {
       sprites: [`fm2_${"A".repeat(20)}`],
       archil: ["key-AbCd1234EfGh5678IjKl9012MnOp"],
       boat: ["boat_AbCd1234EfGh5678IjKl9012MnOp3456QrStUvWx"],
+      smolmachines: [`smk_${"Az09_-".repeat(5)}ab`],
     };
     const credentialHeaders: Record<string, readonly string[]> = {
       modal: ["x-kubik-modal-token-id", "x-kubik-modal-token-secret"],
@@ -978,6 +979,7 @@ describe("repoGuardrails", () => {
       sprites: ["x-kubik-sprites-key"],
       archil: ["x-kubik-archil-key"],
       boat: ["x-kubik-boat-key"],
+      smolmachines: ["x-kubik-smolmachines-key"],
     };
 
     for (const { id } of CLOUD_PROVIDERS) {
@@ -1024,6 +1026,7 @@ describe("repoGuardrails", () => {
     ).toBe("boat_registration_number box_office_total");
 
     const previewAndSchemes = [
+      "https://p8080-demo-preview-token.apps.smolmachines.com/",
       "https://p.example/app?bl_preview_token=preview_secret_1&x=1",
       "x-blaxel-preview-token: header_secret_3",
       "Authorization: Bearer abc.def.ghi-123",

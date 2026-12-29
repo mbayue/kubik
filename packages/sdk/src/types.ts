@@ -107,7 +107,8 @@ export type ProviderId =
   | "vercel"
   | "sprites"
   | "archil"
-  | "boat";
+  | "boat"
+  | "smolmachines";
 
 /** Supported workspace routing strategies. */
 export type RoutingStrategy = "fastest" | "cheapest" | "failover_chain";

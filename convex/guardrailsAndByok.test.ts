@@ -41,6 +41,7 @@ import {
 import { createArchilAdapter } from "./providers/archil";
 import { createModalAdapter } from "./providers/modal";
 import { createSpritesAdapter } from "./providers/sprites";
+import { createSmolmachinesAdapter } from "./providers/smolmachines";
 import { createVercelAdapter } from "./providers/vercel";
 import {
   PROVIDER_CATALOG,
@@ -959,6 +960,54 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
       errorMessage: "SPRITES_TOKEN is not configured",
     });
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("refuses shared Smol credentials and settles a caller's timed-out Run", async () => {
+    vi.stubEnv("SMOL_CLOUD_TOKEN", "fake-shared-token");
+    expect(createSmolmachinesAdapter().configured()).toBe(false);
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ id: "vm", ready: true }))
+      .mockResolvedValueOnce(
+        Response.json({ done: true, next: 0, output: [], exitCode: 124 }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(
+        Response.json({
+          usage: {
+            totalUptimeSeconds: 28,
+            cpuHours: 1 / 60,
+            memoryGbHours: 1 / 120,
+          },
+          cost: { totalMicros: 851 },
+        }),
+      );
+    setProviderRegistryForTests({
+      ...createMockProviderRegistry(),
+      smolmachines: createSmolmachinesAdapter(fetch),
+    });
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const ownerSecret = "smol-test-owner-token";
+    const runId = await t.action(api.byok.executeRunWithByok, {
+      command: "sleep 900",
+      runtime: "bash",
+      providerId: "smolmachines",
+      ownerSecret,
+      credentials: { smolmachinesApiKey: " fake-caller-token " },
+    });
+    const detail = await t.query(api.runs.getRunDetail, { runId, ownerSecret });
+    expect(detail?.run).toMatchObject({
+      status: "timed_out",
+      exitCode: 124,
+      costUsd: 0.000851,
+    });
+    expect(fetch.mock.calls).toHaveLength(4);
+    for (const [, init] of fetch.mock.calls) {
+      expect(new Headers(init?.headers).get("Authorization")).toBe(
+        "Bearer fake-caller-token",
+      );
+    }
   });
 
   it("routes Console Boat Runs with the caller key while keeping Boat unconfigured for shared Runs", async () => {
