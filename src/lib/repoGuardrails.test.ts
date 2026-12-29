@@ -1775,4 +1775,29 @@ describe("repoGuardrails", () => {
       ).toContain(`"${key}"`);
     }
   });
+
+  it("keeps scrollbar-gutter: stable on html in src/index.css", () => {
+    const cssWithoutComments = readRepoFile("src/index.css").replace(
+      /\/\*[\s\S]*?\*\//g,
+      "",
+    );
+    const htmlRuleBodies = Array.from(
+      cssWithoutComments.matchAll(/(?:^|[{};])\s*html\s*\{([^}]*)\}/gm),
+      (match) => match[1],
+    );
+    expect(
+      htmlRuleBodies.length,
+      "expected an html rule in src/index.css",
+    ).toBeGreaterThan(0);
+    const gutterValues = htmlRuleBodies.flatMap((body) =>
+      Array.from(
+        body.matchAll(/(?:^|;)\s*scrollbar-gutter\s*:\s*([^;]+?)\s*(?:;|$)/g),
+        (match) => match[1],
+      ),
+    );
+    expect(
+      gutterValues[gutterValues.length - 1],
+      "src/index.css html rule must declare scrollbar-gutter: stable",
+    ).toBe("stable");
+  });
 });
