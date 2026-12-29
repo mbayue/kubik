@@ -99,7 +99,7 @@ A Luxor workspace that has never purchased credits can only reach common develop
 
 Fly.io Sprites is reached over its REST API with plain `fetch`, so Standalone mode needs no extra package for it. Every Sprite is created with an ephemeral disk and deleted on teardown.
 
-Smol Machines supports BYOK Runs and Sessions using the caller key; detached Session Commands, Preview URLs and Custom Images are not yet supported. Standalone clients use `SMOL_CLOUD_TOKEN`, and hosted Kubik never uses a shared Smol key.
+Smol Machines supports BYOK Runs and Sessions using the caller key, and Custom Image Sessions boot any public OCI image you pin. Detached Session Commands and Preview URLs are not yet supported. Standalone clients use `SMOL_CLOUD_TOKEN`, and hosted Kubik never uses a shared Smol key.
 
 boat.dev uses REST and a caller-supplied key. The Console supports BYOK Runs, hosted HTTP supports BYOK Sessions, and Standalone clients can use `BOAT_API_KEY`. Kubik maps `small` and `medium` to boat's 2 vCPU / 4 GB machine. The default and `large` use 4 vCPU / 8 GB. Preview URLs and Custom Images are unavailable.
 
