@@ -10,9 +10,25 @@ const problem = (status: number, detail: string, code = "test_error") =>
   Response.json({ code, detail, retryable: true }, { status });
 const machine = () => Response.json({ id: "machine-1", ready: true });
 
+function requestUrl(input: Parameters<typeof fetch>[0]): string {
+  if (typeof input === "string") return input;
+  return input instanceof URL ? input.href : input.url;
+}
+
+function requestBody(body?: RequestInit["body"]): string {
+  if (typeof body !== "string") throw new Error("Expected a JSON request body");
+  return body;
+}
+
 function fixture() {
   const fetch = vi.fn<typeof globalThis.fetch>();
-  const adapter = createSmolmachinesAdapter(fetch, { SMOL_CLOUD_TOKEN: key });
+  const env = {
+    SMOL_CLOUD_TOKEN: key,
+    get SMOL_CLOUD_URL(): string {
+      throw new Error("The provider must never read an alternate API origin");
+    },
+  };
+  const adapter = createSmolmachinesAdapter(fetch, env);
   return { fetch, adapter };
 }
 
@@ -37,13 +53,13 @@ describe("Smol Machines Run adapter", () => {
         credentials,
       );
       const [url, init] = fetch.mock.lastCall!;
-      expect(String(url)).toBe(origin + "/v1/machines");
+      expect(requestUrl(url)).toBe(origin + "/v1/machines");
       expect(init?.redirect).toBe("error");
       expect(new Headers(init?.headers).get("Authorization")).toBe(
         "Bearer " + key,
       );
-      expect(String(init?.body)).not.toContain(key);
-      expect(JSON.parse(String(init?.body))).toMatchObject({
+      expect(requestBody(init?.body)).not.toContain(key);
+      expect(JSON.parse(requestBody(init?.body))).toMatchObject({
         name: expect.stringMatching(/^kubik-/),
         labels: { "kubik-create": expect.any(String), "smol.recovery": "off" },
         source: {
@@ -63,7 +79,7 @@ describe("Smol Machines Run adapter", () => {
       });
     }
     const names = fetch.mock.calls.map(
-      ([, init]) => JSON.parse(String(init?.body)).name,
+      ([, init]) => JSON.parse(requestBody(init?.body)).name,
     );
     expect(new Set(names).size).toBe(names.length);
   });
@@ -100,7 +116,7 @@ describe("Smol Machines Run adapter", () => {
       adapter.getUsageByRef!("machine-1", credentials),
     ).rejects.toMatchObject({ status: 307 });
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(String(fetch.mock.calls[0][0])).toContain(origin);
+    expect(requestUrl(fetch.mock.calls[0][0])).toContain(origin);
   });
 
   it("waits for Retry-After before retrying a rate-limited request", async () => {
@@ -151,18 +167,18 @@ describe("Smol Machines Run adapter", () => {
       const controller = new AbortController();
       let name = "";
       fetch.mockImplementation(async (url, init) => {
-        const path = new URL(String(url));
+        const path = new URL(requestUrl(url));
         if (init?.method === "POST") {
-          name = JSON.parse(String(init.body)).name;
+          name = JSON.parse(requestBody(init.body)).name;
           if (mode === "409") return problem(409, "name conflict");
           if (mode === "503") return problem(503, "unavailable");
           if (mode === "abort") controller.abort();
           return new Promise((_resolve, reject) => {
-            if (init.signal?.aborted) reject(init.signal.reason);
+            if (init.signal?.aborted) reject(new Error("Fetch aborted"));
             else
               init.signal?.addEventListener(
                 "abort",
-                () => reject(init.signal?.reason),
+                () => reject(new Error("Fetch aborted")),
                 { once: true },
               );
           });
@@ -247,15 +263,15 @@ describe("Smol Machines Run adapter", () => {
       stdout: "€\n",
       stderr: "!",
     });
-    const body = JSON.parse(String(fetch.mock.calls[1][1]?.body));
+    const body = JSON.parse(requestBody(fetch.mock.calls[1][1]?.body));
     expect(body).toMatchObject({
       command: ["bash", "-lc", "sleep 50"],
       timeoutSeconds: 30,
     });
     expect(
-      new URL(String(fetch.mock.calls[2][0])).searchParams.get("after"),
+      new URL(requestUrl(fetch.mock.calls[2][0])).searchParams.get("after"),
     ).toBe("1");
-    expect(String(fetch.mock.calls[3][0])).toBe(
+    expect(requestUrl(fetch.mock.calls[3][0])).toBe(
       origin + "/v1/machines/machine-1/execs/" + body.execId,
     );
     expect(fetch.mock.calls[3][1]?.method).toBe("DELETE");
@@ -280,7 +296,7 @@ describe("Smol Machines Run adapter", () => {
           return new Promise((_resolve, reject) =>
             init?.signal?.addEventListener(
               "abort",
-              () => reject(init.signal?.reason),
+              () => reject(new Error("Fetch aborted")),
               { once: true },
             ),
           );
@@ -298,7 +314,7 @@ describe("Smol Machines Run adapter", () => {
       await exec;
       const deleted = fetch.mock.calls
         .filter(([, init]) => init?.method === "DELETE")
-        .map(([url]) => String(url));
+        .map(([url]) => requestUrl(url));
       expect(deleted.filter((url) => url.includes("/execs/"))).toHaveLength(1);
       expect(deleted.some((url) => url.endsWith("?includeUsage=true"))).toBe(
         method === "kill",
@@ -324,7 +340,7 @@ describe("Smol Machines Run adapter", () => {
       stderr: "error",
       exitCode: 7,
     });
-    expect(String(fetch.mock.calls[2][0])).toBe(
+    expect(requestUrl(fetch.mock.calls[2][0])).toBe(
       origin + "/v1/machines/machine-1/exec/stream",
     );
     expect(fetch).toHaveBeenCalledTimes(3);
@@ -365,7 +381,7 @@ describe("Smol Machines Run adapter", () => {
       expected,
     );
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(String(fetch.mock.calls[0][0])).toBe(
+    expect(requestUrl(fetch.mock.calls[0][0])).toBe(
       origin + "/v1/machines/vm%2F1?includeUsage=true",
     );
     await adapter.killByRef("vm-2", credentials);
@@ -375,7 +391,7 @@ describe("Smol Machines Run adapter", () => {
     await expect(
       adapter.getUsageByRef!("vm-3", credentials),
     ).resolves.toBeNull();
-    expect(String(fetch.mock.calls[3][0])).toBe(
+    expect(requestUrl(fetch.mock.calls[3][0])).toBe(
       origin + "/v1/machines/vm-2/usage",
     );
   });

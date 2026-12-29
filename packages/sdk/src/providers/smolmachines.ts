@@ -516,7 +516,7 @@ export function createSmolmachinesAdapter(
       if (spec.signal?.aborted) throw providerError("Create aborted", 408);
       const api = client(fetcher, key);
       const name = namePrefix + crypto.randomUUID();
-      const size = spec.size ?? SMOLMACHINES_DESCRIPTOR.sizeTable!.default;
+      const size = spec.size ?? SMOLMACHINES_DESCRIPTOR.sizeTable.default;
       try {
         const machine = await api.json<Machine>("/v1/machines", {
           method: "POST",
