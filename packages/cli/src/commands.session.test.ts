@@ -476,6 +476,7 @@ describe("kubik session create", () => {
           killedRuns: 0,
           errors: [],
           unconfirmedCleanups: 0,
+          pendingCleanups: [],
         };
       },
     });
