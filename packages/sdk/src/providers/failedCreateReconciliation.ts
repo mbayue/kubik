@@ -36,21 +36,12 @@ export interface ReconcileReport {
 export async function reconcileFailedCreate<R>(
   options: ReconcileOptions<R>,
 ): Promise<ReconcileReport> {
-  const {
-    lookup,
-    owns,
-    remove,
-    describe,
-    lateCreate,
-    retry,
-    wait,
-    signal: external,
-  } = options;
+  const { lateCreate, retry, signal: external } = options;
   const budgetMs = options.budgetMs ?? 60_000;
   const deadline = performance.now() + budgetMs;
   const controller = new AbortController();
   const signal = controller.signal;
-  let stopReason: "budget" | "aborted" | undefined;
+  let stopped: { reason: "budget" | "aborted"; error: Error } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let waitTimer: ReturnType<typeof setTimeout> | undefined;
   const failures: ReconcileFailure[] = [];
@@ -64,11 +55,10 @@ export async function reconcileFailedCreate<R>(
   };
 
   function stop(reason: "budget" | "aborted"): void {
-    if (stopReason) return;
-    stopReason = reason;
-    controller.abort(
-      new Error(`Failed-create reconciliation stopped: ${reason}`),
-    );
+    if (stopped) return;
+    const error = new Error(`Failed-create reconciliation stopped: ${reason}`);
+    stopped = { reason, error };
+    controller.abort(error);
   }
 
   const onAbort = () => stop("aborted");
@@ -85,14 +75,16 @@ export async function reconcileFailedCreate<R>(
   function checkStopped(): void {
     if (external?.aborted) onAbort();
     if (performance.now() >= deadline) stop("budget");
-    if (signal.aborted) throw signal.reason;
+    if (stopped) throw stopped.error;
   }
 
   async function bounded<T>(invoke: () => T | Promise<T>): Promise<T> {
     let cancel!: () => void;
     try {
       return await new Promise<T>((resolve, reject) => {
-        cancel = () => reject(signal.reason);
+        cancel = () => {
+          if (stopped) reject(stopped.error);
+        };
         signal.addEventListener("abort", cancel, { once: true });
         checkStopped();
         // Keep observing the operation if abort wins.
@@ -105,14 +97,18 @@ export async function reconcileFailedCreate<R>(
   }
 
   function incomplete(): ReconcileReport {
-    return { ...report, status: "incomplete", reason: stopReason ?? "failed" };
+    return {
+      ...report,
+      status: "incomplete",
+      reason: stopped?.reason ?? "failed",
+    };
   }
 
   async function deleteOwned(resource: R): Promise<void> {
     checkStopped();
     let owned = false;
     try {
-      owned = owns(resource) === true;
+      owned = options.owns(resource) === true;
     } catch {
       // An ownership check must succeed before a delete can start.
     }
@@ -124,12 +120,12 @@ export async function reconcileFailedCreate<R>(
     let target: string | undefined;
     checkStopped();
     try {
-      target = describe(resource);
+      target = options.describe(resource);
     } catch (error) {
       failures.push({ phase: "delete", error });
     }
     try {
-      await bounded(() => remove(resource, signal));
+      await bounded(() => options.remove(resource, signal));
       report.deleted += 1;
     } catch (error) {
       failures.push({ phase: "delete", target, error });
@@ -149,12 +145,12 @@ export async function reconcileFailedCreate<R>(
         late = await bounded(() => lateCreate);
       } catch (error) {
         failures.push({ phase: "late", error });
-        if (stopReason) return incomplete();
+        if (stopped) return incomplete();
       }
       if (late?.kind === "not-owned") return report;
       if (late?.kind === "owned") {
         await deleteOwned(late.resource);
-        return stopReason || report.found !== report.deleted
+        return stopped || report.found !== report.deleted
           ? incomplete()
           : report;
       }
@@ -168,7 +164,7 @@ export async function reconcileFailedCreate<R>(
       try {
         const source = await bounded(() => {
           report.lookupAttempts += 1;
-          return lookup(signal);
+          return options.lookup(signal);
         });
         checkStopped();
         const iterator =
@@ -178,13 +174,13 @@ export async function reconcileFailedCreate<R>(
           const next = await bounded(() => iterator.next());
           if (next.done) break;
           await deleteOwned(next.value);
-          if (stopReason) return incomplete();
+          if (stopped) return incomplete();
         }
         listed = true;
       } catch (error) {
         failures.push({ phase: "lookup", error });
       }
-      if (stopReason) return incomplete();
+      if (stopped) return incomplete();
       const found = report.found - foundBefore;
       const allDeleted = report.deleted - deletedBefore === found;
       if (listed && allDeleted && (found > 0 || attempt + 1 >= attempts)) {
@@ -193,8 +189,8 @@ export async function reconcileFailedCreate<R>(
       if (attempt + 1 >= attempts) return incomplete();
       const delay = retry?.delaysMs?.[attempt] ?? 0;
       await bounded(() =>
-        wait
-          ? wait(delay)
+        options.wait
+          ? options.wait(delay)
           : new Promise<void>((resolve) => {
               waitTimer = setTimeout(resolve, delay);
             }),
@@ -202,7 +198,7 @@ export async function reconcileFailedCreate<R>(
     }
     return report;
   } catch (error) {
-    if (!stopReason || report.lookupAttempts > 0)
+    if (!stopped || report.lookupAttempts > 0)
       failures.push({ phase: "lookup", error });
     return incomplete();
   } finally {
