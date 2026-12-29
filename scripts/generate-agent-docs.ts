@@ -1333,7 +1333,9 @@ function buildOperations(): OperationSpec[] {
 
 function byokParameterRefs(): Json[] {
   return byokHeaderNames()
-    .filter((name) => name !== "X-Kubik-Smolmachines-Key")
+    .filter(
+      (name) => !getProviderByokHeaderNames("smolmachines").includes(name),
+    )
     .map((name) => ({
       $ref: `#/components/parameters/${name.replace(/-/g, "")}`,
     }));
