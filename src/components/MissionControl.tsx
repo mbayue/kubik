@@ -1,10 +1,12 @@
 import {
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
+import { handleTabListKeyDown } from "@/lib/keyboard";
 import { PlayIcon } from "lucide-react";
 import { useAction, useConvex, useMutation, useQuery } from "convex/react";
 import { ConvexError } from "convex/values";
@@ -554,6 +556,8 @@ export function MissionControl({
     : buildSharedSizeItems();
   const [killError, setKillError] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
+  const inspectorId = useId();
+  const inactiveMode = inspectorMode === "runs" ? "sessions" : "runs";
   const runsTabRef = useRef<HTMLButtonElement | null>(null);
   const sessionsTabRef = useRef<HTMLButtonElement | null>(null);
   const runsFeedRef = useRef<HTMLDivElement | null>(null);
@@ -772,7 +776,7 @@ export function MissionControl({
           {leaseSummary ? (
             <dl
               aria-label="Sandbox leases"
-              className="flex gap-6 [&_dd]:font-display [&_dd]:text-[25px] [&_dd]:leading-tight [&_dd]:tracking-[-0.02em]"
+              className="flex flex-wrap gap-x-6 gap-y-3 [&_dd]:font-display [&_dd]:text-[25px] [&_dd]:leading-tight [&_dd]:tracking-[-0.02em]"
             >
               {(["active", "released", "killed", "reaped"] as const).map(
                 (key) => (
@@ -854,13 +858,18 @@ export function MissionControl({
           <div className="flex min-h-11 flex-wrap items-center justify-between gap-3 sm:min-h-10">
             <div
               className="core-segment"
-              role="group"
+              role="tablist"
+              onKeyDown={handleTabListKeyDown}
               aria-label="Inspect runs or sessions"
             >
               <button
                 ref={runsTabRef}
                 type="button"
-                aria-pressed={inspectorMode === "runs"}
+                role="tab"
+                id={inspectorId + "-tab-runs"}
+                aria-controls={inspectorId + "-panel-runs"}
+                aria-selected={inspectorMode === "runs"}
+                tabIndex={inspectorMode === "runs" ? 0 : -1}
                 onClick={() => selectInspectorMode("runs")}
               >
                 Runs ({runs ? runs.length : "…"})
@@ -868,7 +877,11 @@ export function MissionControl({
               <button
                 ref={sessionsTabRef}
                 type="button"
-                aria-pressed={inspectorMode === "sessions"}
+                role="tab"
+                id={inspectorId + "-tab-sessions"}
+                aria-controls={inspectorId + "-panel-sessions"}
+                aria-selected={inspectorMode === "sessions"}
+                tabIndex={inspectorMode === "sessions" ? 0 : -1}
                 onClick={() => selectInspectorMode("sessions")}
               >
                 Sessions ({sessions ? sessions.length : "…"})
@@ -915,13 +928,22 @@ export function MissionControl({
             )}
           </div>
 
+          <div
+            role="tabpanel"
+            id={inspectorId + "-panel-" + inactiveMode}
+            aria-labelledby={inspectorId + "-tab-" + inactiveMode}
+            hidden
+          />
           <SectionErrorBoundary
             resetKey={inspectorMode}
             title="Inspector failed to load"
           >
             {inspectorMode === "runs" ? (
               <section
-                aria-label="Live runs and terminal inspector"
+                role="tabpanel"
+                id={inspectorId + "-panel-runs"}
+                aria-labelledby={inspectorId + "-tab-runs"}
+                tabIndex={0}
                 className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12"
               >
                 <div className="core-panel flex flex-col lg:col-span-5">
@@ -1266,7 +1288,10 @@ export function MissionControl({
               </section>
             ) : (
               <section
-                aria-label="Live sessions and command inspector"
+                role="tabpanel"
+                id={inspectorId + "-panel-sessions"}
+                aria-labelledby={inspectorId + "-tab-sessions"}
+                tabIndex={0}
                 className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12"
               >
                 <div className="core-panel flex flex-col lg:col-span-5">

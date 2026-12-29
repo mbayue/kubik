@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type FormEvent } from "react";
+import { useId, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   BookOpenIcon,
   CheckIcon,
@@ -24,6 +24,7 @@ import {
   type SessionByokCredentials,
 } from "@/lib/byok";
 import type { DocSlug } from "@/lib/docsRoutes";
+import { handleTabListKeyDown, focusOnFinePointer } from "@/lib/keyboard";
 import { isPlainLeftClick } from "@/lib/navigation";
 import { formatMs } from "@/lib/numberFormat";
 import { useOwnerSecret } from "@/lib/owner";
@@ -111,6 +112,7 @@ export function RoutingSdkView({
     resetMs: 5000,
     getFallbackFocus: () => keyNameInputRef.current,
   });
+  const sdkId = useId();
   const { tab: sdkTab, selectTab: selectSdkTab } = useUrlTab(
     "routing",
     parseSdkTabSearch,
@@ -125,6 +127,7 @@ export function RoutingSdkView({
     errorMessage: "Clipboard access unavailable. Copy the text manually.",
   });
 
+  const inactiveSdkTab = sdkTab === "runs" ? "sessions" : "runs";
   const httpBaseUrl = getConvexHttpBaseUrl();
 
   const operatorCliSnippet = `npx convex run apiKeys:internalCreateApiKey '{"name":"prod-agent","scopes":["runs","sessions"]}'`;
@@ -265,7 +268,10 @@ console.log("Exit:", done.command.exitCode);`;
 
         <div className="flex flex-col gap-0.5 lg:shrink-0">
           <span className="core-label font-sans">HTTP endpoint</span>
-          <strong className="font-mono text-[17px] font-semibold break-all sm:break-normal">
+          <strong
+            translate="no"
+            className="font-mono text-[17px] font-semibold break-all sm:break-normal"
+          >
             {httpBaseUrl}
           </strong>
         </div>
@@ -555,7 +561,7 @@ console.log("Exit:", done.command.exitCode);`;
                             <div className="flex flex-wrap items-center gap-1.5">
                               <button
                                 type="button"
-                                autoFocus
+                                ref={focusOnFinePointer}
                                 className="core-chip-btn"
                                 aria-label={`Cancel revoking API key ${apiKey.name}`}
                                 onClick={() => revokeConfirm.cancel()}
@@ -632,7 +638,10 @@ console.log("Exit:", done.command.exitCode);`;
                   </span>
                 </button>
               </div>
-              <pre className="mt-2 overflow-x-auto overscroll-x-contain rounded-[4px] bg-[var(--core-paper)] px-3.5 py-2.5 font-mono text-[13px] text-[var(--core-fg)]">
+              <pre
+                translate="no"
+                className="mt-2 overflow-x-auto overscroll-x-contain rounded-[4px] bg-[var(--core-paper)] px-3.5 py-2.5 font-mono text-[13px] text-[var(--core-fg)]"
+              >
                 <code>{operatorCliSnippet}</code>
               </pre>
             </div>
@@ -649,19 +658,28 @@ console.log("Exit:", done.command.exitCode);`;
             <h2 className="core-panel-title">SDK quickstart</h2>
             <div
               className="core-segment"
-              role="group"
+              role="tablist"
+              onKeyDown={handleTabListKeyDown}
               aria-label="SDK quickstart mode"
             >
               <button
                 type="button"
-                aria-pressed={sdkTab === "runs"}
+                role="tab"
+                id={sdkId + "-tab-runs"}
+                aria-controls={sdkId + "-panel-runs"}
+                aria-selected={sdkTab === "runs"}
+                tabIndex={sdkTab === "runs" ? 0 : -1}
                 onClick={() => selectSdkTab("runs")}
               >
                 Runs &amp; Races
               </button>
               <button
                 type="button"
-                aria-pressed={sdkTab === "sessions"}
+                role="tab"
+                id={sdkId + "-tab-sessions"}
+                aria-controls={sdkId + "-panel-sessions"}
+                aria-selected={sdkTab === "sessions"}
+                tabIndex={sdkTab === "sessions" ? 0 : -1}
                 onClick={() => selectSdkTab("sessions")}
               >
                 Sessions
@@ -692,7 +710,19 @@ console.log("Exit:", done.command.exitCode);`;
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 px-5 pb-5 lg:grid-cols-2">
+        <div
+          role="tabpanel"
+          id={sdkId + "-panel-" + inactiveSdkTab}
+          aria-labelledby={sdkId + "-tab-" + inactiveSdkTab}
+          hidden
+        />
+        <div
+          role="tabpanel"
+          id={sdkId + "-panel-" + sdkTab}
+          aria-labelledby={sdkId + "-tab-" + sdkTab}
+          tabIndex={0}
+          className="grid grid-cols-1 gap-4 px-5 pb-5 lg:grid-cols-2"
+        >
           <div className="core-terminal flex flex-col">
             <div className="core-term-head">
               <span className="font-mono text-[13px] font-medium">
@@ -720,7 +750,10 @@ console.log("Exit:", done.command.exitCode);`;
                 </span>
               </button>
             </div>
-            <pre className="overflow-x-auto overscroll-x-contain p-4 font-mono text-[13px] leading-relaxed">
+            <pre
+              translate="no"
+              className="overflow-x-auto overscroll-x-contain p-4 font-mono text-[13px] leading-relaxed"
+            >
               <code>{activeSdkSnippet}</code>
             </pre>
           </div>
@@ -752,7 +785,10 @@ console.log("Exit:", done.command.exitCode);`;
                 </span>
               </button>
             </div>
-            <pre className="flex-1 overflow-x-auto overscroll-x-contain p-4 font-mono text-[13px] leading-relaxed">
+            <pre
+              translate="no"
+              className="flex-1 overflow-x-auto overscroll-x-contain p-4 font-mono text-[13px] leading-relaxed"
+            >
               <code>{curlSnippet}</code>
             </pre>
           </div>

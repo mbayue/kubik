@@ -765,6 +765,7 @@ html:not(.dark) .hour-dusk {
 
 /* Open water behind a Race */
 .core-sea {
+  --ring: #ffe9d8;
   --core-paper: var(--sea);
   --core-fg: #ffe9d8;
   --core-mute: #ffe9d8;
@@ -1157,15 +1158,15 @@ html:not(.dark) .hour-dusk {
 }
 
 .core-segment button:hover:not(:disabled),
-.core-segment button[aria-pressed="true"] {
+.core-segment button:is([aria-pressed="true"], [aria-selected="true"]) {
   color: var(--core-fg);
 }
 
-.core-segment button[aria-pressed="true"] {
+.core-segment button:is([aria-pressed="true"], [aria-selected="true"]) {
   font-weight: 600;
 }
 
-.core-segment button[aria-pressed="true"]::after {
+.core-segment button:is([aria-pressed="true"], [aria-selected="true"])::after {
   transform: none;
 }
 
@@ -1281,13 +1282,13 @@ html:not(.dark) .hour-dusk {
   transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.core-term-btn:hover:not(:disabled) {
+.core-term-btn:hover:not(:disabled, [aria-selected="true"]) {
   background: rgba(255, 255, 255, 0.22);
 }
 
-.core-term-btn[aria-pressed="true"] {
+.core-term-btn[aria-selected="true"] {
   background: var(--terminal-fg);
-  color: #1c3aa9;
+  color: var(--terminal-bg);
 }
 
 .core-term-btn:disabled {
@@ -1295,9 +1296,14 @@ html:not(.dark) .hour-dusk {
   cursor: not-allowed;
 }
 
-.core-term-btn:focus-visible {
-  outline: 2px solid #ffffff;
+.core-terminal :focus-visible {
+  outline: 2px solid #fff;
   outline-offset: 2px;
+}
+
+.core-terminal [role="log"]:focus-visible,
+.core-terminal [role="tabpanel"]:focus-visible {
+  outline-offset: -3px;
 }
 
 /* Timing bars: dots while the sandbox boots, solid while the command runs */

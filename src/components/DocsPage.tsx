@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -23,6 +23,7 @@ import {
 import type { DocSlug } from "@/lib/docsRoutes";
 import { isPlainLeftClick, viewToPath, type AppView } from "@/lib/navigation";
 import { getConvexHttpBaseUrl } from "@/lib/runDisplay";
+import { handleTabListKeyDown } from "@/lib/keyboard";
 import { useCopyFeedback } from "@/lib/useCopyFeedback";
 import { PageBand } from "@/components/PageBand";
 
@@ -199,6 +200,7 @@ function DocsCodeBlock({
   copiedKey,
   onCopy,
 }: DocsCodeBlockProps) {
+  const tabId = useId();
   const [selectedTab, setSelectedTab] = useState(0);
   const tabs = "tabs" in block && block.tabs ? block.tabs : null;
   const activeTab = tabs ? (tabs[selectedTab] ?? tabs[0]) : null;
@@ -212,15 +214,16 @@ function DocsCodeBlock({
   return (
     <div className="core-terminal flex flex-col">
       <div className="core-term-head">
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
           <span className="font-mono text-[13px] font-medium text-[var(--terminal-fg)]">
             {block.title}
           </span>
           {tabs && (
             <div
-              role="group"
+              role="tablist"
+              onKeyDown={handleTabListKeyDown}
               aria-label={`${block.title} format`}
-              className="flex items-center gap-1"
+              className="flex min-w-0 flex-wrap items-center gap-1"
             >
               {tabs.map((tab, idx) => {
                 const active = idx === selectedTab;
@@ -228,9 +231,13 @@ function DocsCodeBlock({
                   <button
                     key={tab.label}
                     type="button"
-                    aria-pressed={active}
+                    role="tab"
+                    id={tabId + "-tab-" + idx}
+                    aria-controls={tabId + "-panel-" + idx}
+                    aria-selected={active}
+                    tabIndex={active ? 0 : -1}
                     onClick={() => setSelectedTab(idx)}
-                    className={"core-term-btn"}
+                    className="core-term-btn"
                   >
                     {tab.label}
                   </button>
@@ -259,9 +266,29 @@ function DocsCodeBlock({
         </button>
       </div>
 
-      <pre className="overflow-x-auto overscroll-x-contain p-4 font-mono text-[13px] leading-relaxed">
-        <code>{displayCode}</code>
-      </pre>
+      {tabs ? (
+        tabs.map((tab, idx) => (
+          <pre
+            key={tab.label}
+            role="tabpanel"
+            id={tabId + "-panel-" + idx}
+            aria-labelledby={tabId + "-tab-" + idx}
+            tabIndex={0}
+            hidden={idx !== selectedTab}
+            translate="no"
+            className="overflow-x-auto overscroll-x-contain p-4 font-mono text-[13px] leading-relaxed"
+          >
+            {idx === selectedTab && <code>{tab.code}</code>}
+          </pre>
+        ))
+      ) : (
+        <pre
+          translate="no"
+          className="overflow-x-auto overscroll-x-contain p-4 font-mono text-[13px] leading-relaxed"
+        >
+          <code>{displayCode}</code>
+        </pre>
+      )}
     </div>
   );
 }
