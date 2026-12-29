@@ -381,7 +381,7 @@ export interface PendingCleanupInfo {
    * `"pending"` while recovery or a late-create delete is still running;
    * `"incomplete"` once recovery finished without confirming deletion.
    */
-  status?: "pending" | "incomplete";
+  status: "pending" | "incomplete";
 }
 
 /** Options for `kubik.waitForPendingCleanups()`. */

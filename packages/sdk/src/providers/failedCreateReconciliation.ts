@@ -310,16 +310,31 @@ export function redactReconcileReport(
   );
 }
 
-/** Sends each redacted report to stderr. Enable settled reports with NODE_DEBUG=kubik. */
-function logCleanupReport(report: RedactedReconcileReport): void {
-  const debug =
+function isKubikDebugEnabled(): boolean {
+  return Boolean(
     typeof process !== "undefined" &&
     process.env?.NODE_DEBUG?.split(/[\s,]+/).some(
       (category) => category.toLowerCase() === "kubik" || category === "*",
-    );
-  if (report.status === "incomplete" || debug) {
+    ),
+  );
+}
+
+/** Sends each redacted report to stderr. Enable settled reports with NODE_DEBUG=kubik. */
+function logCleanupReport(report: RedactedReconcileReport): void {
+  if (report.status === "incomplete" || isKubikDebugEnabled()) {
     console.warn(`[kubik] Failed-create cleanup: ${JSON.stringify(report)}`);
   }
+}
+
+/** Formats the best known redacted target, surfacing a distinct sandbox id alongside the lookup target. */
+function formatCleanupTarget(
+  target: string | undefined,
+  failureTarget: string | undefined,
+): string | undefined {
+  if (failureTarget && target && failureTarget !== target) {
+    return `${failureTarget} (${target})`;
+  }
+  return failureTarget ?? target;
 }
 
 /** Uses the caller's report sink when present, with a redacted stderr fallback. */
@@ -329,6 +344,9 @@ export function observeCleanupReport(
   extraSecrets?: readonly string[],
   meta?: PendingCleanupMetadata,
 ): void {
+  // Attach a rejection observer synchronously so an early followUp failure can
+  // never become an unhandled rejection when `track` is absent or throws.
+  void meta?.followUp?.catch(() => {});
   const redacted = cleanup.then((report) =>
     redactReconcileReport(report, extraSecrets),
   );
@@ -353,7 +371,7 @@ export function observeCleanupReport(
 }
 
 interface InFlightCleanup {
-  readonly done: Promise<void>;
+  done: Promise<void>;
   readonly info: PendingCleanupInfo;
 }
 
@@ -369,7 +387,9 @@ export function createPendingCleanupTracker(opts?: {
   const defaultWaitMs = opts?.waitMs ?? DEFAULT_PENDING_CLEANUP_WAIT_MS;
   const pending = new Set<InFlightCleanup>();
   const incomplete: IncompleteCleanupEntry[] = [];
+  const heldLogs = new Set<() => void>();
   let droppedIncomplete = 0;
+  let activeWaiters = 0;
 
   function recordIncomplete(
     report: RedactedReconcileReport,
@@ -387,6 +407,8 @@ export function createPendingCleanupTracker(opts?: {
     extraSecrets?: readonly string[],
     meta?: PendingCleanupMetadata,
   ): void {
+    // Observe followUp rejections synchronously before awaiting `cleanup`.
+    void meta?.followUp?.catch(() => {});
     const provider = redactSensitiveText(
       meta?.provider ?? "unknown",
       extraSecrets,
@@ -420,14 +442,37 @@ export function createPendingCleanupTracker(opts?: {
 
     const entry: InFlightCleanup = {
       info: pendingInfo,
-      done: (async () => {
+      done: Promise.resolve(),
+    };
+    entry.done = (async () => {
+      let flushHeld: (() => void) | undefined;
+      try {
         const redacted = await settledReport;
-        logCleanupReport(redacted);
+        const hasFollowUp = meta?.followUp !== undefined;
+        let reportLogged = false;
+        const flushReportLog = (): void => {
+          if (reportLogged) return;
+          reportLogged = true;
+          heldLogs.delete(flushReportLog);
+          logCleanupReport(redacted);
+        };
+        flushHeld = flushReportLog;
+
+        if (
+          !hasFollowUp ||
+          redacted.status !== "incomplete" ||
+          activeWaiters === 0 ||
+          isKubikDebugEnabled()
+        ) {
+          flushReportLog();
+        } else {
+          heldLogs.add(flushReportLog);
+        }
 
         const failureTarget = redacted.failures.find(
           (failure) => failure.target !== undefined,
         )?.target;
-        const resolvedTarget = target ?? failureTarget;
+        const resolvedTarget = formatCleanupTarget(target, failureTarget);
         const incompleteInfo: PendingCleanupInfo = {
           provider,
           ...(resolvedTarget !== undefined ? { target: resolvedTarget } : {}),
@@ -441,23 +486,42 @@ export function createPendingCleanupTracker(opts?: {
           } catch {
             outcome = "unconfirmed";
           }
-          if (outcome !== "settled") {
+          heldLogs.delete(flushReportLog);
+          // Remove from `pending` in the same synchronous turn as recording
+          // `incomplete` so `drain()` can never observe the entry in both sets.
+          pending.delete(entry);
+          if (outcome === "settled") {
+            if (redacted.status === "incomplete" && isKubikDebugEnabled()) {
+              const settledCopy: RedactedReconcileReport = {
+                ...redacted,
+                status: "settled",
+              };
+              delete settledCopy.reason;
+              logCleanupReport(settledCopy);
+            }
+          } else {
+            flushReportLog();
             recordIncomplete(redacted, incompleteInfo);
           }
-        } else if (redacted.status === "incomplete") {
-          recordIncomplete(redacted, incompleteInfo);
-        }
-      })()
-        .catch(() => {})
-        .finally(() => {
+        } else {
           pending.delete(entry);
-        }),
-    };
+          if (redacted.status === "incomplete") {
+            recordIncomplete(redacted, incompleteInfo);
+          }
+        }
+      } catch {
+        pending.delete(entry);
+      } finally {
+        if (flushHeld) heldLogs.delete(flushHeld);
+        pending.delete(entry);
+      }
+    })();
     pending.add(entry);
   }
 
   async function wait(signal: AbortSignal): Promise<void> {
     if (signal.aborted || pending.size === 0) return;
+    activeWaiters += 1;
     let onAbort!: () => void;
     const stopped = new Promise<void>((resolve) => {
       onAbort = resolve;
@@ -472,6 +536,12 @@ export function createPendingCleanupTracker(opts?: {
       }
     } finally {
       signal.removeEventListener("abort", onAbort);
+      activeWaiters -= 1;
+      if (activeWaiters === 0 && heldLogs.size > 0) {
+        const toFlush = [...heldLogs];
+        heldLogs.clear();
+        for (const flush of toFlush) flush();
+      }
     }
   }
 
@@ -481,7 +551,7 @@ export function createPendingCleanupTracker(opts?: {
   }): Promise<PendingCleanupDrainResult> {
     const rawTimeout = drainOpts?.timeoutMs;
     const timeoutMs =
-      rawTimeout !== undefined && Number.isFinite(rawTimeout)
+      rawTimeout !== undefined && !Number.isNaN(rawTimeout)
         ? Math.max(0, rawTimeout)
         : defaultWaitMs;
     const signal = drainOpts?.signal;

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createPendingCleanupTracker,
+  observeCleanupReport,
   reconcileFailedCreate,
   redactReconcileReport,
   type LateCreate,
@@ -701,5 +702,397 @@ describe("createPendingCleanupTracker", () => {
     expect(JSON.stringify(redacted)).not.toContain(secret);
     expect(redacted.failures[0].error).toContain("[REDACTED]");
     expect(redacted.failures[0].target).toContain("[REDACTED]");
+  });
+
+  it("never double-counts an entry across microtask hops when settling incomplete", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const incompleteReport: ReconcileReport = {
+      status: "incomplete",
+      reason: "failed",
+      found: 1,
+      deleted: 0,
+      foreign: 0,
+      lookupAttempts: 1,
+      failures: [
+        { phase: "delete", target: "sbx-race", error: new Error("500") },
+      ],
+    };
+    try {
+      for (const hops of [0, 1, 2, 3, 4]) {
+        const tracker = createPendingCleanupTracker();
+        const cleanup = deferred<ReconcileReport>();
+        tracker.track(cleanup.promise, undefined, {
+          provider: "archil",
+          target: "kubik-race",
+        });
+
+        cleanup.resolve(incompleteReport);
+        for (let i = 0; i < hops; i += 1) {
+          await Promise.resolve();
+        }
+
+        const drained = await tracker.drain({ timeoutMs: 0 });
+        expect(drained.unconfirmed).toBe(1);
+        expect(drained.pendingCleanups).toHaveLength(1);
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("swallows early followUp rejections in observeCleanupReport and track without unhandled rejections", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      // 1. observeCleanupReport with undefined track and throwing track
+      const earlyFailA = Promise.reject(new Error("early followUp fail A"));
+      observeCleanupReport(
+        Promise.resolve(settledReport),
+        undefined,
+        undefined,
+        {
+          provider: "archil",
+          target: "kubik-early-a",
+          followUp: earlyFailA,
+        },
+      );
+
+      const earlyFailB = Promise.reject(new Error("early followUp fail B"));
+      observeCleanupReport(
+        Promise.resolve(settledReport),
+        () => {
+          throw new Error("track exploded");
+        },
+        undefined,
+        {
+          provider: "archil",
+          target: "kubik-early-b",
+          followUp: earlyFailB,
+        },
+      );
+
+      // 2. tracker.track with followUp rejecting while cleanup is still pending
+      const tracker = createPendingCleanupTracker();
+      const cleanup = deferred<ReconcileReport>();
+      const earlyFailC = Promise.reject(new Error("early followUp fail C"));
+      tracker.track(cleanup.promise, undefined, {
+        provider: "archil",
+        target: "kubik-early-c",
+        followUp: earlyFailC,
+      });
+
+      await vi.advanceTimersByTimeAsync(10);
+      expect(unhandled).toEqual([]);
+
+      cleanup.resolve({
+        status: "incomplete",
+        reason: "budget",
+        found: 0,
+        deleted: 0,
+        foreign: 0,
+        lookupAttempts: 0,
+        failures: [{ phase: "late", error: new Error("budget") }],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      const drained = await tracker.drain({ timeoutMs: 0 });
+      expect(drained.unconfirmed).toBe(1);
+      expect(drained.pendingCleanups).toEqual([
+        { provider: "archil", target: "kubik-early-c", status: "incomplete" },
+      ]);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      warn.mockRestore();
+    }
+  });
+
+  it("treats timeoutMs: Infinity as unbounded (clamped) rather than falling back to defaultWaitMs", async () => {
+    const tracker = createPendingCleanupTracker({ waitMs: 1_000 });
+    const hanging = deferred<ReconcileReport>();
+    tracker.track(hanging.promise, undefined, {
+      provider: "archil",
+      target: "kubik-inf",
+    });
+
+    let settled = false;
+    const wait = tracker.drain({ timeoutMs: Infinity }).then((res) => {
+      settled = true;
+      return res;
+    });
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(settled).toBe(false);
+
+    hanging.resolve(settledReport);
+    await expect(wait).resolves.toEqual({
+      unconfirmed: 0,
+      reports: [],
+      pendingCleanups: [],
+    });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("surfaces failureTarget alongside meta.target when they differ", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const tracker = createPendingCleanupTracker();
+      tracker.track(
+        Promise.resolve({
+          status: "incomplete",
+          reason: "failed",
+          found: 1,
+          deleted: 0,
+          foreign: 0,
+          lookupAttempts: 1,
+          failures: [
+            { phase: "delete", target: "sbx-999", error: new Error("500") },
+          ],
+        }),
+        undefined,
+        { provider: "daytona", target: "kubik-create=tag-1" },
+      );
+      tracker.track(
+        Promise.resolve({
+          status: "incomplete",
+          reason: "failed",
+          found: 1,
+          deleted: 0,
+          foreign: 0,
+          lookupAttempts: 1,
+          failures: [
+            { phase: "delete", target: "kubik-same", error: new Error("500") },
+          ],
+        }),
+        undefined,
+        { provider: "archil", target: "kubik-same" },
+      );
+      await vi.advanceTimersByTimeAsync(0);
+
+      const drained = await tracker.drain({ timeoutMs: 0 });
+      expect(drained.pendingCleanups).toEqual([
+        {
+          provider: "daytona",
+          target: "sbx-999 (kubik-create=tag-1)",
+          status: "incomplete",
+        },
+        {
+          provider: "archil",
+          target: "kubik-same",
+          status: "incomplete",
+        },
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("holds the 60 s incomplete warn while a waiter is active and suppresses it if followUp settles", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubEnv("NODE_DEBUG", "");
+    try {
+      const tracker = createPendingCleanupTracker();
+      const report = deferred<ReconcileReport>();
+      const followUp = deferred<"settled" | "unconfirmed">();
+      tracker.track(report.promise, undefined, {
+        provider: "archil",
+        target: "kubik-hold-settle",
+        followUp: followUp.promise,
+      });
+
+      const wait = tracker.drain({ timeoutMs: 120_000 });
+      report.resolve({
+        status: "incomplete",
+        reason: "budget",
+        found: 0,
+        deleted: 0,
+        foreign: 0,
+        lookupAttempts: 0,
+        failures: [{ phase: "late", error: new Error("budget") }],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warn).not.toHaveBeenCalled();
+
+      followUp.resolve("settled");
+      await expect(wait).resolves.toEqual({
+        unconfirmed: 0,
+        reports: [],
+        pendingCleanups: [],
+      });
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      warn.mockRestore();
+    }
+  });
+
+  it("logs immediately at 60 s when NODE_DEBUG=kubik is set or no waiter is active, and debug-logs settled followUp", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // 1. No waiter active: logs immediately at 60 s.
+      vi.stubEnv("NODE_DEBUG", "");
+      const noWaiterTracker = createPendingCleanupTracker();
+      const reportA = deferred<ReconcileReport>();
+      const followUpA = deferred<"settled" | "unconfirmed">();
+      noWaiterTracker.track(reportA.promise, undefined, {
+        provider: "archil",
+        target: "kubik-no-waiter",
+        followUp: followUpA.promise,
+      });
+      reportA.resolve({
+        status: "incomplete",
+        reason: "budget",
+        found: 0,
+        deleted: 0,
+        foreign: 0,
+        lookupAttempts: 0,
+        failures: [{ phase: "late", error: new Error("budget") }],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toContain('"status":"incomplete"');
+      followUpA.resolve("settled");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warn).toHaveBeenCalledTimes(1);
+
+      // 2. Active waiter with NODE_DEBUG=kubik: logs at 60 s and debug-logs settled followUp.
+      warn.mockClear();
+      vi.stubEnv("NODE_DEBUG", "kubik");
+      const debugTracker = createPendingCleanupTracker();
+      const reportB = deferred<ReconcileReport>();
+      const followUpB = deferred<"settled" | "unconfirmed">();
+      debugTracker.track(reportB.promise, undefined, {
+        provider: "archil",
+        target: "kubik-debug-waiter",
+        followUp: followUpB.promise,
+      });
+      const waitB = debugTracker.drain({ timeoutMs: 120_000 });
+      reportB.resolve({
+        status: "incomplete",
+        reason: "budget",
+        found: 0,
+        deleted: 0,
+        foreign: 0,
+        lookupAttempts: 0,
+        failures: [{ phase: "late", error: new Error("budget") }],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toContain('"status":"incomplete"');
+
+      followUpB.resolve("settled");
+      await expect(waitB).resolves.toEqual({
+        unconfirmed: 0,
+        reports: [],
+        pendingCleanups: [],
+      });
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn.mock.calls[1][0]).toContain('"status":"settled"');
+    } finally {
+      vi.unstubAllEnvs();
+      warn.mockRestore();
+    }
+  });
+
+  it("flushes the held redacted report once when followUp ends unconfirmed or rejects", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubEnv("NODE_DEBUG", "");
+    try {
+      for (const mode of ["unconfirmed", "reject"] as const) {
+        warn.mockClear();
+        const secret = "key-heldsecret0123456789abcdef"; // secret-scan:allow
+        const tracker = createPendingCleanupTracker();
+        const report = deferred<ReconcileReport>();
+        const followUp = deferred<"settled" | "unconfirmed">();
+        tracker.track(report.promise, [secret], {
+          provider: "archil",
+          target: "kubik-hold-fail",
+          followUp: followUp.promise,
+        });
+
+        const wait = tracker.drain({ timeoutMs: 120_000 });
+        report.resolve({
+          status: "incomplete",
+          reason: "budget",
+          found: 0,
+          deleted: 0,
+          foreign: 0,
+          lookupAttempts: 0,
+          failures: [{ phase: "late", error: new Error(`budget ${secret}`) }],
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(warn).not.toHaveBeenCalled();
+
+        if (mode === "unconfirmed") {
+          followUp.resolve("unconfirmed");
+        } else {
+          followUp.reject(new Error("followUp failed"));
+        }
+        const drained = await wait;
+        expect(drained.unconfirmed).toBe(1);
+        expect(warn).toHaveBeenCalledTimes(1);
+        const logged = String(warn.mock.calls[0][0]);
+        expect(logged).toContain('"status":"incomplete"');
+        expect(logged).not.toContain(secret);
+        expect(logged).toContain("[REDACTED]");
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      warn.mockRestore();
+    }
+  });
+
+  it("flushes the held redacted report only when the last active waiter leaves", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubEnv("NODE_DEBUG", "");
+    try {
+      const tracker = createPendingCleanupTracker();
+      const report = deferred<ReconcileReport>();
+      const followUp = deferred<"settled" | "unconfirmed">();
+      tracker.track(report.promise, undefined, {
+        provider: "archil",
+        target: "kubik-hold-leave",
+        followUp: followUp.promise,
+      });
+
+      const ac1 = new AbortController();
+      const ac2 = new AbortController();
+      const wait1 = tracker.drain({ timeoutMs: 120_000, signal: ac1.signal });
+      const wait2 = tracker.drain({ timeoutMs: 120_000, signal: ac2.signal });
+
+      report.resolve({
+        status: "incomplete",
+        reason: "budget",
+        found: 0,
+        deleted: 0,
+        foreign: 0,
+        lookupAttempts: 0,
+        failures: [{ phase: "late", error: new Error("budget") }],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warn).not.toHaveBeenCalled();
+
+      // First waiter leaves; second is still waiting -> still held.
+      ac1.abort();
+      await wait1;
+      expect(warn).not.toHaveBeenCalled();
+
+      // Last waiter leaves -> flushes once.
+      ac2.abort();
+      await wait2;
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0][0])).toContain('"status":"incomplete"');
+
+      // Settling followUp later must not log a duplicate report.
+      followUp.resolve("unconfirmed");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+      warn.mockRestore();
+    }
   });
 });

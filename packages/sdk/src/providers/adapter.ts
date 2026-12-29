@@ -231,9 +231,9 @@ export type { ReconcileReport } from "./failedCreateReconciliation.js";
 
 /** Optional metadata describing a tracked failed-create cleanup. */
 export interface PendingCleanupMetadata {
-  /** Provider identifier (for example `"archil"` or `"daytona"`). */
+  /** Redacted Provider identifier (for example `"archil"` or `"daytona"`). */
   provider: string;
-  /** Sandbox name, id, or lookup tag before redaction, when known. */
+  /** Redacted sandbox name, id, or lookup tag, when known. */
   target?: string;
   /**
    * Optional uncapped follow-up for a detached late-create delete that outlives
