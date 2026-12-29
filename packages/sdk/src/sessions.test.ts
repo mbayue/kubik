@@ -1663,4 +1663,24 @@ describe("@kubik-dev/sdk sessions", () => {
       "GET /v1/sessions/sess_attach_cmd/commands/cmd_attach_1?afterSeq=3",
     );
   });
+
+  it("remote waitForPendingCleanups resolves immediately with [] and schedules no timers", async () => {
+    vi.useFakeTimers();
+    try {
+      const { fetchMock } = makeFetchMock(() => jsonRes({}));
+      const remoteClient = createKubikClient({
+        baseUrl: "https://api.kubik.example",
+        apiKey: "kbk_test",
+        fetch: fetchMock,
+      });
+
+      const pending = await remoteClient.waitForPendingCleanups({
+        timeoutMs: 120_000,
+      });
+      expect(pending).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

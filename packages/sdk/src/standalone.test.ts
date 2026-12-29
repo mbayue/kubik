@@ -30,6 +30,11 @@ import {
   type ArchilClientLike,
   type ArchilSandboxLike,
 } from "./providers/archil.js";
+import {
+  createDaytonaAdapter,
+  type DaytonaClientLike,
+  type DaytonaSandboxLike,
+} from "./providers/daytona.js";
 import { importOptionalPackage } from "./providers/env.js";
 import { createRemoteKubikClient } from "./remote.js";
 import {
@@ -4730,6 +4735,159 @@ describe("standalone pending-cleanup tracking", () => {
         }),
       );
       await expect(waitPromise).resolves.toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  function makeDaytonaPendingClient(opts: {
+    onCreate: (
+      labels: Record<string, string> | undefined,
+      resolve: (sb: DaytonaSandboxLike) => void,
+      reject: (err: Error) => void,
+    ) => void;
+  }) {
+    const env = {
+      DAYTONA_API_KEY: "dtn_test_daytona_key_123456", // secret-scan:allow
+    };
+    const daytonaClient: DaytonaClientLike = {
+      create: (params) =>
+        new Promise<DaytonaSandboxLike>((resolve, reject) => {
+          opts.onCreate(params?.labels, resolve, reject);
+        }),
+      get: async () => {
+        throw Object.assign(new Error("not found"), { statusCode: 404 });
+      },
+      list: () => ({
+        [Symbol.asyncIterator]: () => ({
+          next: async () => ({ done: true, value: undefined }),
+        }),
+      }),
+    };
+    const adapter = createDaytonaAdapter(async () => daytonaClient, env);
+    return createStandaloneClient({
+      adapters: { daytona: adapter },
+      env,
+      policy: { strategy: "fastest", chain: ["daytona"] },
+    });
+  }
+
+  function makeFakeDaytonaSandbox(
+    id: string,
+    labels: Record<string, string> | undefined,
+    onDelete: () => Promise<void>,
+  ): DaytonaSandboxLike {
+    return {
+      id,
+      labels,
+      process: {
+        executeCommand: async () => ({ exitCode: 0, result: "" }),
+      },
+      fs: {
+        downloadFile: async () => "",
+      },
+      delete: onDelete,
+    };
+  }
+
+  it("waitForPendingCleanups observes a detached late Daytona delete past 60 s and resolves [] when settled", async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      let resolveCreate!: (sb: DaytonaSandboxLike) => void;
+      let createdLabels: Record<string, string> | undefined;
+      let deleted = 0;
+      const client = makeDaytonaPendingClient({
+        onCreate: (labels, resolve) => {
+          createdLabels = labels;
+          resolveCreate = resolve;
+        },
+      });
+
+      const createPromise = client.sessions.create({ provider: "daytona" });
+      await vi.advanceTimersByTimeAsync(0);
+
+      const closePromise = client.closeAll();
+      await expect(createPromise).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await expect(closePromise).resolves.toMatchObject({
+        unconfirmedCleanups: 1,
+        pendingCleanups: [
+          {
+            provider: "daytona",
+            target: `kubik-create=${createdLabels?.["kubik-create"]}`,
+            status: "pending",
+          },
+        ],
+      });
+
+      let waitDone = false;
+      const waitPromise = client
+        .waitForPendingCleanups({ timeoutMs: 120_000 })
+        .then((res) => {
+          waitDone = true;
+          return res;
+        });
+
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(waitDone).toBe(false);
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      resolveCreate(
+        makeFakeDaytonaSandbox("daytona-late-1", createdLabels, async () => {
+          deleted += 1;
+        }),
+      );
+      await expect(waitPromise).resolves.toEqual([]);
+      expect(deleted).toBe(1);
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("waitForPendingCleanups returns Daytona kubik-create target as incomplete when a late delete fails past 60 s", async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      let resolveCreate!: (sb: DaytonaSandboxLike) => void;
+      let createdLabels: Record<string, string> | undefined;
+      const client = makeDaytonaPendingClient({
+        onCreate: (labels, resolve) => {
+          createdLabels = labels;
+          resolveCreate = resolve;
+        },
+      });
+
+      const createPromise = client.sessions.create({ provider: "daytona" });
+      await vi.advanceTimersByTimeAsync(0);
+
+      const closePromise = client.closeAll();
+      await expect(createPromise).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await closePromise;
+
+      const waitPromise = client.waitForPendingCleanups({
+        timeoutMs: 120_000,
+      });
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      resolveCreate(
+        makeFakeDaytonaSandbox("daytona-late-2", createdLabels, async () => {
+          throw Object.assign(new Error("delete failed"), { statusCode: 500 });
+        }),
+      );
+      await expect(waitPromise).resolves.toEqual([
+        {
+          provider: "daytona",
+          target: expect.stringMatching(/^kubik-create=/),
+          status: "incomplete",
+        },
+      ]);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       warnSpy.mockRestore();
