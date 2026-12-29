@@ -418,41 +418,41 @@ export function createPendingCleanupTracker(opts?: {
         ),
     );
 
-    let entry!: InFlightCleanup;
-    const done = (async () => {
-      const redacted = await settledReport;
-      logCleanupReport(redacted);
+    const entry: InFlightCleanup = {
+      info: pendingInfo,
+      done: (async () => {
+        const redacted = await settledReport;
+        logCleanupReport(redacted);
 
-      const failureTarget = redacted.failures.find(
-        (failure) => failure.target !== undefined,
-      )?.target;
-      const resolvedTarget = target ?? failureTarget;
-      const incompleteInfo: PendingCleanupInfo = {
-        provider,
-        ...(resolvedTarget !== undefined ? { target: resolvedTarget } : {}),
-        status: "incomplete",
-      };
+        const failureTarget = redacted.failures.find(
+          (failure) => failure.target !== undefined,
+        )?.target;
+        const resolvedTarget = target ?? failureTarget;
+        const incompleteInfo: PendingCleanupInfo = {
+          provider,
+          ...(resolvedTarget !== undefined ? { target: resolvedTarget } : {}),
+          status: "incomplete",
+        };
 
-      if (meta?.followUp) {
-        let outcome: "settled" | "unconfirmed" = "unconfirmed";
-        try {
-          outcome = await meta.followUp;
-        } catch {
-          outcome = "unconfirmed";
-        }
-        if (outcome !== "settled") {
+        if (meta?.followUp) {
+          let outcome: "settled" | "unconfirmed" = "unconfirmed";
+          try {
+            outcome = await meta.followUp;
+          } catch {
+            outcome = "unconfirmed";
+          }
+          if (outcome !== "settled") {
+            recordIncomplete(redacted, incompleteInfo);
+          }
+        } else if (redacted.status === "incomplete") {
           recordIncomplete(redacted, incompleteInfo);
         }
-      } else if (redacted.status === "incomplete") {
-        recordIncomplete(redacted, incompleteInfo);
-      }
-    })()
-      .catch(() => {})
-      .finally(() => {
-        pending.delete(entry);
-      });
-
-    entry = { done, info: pendingInfo };
+      })()
+        .catch(() => {})
+        .finally(() => {
+          pending.delete(entry);
+        }),
+    };
     pending.add(entry);
   }
 

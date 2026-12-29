@@ -957,7 +957,7 @@ async function createDaytonaSandbox(
             },
           );
           // Register before returning control to the shutdown caller.
-          reconcile(lateCreate, true);
+          void reconcile(lateCreate, true);
           reject(error);
         };
         onAbort = () => interrupt(cancelled());
