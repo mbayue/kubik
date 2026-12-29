@@ -96,10 +96,11 @@ export function NotFoundPage({
             </div>
             <div className="flex flex-col gap-1.5 px-4 py-4 font-mono text-[13px] leading-relaxed">
               <div
+                translate="no"
                 className="break-all"
                 style={{ color: "var(--terminal-muted)" }}
               >
-                path: <span translate="no">{displayPath}</span>
+                path: {displayPath}
               </div>
               <div
                 className="break-words"
