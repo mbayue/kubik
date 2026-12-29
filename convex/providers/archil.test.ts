@@ -211,8 +211,15 @@ describe("Archil Convex provider adapter", () => {
       onTimeout: "delete",
     });
 
-    fake.sandboxes.create.mockRejectedValueOnce(
-      apiError(400, "The sandbox has invalid config", "sandbox_invalid_config"),
+    fake.sandboxes.create.mockImplementationOnce(
+      async (request: ArchilSandboxCreateRequestLike) => {
+        fake.sandbox.name = request.name;
+        throw apiError(
+          400,
+          "The sandbox has invalid config",
+          "sandbox_invalid_config",
+        );
+      },
     );
     fake.sandboxes.list.mockResolvedValueOnce([fake.sandbox]);
     await expect(

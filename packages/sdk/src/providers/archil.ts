@@ -65,6 +65,11 @@ import {
   importOptionalPackage,
   type ProviderEnv,
 } from "./env.js";
+import {
+  reconcileFailedCreate,
+  type LateCreate,
+  type ReconcileReport,
+} from "./failedCreateReconciliation.js";
 
 export const ARCHIL_DESCRIPTOR: ProviderDescriptor = PROVIDER_CATALOG.find(
   (p) => p.id === "archil",
@@ -558,33 +563,38 @@ async function deleteArchilSandbox(sandbox: ArchilSandboxLike): Promise<void> {
 }
 
 /**
- * Deletes whatever a failed create left under `name`. Archil answers a create
- * whose image cannot boot with 202 and fails asynchronously, so the SDK throws
- * only after a `failed` sandbox exists, and `on_timeout` does not promptly
- * reap it. The name is unique to this attempt, so nothing else is touched.
+ * Reconciles whatever a failed or late create left under `name`. Archil
+ * answers a create whose image cannot boot with 202 and fails asynchronously,
+ * so the SDK throws only after a `failed` sandbox exists, and `on_timeout`
+ * does not promptly reap it. The name is unique to this attempt, and callers
+ * skip this function on an immediate name conflict, so nothing else is touched.
  */
-async function sweepArchilSandboxByName(
+function reconcileArchilFailedCreate(
   client: ArchilClientLike,
   name: string,
-): Promise<void> {
-  try {
-    const leftovers = await client.sandboxes.list({ name });
-    await Promise.all(
-      leftovers.map((leftover) => leftover.delete().catch(() => {})),
-    );
-  } catch {
-    // Best effort: the create error is the caller's answer, not this sweep.
-  }
+  lateCreate?: Promise<LateCreate<ArchilSandboxLike>>,
+): Promise<ReconcileReport> {
+  return reconcileFailedCreate({
+    lookup: () => client.sandboxes.list({ name }),
+    owns: (sandbox) => sandbox.name === name,
+    remove: deleteArchilSandbox,
+    describe: (sandbox) => sandbox.id,
+    lateCreate,
+    retry: { attempts: 1 },
+  });
 }
 
-async function discardArchilSandbox(
-  client: ArchilClientLike,
-  name: string,
-  error: unknown,
-): Promise<void> {
-  // A name conflict means the sandbox under that name is someone else's.
-  if (isArchilNameConflict(error)) return;
-  await sweepArchilSandboxByName(client, name);
+function mapLateArchilCreate(
+  pending: Promise<ArchilSandboxLike>,
+): Promise<LateCreate<ArchilSandboxLike>> {
+  return pending.then(
+    (sandbox): LateCreate<ArchilSandboxLike> => ({
+      kind: "owned",
+      resource: sandbox,
+    }),
+    (error): LateCreate<ArchilSandboxLike> =>
+      isArchilNameConflict(error) ? { kind: "not-owned" } : { kind: "failed" },
+  );
 }
 
 /**
@@ -631,9 +641,10 @@ function cancelledBootError(): ProviderAdapterError {
  * Creates a sandbox and returns once it is running. The SDK's create takes
  * no abort signal, so `deadlineMs` and `signal` are enforced here. Every
  * failure short of a name collision may have left a sandbox behind, so the
- * name is swept. After a deadline or an abort the sweep waits for the SDK's
- * answer, which may still turn out to be a name collision; a create that
- * never answers is left to `maxTtlSeconds`.
+ * name is reconciled within a 60 s cap. After a deadline or an abort,
+ * reconciliation waits for the SDK's answer (up to the same 60 s cap), which
+ * may still turn out to be a name collision; a create that never answers is
+ * left to `maxTtlSeconds`.
  */
 async function createArchilSandbox(
   client: ArchilClientLike,
@@ -690,12 +701,13 @@ async function createArchilSandbox(
   } catch (error) {
     if (timedOut || cancelled) {
       // The caller is told at once; the cleanup is not awaited.
-      void pending.then(
-        (late) => deleteArchilSandbox(late).catch(() => {}),
-        (lateError) => discardArchilSandbox(client, name, lateError),
+      void reconcileArchilFailedCreate(
+        client,
+        name,
+        mapLateArchilCreate(pending),
       );
-    } else {
-      await discardArchilSandbox(client, name, error);
+    } else if (!isArchilNameConflict(error)) {
+      await reconcileArchilFailedCreate(client, name);
     }
     throw classifyArchilError(error, { context: "create" });
   } finally {
