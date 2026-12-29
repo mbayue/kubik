@@ -1,20 +1,28 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { redactSensitiveText } from "../redaction.js";
 import {
+  assertRemoteRegularFileProbeWithinLimit,
+  buildRemoteRegularFileSizeProbeCommand,
+  MAX_SESSION_TRANSFER_BYTES,
   ProviderAdapterError,
-  type ExecOptions,
   type ExecResult,
   type ProviderCredentials,
   type ProviderUsageSummary,
   type SandboxHandle,
   type SandboxProviderAdapter,
+  type SessionExecOptions,
+  type SessionSandboxHandle,
+  type SizeTableEntry,
+  type TrackPendingCleanup,
 } from "./adapter.js";
+import { assertSafeSandboxPath, shellQuote } from "./archive.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
 import { getDefaultProcessEnv, type ProviderEnv } from "./env.js";
 import {
   observeCleanupReport,
   reconcileFailedCreate,
 } from "./failedCreateReconciliation.js";
+import { downloadGuestArchive, uploadGuestArchive } from "./guestExec.js";
 
 const ORIGIN = "https://api.smolmachines.com";
 // Pinned default image, verified with the required guest tools.
@@ -26,6 +34,12 @@ const DEFAULT_IMAGE =
 const API_TIMEOUT_MS = 30_000;
 const CREATE_TIMEOUT_MS = 60_000;
 const RUN_TTL_GRACE_SECONDS = 60;
+// 64 MiB downloads took about 69 s on 2026-12-28, so transfers scale by size.
+const TRANSFER_BASE_TIMEOUT_MS = 30_000;
+const TRANSFER_TIMEOUT_MS_PER_MIB = 1_500;
+const MAX_ARCHIVE_TRANSFER_BYTES = 64 * 1024 * 1024;
+const ARCHIVE_EXEC_TIMEOUT_SECONDS = 120;
+const PROBE_EXEC_TIMEOUT_SECONDS = 15;
 const ID = "smolmachines";
 export const SMOLMACHINES_DESCRIPTOR = PROVIDER_CATALOG.find(
   (entry) => entry.id === ID,
@@ -63,8 +77,9 @@ interface ExecPoll {
 }
 
 interface RequestOptions {
-  method?: "GET" | "POST" | "DELETE";
+  method?: "GET" | "POST" | "PUT" | "DELETE";
   body?: object;
+  bytes?: Uint8Array;
   signal?: AbortSignal;
   timeoutMs?: number;
   idempotent?: boolean;
@@ -119,6 +134,21 @@ function machinePath(id: string) {
   return "/v1/machines/" + encodeURIComponent(id);
 }
 
+function transferTimeoutMs(bytes: number) {
+  return (
+    TRANSFER_BASE_TIMEOUT_MS +
+    Math.ceil((bytes / (1024 * 1024)) * TRANSFER_TIMEOUT_MS_PER_MIB)
+  );
+}
+
+function tooLarge(maxBytes: number) {
+  return providerError(
+    `Transfer exceeds ${maxBytes} bytes limit`,
+    413,
+    "setup",
+  );
+}
+
 function client(fetcher: typeof fetch, key: string) {
   async function request<T>(
     path: string,
@@ -128,6 +158,7 @@ function client(fetcher: typeof fetch, key: string) {
     const {
       method = "GET",
       body,
+      bytes,
       signal: external,
       timeoutMs = API_TIMEOUT_MS,
     } = options;
@@ -151,8 +182,16 @@ function client(fetcher: typeof fetch, key: string) {
             headers: {
               Authorization: `Bearer ${key}`,
               ...(body ? { "Content-Type": "application/json" } : {}),
+              ...(bytes
+                ? {
+                    "Content-Type": "application/octet-stream",
+                    "Content-Length": String(bytes.byteLength),
+                  }
+                : {}),
             },
-            body: body ? JSON.stringify(body) : undefined,
+            body: body
+              ? JSON.stringify(body)
+              : (bytes as Uint8Array<ArrayBuffer> | undefined),
             signal,
           });
         } catch (error) {
@@ -210,6 +249,32 @@ function client(fetcher: typeof fetch, key: string) {
   }
 
   return {
+    upload(path: string, bytes: Uint8Array) {
+      return request(
+        path,
+        {
+          method: "PUT",
+          bytes,
+          timeoutMs: transferTimeoutMs(bytes.byteLength),
+        },
+        async () => {},
+      );
+    },
+    download(path: string, expectedBytes: number, maxBytes: number) {
+      return request(
+        path,
+        { timeoutMs: transferTimeoutMs(expectedBytes) },
+        async (response) => {
+          if (Number(response.headers.get("Content-Length")) > maxBytes) {
+            await response.body?.cancel();
+            throw tooLarge(maxBytes);
+          }
+          const result = new Uint8Array(await response.arrayBuffer());
+          if (result.byteLength > maxBytes) throw tooLarge(maxBytes);
+          return result;
+        },
+      );
+    },
     json<T>(path: string, options: RequestOptions = {}) {
       return request<T | undefined>(path, options, async (response) =>
         response.status === 204 ? undefined : ((await response.json()) as T),
@@ -330,7 +395,7 @@ function handleFor(
       await this.kill();
       return getUsageSummary();
     },
-    async exec(command: string, opts: ExecOptions): Promise<ExecResult> {
+    async exec(command: string, opts: SessionExecOptions): Promise<ExecResult> {
       if (killed) throw providerError("Machine is closing", 409);
       const started = Date.now();
       const abort = new AbortController();
@@ -366,6 +431,7 @@ function handleFor(
       const body = {
         command: ["bash", "-lc", command],
         timeoutSeconds: opts.timeoutSeconds,
+        ...(opts.cwd?.trim() ? { cwd: assertSafeSandboxPath(opts.cwd) } : {}),
       };
       const flush = () => {
         for (const stream of ["stdout", "stderr"] as const)
@@ -456,7 +522,7 @@ function handleFor(
         try {
           flush();
         } finally {
-          // The machine delete in the Run teardown also stops any remaining process.
+          // A Run's machine delete, or the exec timeout, also stops the process.
           await running.stop().catch(() => {});
           active.delete(running);
         }
@@ -476,6 +542,110 @@ function handleFor(
         deletion = undefined;
         throw error;
       }
+    },
+  };
+}
+
+function unsupported(feature: string, failureClass: "setup" | "infra") {
+  return providerError(`${feature} are not supported yet`, 501, failureClass);
+}
+
+function sessionHandleFor(
+  run: SandboxHandle & {
+    exec(command: string, opts: SessionExecOptions): Promise<ExecResult>;
+  },
+  api: SmolClient,
+  getUsageSummary: () => Promise<ProviderUsageSummary | null>,
+): SessionSandboxHandle {
+  const path = machinePath(run.nativeId);
+  // Exec and file calls wake a stopped machine, so check its state first.
+  async function assertStarted() {
+    const machine = await api.json<Machine>(path);
+    if (machine?.state !== "started")
+      throw providerError("Machine is not running", 409);
+  }
+  function filePath(file: string) {
+    const segments = assertSafeSandboxPath(file).slice(1).split("/");
+    return `${path}/files/${segments.map(encodeURIComponent).join("/")}`;
+  }
+  async function exec(command: string, opts: SessionExecOptions) {
+    await assertStarted();
+    const result = await run.exec(command, opts);
+    if (result.timedOut)
+      throw providerError(
+        `Command timed out after ${opts.timeoutSeconds}s`,
+        408,
+        "command",
+      );
+    return result;
+  }
+  async function upload(file: string, bytes: Uint8Array, maxBytes: number) {
+    if (bytes.byteLength > maxBytes) throw tooLarge(maxBytes);
+    const target = filePath(file);
+    await assertStarted();
+    await api.upload(target, bytes);
+  }
+  async function download(file: string, size: number, maxBytes: number) {
+    const target = filePath(file);
+    await assertStarted();
+    return api.download(target, size, maxBytes);
+  }
+
+  return {
+    nativeId: run.nativeId,
+    exec,
+    kill: () => run.kill(),
+    getUsageSummary,
+    // Detached commands are a later ticket.
+    async startDetached() {
+      throw unsupported("Detached commands", "setup");
+    },
+    async pollDetached() {
+      throw unsupported("Detached commands", "setup");
+    },
+    async killDetached() {
+      throw unsupported("Detached commands", "setup");
+    },
+    writeFile: (file, bytes) => upload(file, bytes, MAX_SESSION_TRANSFER_BYTES),
+    async readFile(file, maxBytes) {
+      const limit = Math.min(maxBytes, MAX_SESSION_TRANSFER_BYTES);
+      const probe = await exec(
+        buildRemoteRegularFileSizeProbeCommand(
+          shellQuote(assertSafeSandboxPath(file)),
+        ),
+        { timeoutSeconds: PROBE_EXEC_TIMEOUT_SECONDS },
+      );
+      assertRemoteRegularFileProbeWithinLimit(probe, limit, ID);
+      // A missing file has no size; the GET then reports 404.
+      return download(file, Number(probe.stdout.trim()) || 0, limit);
+    },
+    async uploadArchive(dir, tarGzBytes) {
+      if (tarGzBytes.byteLength > MAX_ARCHIVE_TRANSFER_BYTES)
+        throw tooLarge(MAX_ARCHIVE_TRANSFER_BYTES);
+      await uploadGuestArchive({
+        providerId: ID,
+        dir,
+        tarGzBytes,
+        writeBytes: (file, bytes) =>
+          upload(file, bytes, MAX_ARCHIVE_TRANSFER_BYTES),
+        exec,
+        timeoutSeconds: ARCHIVE_EXEC_TIMEOUT_SECONDS,
+      });
+    },
+    downloadArchive: (dir, maxBytes) =>
+      downloadGuestArchive({
+        providerId: ID,
+        dir,
+        maxBytes: Math.min(maxBytes, MAX_ARCHIVE_TRANSFER_BYTES),
+        exec,
+        readBytes: download,
+        timeoutSeconds: ARCHIVE_EXEC_TIMEOUT_SECONDS,
+      }),
+    async renewTtl() {
+      return {
+        providerRenewed: false,
+        note: "Smol Machines fixes a machine's hard TTL at creation, so it was not extended. Kubik enforces the Session deadline.",
+      };
     },
   };
 }
@@ -526,76 +696,122 @@ export function createSmolmachinesAdapter(
       throw error;
     }
   }
+  interface CreateRequest {
+    size?: SizeTableEntry;
+    ttlSeconds: number;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    trackPendingCleanup?: TrackPendingCleanup;
+  }
+  // Runs and Sessions share create, failed-create recovery and teardown.
+  async function provision(spec: CreateRequest, creds?: ProviderCredentials) {
+    const key = requireToken(creds);
+    if (spec.signal?.aborted) throw providerError("Create aborted", 408);
+    const api = client(fetcher, key);
+    const name = namePrefix + crypto.randomUUID();
+    const size = spec.size ?? SMOLMACHINES_DESCRIPTOR.sizeTable.default;
+    try {
+      const machine = await api.json<Machine>("/v1/machines", {
+        method: "POST",
+        signal: spec.signal,
+        timeoutMs: spec.timeoutMs ?? CREATE_TIMEOUT_MS,
+        body: {
+          name,
+          labels: { "kubik-create": name, "smol.recovery": "off" },
+          source: { type: "image", reference: DEFAULT_IMAGE, arch: "amd64" },
+          command: ["sh", "-c", "while :; do sleep 3600; done"],
+          resources: { cpus: size.vcpu, memoryMb: size.memoryGb * 1024 },
+          network: { mode: "open" },
+          ephemeral: true,
+          start: true,
+          waitReady: true,
+          autoStopSeconds: 0,
+          ttlSeconds: spec.ttlSeconds,
+        },
+      });
+      if (!machine?.id || !machine.ready)
+        throw providerError("Machine did not become ready");
+      const id = machine.id;
+      const getUsage = () => getUsageByRef(id, creds);
+      return {
+        api,
+        getUsage,
+        handle: handleFor(id, api, key, () => destroy(api, id, key), getUsage),
+      };
+    } catch (error) {
+      if (
+        error instanceof ProviderAdapterError &&
+        (error.status === undefined ||
+          [408, 409].includes(error.status) ||
+          error.status >= 500)
+      ) {
+        const cleanup = reconcileFailedCreate<Machine>({
+          lookup: async (signal) =>
+            (await api.json<Machine[]>(
+              `/v1/machines?name=${encodeURIComponent(name)}`,
+              { signal },
+            )) ?? [],
+          owns: (resource) =>
+            resource.name === name &&
+            typeof resource.id === "string" &&
+            resource.id !== "",
+          remove: async (resource, signal) => {
+            await remove(api, machinePath(resource.id), signal);
+          },
+          describe: (resource) => resource.id,
+          retry: { attempts: 6, delaysMs: [500, 1500, 4000, 9000, 15000] },
+        });
+        // Create is synchronous, so there is no detached late-create follow-up.
+        observeCleanupReport(cleanup, spec.trackPendingCleanup, [key], {
+          provider: ID,
+          target: name,
+        });
+        if (!spec.trackPendingCleanup) await cleanup;
+      }
+      throw error;
+    }
+  }
   return {
     descriptor: SMOLMACHINES_DESCRIPTOR,
     configured: (creds) => Boolean(token(creds)),
     async create(spec, creds) {
-      const key = requireToken(creds);
-      if (spec.signal?.aborted) throw providerError("Create aborted", 408);
-      const api = client(fetcher, key);
-      const name = namePrefix + crypto.randomUUID();
-      const size = spec.size ?? SMOLMACHINES_DESCRIPTOR.sizeTable.default;
-      try {
-        const machine = await api.json<Machine>("/v1/machines", {
-          method: "POST",
+      const { handle } = await provision(
+        {
+          size: spec.size,
+          ttlSeconds: spec.timeoutSeconds + RUN_TTL_GRACE_SECONDS,
+          timeoutMs: spec.createTimeoutMs,
           signal: spec.signal,
-          timeoutMs: spec.createTimeoutMs ?? CREATE_TIMEOUT_MS,
-          body: {
-            name,
-            labels: { "kubik-create": name, "smol.recovery": "off" },
-            source: { type: "image", reference: DEFAULT_IMAGE, arch: "amd64" },
-            command: ["sh", "-c", "while :; do sleep 3600; done"],
-            resources: { cpus: size.vcpu, memoryMb: size.memoryGb * 1024 },
-            network: { mode: "open" },
-            ephemeral: true,
-            start: true,
-            waitReady: true,
-            autoStopSeconds: 0,
-            ttlSeconds: spec.timeoutSeconds + RUN_TTL_GRACE_SECONDS,
-          },
-        });
-        if (!machine?.id || !machine.ready)
-          throw providerError("Machine did not become ready");
-        const id = machine.id;
-        return handleFor(
-          id,
-          api,
-          key,
-          () => destroy(api, id, key),
-          () => getUsageByRef(id, creds),
-        );
-      } catch (error) {
-        if (
-          error instanceof ProviderAdapterError &&
-          (error.status === undefined ||
-            [408, 409].includes(error.status) ||
-            error.status >= 500)
-        ) {
-          const cleanup = reconcileFailedCreate<Machine>({
-            lookup: async (signal) =>
-              (await api.json<Machine[]>(
-                `/v1/machines?name=${encodeURIComponent(name)}`,
-                { signal },
-              )) ?? [],
-            owns: (resource) =>
-              resource.name === name &&
-              typeof resource.id === "string" &&
-              resource.id !== "",
-            remove: async (resource, signal) => {
-              await remove(api, machinePath(resource.id), signal);
-            },
-            describe: (resource) => resource.id,
-            retry: { attempts: 6, delaysMs: [500, 1500, 4000, 9000, 15000] },
-          });
-          // Create is synchronous, so there is no detached late-create follow-up.
-          observeCleanupReport(cleanup, spec.trackPendingCleanup, [key], {
-            provider: ID,
-            target: name,
-          });
-          if (!spec.trackPendingCleanup) await cleanup;
-        }
-        throw error;
-      }
+          trackPendingCleanup: spec.trackPendingCleanup,
+        },
+        creds,
+      );
+      return handle;
+    },
+    async createSessionSandbox(spec, creds) {
+      // Custom Images are a later ticket; infra lets routing fail over.
+      if (spec.image) throw unsupported("Custom Images", "infra");
+      const { api, handle, getUsage } = await provision(
+        {
+          size: spec.size,
+          ttlSeconds: Math.ceil(spec.maxTtlSeconds),
+          timeoutMs: spec.createTimeoutMs,
+          signal: spec.signal,
+          trackPendingCleanup: spec.trackPendingCleanup,
+        },
+        creds,
+      );
+      return sessionHandleFor(handle, api, getUsage);
+    },
+    async connectSessionSandbox(id, creds) {
+      // No request here: each operation checks the machine before touching it.
+      const key = requireToken(creds);
+      const api = client(fetcher, key);
+      const getUsage = () => getUsageByRef(id, creds);
+      return sessionHandleFor(
+        handleFor(id, api, key, () => destroy(api, id, key), getUsage),
+        api,
+        getUsage,
+      );
     },
     killByRef: async (id, creds) => {
       const key = requireToken(creds);

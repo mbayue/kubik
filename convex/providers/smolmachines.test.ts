@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { createTarGz } from "../../packages/sdk/src/providers/archive";
 import { createSmolmachinesAdapter } from "../../packages/sdk/src/providers/smolmachines";
 
 const key = "fake-smol-key";
@@ -455,5 +456,280 @@ describe("Smol Machines Run adapter", () => {
     expect(requestUrl(fetch.mock.calls[3][0])).toBe(
       origin + "/v1/machines/vm-2/usage",
     );
+  });
+});
+
+const MIB = 1024 * 1024;
+const sessionSpec = {
+  sessionId: "session",
+  ttlSeconds: 600,
+  maxTtlSeconds: 14_400,
+  attemptNumber: 1,
+};
+const finished = (stdout = "", exitCode = 0) =>
+  Response.json({
+    done: true,
+    exitCode,
+    next: stdout.length,
+    output: stdout ? [{ stream: "stdout", data: btoa(stdout) }] : [],
+  });
+
+/** Routes requests by shape; `shell` answers each exec by its script. */
+function sessionFixture(
+  options: {
+    state?: string;
+    shell?: (script: string) => Response;
+    file?: () => Response | Promise<Response>;
+  } = {},
+) {
+  const { adapter, fetch } = fixture();
+  const commands: Array<{ command: string[]; cwd?: string }> = [];
+  fetch.mockImplementation(async (input, init) => {
+    const url = new URL(requestUrl(input));
+    const method = init?.method ?? "GET";
+    if (url.pathname === "/v1/machines" && method === "POST") return machine();
+    if (url.pathname.includes("/files/"))
+      return method === "PUT"
+        ? noContent()
+        : (options.file?.() ?? new Response("data"));
+    if (url.pathname.endsWith("/execs")) {
+      const body = JSON.parse(requestBody(init?.body));
+      commands.push(body);
+      return options.shell?.(body.command[2]) ?? finished();
+    }
+    if (method === "DELETE") return noContent();
+    return Response.json({
+      id: "machine-1",
+      state: options.state ?? "started",
+    });
+  });
+  const requests = () =>
+    fetch.mock.calls.map(([input, init]) => ({
+      method: init?.method ?? "GET",
+      url: requestUrl(input),
+      headers: new Headers(init?.headers),
+      body: init?.body,
+    }));
+  const open = () => adapter.createSessionSandbox!(sessionSpec, credentials);
+  return { adapter, fetch, commands, requests, open };
+}
+
+describe("Smol Machines Session adapter", () => {
+  it("creates with the maximum Session lifetime through the Run create path", async () => {
+    const { open, requests } = sessionFixture();
+    const handle = await open();
+    expect(handle.nativeId).toBe("machine-1");
+    expect(JSON.parse(requestBody(requests()[0].body))).toMatchObject({
+      name: expect.stringMatching(/^kubik-/),
+      ttlSeconds: 14_400,
+      ephemeral: true,
+      autoStopSeconds: 0,
+      resources: { cpus: 1, memoryMb: 2048 },
+    });
+    await handle.kill();
+    expect(requests().at(-1)).toMatchObject({
+      method: "DELETE",
+      url: origin + "/v1/machines/machine-1?includeUsage=true",
+    });
+  });
+
+  it("recovers an ambiguous Session create by exact name", async () => {
+    const { adapter, fetch } = fixture();
+    let name = "";
+    fetch.mockImplementation(async (_url, init) => {
+      if (init?.method === "POST") {
+        name = JSON.parse(requestBody(init.body)).name;
+        return problem(409, "name conflict");
+      }
+      if (init?.method === "DELETE") return noContent();
+      return Response.json([{ id: "owned", name }]);
+    });
+    await expect(
+      adapter.createSessionSandbox!(sessionSpec, credentials),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(requestUrl(fetch.mock.lastCall![0])).toBe(
+      origin + "/v1/machines/owned",
+    );
+  });
+
+  it("rejects a Custom Image without creating a machine", async () => {
+    const { adapter, fetch } = fixture();
+    await expect(
+      adapter.createSessionSandbox!(
+        { ...sessionSpec, image: "alpine:3.22" },
+        credentials,
+      ),
+    ).rejects.toMatchObject({ status: 501, failureClass: "infra" });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("runs resumable execs with a cwd and reports exit 124 as a timeout", async () => {
+    const { open, commands, requests } = sessionFixture({
+      shell: (script) =>
+        script === "slow" ? finished("", 124) : finished("ok"),
+    });
+    const handle = await open();
+    await expect(
+      handle.exec("pwd", { cwd: "/work", timeoutSeconds: 30 }),
+    ).resolves.toMatchObject({ stdout: "ok", exitCode: 0 });
+    expect(commands[0]).toMatchObject({
+      command: ["bash", "-lc", "pwd"],
+      cwd: "/work",
+    });
+    expect(requests().at(-1)).toMatchObject({
+      method: "DELETE",
+      url: expect.stringContaining("/machines/machine-1/execs/"),
+    });
+    await expect(
+      handle.exec("slow", { timeoutSeconds: 1 }),
+    ).rejects.toMatchObject({ status: 408, failureClass: "command" });
+  });
+
+  it("sends DELETE when a Session exec is aborted", async () => {
+    const controller = new AbortController();
+    const { open, requests } = sessionFixture({
+      shell: () => {
+        controller.abort();
+        return Response.json({ done: false, next: 0, output: [] });
+      },
+    });
+    const handle = await open();
+    await expect(
+      handle.exec("sleep 30", {
+        timeoutSeconds: 30,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ status: 408 });
+    expect(requests().at(-1)).toMatchObject({
+      method: "DELETE",
+      url: expect.stringContaining("/execs/"),
+    });
+  });
+
+  it("never touches a stopped machine, and renews without any request", async () => {
+    const { adapter, requests } = sessionFixture({ state: "stopped" });
+    const handle = await adapter.connectSessionSandbox!(
+      "machine-1",
+      credentials,
+    );
+    await expect(handle.renewTtl(600)).resolves.toEqual({
+      providerRenewed: false,
+      note: expect.stringContaining("was not extended"),
+    });
+    expect(requests()).toHaveLength(0);
+    for (const operation of [
+      () => handle.exec("true", { timeoutSeconds: 30 }),
+      () => handle.writeFile("a", new Uint8Array(1)),
+      () => handle.readFile("a", 10),
+      () => handle.downloadArchive("work", 10),
+    ]) {
+      await expect(operation()).rejects.toMatchObject({ status: 409 });
+    }
+    for (const request of requests()) {
+      expect(request.method).toBe("GET");
+      expect(request.url).toBe(origin + "/v1/machines/machine-1");
+    }
+  });
+
+  it("writes and reads files with encoded segments and Content-Length", async () => {
+    const { open, requests } = sessionFixture({
+      shell: () => finished("4\n"),
+    });
+    const handle = await open();
+    await handle.writeFile("/tmp/a b/c#?%.txt", new Uint8Array(3));
+    const put = requests().at(-1)!;
+    expect(put.method).toBe("PUT");
+    expect(put.url).toBe(
+      origin + "/v1/machines/machine-1/files/tmp/a%20b/c%23%3F%25.txt",
+    );
+    expect(put.headers.get("Content-Length")).toBe("3");
+    await expect(handle.readFile("tmp/out", 100)).resolves.toEqual(
+      new TextEncoder().encode("data"),
+    );
+    expect(requests().at(-1)!.url).toBe(
+      origin + "/v1/machines/machine-1/files/tmp/out",
+    );
+    await expect(handle.writeFile("../x", new Uint8Array(1))).rejects.toThrow();
+  });
+
+  it("enforces the 25 MiB file cap before transfer", async () => {
+    const { open, requests } = sessionFixture({
+      shell: () => finished(`${25 * MIB + 1}\n`),
+    });
+    const handle = await open();
+    await expect(
+      handle.writeFile("big", new Uint8Array(25 * MIB + 1)),
+    ).rejects.toMatchObject({ status: 413 });
+    await expect(handle.readFile("big", 100 * MIB)).rejects.toMatchObject({
+      status: 413,
+    });
+    expect(requests().some((r) => r.url.includes("/files/"))).toBe(false);
+  });
+
+  it("uploads an archive and extracts it over exec", async () => {
+    const { open, commands, requests } = sessionFixture();
+    const handle = await open();
+    await handle.uploadArchive(
+      "/work",
+      await createTarGz([{ path: "a.txt", bytes: new Uint8Array([1]) }]),
+    );
+    const put = requests().find((r) => r.method === "PUT")!;
+    expect(put.url).toContain("/files/tmp/kubik-arc-");
+    expect(put.headers.get("Content-Length")).toBe(
+      String((put.body as Uint8Array).byteLength),
+    );
+    expect(commands[0].command[2]).toContain("tar -xzf");
+    await expect(
+      handle.uploadArchive("/work", new Uint8Array(64 * MIB + 1)),
+    ).rejects.toMatchObject({ status: 413 });
+  });
+
+  it("probes the archive size and enforces 64 MiB before download", async () => {
+    const { open, commands, requests } = sessionFixture({
+      shell: (script) =>
+        finished(script.startsWith("tar -czf") ? `${64 * MIB + 1}\n` : ""),
+    });
+    const handle = await open();
+    await expect(
+      handle.downloadArchive("/work", 100 * MIB),
+    ).rejects.toMatchObject({ status: 413 });
+    expect(commands[0].command[2]).toContain("wc -c");
+    expect(requests().some((r) => r.url.includes("/files/"))).toBe(false);
+  });
+
+  it("scales the transfer deadline so 64 MiB outlives 60 seconds", async () => {
+    vi.useFakeTimers();
+    try {
+      let delayMs = 100_000;
+      const { open, fetch } = sessionFixture({
+        shell: (script) =>
+          finished(script.startsWith("tar -czf") ? `${64 * MIB}\n` : ""),
+        file: () =>
+          new Promise((resolve) => {
+            setTimeout(() => resolve(new Response("archive")), delayMs);
+          }),
+      });
+      const handle = await open();
+      const download = handle.downloadArchive("/work", 64 * MIB);
+      await vi.advanceTimersByTimeAsync(delayMs);
+      await expect(download).resolves.toHaveLength(7);
+      const signal = () =>
+        fetch.mock.calls.findLast(([input]) =>
+          requestUrl(input).includes("/files/"),
+        )![1]!.signal!;
+      // 30 s + 64 * 1.5 s.
+      delayMs = 200_000;
+      const late = expect(
+        handle.downloadArchive("/work", 64 * MIB),
+      ).rejects.toMatchObject({ status: 408 });
+      await vi.advanceTimersByTimeAsync(125_999);
+      expect(signal().aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signal().aborted).toBe(true);
+      await vi.advanceTimersByTimeAsync(delayMs);
+      await late;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
