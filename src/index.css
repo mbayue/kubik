@@ -252,6 +252,9 @@ html:not(.dark) .hour-dusk {
   html {
     font-family: var(--font-sans);
     overflow-x: clip;
+    /* Base UI's scroll lock (Select, dialogs) sets a stable gutter while open, which
+       shrinks vw-sized scenes and makes them jump. Keep it stable all the time. */
+    scrollbar-gutter: stable;
     transition:
       --core-paper 900ms ease-in-out,
       --core-fg 900ms ease-in-out;
