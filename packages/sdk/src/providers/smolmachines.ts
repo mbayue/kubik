@@ -17,12 +17,14 @@ import {
 } from "./adapter.js";
 import { assertSafeSandboxPath, shellQuote } from "./archive.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
+import { base64ToUint8Array, decodeUtf8BoundarySafe } from "./utf8.js";
 import { getDefaultProcessEnv, type ProviderEnv } from "./env.js";
 import {
   observeCleanupReport,
   reconcileFailedCreate,
 } from "./failedCreateReconciliation.js";
 import {
+  buildDetachedProcessGroupKillCommand,
   buildProcessGroupKillCommand,
   downloadGuestArchive,
   uploadGuestArchive,
@@ -689,10 +691,6 @@ function handleFor(
   };
 }
 
-function unsupported(feature: string) {
-  return providerError(`${feature} are not supported yet`, 501, "setup");
-}
-
 function sessionHandleFor(
   run: SandboxHandle & {
     exec(command: string, opts: SessionExecOptions): Promise<ExecResult>;
@@ -702,6 +700,23 @@ function sessionHandleFor(
 ): SessionSandboxHandle {
   const path = machinePath(run.nativeId);
   const closing = new AbortController();
+  const cancellationReads = new Map<string, Promise<boolean>>();
+  function detachedRef(ref: string) {
+    const match = /^([a-f0-9]{32}):(.+)$/.exec(ref);
+    if (!match)
+      throw providerError("Invalid detached command reference", 400, "setup");
+    return {
+      token: match[1],
+      job: `${path}/jobs/${encodeURIComponent(match[2])}`,
+    };
+  }
+  function detachedFiles(token: string) {
+    return {
+      pid: `/tmp/.kubik-smol-${token}.pid`,
+      cancelled: `/tmp/.kubik-smol-${token}.cancelled`,
+      verifiedGroup: `/tmp/.kubik-smol-${token}.pgid`,
+    };
+  }
   function filePath(file: string) {
     const segments = assertSafeSandboxPath(file).slice(1).split("/");
     return `${path}/files/${segments.map(encodeURIComponent).join("/")}`;
@@ -720,6 +735,23 @@ function sessionHandleFor(
         "command",
       );
     return result;
+  }
+  function wasDetachedCancelled(ref: string, token: string): Promise<boolean> {
+    const cached = cancellationReads.get(ref);
+    if (cached) return cached;
+    const read = exec(
+      `if [ -e ${shellQuote(detachedFiles(token).cancelled)} ]; then printf cancelled; fi`,
+      { timeoutSeconds: PROBE_EXEC_TIMEOUT_SECONDS },
+    ).then((marker) => {
+      if (marker.exitCode !== 0)
+        throw providerError("Detached cancellation probe failed");
+      return marker.stdout === "cancelled";
+    });
+    cancellationReads.set(ref, read);
+    void read.catch(() => {
+      if (cancellationReads.get(ref) === read) cancellationReads.delete(ref);
+    });
+    return read;
   }
   async function upload(file: string, bytes: Uint8Array, maxBytes: number) {
     if (bytes.byteLength > maxBytes) throw tooLarge(maxBytes);
@@ -741,15 +773,132 @@ function sessionHandleFor(
       return run.kill();
     },
     getUsageSummary,
-    // Detached commands are a later ticket.
-    async startDetached() {
-      throw unsupported("Detached commands");
+    async startDetached(command, opts) {
+      await assertStarted(api, path, closing.signal);
+      const token = crypto.randomUUID().replaceAll("-", "");
+      const files = detachedFiles(token);
+      const guarded = `if [ -e ${shellQuote(files.cancelled)} ]; then exit 143; fi\nbash -lc ${shellQuote(command)}\n__kubik_exit=$?\nexit "$__kubik_exit"`;
+      const response = await api.json<{ id: string }>(`${path}/jobs`, {
+        method: "POST",
+        signal: closing.signal,
+        body: {
+          command: ["sh", "-c", wrapWithProcessGroup(guarded, files.pid)],
+          ...(opts?.cwd?.trim()
+            ? { cwd: assertSafeSandboxPath(opts.cwd) }
+            : {}),
+        },
+      });
+      if (!response || typeof response.id !== "string" || !response.id)
+        throw providerError("Invalid detached job response");
+      return { remoteCommandRef: `${token}:${response.id}` };
     },
-    async pollDetached() {
-      throw unsupported("Detached commands");
+    async pollDetached(ref, opts) {
+      const { token, job } = detachedRef(ref);
+      const machine = await api
+        .json<Machine>(path, { signal: closing.signal })
+        .catch((error: unknown) => {
+          if (isStatus(error, 404)) return undefined;
+          throw error;
+        });
+      if (machine?.state !== "started")
+        return {
+          status: "lost",
+          stdoutChunk: "",
+          stderrChunk: "",
+          nextStdoutOffset: opts.stdoutOffset,
+          nextStderrOffset: opts.stderrOffset,
+        };
+      const state = await api.json<{ state: string; exitCode?: number }>(job, {
+        signal: closing.signal,
+      });
+      if (state?.state === "lost")
+        return {
+          status: "lost",
+          stdoutChunk: "",
+          stderrChunk: "",
+          nextStdoutOffset: opts.stdoutOffset,
+          nextStderrOffset: opts.stderrOffset,
+        };
+      if (state?.state !== "running" && state?.state !== "exited")
+        throw providerError("Invalid detached job state");
+      const read = async (stream: "stdout" | "stderr", offset: number) => {
+        const query = new URLSearchParams({
+          stream,
+          offset: String(offset),
+          limit: String(
+            Math.max(1, Math.min(1048576, Math.floor(opts.maxBytes))),
+          ),
+        });
+        const out = await api.json<{
+          dataB64?: string;
+          offset: number;
+          nextOffset: number;
+          eof: boolean;
+        }>(`${job}/output?${query.toString()}`, { signal: closing.signal });
+        if (
+          !out ||
+          !Number.isSafeInteger(out.offset) ||
+          out.offset < offset ||
+          !Number.isSafeInteger(out.nextOffset) ||
+          out.nextOffset < out.offset ||
+          (typeof out.dataB64 !== "string" &&
+            (out.dataB64 !== undefined || out.nextOffset !== offset)) ||
+          typeof out.eof !== "boolean"
+        )
+          throw providerError("Invalid detached job output");
+        const bytes = base64ToUint8Array(out.dataB64 ?? "");
+        if (bytes.length !== out.nextOffset - out.offset)
+          throw providerError("Invalid detached job offset");
+        const decoded = decodeUtf8BoundarySafe(bytes, out.eof);
+        const next = out.nextOffset - (bytes.length - decoded.consumedBytes);
+        // Detached polls deliver partial history with a visible marker. A
+        // resumable exec promises complete output and fails on a lost range.
+        const gap =
+          out.offset > offset
+            ? `[Smol Machines output gap: bytes ${offset} to ${out.offset} lost]\n`
+            : "";
+        return {
+          text: gap + decoded.text,
+          next,
+          eof: out.eof && next === out.nextOffset,
+        };
+      };
+      const [out, err] = await Promise.all([
+        read("stdout", opts.stdoutOffset),
+        read("stderr", opts.stderrOffset),
+      ]);
+      const exited = state.state === "exited" && out.eof && err.eof;
+      let exitCode = state.exitCode;
+      if (exited) {
+        if (await wasDetachedCancelled(ref, token)) exitCode = 143;
+        if (!Number.isInteger(exitCode))
+          throw providerError("Invalid detached exit code");
+      }
+      return {
+        status: exited ? "exited" : "running",
+        ...(exited ? { exitCode } : {}),
+        stdoutChunk: out.text,
+        stderrChunk: err.text,
+        nextStdoutOffset: out.next,
+        nextStderrOffset: err.next,
+      };
     },
-    async killDetached() {
-      throw unsupported("Detached commands");
+    async killDetached(ref) {
+      const { token, job } = detachedRef(ref);
+      const state = await api.json<{ state: string }>(job, {
+        signal: closing.signal,
+      });
+      if (state?.state === "exited" || state?.state === "lost") return;
+      const script = buildDetachedProcessGroupKillCommand(detachedFiles(token));
+      try {
+        const result = await exec(script, {
+          timeoutSeconds: PROBE_EXEC_TIMEOUT_SECONDS,
+        });
+        if (result.exitCode !== 0)
+          throw providerError("Detached process cleanup failed");
+      } finally {
+        cancellationReads.delete(ref);
+      }
     },
     writeFile: (file, bytes) => upload(file, bytes, MAX_SESSION_TRANSFER_BYTES),
     async readFile(file, maxBytes) {
