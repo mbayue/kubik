@@ -469,7 +469,12 @@ describe("run command", () => {
       },
       closeAll: async () => {
         closeAllCalls += 1;
-        return { closedSessions: 0, killedRuns: 0, errors: [] };
+        return {
+          closedSessions: 0,
+          killedRuns: 0,
+          errors: [],
+          unconfirmedCleanups: 0,
+        };
       },
     });
     const code = await runCli(
@@ -966,7 +971,12 @@ describe("race command", () => {
     const { deps } = remoteDeps({
       closeAll: async () => {
         closeAllCalls += 1;
-        return { closedSessions: 0, killedRuns: 0, errors: [] };
+        return {
+          closedSessions: 0,
+          killedRuns: 0,
+          errors: [],
+          unconfirmedCleanups: 0,
+        };
       },
     });
     const code = await runCli(
@@ -1331,7 +1341,12 @@ describe("SIGINT teardown ordering", () => {
       },
       closeAll: async () => {
         events.push("closeAll");
-        return { closedSessions: 0, killedRuns: 0, errors: [] };
+        return {
+          closedSessions: 0,
+          killedRuns: 0,
+          errors: [],
+          unconfirmedCleanups: 0,
+        };
       },
     });
     const code = await runCli(["--json", "run", "sleep", "100"], io, deps);
@@ -1394,7 +1409,12 @@ describe("race SIGINT mode-aware teardown", () => {
       },
       closeAll: async () => {
         events.push("closeAll");
-        return { closedSessions: 0, killedRuns: 0, errors: [] };
+        return {
+          closedSessions: 0,
+          killedRuns: 0,
+          errors: [],
+          unconfirmedCleanups: 0,
+        };
       },
     });
     const code = await runCli(
@@ -1432,7 +1452,12 @@ describe("race SIGINT mode-aware teardown", () => {
       },
       closeAll: async () => {
         events.push("closeAll");
-        return { closedSessions: 0, killedRuns: 0, errors: [] };
+        return {
+          closedSessions: 0,
+          killedRuns: 0,
+          errors: [],
+          unconfirmedCleanups: 0,
+        };
       },
     });
     const code = await runCli(
@@ -1456,5 +1481,33 @@ describe("race SIGINT mode-aware teardown", () => {
     expect(envelope.error.hint).toContain(
       "Standalone Race lanes are closed on interrupt.",
     );
+  });
+});
+
+describe("closeAll unconfirmed cleanups warning", () => {
+  it("warns on stderr in human mode and stays quiet in --json mode", async () => {
+    const humanIo = makeMockCliIo(STANDALONE_ENV);
+    const { deps: humanDeps } = remoteDeps({
+      closeAll: async () => ({
+        closedSessions: 0,
+        killedRuns: 0,
+        errors: [],
+        unconfirmedCleanups: 2,
+      }),
+    });
+    expect(await runCli(["status"], humanIo, humanDeps)).toBe(0);
+    expect(humanIo.stderrText()).toContain("2 sandbox cleanups");
+
+    const jsonIo = makeMockCliIo(STANDALONE_ENV);
+    const { deps: jsonDeps } = remoteDeps({
+      closeAll: async () => ({
+        closedSessions: 0,
+        killedRuns: 0,
+        errors: [],
+        unconfirmedCleanups: 2,
+      }),
+    });
+    expect(await runCli(["--json", "status"], jsonIo, jsonDeps)).toBe(0);
+    expect(jsonIo.stderrText()).toBe("");
   });
 });

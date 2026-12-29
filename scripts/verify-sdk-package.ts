@@ -334,7 +334,12 @@ try {
   assert.equal(standaloneProviders.length, 11);
   assert.equal(standaloneProviders.every((p) => p.status === "unconfigured"), true);
   const closeSummary = await standalone.closeAll();
-  assert.deepEqual(closeSummary, { closedSessions: 0, killedRuns: 0, errors: [] });
+  assert.deepEqual(closeSummary, {
+    closedSessions: 0,
+    killedRuns: 0,
+    errors: [],
+    unconfirmedCleanups: 0,
+  });
 } finally {
   await standalone[asyncDisposeSymbol]();
 }

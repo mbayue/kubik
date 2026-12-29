@@ -60,6 +60,7 @@ import {
   type DockerTransport,
 } from "../providers/docker.js";
 import { getDefaultProcessEnv, type ProviderEnv } from "../providers/env.js";
+import { DEFAULT_PENDING_CLEANUP_WAIT_MS } from "../providers/failedCreateReconciliation.js";
 import { createArchilAdapter } from "../providers/archil.js";
 import { createBoatAdapter } from "../providers/boat.js";
 import { createInstaboxAdapter } from "../providers/instabox.js";
@@ -151,6 +152,7 @@ import type {
 import { createStandaloneRunsOperations } from "./runs.js";
 import { createStandaloneSessionsNamespace } from "./sessions.js";
 import {
+  collectStandaloneSecrets,
   createStandaloneState,
   isTerminalRunStatus,
   isTerminalSessionStatus,
@@ -387,9 +389,17 @@ export function createStandaloneClient(
   async function closeAll(opts?: {
     signal?: AbortSignal;
   }): Promise<CloseAllResult> {
+    const cleanupDeadline = performance.now() + DEFAULT_PENDING_CLEANUP_WAIT_MS;
     for (const controller of state.bootAbortControllers) {
       controller.abort();
     }
+    // Start the cleanup drain alongside run and Session teardown so the
+    // pending-cleanup wait stays within its deadline even when teardown hangs.
+    const pendingCleanupDrain = state.pendingCleanups.drain({
+      timeoutMs: Math.max(0, cleanupDeadline - performance.now()),
+      signal: opts?.signal,
+      extraSecrets: collectStandaloneSecrets(state.credentials, state.env),
+    });
 
     const runTasks = [...state.runs.entries()]
       .filter(
@@ -415,7 +425,17 @@ export function createStandaloneClient(
         run: () => sessions.close(sessionId, opts),
       }));
 
-    return await runTeardownTasks([...runTasks, ...sessionTasks]);
+    const teardown = await runTeardownTasks([...runTasks, ...sessionTasks]);
+    const pending = await pendingCleanupDrain;
+    for (const report of pending.reports) {
+      console.warn(
+        `[kubik] Unconfirmed failed-create cleanup: ${JSON.stringify(report)}`,
+      );
+    }
+    return {
+      ...teardown,
+      unconfirmedCleanups: pending.unconfirmed,
+    };
   }
 
   return {

@@ -1,3 +1,5 @@
+import { redactDeep } from "../redaction.js";
+
 type Source<R> = Iterable<R> | AsyncIterable<R>;
 
 export type LateCreate<R> =
@@ -206,4 +208,148 @@ export async function reconcileFailedCreate<R>(
     clearTimeout(waitTimer);
     external?.removeEventListener("abort", onAbort);
   }
+}
+
+export const DEFAULT_PENDING_CLEANUP_WAIT_MS = 30_000;
+const MAX_STORED_INCOMPLETE_REPORTS = 100;
+
+export interface RedactedReconcileReport {
+  status: "settled" | "incomplete";
+  reason?: "budget" | "aborted" | "failed";
+  found: number;
+  deleted: number;
+  foreign: number;
+  lookupAttempts: number;
+  failures: Array<{
+    phase: "late" | "lookup" | "delete";
+    target?: string;
+    error: string;
+  }>;
+}
+
+export interface PendingCleanupDrainResult {
+  unconfirmed: number;
+  reports: RedactedReconcileReport[];
+}
+
+export interface PendingCleanupTracker {
+  track(cleanup: Promise<ReconcileReport>): void;
+  drain(opts?: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    extraSecrets?: readonly string[];
+  }): Promise<PendingCleanupDrainResult>;
+}
+
+/** Converts a reconciliation report into a plain, redacted structure safe for logging. */
+export function redactReconcileReport(
+  report: ReconcileReport,
+  extraSecrets?: readonly string[],
+): RedactedReconcileReport {
+  return redactDeep(
+    {
+      status: report.status,
+      ...(report.reason !== undefined ? { reason: report.reason } : {}),
+      found: report.found,
+      deleted: report.deleted,
+      foreign: report.foreign,
+      lookupAttempts: report.lookupAttempts,
+      failures: report.failures.map((failure) => ({
+        phase: failure.phase,
+        ...(failure.target !== undefined ? { target: failure.target } : {}),
+        error:
+          failure.error instanceof Error
+            ? failure.error.message
+            : String(failure.error),
+      })),
+    },
+    extraSecrets,
+  );
+}
+
+/** Per-client tracker for background failed-create reconciliations. */
+export function createPendingCleanupTracker(opts?: {
+  waitMs?: number;
+}): PendingCleanupTracker {
+  const defaultWaitMs = opts?.waitMs ?? DEFAULT_PENDING_CLEANUP_WAIT_MS;
+  const pending = new Set<Promise<void>>();
+  const incomplete: ReconcileReport[] = [];
+  let droppedIncomplete = 0;
+
+  function recordIncomplete(report: ReconcileReport): void {
+    if (incomplete.length < MAX_STORED_INCOMPLETE_REPORTS) {
+      incomplete.push(report);
+    } else {
+      droppedIncomplete += 1;
+    }
+  }
+
+  function track(cleanup: Promise<ReconcileReport>): void {
+    const tracked = Promise.resolve(cleanup)
+      .then(
+        (report) => {
+          if (report.status !== "settled") {
+            recordIncomplete(report);
+          }
+        },
+        (error: unknown) => {
+          recordIncomplete({
+            status: "incomplete",
+            reason: "failed",
+            found: 0,
+            deleted: 0,
+            foreign: 0,
+            lookupAttempts: 0,
+            failures: [{ phase: "lookup", error }],
+          });
+        },
+      )
+      .finally(() => {
+        pending.delete(tracked);
+      });
+    pending.add(tracked);
+  }
+
+  async function drain(drainOpts?: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    extraSecrets?: readonly string[];
+  }): Promise<PendingCleanupDrainResult> {
+    const inFlight = [...pending];
+    const timeoutMs = drainOpts?.timeoutMs ?? defaultWaitMs;
+    const signal = drainOpts?.signal;
+
+    if (inFlight.length > 0 && timeoutMs > 0 && !signal?.aborted) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let onAbort: (() => void) | undefined;
+      try {
+        await Promise.race([
+          Promise.allSettled(inFlight),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, Math.min(2_147_483_647, timeoutMs));
+            if (signal) {
+              onAbort = resolve;
+              signal.addEventListener("abort", onAbort, { once: true });
+            }
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+        if (onAbort) signal?.removeEventListener("abort", onAbort);
+      }
+    }
+
+    const drainedReports = incomplete.splice(0);
+    const drainedDropped = droppedIncomplete;
+    droppedIncomplete = 0;
+
+    return {
+      unconfirmed: pending.size + drainedReports.length + drainedDropped,
+      reports: drainedReports.map((report) =>
+        redactReconcileReport(report, drainOpts?.extraSecrets),
+      ),
+    };
+  }
+
+  return { track, drain };
 }

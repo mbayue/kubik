@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  createPendingCleanupTracker,
   reconcileFailedCreate,
+  redactReconcileReport,
   type LateCreate,
+  type ReconcileReport,
 } from "./failedCreateReconciliation.js";
 
 interface Resource {
@@ -359,5 +362,150 @@ describe("reconcileFailedCreate", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(provider.events).toEqual([]);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("createPendingCleanupTracker", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  const settledReport: ReconcileReport = {
+    status: "settled",
+    found: 1,
+    deleted: 1,
+    foreign: 0,
+    lookupAttempts: 1,
+    failures: [],
+  };
+
+  it("awaits settled cleanups and counts none as unconfirmed", async () => {
+    const tracker = createPendingCleanupTracker();
+    const cleanup = deferred<ReconcileReport>();
+    tracker.track(cleanup.promise);
+
+    let drained = false;
+    const drain = tracker.drain({ timeoutMs: 5_000 }).then((res) => {
+      drained = true;
+      return res;
+    });
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(drained).toBe(false);
+
+    cleanup.resolve(settledReport);
+    await expect(drain).resolves.toEqual({ unconfirmed: 0, reports: [] });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("stops waiting at the bound and counts still-running cleanups as unconfirmed", async () => {
+    const tracker = createPendingCleanupTracker();
+    const hanging = deferred<ReconcileReport>();
+    tracker.track(hanging.promise);
+
+    let drained = false;
+    const drain = tracker.drain({ timeoutMs: 1_000 }).then((res) => {
+      drained = true;
+      return res;
+    });
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(drained).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(drained).toBe(true);
+    await expect(drain).resolves.toEqual({ unconfirmed: 1, reports: [] });
+    expect(vi.getTimerCount()).toBe(0);
+
+    hanging.resolve(settledReport);
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(tracker.drain({ timeoutMs: 1_000 })).resolves.toEqual({
+      unconfirmed: 0,
+      reports: [],
+    });
+  });
+
+  it("counts incomplete and rejected cleanups with redacted reports and drains them once", async () => {
+    const tracker = createPendingCleanupTracker();
+    const secret = "key-supersecret0123456789abcdef"; // secret-scan:allow
+    tracker.track(
+      Promise.resolve({
+        status: "incomplete",
+        reason: "budget",
+        found: 1,
+        deleted: 0,
+        foreign: 0,
+        lookupAttempts: 1,
+        failures: [
+          {
+            phase: "delete",
+            target: `sb_${secret}`,
+            error: new Error(`delete failed with ${secret}`),
+          },
+        ],
+      }),
+    );
+    tracker.track(Promise.reject(new Error(`boom ${secret}`)));
+    await vi.advanceTimersByTimeAsync(0);
+
+    const drained = await tracker.drain({
+      timeoutMs: 1_000,
+      extraSecrets: [secret],
+    });
+    expect(drained.unconfirmed).toBe(2);
+    expect(drained.reports).toHaveLength(2);
+    const serialized = JSON.stringify(drained.reports);
+    expect(serialized).not.toContain(secret);
+    expect(serialized).toContain("[REDACTED]");
+
+    await expect(tracker.drain({ timeoutMs: 1_000 })).resolves.toEqual({
+      unconfirmed: 0,
+      reports: [],
+    });
+  });
+
+  it("keeps state isolated per tracker and stops waiting on abort", async () => {
+    const a = createPendingCleanupTracker();
+    const b = createPendingCleanupTracker();
+    const hanging = deferred<ReconcileReport>();
+    a.track(hanging.promise);
+
+    await expect(b.drain({ timeoutMs: 1_000 })).resolves.toEqual({
+      unconfirmed: 0,
+      reports: [],
+    });
+
+    const controller = new AbortController();
+    const drainA = a.drain({ timeoutMs: 30_000, signal: controller.signal });
+    controller.abort();
+    await expect(drainA).resolves.toEqual({ unconfirmed: 1, reports: [] });
+    expect(vi.getTimerCount()).toBe(0);
+
+    hanging.resolve(settledReport);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("redacts Error messages and targets in redactReconcileReport", () => {
+    const secret = "tok_custom_secret_value_1234";
+    const redacted = redactReconcileReport(
+      {
+        status: "incomplete",
+        reason: "failed",
+        found: 1,
+        deleted: 0,
+        foreign: 0,
+        lookupAttempts: 1,
+        failures: [
+          {
+            phase: "lookup",
+            target: `https://example.com/?token=${secret}`,
+            error: new Error(`Authorization: Bearer ${secret}`),
+          },
+        ],
+      },
+      [secret],
+    );
+    expect(JSON.stringify(redacted)).not.toContain(secret);
+    expect(redacted.failures[0].error).toContain("[REDACTED]");
+    expect(redacted.failures[0].target).toContain("[REDACTED]");
   });
 });

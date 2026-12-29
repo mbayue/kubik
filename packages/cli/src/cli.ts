@@ -118,7 +118,12 @@ export async function runCli(
       // kills Runs the client still tracks. Signal interrupts already issued a
       // best-effort kill for the active Run, so closing again is safe there.
       if (!ctx.detached) {
-        await client.closeAll().catch(() => {});
+        const res = await client.closeAll().catch(() => null);
+        if (res && res.unconfirmedCleanups > 0 && !jsonMode) {
+          io.stderr.write(
+            `kubik: warning: ${res.unconfirmedCleanups} sandbox cleanup${res.unconfirmedCleanups === 1 ? "" : "s"} could not be confirmed.\n`,
+          );
+        }
       }
     }
   } catch (error) {

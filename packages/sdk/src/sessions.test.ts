@@ -1431,6 +1431,7 @@ describe("@kubik-dev/sdk sessions", () => {
     const summary = await cleanupClient.closeAll();
     expect(summary.closedSessions).toBe(1);
     expect(summary.killedRuns).toBe(1);
+    expect(summary.unconfirmedCleanups).toBe(0);
     expect(summary.errors).toEqual([
       { kind: "session", id: "sess_owned_3", message: "Cleanup failed" },
     ]);
@@ -1456,6 +1457,7 @@ describe("@kubik-dev/sdk sessions", () => {
       closedSessions: 1,
       killedRuns: 0,
       errors: [],
+      unconfirmedCleanups: 0,
     });
     expect(closedPaths.map((c) => c.path)).toEqual([
       "/v1/sessions/sess_owned_3/close",

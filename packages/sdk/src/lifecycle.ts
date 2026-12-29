@@ -51,5 +51,5 @@ export async function runTeardownTasks(
     }),
   );
 
-  return { closedSessions, killedRuns, errors };
+  return { closedSessions, killedRuns, errors, unconfirmedCleanups: 0 };
 }

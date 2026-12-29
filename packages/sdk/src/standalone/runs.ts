@@ -407,6 +407,9 @@ export function createStandaloneRunsOperations(
               ...(requestedSizeEntry ? { size: requestedSizeEntry } : {}),
               faultMode: fault.faultMode,
               faultSlowBootMs: fault.faultSlowBootMs,
+              trackPendingCleanup: (
+                cleanup: Parameters<typeof state.pendingCleanups.track>[0],
+              ) => state.pendingCleanups.track(cleanup),
             },
             quickFallbackMs: hasMoreCandidates ? quickFallbackMs : null,
             timeoutLabel: "Boot",

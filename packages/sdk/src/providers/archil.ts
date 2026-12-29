@@ -649,7 +649,11 @@ function cancelledBootError(): ProviderAdapterError {
 async function createArchilSandbox(
   client: ArchilClientLike,
   request: ArchilSandboxCreateRequestLike,
-  opts: { deadlineMs?: number; signal?: AbortSignal } = {},
+  opts: {
+    deadlineMs?: number;
+    signal?: AbortSignal;
+    trackPendingCleanup?: (cleanup: Promise<ReconcileReport>) => void;
+  } = {},
 ): Promise<ArchilSandboxLike> {
   // Checked before anything is sent: the SDK's create cannot be aborted.
   if (opts.signal?.aborted) throw cancelledBootError();
@@ -662,7 +666,19 @@ async function createArchilSandbox(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
   let cancelled = false;
+  let cleanupStarted = false;
   let onAbort: (() => void) | undefined;
+  const startBackgroundCleanup = () => {
+    if (cleanupStarted) return;
+    cleanupStarted = true;
+    // Register synchronously so a closeAll() abort never misses this cleanup.
+    const cleanup = reconcileArchilFailedCreate(
+      client,
+      name,
+      mapLateArchilCreate(pending),
+    );
+    opts.trackPendingCleanup?.(cleanup);
+  };
   let sandbox: ArchilSandboxLike;
   try {
     sandbox = await Promise.race([
@@ -671,11 +687,13 @@ async function createArchilSandbox(
         if (opts.signal) {
           if (opts.signal.aborted) {
             cancelled = true;
+            startBackgroundCleanup();
             reject(cancelledBootError());
             return;
           }
           onAbort = () => {
             cancelled = true;
+            startBackgroundCleanup();
             reject(cancelledBootError());
           };
           opts.signal.addEventListener("abort", onAbort, { once: true });
@@ -701,11 +719,7 @@ async function createArchilSandbox(
   } catch (error) {
     if (timedOut || cancelled) {
       // The caller is told at once; the cleanup is not awaited.
-      void reconcileArchilFailedCreate(
-        client,
-        name,
-        mapLateArchilCreate(pending),
-      );
+      startBackgroundCleanup();
     } else if (!isArchilNameConflict(error)) {
       await reconcileArchilFailedCreate(client, name);
     }
@@ -1535,7 +1549,11 @@ export function createArchilAdapter(
             spec.size ?? ARCHIL_DESCRIPTOR.sizeTable.default,
             lifetimeSeconds + RUN_TIMEOUT_MARGIN_SECONDS,
           ),
-          { deadlineMs: spec.createTimeoutMs, signal: spec.signal },
+          {
+            deadlineMs: spec.createTimeoutMs,
+            signal: spec.signal,
+            trackPendingCleanup: spec.trackPendingCleanup,
+          },
         );
       } catch (error) {
         throw reclassifySizeRejection(
@@ -1600,6 +1618,7 @@ export function createArchilAdapter(
               spec.createTimeoutMs ??
               (spec.image ? IMAGE_SESSION_CREATE_DEADLINE_MS : undefined),
             signal: spec.signal,
+            trackPendingCleanup: spec.trackPendingCleanup,
           },
         );
       } catch (error) {

@@ -1,4 +1,5 @@
 import type { ByokCredentials } from "../byok.js";
+import type { ReconcileReport } from "./failedCreateReconciliation.js";
 import { redactSensitiveText } from "../redaction.js";
 import {
   CAPABILITIES,
@@ -236,6 +237,8 @@ export interface SandboxCreateSpec {
   faultMode?: "none" | "forceBootError" | "forceSlowBoot";
   faultSlowBootMs?: number;
   signal?: AbortSignal;
+  /** Internal hook used by the standalone client to track detached failed-create cleanups. */
+  trackPendingCleanup?: (cleanup: Promise<ReconcileReport>) => void;
 }
 
 export interface SessionCreateSpec {
@@ -251,6 +254,8 @@ export interface SessionCreateSpec {
   /** Remaining create budget in ms; defaults to IMAGE_SESSION_CREATE_DEADLINE_MS when image is set. */
   createTimeoutMs?: number;
   signal?: AbortSignal;
+  /** Internal hook used by the standalone client to track detached failed-create cleanups. */
+  trackPendingCleanup?: (cleanup: Promise<ReconcileReport>) => void;
 }
 
 export interface ExecOptions {

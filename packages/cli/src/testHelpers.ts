@@ -1197,7 +1197,12 @@ export function makeMockKubikClient(
     closeAll: async () =>
       overrides.closeAll
         ? await overrides.closeAll()
-        : { closedSessions: 0, killedRuns: 0, errors: [] },
+        : {
+            closedSessions: 0,
+            killedRuns: 0,
+            errors: [],
+            unconfirmedCleanups: 0,
+          },
     [Symbol.asyncDispose]: async () => {},
   };
 }

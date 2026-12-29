@@ -376,6 +376,8 @@ export interface CloseAllResult {
   closedSessions: number;
   killedRuns: number;
   errors: Array<{ kind: "session" | "run"; id: string; message: string }>;
+  /** Background failed-create reconciliations still running at the wait limit or settled as incomplete. */
+  unconfirmedCleanups: number;
 }
 
 /** Configuration options for connecting `createKubikClient` to a remote Kubik deployment. */

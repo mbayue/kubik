@@ -1663,6 +1663,9 @@ export function createStandaloneSessionsNamespace(
                   : {}),
                 faultMode: fault.faultMode,
                 faultSlowBootMs: fault.faultSlowBootMs,
+                trackPendingCleanup: (
+                  cleanup: Parameters<typeof state.pendingCleanups.track>[0],
+                ) => state.pendingCleanups.track(cleanup),
               },
               // Image boots get a longer create deadline on every candidate and
               // no quick fallback; only an `infra` failure fails over.
