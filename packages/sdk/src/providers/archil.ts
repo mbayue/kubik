@@ -576,7 +576,7 @@ function reconcileArchilFailedCreate(
 ): Promise<ReconcileReport> {
   return reconcileFailedCreate({
     lookup: () => client.sandboxes.list({ name }),
-    owns: () => true,
+    owns: (sandbox) => sandbox.name === name,
     remove: deleteArchilSandbox,
     describe: (sandbox) => sandbox.id,
     lateCreate,

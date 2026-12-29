@@ -158,6 +158,7 @@ interface FakeRun {
 function makeFakeSandbox(
   onRun?: RunHandler,
   overrides: Partial<{
+    name: string;
     status: string;
     exitReason: string;
     hostname: string;
@@ -165,6 +166,7 @@ function makeFakeSandbox(
 ) {
   const runs: FakeRun[] = [];
   const state = {
+    name: overrides.name ?? "kubik-session-test",
     status: overrides.status ?? "running",
     exitReason: overrides.exitReason,
     hostname:
@@ -200,7 +202,9 @@ function makeFakeSandbox(
   const unexposePort = vi.fn(async (_port: number) => {});
   const sandbox: ArchilSandboxLike = {
     id: "sb_test_0123456789abcdef",
-    name: "kubik-session-test",
+    get name() {
+      return state.name;
+    },
     get status() {
       return state.status;
     },
@@ -586,7 +590,8 @@ describe("Archil create request", () => {
 describe("Archil create failures never leak a sandbox", () => {
   it("sweeps by name when the create fails after Archil accepted it", async () => {
     const leftover = makeFakeSandbox(undefined, { status: "failed" });
-    const api = makeFakeArchil(async () => {
+    const api = makeFakeArchil(async (request) => {
+      leftover.state.name = request.name;
       throw archilApiError(
         400,
         "sandbox_invalid_config",
@@ -671,12 +676,12 @@ describe("Archil create failures never leak a sandbox", () => {
     vi.useFakeTimers();
     const late = makeFakeSandbox();
     let resolveCreate!: (sandbox: ArchilSandboxLike) => void;
-    const api = makeFakeArchil(
-      () =>
-        new Promise<ArchilSandboxLike>((resolve) => {
-          resolveCreate = resolve;
-        }),
-    );
+    const api = makeFakeArchil((request) => {
+      late.state.name = request.name;
+      return new Promise<ArchilSandboxLike>((resolve) => {
+        resolveCreate = resolve;
+      });
+    });
     const adapter = createArchilAdapter(() => api.client, ENV);
     const pending = adapter.createSessionSandbox!({
       ...SESSION_SPEC,
@@ -721,12 +726,12 @@ describe("Archil create failures never leak a sandbox", () => {
 
     const late = makeFakeSandbox();
     let resolveCreate!: (sandbox: ArchilSandboxLike) => void;
-    const hanging = makeFakeArchil(
-      () =>
-        new Promise<ArchilSandboxLike>((resolve) => {
-          resolveCreate = resolve;
-        }),
-    );
+    const hanging = makeFakeArchil((request) => {
+      late.state.name = request.name;
+      return new Promise<ArchilSandboxLike>((resolve) => {
+        resolveCreate = resolve;
+      });
+    });
     const second = createArchilAdapter(() => hanging.client, ENV);
     const inFlight = new AbortController();
     const pending = second.create({
@@ -783,12 +788,12 @@ describe("Archil create failures never leak a sandbox", () => {
     vi.useFakeTimers();
     const leftover = makeFakeSandbox();
     let rejectCreate!: (error: Error) => void;
-    const api = makeFakeArchil(
-      () =>
-        new Promise<ArchilSandboxLike>((_, reject) => {
-          rejectCreate = reject;
-        }),
-    );
+    const api = makeFakeArchil((request) => {
+      leftover.state.name = request.name;
+      return new Promise<ArchilSandboxLike>((_, reject) => {
+        rejectCreate = reject;
+      });
+    });
     api.state.listing = [leftover.sandbox];
     const adapter = createArchilAdapter(() => api.client, ENV);
     const rejection = expect(
@@ -810,12 +815,12 @@ describe("Archil create failures never leak a sandbox", () => {
     vi.useFakeTimers();
     const late = makeFakeSandbox();
     let resolveCreate!: (sandbox: ArchilSandboxLike) => void;
-    const api = makeFakeArchil(
-      () =>
-        new Promise<ArchilSandboxLike>((resolve) => {
-          resolveCreate = resolve;
-        }),
-    );
+    const api = makeFakeArchil((request) => {
+      late.state.name = request.name;
+      return new Promise<ArchilSandboxLike>((resolve) => {
+        resolveCreate = resolve;
+      });
+    });
     const adapter = createArchilAdapter(() => api.client, ENV);
     const rejection = expect(
       adapter.createSessionSandbox!({
@@ -866,7 +871,9 @@ describe("Archil create failures never leak a sandbox", () => {
           releaseFirstDelete = resolve;
         }),
     );
-    const api = makeFakeArchil(async () => {
+    const api = makeFakeArchil(async (request) => {
+      first.state.name = request.name;
+      second.state.name = request.name;
       throw archilApiError(500, undefined, "create failed");
     });
     api.state.listing = [first.sandbox, second.sandbox];
@@ -898,6 +905,35 @@ describe("Archil create failures never leak a sandbox", () => {
       found: 2,
       deleted: 2,
       foreign: 0,
+      lookupAttempts: 1,
+      failures: [],
+    });
+  });
+
+  it("leaves a listed sandbox with a different name untouched and reports it as foreign", async () => {
+    const foreign = makeFakeSandbox(undefined, { status: "failed" });
+    const api = makeFakeArchil(async (request) => {
+      foreign.state.name = `${request.name}-other`;
+      throw archilApiError(500, undefined, "create failed");
+    });
+    api.state.listing = [foreign.sandbox];
+    const adapter = createArchilAdapter(() => api.client, ENV);
+
+    await expect(
+      adapter.create({ runId: "r", attemptNumber: 1, timeoutSeconds: 10 }),
+    ).rejects.toMatchObject({
+      providerId: "archil",
+      failureClass: "infra",
+      status: 500,
+      message: "create failed",
+    });
+    expect(foreign.remove).not.toHaveBeenCalled();
+    expect(reconcileCalls.reports).toHaveLength(1);
+    await expect(reconcileCalls.reports[0]).resolves.toEqual({
+      status: "settled",
+      found: 0,
+      deleted: 0,
+      foreign: 1,
       lookupAttempts: 1,
       failures: [],
     });
