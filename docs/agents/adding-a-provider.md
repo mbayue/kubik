@@ -68,6 +68,7 @@ Add one entry to `SPEC_TABLE` in `packages/sdk/src/byok.ts`: credential keys, he
 - `src/types.ts`: `ProviderId`.
 - `src/providers/catalog.ts`: catalog entry, `sizeTable`, `imageKind`, and the `isProviderConfiguredWithEnv` branch.
 - `src/providers/<id>.ts`: map each size table entry to create arguments; classify size rejections as `infra`.
+- For creates that can fail after the Provider has accepted them, use `reconcileFailedCreate` from `src/providers/failedCreateReconciliation.ts`. Supply an exact ownership check tied to the Attempt, such as an exact name and its unique Attempt label, before any resource can be deleted.
 - `src/providers/env.ts`: `ProviderEnv`.
 - `src/routing/engine.ts`: default chain.
 - `src/standalone/index.ts`: registry.

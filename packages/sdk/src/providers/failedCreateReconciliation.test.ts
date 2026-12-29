@@ -1,0 +1,363 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  reconcileFailedCreate,
+  type LateCreate,
+} from "./failedCreateReconciliation.js";
+
+interface Resource {
+  id: string;
+  owned: boolean;
+}
+
+const owned = { id: "owned", owned: true };
+const another = { id: "another", owned: true };
+const foreign = { id: "foreign", owned: false };
+const uncertain = { id: "uncertain", owned: true };
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+function scriptedProvider(
+  lookups: (() =>
+    | Iterable<Resource>
+    | AsyncIterable<Resource>
+    | Promise<Iterable<Resource> | AsyncIterable<Resource>>)[],
+  removals: (() => Promise<void>)[] = [],
+) {
+  const events: string[] = [];
+  const signals: AbortSignal[] = [];
+  const options = {
+    lookup(signal: AbortSignal) {
+      events.push("lookup");
+      signals.push(signal);
+      return lookups.shift()?.() ?? [];
+    },
+    owns(resource: Resource) {
+      if (resource === uncertain) throw new Error("ownership unavailable");
+      return resource.owned;
+    },
+    async remove(resource: Resource, signal: AbortSignal) {
+      events.push(`remove ${resource.id}`);
+      signals.push(signal);
+      await removals.shift()?.();
+    },
+    describe: (resource: Resource) => resource.id,
+    wait(ms: number) {
+      events.push(`wait ${ms}`);
+      return new Promise<void>((resolve) => setTimeout(resolve, ms));
+    },
+  };
+  return { options, events, signals };
+}
+
+describe("reconcileFailedCreate", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("waits through index lag and stops after the first successful delete pass", async () => {
+    const provider = scriptedProvider([() => [], () => [owned]]);
+    const recovery = reconcileFailedCreate({
+      ...provider.options,
+      retry: { attempts: 3, delaysMs: [500, 1_000] },
+    });
+
+    await vi.advanceTimersByTimeAsync(499);
+    expect(provider.events).toEqual(["lookup", "wait 500"]);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(recovery).resolves.toEqual({
+      status: "settled",
+      found: 1,
+      deleted: 1,
+      foreign: 0,
+      lookupAttempts: 2,
+      failures: [],
+    });
+    expect(provider.events).toEqual([
+      "lookup",
+      "wait 500",
+      "lookup",
+      "remove owned",
+    ]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("deletes only proven resources in yield order and retries after a failed delete", async () => {
+    const firstDelete = deferred<void>();
+    const error = new Error("delete unavailable");
+    async function* firstPass() {
+      yield foreign;
+      yield uncertain;
+      yield owned;
+      provider.events.push("next page");
+      yield another;
+    }
+    const provider = scriptedProvider(
+      [firstPass, () => [owned]],
+      [() => firstDelete.promise],
+    );
+    const recovery = reconcileFailedCreate({
+      ...provider.options,
+      retry: { attempts: 2, delaysMs: [10] },
+    });
+
+    await vi.advanceTimersByTimeAsync(20);
+    expect(provider.events).toEqual(["lookup", "remove owned"]);
+    firstDelete.reject(error);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(provider.events).toEqual([
+      "lookup",
+      "remove owned",
+      "next page",
+      "remove another",
+      "wait 10",
+      "lookup",
+      "remove owned",
+    ]);
+    await expect(recovery).resolves.toEqual({
+      status: "settled",
+      found: 3,
+      deleted: 2,
+      foreign: 2,
+      lookupAttempts: 2,
+      failures: [{ phase: "delete", target: "owned", error }],
+    });
+  });
+
+  it.each(["lookup", "page", "delete", "wait"] as const)(
+    "returns at the shared deadline when a %s hangs and swallows its late rejection",
+    async (stage) => {
+      const lookup = deferred<Iterable<Resource>>();
+      const page = deferred<IteratorResult<Resource>>();
+      const deletion = deferred<void>();
+      const wait = deferred<void>();
+      const provider = scriptedProvider(
+        [
+          () => {
+            if (stage === "lookup") return lookup.promise;
+            if (stage === "page") {
+              return {
+                [Symbol.asyncIterator]: () => ({ next: () => page.promise }),
+              };
+            }
+            return stage === "delete" ? [owned] : [];
+          },
+        ],
+        [() => deletion.promise],
+      );
+      const recovery = reconcileFailedCreate({
+        ...provider.options,
+        budgetMs: 100,
+        retry: { attempts: 2, delaysMs: [50] },
+        wait: () => wait.promise,
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(recovery).resolves.toMatchObject({
+        status: "incomplete",
+        reason: "budget",
+        lookupAttempts: 1,
+        deleted: 0,
+        failures: [{ phase: stage === "delete" ? "delete" : "lookup" }],
+      });
+      expect(
+        provider.signals.every(
+          (signal) => signal === provider.signals[0] && signal.aborted,
+        ),
+      ).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      const lateError = new Error("rejected after recovery returned");
+      if (stage === "lookup") lookup.reject(lateError);
+      if (stage === "page") page.reject(lateError);
+      if (stage === "delete") deletion.reject(lateError);
+      if (stage === "wait") wait.reject(lateError);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(provider.events).toEqual(
+        stage === "delete" ? ["lookup", "remove owned"] : ["lookup"],
+      );
+    },
+  );
+
+  it.each(["owned", "not-owned", "failed", "rejected"] as const)(
+    "handles a late create that reports %s",
+    async (kind) => {
+      const late = deferred<LateCreate<Resource>>();
+      const provider = scriptedProvider([() => [another]]);
+      const recovery = reconcileFailedCreate({
+        ...provider.options,
+        lateCreate: late.promise,
+      });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(provider.events).toEqual([]);
+
+      const error = new Error("late create rejected");
+      if (kind === "rejected") late.reject(error);
+      else if (kind === "owned") late.resolve({ kind, resource: owned });
+      else late.resolve({ kind });
+
+      const direct = kind === "owned";
+      const conflict = kind === "not-owned";
+      await expect(recovery).resolves.toMatchObject({
+        status: "settled",
+        lookupAttempts: direct || conflict ? 0 : 1,
+        deleted: conflict ? 0 : 1,
+        failures: kind === "rejected" ? [{ phase: "late", error }] : [],
+      });
+      expect(provider.events).toEqual(
+        direct
+          ? ["remove owned"]
+          : conflict
+            ? []
+            : ["lookup", "remove another"],
+      );
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it.each(["budget", "aborted"] as const)(
+    "skips lookup when %s stops the late-create wait",
+    async (reason) => {
+      const late = deferred<LateCreate<Resource>>();
+      const provider = scriptedProvider([() => [owned]]);
+      const external = new AbortController();
+      const recovery = reconcileFailedCreate({
+        ...provider.options,
+        lateCreate: late.promise,
+        signal: external.signal,
+      });
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(provider.events).toEqual([]);
+      if (reason === "aborted") external.abort();
+      await vi.advanceTimersByTimeAsync(reason === "budget" ? 1 : 0);
+      await expect(recovery).resolves.toMatchObject({
+        status: "incomplete",
+        reason,
+        lookupAttempts: 0,
+        failures: [{ phase: "late" }],
+      });
+      late.resolve({ kind: "owned", resource: owned });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(provider.events).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it("retries a synchronous lookup throw and settles when the final lookup is empty", async () => {
+    const error = new Error("lookup threw");
+    const provider = scriptedProvider([
+      () => {
+        throw error;
+      },
+      () => [],
+    ]);
+    const recovery = reconcileFailedCreate({
+      ...provider.options,
+      retry: { attempts: 2, delaysMs: [5] },
+    });
+    await vi.advanceTimersByTimeAsync(5);
+    await expect(recovery).resolves.toMatchObject({
+      status: "settled",
+      lookupAttempts: 2,
+      found: 0,
+      failures: [{ phase: "lookup", error }],
+    });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("reports a synchronous delete throw after the last pass", async () => {
+    const error = new Error("remove threw");
+    const provider = scriptedProvider([() => [owned]]);
+    await expect(
+      reconcileFailedCreate({
+        ...provider.options,
+        remove() {
+          throw error;
+        },
+      }),
+    ).resolves.toMatchObject({
+      status: "incomplete",
+      reason: "failed",
+      found: 1,
+      deleted: 0,
+      lookupAttempts: 1,
+      failures: [{ phase: "delete", target: "owned", error }],
+    });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("uses only the remaining budget when a lookup delays a hanging delete", async () => {
+    const listing = deferred<Iterable<Resource>>();
+    const deletion = deferred<void>();
+    const provider = scriptedProvider(
+      [() => listing.promise],
+      [() => deletion.promise],
+    );
+    const recovery = reconcileFailedCreate({
+      ...provider.options,
+      budgetMs: 100,
+    });
+    await vi.advanceTimersByTimeAsync(90);
+    listing.resolve([owned]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(provider.events).toEqual(["lookup", "remove owned"]);
+    expect(provider.signals[1]).toBe(provider.signals[0]);
+    await vi.advanceTimersByTimeAsync(10);
+    await expect(recovery).resolves.toMatchObject({
+      status: "incomplete",
+      reason: "budget",
+      failures: [{ phase: "delete", target: "owned" }],
+    });
+    expect(provider.signals[1].aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("clears its retry delay on external abort and never starts another lookup", async () => {
+    const provider = scriptedProvider([() => [], () => [owned]]);
+    const external = new AbortController();
+    const recovery = reconcileFailedCreate({
+      ...provider.options,
+      signal: external.signal,
+      retry: { attempts: 2, delaysMs: [1_000] },
+      wait: undefined,
+    });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(provider.events).toEqual(["lookup"]);
+    external.abort();
+    await expect(recovery).resolves.toMatchObject({
+      status: "incomplete",
+      reason: "aborted",
+      lookupAttempts: 1,
+    });
+    expect(provider.signals[0].aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(provider.events).toEqual(["lookup"]);
+  });
+
+  it("skips every Provider callback after a pre-abort and observes a rejected late create", async () => {
+    const provider = scriptedProvider([() => [owned]]);
+    const external = new AbortController();
+    const late = deferred<LateCreate<Resource>>();
+    external.abort();
+    await expect(
+      reconcileFailedCreate({
+        ...provider.options,
+        signal: external.signal,
+        lateCreate: late.promise,
+      }),
+    ).resolves.toMatchObject({
+      status: "incomplete",
+      reason: "aborted",
+      lookupAttempts: 0,
+    });
+    late.reject(new Error("create rejected after pre-abort"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(provider.events).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
