@@ -14,6 +14,7 @@ export type {
   KubikRetryEvent,
   LeaseStatus,
   LogStream,
+  PendingCleanupInfo,
   Plan,
   PlanKind,
   PlanOptions,
@@ -48,6 +49,7 @@ export type {
   StandaloneKubikClientOptions,
   StandaloneProviderFault,
   StandaloneRoutingPolicy,
+  WaitForPendingCleanupsOptions,
 } from "./types.js";
 
 export type {
@@ -217,6 +219,7 @@ export function createKubikClient(
 }
 
 export type {
+  PendingCleanupMetadata,
   ReconcileReport,
   TrackPendingCleanup,
 } from "./providers/adapter.js";

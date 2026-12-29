@@ -502,14 +502,21 @@ describe("createPendingCleanupTracker", () => {
     expect(drained).toBe(false);
 
     cleanup.resolve(settledReport);
-    await expect(drain).resolves.toEqual({ unconfirmed: 0, reports: [] });
+    await expect(drain).resolves.toEqual({
+      unconfirmed: 0,
+      reports: [],
+      pendingCleanups: [],
+    });
     expect(vi.getTimerCount()).toBe(0);
   });
 
   it("stops waiting at the bound and counts still-running cleanups as unconfirmed", async () => {
     const tracker = createPendingCleanupTracker();
     const hanging = deferred<ReconcileReport>();
-    tracker.track(hanging.promise);
+    tracker.track(hanging.promise, undefined, {
+      provider: "archil",
+      target: "kubik-run-hang-1",
+    });
 
     let drained = false;
     const drain = tracker.drain({ timeoutMs: 1_000 }).then((res) => {
@@ -522,7 +529,13 @@ describe("createPendingCleanupTracker", () => {
 
     await vi.advanceTimersByTimeAsync(1);
     expect(drained).toBe(true);
-    await expect(drain).resolves.toEqual({ unconfirmed: 1, reports: [] });
+    await expect(drain).resolves.toEqual({
+      unconfirmed: 1,
+      reports: [],
+      pendingCleanups: [
+        { provider: "archil", target: "kubik-run-hang-1", status: "pending" },
+      ],
+    });
     expect(vi.getTimerCount()).toBe(0);
 
     hanging.resolve(settledReport);
@@ -530,6 +543,7 @@ describe("createPendingCleanupTracker", () => {
     await expect(tracker.drain({ timeoutMs: 1_000 })).resolves.toEqual({
       unconfirmed: 0,
       reports: [],
+      pendingCleanups: [],
     });
   });
 
@@ -553,8 +567,12 @@ describe("createPendingCleanupTracker", () => {
         ],
       }),
       [secret],
+      { provider: "archil", target: `kubik-${secret}` },
     );
-    tracker.track(Promise.reject(new Error(`boom ${secret}`)), [secret]);
+    tracker.track(Promise.reject(new Error(`boom ${secret}`)), [secret], {
+      provider: "daytona",
+      target: `https://example.com/?token=${secret}`,
+    });
     await vi.advanceTimersByTimeAsync(0);
 
     const drained = await tracker.drain({
@@ -562,13 +580,26 @@ describe("createPendingCleanupTracker", () => {
     });
     expect(drained.unconfirmed).toBe(2);
     expect(drained.reports).toHaveLength(2);
+    expect(drained.pendingCleanups).toHaveLength(2);
     const serialized = JSON.stringify(drained.reports);
     expect(serialized).not.toContain(secret);
     expect(serialized).toContain("[REDACTED]");
+    const serializedPending = JSON.stringify(drained.pendingCleanups);
+    expect(serializedPending).not.toContain(secret);
+    expect(serializedPending).toContain("[REDACTED]");
+    expect(drained.pendingCleanups[0]).toMatchObject({
+      provider: "archil",
+      status: "incomplete",
+    });
+    expect(drained.pendingCleanups[1]).toMatchObject({
+      provider: "daytona",
+      status: "incomplete",
+    });
 
     await expect(tracker.drain({ timeoutMs: 1_000 })).resolves.toEqual({
       unconfirmed: 0,
       reports: [],
+      pendingCleanups: [],
     });
   });
 
@@ -576,21 +607,75 @@ describe("createPendingCleanupTracker", () => {
     const a = createPendingCleanupTracker();
     const b = createPendingCleanupTracker();
     const hanging = deferred<ReconcileReport>();
-    a.track(hanging.promise);
+    a.track(hanging.promise, undefined, {
+      provider: "archil",
+      target: "kubik-abort-1",
+    });
 
     await expect(b.drain({ timeoutMs: 1_000 })).resolves.toEqual({
       unconfirmed: 0,
       reports: [],
+      pendingCleanups: [],
     });
 
     const controller = new AbortController();
     const drainA = a.drain({ timeoutMs: 30_000, signal: controller.signal });
     controller.abort();
-    await expect(drainA).resolves.toEqual({ unconfirmed: 1, reports: [] });
+    await expect(drainA).resolves.toEqual({
+      unconfirmed: 1,
+      reports: [],
+      pendingCleanups: [
+        { provider: "archil", target: "kubik-abort-1", status: "pending" },
+      ],
+    });
     expect(vi.getTimerCount()).toBe(0);
 
     hanging.resolve(settledReport);
     await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("keeps a cleanup pending past the bounded report while an uncapped followUp runs", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const tracker = createPendingCleanupTracker();
+      const report = deferred<ReconcileReport>();
+      const followUp = deferred<"settled" | "unconfirmed">();
+      tracker.track(report.promise, undefined, {
+        provider: "archil",
+        target: "kubik-late-follow",
+        followUp: followUp.promise,
+      });
+
+      // Bounded 60 s reconcile report hits budget while late delete is still running.
+      report.resolve({
+        status: "incomplete",
+        reason: "budget",
+        found: 0,
+        deleted: 0,
+        foreign: 0,
+        lookupAttempts: 0,
+        failures: [{ phase: "late", error: new Error("budget") }],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      let settled = false;
+      const wait = tracker.drain({ timeoutMs: 120_000 }).then((res) => {
+        settled = true;
+        return res;
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(settled).toBe(false);
+
+      followUp.resolve("settled");
+      await expect(wait).resolves.toEqual({
+        unconfirmed: 0,
+        reports: [],
+        pendingCleanups: [],
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("redacts Error messages and targets in redactReconcileReport", () => {

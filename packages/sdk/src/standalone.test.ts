@@ -2399,6 +2399,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       killedRuns: 0,
       errors: [],
       unconfirmedCleanups: 0,
+      pendingCleanups: [],
     });
     const midBootErr = await captureKubikError(() => midBootPromise);
     expect(isAbortError(midBootErr)).toBe(true);
@@ -4311,6 +4312,7 @@ describe("standalone pending-cleanup tracking", () => {
       killedRuns: 0,
       errors: [],
       unconfirmedCleanups: 0,
+      pendingCleanups: [],
     });
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -4348,6 +4350,9 @@ describe("standalone pending-cleanup tracking", () => {
       killedRuns: 0,
       errors: [],
       unconfirmedCleanups: 1,
+      pendingCleanups: [
+        { provider: "archil", target: createdName, status: "pending" },
+      ],
     });
 
     // Cleanup timer after test ends.
@@ -4471,6 +4476,13 @@ describe("standalone pending-cleanup tracking", () => {
       killedRuns: 0,
       errors: [],
       unconfirmedCleanups: 1,
+      pendingCleanups: [
+        {
+          provider: "archil",
+          target: expect.stringMatching(/^kubik-session-/),
+          status: "incomplete",
+        },
+      ],
     });
 
     expect(warnSpy).toHaveBeenCalledTimes(1);
@@ -4509,6 +4521,7 @@ describe("standalone pending-cleanup tracking", () => {
       killedRuns: 0,
       errors: [],
       unconfirmedCleanups: 0,
+      pendingCleanups: [],
     });
     expect(disposed).toBe(false);
 
@@ -4521,5 +4534,205 @@ describe("standalone pending-cleanup tracking", () => {
     await scope;
     expect(disposed).toBe(true);
     expect(harnessA.getDeleteCount()).toBe(1);
+  });
+
+  it("waitForPendingCleanups observes a detached late Archil delete past the 60 s reconcile cap and ends early once deleted", async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      let resolveCreate!: (sb: ArchilSandboxLike) => void;
+      let releaseDelete!: () => void;
+      let createdName = "";
+      const harness = makeArchilPendingClient({
+        onLateCreate: (name, resolve) => {
+          createdName = name;
+          resolveCreate = resolve;
+        },
+      });
+
+      const createPromise = harness.client.sessions.create({
+        provider: "archil",
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      const closePromise = harness.client.closeAll();
+      await expect(createPromise).rejects.toThrow();
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      await expect(closePromise).resolves.toEqual({
+        closedSessions: 0,
+        killedRuns: 0,
+        errors: [],
+        unconfirmedCleanups: 1,
+        pendingCleanups: [
+          { provider: "archil", target: createdName, status: "pending" },
+        ],
+      });
+
+      let waitResult: unknown;
+      const waitPromise = harness.client
+        .waitForPendingCleanups({ timeoutMs: 120_000 })
+        .then((res) => {
+          waitResult = res;
+          return res;
+        });
+
+      // Pass the 60 s reconcile cap (30 s already elapsed during closeAll).
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(waitResult).toBeUndefined();
+
+      // Late create finally answers at t = 75 s; delete completes at t = 76 s.
+      resolveCreate(
+        makeFakeArchilSandbox(
+          createdName,
+          () =>
+            new Promise<void>((resolve) => {
+              harness.incrementDelete();
+              releaseDelete = resolve;
+            }),
+        ),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(harness.getDeleteCount()).toBe(1);
+      expect(waitResult).toBeUndefined();
+
+      releaseDelete();
+      await expect(waitPromise).resolves.toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("waitForPendingCleanups returns still-pending targets on timeout or abort", async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      let createdName = "";
+      const harness = makeArchilPendingClient({
+        onLateCreate: (name) => {
+          createdName = name;
+        },
+      });
+
+      const createPromise = harness.client.sessions.create({
+        provider: "archil",
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      const closePromise = harness.client.closeAll();
+      await expect(createPromise).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await closePromise;
+
+      const controller = new AbortController();
+      const abortedWait = harness.client.waitForPendingCleanups({
+        timeoutMs: 120_000,
+        signal: controller.signal,
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      controller.abort();
+      await expect(abortedWait).resolves.toEqual([
+        { provider: "archil", target: createdName, status: "pending" },
+      ]);
+
+      let timedOut = false;
+      const timedWait = harness.client
+        .waitForPendingCleanups({ timeoutMs: 120_000 })
+        .then((res) => {
+          timedOut = true;
+          return res;
+        });
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(timedOut).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(timedWait).resolves.toEqual([
+        { provider: "archil", target: createdName, status: "pending" },
+      ]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("waitForPendingCleanups returns incomplete early when a late Archil delete fails past 60 s", async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      let resolveCreate!: (sb: ArchilSandboxLike) => void;
+      let createdName = "";
+      const harness = makeArchilPendingClient({
+        onLateCreate: (name, resolve) => {
+          createdName = name;
+          resolveCreate = resolve;
+        },
+      });
+
+      const createPromise = harness.client.sessions.create({
+        provider: "archil",
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      const closePromise = harness.client.closeAll();
+      await expect(createPromise).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await closePromise;
+
+      const waitPromise = harness.client.waitForPendingCleanups({
+        timeoutMs: 120_000,
+      });
+      await vi.advanceTimersByTimeAsync(45_000);
+
+      resolveCreate(
+        makeFakeArchilSandbox(createdName, async () => {
+          throw Object.assign(new Error("delete failed"), { status: 500 });
+        }),
+      );
+      await expect(waitPromise).resolves.toEqual([
+        { provider: "archil", target: createdName, status: "incomplete" },
+      ]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("waitForPendingCleanups settles early when a late Archil create fails with name conflict past 60 s", async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      let rejectCreate!: (err: Error) => void;
+      const harness = makeArchilPendingClient({
+        onLateCreate: (_name, _resolve, reject) => {
+          rejectCreate = reject;
+        },
+      });
+
+      const createPromise = harness.client.sessions.create({
+        provider: "archil",
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      const closePromise = harness.client.closeAll();
+      await expect(createPromise).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await closePromise;
+
+      const waitPromise = harness.client.waitForPendingCleanups({
+        timeoutMs: 120_000,
+      });
+      await vi.advanceTimersByTimeAsync(45_000);
+
+      rejectCreate(
+        Object.assign(new Error("name conflict"), {
+          status: 409,
+          code: "sandbox_name_conflict",
+        }),
+      );
+      await expect(waitPromise).resolves.toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

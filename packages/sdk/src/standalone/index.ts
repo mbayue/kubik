@@ -115,6 +115,7 @@ import type {
   KillRunResult,
   LeaseStatus,
   LogStream,
+  PendingCleanupInfo,
   Plan,
   PlanKind,
   PlanOptions,
@@ -148,6 +149,7 @@ import type {
   StandaloneKubikClientOptions,
   StandaloneProviderFault,
   StandaloneRoutingPolicy,
+  WaitForPendingCleanupsOptions,
 } from "../types.js";
 import { createStandaloneRunsOperations } from "./runs.js";
 import { createStandaloneSessionsNamespace } from "./sessions.js";
@@ -167,6 +169,7 @@ export type {
   KillRunResult,
   LeaseStatus,
   LogStream,
+  PendingCleanupInfo,
   Plan,
   PlanKind,
   PlanOptions,
@@ -200,6 +203,7 @@ export type {
   StandaloneKubikClientOptions,
   StandaloneProviderFault,
   StandaloneRoutingPolicy,
+  WaitForPendingCleanupsOptions,
 };
 
 export type {
@@ -438,17 +442,32 @@ export function createStandaloneClient(
         state.pendingCleanups.wait(signal),
       ]);
       const pending = await state.pendingCleanups.drain({ timeoutMs: 0 });
-      return { ...teardown, unconfirmedCleanups: pending.unconfirmed };
+      return {
+        ...teardown,
+        unconfirmedCleanups: pending.unconfirmed,
+        pendingCleanups: pending.pendingCleanups,
+      };
     } finally {
       clearTimeout(timer);
       callerSignal?.removeEventListener("abort", onAbort);
     }
   }
 
+  async function waitForPendingCleanups(
+    opts?: WaitForPendingCleanupsOptions,
+  ): Promise<PendingCleanupInfo[]> {
+    const drained = await state.pendingCleanups.drain({
+      timeoutMs: opts?.timeoutMs,
+      signal: opts?.signal,
+    });
+    return drained.pendingCleanups;
+  }
+
   return {
     ...runs,
     sessions,
     closeAll,
+    waitForPendingCleanups,
     async [ASYNC_DISPOSE](): Promise<void> {
       await closeAll();
     },

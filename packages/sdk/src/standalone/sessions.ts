@@ -1454,10 +1454,11 @@ export function createStandaloneSessionsNamespace(
       const sessionCreds: ProviderCredentials | undefined = hasSessionByok
         ? { ...opts.byok, byokOnly: true }
         : state.credentials;
-      const trackPendingCleanup: TrackPendingCleanup = (cleanup) =>
+      const trackPendingCleanup: TrackPendingCleanup = (cleanup, meta) =>
         state.pendingCleanups.track(
           cleanup,
           collectStandaloneSecrets(sessionCreds, state.env),
+          meta,
         );
       const unlocked = hasSessionByok
         ? state.unlockedByokProviders(sessionCreds)

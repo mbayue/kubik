@@ -589,19 +589,6 @@ function reconcileArchilFailedCreate(
   });
 }
 
-function mapLateArchilCreate(
-  pending: Promise<ArchilSandboxLike>,
-): Promise<LateCreate<ArchilSandboxLike>> {
-  return pending.then(
-    (sandbox): LateCreate<ArchilSandboxLike> => ({
-      kind: "owned",
-      resource: sandbox,
-    }),
-    (error): LateCreate<ArchilSandboxLike> =>
-      isArchilNameConflict(error) ? { kind: "not-owned" } : { kind: "failed" },
-  );
-}
-
 /**
  * The SDK's create returns whatever status follows `pending`, so a sandbox
  * that is not running is deleted here and never handed to the caller.
@@ -678,23 +665,58 @@ async function createArchilSandbox(
     if (cleanupStarted) return;
     cleanupStarted = true;
     // Register synchronously so a closeAll() abort never misses this cleanup.
-    let deleteStarted = false;
+    let lateSandbox: ArchilSandboxLike | undefined;
+    let lateDeletePromise: Promise<void> | undefined;
+    const mappedLate = pending.then(
+      (sandbox): LateCreate<ArchilSandboxLike> => {
+        lateSandbox = sandbox;
+        return { kind: "owned", resource: sandbox };
+      },
+      (error): LateCreate<ArchilSandboxLike> =>
+        isArchilNameConflict(error)
+          ? { kind: "not-owned" }
+          : { kind: "failed" },
+    );
+    const remove = (sandbox: ArchilSandboxLike) => {
+      if (sandbox === lateSandbox) {
+        lateDeletePromise ??= deleteArchilSandbox(sandbox);
+        return lateDeletePromise;
+      }
+      return deleteArchilSandbox(sandbox);
+    };
     const cleanup = reconcileArchilFailedCreate(
       client,
       name,
-      mapLateArchilCreate(pending),
-      (sandbox) => {
-        deleteStarted = true;
-        return deleteArchilSandbox(sandbox);
+      mappedLate,
+      remove,
+    );
+    const followUp: Promise<"settled" | "unconfirmed"> = cleanup.then(
+      async (report) => {
+        if (report.status === "settled") return "settled";
+        if (lateDeletePromise) {
+          try {
+            await lateDeletePromise;
+            return "settled";
+          } catch {
+            return "unconfirmed";
+          }
+        }
+        try {
+          const sandbox = await pending;
+          lateSandbox = sandbox;
+          await remove(sandbox);
+          return "settled";
+        } catch (error) {
+          return isArchilNameConflict(error) ? "settled" : "unconfirmed";
+        }
       },
     );
-    observeCleanupReport(cleanup, opts.trackPendingCleanup, opts.extraSecrets);
-    void cleanup
-      .then(() => pending)
-      .then((sandbox) => {
-        if (!deleteStarted) return deleteArchilSandbox(sandbox);
-      })
-      .catch(() => {});
+    observeCleanupReport(cleanup, opts.trackPendingCleanup, opts.extraSecrets, {
+      provider: "archil",
+      target: name,
+      followUp,
+    });
+    void followUp.catch(() => {});
   };
   const detachCreateListeners = () => {
     clearTimeout(timer);
@@ -748,6 +770,7 @@ async function createArchilSandbox(
         cleanup,
         opts.trackPendingCleanup,
         opts.extraSecrets,
+        { provider: "archil", target: name },
       );
       await cleanup;
     }

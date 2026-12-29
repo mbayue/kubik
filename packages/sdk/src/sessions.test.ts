@@ -1432,6 +1432,10 @@ describe("@kubik-dev/sdk sessions", () => {
     expect(summary.closedSessions).toBe(1);
     expect(summary.killedRuns).toBe(1);
     expect(summary.unconfirmedCleanups).toBe(0);
+    expect(summary.pendingCleanups).toEqual([]);
+    await expect(
+      cleanupClient.waitForPendingCleanups({ timeoutMs: 120_000 }),
+    ).resolves.toEqual([]);
     expect(summary.errors).toEqual([
       { kind: "session", id: "sess_owned_3", message: "Cleanup failed" },
     ]);
@@ -1458,6 +1462,7 @@ describe("@kubik-dev/sdk sessions", () => {
       killedRuns: 0,
       errors: [],
       unconfirmedCleanups: 0,
+      pendingCleanups: [],
     });
     expect(closedPaths.map((c) => c.path)).toEqual([
       "/v1/sessions/sess_owned_3/close",

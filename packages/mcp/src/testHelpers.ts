@@ -855,7 +855,9 @@ export function makeMockKubikClient(
             killedRuns: 0,
             errors: [],
             unconfirmedCleanups: 0,
+            pendingCleanups: [],
           },
+    waitForPendingCleanups: async () => [],
     [Symbol.asyncDispose]: async () => {},
   };
 }

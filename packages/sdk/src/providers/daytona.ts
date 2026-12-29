@@ -874,13 +874,21 @@ async function createDaytonaSandbox(
     attempts: DAYTONA_RECONCILE_MAX_ATTEMPTS,
     delaysMs: DAYTONA_RECONCILE_RETRY_DELAYS_MS,
   };
+  const target = `kubik-create=${tag}`;
   let lateSandbox: DaytonaSandboxLike | undefined;
-  let deleteStarted = false;
+  let lateDeletePromise: Promise<void> | undefined;
   const remove = (sandbox: DaytonaSandboxLike) => {
-    if (sandbox === lateSandbox) deleteStarted = true;
+    if (sandbox === lateSandbox) {
+      lateDeletePromise ??= sandbox.delete();
+      return lateDeletePromise;
+    }
     return sandbox.delete();
   };
-  const reconcile = (lateCreate?: Promise<LateCreate<DaytonaSandboxLike>>) => {
+  const pending = (async () => await create())();
+  const reconcile = (
+    lateCreate?: Promise<LateCreate<DaytonaSandboxLike>>,
+    withFollowUp = false,
+  ) => {
     const cleanup = reconcileFailedCreate<DaytonaSandboxLike>({
       lookup: () => client.list({ labels: { "kubik-create": tag } }),
       owns: (sandbox) =>
@@ -891,11 +899,37 @@ async function createDaytonaSandbox(
       retry,
       wait: sleep,
     });
-    observeCleanupReport(cleanup, spec.trackPendingCleanup, [apiKey]);
+    const followUp: Promise<"settled" | "unconfirmed"> | undefined =
+      withFollowUp
+        ? cleanup.then(async (report) => {
+            if (report.status === "settled") return "settled";
+            if (lateDeletePromise) {
+              try {
+                await lateDeletePromise;
+                return "settled";
+              } catch {
+                return "unconfirmed";
+              }
+            }
+            try {
+              const sandbox = await pending;
+              lateSandbox = sandbox;
+              await remove(sandbox);
+              return "settled";
+            } catch {
+              return "unconfirmed";
+            }
+          })
+        : undefined;
+    observeCleanupReport(cleanup, spec.trackPendingCleanup, [apiKey], {
+      provider: "daytona",
+      target,
+      ...(followUp ? { followUp } : {}),
+    });
+    void followUp?.catch(() => {});
     return cleanup;
   };
 
-  const pending = (async () => await create())();
   let interruption: ProviderAdapterError | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
@@ -923,13 +957,7 @@ async function createDaytonaSandbox(
             },
           );
           // Register before returning control to the shutdown caller.
-          const cleanup = reconcile(lateCreate);
-          void cleanup
-            .then(() => pending)
-            .then((sandbox) => {
-              if (!deleteStarted) return sandbox.delete();
-            })
-            .catch(() => {});
+          reconcile(lateCreate, true);
           reject(error);
         };
         onAbort = () => interrupt(cancelled());

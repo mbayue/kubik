@@ -229,8 +229,26 @@ export interface ProviderCredentials extends ByokCredentials {
 
 export type { ReconcileReport } from "./failedCreateReconciliation.js";
 
+/** Optional metadata describing a tracked failed-create cleanup. */
+export interface PendingCleanupMetadata {
+  /** Provider identifier (for example `"archil"` or `"daytona"`). */
+  provider: string;
+  /** Sandbox name, id, or lookup tag before redaction, when known. */
+  target?: string;
+  /**
+   * Optional uncapped follow-up for a detached late-create delete that outlives
+   * the bounded reconciliation report. Resolves to `"settled"` once the late
+   * create is confirmed deleted or proven not owned, or `"unconfirmed"` if a
+   * sandbox may still exist.
+   */
+  followUp?: Promise<"settled" | "unconfirmed">;
+}
+
 /** Receives the redacted report promise as soon as failed-create recovery starts. */
-export type TrackPendingCleanup = (cleanup: Promise<ReconcileReport>) => void;
+export type TrackPendingCleanup = (
+  cleanup: Promise<ReconcileReport>,
+  meta?: PendingCleanupMetadata,
+) => void;
 
 export interface SandboxCreateSpec {
   runId: string;

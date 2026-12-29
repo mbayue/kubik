@@ -1,5 +1,9 @@
-import type { TrackPendingCleanup } from "./adapter.js";
-import { redactDeep } from "../redaction.js";
+import type {
+  PendingCleanupMetadata,
+  TrackPendingCleanup,
+} from "./adapter.js";
+import { redactDeep, redactSensitiveText } from "../redaction.js";
+import type { PendingCleanupInfo } from "../types.js";
 
 type Source<R> = Iterable<R> | AsyncIterable<R>;
 
@@ -267,12 +271,14 @@ export interface RedactedReconcileReport {
 export interface PendingCleanupDrainResult {
   unconfirmed: number;
   reports: RedactedReconcileReport[];
+  pendingCleanups: PendingCleanupInfo[];
 }
 
 export interface PendingCleanupTracker {
   track(
     cleanup: Promise<ReconcileReport>,
     extraSecrets?: readonly string[],
+    meta?: PendingCleanupMetadata,
   ): void;
   wait(signal: AbortSignal): Promise<void>;
   drain(opts?: {
@@ -324,13 +330,23 @@ export function observeCleanupReport(
   cleanup: Promise<ReconcileReport>,
   track: TrackPendingCleanup | undefined,
   extraSecrets?: readonly string[],
+  meta?: PendingCleanupMetadata,
 ): void {
   const redacted = cleanup.then((report) =>
     redactReconcileReport(report, extraSecrets),
   );
+  const redactedMeta = meta
+    ? {
+        ...meta,
+        provider: redactSensitiveText(meta.provider, extraSecrets),
+        ...(meta.target !== undefined
+          ? { target: redactSensitiveText(meta.target, extraSecrets) }
+          : {}),
+      }
+    : undefined;
   if (track) {
     try {
-      track(redacted);
+      track(redacted, redactedMeta);
       return;
     } catch {
       // A reporting hook must not replace the create error or interrupt cleanup.
@@ -339,18 +355,31 @@ export function observeCleanupReport(
   void redacted.then(logCleanupReport).catch(() => {});
 }
 
+interface InFlightCleanup {
+  readonly done: Promise<void>;
+  readonly info: PendingCleanupInfo;
+}
+
+interface IncompleteCleanupEntry {
+  readonly report: RedactedReconcileReport;
+  readonly info: PendingCleanupInfo;
+}
+
 /** Per-client tracker for background failed-create reconciliations. */
 export function createPendingCleanupTracker(opts?: {
   waitMs?: number;
 }): PendingCleanupTracker {
   const defaultWaitMs = opts?.waitMs ?? DEFAULT_PENDING_CLEANUP_WAIT_MS;
-  const pending = new Set<Promise<void>>();
-  const incomplete: RedactedReconcileReport[] = [];
+  const pending = new Set<InFlightCleanup>();
+  const incomplete: IncompleteCleanupEntry[] = [];
   let droppedIncomplete = 0;
 
-  function recordIncomplete(report: RedactedReconcileReport): void {
+  function recordIncomplete(
+    report: RedactedReconcileReport,
+    info: PendingCleanupInfo,
+  ): void {
     if (incomplete.length < MAX_STORED_INCOMPLETE_REPORTS) {
-      incomplete.push(report);
+      incomplete.push({ report, info });
     } else {
       droppedIncomplete += 1;
     }
@@ -359,30 +388,75 @@ export function createPendingCleanupTracker(opts?: {
   function track(
     cleanup: Promise<ReconcileReport>,
     extraSecrets?: readonly string[],
+    meta?: PendingCleanupMetadata,
   ): void {
-    const record = (report: ReconcileReport) => {
-      const redacted = redactReconcileReport(report, extraSecrets);
-      if (redacted.status === "incomplete") recordIncomplete(redacted);
-      logCleanupReport(redacted);
+    const provider = redactSensitiveText(
+      meta?.provider ?? "unknown",
+      extraSecrets,
+    );
+    const target =
+      meta?.target !== undefined
+        ? redactSensitiveText(meta.target, extraSecrets)
+        : undefined;
+    const pendingInfo: PendingCleanupInfo = {
+      provider,
+      ...(target !== undefined ? { target } : {}),
+      status: "pending",
     };
 
-    const tracked = Promise.resolve(cleanup)
-      .then(record, (error: unknown) => {
-        record({
-          status: "incomplete",
-          reason: "failed",
-          found: 0,
-          deleted: 0,
-          foreign: 0,
-          lookupAttempts: 0,
-          failures: [{ phase: "lookup", error }],
-        });
-      })
+    const settledReport = Promise.resolve(cleanup).then(
+      (report) => redactReconcileReport(report, extraSecrets),
+      (error: unknown) =>
+        redactReconcileReport(
+          {
+            status: "incomplete",
+            reason: "failed",
+            found: 0,
+            deleted: 0,
+            foreign: 0,
+            lookupAttempts: 0,
+            failures: [{ phase: "lookup", error }],
+          },
+          extraSecrets,
+        ),
+    );
+
+    let entry!: InFlightCleanup;
+    const done = (async () => {
+      const redacted = await settledReport;
+      logCleanupReport(redacted);
+
+      const failureTarget = redacted.failures.find(
+        (failure) => failure.target !== undefined,
+      )?.target;
+      const resolvedTarget = target ?? failureTarget;
+      const incompleteInfo: PendingCleanupInfo = {
+        provider,
+        ...(resolvedTarget !== undefined ? { target: resolvedTarget } : {}),
+        status: "incomplete",
+      };
+
+      if (meta?.followUp) {
+        let outcome: "settled" | "unconfirmed" = "unconfirmed";
+        try {
+          outcome = await meta.followUp;
+        } catch {
+          outcome = "unconfirmed";
+        }
+        if (outcome !== "settled") {
+          recordIncomplete(redacted, incompleteInfo);
+        }
+      } else if (redacted.status === "incomplete") {
+        recordIncomplete(redacted, incompleteInfo);
+      }
+    })()
       .catch(() => {})
       .finally(() => {
-        pending.delete(tracked);
+        pending.delete(entry);
       });
-    pending.add(tracked);
+
+    entry = { done, info: pendingInfo };
+    pending.add(entry);
   }
 
   async function wait(signal: AbortSignal): Promise<void> {
@@ -394,7 +468,10 @@ export function createPendingCleanupTracker(opts?: {
     });
     try {
       while (!signal.aborted && pending.size > 0) {
-        await Promise.race([Promise.allSettled(pending), stopped]);
+        await Promise.race([
+          Promise.allSettled([...pending].map((entry) => entry.done)),
+          stopped,
+        ]);
       }
     } finally {
       signal.removeEventListener("abort", onAbort);
@@ -405,7 +482,11 @@ export function createPendingCleanupTracker(opts?: {
     timeoutMs?: number;
     signal?: AbortSignal;
   }): Promise<PendingCleanupDrainResult> {
-    const timeoutMs = drainOpts?.timeoutMs ?? defaultWaitMs;
+    const rawTimeout = drainOpts?.timeoutMs;
+    const timeoutMs =
+      rawTimeout !== undefined && Number.isFinite(rawTimeout)
+        ? Math.max(0, rawTimeout)
+        : defaultWaitMs;
     const signal = drainOpts?.signal;
 
     if (pending.size > 0 && timeoutMs > 0 && !signal?.aborted) {
@@ -421,13 +502,19 @@ export function createPendingCleanupTracker(opts?: {
       }
     }
 
-    const drainedReports = incomplete.splice(0);
+    const drainedEntries = incomplete.splice(0);
     const drainedDropped = droppedIncomplete;
     droppedIncomplete = 0;
 
+    const pendingCleanups: PendingCleanupInfo[] = [
+      ...[...pending].map((entry) => ({ ...entry.info })),
+      ...drainedEntries.map((entry) => ({ ...entry.info })),
+    ];
+
     return {
-      unconfirmed: pending.size + drainedReports.length + drainedDropped,
-      reports: drainedReports,
+      unconfirmed: pending.size + drainedEntries.length + drainedDropped,
+      reports: drainedEntries.map((entry) => entry.report),
+      pendingCleanups,
     };
   }
 

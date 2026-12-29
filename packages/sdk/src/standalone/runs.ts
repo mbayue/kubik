@@ -323,8 +323,8 @@ export function createStandaloneRunsOperations(
   ): Promise<void> {
     const pendingTimeoutKills: Array<Promise<void>> = [];
     const runSecrets = collectStandaloneSecrets(state.credentials, state.env);
-    const trackPendingCleanup: TrackPendingCleanup = (cleanup) =>
-      state.pendingCleanups.track(cleanup, runSecrets);
+    const trackPendingCleanup: TrackPendingCleanup = (cleanup, meta) =>
+      state.pendingCleanups.track(cleanup, runSecrets, meta);
 
     try {
       for (let idx = 0; idx < candidates.length; idx++) {

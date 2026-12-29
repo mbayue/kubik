@@ -20,7 +20,7 @@ export interface TeardownTask {
 export async function runTeardownTasks(
   tasks: TeardownTask[],
   signal?: AbortSignal,
-): Promise<Omit<CloseAllResult, "unconfirmedCleanups">> {
+): Promise<Omit<CloseAllResult, "unconfirmedCleanups" | "pendingCleanups">> {
   let closedSessions = 0;
   let killedRuns = 0;
   const errors: CloseAllResult["errors"] = [];
