@@ -21,7 +21,8 @@ const STAGE: Partial<Record<LaneRun["status"], number>> = {
 export function laneProgress(run: LaneRun, fastestMs: number): number {
   const total = run.bootMs + run.execMs;
   if (run.status === "succeeded" && total > 0 && fastestMs > 0) {
-    return Math.max(STAGE.running ?? 0, Math.min(1, fastestMs / total));
+    // Live positions are provisional. Once timed, boats ease to the measured position.
+    return Math.min(1, fastestMs / total);
   }
   return STAGE[run.status] ?? STAGE.running ?? 0;
 }
@@ -36,7 +37,7 @@ export function fastestTotalMs(runs: ReadonlyArray<LaneRun>): number {
 }
 
 /** Length of the solid wake: the part of the way sailed while the command ran. */
-export function wakeShare(run: LaneRun, progress: number): number {
+export function wakeShare(run: LaneRun): number {
   const total = run.bootMs + run.execMs;
-  return total > 0 ? (progress * run.execMs) / total : 0;
+  return total > 0 ? run.execMs / total : 0;
 }

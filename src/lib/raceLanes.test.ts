@@ -17,19 +17,23 @@ describe("raceLanes", () => {
     expect(laneProgress(slow, fastest)).toBe(0.5);
   });
 
-  it("never moves a boat backwards as its Run advances", () => {
+  it("advances through the waiting positions while a Run is active", () => {
     const steps = [
       laneProgress(run("queued"), 0),
       laneProgress(run("booting", 100), 0),
       laneProgress(run("running", 900, 100), 0),
-      laneProgress(run("succeeded", 9000, 1000), 500),
     ];
     expect([...steps].sort((a, b) => a - b)).toEqual(steps);
   });
 
+  it("gives slow finishers distinct positions below the running stage", () => {
+    expect(laneProgress(run("succeeded", 3500, 500), 500)).toBe(0.125);
+    expect(laneProgress(run("succeeded", 9500, 500), 500)).toBe(0.05);
+  });
+
   it("draws the wake as long as the command took on the way sailed", () => {
-    expect(wakeShare(run("succeeded", 300, 200), 1)).toBeCloseTo(0.4);
-    expect(wakeShare(run("succeeded", 600, 400), 0.5)).toBeCloseTo(0.2);
-    expect(wakeShare(run("queued"), 0)).toBe(0);
+    expect(wakeShare(run("succeeded", 300, 200))).toBeCloseTo(0.4);
+    expect(wakeShare(run("succeeded", 600, 400))).toBeCloseTo(0.4);
+    expect(wakeShare(run("queued"))).toBe(0);
   });
 });

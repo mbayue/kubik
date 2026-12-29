@@ -825,17 +825,21 @@ html:not(.dark) .hour-dusk {
 .race-lane-sail {
   position: absolute;
   bottom: 0;
-  left: 0;
-  width: calc(74px + (100% - 74px) * var(--at));
+  width: calc(100% - 74px);
   height: 100%;
-  transition: width 1500ms cubic-bezier(0.45, 0.05, 0.4, 1);
+  left: 74px;
+  transform: translateX(calc((var(--at) - 1) * 100%));
+  transition: transform 1500ms cubic-bezier(0.45, 0.05, 0.4, 1);
 }
 
 .race-lane-wake {
   position: absolute;
   right: 70px;
   bottom: 13px;
-  width: calc((100% - 74px) * var(--exec));
+  width: 100%;
+  transform: scaleX(var(--exec));
+  transform-origin: right;
+  transition: transform 1500ms cubic-bezier(0.45, 0.05, 0.4, 1);
   height: 6px;
   border-radius: 3px;
   background: currentColor;

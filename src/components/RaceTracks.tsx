@@ -100,7 +100,7 @@ export function RaceTracks({
                   style={
                     {
                       "--at": progress,
-                      "--exec": wakeShare(run, progress),
+                      "--exec": progress * wakeShare(run),
                     } as CSSProperties
                   }
                 >
