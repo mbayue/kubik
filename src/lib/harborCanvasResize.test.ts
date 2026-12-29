@@ -3,9 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createCanvasResizeHandler,
   updateCanvasBackingStore,
-} from "../lib/harborCanvasResize";
+} from "./harborCanvasResize";
 
-describe("HarborScene resize behavior", () => {
+describe("harbor canvas resize", () => {
   it("only resizes a changed backing store and redraws in the observer callback", () => {
     let boxSize = { width: 800, height: 400 };
     const widthWrites: number[] = [];
@@ -25,7 +25,7 @@ describe("HarborScene resize behavior", () => {
       },
     };
     const drawArrays = vi.fn();
-    const animationFrames: FrameRequestCallback[] = [];
+    const pendingFrames: FrameRequestCallback[] = [];
     let frameRan = false;
     let resizeCallback: (() => void) | undefined;
 
@@ -36,17 +36,18 @@ describe("HarborScene resize behavior", () => {
       observe() {}
     }
 
-    const requestAnimationFrame = (callback: FrameRequestCallback) => {
-      animationFrames.push(callback);
-      return animationFrames.length;
+    const scheduleFrame = (callback: FrameRequestCallback) => {
+      pendingFrames.push(callback);
+      return pendingFrames.length;
     };
+    const runNextFrame = () => pendingFrames.shift()?.(0);
     const resizeObserver = new StubResizeObserver(
       createCanvasResizeHandler({
         layout: () =>
           updateCanvasBackingStore(canvas, boxSize.width, boxSize.height),
         redraw: () => drawArrays(),
         wake: () =>
-          requestAnimationFrame(() => {
+          scheduleFrame(() => {
             frameRan = true;
           }),
       }),
@@ -65,8 +66,8 @@ describe("HarborScene resize behavior", () => {
     expect(heightWrites).toEqual([512]);
     expect(drawArrays).toHaveBeenCalledTimes(1);
     expect(frameRan).toBe(false);
-    expect(animationFrames).toHaveLength(2);
-    animationFrames[1](0);
+    expect(pendingFrames).toHaveLength(2);
+    runNextFrame();
     expect(frameRan).toBe(true);
   });
 });

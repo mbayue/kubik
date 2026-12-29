@@ -1776,28 +1776,52 @@ describe("repoGuardrails", () => {
     }
   });
 
-  it("keeps scrollbar-gutter: stable on html in src/index.css", () => {
-    const cssWithoutComments = readRepoFile("src/index.css").replace(
-      /\/\*[\s\S]*?\*\//g,
-      "",
-    );
+  // The last `scrollbar-gutter` value declared in top-level `html { }` rules, ignoring comments.
+  const effectiveHtmlScrollbarGutter = (css: string): string | undefined => {
     const htmlRuleBodies = Array.from(
-      cssWithoutComments.matchAll(/(?:^|[{};])\s*html\s*\{([^}]*)\}/gm),
+      css
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .matchAll(/(?:^|(?<=[{};]))\s*html\s*\{([^}]*)\}/gm),
       (match) => match[1],
     );
-    expect(
-      htmlRuleBodies.length,
-      "expected an html rule in src/index.css",
-    ).toBeGreaterThan(0);
     const gutterValues = htmlRuleBodies.flatMap((body) =>
       Array.from(
         body.matchAll(/(?:^|;)\s*scrollbar-gutter\s*:\s*([^;]+?)\s*(?:;|$)/g),
         (match) => match[1],
       ),
     );
+    return gutterValues[gutterValues.length - 1];
+  };
+
+  it("keeps scrollbar-gutter: stable on html in src/index.css", () => {
     expect(
-      gutterValues[gutterValues.length - 1],
+      effectiveHtmlScrollbarGutter(readRepoFile("src/index.css")),
       "src/index.css html rule must declare scrollbar-gutter: stable",
     ).toBe("stable");
+  });
+
+  it("sees a later same-line html block that overrides scrollbar-gutter", () => {
+    expect(
+      effectiveHtmlScrollbarGutter(
+        "html { scrollbar-gutter: stable } html { scrollbar-gutter: auto }",
+      ),
+    ).toBe("auto");
+    expect(
+      effectiveHtmlScrollbarGutter(
+        "html { /* scrollbar-gutter: stable; */ color: red }",
+      ),
+    ).toBeUndefined();
+  });
+
+  it("keeps HarborScene wired to the tested canvas resize helpers", () => {
+    const source = readRepoFile("src/components/HarborScene.tsx");
+    expect(source).toContain("updateCanvasBackingStore(");
+    expect(source).toMatch(
+      /new ResizeObserver\(\s*createCanvasResizeHandler\(/,
+    );
+    expect(
+      source,
+      "HarborScene must size its canvas through updateCanvasBackingStore",
+    ).not.toMatch(/canvas\.(?:width|height)\s*=/);
   });
 });
