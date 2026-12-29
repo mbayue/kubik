@@ -1002,7 +1002,10 @@ const result = await kubik.run({
                   >
                     {endpoint.method}
                   </span>
-                  <code className="font-mono text-[14px] font-semibold">
+                  <code
+                    translate="no"
+                    className="font-mono text-[14px] font-semibold"
+                  >
                     {endpoint.path}
                   </code>
                   <span className="col-start-2 text-[14px] text-[var(--core-mute)] xl:col-start-3">

@@ -187,7 +187,10 @@ export function NotFoundPage({
                       <span className="text-[17px] font-semibold text-[var(--core-fg)]">
                         {item.label}
                       </span>
-                      <span className="font-mono text-[13px] text-[var(--core-mute)]">
+                      <span
+                        translate="no"
+                        className="font-mono text-[13px] text-[var(--core-mute)]"
+                      >
                         {item.href}
                       </span>
                     </div>

@@ -642,8 +642,9 @@ export function DocsPage({
       {notFoundSlug !== null && (
         <Alert>
           <AlertDescription>
-            Documentation page “/docs/{notFoundSlug}” does not exist. Showing
-            Quickstart instead, or pick any guide from the navigation menu.
+            Documentation page “<span translate="no">/docs/{notFoundSlug}</span>
+            ” does not exist. Showing Quickstart instead, or pick any guide from
+            the navigation menu.
           </AlertDescription>
         </Alert>
       )}
