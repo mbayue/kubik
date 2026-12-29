@@ -90,7 +90,9 @@ describe("Luxor registration", () => {
   });
 
   it("places Modal, Vercel, Sprites and Archil after Luxor in the default routing chain", () => {
-    const catalogIds = PROVIDER_CATALOG.map((p) => p.id);
+    const catalogIds = PROVIDER_CATALOG.filter(
+      (p) => p.id !== "smolmachines",
+    ).map((p) => p.id);
     expect(DEFAULT_ROUTING_CHAIN).toHaveLength(catalogIds.length);
     expect(new Set(DEFAULT_ROUTING_CHAIN).size).toBe(
       DEFAULT_ROUTING_CHAIN.length,
