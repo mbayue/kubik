@@ -469,7 +469,7 @@ export function parseFileBackedDetachedStartPid(
     );
   }
   const rawPid = res.stdout.trim();
-  if (!/^\d+$/.test(rawPid)) {
+  if (!/^[0-9]+$/.test(rawPid)) {
     throw new ProviderAdapterError(
       providerId,
       "infra",
@@ -566,8 +566,8 @@ export function parseFileBackedDetachedPollOutput(
   if (!outLine) throw fail("missing OUT line");
   if (!errLine) throw fail("missing ERR line");
 
-  const outMatch = /^OUT\s+(\d+)\s*(.*)$/.exec(outLine);
-  const errMatch = /^ERR\s+(\d+)\s*(.*)$/.exec(errLine);
+  const outMatch = /^OUT\s+([0-9]+)\s*(.*)$/.exec(outLine);
+  const errMatch = /^ERR\s+([0-9]+)\s*(.*)$/.exec(errLine);
   if (!outMatch) throw fail(`non-numeric OUT line: ${outLine}`);
   if (!errMatch) throw fail(`non-numeric ERR line: ${errLine}`);
 
