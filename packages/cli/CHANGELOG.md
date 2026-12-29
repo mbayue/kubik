@@ -4,7 +4,7 @@ All notable changes to `@kubik-dev/cli` (`kubik`) are documented in this file.
 
 ## Unreleased
 
-- **Standalone shutdown:** The CLI shares the SDK's 30-second deadline for teardown and pending Archil and Daytona recovery. It warns on stderr in human mode when `unconfirmedCleanups` is positive. Redacted SDK diagnostics also use stderr, keeping `--json` stdout parseable. The executable flushes both streams before exiting when teardown leaves outstanding work.
+- **Standalone shutdown:** The CLI shares the SDK's 30-second deadline for teardown and pending Archil and Daytona recovery. When failed-create recovery or a late-create delete is still pending after `closeAll()`, Standalone mode prints one waiting line to stderr (`kubik: waiting for N sandbox cleanup(s) (Ctrl-C to skip)`) and waits up to 120 seconds via `client.waitForPendingCleanups()`, stopping as soon as everything settles. Pressing Ctrl-C (`SIGINT`) during that wait skips straight to the final warning and exits cleanly. Any still-unconfirmed leftovers are named on stderr by Provider and redacted sandbox name or id, pointing to the Provider dashboard. Under `--json`, stdout stays strictly the JSON result while the waiting line, warnings, and redacted SDK diagnostics go to stderr. The executable flushes both streams before exiting when shutdown leaves work outstanding.
 - **Failed creates:** Recovery reports are capped at 60 seconds. Late Archil creates are still deleted in the background, and Archil deletes run one at a time. Daytona recovery deletes only exact `kubik-create` label matches from lookup results.
 
 ### Added
