@@ -5,6 +5,7 @@ import {
   type FailureClass,
   type ProviderId,
   type SandboxHandle,
+  type TrackPendingCleanup,
 } from "../providers/adapter.js";
 import { raceCreateWithDeadline } from "../providers/deadline.js";
 import { createStreamRedactor } from "../providers/streamRedactor.js";
@@ -322,6 +323,8 @@ export function createStandaloneRunsOperations(
   ): Promise<void> {
     const pendingTimeoutKills: Array<Promise<void>> = [];
     const runSecrets = collectStandaloneSecrets(state.credentials, state.env);
+    const trackPendingCleanup: TrackPendingCleanup = (cleanup) =>
+      state.pendingCleanups.track(cleanup, runSecrets);
 
     try {
       for (let idx = 0; idx < candidates.length; idx++) {
@@ -407,9 +410,7 @@ export function createStandaloneRunsOperations(
               ...(requestedSizeEntry ? { size: requestedSizeEntry } : {}),
               faultMode: fault.faultMode,
               faultSlowBootMs: fault.faultSlowBootMs,
-              trackPendingCleanup: (
-                cleanup: Parameters<typeof state.pendingCleanups.track>[0],
-              ) => state.pendingCleanups.track(cleanup),
+              trackPendingCleanup,
             },
             quickFallbackMs: hasMoreCandidates ? quickFallbackMs : null,
             timeoutLabel: "Boot",

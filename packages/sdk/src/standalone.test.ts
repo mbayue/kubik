@@ -4244,7 +4244,11 @@ describe("standalone pending-cleanup tracking", () => {
       ARCHIL_API_KEY: opts.secret ?? "key-archiltest0123456789abcdef0123456789", // secret-scan:allow
       ARCHIL_REGION: "aws-us-east-1",
     };
-    const adapter = createArchilAdapter(() => archilClient, env);
+    const adapter = createArchilAdapter(
+      () => archilClient,
+      env,
+      async () => new Response(null, { status: 404 }),
+    );
     const client = createStandaloneClient({
       adapters: { archil: adapter },
       env,
@@ -4352,13 +4356,94 @@ describe("standalone pending-cleanup tracking", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("counts an incomplete Archil recovery and logs only redacted report text", async () => {
+  it("bounds a hanging Session close and pending cleanup with the same deadline", async () => {
     vi.useFakeTimers();
-    const secret = "key-redacttest0123456789abcdef0123456789"; // secret-scan:allow
+    let createdFirst = false;
+    const teardown = vi.fn(() => new Promise<void>(() => {}));
+    const harness = makeArchilPendingClient({
+      onLateCreate: (name, resolve) => {
+        if (createdFirst) return;
+        createdFirst = true;
+        resolve(makeFakeArchilSandbox(name, teardown));
+      },
+    });
+    const ready = await harness.client.sessions.create({ provider: "archil" });
+    const pending = harness.client.sessions.create({ provider: "archil" });
+    const rejection = expect(pending).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(0);
+
+    let result: Awaited<ReturnType<typeof harness.client.closeAll>> | undefined;
+    const close = harness.client.closeAll();
+    const concurrent = harness.client.closeAll();
+    void close.then((value) => {
+      result = value;
+    });
+    await rejection;
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(result).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(result).toMatchObject({
+      closedSessions: 0,
+      errors: [
+        {
+          kind: "session",
+          id: ready.id,
+          message: expect.stringMatching(/timed out/i),
+        },
+      ],
+      unconfirmedCleanups: 1,
+    });
+    expect(concurrent).toBe(close);
+    expect(teardown).toHaveBeenCalledOnce();
+  });
+
+  it("counts recovery registered during Session teardown in the final snapshot", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    let releaseClose!: () => void;
+    let created = false;
+    const harness = makeArchilPendingClient({
+      onLateCreate: (name, resolve, reject) => {
+        if (created) {
+          reject(new Error("create failed during teardown"));
+          return;
+        }
+        created = true;
+        resolve(
+          makeFakeArchilSandbox(
+            name,
+            () =>
+              new Promise<void>((done) => {
+                releaseClose = done;
+              }),
+          ),
+        );
+      },
+      onList: async () => {
+        throw new Error("lookup failed");
+      },
+    });
+    await harness.client.sessions.create({ provider: "archil" });
+    const close = harness.client.closeAll();
+    await vi.advanceTimersByTimeAsync(0);
+
+    await expect(
+      harness.client.sessions.create({ provider: "archil" }),
+    ).rejects.toThrow("create failed during teardown");
+    releaseClose();
+    await expect(close).resolves.toMatchObject({
+      closedSessions: 1,
+      errors: [],
+      unconfirmedCleanups: 1,
+    });
+  });
+
+  it("counts an incomplete Archil recovery and redacts a Session-only BYOK value", async () => {
+    vi.useFakeTimers();
+    const secret = "synthetic-session-only-marker";
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     let rejectCreate!: (err: Error) => void;
     const harness = makeArchilPendingClient({
-      secret,
       onLateCreate: (_name, _resolve, reject) => {
         rejectCreate = reject;
       },
@@ -4369,6 +4454,11 @@ describe("standalone pending-cleanup tracking", () => {
 
     const createPromise = harness.client.sessions.create({
       provider: "archil",
+      byok: {
+        archilApiKey: "archil-test-key",
+        archilRegion: "aws-us-east-1",
+        daytonaApiKey: secret,
+      },
     });
     await vi.advanceTimersByTimeAsync(0);
 
@@ -4406,8 +4496,7 @@ describe("standalone pending-cleanup tracking", () => {
       await using scoped = harnessA.client;
       const createPromise = scoped.sessions.create({ provider: "archil" });
       await vi.advanceTimersByTimeAsync(0);
-      // Force abort before leaving scope by calling closeAll on a sibling is not involved;
-      // trigger abort directly by disposing via exiting the scope after attaching catch.
+      // Observe the rejection from disposal cancelling the in-flight create.
       void createPromise.catch(() => {});
     })().then(() => {
       disposed = true;

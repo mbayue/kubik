@@ -199,7 +199,7 @@ export function createRemoteKubikClient(
     const sessionEntries = [...ownedSessions.entries()];
     const runIds = [...inFlightRuns];
 
-    return await runTeardownTasks([
+    const teardown = await runTeardownTasks([
       ...sessionEntries.map(([sessionId, byok]) => ({
         kind: "session" as const,
         id: sessionId,
@@ -242,6 +242,7 @@ export function createRemoteKubikClient(
         },
       })),
     ]);
+    return { ...teardown, unconfirmedCleanups: 0 };
   }
 
   return {

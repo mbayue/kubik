@@ -152,7 +152,6 @@ import type {
 import { createStandaloneRunsOperations } from "./runs.js";
 import { createStandaloneSessionsNamespace } from "./sessions.js";
 import {
-  collectStandaloneSecrets,
   createStandaloneState,
   isTerminalRunStatus,
   isTerminalSessionStatus,
@@ -386,56 +385,64 @@ export function createStandaloneClient(
   );
   const sessions = createStandaloneSessionsNamespace(state, resolvedPollConfig);
 
-  async function closeAll(opts?: {
-    signal?: AbortSignal;
-  }): Promise<CloseAllResult> {
-    const cleanupDeadline = performance.now() + DEFAULT_PENDING_CLEANUP_WAIT_MS;
-    for (const controller of state.bootAbortControllers) {
-      controller.abort();
+  let inFlightCloseAll: Promise<CloseAllResult> | undefined;
+
+  function closeAll(opts?: { signal?: AbortSignal }): Promise<CloseAllResult> {
+    inFlightCloseAll ??= Promise.resolve()
+      .then(() => shutdown(opts?.signal))
+      .finally(() => {
+        inFlightCloseAll = undefined;
+      });
+    return inFlightCloseAll;
+  }
+
+  async function shutdown(callerSignal?: AbortSignal): Promise<CloseAllResult> {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const onAbort = () => controller.abort(new Error("Shutdown aborted"));
+    if (callerSignal?.aborted) onAbort();
+    else callerSignal?.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(
+      () => controller.abort(new Error("Shutdown timed out")),
+      DEFAULT_PENDING_CLEANUP_WAIT_MS,
+    );
+
+    try {
+      for (const boot of state.bootAbortControllers) boot.abort();
+      const runTasks = [...state.runs.entries()]
+        .filter(
+          ([, stored]) =>
+            !isTerminalRunStatus(stored.run.status) ||
+            stored.inFlightKill !== null,
+        )
+        .map(([runId]) => ({
+          kind: "run" as const,
+          id: runId,
+          run: () => runs.kill(runId, { signal }),
+        }));
+
+      const sessionTasks = [...state.sessions.entries()]
+        .filter(
+          ([, stored]) =>
+            !isTerminalSessionStatus(stored.info.status) ||
+            stored.inFlightClose !== null,
+        )
+        .map(([sessionId]) => ({
+          kind: "session" as const,
+          id: sessionId,
+          run: () => sessions.close(sessionId, { signal }),
+        }));
+
+      const [teardown] = await Promise.all([
+        runTeardownTasks([...runTasks, ...sessionTasks], signal),
+        state.pendingCleanups.wait(signal),
+      ]);
+      const pending = await state.pendingCleanups.drain({ timeoutMs: 0 });
+      return { ...teardown, unconfirmedCleanups: pending.unconfirmed };
+    } finally {
+      clearTimeout(timer);
+      callerSignal?.removeEventListener("abort", onAbort);
     }
-    // Start the cleanup drain alongside run and Session teardown so the
-    // pending-cleanup wait stays within its deadline even when teardown hangs.
-    const pendingCleanupDrain = state.pendingCleanups.drain({
-      timeoutMs: Math.max(0, cleanupDeadline - performance.now()),
-      signal: opts?.signal,
-      extraSecrets: collectStandaloneSecrets(state.credentials, state.env),
-    });
-
-    const runTasks = [...state.runs.entries()]
-      .filter(
-        ([, stored]) =>
-          !isTerminalRunStatus(stored.run.status) ||
-          stored.inFlightKill !== null,
-      )
-      .map(([runId]) => ({
-        kind: "run" as const,
-        id: runId,
-        run: () => runs.kill(runId, opts),
-      }));
-
-    const sessionTasks = [...state.sessions.entries()]
-      .filter(
-        ([, stored]) =>
-          !isTerminalSessionStatus(stored.info.status) ||
-          stored.inFlightClose !== null,
-      )
-      .map(([sessionId]) => ({
-        kind: "session" as const,
-        id: sessionId,
-        run: () => sessions.close(sessionId, opts),
-      }));
-
-    const teardown = await runTeardownTasks([...runTasks, ...sessionTasks]);
-    const pending = await pendingCleanupDrain;
-    for (const report of pending.reports) {
-      console.warn(
-        `[kubik] Unconfirmed failed-create cleanup: ${JSON.stringify(report)}`,
-      );
-    }
-    return {
-      ...teardown,
-      unconfirmedCleanups: pending.unconfirmed,
-    };
   }
 
   return {
