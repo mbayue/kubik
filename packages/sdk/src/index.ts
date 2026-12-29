@@ -215,3 +215,8 @@ export function createKubikClient(
   }
   return createStandaloneClient(options);
 }
+
+export type {
+  ReconcileReport,
+  TrackPendingCleanup,
+} from "./providers/adapter.js";

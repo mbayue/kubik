@@ -125,11 +125,82 @@ describe("reconcileFailedCreate", () => {
     ]);
     await expect(recovery).resolves.toEqual({
       status: "settled",
-      found: 3,
+      found: 2,
       deleted: 2,
       foreign: 2,
       lookupAttempts: 2,
       failures: [{ phase: "delete", target: "owned", error }],
+    });
+  });
+
+  it("keeps a failed delete unconfirmed when later lookups are empty", async () => {
+    const error = new Error("delete failed");
+    const provider = scriptedProvider(
+      [() => [owned], () => []],
+      [() => Promise.reject(error)],
+    );
+    const recovery = reconcileFailedCreate({
+      ...provider.options,
+      retry: { attempts: 2 },
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(recovery).resolves.toMatchObject({
+      status: "incomplete",
+      found: 1,
+      deleted: 0,
+      failures: [{ phase: "delete", target: "owned", error }],
+    });
+  });
+
+  it("closes an abandoned iterator without waiting for its return", async () => {
+    const close = vi.fn(() => deferred<IteratorResult<Resource>>().promise);
+    const provider = scriptedProvider([
+      () => ({
+        [Symbol.asyncIterator]: () => ({
+          next: () => deferred<IteratorResult<Resource>>().promise,
+          return: close,
+        }),
+      }),
+    ]);
+    const recovery = reconcileFailedCreate({
+      ...provider.options,
+      budgetMs: 10,
+    });
+    await vi.advanceTimersByTimeAsync(10);
+    await expect(recovery).resolves.toMatchObject({ reason: "budget" });
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("counts a fulfilled delete even when its result is processed after the deadline", async () => {
+    const provider = scriptedProvider([]);
+    const recovery = reconcileFailedCreate({
+      ...provider.options,
+      lateCreate: Promise.resolve({ kind: "owned", resource: owned }),
+      budgetMs: 10,
+      remove: async () => {
+        vi.spyOn(performance, "now").mockReturnValueOnce(Infinity);
+      },
+    });
+    await expect(recovery).resolves.toMatchObject({ deleted: 1, failures: [] });
+  });
+
+  it("reports an abort during ownership inspection as a late handle delete failure", async () => {
+    const controller = new AbortController();
+    const provider = scriptedProvider([]);
+    await expect(
+      reconcileFailedCreate({
+        ...provider.options,
+        signal: controller.signal,
+        lateCreate: Promise.resolve({ kind: "owned", resource: owned }),
+        owns: () => {
+          controller.abort();
+          return true;
+        },
+      }),
+    ).resolves.toMatchObject({
+      status: "incomplete",
+      lookupAttempts: 0,
+      failures: [{ phase: "delete" }],
     });
   });
 
@@ -166,7 +237,16 @@ describe("reconcileFailedCreate", () => {
         reason: "budget",
         lookupAttempts: 1,
         deleted: 0,
-        failures: [{ phase: stage === "delete" ? "delete" : "lookup" }],
+        failures: [
+          {
+            phase:
+              stage === "delete"
+                ? "delete"
+                : stage === "wait"
+                  ? "late"
+                  : "lookup",
+          },
+        ],
       });
       expect(
         provider.signals.every(
@@ -378,6 +458,35 @@ describe("createPendingCleanupTracker", () => {
     failures: [],
   };
 
+  it("logs settled cleanup details only when SDK debug output is enabled", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const tracker = createPendingCleanupTracker();
+    try {
+      vi.stubEnv("NODE_DEBUG", "");
+      tracker.track(Promise.resolve(settledReport));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warn).not.toHaveBeenCalled();
+
+      vi.stubEnv("NODE_DEBUG", "kubik");
+      const secret = "synthetic-debug-marker";
+      tracker.track(
+        Promise.resolve({
+          ...settledReport,
+          failures: [{ phase: "lookup", error: new Error(secret) }],
+        }),
+        [secret],
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warn).toHaveBeenCalledOnce();
+      expect(warn.mock.calls[0][0]).toContain('"status":"settled"');
+      expect(warn.mock.calls[0][0]).toContain("[REDACTED]");
+      expect(warn.mock.calls[0][0]).not.toContain(secret);
+    } finally {
+      vi.unstubAllEnvs();
+      warn.mockRestore();
+    }
+  });
+
   it("awaits settled cleanups and counts none as unconfirmed", async () => {
     const tracker = createPendingCleanupTracker();
     const cleanup = deferred<ReconcileReport>();
@@ -443,13 +552,13 @@ describe("createPendingCleanupTracker", () => {
           },
         ],
       }),
+      [secret],
     );
-    tracker.track(Promise.reject(new Error(`boom ${secret}`)));
+    tracker.track(Promise.reject(new Error(`boom ${secret}`)), [secret]);
     await vi.advanceTimersByTimeAsync(0);
 
     const drained = await tracker.drain({
       timeoutMs: 1_000,
-      extraSecrets: [secret],
     });
     expect(drained.unconfirmed).toBe(2);
     expect(drained.reports).toHaveLength(2);

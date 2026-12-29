@@ -1,3 +1,4 @@
+import type { TrackPendingCleanup } from "./adapter.js";
 import { redactDeep } from "../redaction.js";
 
 type Source<R> = Iterable<R> | AsyncIterable<R>;
@@ -47,6 +48,8 @@ export async function reconcileFailedCreate<R>(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let waitTimer: ReturnType<typeof setTimeout> | undefined;
   const failures: ReconcileFailure[] = [];
+  const seen = new Set<string | symbol>();
+  const undeleted = new Set<string | symbol>();
   const report: ReconcileReport = {
     status: "settled",
     found: 0,
@@ -80,10 +83,13 @@ export async function reconcileFailedCreate<R>(
     if (stopped) throw stopped.error;
   }
 
-  async function bounded<T>(invoke: () => T | Promise<T>): Promise<T> {
+  async function bounded<T>(
+    invoke: () => T | Promise<T>,
+    acceptFulfilledDelete = false,
+  ): Promise<T> {
     let cancel!: () => void;
     try {
-      return await new Promise<T>((resolve, reject) => {
+      const result = await new Promise<T>((resolve, reject) => {
         cancel = () => {
           if (stopped) reject(stopped.error);
         };
@@ -92,9 +98,13 @@ export async function reconcileFailedCreate<R>(
         // Keep observing the operation if abort wins.
         void Promise.resolve(invoke()).then(resolve, reject);
       });
+      if (!acceptFulfilledDelete) checkStopped();
+      return result;
+    } catch (error) {
+      checkStopped();
+      throw error;
     } finally {
       signal.removeEventListener("abort", cancel);
-      checkStopped();
     }
   }
 
@@ -106,31 +116,40 @@ export async function reconcileFailedCreate<R>(
     };
   }
 
-  async function deleteOwned(resource: R): Promise<void> {
-    checkStopped();
-    let owned = false;
-    try {
-      owned = options.owns(resource) === true;
-    } catch {
-      // An ownership check must succeed before a delete can start.
-    }
-    if (!owned) {
-      report.foreign += 1;
-      return;
-    }
-    report.found += 1;
+  async function deleteOwned(resource: R): Promise<boolean> {
     let target: string | undefined;
-    checkStopped();
     try {
-      target = options.describe(resource);
-    } catch (error) {
-      failures.push({ phase: "delete", error });
-    }
-    try {
-      await bounded(() => options.remove(resource, signal));
-      report.deleted += 1;
+      checkStopped();
+      let owned = false;
+      try {
+        owned = options.owns(resource) === true;
+      } catch {
+        // An ownership check must succeed before a delete can start.
+      }
+      if (!owned) {
+        report.foreign += 1;
+        return false;
+      }
+      try {
+        target = options.describe(resource);
+      } catch (error) {
+        failures.push({ phase: "delete", error });
+      }
+      const key = target ?? Symbol();
+      if (!seen.has(key)) {
+        seen.add(key);
+        undeleted.add(key);
+        report.found += 1;
+      }
+      if (undeleted.has(key)) {
+        await bounded(() => options.remove(resource, signal), true);
+        undeleted.delete(key);
+        report.deleted += 1;
+      }
+      return true;
     } catch (error) {
       failures.push({ phase: "delete", target, error });
+      return true;
     }
   }
 
@@ -152,16 +171,13 @@ export async function reconcileFailedCreate<R>(
       if (late?.kind === "not-owned") return report;
       if (late?.kind === "owned") {
         await deleteOwned(late.resource);
-        return stopped || report.found !== report.deleted
-          ? incomplete()
-          : report;
+        return stopped || undeleted.size > 0 ? incomplete() : report;
       }
     }
 
     const attempts = retry?.attempts ?? 1;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
-      const foundBefore = report.found;
-      const deletedBefore = report.deleted;
+      let foundOwned = false;
       let listed = false;
       try {
         const source = await bounded(() => {
@@ -172,36 +188,57 @@ export async function reconcileFailedCreate<R>(
         const iterator =
           (source as Partial<AsyncIterable<R>>)[Symbol.asyncIterator]?.() ??
           (source as Iterable<R>)[Symbol.iterator]();
-        for (;;) {
-          const next = await bounded(() => iterator.next());
-          if (next.done) break;
-          await deleteOwned(next.value);
-          if (stopped) return incomplete();
+        let done = false;
+        try {
+          while (!done) {
+            const next = await bounded(() => iterator.next());
+            if (next.done) {
+              done = true;
+            } else {
+              if (await deleteOwned(next.value)) foundOwned = true;
+              if (stopped) return incomplete();
+            }
+          }
+        } finally {
+          if (!done) {
+            try {
+              void Promise.resolve(iterator.return?.()).catch(() => {});
+            } catch {
+              // Closing an abandoned iterator is best effort.
+            }
+          }
         }
         listed = true;
       } catch (error) {
         failures.push({ phase: "lookup", error });
       }
       if (stopped) return incomplete();
-      const found = report.found - foundBefore;
-      const allDeleted = report.deleted - deletedBefore === found;
-      if (listed && allDeleted && (found > 0 || attempt + 1 >= attempts)) {
+      if (
+        listed &&
+        undeleted.size === 0 &&
+        (foundOwned || attempt + 1 >= attempts)
+      ) {
         return report;
       }
       if (attempt + 1 >= attempts) return incomplete();
       const delay = retry?.delaysMs?.[attempt] ?? 0;
-      await bounded(() =>
-        options.wait
-          ? options.wait(delay)
-          : new Promise<void>((resolve) => {
-              waitTimer = setTimeout(resolve, delay);
-            }),
-      );
+      try {
+        await bounded(() =>
+          options.wait
+            ? options.wait(delay)
+            : new Promise<void>((resolve) => {
+                waitTimer = setTimeout(resolve, delay);
+              }),
+        );
+      } catch (error) {
+        // Both late-create and retry waits use the existing wait-related phase.
+        failures.push({ phase: "late", error });
+        return incomplete();
+      }
     }
     return report;
   } catch (error) {
-    if (!stopped || report.lookupAttempts > 0)
-      failures.push({ phase: "lookup", error });
+    failures.push({ phase: lateCreate ? "late" : "lookup", error });
     return incomplete();
   } finally {
     clearTimeout(timer);
@@ -233,11 +270,14 @@ export interface PendingCleanupDrainResult {
 }
 
 export interface PendingCleanupTracker {
-  track(cleanup: Promise<ReconcileReport>): void;
+  track(
+    cleanup: Promise<ReconcileReport>,
+    extraSecrets?: readonly string[],
+  ): void;
+  wait(signal: AbortSignal): Promise<void>;
   drain(opts?: {
     timeoutMs?: number;
     signal?: AbortSignal;
-    extraSecrets?: readonly string[];
   }): Promise<PendingCleanupDrainResult>;
 }
 
@@ -267,16 +307,48 @@ export function redactReconcileReport(
   );
 }
 
+/** Sends each redacted report to stderr. Enable settled reports with NODE_DEBUG=kubik. */
+function logCleanupReport(report: RedactedReconcileReport): void {
+  const debug =
+    typeof process !== "undefined" &&
+    process.env?.NODE_DEBUG?.split(/[\s,]+/).some(
+      (category) => category.toLowerCase() === "kubik" || category === "*",
+    );
+  if (report.status === "incomplete" || debug) {
+    console.warn(`[kubik] Failed-create cleanup: ${JSON.stringify(report)}`);
+  }
+}
+
+/** Uses the caller's report sink when present, with a redacted stderr fallback. */
+export function observeCleanupReport(
+  cleanup: Promise<ReconcileReport>,
+  track: TrackPendingCleanup | undefined,
+  extraSecrets?: readonly string[],
+): void {
+  const redacted = cleanup.then((report) =>
+    redactReconcileReport(report, extraSecrets),
+  );
+  if (track) {
+    try {
+      track(redacted);
+      return;
+    } catch {
+      // A reporting hook must not replace the create error or interrupt cleanup.
+    }
+  }
+  void redacted.then(logCleanupReport).catch(() => {});
+}
+
 /** Per-client tracker for background failed-create reconciliations. */
 export function createPendingCleanupTracker(opts?: {
   waitMs?: number;
 }): PendingCleanupTracker {
   const defaultWaitMs = opts?.waitMs ?? DEFAULT_PENDING_CLEANUP_WAIT_MS;
   const pending = new Set<Promise<void>>();
-  const incomplete: ReconcileReport[] = [];
+  const incomplete: RedactedReconcileReport[] = [];
   let droppedIncomplete = 0;
 
-  function recordIncomplete(report: ReconcileReport): void {
+  function recordIncomplete(report: RedactedReconcileReport): void {
     if (incomplete.length < MAX_STORED_INCOMPLETE_REPORTS) {
       incomplete.push(report);
     } else {
@@ -284,58 +356,68 @@ export function createPendingCleanupTracker(opts?: {
     }
   }
 
-  function track(cleanup: Promise<ReconcileReport>): void {
+  function track(
+    cleanup: Promise<ReconcileReport>,
+    extraSecrets?: readonly string[],
+  ): void {
+    const record = (report: ReconcileReport) => {
+      const redacted = redactReconcileReport(report, extraSecrets);
+      if (redacted.status === "incomplete") recordIncomplete(redacted);
+      logCleanupReport(redacted);
+    };
+
     const tracked = Promise.resolve(cleanup)
-      .then(
-        (report) => {
-          if (report.status !== "settled") {
-            recordIncomplete(report);
-          }
-        },
-        (error: unknown) => {
-          recordIncomplete({
-            status: "incomplete",
-            reason: "failed",
-            found: 0,
-            deleted: 0,
-            foreign: 0,
-            lookupAttempts: 0,
-            failures: [{ phase: "lookup", error }],
-          });
-        },
-      )
+      .then(record, (error: unknown) => {
+        record({
+          status: "incomplete",
+          reason: "failed",
+          found: 0,
+          deleted: 0,
+          foreign: 0,
+          lookupAttempts: 0,
+          failures: [{ phase: "lookup", error }],
+        });
+      })
+      .catch(() => {})
       .finally(() => {
         pending.delete(tracked);
       });
     pending.add(tracked);
   }
 
+  async function wait(signal: AbortSignal): Promise<void> {
+    if (signal.aborted || pending.size === 0) return;
+    let onAbort!: () => void;
+    const stopped = new Promise<void>((resolve) => {
+      onAbort = resolve;
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+    try {
+      while (!signal.aborted && pending.size > 0) {
+        await Promise.race([Promise.allSettled(pending), stopped]);
+      }
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+
   async function drain(drainOpts?: {
     timeoutMs?: number;
     signal?: AbortSignal;
-    extraSecrets?: readonly string[];
   }): Promise<PendingCleanupDrainResult> {
-    const inFlight = [...pending];
     const timeoutMs = drainOpts?.timeoutMs ?? defaultWaitMs;
     const signal = drainOpts?.signal;
 
-    if (inFlight.length > 0 && timeoutMs > 0 && !signal?.aborted) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      let onAbort: (() => void) | undefined;
+    if (pending.size > 0 && timeoutMs > 0 && !signal?.aborted) {
+      const controller = new AbortController();
+      const onAbort = () => controller.abort();
+      const timer = setTimeout(onAbort, Math.min(2_147_483_647, timeoutMs));
+      signal?.addEventListener("abort", onAbort, { once: true });
       try {
-        await Promise.race([
-          Promise.allSettled(inFlight),
-          new Promise<void>((resolve) => {
-            timer = setTimeout(resolve, Math.min(2_147_483_647, timeoutMs));
-            if (signal) {
-              onAbort = resolve;
-              signal.addEventListener("abort", onAbort, { once: true });
-            }
-          }),
-        ]);
+        await wait(controller.signal);
       } finally {
         clearTimeout(timer);
-        if (onAbort) signal?.removeEventListener("abort", onAbort);
+        signal?.removeEventListener("abort", onAbort);
       }
     }
 
@@ -345,11 +427,9 @@ export function createPendingCleanupTracker(opts?: {
 
     return {
       unconfirmed: pending.size + drainedReports.length + drainedDropped,
-      reports: drainedReports.map((report) =>
-        redactReconcileReport(report, drainOpts?.extraSecrets),
-      ),
+      reports: drainedReports,
     };
   }
 
-  return { track, drain };
+  return { track, wait, drain };
 }
