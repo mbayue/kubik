@@ -99,6 +99,12 @@ Archil needs `archilApiKey` and `archilRegion` together (or `ARCHIL_API_KEY` and
 
 boat.dev uses its REST API with no optional package. Standalone credentials are `boatApiKey` or `BOAT_API_KEY`; hosted requests supply `X-Kubik-Boat-Key`. Kubik `small` and `medium` use a 2 vCPU / 4 GB machine at $0.018/hr. `large` and an omitted size use a 4 vCPU / 8 GB machine at $0.036/hr. Sessions support detached commands, file transfers, archives, and native TTL extension. Custom Images, Preview URLs, and `xlarge` are unavailable. Sandboxes are created without account environment inheritance or snapshots and deleted at teardown.
 
+### Smol Machines
+
+Pin a Run to `smolmachines` or add it to your Routing Policy chain. Standalone clients use `smolmachinesApiKey` or `SMOL_CLOUD_TOKEN`. For hosted Console Runs, enter your own key in the key drawer. The Provider supports all four Sandbox Sizes, defaults to `small`, and reports settled cost after deleting the machine. The adapter uses the REST API with no optional package. Sessions are unsupported.
+
+The adapter pins `docker.io/library/node:22-bookworm-slim` to the OCI manifest digest. To resolve the pin, request an anonymous Docker Hub pull token for `repository:library/node:pull`, then send a HEAD request to `registry-1.docker.io/v2/library/node/manifests/22-bookworm-slim` accepting OCI indexes and Docker manifest lists. Use the returned `Docker-Content-Digest` header.
+
 ### Local Docker
 
 Use a running Docker Engine for trusted workloads. Each sandbox is a container sharing the Engine host kernel, without VM isolation. Docker has no extra npm dependency and needs no cloud keys.
