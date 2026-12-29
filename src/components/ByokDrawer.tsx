@@ -1,3 +1,4 @@
+import { focusOnFinePointer } from "@/lib/keyboard";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ARCHIL_SANDBOX_REGIONS } from "@kubik-dev/sdk/byok";
 import { ShieldCheckIcon, XIcon } from "lucide-react";
@@ -350,7 +351,8 @@ function ByokDrawerPanel({
 
           <button
             type="button"
-            className="core-btn-secondary min-h-11 px-3 sm:min-h-10"
+            className="core-btn-secondary"
+            data-size="sm"
             aria-label="Close Provider keys (BYOK) drawer"
             onClick={() => requestClose("button")}
           >
@@ -374,7 +376,7 @@ function ByokDrawerPanel({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                autoFocus
+                ref={focusOnFinePointer}
                 className="core-chip-btn min-h-11 sm:min-h-10"
                 onClick={keepEditing}
               >
@@ -923,7 +925,7 @@ function ByokDrawerPanel({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  autoFocus
+                  ref={focusOnFinePointer}
                   className="core-chip-btn min-h-11 sm:min-h-10"
                   onClick={() => clearConfirm.cancel()}
                 >

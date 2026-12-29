@@ -179,7 +179,8 @@ export function RoutingPolicyBar({
         <div
           role="group"
           aria-label="Routing policy"
-          className="core-segment flex [&>button]:flex-1 [&>button]:px-2"
+          className="core-segment"
+          data-fill
         >
           {STRATEGY_OPTIONS.map((option) => (
             <button
@@ -212,7 +213,7 @@ export function RoutingPolicyBar({
                     {index < policy.chain.length - 1 && (
                       <span
                         aria-hidden="true"
-                        className="absolute top-1/2 left-[13px] h-full w-0.5 chain-link"
+                        className="absolute top-1/2 left-[13px] h-full w-0.5 bg-[var(--core-line)]"
                       />
                     )}
                     <span className="relative inline-flex">
@@ -287,7 +288,7 @@ export function RoutingPolicyBar({
                 />
                 <button
                   type="submit"
-                  className="core-chip-btn min-h-11 px-3.5 sm:min-h-9"
+                  className="core-chip-btn"
                   disabled={saving || !isFallbackEdited}
                   aria-describedby={fallbackHint ? applyHintId : undefined}
                 >

@@ -549,6 +549,9 @@ html:not(.dark) .hour-dusk {
   inset: 100% 0 auto;
   display: grid;
   width: 100%;
+  max-height: calc(100dvh - 68px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 4px 20px 24px;
   background: var(--core-paper);
   box-shadow: 0 1.5px 0 var(--core-fg);
@@ -1111,6 +1114,12 @@ html:not(.dark) .hour-dusk {
   background: var(--signal);
 }
 
+.core-btn-secondary[data-tone="attention"]:hover:not(:disabled) {
+  color: var(--flag-ink);
+  border-color: var(--flag-fill);
+  background: var(--flag-fill);
+}
+
 /* Destructive actions. Hover and an armed two-step confirm (`data-state="armed"`) fill with the error color. */
 .core-btn-secondary[data-tone="danger"] {
   color: var(--status-err);
@@ -1146,6 +1155,15 @@ html:not(.dark) .hour-dusk {
   cursor: pointer;
   white-space: nowrap;
   transition: color 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.core-segment[data-fill] {
+  display: flex;
+}
+
+.core-segment[data-fill] button {
+  flex: 1;
+  padding-inline: 8px;
 }
 
 .core-segment button::after {
@@ -1204,6 +1222,14 @@ html:not(.dark) .hour-dusk {
     [aria-checked="true"]
   ) {
   background: var(--core-selected);
+}
+
+.core-chip-btn[data-leading-icon] {
+  padding-inline-start: 8px;
+}
+
+.core-chip-btn[data-surface="paper"] {
+  background: var(--core-paper);
 }
 
 .core-chip-btn[data-size="sm"] {

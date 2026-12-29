@@ -100,7 +100,8 @@ function FaultModeGroup({
             }}
             type="button"
             role="radio"
-            className="core-chip-btn bg-[var(--core-paper)] whitespace-nowrap"
+            className="core-chip-btn whitespace-nowrap"
+            data-surface="paper"
             data-size="sm"
             data-tone={option.mode === "none" ? undefined : "danger"}
             aria-checked={active}

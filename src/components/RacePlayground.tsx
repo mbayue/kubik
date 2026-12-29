@@ -508,7 +508,8 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                   <button
                     key={provider._id}
                     type="button"
-                    className="core-chip-btn pl-2"
+                    className="core-chip-btn"
+                    data-leading-icon
                     aria-pressed={isSelected}
                     aria-label={
                       disabledReason !== null
@@ -811,10 +812,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                         void handlePromotePolicy(detail.race._id, "fastest");
                       }}
                     >
-                      <TrophyIcon
-                        className="h-4 w-4 text-[var(--core-accent)]"
-                        aria-hidden="true"
-                      />
+                      <TrophyIcon className="h-4 w-4" aria-hidden="true" />
                       <span>
                         {promotingStrategy === "fastest"
                           ? "Promoting…"
@@ -830,10 +828,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                         void handlePromotePolicy(detail.race._id, "cheapest");
                       }}
                     >
-                      <CoinsIcon
-                        className="h-4 w-4 text-[var(--core-accent)]"
-                        aria-hidden="true"
-                      />
+                      <CoinsIcon className="h-4 w-4" aria-hidden="true" />
                       <span>
                         {promotingStrategy === "cheapest"
                           ? "Promoting…"

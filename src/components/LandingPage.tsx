@@ -947,7 +947,10 @@ const result = await kubik.run({
               <div className="flex min-w-0 flex-col gap-4">
                 <p className="flex min-w-0 flex-wrap gap-x-3 text-[15px]">
                   <span className="font-semibold">Latest race</span>
-                  <code className="min-w-0 truncate font-mono text-[14px] text-[var(--core-mute)]">
+                  <code
+                    translate="no"
+                    className="min-w-0 truncate font-mono text-[14px] text-[var(--core-mute)]"
+                  >
                     $ {latestRaceDetail.race.command}
                   </code>
                 </p>
@@ -995,6 +998,7 @@ const result = await kubik.run({
                   <span
                     className="core-docs-method"
                     data-method={endpoint.method}
+                    translate="no"
                   >
                     {endpoint.method}
                   </span>
@@ -1044,7 +1048,10 @@ const result = await kubik.run({
               </div>
             )}
 
-            <pre className="overflow-x-auto overscroll-x-contain p-4 font-mono text-[13px] leading-relaxed">
+            <pre
+              translate="no"
+              className="overflow-x-auto overscroll-x-contain p-4 font-mono text-[13px] leading-relaxed"
+            >
               <code>{sdkSnippet}</code>
             </pre>
           </div>

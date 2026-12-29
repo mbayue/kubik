@@ -160,7 +160,7 @@ export function LandingRunOptionsPanel({
             onPrefetchByok?.();
           }}
           onClick={onOpenByok}
-          className="inline-flex min-h-11 items-center gap-1 text-[14px] font-semibold text-[var(--core-fg)] underline underline-offset-4 transition-colors hover:text-[var(--core-fg)] sm:min-h-9"
+          className="inline-flex min-h-11 items-center gap-1 text-[14px] font-semibold text-[var(--core-fg)] underline underline-offset-4 transition-colors hover:text-[var(--status-err)] sm:min-h-9"
         >
           <KeyRoundIcon className="h-3.5 w-3.5" aria-hidden="true" />
           <span>
