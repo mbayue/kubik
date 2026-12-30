@@ -1395,17 +1395,13 @@ export function buildOpenApi(): Json {
       schema: { type: "string" },
     },
   };
-  const boatByokHeaders = getProviderByokHeaderNames("boat");
   for (const name of byokHeaderNames()) {
     parameters[name.replace(/-/g, "")] = {
       name,
       in: "header",
       required: false,
       description:
-        "Stateless BYOK credential for Runs, Sessions and their Plans. Never stored. Races always use Kubik's shared keys." +
-        (boatByokHeaders.includes(name)
-          ? " A deployment can set BOAT_API_KEY on Convex for shared boat.dev usage. Strict BYOK requests require a caller key."
-          : ""),
+        "Stateless BYOK credential for Runs, Sessions and their Plans. Never stored. Races always use Kubik's shared keys.",
       schema: { type: "string" },
     };
   }

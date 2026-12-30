@@ -93,7 +93,7 @@ Add one entry to `SPEC_TABLE` in `packages/sdk/src/byok.ts`: credential keys, he
 - `convex.config.ts`: `defineApp` env, `v.optional`.
 - `validators.ts`: literal.
 - `guardrails.ts`: `isRealProvider` derives from the Provider catalog.
-- `providers/registry.ts`: per-id routing and lifecycle rules, including the Docker and boat branches.
+- `providers/registry.ts`: per-id routing and lifecycle rules, including the Docker branch.
 - `http.ts`: redaction rules live in `@kubik-dev/sdk/redaction` (`VALID_PROVIDERS` derives from the catalog).
 - `providers/sentry.ts`: redaction.
 - Test registries (`Record<ProviderId, ...>`), `test.setup.ts` ids, `routing/engine.test.ts` defaults `Record`.

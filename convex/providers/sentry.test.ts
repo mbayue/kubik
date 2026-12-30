@@ -146,7 +146,8 @@ describe("Backend redacted Sentry reporter", () => {
         expect(collectServerSecrets()).toContain(key);
         expect(redactBackendText(`saw ${key}`)).toBe("saw [REDACTED]");
       } finally {
-        mutableEnv[name] = original;
+        if (original === undefined) delete mutableEnv[name];
+        else mutableEnv[name] = original;
       }
     },
   );
