@@ -815,6 +815,52 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     expect(JSON.stringify(body)).not.toContain("plain-sprites-token-99");
   });
 
+  it("scrubs caller BYOK values from a thrown Session idempotency conflict", async () => {
+    const byokKey = "plain-caller-value-778812";
+    const onCreateCreds = vi.fn();
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        mockOptions: {
+          sprites: {
+            configured: (creds) => Boolean(creds?.spritesToken),
+            onCreateCreds,
+          },
+        },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "session-conflict-redaction",
+      scopes: ["sessions"],
+    });
+    const post = (body: object) =>
+      t.fetch("/v1/sessions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${rawKey}`,
+          "Content-Type": "application/json",
+          "X-Kubik-Sprites-Key": byokKey,
+          "Idempotency-Key": byokKey,
+        },
+        body: JSON.stringify(body),
+      });
+    const created = await post({ provider: "sprites" });
+    expect(created.status).toBe(201);
+
+    const conflict = await post({ provider: "sprites", size: "small" });
+    expect(conflict.status).toBe(409);
+    const text = await conflict.text();
+    expect(text).not.toContain(byokKey);
+    expect(JSON.parse(text)).toMatchObject({
+      error: {
+        code: "idempotency_conflict",
+        message: expect.stringContaining('Idempotency key "[REDACTED]"'),
+      },
+    });
+    expect(onCreateCreds).toHaveBeenCalledTimes(1);
+  });
+
   it("uses the request's boat.dev key and rejects a shared Boat Session", async () => {
     const onCreateCreds = vi.fn();
     setProviderRegistryForTests(

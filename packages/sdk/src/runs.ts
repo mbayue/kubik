@@ -1,4 +1,11 @@
-import { BYOK_RUN_REQUIRES_WAIT_MESSAGE, buildByokHeaders } from "./byok.js";
+import {
+  BYOK_REQUIRES_COMPLETE_PROVIDER_MESSAGE,
+  BYOK_RUN_REQUIRES_WAIT_MESSAGE,
+  buildByokHeaders,
+  normalizeByokCredentials,
+  validateByokCredentials,
+  type ByokCredentials,
+} from "./byok.js";
 import { KubikError } from "./errors.js";
 import { pollUntilTerminal, type PollConfig } from "./polling.js";
 import type { SessionsNamespace } from "./sessionTypes.js";
@@ -116,12 +123,35 @@ export function createRunsOperations(
     );
   }
 
+  function buildRunByokHeaders(byok: ByokCredentials): Record<string, string> {
+    // Validate before normalizing so explicitly empty fields still count toward partial sets.
+    const validation = validateByokCredentials(byok);
+    if (!validation.ok) {
+      throw new KubikError(400, "bad_request", validation.message, false);
+    }
+    if (validation.configuredProviders.length === 0) {
+      throw new KubikError(
+        400,
+        "bad_request",
+        BYOK_REQUIRES_COMPLETE_PROVIDER_MESSAGE,
+        false,
+      );
+    }
+    return buildByokHeaders(normalizeByokCredentials(byok));
+  }
+
   async function plan(opts: PlanOptions = {}): Promise<Plan> {
     const { signal, byok, ...rest } = opts;
     const kind = rest.kind ?? "run";
+    const headers =
+      kind === "run" && byok !== undefined
+        ? buildRunByokHeaders(byok)
+        : kind === "session"
+          ? buildByokHeaders(byok)
+          : undefined;
     return await transport.requestJson<Plan>("POST", "/v1/plan", {
       body: { ...rest, kind },
-      headers: kind === "race" ? undefined : buildByokHeaders(byok),
+      headers,
       signal,
       retrySafe: true,
     });
@@ -152,9 +182,16 @@ export function createRunsOperations(
   function run(opts: RunOptions & { wait?: true }): Promise<RunDetail>;
   function run(opts: RunOptions): Promise<RunSubmitted | RunDetail>;
   async function run(opts: RunOptions): Promise<RunSubmitted | RunDetail> {
-    const byokHeaders = buildByokHeaders(opts.byok);
-    if (Object.keys(byokHeaders).length > 0) {
-      return await runWithByok(opts, byokHeaders);
+    if (opts.byok !== undefined) {
+      if (opts.wait === false) {
+        throw new KubikError(
+          400,
+          "bad_request",
+          BYOK_RUN_REQUIRES_WAIT_MESSAGE,
+          false,
+        );
+      }
+      return await runWithByok(opts, buildRunByokHeaders(opts.byok));
     }
     const submitted = await transport.requestJson<RunSubmitted>(
       "POST",
@@ -197,14 +234,6 @@ export function createRunsOperations(
     opts: RunOptions,
     byokHeaders: Record<string, string>,
   ): Promise<RunDetail> {
-    if (opts.wait === false) {
-      throw new KubikError(
-        400,
-        "bad_request",
-        BYOK_RUN_REQUIRES_WAIT_MESSAGE,
-        false,
-      );
-    }
     const commandSeconds =
       opts.timeoutSeconds !== undefined && opts.timeoutSeconds > 0
         ? opts.timeoutSeconds

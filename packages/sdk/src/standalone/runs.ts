@@ -1,5 +1,7 @@
 import {
+  BYOK_REQUIRES_COMPLETE_PROVIDER_MESSAGE,
   BYOK_RUN_REQUIRES_WAIT_MESSAGE,
+  normalizeByokCredentials,
   validateByokCredentials,
 } from "../byok.js";
 import { createAbortError, KubikError, throwIfAborted } from "../errors.js";
@@ -290,19 +292,18 @@ export function createStandaloneRunsOperations(
   function resolveRequestByok(
     byok?: SessionByokCredentials,
   ): RequestByok | undefined {
-    if (byok === undefined || !hasExplicitByokInput(byok)) return undefined;
+    if (byok === undefined) return undefined;
     const validation = validateByokCredentials(byok);
     if (!validation.ok) {
       throw badRequest(validation.message);
     }
-    const credentials: ProviderCredentials = { ...byok, byokOnly: true };
-    const unlocked = state.unlockedByokProviders(credentials);
-    if (unlocked.length === 0) {
-      throw badRequest(
-        "BYOK credentials were supplied but incomplete (for example, Blaxel needs both an API key and a workspace).",
-      );
+    if (validation.configuredProviders.length === 0) {
+      throw badRequest(BYOK_REQUIRES_COMPLETE_PROVIDER_MESSAGE);
     }
-    return { credentials, unlocked };
+    return {
+      credentials: { ...normalizeByokCredentials(byok), byokOnly: true },
+      unlocked: validation.configuredProviders,
+    };
   }
 
   async function plan(opts: PlanOptions = {}): Promise<Plan> {
@@ -312,7 +313,10 @@ export function createStandaloneRunsOperations(
     const require = assertValidCapabilities(opts.require);
 
     // BYOK credentials shape routing for Runs and Sessions, matching `POST /v1/plan`.
-    const byok = kind === "race" ? undefined : resolveRequestByok(opts.byok);
+    const byok =
+      kind === "run" || (kind === "session" && hasExplicitByokInput(opts.byok))
+        ? resolveRequestByok(opts.byok)
+        : undefined;
 
     return computePlan({
       kind,
@@ -675,12 +679,12 @@ export function createStandaloneRunsOperations(
     opts: RunOptions,
     raceId: string | null,
   ): { stored: StoredRun; deduplicated: boolean } {
+    if (opts.byok !== undefined && opts.wait === false) {
+      throw badRequest(BYOK_RUN_REQUIRES_WAIT_MESSAGE);
+    }
     assertValidSandboxSize(opts.size);
     const require = assertValidCapabilities(opts.require);
     const byok = resolveRequestByok(opts.byok);
-    if (byok && opts.wait === false) {
-      throw badRequest(BYOK_RUN_REQUIRES_WAIT_MESSAGE);
-    }
     const credentials = byok?.credentials ?? state.credentials;
     const isByok = Boolean(credentials?.byokOnly);
     const trimmedKey = opts.idempotencyKey?.trim();

@@ -267,7 +267,7 @@ describe("@kubik-dev/sdk createKubikClient", () => {
       size: "xlarge",
       timeoutSeconds: 20,
       idempotencyKey: "byok-1",
-      byok: { smolmachinesApiKey: "smol-caller-key" },
+      byok: { smolmachinesApiKey: " smol-caller-key " },
       onStdout: (chunk) => stdout.push(chunk),
       onStderr: (chunk) => stderr.push(chunk),
     });
@@ -314,6 +314,38 @@ describe("@kubik-dev/sdk createKubikClient", () => {
     expect(error.message).toContain("wait: true");
     expect(requests).toHaveLength(0);
   });
+
+  it.each([
+    { label: "an empty object", byok: {} },
+    { label: "an empty key", byok: { smolmachinesApiKey: "" } },
+    { label: "an undefined key", byok: { smolmachinesApiKey: undefined } },
+    { label: "a partial set", byok: { blaxelApiKey: "bl-only" } },
+  ])(
+    "rejects $label for Runs and Run Plans before fetching",
+    async ({ byok }) => {
+      const { fetchMock, requests } = makeFetchMock(() => {
+        throw new Error("Unexpected fetch");
+      });
+      const client = createKubikClient({
+        baseUrl: "https://kubik.example",
+        apiKey: "kbk_test",
+        fetch: fetchMock,
+      });
+
+      for (const wait of [true, false]) {
+        const error = await captureKubikError(() =>
+          client.run({ command: "echo hi", wait, byok }),
+        );
+        expect(error).toMatchObject({ status: 400, code: "bad_request" });
+        expect(error.message).toContain(wait ? "complete set" : "wait: true");
+      }
+      await expect(client.plan({ kind: "run", byok })).rejects.toMatchObject({
+        status: 400,
+        code: "bad_request",
+      });
+      expect(requests).toHaveLength(0);
+    },
+  );
 
   it.each([
     [

@@ -1570,6 +1570,7 @@ http.route({
       requestSecretValues = Object.values(envRes.value.secrets ?? {});
 
       const byok = extractByokHeaders(request);
+      requestSecretValues.push(...byokSecretValues(byok));
       if (byok.hasAnyHeader && byok.byokProviders.length === 0) {
         return incompleteByokResponse();
       }

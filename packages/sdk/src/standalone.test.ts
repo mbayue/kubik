@@ -788,6 +788,42 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     ).toMatchObject({ ok: false, reason: "no_provider" });
   });
 
+  it.each([
+    { label: "an empty object", byok: {} },
+    { label: "an empty key", byok: { smolmachinesApiKey: "" } },
+    { label: "an undefined key", byok: { smolmachinesApiKey: undefined } },
+    { label: "a partial set", byok: { blaxelApiKey: "bl-only" } },
+  ])(
+    "rejects $label for Runs and Run Plans before routing",
+    async ({ byok }) => {
+      const configured = vi.fn((creds?: ProviderCredentials) =>
+        Boolean(creds?.smolmachinesApiKey),
+      );
+      const { adapters, createCalls } = makeMockRegistry({
+        smolmachines: { configured },
+      });
+      const kubik = createKubikClient({
+        adapters,
+        credentials: { smolmachinesApiKey: "client-supplied-test-key" },
+      });
+      configured.mockClear();
+
+      for (const wait of [true, false]) {
+        const error = await captureKubikError(() =>
+          kubik.run({ command: "echo hi", wait, byok }),
+        );
+        expect(error).toMatchObject({ status: 400, code: "bad_request" });
+        expect(error.message).toContain(wait ? "complete set" : "wait: true");
+      }
+      await expect(kubik.plan({ kind: "run", byok })).rejects.toMatchObject({
+        status: 400,
+        code: "bad_request",
+      });
+      expect(configured).not.toHaveBeenCalled();
+      expect(createCalls).toHaveLength(0);
+    },
+  );
+
   it("run({ byok }) uses only the caller's Providers and credentials, like POST /v1/runs", async () => {
     const callerKey = "plain-caller-value-4411";
     const received: Array<ProviderCredentials | undefined> = [];
@@ -818,7 +854,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       },
     });
     const kubik = createKubikClient({ adapters });
-    const byok = { daytonaApiKey: callerKey };
+    const byok = { daytonaApiKey: ` ${callerKey} ` };
 
     // Infra failures neither fail over to InstaBox nor start a Cooldown.
     for (let i = 0; i < 2; i++) {
@@ -852,7 +888,10 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     expect(stdout.join("")).toContain("[REDACTED]");
     expect(JSON.stringify(ok)).not.toContain(callerKey);
     expect(received).toEqual(
-      Array.from({ length: 3 }, () => ({ ...byok, byokOnly: true })),
+      Array.from({ length: 3 }, () => ({
+        daytonaApiKey: callerKey,
+        byokOnly: true,
+      })),
     );
     expect(createCalls.every((call) => call.providerId === "daytona")).toBe(
       true,

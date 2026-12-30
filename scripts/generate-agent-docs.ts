@@ -1391,7 +1391,7 @@ export function buildOpenApi(): Json {
       in: "header",
       required: false,
       description:
-        "Retry safely: a repeated key returns the original resource. Reusing a key with a different size, image or BYOK mode returns 409 idempotency_conflict.",
+        "Retry safely: a repeated key returns the original resource. Reusing a key with a different size, require, image or BYOK mode returns 409 idempotency_conflict.",
       schema: { type: "string" },
     },
   };
