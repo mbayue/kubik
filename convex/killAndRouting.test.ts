@@ -993,7 +993,7 @@ describe("Ticket 03: Routing Policy, Failover, Cooldown, and Route Preview", () 
     expect(policy.chain).toEqual(
       DEFAULT_ROUTING_CHAIN.filter((id) => realIds.has(id)),
     );
-    expect(policy.chain).not.toContain("smolmachines");
+    expect(policy.chain).toContain("smolmachines");
     expect(new Set(policy.chain).size).toBe(policy.chain.length);
     const preview = await t.query(api.routing.getRoutePreview, { ownerSecret });
     expect(preview.providerId).toBe("boxd");

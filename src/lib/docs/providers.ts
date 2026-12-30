@@ -16,7 +16,7 @@ export function getProvidersDocPage(): DocPage {
         blocks: [
           {
             kind: "paragraph",
-            text: "Hosted Kubik offers Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil and boat.dev (kind real). boat.dev is BYOK only on hosted Kubik: a caller must send X-Kubik-Boat-Key, and Kubik never reads a server-side boat.dev key. Standalone clients and self-hosted Convex deployments can also enable Docker (kind local).",
+            text: "Hosted Kubik offers Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil, boat.dev and Smol Machines (kind real). boat.dev is BYOK only on hosted Kubik: a caller must send X-Kubik-Boat-Key, and Kubik never reads a server-side boat.dev key. Standalone clients and self-hosted Convex deployments can also enable Docker (kind local).",
           },
           {
             kind: "table",

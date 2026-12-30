@@ -6,7 +6,7 @@ Guide 03 (Getting started). Canonical page: https://kubik.my.id/docs/providers
 
 ## Supported Providers
 
-Hosted Kubik offers Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil and boat.dev (kind real). boat.dev is BYOK only on hosted Kubik: a caller must send X-Kubik-Boat-Key, and Kubik never reads a server-side boat.dev key. Standalone clients and self-hosted Convex deployments can also enable Docker (kind local).
+Hosted Kubik offers Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil, boat.dev and Smol Machines (kind real). boat.dev is BYOK only on hosted Kubik: a caller must send X-Kubik-Boat-Key, and Kubik never reads a server-side boat.dev key. Standalone clients and self-hosted Convex deployments can also enable Docker (kind local).
 
 **Verified provider size tables from packages/sdk/src/providers/catalog.ts**
 

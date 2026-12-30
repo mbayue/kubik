@@ -27,6 +27,7 @@ export const DEFAULT_ROUTING_CHAIN: ProviderId[] = [
   "sprites",
   "archil",
   "boat",
+  "smolmachines",
   "docker",
 ];
 export const DEFAULT_QUICK_FALLBACK_MS = 2000;

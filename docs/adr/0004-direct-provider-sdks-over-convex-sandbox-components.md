@@ -9,7 +9,7 @@ Wrap official provider TypeScript SDKs (`@daytonaio/sdk`, `@blaxel/core`, `@insf
 
 ## Consequences
 
-- All eleven cloud Providers (`daytona`, `blaxel`, `instabox`, `boxd`, `luxor`, `modal`, `vercel`, `sprites`, `archil`, `boat`, `smolmachines`) share one uniform adapter seam, `command | setup | infra` error taxonomy, `sandboxLeases` ledger, and `unconfigured` graceful fallback, without maintaining mock/simulator providers or custom API URL overrides (configuring only `INSTABOX_API_KEY`, `BOXD_API_KEY`, `BOXD_REGION`, `LUXOR_API_KEY`, `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET`, `VERCEL_TOKEN` + `VERCEL_TEAM_ID` + `VERCEL_PROJECT_ID`, `SPRITES_TOKEN`, and `ARCHIL_API_KEY` + `ARCHIL_REGION` alongside Daytona and Blaxel keys).
+- All eleven cloud Providers (`daytona`, `blaxel`, `instabox`, `boxd`, `luxor`, `modal`, `vercel`, `sprites`, `archil`, `boat`, `smolmachines`) share one uniform adapter seam, `command | setup | infra` error taxonomy, `sandboxLeases` ledger, and `unconfigured` graceful fallback, without maintaining mock/simulator providers or custom API URL overrides (configuring only `INSTABOX_API_KEY`, `BOXD_API_KEY`, `BOXD_REGION`, `LUXOR_API_KEY`, `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET`, `VERCEL_TOKEN` + `VERCEL_TEAM_ID` + `VERCEL_PROJECT_ID`, `SPRITES_TOKEN`, `ARCHIL_API_KEY` + `ARCHIL_REGION`, and `SMOL_CLOUD_TOKEN` alongside Daytona and Blaxel keys).
 - Per-request BYOK credentials execute strictly in Node action memory without crossing Convex Component boundaries or reading component environment bindings.
 - `@boxd-sh/sdk` (`@grpc/grpc-js`) was verified against Convex's Node action bundler cleanly, with `@boxd-sh/sdk/web` (`grpc-web` over `fetch`) kept as a drop-in fallback transport if bundler or cold-start constraints surface later.
 - `@luxorai/sandbox` (Connect RPC over HTTP/2, CJS `ws`) bundles cleanly into Convex Node actions (~745 KB) without `externalPackages`; Luxor reuses the Boxd guest detached-process scripts unchanged (see `docs/research/luxor-sandbox.md`).
@@ -20,4 +20,4 @@ Wrap official provider TypeScript SDKs (`@daytonaio/sdk`, `@blaxel/core`, `@insf
 
 - boat.dev (`boat`) uses REST and the caller's key for hosted requests. Creation disables account environment inheritance, snapshots, and monitoring. Teardown confirms the exact sandbox ID, since auto-stop retains its disk. See `docs/research/boat-sandbox.md`.
 
-- Smol Machines (`smolmachines`) uses the REST API with plain `fetch` and supports BYOK Runs and Sessions.
+- Smol Machines (`smolmachines`) uses the REST API with plain `fetch` and supports Runs and Sessions on the shared `SMOL_CLOUD_TOKEN` or a caller's key.

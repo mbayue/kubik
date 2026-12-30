@@ -1,6 +1,6 @@
 # Kubik
 
-> Hosted Kubik routes commands to Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil, boat.dev and Smol Machines. boat.dev is BYOK only on hosted Kubik: the caller sends X-Kubik-Boat-Key, and it offers no Preview URLs, Custom Images or the xlarge Sandbox Size. Smol Machines is also BYOK only: the caller sends X-Kubik-Smolmachines-Key, and its Preview URLs are signed only. Standalone and self-hosted users can opt in to Docker for trusted workloads. Local containers share the host kernel and lack VM isolation.
+> Hosted Kubik routes commands to Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil, boat.dev and Smol Machines. boat.dev is BYOK only on hosted Kubik: the caller sends X-Kubik-Boat-Key, and it offers no Preview URLs, Custom Images or the xlarge Sandbox Size. Smol Machines runs on shared keys or a caller's X-Kubik-Smolmachines-Key, and its Preview URLs are signed only. Standalone and self-hosted users can opt in to Docker for trusted workloads. Local containers share the host kernel and lack VM isolation.
 
 Use Plan (`POST /v1/plan`, `kubik.plan()`, `kubik_plan`) to check whether a Run, Race or Session can be placed before creating it, and `require` to route only to Providers with the capabilities you need.
 

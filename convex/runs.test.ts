@@ -242,6 +242,7 @@ describe("Mission Control tracer bullet", () => {
       "sprites",
       "archil",
       "boat",
+      "smolmachines",
     ]);
 
     const ownerSecret = "runs-test-owner-secret-1";
@@ -269,6 +270,7 @@ describe("Mission Control tracer bullet", () => {
       "sprites",
       "archil",
       "boat",
+      "smolmachines",
     ]);
   });
 

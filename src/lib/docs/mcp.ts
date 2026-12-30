@@ -168,7 +168,7 @@ curl -sS -X POST https://mcp.kubik.my.id \\
             kind: "callout",
             tone: "note",
             title: "Optional peer Provider packages",
-            text: "Remote modes install zero cloud Provider SDKs. Only Standalone mode loads @daytonaio/sdk, @blaxel/core, @insforge/instabox-sdk, @boxd-sh/sdk, @luxorai/sandbox, modal, @vercel/sandbox or disk for the Providers you enable (Luxor and Modal require Node 22+ or Bun; Vercel Sandbox requires Node 22.19+ and does not load under Bun's undici shim; disk is Archil's SDK, published under a generic npm name, and requires Node 22.19+). Fly.io Sprites and boat.dev need no package in any mode: their adapters call the REST API with plain fetch on Node 20+, Bun or Convex. Shared credentials use env vars such as LUXOR_API_KEY, MODAL_TOKEN_ID + MODAL_TOKEN_SECRET, VERCEL_TOKEN + VERCEL_TEAM_ID + VERCEL_PROJECT_ID, SPRITES_TOKEN and ARCHIL_API_KEY + ARCHIL_REGION; boat.dev has no shared credential on hosted Kubik (BYOK only, with BOAT_API_KEY read only by Standalone clients); per-request BYOK uses X-Kubik-Luxor-Key, the X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret pair, the X-Kubik-Vercel-Token + X-Kubik-Vercel-Team-Id + X-Kubik-Vercel-Project-Id triple, X-Kubik-Sprites-Key, the X-Kubik-Archil-Key + X-Kubik-Archil-Region pair, or X-Kubik-Boat-Key.",
+            text: "Remote modes install zero cloud Provider SDKs. Only Standalone mode loads @daytonaio/sdk, @blaxel/core, @insforge/instabox-sdk, @boxd-sh/sdk, @luxorai/sandbox, modal, @vercel/sandbox or disk for the Providers you enable (Luxor and Modal require Node 22+ or Bun; Vercel Sandbox requires Node 22.19+ and does not load under Bun's undici shim; disk is Archil's SDK, published under a generic npm name, and requires Node 22.19+). Fly.io Sprites and boat.dev need no package in any mode: their adapters call the REST API with plain fetch on Node 20+, Bun or Convex. Shared credentials use env vars such as LUXOR_API_KEY, MODAL_TOKEN_ID + MODAL_TOKEN_SECRET, VERCEL_TOKEN + VERCEL_TEAM_ID + VERCEL_PROJECT_ID, SPRITES_TOKEN, ARCHIL_API_KEY + ARCHIL_REGION and SMOL_CLOUD_TOKEN; boat.dev has no shared credential on hosted Kubik (BYOK only, with BOAT_API_KEY read only by Standalone clients); per-request BYOK uses X-Kubik-Luxor-Key, the X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret pair, the X-Kubik-Vercel-Token + X-Kubik-Vercel-Team-Id + X-Kubik-Vercel-Project-Id triple, X-Kubik-Sprites-Key, the X-Kubik-Archil-Key + X-Kubik-Archil-Region pair, or X-Kubik-Boat-Key.",
           },
         ],
       },
@@ -283,7 +283,7 @@ npx cf deploy
               ],
               [
                 "KUBIK_ROUTING_CHAIN",
-                "daytona,blaxel,instabox,boxd,luxor,modal,vercel,sprites,archil,boat,docker",
+                "daytona,blaxel,instabox,boxd,luxor,modal,vercel,sprites,archil,boat,smolmachines,docker",
                 "Comma-separated Standalone Provider failover order",
               ],
               [

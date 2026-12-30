@@ -44,6 +44,7 @@ import { createSpritesAdapter } from "./providers/sprites";
 import { createSmolmachinesAdapter } from "./providers/smolmachines";
 import { createVercelAdapter } from "./providers/vercel";
 import {
+  isProviderConfigured,
   PROVIDER_CATALOG,
   resetProviderRegistryForTests,
   setProviderRegistryForTests,
@@ -962,9 +963,29 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it("does not use a shared Smol key for hosted Runs", async () => {
+  it("runs hosted Smol on the shared key under the shared caps and size limit", async () => {
     vi.stubEnv("SMOL_CLOUD_TOKEN", "fake-shared-token");
-    const fetch = vi.fn<typeof globalThis.fetch>();
+    expect(isProviderConfigured("smolmachines")).toBe(true);
+    expect(isProviderConfigured("smolmachines", { byokOnly: true })).toBe(
+      false,
+    );
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ id: "vm", ready: true }))
+      .mockResolvedValueOnce(
+        Response.json({ done: true, next: 0, output: [], exitCode: 0 }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(
+        Response.json({
+          usage: {
+            totalUptimeSeconds: 28,
+            cpuHours: 1 / 60,
+            memoryGbHours: 1 / 120,
+          },
+          cost: { totalMicros: 851 },
+        }),
+      );
     setProviderRegistryForTests({
       ...createMockProviderRegistry(),
       smolmachines: createSmolmachinesAdapter(fetch),
@@ -975,25 +996,66 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
       (await t.query(api.providers.listProviders, {})).find(
         (p) => p.providerId === "smolmachines",
       )?.status,
-    ).toBe("unconfigured");
-    await expect(
+    ).toBe("healthy");
+    const submit = (size?: "xlarge") =>
       t.mutation(api.runs.submitRun, {
         command: "true",
         runtime: "bash",
         providerId: "smolmachines",
-      }),
-    ).rejects.toMatchObject({
-      data: {
-        code: "no_provider",
-        message: 'Provider "Smol Machines" is not configured',
-      },
+        size,
+      });
+    await expect(submit("xlarge")).rejects.toMatchObject({
+      data: { code: "size_requires_byok" },
     });
-    expect(fetch).not.toHaveBeenCalled();
+    const runId = await submit();
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const detail = await t.query(api.runs.getRunDetail, { runId });
+    expect(detail?.run).toMatchObject({
+      selectedProvider: "smolmachines",
+      status: "succeeded",
+      costUsd: 0.000851,
+    });
+    expect(fetch.mock.calls).toHaveLength(4);
+    for (const [, init] of fetch.mock.calls) {
+      expect(new Headers(init?.headers).get("Authorization")).toBe(
+        "Bearer fake-shared-token",
+      );
+    }
+    const dayKey = getUtcDayKey(Date.now());
+    expect(
+      (await t.query(api.guardrails.getBudgetStatus, { dayKey })).spentUsd,
+    ).toBe(0.000851);
+
+    const session = () =>
+      t.mutation(internal.sessions.internalPlanAndCreateSession, {
+        source: "sdk",
+        providerId: "smolmachines",
+        ttlSeconds: 300,
+        isByok: false,
+        demoOnly: false,
+      });
+    await expect(session()).resolves.toMatchObject({
+      candidateProviders: ["smolmachines"],
+    });
+
+    await t.run(async (ctx) => {
+      await recordRealProviderSpend(ctx, { costUsd: 2, now: Date.now() });
+      await recordRealSessionSpend(ctx, { costUsd: 5, now: Date.now() });
+    });
+    await expect(submit()).rejects.toMatchObject({
+      data: { code: "budget_exceeded" },
+    });
+    await expect(session()).rejects.toMatchObject({
+      data: { code: "budget_exceeded" },
+    });
+    expect(fetch.mock.calls).toHaveLength(4);
   });
 
   it("refuses shared Smol credentials and settles a caller's timed-out Run", async () => {
     vi.stubEnv("SMOL_CLOUD_TOKEN", "fake-shared-token");
-    expect(createSmolmachinesAdapter().configured()).toBe(false);
+    expect(createSmolmachinesAdapter().configured({ byokOnly: true })).toBe(
+      false,
+    );
     const fetch = vi
       .fn<typeof globalThis.fetch>()
       .mockResolvedValueOnce(Response.json({ id: "vm", ready: true }))
