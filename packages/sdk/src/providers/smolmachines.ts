@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { redactSensitiveText } from "../redaction.js";
 import {
@@ -409,6 +410,11 @@ async function readExecEvents(
   }
 }
 
+/** SHA-256 of a caller key, so equality checks never need the plaintext value. */
+function hashCallerKey(key: string) {
+  return createHash("sha256").update(key).digest("hex");
+}
+
 function settledUsage(result?: Usage): ProviderUsageSummary | null {
   const { usage, cost } = result ?? {};
   if (
@@ -419,11 +425,14 @@ function settledUsage(result?: Usage): ProviderUsageSummary | null {
     (usage.totalUptimeSeconds === 0 && cost.totalMicros === 0)
   )
     return null;
+  // The API can omit the per-resource fields, so they record zero instead of NaN.
   return {
     costUsd: cost.totalMicros / 1e6,
     exact: true,
-    vcpuSeconds: usage.cpuHours * 3600,
-    memGiBSeconds: usage.memoryGbHours * 3600,
+    vcpuSeconds: Number.isFinite(usage.cpuHours) ? usage.cpuHours * 3600 : 0,
+    memGiBSeconds: Number.isFinite(usage.memoryGbHours)
+      ? usage.memoryGbHours * 3600
+      : 0,
     runningSeconds: usage.totalUptimeSeconds,
     currency: "usd",
   };
@@ -618,9 +627,12 @@ function handleFor(
           for (const chunk of poll.output) {
             if (chunk.stream !== "stdout" && chunk.stream !== "stderr")
               throw providerError("Invalid exec output stream");
-            const bytes = Uint8Array.from(atob(chunk.data), (character) =>
-              character.charCodeAt(0),
-            );
+            let bytes: Uint8Array;
+            try {
+              bytes = base64ToUint8Array(chunk.data);
+            } catch {
+              throw providerError("Invalid exec output encoding");
+            }
             emit(
               chunk.stream,
               decoders[chunk.stream].decode(bytes, { stream: true }),
@@ -1114,22 +1126,26 @@ export function createSmolmachinesAdapter(
     if (!key) throw providerError("An API key is required", 401, "setup");
     return key;
   };
+  // The cache never holds a caller's plaintext key (only its SHA-256, for
+  // same-caller equality) and never holds an unsettleable usage summary.
   const settled = new Map<
     string,
-    { key: string; usage: ProviderUsageSummary | null }
+    { keyHash: string; usage: ProviderUsageSummary }
   >();
   async function destroy(api: SmolClient, id: string, key: string) {
     const result = await remove(api, machinePath(id) + "?includeUsage=true");
     if (!result) return;
     settled.delete(id);
-    settled.set(id, { key, usage: settledUsage(result) });
+    const usage = settledUsage(result);
+    if (usage) settled.set(id, { keyHash: hashCallerKey(key), usage });
     const oldest = settled.keys().next();
     if (settled.size > 128 && !oldest.done) settled.delete(oldest.value);
   }
   async function getUsageByRef(id: string, creds?: ProviderCredentials) {
     const key = requireToken(creds);
+    const keyHash = hashCallerKey(key);
     const cached = settled.get(id);
-    if (cached?.key === key) {
+    if (cached?.keyHash === keyHash) {
       settled.delete(id);
       return cached.usage;
     }

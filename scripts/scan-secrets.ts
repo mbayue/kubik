@@ -255,6 +255,7 @@ export const ALLOWED_LITERAL_VALUES: ReadonlySet<string> = new Set([
   "kbk_remote",
   "kbk_remote_123",
   "kbk_remote_boat",
+  "kbk_remote_smol",
   "kbk_require",
   "kbk_retry",
   "kbk_saas_123",

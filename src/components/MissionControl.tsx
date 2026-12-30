@@ -342,7 +342,7 @@ function SessionPreviewControl({
         )}
       {isSignedOnlyPreviewProvider(provider) && (
         <p className="text-[13px] text-[var(--core-mute)]">
-          {formatProviderName(provider)} preview URLs use signed access.
+          {formatProviderName(provider)} Preview URLs use signed access.
         </p>
       )}
       {access === "signed" &&

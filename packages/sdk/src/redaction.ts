@@ -63,7 +63,9 @@ const KEY_FAMILIES: readonly {
   { prefixes: ["boat"], separator: "_", body: "[A-Za-z0-9_-]{40,}" },
   // `box_` also starts ordinary identifiers, so only a key-length run counts.
   { prefixes: ["box"], separator: "_", body: "[A-Za-z0-9_-]{40,}" },
-  { prefixes: ["smk"], separator: "_", body: "[A-Za-z0-9_-]{32}" },
+  // `smk_` key bodies are at least 32 characters and can be longer, so the
+  // open-ended run redacts the whole key and never leaves a visible tail.
+  { prefixes: ["smk"], separator: "_", body: "[A-Za-z0-9_-]{32,}" },
   // Archil keys are `key-` and at least 16 base64url characters. A run that
   // long is treated as a key even when it reads as hyphenated words: a key
   // missed here leaks a credential, while an identifier hidden is only text.

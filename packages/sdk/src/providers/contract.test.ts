@@ -574,7 +574,7 @@ describe("validateProviderAdapterContract with catalog adapters", () => {
     ).not.toThrow();
   });
 
-  it("accepts the Smol Machines adapter with Preview URLs and no detached commands", async () => {
+  it("accepts the Smol Machines adapter with Preview URLs and detached commands", async () => {
     const adapter = createSmolmachinesAdapter(
       async () => Response.json({ id: "machine-1", state: "started" }),
       {},

@@ -260,6 +260,9 @@ describe("kubik-mcp Streamable HTTP transport", () => {
                 ...(byok?.boatApiKey
                   ? { errorMessage: `echo ${byok.boatApiKey}` }
                   : {}),
+                ...(byok?.smolmachinesApiKey
+                  ? { errorMessage: `echo ${byok.smolmachinesApiKey}` }
+                  : {}),
               }),
             });
           },
@@ -557,6 +560,31 @@ describe("kubik-mcp Streamable HTTP transport", () => {
       expect(seenProviders.at(-1)).toBe("boat");
       expect(seenByok.at(-1)).toEqual({
         boatApiKey: "prefixless-caller-boat-key",
+      });
+
+      const smolByokRes = await rawHttpPost(
+        srv.port,
+        {
+          Host: "mcp.example.com",
+          Authorization: "Bearer kbk_external_tenant",
+          "X-Kubik-Smolmachines-Key": "prefixless-caller-smol-key",
+        },
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 28,
+          method: "tools/call",
+          params: {
+            name: "kubik_create_session",
+            arguments: { provider: "smolmachines", response_format: "json" },
+          },
+        }),
+      );
+      expect(smolByokRes.status).toBe(200);
+      expect(smolByokRes.body).toContain("echo [REDACTED]");
+      expect(smolByokRes.body).not.toContain("prefixless-caller-smol-key");
+      expect(seenProviders.at(-1)).toBe("smolmachines");
+      expect(seenByok.at(-1)).toEqual({
+        smolmachinesApiKey: "prefixless-caller-smol-key",
       });
 
       // Escaped 1 MiB UTF-8 payload (>2 MiB JSON body) accepted under 6mb jsonLimit

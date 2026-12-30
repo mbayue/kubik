@@ -466,6 +466,79 @@ describe("Smol Machines Run adapter", () => {
       origin + "/v1/machines/vm-2/usage",
     );
   });
+
+  it("scopes settled usage to the same caller key and skips unusable summaries", async () => {
+    const { adapter, fetch } = fixture();
+    const usage = {
+      usage: {
+        totalUptimeSeconds: 28,
+        cpuHours: 1 / 60,
+        memoryGbHours: 1 / 120,
+      },
+      cost: { totalMicros: 851 },
+    };
+    const expected = {
+      costUsd: 0.000851,
+      exact: true,
+      vcpuSeconds: 60,
+      memGiBSeconds: 30,
+      runningSeconds: 28,
+      currency: "usd",
+    };
+    const otherCredentials = { smolmachinesApiKey: "fake-other-smol-key" };
+    fetch
+      .mockResolvedValueOnce(Response.json(usage))
+      .mockResolvedValueOnce(Response.json(usage))
+      .mockResolvedValueOnce(Response.json({ id: "vm-2", state: "stopped" }))
+      .mockResolvedValueOnce(Response.json(usage));
+    await adapter.killByRef("vm-1", credentials);
+    await adapter.killByRef("vm-2", credentials);
+    // The same caller reads its settled usage with no further request.
+    await expect(adapter.getUsageByRef!("vm-1", credentials)).resolves.toEqual(
+      expected,
+    );
+    expect(fetch).toHaveBeenCalledTimes(2);
+    // A different caller never reuses another caller's settled usage.
+    await expect(
+      adapter.getUsageByRef!("vm-2", otherCredentials),
+    ).resolves.toEqual(expected);
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(requestUrl(fetch.mock.calls[2][0])).toBe(
+      origin + "/v1/machines/vm-2",
+    );
+    expect(
+      new Headers(fetch.mock.calls[2][1]?.headers).get("Authorization"),
+    ).toBe("Bearer fake-other-smol-key");
+
+    // A delete whose usage never settles stores nothing, so the next read
+    // goes live; omitted per-resource fields record zero instead of NaN.
+    fetch
+      .mockResolvedValueOnce(
+        Response.json({
+          usage: { totalUptimeSeconds: 0 },
+          cost: { totalMicros: 0 },
+        }),
+      )
+      .mockResolvedValueOnce(Response.json({ id: "vm-3", state: "stopped" }))
+      .mockResolvedValueOnce(
+        Response.json({
+          usage: { totalUptimeSeconds: 5 },
+          cost: { totalMicros: 100 },
+        }),
+      );
+    await adapter.killByRef("vm-3", credentials);
+    await expect(adapter.getUsageByRef!("vm-3", credentials)).resolves.toEqual({
+      costUsd: 0.0001,
+      exact: true,
+      vcpuSeconds: 0,
+      memGiBSeconds: 0,
+      runningSeconds: 5,
+      currency: "usd",
+    });
+    expect(requestUrl(fetch.mock.calls[6][0])).toBe(
+      origin + "/v1/machines/vm-3/usage",
+    );
+  });
 });
 
 const MIB = 1024 * 1024;
