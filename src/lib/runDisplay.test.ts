@@ -10,6 +10,7 @@ import {
   formatSessionCostTitle,
   formatSessionTtlLabel,
   getRaceProviderDisabledReason,
+  isSignedOnlyPreviewProvider,
   MAX_RACE_PROVIDERS,
 } from "./runDisplay";
 
@@ -183,5 +184,25 @@ describe("getRaceProviderDisabledReason", () => {
         selectedCount: 2,
       }),
     ).toBe("no large size");
+  });
+});
+
+describe("isSignedOnlyPreviewProvider", () => {
+  it("flags Modal and Smol Machines as signed-only preview Providers", () => {
+    expect(isSignedOnlyPreviewProvider("modal")).toBe(true);
+    expect(isSignedOnlyPreviewProvider("smolmachines")).toBe(true);
+    for (const provider of [
+      "daytona",
+      "blaxel",
+      "instabox",
+      "boxd",
+      "luxor",
+      "vercel",
+      "sprites",
+      "archil",
+      "boat",
+    ] as const) {
+      expect(isSignedOnlyPreviewProvider(provider), provider).toBe(false);
+    }
   });
 });

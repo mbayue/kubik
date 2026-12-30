@@ -48,6 +48,7 @@ import {
   hasEligibleByokExecution,
   isActiveRunStatus,
   isActiveSessionStatus,
+  isSignedOnlyPreviewProvider,
   leaseStatusColor,
   runStatusColor,
   sessionStatusColor,
@@ -290,7 +291,10 @@ function SessionPreviewControl({
           >
             <option value="auto">Auto</option>
             <option value="signed">Signed</option>
-            <option value="public" disabled={provider === "modal"}>
+            <option
+              value="public"
+              disabled={isSignedOnlyPreviewProvider(provider)}
+            >
               Public
             </option>
           </select>
@@ -325,9 +329,9 @@ function SessionPreviewControl({
             Auto uses public access on {formatProviderName(provider)}.
           </p>
         )}
-      {provider === "modal" && (
+      {isSignedOnlyPreviewProvider(provider) && (
         <p className="text-[13px] text-[var(--core-mute)]">
-          Modal preview URLs use signed access.
+          {formatProviderName(provider)} preview URLs use signed access.
         </p>
       )}
       {access === "signed" &&

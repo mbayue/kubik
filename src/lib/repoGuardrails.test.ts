@@ -1431,6 +1431,32 @@ describe("repoGuardrails", () => {
         getProviderByokSpec("archil"),
         "archil must reject a partial key and region pair",
       ).toMatchObject({ rejectPartial: true });
+      expect(CLOUD_PROVIDERS.map((provider) => provider.id)).toContain(
+        "smolmachines",
+      );
+      expect(providerByokHeaderNames("smolmachines")).toEqual([
+        "X-Kubik-Smolmachines-Key",
+      ]);
+      expect(
+        JSON.stringify(doc.components.schemas.ProviderId),
+        "ProviderId enum must list smolmachines",
+      ).toContain('"smolmachines"');
+      // ByokDrawer.handleClear must reset every BYOK field state.
+      const drawerSource = readRepoFile("src/components/ByokDrawer.tsx");
+      const clearBlock =
+        /function handleClear\(\)\s*\{([\s\S]*?)\n {2}\}/.exec(
+          drawerSource,
+        )?.[1] ?? "";
+      expect(clearBlock.length).toBeGreaterThan(0);
+      for (const spec of PROVIDER_BYOK_SPECS) {
+        for (const field of spec.fields) {
+          const setter = `set${field.key[0].toUpperCase()}${field.key.slice(1)}("")`;
+          expect(
+            clearBlock,
+            `ByokDrawer handleClear must reset ${field.key}`,
+          ).toContain(setter);
+        }
+      }
     });
 
     it("describes command starts, nullable Providers, Plan reasons and throttling accurately in OpenAPI", () => {

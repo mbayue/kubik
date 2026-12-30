@@ -1,8 +1,8 @@
 # `@kubik-dev/cli` (`kubik`)
 
-Machine-first CLI for [Kubik](https://kubik.my.id): multi-**Provider** cloud sandbox routing, parallel **Races**, ephemeral **Runs**, and 1h+ stateful **Sessions** across Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil, and boat.dev. Built for coding agents, CI scripts, and humans who pipe stdout: deterministic JSON on stdout, redacted error output on stderr, and meaningful exit codes.
+Machine-first CLI for [Kubik](https://kubik.my.id): multi-**Provider** cloud sandbox routing, parallel **Races**, ephemeral **Runs**, and 1h+ stateful **Sessions** across Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil, boat.dev, and Smol Machines. Built for coding agents, CI scripts, and humans who pipe stdout: deterministic JSON on stdout, redacted error output on stderr, and meaningful exit codes.
 
-Zero framework on Node 20+ (`node:util` `parseArgs`), `@kubik-dev/sdk` as the only runtime dependency, and the same optional peer Provider SDKs as the SDK for Standalone mode. The optional peer `modal@^0.12.1` requires Node 22+ (or Bun), and `@vercel/sandbox@^5.4.1` requires Node 22.19+ (does not load under Bun's `undici` shim) when you enable those Providers. The optional peer `disk@^1.22.0` is Archil's SDK and requires Node 22.19+; `disk` is a generic npm name that Archil owns, so pin the version. Fly.io Sprites and boat.dev use REST adapters built on `fetch`.
+Zero framework on Node 20+ (`node:util` `parseArgs`), `@kubik-dev/sdk` as the only runtime dependency, and the same optional peer Provider SDKs as the SDK for Standalone mode. The optional peer `modal@^0.12.1` requires Node 22+ (or Bun), and `@vercel/sandbox@^5.4.1` requires Node 22.19+ (does not load under Bun's `undici` shim) when you enable those Providers. The optional peer `disk@^1.22.0` is Archil's SDK and requires Node 22.19+; `disk` is a generic npm name that Archil owns, so pin the version. Fly.io Sprites, boat.dev, and Smol Machines use REST adapters built on `fetch`.
 
 ## Execution modes
 
@@ -83,6 +83,7 @@ Ambient Provider keys are never forwarded to a Remote deployment unless you expl
 | `KUBIK_BYOK_SPRITES_KEY`                                                                 | Fly.io Sprites organization token                                                          |
 | `KUBIK_BYOK_ARCHIL_KEY` + `KUBIK_BYOK_ARCHIL_REGION`                                     | Archil credential pair (both must be set together; the key is bound to its region)         |
 | `KUBIK_BYOK_BOAT_API_KEY`                                                                | boat.dev credential                                                                        |
+| `KUBIK_BYOK_SMOLMACHINES_API_KEY`                                                        | Smol Machines credential                                                                   |
 | `KUBIK_REMOTE_BYOK`                                                                      | Set `true` to forward ambient `DAYTONA_API_KEY`-style vars when `KUBIK_BYOK_*` is unset    |
 
 ---
@@ -244,7 +245,7 @@ In Standalone mode (except `--no-wait` submits), the CLI calls `client.closeAll(
 ## Security boundaries
 
 - **Secrets never come from argv:** there is no `--api-key` flag; credentials are read from environment variables only.
-- **Redacted stderr, always:** error text redacts `kbk_*`, `dtn_*`, `bl_*`, `ibk_*`, `bxd_*`, `lx_*`, `tk_*`, `vcp_*`, `vci_*`, `vca_*`, `vcr_*`, `vck_*` key prefixes, `fm2_*` Fly tokens (bare and behind a `FlyV1` scheme), length-guarded Archil `key-*` and boat.dev `boat_*` keys, `X-Kubik-Boat-Key`, Modal `ak-`/`as-` token pairs, Vercel, Fly.io Sprites and Archil BYOK headers, Archil `X-Archil-Token` port tokens, `Bearer` tokens, and preview tokens (headers, query params, and host-embedded subdomain tokens).
+- **Redacted stderr, always:** error text redacts `kbk_*`, `dtn_*`, `bl_*`, `ibk_*`, `bxd_*`, `lx_*`, `tk_*`, `vcp_*`, `vci_*`, `vca_*`, `vcr_*`, `vck_*` key prefixes, `fm2_*` Fly tokens (bare and behind a `FlyV1` scheme), length-guarded Archil `key-*` and boat.dev `boat_*` keys, `smk_*` Smol Machines keys, `X-Kubik-Boat-Key`, `X-Kubik-Smolmachines-Key`, Smol Machines signed port links, Modal `ak-`/`as-` token pairs, Vercel, Fly.io Sprites and Archil BYOK headers, Archil `X-Archil-Token` port tokens, `Bearer` tokens, and preview tokens (headers, query params, and host-embedded subdomain tokens).
 - **Strict Remote origins:** non-loopback `KUBIK_BASE_URL` must use `https://` and must not embed credentials, query strings, or fragments.
 - **Explicit Remote BYOK:** ambient Provider keys are forwarded to a Remote deployment only via `KUBIK_BYOK_*` or `KUBIK_REMOTE_BYOK=true`.
 

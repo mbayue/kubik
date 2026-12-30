@@ -101,6 +101,13 @@ export function getProvidersDocPage(): DocPage {
                 "background",
               ],
               [
+                "smolmachines",
+                "Smol Machines REST API (fetch)",
+                "small to xlarge",
+                "$0.07/hr (active-cpu)",
+                "ports, pause, background",
+              ],
+              [
                 "docker",
                 "Docker Engine API",
                 "small to xlarge",
@@ -115,7 +122,7 @@ export function getProvidersDocPage(): DocPage {
           },
           {
             kind: "paragraph",
-            text: "imageKind says how a Provider boots images. Daytona, Boxd, Modal, Fly.io Sprites, Archil and opt-in Docker have imageKind oci and can boot Custom Image Sessions from pinned public images. Blaxel, InstaBox, Luxor and Vercel Sandbox are provider-template: they use Provider-managed templates and are skipped for Custom Images. boat.dev has imageKind none: it boots only its own Ubuntu image and is skipped for Custom Images. Blaxel cannot run a generic public image without a template built from its sandbox base image. Vercel Sandbox boots exclusively from Vercel Container Registry images (defaulting to the Ubuntu 26.04 universal image with Node 24, Python 3.14 and bash), not arbitrary public OCI registries. Modal pulls any public OCI reference with modal.images.fromRegistry and always runs containers as root (uid 0). Fly.io Sprites passes the reference as config.image_url for linux/amd64 and refuses a latest tag or an unpinned reference. Archil boots the reference as base_image on a linux/amd64 Firecracker microVM; a reference that cannot boot fails the create with a setup error and does not fail over. A Custom Image Session routes only to oci Providers, combined with any size filter, and returns 422 image_unsupported when none is available.",
+            text: "imageKind says how a Provider boots images. Daytona, Boxd, Modal, Fly.io Sprites, Archil, Smol Machines and opt-in Docker have imageKind oci and can boot Custom Image Sessions from pinned public images. Blaxel, InstaBox, Luxor and Vercel Sandbox are provider-template: they use Provider-managed templates and are skipped for Custom Images. boat.dev has imageKind none: it boots only its own Ubuntu image and is skipped for Custom Images. Blaxel cannot run a generic public image without a template built from its sandbox base image. Vercel Sandbox boots exclusively from Vercel Container Registry images (defaulting to the Ubuntu 26.04 universal image with Node 24, Python 3.14 and bash), not arbitrary public OCI registries. Modal pulls any public OCI reference with modal.images.fromRegistry and always runs containers as root (uid 0). Fly.io Sprites passes the reference as config.image_url for linux/amd64 and refuses a latest tag or an unpinned reference. Archil boots the reference as base_image on a linux/amd64 Firecracker microVM; a reference that cannot boot fails the create with a setup error and does not fail over. Smol Machines boots any public OCI image via source.type image on amd64 (defaulting to the digest-pinned docker.io/library/node:22-bookworm-slim image); a missing, private or unpullable image fails as a setup error without failing over. A Custom Image Session routes only to oci Providers, combined with any size filter, and returns 422 image_unsupported when none is available.",
           },
           {
             kind: "paragraph",
@@ -136,6 +143,10 @@ export function getProvidersDocPage(): DocPage {
           {
             kind: "paragraph",
             text: "boat.dev sandboxes are Linux VMs on bare metal with two machine sizes: small and medium map to the 2 vCPU / 4 GB machine at $0.018/hr, and the default entry and large map to the 4 vCPU / 8 GB machine at $0.036/hr. xlarge is not offered, so a request for it returns 422 size_unsupported. Billing is allocated per second while a sandbox runs, and a stopped sandbox bills nothing. The adapter calls the REST API with plain fetch, so Standalone mode needs no extra package on Node 20+, Bun or Convex. Every sandbox is created with noEnv: true, so the key owner's environment, tokens and in-sandbox API key never enter the VM, and with snapshots and monitoring off, a native TTL and an idempotency key, then deleted with a confirm header on every teardown path. Files and archives stage through a private guest directory and signed HTTPS URLs on box-node subdomains of boat.dev. Preview URLs are not offered: a preview request on a boat.dev Session returns 422 preview_unsupported. Hosted Kubik is BYOK only for boat.dev, so a caller must send X-Kubik-Boat-Key and Kubik never reads a server-side boat.dev key; standalone clients may use BOAT_API_KEY.",
+          },
+          {
+            kind: "paragraph",
+            text: "Smol Machines sandboxes are persistent microVMs running on Google Cloud in US regions (no region selector) across all four Sandbox Sizes: small (default entry, 1 vCPU / 2 GB) at $0.07/hr, medium (2 / 4) at $0.14/hr, large (4 / 8) at $0.28/hr and xlarge (8 / 16) at $0.56/hr. Billing uses active-cpu ($0.05/vCPU-hr active CPU plus $0.01/GB-hr memory in use, with a $0.02/hr running minimum), so each listed rate is the full-use worst case. Hosted Kubik supports both the shared SMOL_CLOUD_TOKEN deployment key on Convex and caller BYOK via X-Kubik-Smolmachines-Key on Sessions, Runs and Plan (strict byokOnly never falls back to the shared key); Standalone clients read SMOL_CLOUD_TOKEN or smolmachinesApiKey. The adapter calls https://api.smolmachines.com with plain fetch, so Standalone mode needs no extra package on Node 20+, Bun or Convex and nothing is added to externalPackages. Sandboxes boot the digest-pinned default image (docker.io/library/node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e) or any pinned public OCI image on amd64. Preview URLs are signed, expiring port links for up to 16 ports per machine (explicit public access returns 422 preview_unsupported, and less than 60 seconds remaining on the Session returns 409 session_expired). Public Session file and archive transfers follow Kubik's 25 MiB cap (direct adapter archives support up to 64 MiB with size-scaled transfer deadlines). Smol Machines fixes a machine's hard TTL at creation, so session.renewTtl() returns providerRenewed: false while Kubik enforces the renewable Session deadline. Ambiguous or aborted creates reconcile by exact kubik- machine name before deleting, and every teardown deletes with ?includeUsage=true to capture settled per-machine cost.",
           },
           {
             kind: "paragraph",
@@ -277,6 +288,11 @@ export function getProvidersDocPage(): DocPage {
                 "boat",
                 "boat.dev API key. Required for hosted boat.dev Sessions.",
               ],
+              [
+                "X-Kubik-Smolmachines-Key",
+                "smolmachines",
+                "Single Smol Machines API key (smk_...) for Sessions, Runs and Plan",
+              ],
             ],
           },
         ],
@@ -327,6 +343,10 @@ export function getProvidersDocPage(): DocPage {
               {
                 label: "boat.dev",
                 text: "Calls the boat.dev REST API with plain fetch pinned to https://boat.dev/api/v1, so there is no Provider SDK or optional peer package and nothing is added to externalPackages; the same adapter runs on Node 20+, Bun and in Convex Node actions. Hosted Kubik is BYOK only: the caller's X-Kubik-Boat-Key is used and any server-side BOAT_API_KEY is ignored, while Standalone clients may use BOAT_API_KEY. Every sandbox is created with noEnv: true, snapshots: false, monitoring: false, a kubik-<uuid> name, a kubik label and an Idempotency-Key, so a retried create never makes a second billed sandbox and the key owner's environment never enters the VM. Commands run as env -u ASCII_TOKEN -- bash -c, and foreground exec is a detached command under a guest timeout, so the in-sandbox hosting token is never visible to user code. Files and archives stage through an owner-only mktemp directory and signed HTTPS URLs on box-node subdomains of boat.dev that never receive the bearer key. A failed create is recovered by replaying the POST with the same idempotency key and then listing by name and label, and the delete always sends X-Ascii-Confirm-Delete with the exact target ID. getUsageByRef reports boat.dev's post-delete meter as exact and returns null until the sandbox is gone.",
+              },
+              {
+                label: "Smol Machines",
+                text: "Calls the Smol Cloud REST API with plain fetch pinned to https://api.smolmachines.com (never reading SMOL_CLOUD_URL or saved CLI logins), so there is no Provider SDK or optional peer package and nothing is added to externalPackages; the same adapter runs on Node 20+, Bun and in Convex Node actions. Hosted Kubik reads shared SMOL_CLOUD_TOKEN on Convex or caller BYOK X-Kubik-Smolmachines-Key on Sessions, Runs and Plan (strict byokOnly never falls back to SMOL_CLOUD_TOKEN); Standalone clients read SMOL_CLOUD_TOKEN. Every machine is created with ephemeral: true, autoStopSeconds: 0, smol.recovery: off, explicit resources (vCPU and memoryMb across small to xlarge in US regions), a kubik-<uuid> name, and either the digest-pinned default Node 22 Debian image or a pinned public OCI custom image. Foreground exec uses resumable execs with DELETE on abort or timeout; detached Session Commands use native jobs wrapped in a process group with TERM/KILL escalation and explicit output gap reporting. File and archive transfers check that the machine is still started (so calls never wake a stopped machine), probe remote file sizes before downloading, and scale transfer timeouts with payload size (25 MiB public Session cap, 64 MiB direct adapter archive cap). Because Smol Machines fixes ttlSeconds at creation, renewTtl returns providerRenewed: false while Kubik enforces the Session deadline. Ambiguous or aborted creates reconcile by exact machine name via GET /v1/machines?name=..., and teardown calls DELETE /v1/machines/{id}?includeUsage=true so getUsageByRef reports exact settled per-machine cost.",
               },
             ],
           },
@@ -382,6 +402,10 @@ export function getProvidersDocPage(): DocPage {
               {
                 label: "boat.dev",
                 text: "Preview URLs are not offered. Any preview request on a boat.dev Session returns 422 preview_unsupported, because boat.dev's hosted port URLs did not pass the live reachability probe.",
+              },
+              {
+                label: "Smol Machines",
+                text: "Preview URLs are signed, expiring port links (https://p<port>-<token>.apps.smolmachines.com) published on demand for up to 16 ports per machine without recreating it. Auto and signed access return a signed link with native expiresAt (ttlSeconds clamped to 60 to 3600 and capped by remaining Session time; less than 60 seconds left returns 409 session_expired). Explicit public access returns 422 preview_unsupported. Treat signed links as credentials and never send your Smol API key to a preview URL.",
               },
               {
                 label: "Docker",

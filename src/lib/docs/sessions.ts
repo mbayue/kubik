@@ -27,7 +27,7 @@ export function getSessionsDocPage(_base: string): DocPage {
               },
               {
                 label: "Custom Image",
-                text: "sessions.create() accepts an optional image: a public OCI reference pinned to an explicit tag other than latest, or to an @sha256 digest. Remote Custom Images need a sessions-scoped API key or cloud BYOK credentials. Demo Sessions cannot use them. Daytona, Boxd, Modal, Fly.io Sprites, Archil and opt-in Docker have image kind oci. Docker Sessions run in containers sharing the host kernel without VM isolation. Like size, the image is fixed for the Session's whole life and returned on the Session. If no Provider takes images, create fails with 422 image_unsupported.",
+                text: "sessions.create() accepts an optional image: a public OCI reference pinned to an explicit tag other than latest, or to an @sha256 digest. Remote Custom Images need a sessions-scoped API key or cloud BYOK credentials. Demo Sessions cannot use them. Daytona, Boxd, Modal, Fly.io Sprites, Archil, Smol Machines and opt-in Docker have image kind oci. Docker Sessions run in containers sharing the host kernel without VM isolation. Like size, the image is fixed for the Session's whole life and returned on the Session. If no Provider takes images, create fails with 422 image_unsupported.",
               },
               {
                 label: "Create deadline",
@@ -191,7 +191,7 @@ export function getSessionsDocPage(_base: string): DocPage {
         blocks: [
           {
             kind: "paragraph",
-            text: "POST /v1/sessions/:id/renew updates both remote provider TTLs (where supported, such as Daytona setTtl and Blaxel metadata renewal) and Convex lease expirations guarded by expectedExpiresAt so stale reapers never kill a renewed session. When a session closes, expires, or is killed, Convex queries provider usage summaries where available or settles elapsed wall-clock cost into sessionBudgetLedger.",
+            text: "POST /v1/sessions/:id/renew updates both remote provider TTLs (where supported, such as Daytona setTtl and Blaxel metadata renewal; Providers with a creation-time hard TTL such as Modal and Smol Machines return providerRenewed: false) and Convex lease expirations guarded by expectedExpiresAt so stale reapers never kill a renewed session. When a session closes, expires, or is killed, Convex queries provider usage summaries where available or settles elapsed wall-clock cost into sessionBudgetLedger.",
           },
         ],
       },

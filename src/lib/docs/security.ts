@@ -153,7 +153,7 @@ export function getSecurityDocPage(): DocPage {
             items: [
               {
                 label: "Sentry BYOK & ownerSecret scrubbing",
-                text: "Frontend beforeSend/beforeBreadcrumb (src/lib/sentry.ts) and Convex server Envelopes (convex/providers/sentry.ts) strip kbk_*, dtn_*, bl_*, ibk_*, bxd_*, lx_*, tk_*, vcp_*, vci_*, vca_*, vcr_*, vck_*, fm2_* Fly tokens and FlyV1 headers, length-guarded key-* Archil keys, Modal ak-*/as- token pairs, length-guarded boat_* and box_* boat.dev keys, Vercel, Fly.io Sprites, Archil and boat.dev BYOK headers, Archil's X-Archil-Token port tokens, boat.dev ASCII_TOKEN hosting tokens and signed file-transfer URLs, Authorization: Bearer headers, BYOK keys, and ownerSecret values while preserving safe metadata tags.",
+                text: "Frontend beforeSend/beforeBreadcrumb (src/lib/sentry.ts) and Convex server Envelopes (convex/providers/sentry.ts) strip kbk_*, dtn_*, bl_*, ibk_*, bxd_*, lx_*, tk_*, vcp_*, vci_*, vca_*, vcr_*, vck_*, fm2_* Fly tokens and FlyV1 headers, length-guarded key-* Archil keys, Modal ak-*/as- token pairs, length-guarded boat_* and box_* boat.dev keys, smk_* Smol Machines keys, Vercel, Fly.io Sprites, Archil, boat.dev and Smol Machines BYOK headers, Archil's X-Archil-Token port tokens, boat.dev ASCII_TOKEN hosting tokens and signed file-transfer URLs, Smol Machines signed port links (https://p<port>-<token>.apps.smolmachines.com), Authorization: Bearer headers, BYOK keys, and ownerSecret values while preserving safe metadata tags.",
               },
               {
                 label: "Session env & secrets zero-persistence",
@@ -260,6 +260,12 @@ export function getSecurityDocPage(): DocPage {
                 "Standalone SDK only",
                 "Optional",
                 "Caller-owned boat.dev key for standalone Runs; hosted Kubik never reads it and accepts boat.dev only through per-request BYOK (X-Kubik-Boat-Key)",
+              ],
+              [
+                "SMOL_CLOUD_TOKEN",
+                "Convex env",
+                "Optional",
+                "Shared server credential for Smol Machines (plain fetch REST adapter, no Provider SDK); per-request BYOK uses X-Kubik-Smolmachines-Key on Sessions, Runs and Plan",
               ],
               [
                 "KUBIK_DOCKER_ENABLED",

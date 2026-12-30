@@ -311,6 +311,7 @@ function ByokDrawerPanel({
     setArchilApiKey("");
     setArchilRegion("");
     setBoatApiKey("");
+    setSmolmachinesApiKey("");
     clearConfirm.cancel();
     onClear();
   }
@@ -837,7 +838,7 @@ function ByokDrawerPanel({
                   onChange={(event) =>
                     updateField(setSmolmachinesApiKey, event.target.value)
                   }
-                  placeholder="Smol Machines API key"
+                  placeholder="smk_…"
                   className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
                 />
               </div>
