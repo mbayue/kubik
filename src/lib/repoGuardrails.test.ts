@@ -1786,7 +1786,7 @@ describe("repoGuardrails", () => {
     );
     const gutterValues = htmlRuleBodies.flatMap((body) =>
       Array.from(
-        body.matchAll(/(?:^|;)\s*scrollbar-gutter\s*:\s*([^;]+?)\s*(?:;|$)/g),
+        body.matchAll(/(?:^|;)\s*scrollbar-gutter\s*:\s*([^;]+?)\s*(?=;|$)/g),
         (match) => match[1],
       ),
     );
@@ -1808,6 +1808,16 @@ describe("repoGuardrails", () => {
     ).toBe("auto");
     expect(
       effectiveHtmlScrollbarGutter(
+        "html { scrollbar-gutter: stable; scrollbar-gutter: auto }",
+      ),
+    ).toBe("auto");
+    expect(
+      effectiveHtmlScrollbarGutter(
+        "html {\n  scrollbar-gutter: stable;\n  scrollbar-gutter: auto;\n}",
+      ),
+    ).toBe("auto");
+    expect(
+      effectiveHtmlScrollbarGutter(
         "html { /* scrollbar-gutter: stable; */ color: red }",
       ),
     ).toBeUndefined();
@@ -1822,6 +1832,6 @@ describe("repoGuardrails", () => {
     expect(
       source,
       "HarborScene must size its canvas through updateCanvasBackingStore",
-    ).not.toMatch(/canvas\.(?:width|height)\s*=/);
+    ).not.toMatch(/canvas\.(?:width|height)\s*=(?!=)/);
   });
 });
