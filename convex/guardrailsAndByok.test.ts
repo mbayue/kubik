@@ -963,6 +963,46 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it("refuses to boot a BYOK-only Smol Session with the deployment token", async () => {
+    vi.stubEnv("SMOL_CLOUD_TOKEN", "fake-shared-token");
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => {
+      throw new Error("Unexpected Smol request");
+    });
+    const smolmachines = createSmolmachinesAdapter(fetch);
+    expect(smolmachines.configured()).toBe(true);
+    setProviderRegistryForTests(
+      createMockProviderRegistry({ adapters: { smolmachines } }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const plan = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      {
+        source: "sdk",
+        providerId: "smolmachines",
+        ttlSeconds: 300,
+        isByok: true,
+        byokProviders: ["smolmachines"],
+        demoOnly: false,
+      },
+    );
+    await expect(
+      t.action(internal.sessionRunner.bootSession, {
+        sessionId: plan.sessionId,
+        candidateProviders: plan.candidateProviders,
+        quickFallbackMs: plan.quickFallbackMs,
+        ttlSeconds: plan.ttlSeconds,
+        maxTtlSeconds: 3600,
+        credentials: { byokOnly: true },
+      }),
+    ).resolves.toMatchObject({
+      status: "failed",
+      failureClass: "setup",
+      errorMessage: "Smol Machines: An API key is required",
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("runs hosted Smol on the shared key under the shared caps and size limit", async () => {
     vi.stubEnv("SMOL_CLOUD_TOKEN", "fake-shared-token");
     expect(isProviderConfigured("smolmachines")).toBe(true);
@@ -1037,6 +1077,16 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
     await expect(session()).resolves.toMatchObject({
       candidateProviders: ["smolmachines"],
     });
+    await expect(
+      t.mutation(internal.sessions.internalPlanAndCreateSession, {
+        source: "ui",
+        providerId: "smolmachines",
+        size: "xlarge",
+        ttlSeconds: 300,
+        isByok: false,
+        demoOnly: false,
+      }),
+    ).rejects.toMatchObject({ data: { code: "size_requires_byok" } });
 
     await t.run(async (ctx) => {
       await recordRealProviderSpend(ctx, { costUsd: 2, now: Date.now() });

@@ -135,6 +135,20 @@ describe("Backend redacted Sentry reporter", () => {
     }
   });
 
+  it("redacts the shared SMOL_CLOUD_TOKEN by exact value", () => {
+    const original = mutableEnv.SMOL_CLOUD_TOKEN;
+    // No `smk_` prefix, so only the exact-value rule can catch it.
+    mutableEnv.SMOL_CLOUD_TOKEN = "shared-smol-fake-0123456789";
+    try {
+      expect(collectServerSecrets()).toContain("shared-smol-fake-0123456789");
+      expect(redactBackendText("saw shared-smol-fake-0123456789")).toBe(
+        "saw [REDACTED]",
+      );
+    } finally {
+      mutableEnv.SMOL_CLOUD_TOKEN = original;
+    }
+  });
+
   it("parses standard and path-prefixed Sentry DSNs and rejects invalid input", () => {
     expect(
       parseSentryDsn("https://abc123@o100.ingest.us.sentry.io/42"),
