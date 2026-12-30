@@ -677,7 +677,8 @@ export function DocsPage({
           aria-expanded={mobileMenuOpen}
           aria-controls="mobile-docs-nav"
           onClick={() => setMobileMenuOpen((prev) => !prev)}
-          className="core-panel flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 px-4 py-3 text-left text-sm font-medium text-[var(--core-fg)] hover:bg-[var(--tint)]!"
+          className="core-panel flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 px-4 py-3 text-left text-sm font-medium text-[var(--core-fg)]"
+          data-variant="toggle"
         >
           <span>Docs menu: {activePage.title}</span>
           {mobileMenuOpen ? (

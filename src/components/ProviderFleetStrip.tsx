@@ -261,6 +261,7 @@ export function ProviderFleetStrip({
                     className={`block truncate text-[15px] leading-tight font-semibold ${
                       unconfigured ? "text-[var(--core-mute)]" : ""
                     }`}
+                    translate="no"
                   >
                     {provider.name}
                   </span>

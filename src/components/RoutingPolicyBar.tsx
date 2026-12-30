@@ -84,7 +84,13 @@ export function RoutingPolicyBar({
 
   useLayoutEffect(() => {
     const move = moveFocusRef.current;
-    if (!move || chain?.[move.targetIndex] !== move.providerId) return;
+    if (!move) return;
+    if (!move.opposite.isConnected) {
+      // The buttons that asked for the focus shift are gone; drop the request.
+      moveFocusRef.current = null;
+      return;
+    }
+    if (chain?.[move.targetIndex] !== move.providerId) return;
     moveFocusRef.current = null;
     if (
       document.activeElement === move.trigger ||

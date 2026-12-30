@@ -1011,7 +1011,7 @@ function ByokDrawerPanel({
                     onChange={(event) => {
                       updateField(setArchilRegion, event.target.value);
                     }}
-                    className="min-h-11 w-full rounded-[4px] border-[1.5px] border-[var(--core-line-strong)] bg-[var(--core-paper)] px-2.5 font-mono text-sm text-[var(--core-fg)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                    className="min-h-11 w-full rounded-[4px] border-[1.5px] border-[var(--core-line-strong)] bg-[var(--core-paper)] px-2.5 font-mono text-sm text-[var(--core-fg)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] aria-invalid:border-[var(--status-err)] aria-invalid:ring-[var(--status-err)]/20"
                   >
                     <option value="">Select a region</option>
                     {ARCHIL_SANDBOX_REGIONS.map((region) => (

@@ -996,6 +996,10 @@ html:not(.dark) .hour-dusk {
   color: var(--core-fg);
 }
 
+.core-panel[data-variant="toggle"]:hover:not(:disabled) {
+  background: var(--tint);
+}
+
 .core-panel-head {
   display: flex;
   flex-wrap: wrap;
@@ -1347,7 +1351,8 @@ html:not(.dark) .hour-dusk {
 }
 
 .core-terminal [role="log"]:focus-visible,
-.core-terminal [role="tabpanel"]:focus-visible {
+.core-terminal [role="tabpanel"]:focus-visible,
+.core-terminal pre:focus-visible {
   outline-offset: -3px;
 }
 

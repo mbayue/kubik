@@ -44,6 +44,11 @@ import { PageBand } from "@/components/PageBand";
 
 type CopyTarget = "rawKey" | "operatorCli" | "sdkSnippet" | "curlSnippet";
 
+type KeyError = {
+  message: string;
+  isLabelValidation: boolean;
+};
+
 export interface RoutingSdkViewProps {
   byokCredentials: SessionByokCredentials;
   onOpenDocs?: (slug?: DocSlug) => void;
@@ -100,7 +105,7 @@ export function RoutingSdkView({
 
   const [keyName, setKeyName] = useState("");
   const [creatingKey, setCreatingKey] = useState(false);
-  const [keyError, setKeyError] = useState<string | null>(null);
+  const [keyError, setKeyError] = useState<KeyError | null>(null);
   const [createdKey, setCreatedKey] = useState<CreatedApiKeyNotice | null>(
     null,
   );
@@ -210,7 +215,10 @@ console.log("Exit:", done.command.exitCode);`;
     event.preventDefault();
     const trimmed = keyName.trim();
     if (!trimmed) {
-      setKeyError("Enter a label before generating an API key.");
+      setKeyError({
+        message: "Enter a label before generating an API key.",
+        isLabelValidation: true,
+      });
       keyNameInputRef.current?.focus();
       return;
     }
@@ -222,11 +230,13 @@ console.log("Exit:", done.command.exitCode);`;
       setCreatedKey(issued);
       setKeyName("");
     } catch (error) {
-      setKeyError(
-        error instanceof Error
-          ? error.message
-          : "Failed to generate API key. Try again.",
-      );
+      setKeyError({
+        message:
+          error instanceof Error
+            ? error.message
+            : "Failed to generate API key. Try again.",
+        isLabelValidation: false,
+      });
     } finally {
       setCreatingKey(false);
     }
@@ -242,11 +252,13 @@ console.log("Exit:", done.command.exitCode);`;
       await revokeApiKey({ apiKeyId, ownerSecret });
       setCreatedKey((prev) => (prev?.apiKeyId === apiKeyId ? null : prev));
     } catch (error) {
-      setKeyError(
-        error instanceof Error
-          ? error.message
-          : "Failed to revoke API key. Try again.",
-      );
+      setKeyError({
+        message:
+          error instanceof Error
+            ? error.message
+            : "Failed to revoke API key. Try again.",
+        isLabelValidation: false,
+      });
     } finally {
       setRevokingKeyId((prev) => (prev === apiKeyId ? null : prev));
     }
@@ -410,8 +422,10 @@ console.log("Exit:", done.command.exitCode);`;
               <Input
                 ref={keyNameInputRef}
                 name="apiKeyLabel"
-                aria-invalid={Boolean(keyError)}
-                aria-describedby={keyError ? keyErrorId : undefined}
+                aria-invalid={Boolean(keyError?.isLabelValidation)}
+                aria-describedby={
+                  keyError?.isLabelValidation ? keyErrorId : undefined
+                }
                 autoComplete="off"
                 spellCheck={false}
                 aria-label="API key label"
@@ -437,7 +451,9 @@ console.log("Exit:", done.command.exitCode);`;
 
             {keyError && (
               <Alert variant="destructive">
-                <AlertDescription id={keyErrorId}>{keyError}</AlertDescription>
+                <AlertDescription id={keyErrorId}>
+                  {keyError.message}
+                </AlertDescription>
               </Alert>
             )}
 
