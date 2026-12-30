@@ -237,10 +237,14 @@ describe("repoGuardrails", () => {
       /<meta\b[^>]*\bname="theme-color"[^>]*>/i,
     )?.[0];
     expect(themeColorMeta).toBeDefined();
-    expect(themeColorMeta).toMatch(/\bcontent="#f7f7f2"/i);
+    expect(themeColorMeta).toMatch(/\bcontent="#fcf4e2"/i);
     const themeInit = readRepoFile("public/theme-init.js");
-    expect(themeInit).toContain("#0d1017");
-    expect(themeInit).toContain("#f7f7f2");
+    const themeModule = readRepoFile("src/lib/theme.ts");
+    for (const color of ["#fcf4e2", "#ffdcc0", "#0b1540"]) {
+      expect(themeInit).toContain(color);
+      expect(themeModule).toContain(color);
+      expect(html).toContain(color);
+    }
     expect(fs.existsSync(path.join(REPO_ROOT, "public/robots.txt"))).toBe(true);
     expect(readRepoFile("public/robots.txt")).toContain("User-agent:");
 
@@ -1802,5 +1806,64 @@ describe("repoGuardrails", () => {
         `self-host-bootstrap allowlist must include ${key}`,
       ).toContain(`"${key}"`);
     }
+  });
+
+  // The last `scrollbar-gutter` value declared in top-level `html { }` rules, ignoring comments.
+  const effectiveHtmlScrollbarGutter = (css: string): string | undefined => {
+    const htmlRuleBodies = Array.from(
+      css
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .matchAll(/(?:^|(?<=[{};]))\s*html\s*\{([^}]*)\}/gm),
+      (match) => match[1],
+    );
+    const gutterValues = htmlRuleBodies.flatMap((body) =>
+      Array.from(
+        body.matchAll(/(?:^|;)\s*scrollbar-gutter\s*:\s*([^;]+?)\s*(?=;|$)/g),
+        (match) => match[1],
+      ),
+    );
+    return gutterValues[gutterValues.length - 1];
+  };
+
+  it("keeps scrollbar-gutter: stable on html in src/index.css", () => {
+    expect(
+      effectiveHtmlScrollbarGutter(readRepoFile("src/index.css")),
+      "src/index.css html rule must declare scrollbar-gutter: stable",
+    ).toBe("stable");
+  });
+
+  it("sees a later same-line html block that overrides scrollbar-gutter", () => {
+    expect(
+      effectiveHtmlScrollbarGutter(
+        "html { scrollbar-gutter: stable } html { scrollbar-gutter: auto }",
+      ),
+    ).toBe("auto");
+    expect(
+      effectiveHtmlScrollbarGutter(
+        "html { scrollbar-gutter: stable; scrollbar-gutter: auto }",
+      ),
+    ).toBe("auto");
+    expect(
+      effectiveHtmlScrollbarGutter(
+        "html {\n  scrollbar-gutter: stable;\n  scrollbar-gutter: auto;\n}",
+      ),
+    ).toBe("auto");
+    expect(
+      effectiveHtmlScrollbarGutter(
+        "html { /* scrollbar-gutter: stable; */ color: red }",
+      ),
+    ).toBeUndefined();
+  });
+
+  it("keeps HarborScene wired to the tested canvas resize helpers", () => {
+    const source = readRepoFile("src/components/HarborScene.tsx");
+    expect(source).toContain("updateCanvasBackingStore(");
+    expect(source).toMatch(
+      /new ResizeObserver\(\s*createCanvasResizeHandler\(/,
+    );
+    expect(
+      source,
+      "HarborScene must size its canvas through updateCanvasBackingStore",
+    ).not.toMatch(/canvas\.(?:width|height)\s*=(?!=)/);
   });
 });

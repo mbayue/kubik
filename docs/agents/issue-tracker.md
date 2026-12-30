@@ -18,6 +18,10 @@ Create a new file under `.scratch/<feature-slug>/` (creating the directory if ne
 
 Read the file at the referenced path. The user will normally pass the path or the issue number directly.
 
+## Reading from a worktree
+
+Children working in a worktree cannot see `.scratch/` because it is gitignored. A brief must give them the absolute path into the main checkout (for example, `<main-checkout>/.scratch/<feature-slug>/spec.md`), and they read it from there.
+
 ## Wayfinding operations
 
 Used by `/wayfinder`. The **map** is a file with one **child** file per ticket.

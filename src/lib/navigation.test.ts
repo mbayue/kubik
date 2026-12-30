@@ -49,7 +49,7 @@ describe("navigation & NotFoundPage", () => {
     }
   });
 
-  it("renders accessible Core Print-Lab NotFoundPage recovery links without UI hygiene violations", () => {
+  it("renders accessible NotFoundPage recovery links without UI hygiene violations", () => {
     const markup = renderToStaticMarkup(
       createElement(NotFoundPage, {
         pathname: "/missing/route",
@@ -58,7 +58,7 @@ describe("navigation & NotFoundPage", () => {
     );
 
     expect(markup).toContain('id="main-content"');
-    expect(markup).toContain("404 / Route not found");
+    expect(markup).toContain("No page matches this path");
     expect(markup).toContain("Page not found");
     expect(markup).toContain("Unmatched route");
     expect(markup).toContain("Available pages");

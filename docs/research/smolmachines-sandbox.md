@@ -238,6 +238,7 @@ Native job reads map directly onto `stdoutOffset` and `stderrOffset`. Use a `set
   - `public`: `public: true` exposes every published port and only `url` covers the first one, so either use non-expiring port links or treat `public` as unsupported. Recommend returning a signed link for `auto` and `preview_unsupported` for explicit `public` until probed.
 - **Security gotcha:** the `cloud-machine` packet states that ingress "forwards the caller's `authorization` header, the account key, to whatever listens". Never send the API key to a preview URL or proxy user traffic through the connect route.
 - **Concurrent port updates (limitation, 2026-12-29):** `PUT ports` replaces the whole list and the request carries no version. The adapter runs updates to one machine in turn within one process. The API's 409 only covers writers whose PUTs overlap. A PUT that starts after another writer's PUT finished still replaces that writer's port.
+  - 2026-12-30 live probe confirmed: stale GET-then-PUT returned HTTP 200 (outcome=overwritten; portA=4101, portB=4102, portBStillPresent=false, finalPorts=[3000,4101]).
 - **Idle interaction:** a published port makes the machine subject to a platform idle stop unless the plan allows always-on (Pro does) and `autoStopSeconds: 0` or an explicit value is set.
 - **Custom domains:** supported (`/v1/custom-domains`), public only. Not needed.
 

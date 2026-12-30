@@ -1,11 +1,6 @@
+import { ProviderFlag } from "@/components/ProviderFlag";
 import { useId, useState } from "react";
-import {
-  ChevronLeftIcon,
-  ChevronRightIcon,
-  DollarSignIcon,
-  ListOrderedIcon,
-  ZapIcon,
-} from "lucide-react";
+import { ArrowDownIcon, ArrowUpIcon } from "lucide-react";
 import type { Doc } from "../../convex/_generated/dataModel";
 import {
   InlineRefreshingHint,
@@ -64,21 +59,6 @@ const STRATEGY_OPTIONS: ReadonlyArray<{
       "Picks the lowest estimated USD run cost (ties within 10% broken by speed).",
   },
 ];
-
-function renderStrategyIcon(strategy: RoutingStrategy) {
-  switch (strategy) {
-    case "failover_chain":
-      return (
-        <ListOrderedIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-      );
-    case "fastest":
-      return <ZapIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
-    case "cheapest":
-      return (
-        <DollarSignIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-      );
-  }
-}
 
 export function RoutingPolicyBar({
   policy,
@@ -191,92 +171,81 @@ export function RoutingPolicyBar({
   return (
     <section aria-label="Routing policy" className="core-panel">
       <div className="core-panel-head">
-        <div className="flex items-center gap-2.5">
-          <h2 className="core-panel-title">Routing policy</h2>
-          <InlineRefreshingHint active={saving} label="Saving…" />
-        </div>
-        <p className="text-[13px] text-[var(--core-mute)]">
-          {activeStrategy.description}
-        </p>
+        <h2 className="core-panel-title">Routing policy</h2>
+        <InlineRefreshingHint active={saving} label="Saving…" />
       </div>
 
-      <div className="flex flex-col gap-3.5 p-4">
+      <div className="flex flex-col gap-4 px-5 pb-5">
         <div
           role="group"
           aria-label="Routing policy"
-          className="flex flex-wrap items-center gap-2"
+          className="core-segment"
+          data-fill
         >
-          {STRATEGY_OPTIONS.map((option) => {
-            const active = policy.strategy === option.value;
-            return (
-              <button
-                key={option.value}
-                type="button"
-                className="core-chip-btn"
-                aria-pressed={active}
-                disabled={saving}
-                onClick={() => {
-                  handleSelectStrategy(option.value);
-                }}
-              >
-                {renderStrategyIcon(option.value)}
-                <span>{option.label}</span>
-              </button>
-            );
-          })}
+          {STRATEGY_OPTIONS.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              aria-pressed={policy.strategy === option.value}
+              disabled={saving}
+              onClick={() => {
+                handleSelectStrategy(option.value);
+              }}
+            >
+              {option.value === "failover_chain" ? "Failover" : option.label}
+            </button>
+          ))}
         </div>
+        <p className="text-[14px] leading-snug text-[var(--core-mute)]">
+          {activeStrategy.description}
+        </p>
 
         {policy.strategy === "failover_chain" && (
-          <div className="flex flex-col gap-3 border-t border-[var(--core-line)] pt-3.5 lg:flex-row lg:items-center lg:justify-between">
-            <ol
-              aria-label="Failover chain order"
-              className="flex w-full flex-col gap-2 md:w-auto md:flex-row md:flex-wrap md:items-center"
-            >
+          <>
+            <ol aria-label="Failover chain order" className="flex flex-col">
               {policy.chain.map((providerId, index) => {
                 const providerName = formatProviderName(providerId);
                 return (
                   <li
                     key={providerId}
-                    className="flex w-full items-center justify-between rounded-[6px] border border-[var(--core-line)] bg-[var(--core-paper)] pl-3 pr-1 md:inline-flex md:w-auto md:justify-start"
+                    className="relative flex min-h-11 items-center gap-3 sm:min-h-10"
                   >
-                    <div className="flex items-center">
-                      <span className="tabular-nums mr-2 font-mono text-[12px] font-semibold text-[var(--core-accent)]">
-                        {index + 1}.
-                      </span>
-                      <span className="mr-1.5 text-[13px] font-medium text-[var(--core-fg)]">
-                        {providerName}
-                      </span>
-                    </div>
-                    <div className="flex items-center">
+                    {index < policy.chain.length - 1 && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute top-1/2 left-[13px] h-full w-0.5 bg-[var(--core-line)]"
+                      />
+                    )}
+                    <span className="relative inline-flex">
+                      <ProviderFlag providerId={providerId} />
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-[15px] font-semibold">
+                      {providerName}
+                    </span>
+                    <span className="flex">
                       <button
                         type="button"
-                        className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-[5px] text-[var(--core-mute)] transition-colors hover:text-[var(--core-fg)] disabled:cursor-not-allowed disabled:opacity-35 sm:min-h-9 sm:min-w-9"
+                        className="core-icon-btn"
                         aria-label={`Move ${providerName} earlier`}
                         disabled={saving || index === 0}
                         onClick={() => {
                           handleMoveProvider(index, -1);
                         }}
                       >
-                        <ChevronLeftIcon
-                          className="h-4 w-4"
-                          aria-hidden="true"
-                        />
+                        <ArrowUpIcon className="h-4 w-4" aria-hidden="true" />
                       </button>
                       <button
                         type="button"
-                        className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-[5px] text-[var(--core-mute)] transition-colors hover:text-[var(--core-fg)] disabled:cursor-not-allowed disabled:opacity-35 sm:min-h-9 sm:min-w-9"
+                        className="core-icon-btn"
                         aria-label={`Move ${providerName} later`}
                         disabled={saving || index === policy.chain.length - 1}
                         onClick={() => {
                           handleMoveProvider(index, 1);
                         }}
                       >
-                        <ChevronRightIcon
-                          className="h-4 w-4"
-                          aria-hidden="true"
-                        />
+                        <ArrowDownIcon className="h-4 w-4" aria-hidden="true" />
                       </button>
-                    </div>
+                    </span>
                   </li>
                 );
               })}
@@ -285,12 +254,12 @@ export function RoutingPolicyBar({
             <form
               noValidate
               onSubmit={handleApplyFallback}
-              className="flex flex-col items-start gap-1 lg:shrink-0 lg:items-end"
+              className="flex flex-col items-start gap-1"
             >
               <div className="flex flex-wrap items-center gap-2">
                 <label
                   htmlFor={fallbackInputId}
-                  className="text-[12px] font-medium whitespace-nowrap text-[var(--core-mute)]"
+                  className="core-label basis-full"
                 >
                   Fail over after boot stall (ms)
                 </label>
@@ -315,11 +284,11 @@ export function RoutingPolicyBar({
                     setShowRangeError(false);
                     if (errorMessage) setErrorMessage(null);
                   }}
-                  className="tabular-nums min-h-11 w-28 bg-[var(--core-paper)] font-mono text-sm sm:min-h-9"
+                  className="tabular-nums min-h-11 w-28 font-mono text-sm sm:min-h-9"
                 />
                 <button
                   type="submit"
-                  className="core-chip-btn min-h-11 px-3.5 sm:min-h-9"
+                  className="core-chip-btn"
                   disabled={saving || !isFallbackEdited}
                   aria-describedby={fallbackHint ? applyHintId : undefined}
                 >
@@ -330,7 +299,7 @@ export function RoutingPolicyBar({
               <span
                 id={applyHintId}
                 aria-live="polite"
-                className={`min-h-4 text-[11px] leading-4 ${
+                className={`min-h-4 text-[13px] leading-4 ${
                   isRangeErrorShown
                     ? "text-[var(--status-err)]"
                     : "text-[var(--core-mute)]"
@@ -339,13 +308,13 @@ export function RoutingPolicyBar({
                 {fallbackHint?.message ?? ""}
               </span>
             </form>
-          </div>
+          </>
         )}
 
         {errorMessage && (
           <p
             role="alert"
-            className="text-xs"
+            className="text-[13px]"
             style={{ color: "var(--status-err)" }}
           >
             {errorMessage}

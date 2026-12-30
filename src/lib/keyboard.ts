@@ -64,3 +64,27 @@ export function getRovingIndex(
       return null;
   }
 }
+
+/** Automatically activate and focus the next tab in a horizontal tablist. */
+export function handleTabListKeyDown(
+  event: import("react").KeyboardEvent<HTMLElement>,
+): void {
+  if (event.key === "ArrowUp" || event.key === "ArrowDown") return;
+  const tabs = Array.from(
+    event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+  );
+  const index = tabs.findIndex((tab) => tab === event.target);
+  if (index === -1) return;
+  const next = getRovingIndex(event.key, index, tabs.length);
+  if (next === null) return;
+  event.preventDefault();
+  tabs[next].focus();
+  tabs[next].click();
+}
+
+/** Focus a newly mounted inline confirmation without moving the page. */
+export function focusOnFinePointer(element: HTMLElement | null): void {
+  if (element && window.matchMedia("(pointer: fine)").matches) {
+    element.focus({ preventScroll: true });
+  }
+}

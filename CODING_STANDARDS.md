@@ -5,7 +5,7 @@ Judgement-call engineering conventions and review rules that complement TypeScri
 ## Vocabulary & Design Authority
 
 - **Domain terms:** Follow [`GLOSSARY.md`](GLOSSARY.md) across UI copy, API responses, docs, and new identifiers. Use `Provider`, `Run`, `Attempt`, `Race`, `Routing Policy`, `Route Preview`, `Plan`, `Cooldown`, `Sandbox Lease`, `Session`, `Session Command`, and `Preview URL` instead of banned synonyms.
-- **Visual, copy, & accessibility rules:** Follow [`DESIGN.md`](DESIGN.md) (sentence case for headings/buttons, `>= 13px` interactive text above the fold, `>= 44px` mobile tap targets, and no nested bordered cards inside `.core-panel`).
+- **Visual, copy, & accessibility rules:** Follow [`DESIGN.md`](DESIGN.md) (sentence case for headings/buttons, `>= 13px` interactive text above the fold, `>= 44px` mobile tap targets, and no panel nested in a `.core-panel`).
 - **Live regions & confirmations:** Keep high-volume terminal streams out of live announcements (`role="log"` requires `aria-live="off"`), keep ticking countdowns out of `role="status"` text (pair a static `sr-only` message with an `aria-hidden` visual timer), and restore keyboard focus when a confirmation closes, falling back to an enabled control when the trigger is disabled or removed.
 
 ## Architecture & Module Boundaries
@@ -16,9 +16,9 @@ Judgement-call engineering conventions and review rules that complement TypeScri
 
 ## Canvas Rendering
 
-- **Compositing order:** Preserve per-draw compositing order when batching translucent or overlapping canvas draws.
 - **Backing store:** Keep the canvas backing store at least the CSS layout size (`dpr >= 1`); cap DPR only above 1.
-- **Cancellation:** Cancel stale in-flight animation-frame work when superseding a paint or returning from a cached-size hit; preserve matching in-flight jobs on deduplicated returns.
+- **Idle work:** Stop the frame loop when a canvas is off screen, the tab is hidden, or nothing is changing, and wake it from the event that changes something.
+- **Cleanup:** Cancel pending animation frames, disconnect observers and delete GPU programs on unmount.
 
 ## Convex & Sandbox Provider Discipline
 
@@ -31,6 +31,7 @@ Judgement-call engineering conventions and review rules that complement TypeScri
 - **Measured outside-service timeouts:** A timeout or retry deadline for a third-party call (Provider, Nebius) cites a dated sample of at least 6 calls in `docs/research/` that includes the slowest observed call (for Nebius, `bun run probe:nebius`). A deadline shorter than that slowest call needs a retry or fallback path.
 - **Provider-calling actions & external URLs:** Every public Convex action or HTTP route that calls a third-party Provider API must enforce a `@convex-dev/rate-limiter` bucket before connecting, validate Provider-returned preview URLs strictly as `https:` before returning or attaching tokens (`assertHttpsPreviewUrl`), and mask host-embedded preview subdomain tokens in probe scripts and ADRs (regex scrubbing alone does not cover subdomain tokens).
 - **SDK cancellation & teardown:** Keep timeouts and `AbortSignal` listeners bound through full response body reads, wire `opts?.signal` through every `SessionHandle` network method, keep internal adapter plumbing (such as `sessionExpiresAt`) out of public SDK option types, untrack client resources only after confirmed teardown (`2xx`/`404`/`409`), and reject promptly on caller abort while detaching late provider cleanups.
+- **Tracked adapter background work:** Register any background work an adapter or client starts (such as detached deletes or late-create handling) with the SDK's pending-cleanup or lifecycle tracking so a short-lived process can wait for or report it, and never leave it fire-and-forget.
 - **Stream redaction & remote process-group teardown:** Scrub streamed command output with `createStreamRedactor` and call `flush()` on every completion and error path so a held-back tail cannot leak a secret split across chunks, and kill the remote process group (PID file plus bounded `TERM`/`KILL`) before deleting a sandbox on timeout or detach-kill so no command outlives its budget.
 - **Guest env/secrets & trust boundaries:** Size guest read caps from worst-case encoder expansion (`4x` POSIX single-quote / `6x` JSON control-char -> `7x` cap), verify `exitCode === 0` on every guest permission command (`mkdir`/`chmod`) and re-apply `0700`/`0600` after `writeFile`, build user-keyed records with `Object.defineProperty` plus strict plain-object checks rejecting `__proto__`/`constructor`/`prototype`, derive persisted metadata (`envNames`/`secretNames`) inside internal actions from one validated payload, scrub HTTP errors (`mapConvexErrorToResponse`) and nested `error.details` with caller secrets, and clean up temporary guest secret files before rethrowing on every launch/adoption/lost path.
 - **Guest probes & detached log slicing:** Check `exitCode === 0` and fail closed on empty or malformed stdout for every guest shell probe (remote file size, archive size, detached log slices), query process status before slicing detached logs so an exit guarantees complete log files, and pair GNU-only flags (`dd iflag=skip_bytes`) with POSIX/BusyBox fallbacks (`tail -c`/`head -c`) on OCI custom-image Providers.

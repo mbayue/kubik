@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -23,7 +23,9 @@ import {
 import type { DocSlug } from "@/lib/docsRoutes";
 import { isPlainLeftClick, viewToPath, type AppView } from "@/lib/navigation";
 import { getConvexHttpBaseUrl } from "@/lib/runDisplay";
+import { handleTabListKeyDown } from "@/lib/keyboard";
 import { useCopyFeedback } from "@/lib/useCopyFeedback";
+import { PageBand } from "@/components/PageBand";
 
 function decodeHashFragment(rawHash: string): string {
   const stripped = rawHash.startsWith("#") ? rawHash.slice(1) : rawHash;
@@ -88,7 +90,7 @@ function DocsNavPanel({
               onSearchChange("");
             }
           }}
-          placeholder="Filter guides & endpoints…"
+          placeholder="Filter guides…"
           aria-label="Filter documentation"
           className="min-h-11 bg-[var(--core-paper)] pr-12 pl-9 text-sm md:pr-9"
         />
@@ -97,7 +99,7 @@ function DocsNavPanel({
             type="button"
             onClick={() => onSearchChange("")}
             aria-label="Clear documentation filter"
-            className="absolute top-1/2 right-0 inline-flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-[5px] text-[var(--core-mute)] transition-colors hover:text-[var(--core-fg)] md:right-1.5 md:h-8 md:w-8"
+            className="absolute top-1/2 right-0 inline-flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-[4px] text-[var(--core-mute)] transition-colors hover:text-[var(--core-fg)] md:right-1.5 md:h-8 md:w-8"
           >
             <XIcon className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -131,9 +133,7 @@ function DocsNavPanel({
 
             return (
               <div key={group} className="flex flex-col gap-1.5">
-                <span className="px-2 font-mono text-[11px] font-bold tracking-[0.08em] text-[var(--core-mute)] uppercase">
-                  {group}
-                </span>
+                <span className="px-2 core-label">{group}</span>
                 <div className="flex flex-col gap-1">
                   {groupMatches.map(({ page, matchingSections }) => {
                     const isActive = page.slug === activeSlug;
@@ -147,16 +147,13 @@ function DocsNavPanel({
                             event.preventDefault();
                             onPickDoc(page.slug);
                           }}
-                          className={`flex min-h-11 items-center justify-between gap-2 rounded-[6px] border px-3 py-2 text-[13px] font-medium transition-colors md:min-h-9 ${
+                          className={`flex min-h-11 items-center justify-between gap-2 rounded-[4px] px-3 py-2 text-[15px] font-semibold transition-colors md:min-h-9 ${
                             isActive
-                              ? "border-[var(--core-segment-active-border)] bg-[var(--core-segment-active-bg)] text-[var(--core-accent)]"
-                              : "border-transparent text-[var(--core-fg)] hover:border-[var(--core-line)] hover:bg-[var(--core-surface)]"
+                              ? "bg-[var(--signal)] text-[var(--signal-ink)]"
+                              : "text-[var(--core-fg)] hover:bg-[var(--core-selected)]"
                           }`}
                         >
                           <span className="truncate">{page.title}</span>
-                          <span className="font-mono text-[11px] text-[var(--core-mute)]">
-                            {page.chapter}
-                          </span>
                         </a>
 
                         {hasFilter && matchingSections.length > 0 && (
@@ -203,6 +200,7 @@ function DocsCodeBlock({
   copiedKey,
   onCopy,
 }: DocsCodeBlockProps) {
+  const tabId = useId();
   const [selectedTab, setSelectedTab] = useState(0);
   const tabs = "tabs" in block && block.tabs ? block.tabs : null;
   const activeTab = tabs ? (tabs[selectedTab] ?? tabs[0]) : null;
@@ -216,15 +214,16 @@ function DocsCodeBlock({
   return (
     <div className="core-terminal flex flex-col">
       <div className="core-term-head">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <span className="font-mono text-[12px] font-medium text-[var(--terminal-fg)]">
+        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+          <span className="font-mono text-[13px] font-medium text-[var(--terminal-fg)]">
             {block.title}
           </span>
           {tabs && (
             <div
-              role="group"
+              role="tablist"
+              onKeyDown={handleTabListKeyDown}
               aria-label={`${block.title} format`}
-              className="flex items-center gap-1"
+              className="flex min-w-0 flex-wrap items-center gap-1"
             >
               {tabs.map((tab, idx) => {
                 const active = idx === selectedTab;
@@ -232,13 +231,13 @@ function DocsCodeBlock({
                   <button
                     key={tab.label}
                     type="button"
-                    aria-pressed={active}
+                    role="tab"
+                    id={tabId + "-tab-" + idx}
+                    aria-controls={tabId + "-panel-" + idx}
+                    aria-selected={active}
+                    tabIndex={active ? 0 : -1}
                     onClick={() => setSelectedTab(idx)}
-                    className={`core-term-btn ${
-                      active
-                        ? "border-white/60 bg-white/15 text-white"
-                        : "text-[var(--terminal-muted)]"
-                    }`}
+                    className="core-term-btn"
                   >
                     {tab.label}
                   </button>
@@ -267,14 +266,34 @@ function DocsCodeBlock({
         </button>
       </div>
 
-      <pre className="overflow-x-auto overscroll-x-contain p-4 font-mono text-[13px] leading-relaxed">
-        <code>{displayCode}</code>
-      </pre>
+      {tabs ? (
+        tabs.map((tab, idx) => (
+          <pre
+            key={tab.label}
+            role="tabpanel"
+            id={tabId + "-panel-" + idx}
+            aria-labelledby={tabId + "-tab-" + idx}
+            tabIndex={0}
+            hidden={idx !== selectedTab}
+            translate="no"
+            className="overflow-x-auto overscroll-x-contain p-4 font-mono text-[13px] leading-relaxed"
+          >
+            {idx === selectedTab && <code>{tab.code}</code>}
+          </pre>
+        ))
+      ) : (
+        <pre
+          translate="no"
+          className="overflow-x-auto overscroll-x-contain p-4 font-mono text-[13px] leading-relaxed"
+        >
+          <code>{displayCode}</code>
+        </pre>
+      )}
     </div>
   );
 }
 
-/** Developer documentation workspace styled in the Core Print-Lab system. */
+/** Developer documentation workspace. */
 export function DocsPage({
   slug,
   notFoundSlug,
@@ -383,7 +402,7 @@ export function DocsPage({
         return (
           <p
             key={blockKey}
-            className="max-w-[65ch] text-[15px] leading-[1.68] text-[var(--core-fg)]"
+            className="max-w-[65ch] text-[17px] leading-[1.6] text-[var(--core-fg)]"
           >
             {block.text}
           </p>
@@ -397,10 +416,10 @@ export function DocsPage({
             {block.items.map((item, idx) => (
               <li
                 key={`${blockKey}-item-${idx}`}
-                className="flex flex-col gap-1 px-4 py-3 text-[14px] leading-[1.55]"
+                className="flex flex-col gap-1 px-4 py-3 text-[16px] leading-[1.5]"
               >
                 {item.label && (
-                  <span className="text-[13px] font-semibold text-[var(--core-accent)]">
+                  <span className="text-[16px] font-semibold text-[var(--core-fg)]">
                     {item.label}
                   </span>
                 )}
@@ -417,23 +436,13 @@ export function DocsPage({
           <div
             key={blockKey}
             role="note"
-            className="rounded-[8px] border border-[var(--core-line)] bg-[var(--core-surface)] p-4"
-            style={isWarn ? { borderColor: "var(--status-warn)" } : undefined}
+            className="rounded-[4px] bg-[var(--core-selected)] p-5"
           >
-            <div className="mb-1 flex flex-wrap items-baseline gap-2">
-              <span
-                className="font-mono text-[11px] font-bold tracking-[0.08em] uppercase"
-                style={{
-                  color: isWarn ? "var(--status-warn)" : "var(--core-accent)",
-                }}
-              >
-                {isWarn ? "Important" : "Note"}
-              </span>
-              <span className="text-[13px] font-semibold text-[var(--core-fg)]">
-                {block.title}
-              </span>
-            </div>
-            <p className="max-w-[65ch] text-[14px] leading-[1.6] text-[var(--core-fg)]">
+            <p className="mb-1 text-[16px] font-semibold">
+              {isWarn && <span className="sr-only">Important: </span>}
+              {block.title}
+            </p>
+            <p className="max-w-[65ch] text-[16px] leading-[1.5] text-[var(--core-fg)]">
               {block.text}
             </p>
           </div>
@@ -453,17 +462,27 @@ export function DocsPage({
         return (
           <div key={blockKey} className="core-panel overflow-hidden">
             <div className="core-panel-head">
-              <span className="core-panel-title">{block.caption}</span>
+              <span id={blockKey + "-caption"} className="core-panel-title">
+                {block.caption}
+              </span>
             </div>
-            <div className="overflow-x-auto overscroll-x-contain">
-              <table className="w-full min-w-[520px] tabular-nums border-collapse text-left text-[13px]">
+            <div
+              role="region"
+              aria-labelledby={blockKey + "-caption"}
+              tabIndex={0}
+              className="overflow-x-auto overscroll-x-contain focus-visible:outline-offset-[-3px]"
+            >
+              <table
+                aria-labelledby={blockKey + "-caption"}
+                className="w-full min-w-[520px] md:min-w-0 tabular-nums border-collapse text-left text-[14px]"
+              >
                 <thead>
                   <tr className="border-b border-[var(--core-line)] bg-[var(--core-paper)]">
                     {block.columns.map((col) => (
                       <th
                         key={col}
                         scope="col"
-                        className="px-4 py-2.5 font-mono text-[11px] font-bold tracking-[0.06em] text-[var(--core-mute)] uppercase"
+                        className="px-4 py-2.5 core-label first:whitespace-nowrap"
                       >
                         {col}
                       </th>
@@ -478,7 +497,7 @@ export function DocsPage({
                           key={`${blockKey}-r-${rowIdx}-c-${cellIdx}`}
                           className={`px-4 py-2.5 leading-[1.5] ${
                             cellIdx === 0
-                              ? "font-mono text-[12px] font-semibold text-[var(--core-fg)]"
+                              ? "text-[13px] font-semibold whitespace-nowrap text-[var(--core-fg)]"
                               : "text-[var(--core-fg)]"
                           }`}
                         >
@@ -508,24 +527,28 @@ export function DocsPage({
                     <span
                       className="core-docs-method"
                       data-method={endpoint.method}
+                      translate="no"
                     >
                       {endpoint.method}
                     </span>
-                    <code className="font-mono text-[13px] font-semibold break-all text-[var(--core-fg)]">
+                    <code
+                      translate="no"
+                      className="text-[13px] font-semibold break-all text-[var(--core-fg)]"
+                    >
                       {endpoint.path}
                     </code>
                   </div>
-                  <span className="font-mono text-xs text-[var(--core-mute)]">
+                  <span className="text-[13px] text-[var(--core-mute)]">
                     {endpoint.scope.startsWith("any ")
                       ? endpoint.scope
                       : `scope: ${endpoint.scope}`}
                   </span>
                 </div>
-                <p className="text-[14px] leading-[1.55] text-[var(--core-fg)]">
+                <p className="text-[16px] leading-[1.5] text-[var(--core-fg)]">
                   {endpoint.summary}
                 </p>
                 {endpoint.notes && (
-                  <p className="font-mono text-[12px] text-[var(--core-mute)]">
+                  <p className="text-[13px] text-[var(--core-mute)]">
                     {endpoint.notes}
                   </p>
                 )}
@@ -543,7 +566,8 @@ export function DocsPage({
                     key={item.label}
                     type="button"
                     onClick={() => handleAction(item.target)}
-                    className="core-btn-secondary min-h-11 px-4 text-[13px]"
+                    className="core-btn-secondary"
+                    data-size="sm"
                   >
                     {item.label}
                   </button>
@@ -562,7 +586,8 @@ export function DocsPage({
                     event.preventDefault();
                     handleAction(item.target);
                   }}
-                  className="core-btn-secondary min-h-11 px-4 text-[13px]"
+                  className="core-btn-secondary"
+                  data-size="sm"
                 >
                   {item.label}
                 </a>
@@ -581,27 +606,26 @@ export function DocsPage({
     <main
       id="main-content"
       tabIndex={-1}
-      className="core-wrap core-page-shell flex flex-col gap-6 py-7 sm:py-9"
+      className="core-wrap core-page-shell flex flex-col gap-6 pb-10"
     >
-      <div className="flex flex-col justify-between gap-4 border-b border-[var(--core-line)] pb-6 lg:flex-row lg:items-end">
+      <PageBand>
         <div className="flex max-w-3xl flex-col gap-2">
-          <span className="core-kicker">{activePage.kicker}</span>
           <h1 className="core-workspace-h1 font-display">{activePage.title}</h1>
-          <p className="text-[15px] leading-[1.55] text-[var(--core-mute)]">
+          <p className="text-[18px] leading-[1.45] text-[var(--core-mute)]">
             {activePage.summary}
           </p>
         </div>
 
-        <div className="core-panel flex shrink-0 flex-wrap items-center gap-3 px-4 py-3 text-xs">
+        <div className="flex shrink-0 flex-wrap items-end gap-5">
           <div className="flex flex-col gap-0.5">
-            <span className="font-mono text-[11px] font-bold tracking-[0.06em] text-[var(--core-mute)] uppercase">
-              HTTP endpoint
-            </span>
-            <span className="font-mono text-[13px] font-semibold break-all text-[var(--core-fg)]">
+            <span className="core-label">HTTP endpoint</span>
+            <span
+              translate="no"
+              className="font-mono text-[16px] font-semibold break-all text-[var(--core-fg)]"
+            >
               {httpBaseUrl}
             </span>
           </div>
-          <div className="hidden h-7 w-[1px] bg-[var(--core-line)] sm:block" />
           <a
             href="/routing"
             onClick={(event) => {
@@ -616,13 +640,14 @@ export function DocsPage({
             <span>API keys</span>
           </a>
         </div>
-      </div>
+      </PageBand>
 
       {notFoundSlug !== null && (
         <Alert>
           <AlertDescription>
-            Documentation page “/docs/{notFoundSlug}” does not exist. Showing
-            Quickstart instead, or pick any guide from the navigation menu.
+            Documentation page “<span translate="no">/docs/{notFoundSlug}</span>
+            ” does not exist. Showing Quickstart instead, or pick any guide from
+            the navigation menu.
           </AlertDescription>
         </Alert>
       )}
@@ -663,8 +688,8 @@ export function DocsPage({
         )}
       </div>
 
-      <div className="grid grid-cols-1 items-start gap-8 md:grid-cols-[220px_minmax(0,1fr)] xl:grid-cols-[240px_minmax(0,1fr)_200px]">
-        <aside className="sticky top-28 hidden max-h-[calc(100dvh-8rem)] overflow-y-auto overscroll-contain p-1 pr-2 md:block">
+      <div className="core-docs-grid">
+        <aside className="sticky top-20 hidden max-h-[calc(100dvh-8rem)] overflow-y-auto overscroll-contain p-1 pr-2 md:block">
           <DocsNavPanel
             pages={pages}
             activeSlug={activePage.slug}
@@ -675,17 +700,17 @@ export function DocsPage({
           />
         </aside>
 
-        <article className="flex min-w-0 max-w-[78ch] flex-col gap-10">
+        <article className="flex min-w-0 flex-col gap-12">
           {activePage.sections.map((section) => (
             <section
               key={section.id}
               id={section.id}
               aria-labelledby={`heading-${section.id}`}
-              className="flex scroll-mt-28 flex-col gap-4 border-b border-[var(--core-line)] pb-8 last:border-b-0 last:pb-2"
+              className="flex scroll-mt-28 flex-col gap-4 pb-4"
             >
               <h2
                 id={`heading-${section.id}`}
-                className="font-display text-[22px] font-[620] tracking-[-0.025em] text-balance text-[var(--core-fg)]"
+                className="font-display text-[30px] leading-tight tracking-[-0.02em] text-balance"
               >
                 {section.title}
               </h2>
@@ -701,7 +726,7 @@ export function DocsPage({
 
           <nav
             aria-label="Guide pagination"
-            className="grid grid-cols-1 gap-3 border-t border-[var(--core-line)] pt-6 sm:grid-cols-2"
+            className="grid grid-cols-1 gap-3 pt-2 sm:grid-cols-2"
           >
             {prevPage ? (
               <a
@@ -711,9 +736,9 @@ export function DocsPage({
                   event.preventDefault();
                   handlePickDoc(prevPage.slug);
                 }}
-                className="core-panel flex min-h-14 flex-col items-start gap-1 px-4 py-3 text-left no-underline transition-colors hover:border-[var(--core-accent)]"
+                className="core-panel flex min-h-14 flex-col items-start gap-1 px-4 py-3 text-left no-underline transition-colors hover:bg-[var(--core-selected)]"
               >
-                <span className="inline-flex items-center gap-1 font-mono text-[11px] font-bold tracking-[0.06em] text-[var(--core-mute)] uppercase">
+                <span className="inline-flex items-center gap-1 core-label">
                   <ChevronLeftIcon className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Previous</span>
                 </span>
@@ -733,9 +758,9 @@ export function DocsPage({
                   event.preventDefault();
                   handlePickDoc(nextPage.slug);
                 }}
-                className="core-panel flex min-h-14 flex-col items-end gap-1 px-4 py-3 text-right no-underline transition-colors hover:border-[var(--core-accent)]"
+                className="core-panel flex min-h-14 flex-col items-end gap-1 px-4 py-3 text-right no-underline transition-colors hover:bg-[var(--core-selected)]"
               >
-                <span className="inline-flex items-center gap-1 font-mono text-[11px] font-bold tracking-[0.06em] text-[var(--core-mute)] uppercase">
+                <span className="inline-flex items-center gap-1 core-label">
                   <span>Next</span>
                   <ChevronRightIcon
                     className="h-3.5 w-3.5"
@@ -754,11 +779,9 @@ export function DocsPage({
 
         <aside
           aria-label="On this page"
-          className="sticky top-28 hidden max-h-[calc(100dvh-8rem)] overflow-y-auto overscroll-contain border-l border-[var(--core-line)] py-1 pr-1 pl-4 xl:block"
+          className="sticky top-20 hidden max-h-[calc(100dvh-8rem)] overflow-y-auto overscroll-contain py-1 pl-2 xl:block"
         >
-          <span className="font-mono text-[11px] font-bold tracking-[0.08em] text-[var(--core-mute)] uppercase">
-            On this page
-          </span>
+          <span className="core-label">On this page</span>
           <ul className="mt-2.5 flex flex-col gap-1">
             {activePage.sections.map((sec) => {
               const active = sec.id === activeSectionId;
@@ -773,9 +796,9 @@ export function DocsPage({
                       setObservedSection({ slug: activePage.slug, id: sec.id });
                       onSelectDoc(activePage.slug, sec.id);
                     }}
-                    className={`block py-1 text-[13px] leading-snug transition-colors ${
+                    className={`block py-1 text-[14px] leading-snug transition-colors ${
                       active
-                        ? "font-semibold text-[var(--core-accent)]"
+                        ? "font-semibold text-[var(--core-fg)] underline decoration-[var(--signal)] decoration-[3px] underline-offset-4"
                         : "text-[var(--core-mute)] hover:text-[var(--core-fg)]"
                     }`}
                   >

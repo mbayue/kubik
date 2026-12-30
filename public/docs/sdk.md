@@ -6,7 +6,28 @@ Guide 06 (Core platform). Canonical page: https://kubik.my.id/docs/sdk
 
 ## Client configuration & transport security
 
-@kubik-dev/sdk exports createKubikClient across Bun, Node 20+, and edge runtimes. Public entrypoints are @kubik-dev/sdk, @kubik-dev/sdk/remote, @kubik-dev/sdk/standalone, and @kubik-dev/sdk/routing (provider-specific subpaths @kubik-dev/sdk/providers/* are internal adapter bindings). Pass baseUrl and apiKey for Remote mode against Kubik's Convex HTTP Actions, or omit both to run Standalone in-process directly against installed Provider SDKs. Standalone adapters load optional peer packages @daytonaio/sdk, @blaxel/core, @insforge/instabox-sdk, @boxd-sh/sdk, @luxorai/sandbox, modal and @vercel/sandbox (Luxor and Modal require Node 22+ or Bun; Vercel Sandbox requires Node 22.19+ and does not load under Bun's undici shim due to Dispatcher1Wrapper; the SDK itself supports Node 20+ when they are absent). Archil loads the optional peer disk (the generic npm name of Archil's SDK, version ^1.22.0), which requires Node 22.19+ in Standalone mode. Fly.io Sprites, boat.dev and Smol Machines load no package at all: their adapters call the REST API with plain fetch on Node 20+, Bun or Convex. Shared credentials come from env vars such as LUXOR_API_KEY, MODAL_TOKEN_ID + MODAL_TOKEN_SECRET, VERCEL_TOKEN + VERCEL_TEAM_ID + VERCEL_PROJECT_ID, SPRITES_TOKEN, ARCHIL_API_KEY + ARCHIL_REGION and SMOL_CLOUD_TOKEN; boat.dev is BYOK only on hosted Kubik, so BOAT_API_KEY is read only by Standalone clients. Per-request Runs, Sessions and Plans accept X-Kubik-Luxor-Key, the X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret pair, the X-Kubik-Vercel-Token + X-Kubik-Vercel-Team-Id + X-Kubik-Vercel-Project-Id triple, X-Kubik-Sprites-Key, the X-Kubik-Archil-Key + X-Kubik-Archil-Region pair, X-Kubik-Boat-Key, or X-Kubik-Smolmachines-Key. Outside loopback hosts (localhost, 127.0.0.1, ::1), Remote mode requires https: base URLs and sets redirect: "error" on every fetch call so Authorization Bearer and X-Kubik-* BYOK headers cannot leak across plaintext HTTP or redirects.
+@kubik-dev/sdk exports createKubikClient on Bun, Node 20+, and edge runtimes.
+
+- **Public entrypoints:** @kubik-dev/sdk, @kubik-dev/sdk/remote, @kubik-dev/sdk/standalone, and @kubik-dev/sdk/routing. The @kubik-dev/sdk/providers/* subpaths are internal adapter bindings.
+- **Remote mode:** Pass baseUrl and apiKey to use Convex HTTP Actions. Outside localhost, 127.0.0.1 and ::1, baseUrl must use https:. Every fetch sets redirect: "error" so Authorization Bearer and X-Kubik-* BYOK headers stay off plaintext HTTP and redirected requests.
+- **Standalone mode:** Omit baseUrl and apiKey to run in-process. Install optional peer packages for the Providers you enable. The SDK itself supports Node 20+ without the optional peers that require a newer runtime.
+
+**Provider keys and BYOK headers**
+
+| Provider | Deployment env vars | BYOK headers | Standalone package and runtime |
+| --- | --- | --- | --- |
+| Daytona | DAYTONA_API_KEY | X-Kubik-Daytona-Key | @daytonaio/sdk |
+| Blaxel | BL_API_KEY + BL_WORKSPACE | Use together: X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace | @blaxel/core |
+| InstaBox | INSTABOX_API_KEY | X-Kubik-Instabox-Key | @insforge/instabox-sdk |
+| Boxd | BOXD_API_KEY, BOXD_REGION (optional) | X-Kubik-Boxd-Key, X-Kubik-Boxd-Region (optional) | @boxd-sh/sdk |
+| Luxor | LUXOR_API_KEY | X-Kubik-Luxor-Key | @luxorai/sandbox. Requires Node 22+ or Bun. |
+| Modal | MODAL_TOKEN_ID + MODAL_TOKEN_SECRET, MODAL_ENVIRONMENT (optional) | Use together: X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret, X-Kubik-Modal-Environment (optional) | modal. Requires Node 22+ or Bun. |
+| Vercel Sandbox | VERCEL_TOKEN + VERCEL_TEAM_ID + VERCEL_PROJECT_ID | Use together: X-Kubik-Vercel-Token + X-Kubik-Vercel-Team-Id + X-Kubik-Vercel-Project-Id | @vercel/sandbox. Requires Node 22.19+. Bun's undici shim does not support Dispatcher1Wrapper. |
+| Fly.io Sprites | SPRITES_TOKEN | X-Kubik-Sprites-Key | No package. The adapter uses fetch on Node 20+, Bun or Convex. |
+| Archil | ARCHIL_API_KEY + ARCHIL_REGION | Use together: X-Kubik-Archil-Key + X-Kubik-Archil-Region | disk (^1.22.0), the npm package for Archil's SDK. Requires Node 22.19+. Use the region that issued the API key. |
+| boat.dev | None on hosted Kubik. Standalone clients can read BOAT_API_KEY. | X-Kubik-Boat-Key (required on hosted Kubik for Runs and Sessions) | No package. The adapter uses fetch on Node 20+, Bun or Convex. No Preview URLs, Custom Images or xlarge Sandbox Size. |
+| Smol Machines | SMOL_CLOUD_TOKEN | X-Kubik-Smolmachines-Key | No package. The adapter uses fetch on Node 20+, Bun or Convex. |
+| Docker | KUBIK_DOCKER_ENABLED | None | No package. Requires a running Docker Engine. |
 
 In Remote mode, BYOK covers Runs, Sessions and their Plans; Races use the deployment's shared keys and limits. Pass byok to kubik.run(). A BYOK Run uses only the Providers your keys unlock and needs wait: true, because Kubik never stores BYOK credentials (see Security & self-hosting).
 
@@ -219,11 +240,28 @@ const preview = await session.getPreviewUrl(3000, {
 // Open preview.url in a browser. Treat signed URLs as credentials.
 ```
 
-Auto prefers signed access and uses public access on Boxd, Luxor, Vercel Sandbox, Fly.io Sprites and Archil. Use explicit signed access to require a token; unsupported access or ports return KubikError with code preview_unsupported (422). Explicit public access on Daytona makes the entire sandbox public, and on Modal it returns 422 preview_unsupported because Modal serves signed connect tokens only (expiresAt is null; the link lasts for the Session lifetime). Vercel Sandbox registers ports dynamically via sandbox.update({ ports }) and returns public *.vercel.run links (expiresAt is null; up to 15 ports), rejecting explicit signed access with 422 preview_unsupported. Fly.io Sprites registers the port as a public service on the running Sprite and returns public *.sprites.app links (expiresAt is null; up to 31 preview ports), rejecting explicit signed access with 422 preview_unsupported. Archil exposes the port on the running sandbox and returns a public *.archil.app link (expiresAt is null); its private port tokens travel in a header a browser cannot send, so explicit signed access returns 422 preview_unsupported. Smol Machines returns signed, expiring port links for up to 16 preview ports, and explicit public access on it returns 422 preview_unsupported. boat.dev does not offer Preview URLs, so any preview request on a boat.dev Session returns 422 preview_unsupported. InstaBox signed links need cookies across the 303 redirect, and Boxd proxy DNS can take about 18 seconds to resolve.
+Auto prefers signed access and uses public access on Boxd, Luxor, Vercel Sandbox, Fly.io Sprites and Archil. Request signed access explicitly to require a token. Unsupported access or ports return KubikError with code preview_unsupported (422).
+
+**Provider-specific Preview URL behavior**
+
+| Provider | Preview URL behavior |
+| --- | --- |
+| Daytona | Explicit public access makes the entire sandbox public. |
+| Modal | Offers signed connect tokens only, with expiresAt null for the Session lifetime. Explicit public access returns 422 preview_unsupported. |
+| Vercel Sandbox | Registers up to 15 ports with sandbox.update({ ports }). Public *.vercel.run links have expiresAt null. Explicit signed access returns 422 preview_unsupported. |
+| Fly.io Sprites | Registers up to 31 ports as public services on the running Sprite. Public *.sprites.app links have expiresAt null. Explicit signed access returns 422 preview_unsupported. |
+| Archil | Exposes ports on the running sandbox. Public *.archil.app links have expiresAt null. Private port tokens require a header browsers cannot send, so explicit signed access returns 422 preview_unsupported. |
+| boat.dev | Any Preview URL request returns 422 preview_unsupported. |
+| Smol Machines | Returns signed, expiring links for up to 16 ports per machine. Explicit public access returns 422 preview_unsupported. |
+| InstaBox | Signed links need cookies across the 303 redirect. |
+| Boxd | Proxy DNS can take about 18 seconds to resolve. |
 
 ## Machine-first CLI (kubik)
 
-The same Providers, Plans, Runs, Races, and Sessions are scriptable from any shell through @kubik-dev/cli (binary kubik), which is built for coding agents: --json prints exactly one object to stdout, streaming Runs emit JSON Lines (started, log, summary) while session cmd wait emits JSON Lines (log, summary), and every failure writes one closed error envelope to stderr. Remote and Standalone env vars match the SDK (KUBIK_API_KEY, KUBIK_BASE_URL, KUBIK_MODE, Provider keys) with explicit KUBIK_BYOK_* credentials for Remote BYOK, and secrets never come from argv. kubik session create, exec and start accept repeatable --env KEY=VAL for non-secret variables and --secret-env KEY, which reads the secret value from the process environment so it never appears in argv or shell history.
+- **Install:** Use @kubik-dev/cli (the kubik binary) to script the same Providers, Plans, Runs, Races and Sessions from any shell.
+- **Machine output:** --json prints exactly one object to stdout. Streaming Runs emit JSON Lines (started, log, summary), and session cmd wait emits JSON Lines (log, summary). Every failure writes one closed error envelope to stderr.
+- **Credentials:** Remote and Standalone env vars match the SDK (KUBIK_API_KEY, KUBIK_BASE_URL, KUBIK_MODE and Provider keys). Set explicit KUBIK_BYOK_* credentials for Remote BYOK. The CLI never reads secrets from argv.
+- **Guest variables:** kubik session create, exec and start accept repeatable --env KEY=VAL for non-secret variables. Use --secret-env KEY to read a secret from the process environment and keep its value out of argv and shell history.
 
 **Agent examples with --json**
 

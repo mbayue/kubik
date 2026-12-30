@@ -1,3 +1,5 @@
+import { getProviderByokSpec } from "@kubik-dev/sdk/byok";
+import { PROVIDER_CATALOG } from "@kubik-dev/sdk/providers/catalog";
 import { describe, expect, it } from "vitest";
 import { filterDocsIndex, getDocsPages } from "./docsContent";
 import { parseDocPath } from "./docsRoutes";
@@ -98,6 +100,39 @@ describe("docsContent", () => {
     expect(serializedAll).toContain("https://demo.convex.site/v1/runs");
     expect(serializedAll).toContain("https://demo.convex.site/v1/sessions");
     expect(serializedAll).not.toContain("https://demo.convex.site//v1");
+  });
+
+  it("documents env vars and BYOK headers for every catalog Provider", () => {
+    const pages = getDocsPages("https://demo.convex.site");
+    for (const slug of ["quickstart", "sdk", "mcp"]) {
+      const page = pages.find((entry) => entry.slug === slug);
+      const table = page?.sections
+        .flatMap(({ blocks }) => blocks)
+        .find(
+          (block) =>
+            block.kind === "table" &&
+            block.caption === "Provider keys and BYOK headers",
+        );
+      if (table?.kind !== "table")
+        throw new Error("Missing Provider table in " + slug);
+
+      expect(table.rows).toHaveLength(PROVIDER_CATALOG.length);
+      for (const { id, name } of PROVIDER_CATALOG) {
+        const row = table.rows.find(([provider]) => provider === name);
+        expect(row, slug + ": " + name).toBeDefined();
+        if (id === "docker") {
+          expect(row?.[1]).toContain("KUBIK_DOCKER_ENABLED");
+          expect(row?.[2]).toBe("None");
+          continue;
+        }
+        const spec = getProviderByokSpec(id);
+        if (!spec) throw new Error("Missing BYOK spec for " + id);
+        for (const field of spec.fields) {
+          expect(row?.[1]).toContain(field.standaloneEnv);
+          expect(row?.[2]).toContain(field.header);
+        }
+      }
+    }
   });
 
   it("filters guides and section headings cleanly", () => {

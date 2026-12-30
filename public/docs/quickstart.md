@@ -81,8 +81,28 @@ Create a persistent Session handle with automatic disposal (await using), upload
 > **Note: Portable /tmp workspace convention**
 > Built-in Kubik demos and multi-provider examples write under /tmp (for example /tmp/hello.txt) because providers such as InstaBox run machines as non-root uid=1000(user) with root-owned / and no default /workspace directory.
 
-> **Note: Provider keys and BYOK headers**
-> Shared deployment keys live in Convex env vars (DAYTONA_API_KEY, BL_API_KEY + BL_WORKSPACE, INSTABOX_API_KEY, BOXD_API_KEY, LUXOR_API_KEY, MODAL_TOKEN_ID + MODAL_TOKEN_SECRET with optional MODAL_ENVIRONMENT, VERCEL_TOKEN + VERCEL_TEAM_ID + VERCEL_PROJECT_ID, SPRITES_TOKEN, ARCHIL_API_KEY + ARCHIL_REGION, SMOL_CLOUD_TOKEN). boat.dev has no shared deployment key: hosted Kubik is BYOK only for it, so BOAT_API_KEY is read only by Standalone clients. Per-request BYOK uses X-Kubik-Daytona-Key, X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace, X-Kubik-Instabox-Key, X-Kubik-Boxd-Key, X-Kubik-Luxor-Key, X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret, X-Kubik-Vercel-Token + X-Kubik-Vercel-Team-Id + X-Kubik-Vercel-Project-Id (all three required together), X-Kubik-Sprites-Key, X-Kubik-Archil-Key + X-Kubik-Archil-Region (both required together, because an Archil key is bound to its region), X-Kubik-Smolmachines-Key, or X-Kubik-Boat-Key (required for hosted boat.dev Runs and Sessions, which offer no Preview URLs, Custom Images or the xlarge Sandbox Size). Standalone mode needs the matching SDK package for each cloud Provider, including @luxorai/sandbox for Luxor, modal for Modal (both require Node 22+ or Bun), @vercel/sandbox for Vercel Sandbox (requires Node 22.19+; does not load under Bun's undici shim), and disk for Archil (requires Node 22.19+; disk is the generic npm name of Archil's SDK). Fly.io Sprites, boat.dev and Smol Machines need no extra package: their adapters call the REST API with plain fetch on Node 20+, Bun or Convex. For trusted local commands, createKubikClient({ docker: true }) uses Docker Engine directly. Pin the Run to docker to avoid cloud failover. Containers share the host kernel and lack VM isolation.
+Set shared Provider keys in the Convex deployment environment.
+
+**Provider keys and BYOK headers**
+
+| Provider | Deployment env vars | BYOK headers | Standalone package and runtime |
+| --- | --- | --- | --- |
+| Daytona | DAYTONA_API_KEY | X-Kubik-Daytona-Key | @daytonaio/sdk |
+| Blaxel | BL_API_KEY + BL_WORKSPACE | Use together: X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace | @blaxel/core |
+| InstaBox | INSTABOX_API_KEY | X-Kubik-Instabox-Key | @insforge/instabox-sdk |
+| Boxd | BOXD_API_KEY, BOXD_REGION (optional) | X-Kubik-Boxd-Key, X-Kubik-Boxd-Region (optional) | @boxd-sh/sdk |
+| Luxor | LUXOR_API_KEY | X-Kubik-Luxor-Key | @luxorai/sandbox. Requires Node 22+ or Bun. |
+| Modal | MODAL_TOKEN_ID + MODAL_TOKEN_SECRET, MODAL_ENVIRONMENT (optional) | Use together: X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret, X-Kubik-Modal-Environment (optional) | modal. Requires Node 22+ or Bun. |
+| Vercel Sandbox | VERCEL_TOKEN + VERCEL_TEAM_ID + VERCEL_PROJECT_ID | Use together: X-Kubik-Vercel-Token + X-Kubik-Vercel-Team-Id + X-Kubik-Vercel-Project-Id | @vercel/sandbox. Requires Node 22.19+. Bun's undici shim does not support Dispatcher1Wrapper. |
+| Fly.io Sprites | SPRITES_TOKEN | X-Kubik-Sprites-Key | No package. The adapter uses fetch on Node 20+, Bun or Convex. |
+| Archil | ARCHIL_API_KEY + ARCHIL_REGION | Use together: X-Kubik-Archil-Key + X-Kubik-Archil-Region | disk (^1.22.0), the npm package for Archil's SDK. Requires Node 22.19+. Use the region that issued the API key. |
+| boat.dev | None on hosted Kubik. Standalone clients can read BOAT_API_KEY. | X-Kubik-Boat-Key (required on hosted Kubik for Runs and Sessions) | No package. The adapter uses fetch on Node 20+, Bun or Convex. No Preview URLs, Custom Images or xlarge Sandbox Size. |
+| Smol Machines | SMOL_CLOUD_TOKEN | X-Kubik-Smolmachines-Key | No package. The adapter uses fetch on Node 20+, Bun or Convex. |
+| Docker | KUBIK_DOCKER_ENABLED | None | No package. Requires a running Docker Engine. |
+
+For trusted local commands, createKubikClient({ docker: true }) uses Docker Engine directly. Pin the Run to "docker" to avoid cloud failover. Containers share the host kernel and lack VM isolation.
+
+Related: [Provider guide](https://kubik.my.id/docs/providers.md)
 
 **Run a stateful session with file relay and detached command**
 
