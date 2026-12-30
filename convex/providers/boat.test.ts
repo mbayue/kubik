@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { env } from "../_generated/server";
 import type { SandboxCreateSpec, SessionCreateSpec } from "./adapter";
 import { createBoatAdapter } from "./boat";
 import { isProviderConfigured } from "./registry";
@@ -19,11 +20,15 @@ const sessionSpec: SessionCreateSpec = {
 /** Records each create body and answers with a ready sandbox. */
 function stubBoatFetch() {
   const creates: Array<Record<string, unknown>> = [];
+  const authorizations: Array<string | undefined> = [];
   const fetchMock = vi.fn(async (_input: unknown, init?: RequestInit) => {
     const body = JSON.parse(
       typeof init?.body === "string" ? init.body : "{}",
     ) as Record<string, unknown>;
     creates.push(body);
+    authorizations.push(
+      (init?.headers as Record<string, string> | undefined)?.authorization,
+    );
     return new Response(
       JSON.stringify({
         ttlSeconds: body.ttlSeconds,
@@ -33,7 +38,7 @@ function stubBoatFetch() {
     );
   });
   vi.stubGlobal("fetch", fetchMock);
-  return { creates, fetchMock };
+  return { authorizations, creates, fetchMock };
 }
 
 describe("hosted boat.dev credentials", () => {
@@ -42,12 +47,38 @@ describe("hosted boat.dev credentials", () => {
     vi.unstubAllGlobals();
   });
 
-  it("only accepts the caller key even if the runtime has a Boat credential", () => {
+  it("configures the deployment key for shared requests and isolates strict BYOK", () => {
     vi.stubEnv("BOAT_API_KEY", "ambient-test-value");
-    expect(createBoatAdapter().configured()).toBe(false);
-    expect(isProviderConfigured("boat")).toBe(false);
-    expect(createBoatAdapter().configured(credentials)).toBe(true);
+    const adapter = createBoatAdapter();
+    expect(adapter.configured()).toBe(true);
+    expect(isProviderConfigured("boat")).toBe(true);
+    expect(adapter.configured({ byokOnly: true })).toBe(false);
+    expect(isProviderConfigured("boat", { byokOnly: true })).toBe(false);
+    expect(adapter.configured(credentials)).toBe(true);
     expect(isProviderConfigured("boat", credentials)).toBe(true);
+  });
+
+  it("uses the caller key or BOAT_API_KEY, and byokOnly never falls back to the env key", async () => {
+    vi.stubEnv("BOAT_API_KEY", "ambient-test-value");
+    const { authorizations, fetchMock } = stubBoatFetch();
+    const adapter = createBoatAdapter();
+    expect(env.BOAT_API_KEY).toBe("ambient-test-value");
+    expect(adapter.configured()).toBe(true);
+    expect(adapter.configured({ byokOnly: true })).toBe(false);
+    await expect(
+      adapter.create(runSpec, { byokOnly: true }),
+    ).rejects.toMatchObject({ failureClass: "setup", status: 401 });
+    await expect(
+      adapter.createSessionSandbox!(sessionSpec, { byokOnly: true }),
+    ).rejects.toMatchObject({ failureClass: "setup", status: 401 });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await adapter.create(runSpec);
+    await adapter.create(runSpec, credentials);
+    expect(authorizations).toEqual([
+      "Bearer ambient-test-value",
+      "Bearer caller-test-value",
+    ]);
   });
 
   it("maps every offered Sandbox Size to a boat machine type", async () => {

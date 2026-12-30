@@ -1,8 +1,8 @@
 "use node";
 
 import { createBoatAdapter as createStandaloneBoatAdapter } from "@kubik-dev/sdk/providers/boat";
+import { env } from "../_generated/server";
 
-// Hosted Boat requests must supply the caller's key.
-export function createBoatAdapter() {
-  return createStandaloneBoatAdapter(undefined, {});
+export function createBoatAdapter(fetcher?: typeof fetch) {
+  return createStandaloneBoatAdapter(fetcher, env);
 }

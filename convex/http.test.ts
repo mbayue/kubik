@@ -861,7 +861,7 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
     expect(onCreateCreds).toHaveBeenCalledTimes(1);
   });
 
-  it("uses the request's boat.dev key and rejects a shared Boat Session", async () => {
+  it("uses the request's boat.dev key and rejects a shared Boat Session when no shared key is configured", async () => {
     const onCreateCreds = vi.fn();
     setProviderRegistryForTests(
       createMockProviderRegistry({

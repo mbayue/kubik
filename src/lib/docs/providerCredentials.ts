@@ -36,8 +36,6 @@ function byokHeaders(id: string): string {
   const requiredCount =
     getProviderByokSpec(id)?.fields.filter((entry) => entry.required).length ??
     0;
-  if (id === "boat")
-    return headers + " (required on hosted Kubik for Runs and Sessions)";
   if (!headers) return "None";
   return requiredCount > 1 ? "Use together: " + headers : headers;
 }
@@ -53,11 +51,9 @@ export const providerCredentialsTable: Extract<DocBlock, { kind: "table" }> = {
   ],
   rows: PROVIDER_CATALOG.map(({ id, name }) => [
     name,
-    id === "boat"
-      ? "None on hosted Kubik. Standalone clients can read BOAT_API_KEY."
-      : id === "docker"
-        ? "KUBIK_DOCKER_ENABLED"
-        : formatFields(id, "standaloneEnv"),
+    id === "docker"
+      ? "KUBIK_DOCKER_ENABLED"
+      : formatFields(id, "standaloneEnv"),
     byokHeaders(id),
     standaloneNotes[id],
   ]),

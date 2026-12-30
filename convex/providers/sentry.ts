@@ -75,6 +75,7 @@ export function collectServerSecrets(): string[] {
     env.VERCEL_PROJECT_ID,
     env.SPRITES_TOKEN,
     env.ARCHIL_API_KEY,
+    env.BOAT_API_KEY,
     env.SMOL_CLOUD_TOKEN,
   ]
     .map((entry) => entry?.trim() ?? "")

@@ -164,6 +164,15 @@ describe("docsContent", () => {
     expect(empty).toEqual([]);
   });
 
+  it("lists the shared boat.dev deployment key and optional BYOK header", () => {
+    const quickstart = getDocsPages("https://demo.convex.site").find(
+      (page) => page.slug === "quickstart",
+    );
+    expect(JSON.stringify(quickstart)).toContain(
+      '["boat.dev","BOAT_API_KEY","X-Kubik-Boat-Key",',
+    );
+  });
+
   it("documents Smol Machines setup, pricing, limits, and BYOK headers across guides", () => {
     const pages = getDocsPages("https://demo.convex.site");
     const bySlug = new Map(pages.map((page) => [page.slug, page]));

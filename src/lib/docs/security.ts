@@ -257,9 +257,9 @@ export function getSecurityDocPage(): DocPage {
               ],
               [
                 "BOAT_API_KEY",
-                "Standalone SDK only",
+                "Convex env",
                 "Optional",
-                "Caller-owned boat.dev key for standalone Runs; hosted Kubik never reads it and accepts boat.dev only through per-request BYOK (X-Kubik-Boat-Key)",
+                "Shared server credential for boat.dev, also used in Standalone mode. Per-request BYOK uses X-Kubik-Boat-Key",
               ],
               [
                 "SMOL_CLOUD_TOKEN",

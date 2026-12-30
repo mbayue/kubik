@@ -39,6 +39,7 @@ import {
   type ResolvedLuxorCredentials,
 } from "./providers/luxor";
 import { createArchilAdapter } from "./providers/archil";
+import { createBoatAdapter } from "./providers/boat";
 import { createModalAdapter } from "./providers/modal";
 import { createSpritesAdapter } from "./providers/sprites";
 import { createSmolmachinesAdapter } from "./providers/smolmachines";
@@ -104,6 +105,7 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
 
   afterEach(() => {
     restoreLuxorEnv();
+    vi.unstubAllEnvs();
     resetProviderRegistryForTests();
     vi.useRealTimers();
   });
@@ -1151,7 +1153,204 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
     }
   });
 
-  it("routes Console Boat Runs with the caller key while keeping Boat unconfigured for shared Runs", async () => {
+  it("refuses to boot a BYOK-only Boat Session with the deployment key", async () => {
+    vi.stubEnv("BOAT_API_KEY", "fake-shared-boat-key");
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const boat = createBoatAdapter(fetch);
+    expect(boat.configured()).toBe(true);
+    expect(boat.configured({ byokOnly: true })).toBe(false);
+    setProviderRegistryForTests(
+      createMockProviderRegistry({ adapters: { boat } }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const plan = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      {
+        source: "sdk",
+        providerId: "boat",
+        ttlSeconds: 300,
+        isByok: true,
+        byokProviders: ["boat"],
+        demoOnly: false,
+      },
+    );
+    await expect(
+      t.action(internal.sessionRunner.bootSession, {
+        sessionId: plan.sessionId,
+        candidateProviders: plan.candidateProviders,
+        quickFallbackMs: plan.quickFallbackMs,
+        ttlSeconds: plan.ttlSeconds,
+        maxTtlSeconds: 3600,
+        credentials: { byokOnly: true },
+      }),
+    ).resolves.toMatchObject({
+      status: "failed",
+      failureClass: "setup",
+      errorMessage: "boat.dev requires an API key",
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("records hosted Boat Run and Session costs under shared caps", async () => {
+    const deploymentKey = "fake-shared-boat-key";
+    vi.stubEnv("BOAT_API_KEY", deploymentKey);
+    const runCost = 0.00001;
+    const sessionCost = 0.0015;
+    const createResponse = (id: string, ttlSeconds: number) =>
+      Response.json({ ttlSeconds, sandbox: { id, state: "ready" } });
+    const usageResponse = (dollars: number, seconds: number) =>
+      Response.json({
+        dollars,
+        seconds,
+        sandboxType: "default",
+        billingMultiplier: 1,
+        running: false,
+      });
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(createResponse("bx_23456789", 120))
+      .mockResolvedValueOnce(Response.json({ processId: 123 }))
+      .mockResolvedValueOnce(
+        Response.json({
+          running: false,
+          more: false,
+          exitCode: 0,
+          stdout: "",
+          stderr: "",
+          stdoutNextOffset: 0,
+          stderrNextOffset: 0,
+        }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockImplementationOnce(async (_input, init) => {
+        if (typeof init?.body !== "string")
+          throw new Error("Expected a JSON body");
+        return createResponse(
+          "bx_34567890",
+          (JSON.parse(init.body) as { ttlSeconds: number }).ttlSeconds,
+        );
+      })
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(Response.json({}, { status: 404 }))
+      .mockResolvedValueOnce(usageResponse(sessionCost, 150));
+    const boat = createBoatAdapter(fetch);
+    setProviderRegistryForTests(
+      createMockProviderRegistry({ adapters: { boat } }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const submitRun = (size: "large" | "xlarge" = "large") =>
+      t.mutation(api.runs.submitRun, {
+        command: "true",
+        runtime: "bash",
+        providerId: "boat",
+        size,
+      });
+    const planSession = (size: "large" | "xlarge" = "large") =>
+      t.mutation(internal.sessions.internalPlanAndCreateSession, {
+        source: "sdk",
+        providerId: "boat",
+        size,
+        ttlSeconds: 300,
+        isByok: false,
+        demoOnly: false,
+      });
+    await expect(submitRun("xlarge")).rejects.toMatchObject({
+      data: { code: "size_requires_byok" },
+    });
+    await expect(planSession("xlarge")).rejects.toMatchObject({
+      data: { code: "size_unsupported" },
+    });
+    const runId = await submitRun();
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const detail = await t.query(api.runs.getRunDetail, { runId });
+    expect(detail?.run).toMatchObject({
+      selectedProvider: "boat",
+      status: "succeeded",
+      costUsd: runCost,
+    });
+    const plan = await planSession();
+    expect(plan.candidateProviders).toEqual(["boat"]);
+    await expect(
+      t.action(internal.sessionRunner.bootSession, {
+        sessionId: plan.sessionId,
+        candidateProviders: plan.candidateProviders,
+        quickFallbackMs: plan.quickFallbackMs,
+        ttlSeconds: plan.ttlSeconds,
+        maxTtlSeconds: 3600,
+      }),
+    ).resolves.toMatchObject({
+      status: "ready",
+      selectedProvider: "boat",
+      errorMessage: null,
+    });
+    await expect(
+      t.action(internal.sessionRunner.closeOrKillSessionAction, {
+        sessionId: plan.sessionId,
+        mode: "close",
+      }),
+    ).resolves.toMatchObject({ status: "closed", settledCostUsd: sessionCost });
+
+    const dayKey = getUtcDayKey(Date.now());
+    await expect(
+      t.query(api.guardrails.getBudgetStatus, { dayKey }),
+    ).resolves.toMatchObject({
+      capUsd: 2,
+      spentUsd: runCost,
+    });
+    await expect(
+      t.query(api.guardrails.getSessionBudgetStatus, { dayKey }),
+    ).resolves.toMatchObject({
+      capUsd: 5,
+      spentUsd: sessionCost,
+    });
+    await t.run(async (ctx) => {
+      await recordRealProviderSpend(ctx, {
+        costUsd: 2 - runCost,
+        now: Date.now(),
+        syncCapImmediately: true,
+      });
+      await recordRealSessionSpend(ctx, {
+        costUsd: 5 - sessionCost,
+        now: Date.now(),
+      });
+    });
+    await expect(submitRun()).rejects.toMatchObject({
+      data: { code: "budget_exceeded" },
+    });
+    await expect(planSession()).rejects.toMatchObject({
+      data: { code: "budget_exceeded" },
+    });
+    expect(fetch).toHaveBeenCalledTimes(8);
+    for (const [, init] of fetch.mock.calls) {
+      expect(new Headers(init?.headers).get("Authorization")).toBe(
+        `Bearer ${deploymentKey}`,
+      );
+    }
+  });
+
+  it("counts shared Boat Runs against the visitor rate limit", async () => {
+    vi.stubEnv("BOAT_API_KEY", "fake-shared-boat-key");
+    const boat = createBoatAdapter(vi.fn<typeof globalThis.fetch>());
+    setProviderRegistryForTests(
+      createMockProviderRegistry({ adapters: { boat } }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const submitRun = () =>
+      t.mutation(api.runs.submitRun, {
+        command: "true",
+        runtime: "bash",
+        providerId: "boat",
+      });
+    for (let i = 0; i < VISITOR_REAL_RUNS_PER_MINUTE; i++) await submitRun();
+    await expect(submitRun()).rejects.toMatchObject({
+      data: { code: "rate_limited" },
+    });
+  });
+
+  it("routes Console Boat Runs with the caller key when no shared key is configured", async () => {
     const onCreateCreds = vi.fn();
     setProviderRegistryForTests(
       createMockProviderRegistry({

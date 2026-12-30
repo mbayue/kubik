@@ -24,6 +24,7 @@ const app = defineApp({
     SPRITES_TOKEN: v.optional(v.string()),
     ARCHIL_API_KEY: v.optional(v.string()),
     ARCHIL_REGION: v.optional(v.string()),
+    BOAT_API_KEY: v.optional(v.string()),
     SMOL_CLOUD_TOKEN: v.optional(v.string()),
     KUBIK_DOCKER_ENABLED: v.optional(v.string()),
     DOCKER_HOST: v.optional(v.string()),
