@@ -39,6 +39,16 @@ function collectEnvSecrets(): string[] {
     .filter((value): value is string => Boolean(value));
 }
 
+function redactErrorText(error: unknown): string {
+  const raw =
+    error instanceof Error ? (error.stack ?? error.message) : String(error);
+  return redactSensitiveText(raw, collectEnvSecrets());
+}
+
+function toError(value: unknown): Error {
+  return value instanceof Error ? value : new Error(String(value));
+}
+
 function assertSignedHttpsPreview(
   preview: {
     url: string;
@@ -161,23 +171,29 @@ async function checkSmolPortsConcurrency(
 
   // 4. Stale writer PUTs the stale list from before port B was added.
   const stalePut = await putPorts(stalePorts);
-  await stalePut.text().catch(() => "");
+  const stalePutBody = await stalePut.text().catch(() => "");
   const stalePutStatus = stalePut.status;
-  if (stalePutStatus >= 500) {
-    throw new Error(`Smol stale PUT failed with HTTP ${stalePutStatus}`);
+  const staleWriteSucceeded = stalePutStatus >= 200 && stalePutStatus < 300;
+  // Only 409/412/422 counts as a stale-write rejection; any other non-2xx
+  // response (400/401/403/404/429/5xx) is an auth, rate-limit, or server
+  // failure and must fail the probe instead of reading as "rejected".
+  const staleWriteRejected = [409, 412, 422].includes(stalePutStatus);
+  if (!staleWriteSucceeded && !staleWriteRejected) {
+    throw new Error(
+      `Smol stale PUT failed with HTTP ${stalePutStatus}: ${redactSensitiveText(stalePutBody, [token])}`,
+    );
   }
 
   // 5. Inspect whether port B disappeared or survived.
   const finalPorts = await readSmolMachinePorts(token, machinePath);
   const portBStillPresent = finalPorts.includes(portB);
-  const outcome =
-    stalePutStatus >= 200 && stalePutStatus < 300
-      ? portBStillPresent
-        ? "preserved"
-        : "overwritten"
-      : portBStillPresent
-        ? "rejected"
-        : "rejected_but_missing";
+  const outcome = staleWriteSucceeded
+    ? portBStillPresent
+      ? "preserved"
+      : "overwritten"
+    : portBStillPresent
+      ? "rejected"
+      : "rejected_but_missing";
 
   console.log(
     `[smoke:sessions] smolmachines ports concurrency check: date=${new Date().toISOString().slice(0, 10)} outcome=${outcome} stalePutStatus=${stalePutStatus} portA=${portA} portB=${portB} portBStillPresent=${portBStillPresent} finalPorts=${JSON.stringify(finalPorts)}`,
@@ -213,6 +229,8 @@ async function runSmolmachinesDirectSmoke(token: string): Promise<void> {
     ),
   );
 
+  let primaryError: unknown;
+  let killError: Error | undefined;
   try {
     console.log(
       `[smoke:sessions] Direct smolmachines ready ref=${handle.nativeId}`,
@@ -315,6 +333,13 @@ async function runSmolmachinesDirectSmoke(token: string): Promise<void> {
           `Smol detached command did not exit after kill (status=${finalStatus})`,
         );
       }
+      // The adapter reports a killed detached command as exit code 143
+      // (SIGTERM), so any other exit code breaks the kill contract.
+      if (finalExit !== 143) {
+        throw new Error(
+          `Smol detached command did not report exit code 143 after kill (got ${finalExit ?? "none"})`,
+        );
+      }
       console.log(
         `[smoke:sessions] smolmachines detached kill: status=${finalStatus} exit=${finalExit ?? "none"} sawStderr=${stderr.includes("smol-detached-err")}`,
       );
@@ -338,8 +363,27 @@ async function runSmolmachinesDirectSmoke(token: string): Promise<void> {
     await timed("Smol ports concurrency check", () =>
       checkSmolPortsConcurrency(token, handle.nativeId),
     );
+  } catch (error) {
+    primaryError = error;
+    throw error;
   } finally {
-    await timed("Smol direct kill", () => handle.kill());
+    try {
+      await timed("Smol direct kill", () => handle.kill());
+    } catch (error) {
+      if (primaryError === undefined) {
+        // Deferred so the throw stays out of the finally block; it rethrows
+        // right after the try statement, on the only path that reaches it.
+        killError = toError(error);
+      } else {
+        console.error(
+          "[smoke:sessions] Smol direct kill failed (primary error preserved):",
+          redactErrorText(error),
+        );
+      }
+    }
+  }
+  if (killError !== undefined) {
+    throw killError;
   }
 
   const usage = await adapter
@@ -363,6 +407,7 @@ async function runRemoteSessionSmoke(
     baseUrl,
     apiKey,
   });
+  const envSecrets = collectEnvSecrets();
 
   console.log(`[smoke:sessions] Creating ${provider} session...`);
   const session = await timed("Create", () =>
@@ -392,6 +437,8 @@ async function runRemoteSessionSmoke(
     }),
   );
 
+  let primaryError: unknown;
+  let closeError: Error | undefined;
   try {
     console.log(
       `[smoke:sessions] Ready session=${session.id} provider=${session.info.selectedProvider} ref=${session.info.sandboxRef}`,
@@ -414,8 +461,9 @@ async function runRemoteSessionSmoke(
         cwd: "/tmp/kubik-smoke-cwd",
       });
     });
+    const execStdout = redactSensitiveText(execRes.stdout.trim(), envSecrets);
     console.log(
-      `[smoke:sessions] Foreground exec exit=${execRes.exitCode} stdout=${JSON.stringify(execRes.stdout.trim())}`,
+      `[smoke:sessions] Foreground exec exit=${execRes.exitCode} stdout=${JSON.stringify(execStdout)}`,
     );
     if (
       execRes.exitCode !== 0 ||
@@ -450,8 +498,14 @@ async function runRemoteSessionSmoke(
     );
     const finished = await timed("Detached command", () =>
       cmd.wait({
-        onStdout: (chunk) => process.stdout.write(`[stdout] ${chunk}`),
-        onStderr: (chunk) => process.stderr.write(`[stderr] ${chunk}`),
+        onStdout: (chunk) =>
+          process.stdout.write(
+            `[stdout] ${redactSensitiveText(chunk, envSecrets)}`,
+          ),
+        onStderr: (chunk) =>
+          process.stderr.write(
+            `[stderr] ${redactSensitiveText(chunk, envSecrets)}`,
+          ),
         timeoutMs: 60_000,
       }),
     );
@@ -500,34 +554,55 @@ async function runRemoteSessionSmoke(
         );
       });
 
-      if (smolToken && session.info.sandboxRef) {
-        await timed("Smol ports concurrency check", () =>
-          checkSmolPortsConcurrency(smolToken, session.info.sandboxRef!),
-        );
-      }
+      // No ports concurrency check here: hosted Kubik assigns `kubik-<uuid>` machine names and tears them down in `finally`.
     }
 
     const renewed = await timed("Renew TTL", () => session.renewTtl(600));
     console.log(
       `[smoke:sessions] Renewed ttl=${renewed.ttlSeconds}s providerRenewed=${renewed.providerRenewed}${renewed.note ? ` note=${JSON.stringify(renewed.note)}` : ""}`,
     );
+  } catch (error) {
+    primaryError = error;
+    throw error;
   } finally {
-    const closed = await timed("Close", () => session.close()).catch(
-      (error: unknown) => {
-        const status = (error as { status?: number }).status;
-        if (status === 404 || status === 409) return null;
-        throw error;
-      },
-    );
-    if (closed) {
+    try {
+      const closed = await timed("Close", () => session.close());
       console.log(
         `[smoke:sessions] Closed status=${closed.status} costUsd=${closed.costUsd} settledCostUsd=${closed.settledCostUsd} costSettled=${closed.costSettled}`,
       );
-    } else {
-      console.log(
-        "[smoke:sessions] Close skipped: session already closed or missing",
-      );
+    } catch (error) {
+      if (primaryError !== undefined) {
+        console.error(
+          "[smoke:sessions] Close failed (primary error preserved):",
+          redactErrorText(error),
+        );
+      } else {
+        const status = (error as { status?: number }).status;
+        if (status === 404) {
+          console.log(
+            "[smoke:sessions] Close skipped: session already closed or missing",
+          );
+        } else if (status === 409) {
+          // A 409 counts as already closed only when the session itself
+          // reports a terminal status; any other 409 is a real failure.
+          const detail = await session.refresh();
+          const sessionStatus = detail.session.status;
+          if (sessionStatus === "closed" || sessionStatus === "killed") {
+            console.log(
+              "[smoke:sessions] Close skipped: session already closed or missing",
+            );
+          } else {
+            // Deferred so the rethrow stays out of the finally block.
+            closeError = toError(error);
+          }
+        } else {
+          closeError = toError(error);
+        }
+      }
     }
+  }
+  if (closeError !== undefined) {
+    throw closeError;
   }
 }
 
@@ -549,8 +624,14 @@ async function main() {
   if (hasRemote) {
     const provider = explicitProvider ?? "instabox";
     await runRemoteSessionSmoke(baseUrl!, apiKey!, provider, smolToken);
-    if (smolToken && explicitProvider === undefined) {
-      await runSmolmachinesDirectSmoke(smolToken);
+    if (smolToken) {
+      if (explicitProvider === undefined) {
+        await runSmolmachinesDirectSmoke(smolToken);
+      } else if (explicitProvider !== "smolmachines") {
+        console.log(
+          `[smoke:sessions] Direct smolmachines probe skipped: KUBIK_SMOKE_PROVIDER=${explicitProvider} was explicitly requested.`,
+        );
+      }
     }
     return;
   }
@@ -566,10 +647,6 @@ async function main() {
 }
 
 main().catch((err: unknown) => {
-  const raw = err instanceof Error ? (err.stack ?? err.message) : String(err);
-  console.error(
-    "[smoke:sessions] Failed:",
-    redactSensitiveText(raw, collectEnvSecrets()),
-  );
+  console.error("[smoke:sessions] Failed:", redactErrorText(err));
   process.exitCode = 1;
 });
