@@ -35,6 +35,7 @@ type Env = {
   readonly BL_API_KEY: string | undefined;
   readonly BL_REGION: string | undefined;
   readonly BL_WORKSPACE: string | undefined;
+  readonly BOAT_API_KEY: string | undefined;
   readonly BOXD_API_KEY: string | undefined;
   readonly BOXD_REGION: string | undefined;
   readonly DAILY_BUDGET_CAP_USD: string | undefined;

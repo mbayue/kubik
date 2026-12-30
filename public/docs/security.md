@@ -70,7 +70,7 @@ In Remote mode (HTTP API, SDK remote, MCP), stateless BYOK covers Runs, Sessions
 | VERCEL_TOKEN / VERCEL_TEAM_ID / VERCEL_PROJECT_ID | Convex env | Optional | Shared server credentials for Vercel Sandbox (all three required together); per-request BYOK uses X-Kubik-Vercel-Token + X-Kubik-Vercel-Team-Id + X-Kubik-Vercel-Project-Id |
 | SPRITES_TOKEN | Convex env | Optional | Shared server credential for Fly.io Sprites (plain fetch REST adapter, no Provider SDK); per-request BYOK uses X-Kubik-Sprites-Key |
 | ARCHIL_API_KEY / ARCHIL_REGION | Convex env | Optional | Shared server credentials for Archil (both required together, because a key is bound to the region it was created in); per-request BYOK uses X-Kubik-Archil-Key + X-Kubik-Archil-Region |
-| BOAT_API_KEY | Standalone SDK only | Optional | Caller-owned boat.dev key for standalone Runs; hosted Kubik never reads it and accepts boat.dev only through per-request BYOK (X-Kubik-Boat-Key) |
+| BOAT_API_KEY | Convex env | Optional | Shared server credential for boat.dev, also used in Standalone mode. Per-request BYOK uses X-Kubik-Boat-Key |
 | SMOL_CLOUD_TOKEN | Convex env | Optional | Shared server credential for Smol Machines (plain fetch REST adapter, no Provider SDK); per-request BYOK uses X-Kubik-Smolmachines-Key on Sessions, Runs and Plan |
 | KUBIK_DOCKER_ENABLED | Standalone or self-hosted Convex | Optional | Set to 1 or true to enable local Docker containers |
 | DOCKER_HOST | Standalone or self-hosted Convex | Optional | Override the Docker socket, named pipe or network endpoint after opt-in |

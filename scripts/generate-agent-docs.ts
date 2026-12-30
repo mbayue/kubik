@@ -112,7 +112,7 @@ function renderLlmsTxt(pages: DocPage[]): string {
   const lines = [
     "# Kubik",
     "",
-    "> Hosted Kubik routes commands to Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil, boat.dev and Smol Machines. boat.dev is BYOK only on hosted Kubik: the caller sends X-Kubik-Boat-Key, and it offers no Preview URLs, Custom Images or the xlarge Sandbox Size. Smol Machines runs on shared keys or a caller's X-Kubik-Smolmachines-Key, and its Preview URLs are signed only. Standalone and self-hosted users can opt in to Docker for trusted workloads. Local containers share the host kernel and lack VM isolation.",
+    "> Hosted Kubik routes commands to Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil, boat.dev and Smol Machines. boat.dev uses a shared BOAT_API_KEY on Convex or the caller's X-Kubik-Boat-Key for BYOK. It offers no Preview URLs, Custom Images or the xlarge Sandbox Size. Smol Machines runs on shared keys or a caller's X-Kubik-Smolmachines-Key, and its Preview URLs are signed only. Standalone and self-hosted users can opt in to Docker for trusted workloads. Local containers share the host kernel and lack VM isolation.",
     "",
     "Use Plan (`POST /v1/plan`, `kubik.plan()`, `kubik_plan`) to check whether a Run, Race or Session can be placed before creating it, and `require` to route only to Providers with the capabilities you need.",
     "",
@@ -1395,13 +1395,17 @@ export function buildOpenApi(): Json {
       schema: { type: "string" },
     },
   };
+  const boatByokHeaders = getProviderByokHeaderNames("boat");
   for (const name of byokHeaderNames()) {
     parameters[name.replace(/-/g, "")] = {
       name,
       in: "header",
       required: false,
       description:
-        "Stateless BYOK credential for Runs, Sessions and their Plans. Never stored. Races always use Kubik's shared keys.",
+        "Stateless BYOK credential for Runs, Sessions and their Plans. Never stored. Races always use Kubik's shared keys." +
+        (boatByokHeaders.includes(name)
+          ? " A deployment can set BOAT_API_KEY on Convex for shared boat.dev usage. Strict BYOK requests require a caller key."
+          : ""),
       schema: { type: "string" },
     };
   }

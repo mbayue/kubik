@@ -97,7 +97,7 @@ Archil needs `archilApiKey` and `archilRegion` together (or `ARCHIL_API_KEY` and
 
 ### boat.dev
 
-boat.dev uses its REST API with no optional package. Standalone credentials are `boatApiKey` or `BOAT_API_KEY`; hosted requests supply `X-Kubik-Boat-Key`. Kubik `small` and `medium` use a 2 vCPU / 4 GB machine at $0.018/hr. `large` and an omitted size use a 4 vCPU / 8 GB machine at $0.036/hr. Sessions support detached commands, file transfers, archives, and native TTL extension. Custom Images, Preview URLs, and `xlarge` are unavailable. Sandboxes are created without account environment inheritance or snapshots and deleted at teardown.
+boat.dev uses its REST API with no optional package. Standalone credentials are `boatApiKey` or `BOAT_API_KEY`. Hosted deployments can set `BOAT_API_KEY` on Convex, and callers can use `X-Kubik-Boat-Key` for BYOK. Kubik `small` and `medium` use a 2 vCPU / 4 GB machine at $0.018/hr. `large` and an omitted size use a 4 vCPU / 8 GB machine at $0.036/hr. Sessions support detached commands, file transfers, archives, and native TTL extension. Custom Images, Preview URLs, and `xlarge` are unavailable. Sandboxes are created without account environment inheritance or snapshots and deleted at teardown.
 
 ### Smol Machines
 

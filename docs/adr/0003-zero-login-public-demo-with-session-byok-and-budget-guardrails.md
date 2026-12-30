@@ -16,6 +16,6 @@ Ship Week 1 as a zero-login public Mission Control workspace backed by deploymen
 - Self-serve API key creation enforces the per-owner 25-key cap before applying per-owner `createApiKeyPerHour` (`10/hr`) and `globalCreateApiKeyPerHour` (`200/hr`) limits.
 - BYOK Runs execute directly inside a Node action, public for the Console and internal for `POST /v1/runs` (never passing credentials through `ctx.scheduler` arguments or database mutations), so user keys never enter Convex tables or `_scheduled_functions`. A BYOK `POST /v1/runs` therefore executes inside its own request: `wait: false` returns `400 bad_request`, and a deduplicated retry returns the stored Run instead of executing again; native provider TTLs backstop cleanup alongside lease reaping if a BYOK action terminates unexpectedly.
 
-- boat.dev (`boat`) accepts caller keys for Console Runs and hosted HTTP Runs and Sessions. Standalone clients can use their own local key. The shared fleet and hosted Races have no boat.dev credentials.
+- boat.dev (`boat`) uses the deployment's `BOAT_API_KEY` for shared Runs, Races and Sessions under the shared rate limits, daily spend caps and visitor limits. Callers can use their own keys for Runs and Sessions. Strict BYOK requests require a caller key.
 
 - Smol Machines (`smolmachines`) supports Runs and Sessions on the deployment's `SMOL_CLOUD_TOKEN` under the shared rate limits, daily caps and visitor size limits, or on a caller's key. Strict BYOK requests never fall back to the shared key.

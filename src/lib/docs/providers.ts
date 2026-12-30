@@ -16,7 +16,7 @@ export function getProvidersDocPage(): DocPage {
         blocks: [
           {
             kind: "paragraph",
-            text: "Hosted Kubik offers Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil, boat.dev and Smol Machines (kind real). boat.dev is BYOK only on hosted Kubik: a caller must send X-Kubik-Boat-Key, and Kubik never reads a server-side boat.dev key. Standalone clients and self-hosted Convex deployments can also enable Docker (kind local).",
+            text: "Hosted Kubik offers Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil, boat.dev and Smol Machines (kind real). Standalone clients and self-hosted Convex deployments can also enable Docker (kind local).",
           },
           {
             kind: "table",
@@ -142,7 +142,7 @@ export function getProvidersDocPage(): DocPage {
           },
           {
             kind: "paragraph",
-            text: "boat.dev sandboxes are Linux VMs on bare metal with two machine sizes: small and medium map to the 2 vCPU / 4 GB machine at $0.018/hr, and the default entry and large map to the 4 vCPU / 8 GB machine at $0.036/hr. xlarge is not offered, so a request for it returns 422 size_unsupported. Billing is allocated per second while a sandbox runs, and a stopped sandbox bills nothing. The adapter calls the REST API with plain fetch, so Standalone mode needs no extra package on Node 20+, Bun or Convex. Every sandbox is created with noEnv: true, so the key owner's environment, tokens and in-sandbox API key never enter the VM, and with snapshots and monitoring off, a native TTL and an idempotency key, then deleted with a confirm header on every teardown path. Files and archives stage through a private guest directory and signed HTTPS URLs on box-node subdomains of boat.dev. Preview URLs are not offered: a preview request on a boat.dev Session returns 422 preview_unsupported. Hosted Kubik is BYOK only for boat.dev, so a caller must send X-Kubik-Boat-Key and Kubik never reads a server-side boat.dev key; standalone clients may use BOAT_API_KEY.",
+            text: "boat.dev sandboxes are Linux VMs on bare metal with two machine sizes: small and medium map to the 2 vCPU / 4 GB machine at $0.018/hr, and the default entry and large map to the 4 vCPU / 8 GB machine at $0.036/hr. xlarge is not offered, so a request for it returns 422 size_unsupported. Billing is allocated per second while a sandbox runs, and a stopped sandbox bills nothing. The adapter calls the REST API with plain fetch, so Standalone mode needs no extra package on Node 20+, Bun or Convex. Every sandbox is created with noEnv: true, so the key owner's environment, tokens and in-sandbox API key never enter the VM, and with snapshots and monitoring off, a native TTL and an idempotency key, then deleted with a confirm header on every teardown path. Files and archives stage through a private guest directory and signed HTTPS URLs on box-node subdomains of boat.dev. Preview URLs are not offered: a preview request on a boat.dev Session returns 422 preview_unsupported. The Convex deployment can use BOAT_API_KEY for shared Runs, Races and Sessions under the shared rate limits, daily spend caps and visitor limits. Callers can send X-Kubik-Boat-Key for BYOK Runs, Sessions and Plans. Strict BYOK requests require a caller key. Standalone clients can use BOAT_API_KEY.",
           },
           {
             kind: "paragraph",
@@ -286,7 +286,7 @@ export function getProvidersDocPage(): DocPage {
               [
                 "X-Kubik-Boat-Key",
                 "boat",
-                "boat.dev API key. Required for hosted boat.dev Sessions.",
+                "boat.dev API key for per-request BYOK.",
               ],
               [
                 "X-Kubik-Smolmachines-Key",
@@ -342,7 +342,7 @@ export function getProvidersDocPage(): DocPage {
               },
               {
                 label: "boat.dev",
-                text: "Calls the boat.dev REST API with plain fetch pinned to https://boat.dev/api/v1, so there is no Provider SDK or optional peer package and nothing is added to externalPackages; the same adapter runs on Node 20+, Bun and in Convex Node actions. Hosted Kubik is BYOK only: the caller's X-Kubik-Boat-Key is used and any server-side BOAT_API_KEY is ignored, while Standalone clients may use BOAT_API_KEY. Every sandbox is created with noEnv: true, snapshots: false, monitoring: false, a kubik-<uuid> name, a kubik label and an Idempotency-Key, so a retried create never makes a second billed sandbox and the key owner's environment never enters the VM. Commands run as env -u ASCII_TOKEN -- bash -c, and foreground exec is a detached command under a guest timeout, so the in-sandbox hosting token is never visible to user code. Files and archives stage through an owner-only mktemp directory and signed HTTPS URLs on box-node subdomains of boat.dev that never receive the bearer key. A failed create is recovered by replaying the POST with the same idempotency key and then listing by name and label, and the delete always sends X-Ascii-Confirm-Delete with the exact target ID. getUsageByRef reports boat.dev's post-delete meter as exact and returns null until the sandbox is gone.",
+                text: "Calls the boat.dev REST API with plain fetch pinned to https://boat.dev/api/v1, so there is no Provider SDK or optional peer package and nothing is added to externalPackages; the same adapter runs on Node 20+, Bun and in Convex Node actions. Convex and Standalone clients read BOAT_API_KEY. Hosted BYOK requests use only the caller's X-Kubik-Boat-Key. Every sandbox is created with noEnv: true, snapshots: false, monitoring: false, a kubik-<uuid> name, a kubik label and an Idempotency-Key, so a retried create never makes a second billed sandbox and the key owner's environment never enters the VM. Commands run as env -u ASCII_TOKEN -- bash -c, and foreground exec is a detached command under a guest timeout, so the in-sandbox hosting token is never visible to user code. Files and archives stage through an owner-only mktemp directory and signed HTTPS URLs on box-node subdomains of boat.dev that never receive the bearer key. A failed create is recovered by replaying the POST with the same idempotency key and then listing by name and label, and the delete always sends X-Ascii-Confirm-Delete with the exact target ID. getUsageByRef reports boat.dev's post-delete meter as exact and returns null until the sandbox is gone.",
               },
               {
                 label: "Smol Machines",

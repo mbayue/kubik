@@ -50,7 +50,7 @@ DAYTONA_API_KEY=dtn_... INSTABOX_API_KEY=ibk_... \
 
 ### boat.dev
 
-Use `BOAT_API_KEY` in Standalone mode for Runs and `KUBIK_BYOK_BOAT_API_KEY` in Remote mode for Runs and Sessions. Remote Races cannot use boat.dev because they require a Provider configured with a shared key on the server.
+Use `BOAT_API_KEY` in Standalone mode for Runs and `KUBIK_BYOK_BOAT_API_KEY` in Remote mode for BYOK Runs and Sessions. A deployment with `BOAT_API_KEY` on Convex supports shared Remote Runs, Races and Sessions on boat.dev.
 
 ### Local Docker
 

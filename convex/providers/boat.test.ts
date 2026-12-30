@@ -42,11 +42,14 @@ describe("hosted boat.dev credentials", () => {
     vi.unstubAllGlobals();
   });
 
-  it("only accepts the caller key even if the runtime has a Boat credential", () => {
+  it("configures the deployment key for shared requests and isolates strict BYOK", () => {
     vi.stubEnv("BOAT_API_KEY", "ambient-test-value");
-    expect(createBoatAdapter().configured()).toBe(false);
-    expect(isProviderConfigured("boat")).toBe(false);
-    expect(createBoatAdapter().configured(credentials)).toBe(true);
+    const adapter = createBoatAdapter();
+    expect(adapter.configured()).toBe(true);
+    expect(isProviderConfigured("boat")).toBe(true);
+    expect(adapter.configured({ byokOnly: true })).toBe(false);
+    expect(isProviderConfigured("boat", { byokOnly: true })).toBe(false);
+    expect(adapter.configured(credentials)).toBe(true);
     expect(isProviderConfigured("boat", credentials)).toBe(true);
   });
 
