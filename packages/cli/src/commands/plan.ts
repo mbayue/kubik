@@ -80,16 +80,16 @@ export async function planCommand(ctx: CliCommandContext): Promise<number> {
     }
   }
 
-  // For kind "session", configured Remote BYOK credentials are sent
+  // For kinds "run" and "session", configured Remote BYOK credentials are sent
   // automatically. --byok asserts that requirement explicitly and fails with
-  // no_credentials when none are configured. Run and Race plans never send
-  // BYOK credentials.
+  // no_credentials when none are configured. Race plans never send BYOK
+  // credentials.
   let byok: SessionByokCredentials | undefined;
   if (flags.byok === true) {
-    if (kind !== "session") {
+    if (kind === "race") {
       throw new CliError(
         "bad_request",
-        "--byok applies only to `kubik plan session`; Run and Race plans never send BYOK credentials.",
+        "--byok applies only to `kubik plan run` and `kubik plan session`; Race plans never send BYOK credentials.",
       );
     }
     if (!config.remoteByok) {
@@ -97,12 +97,12 @@ export async function planCommand(ctx: CliCommandContext): Promise<number> {
         "no_credentials",
         "--byok was passed but no Remote BYOK credentials are configured.",
         {
-          hint: "Set KUBIK_BYOK_* variables (or KUBIK_REMOTE_BYOK=true with ambient Provider keys) before running session plans with --byok.",
+          hint: "Set KUBIK_BYOK_* variables (or KUBIK_REMOTE_BYOK=true with ambient Provider keys) before running plans with --byok.",
         },
       );
     }
   }
-  if (kind === "session" && config.remoteByok) {
+  if (kind !== "race" && config.remoteByok) {
     byok = config.remoteByok;
   }
 

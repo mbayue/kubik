@@ -718,7 +718,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     ).toMatchObject({ ok: true, kind: "run" });
   });
 
-  it("honors opts.byok for session plans, skipping other Providers as byok_required", async () => {
+  it("honors opts.byok for Run and Session plans, skipping other Providers as byok_required", async () => {
     const { adapters } = makeMockRegistry({
       instabox: { configured: true },
       daytona: { configured: (creds) => Boolean(creds?.daytonaApiKey) },
@@ -752,18 +752,140 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       }),
     ).toMatchObject({ ok: false, reason: "byok_required" });
 
-    const incomplete = await captureKubikError(() =>
-      kubik.plan({ kind: "session", byok: { blaxelApiKey: "bl-only" } }),
-    );
-    expect(incomplete.status).toBe(400);
+    for (const kind of ["run", "session"] as const) {
+      for (const byok of [
+        { blaxelApiKey: "bl-only" },
+        { daytonaApiKey: "dt-key", modalTokenId: "ak-only" },
+      ]) {
+        const incomplete = await captureKubikError(() =>
+          kubik.plan({ kind, byok }),
+        );
+        expect(incomplete.status).toBe(400);
+        expect(incomplete.code).toBe("bad_request");
+      }
+    }
 
-    // BYOK credentials never shape the plan of a Run.
+    const runPlan = await kubik.plan({
+      kind: "run",
+      byok: { daytonaApiKey: "dt-standalone-plan-key" },
+    });
+    expect(runPlan).toMatchObject({
+      ok: true,
+      placement: { providerId: "daytona" },
+      fallbacks: [],
+    });
+    expect(runPlan.walk.find((e) => e.providerId === "instabox")).toMatchObject(
+      { verdict: "skipped", reason: "byok_required" },
+    );
+
+    // Races always use the client's own credentials.
     expect(
       await kubik.plan({
-        kind: "run",
+        kind: "race",
+        providers: ["instabox", "daytona"],
         byok: { daytonaApiKey: "dt-standalone-plan-key" },
       }),
-    ).toMatchObject({ placement: { providerId: "instabox" } });
+    ).toMatchObject({ ok: false, reason: "no_provider" });
+  });
+
+  it("run({ byok }) uses only the caller's Providers and credentials, like POST /v1/runs", async () => {
+    const callerKey = "plain-caller-value-4411";
+    const received: Array<ProviderCredentials | undefined> = [];
+    let failing = true;
+    const { adapters, createCalls } = makeMockRegistry({
+      instabox: { configured: (creds) => !creds?.byokOnly },
+      daytona: {
+        configured: (creds) => Boolean(creds?.daytonaApiKey?.trim()),
+        create: async (_spec, creds) => {
+          received.push(creds);
+          if (failing) {
+            throw new ProviderAdapterError(
+              "daytona",
+              "infra",
+              `rejected ${creds?.daytonaApiKey}`,
+              503,
+            );
+          }
+          return {
+            nativeId: "dt-byok-run",
+            async exec(_command, opts) {
+              opts.onStdout?.(`key ${creds?.daytonaApiKey}\n`);
+              return { exitCode: 0, stdout: "", stderr: "", durationMs: 5 };
+            },
+            async kill() {},
+          };
+        },
+      },
+    });
+    const kubik = createKubikClient({ adapters });
+    const byok = { daytonaApiKey: callerKey };
+
+    // Infra failures neither fail over to InstaBox nor start a Cooldown.
+    for (let i = 0; i < 2; i++) {
+      const failed = await kubik.run({ command: "echo hi", byok });
+      expect(failed.run).toMatchObject({ status: "failed", isByok: true });
+      expect(failed.attempts).toHaveLength(1);
+      expect(JSON.stringify(failed)).not.toContain(callerKey);
+      expect(failed.run.errorMessage).toContain("[REDACTED]");
+    }
+    const daytona = (await kubik.providers()).find(
+      (p) => p.providerId === "daytona",
+    )!;
+    expect(daytona).toMatchObject({
+      inCooldown: false,
+      consecutiveInfraFailures: 0,
+    });
+
+    failing = false;
+    const stdout: string[] = [];
+    const ok = await kubik.run({
+      command: "echo hi",
+      byok,
+      idempotencyKey: "byok-run",
+      onStdout: (chunk) => stdout.push(chunk),
+    });
+    expect(ok.run).toMatchObject({
+      status: "succeeded",
+      selectedProvider: "daytona",
+      isByok: true,
+    });
+    expect(stdout.join("")).toContain("[REDACTED]");
+    expect(JSON.stringify(ok)).not.toContain(callerKey);
+    expect(received).toEqual(
+      Array.from({ length: 3 }, () => ({ ...byok, byokOnly: true })),
+    );
+    expect(createCalls.every((call) => call.providerId === "daytona")).toBe(
+      true,
+    );
+
+    // A retry returns the same Run; another BYOK mode conflicts.
+    const retry = await kubik.run({
+      command: "echo hi",
+      byok,
+      idempotencyKey: "byok-run",
+    });
+    expect(retry.run._id).toBe(ok.run._id);
+    expect(received).toHaveLength(3);
+    const failures = [
+      [{ idempotencyKey: "byok-run" }, 409, "idempotency_conflict"],
+      [{ byok, wait: false }, 400, "bad_request"],
+      [{ byok: { blaxelApiKey: "bl-only" } }, 400, "bad_request"],
+      [{ byok: { daytonaApiKey: "   " } }, 400, "bad_request"],
+      [{ byok, provider: "instabox" }, 403, "forbidden"],
+    ] as const;
+    for (const [opts, status, code] of failures) {
+      const error = await captureKubikError(() =>
+        kubik.run({ command: "echo hi", ...opts }),
+      );
+      expect(error, JSON.stringify(opts)).toMatchObject({ status, code });
+    }
+
+    // Without opts.byok the client's own credentials still apply.
+    const shared = await kubik.run({ command: "echo hi" });
+    expect(shared.run).toMatchObject({
+      selectedProvider: "instabox",
+      isByok: false,
+    });
   });
 
   it("plans Sessions at 3600s by default and a 60s minimum, like sessions.create", async () => {
@@ -1139,9 +1261,15 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       kind: "run",
       byok: { daytonaApiKey: "dt-parity-key" },
     });
-    expect(runWithByok.ok).toBe(true);
-    expect(runWithByok.walk).not.toContainEqual(
-      expect.objectContaining({ reason: "byok_required" }),
+    expect(runWithByok).toMatchObject({
+      ok: true,
+      placement: { providerId: "daytona" },
+    });
+    expect(runWithByok.walk).toContainEqual(
+      expect.objectContaining({
+        providerId: "blaxel",
+        reason: "byok_required",
+      }),
     );
 
     const blaxelHourly = PROVIDER_CATALOG.find((p) => p.id === "blaxel")!

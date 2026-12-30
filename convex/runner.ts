@@ -6,7 +6,11 @@ import { ProviderAdapterError } from "./providers/adapter";
 import { executeRunCandidates } from "./providers/executor";
 import { getNodeProviderAdapter } from "./providers/nodeRegistry";
 import { reportBackendError } from "./providers/sentry";
-import { providerIdValidator } from "./validators";
+import {
+  providerCredentialsArgValidator,
+  providerIdValidator,
+  toProviderCredentials,
+} from "./validators";
 
 export const killSandbox = internalAction({
   args: {
@@ -44,11 +48,17 @@ export const killSandbox = internalAction({
   },
 });
 
+/**
+ * Executes a planned Run. Shared-key Runs reach this through the scheduler.
+ * `credentials` may only be passed with `ctx.runAction`: scheduled arguments are
+ * persisted in `_scheduled_functions`, which must never hold BYOK keys (ADR-0003).
+ */
 export const executeRun = internalAction({
   args: {
     runId: v.id("runs"),
     candidateProviders: v.array(providerIdValidator),
     quickFallbackMs: v.union(v.number(), v.null()),
+    credentials: v.optional(providerCredentialsArgValidator),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
@@ -56,6 +66,7 @@ export const executeRun = internalAction({
       runId: args.runId,
       candidateProviders: args.candidateProviders,
       quickFallbackMs: args.quickFallbackMs,
+      credentials: toProviderCredentials(args.credentials),
     });
   },
 });

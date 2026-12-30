@@ -101,7 +101,7 @@ Fly.io Sprites is reached over its REST API with plain `fetch`, so Standalone mo
 
 Smol Machines supports Runs and Sessions on the shared deployment key or your own key, including detached Session Commands, and Custom Image Sessions boot any public OCI image you pin. Preview URLs are signed and expiring; explicit `public` access is not supported. Standalone clients use `SMOL_CLOUD_TOKEN`, and strict BYOK requests never fall back to the shared key.
 
-boat.dev uses REST and a caller-supplied key. The Console supports BYOK Runs, hosted HTTP supports BYOK Sessions, and Standalone clients can use `BOAT_API_KEY`. Kubik maps `small` and `medium` to boat's 2 vCPU / 4 GB machine. The default and `large` use 4 vCPU / 8 GB. Preview URLs and Custom Images are unavailable.
+boat.dev uses REST and a caller-supplied key. The Console and hosted HTTP support BYOK Runs and Sessions, and Standalone clients can use `BOAT_API_KEY`. Kubik maps `small` and `medium` to boat's 2 vCPU / 4 GB machine. The default and `large` use 4 vCPU / 8 GB. Preview URLs and Custom Images are unavailable.
 
 Archil runs Firecracker microVMs through its SDK, the npm package `disk` (a generic name that Archil owns), which Standalone mode loads as an optional peer on Node 22.19+. A key is bound to the region it was created in, so `ARCHIL_API_KEY` and `ARCHIL_REGION` are always set together. Every sandbox is created with `on_timeout: "delete"` and `idle_ttl_seconds: 0` and is deleted on teardown, and no extra disk is ever mounted. Archil is the first Kubik Provider listed in [`convex.json`](convex.json): Convex's bundler drops the named exports of the SDK's dynamic `undici` import when it splits chunks, and Convex only externalizes packages named in the root `package.json`, so `disk` is the package that `node.externalPackages` lists.
 
@@ -198,7 +198,7 @@ All 23 `/v1/*` routes on `https://api.kubik.my.id` (backed by the stateless `kub
 npx convex run apiKeys:internalCreateApiKey '{"name":"ops-cli","scopes":["runs","sessions"]}'
 ```
 
-- **Remote BYOK scope:** In Remote mode, BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
+- **Remote BYOK scope:** In Remote mode, BYOK covers Runs, Sessions and their Plans; Races use the deployment's shared keys and limits. A BYOK Run uses only the Providers your keys unlock and needs `wait: true`, because Kubik never stores BYOK credentials ([Security & self-hosting](https://kubik.my.id/docs/security)).
 
 > [!TIP]
 > Write multi-provider session files and scripts under `/tmp/...` (for example `/tmp/hello.txt`), because Providers such as InstaBox run sandboxes as non-root `uid=1000(user)` without a writable `/workspace` directory.

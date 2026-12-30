@@ -50,7 +50,7 @@ DAYTONA_API_KEY=dtn_... INSTABOX_API_KEY=ibk_... \
 
 ### boat.dev
 
-Use `BOAT_API_KEY` in Standalone mode for Runs and `KUBIK_BYOK_BOAT_API_KEY` in Remote mode for Sessions. Remote CLI Runs and Races cannot use boat.dev because they require a Provider configured with a shared key on the server.
+Use `BOAT_API_KEY` in Standalone mode for Runs and `KUBIK_BYOK_BOAT_API_KEY` in Remote mode for Runs and Sessions. Remote Races cannot use boat.dev because they require a Provider configured with a shared key on the server.
 
 ### Local Docker
 
@@ -69,20 +69,20 @@ Hosted Kubik omits Docker. Self-hosted operators can enable it on the server. Th
 
 ### Explicit Remote BYOK (`KUBIK_BYOK_*`)
 
-Ambient Provider keys are never forwarded to a Remote deployment unless you explicitly allow it. In Remote mode, BYOK covers **Sessions** only; cloud **Runs** and **Races** use the deployment's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
+Ambient Provider keys are never forwarded to a Remote deployment unless you explicitly allow it. In Remote mode, BYOK covers **Runs**, **Sessions** and their **Plans**; **Races** use the deployment's shared keys and limits. A BYOK **Run** uses only the **Providers** your keys unlock and rejects `--no-wait`, because Kubik never stores BYOK credentials ([Security & self-hosting](https://kubik.my.id/docs/security)).
 
 | Variable                                                                                 | Purpose                                                                                    |
 | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `KUBIK_BYOK_DAYTONA_API_KEY`                                                             | Daytona credential for Remote Sessions                                                     |
+| `KUBIK_BYOK_DAYTONA_API_KEY`                                                             | Daytona credential                                                                         |
 | `KUBIK_BYOK_BL_API_KEY` + `KUBIK_BYOK_BL_WORKSPACE`                                      | Blaxel credential pair (both must be set together)                                         |
 | `KUBIK_BYOK_INSTABOX_API_KEY`                                                            | InstaBox credential                                                                        |
 | `KUBIK_BYOK_BOXD_API_KEY` (+ `KUBIK_BYOK_BOXD_REGION`)                                   | Boxd credential (a region requires the key)                                                |
 | `KUBIK_BYOK_LUXOR_API_KEY`                                                               | Luxor credential                                                                           |
 | `KUBIK_BYOK_MODAL_TOKEN_ID` + `KUBIK_BYOK_MODAL_TOKEN_SECRET`                            | Modal credential pair (both must be set together; optional `KUBIK_BYOK_MODAL_ENVIRONMENT`) |
 | `KUBIK_BYOK_VERCEL_TOKEN` + `KUBIK_BYOK_VERCEL_TEAM_ID` + `KUBIK_BYOK_VERCEL_PROJECT_ID` | Vercel Sandbox credential triple (all three must be set together)                          |
-| `KUBIK_BYOK_SPRITES_KEY`                                                                 | Fly.io Sprites organization token for Remote Sessions                                      |
+| `KUBIK_BYOK_SPRITES_KEY`                                                                 | Fly.io Sprites organization token                                                          |
 | `KUBIK_BYOK_ARCHIL_KEY` + `KUBIK_BYOK_ARCHIL_REGION`                                     | Archil credential pair (both must be set together; the key is bound to its region)         |
-| `KUBIK_BYOK_BOAT_API_KEY`                                                                | boat.dev credential for Remote Sessions                                                    |
+| `KUBIK_BYOK_BOAT_API_KEY`                                                                | boat.dev credential                                                                        |
 | `KUBIK_REMOTE_BYOK`                                                                      | Set `true` to forward ambient `DAYTONA_API_KEY`-style vars when `KUBIK_BYOK_*` is unset    |
 
 ---
@@ -114,9 +114,9 @@ kubik plan race --providers daytona,luxor --size large 'bun test'
 kubik plan session --image ubuntu:24.04 --ttl 3600
 ```
 
-Flags: `--provider`, `--policy`, `--size`, `--image`, `--runtime`, `--require`, `--providers` (race plans), `--ttl`/`--ttl-seconds` (session plans), `--timeout-seconds`, `--byok` (assert Remote BYOK credentials for session plans).
+Flags: `--provider`, `--policy`, `--size`, `--image`, `--runtime`, `--require`, `--providers` (race plans), `--ttl`/`--ttl-seconds` (session plans), `--timeout-seconds`, `--byok` (assert Remote BYOK credentials for run or session plans).
 
-For `kind: "session"` plans, configured Remote BYOK credentials (`KUBIK_BYOK_*` or `KUBIK_REMOTE_BYOK=true`) are sent automatically. `--byok` makes that requirement explicit and fails with `no_credentials` when no Remote BYOK credentials are configured. Run and Race plans never send BYOK credentials.
+For `run` and `session` plans, configured Remote BYOK credentials (`KUBIK_BYOK_*` or `KUBIK_REMOTE_BYOK=true`) are sent automatically. `--byok` makes that requirement explicit and fails with `no_credentials` when no Remote BYOK credentials are configured. Race plans never send BYOK credentials.
 
 ### `kubik run [flags] <command...>`
 
@@ -130,6 +130,8 @@ kubik run -- getent hosts example.com
 ```
 
 Flags: `--provider`, `--policy`, `--size`, `--runtime`, `--require`, `--timeout-seconds`, `--idempotency-key`, `--visibility`, `--no-wait`, `--wait-timeout-ms`.
+
+Configured Remote BYOK credentials are sent automatically. The **Run** then executes inside one request: output prints when it ends, `--no-wait` fails with `bad_request`, and `SIGINT`/`SIGTERM` cancels the request without a `killRun`, so the sandbox may run until its timeout.
 
 `kubik run get <runId>` inspects and `kubik run kill <runId>` cancels an earlier **Run** (Remote mode).
 

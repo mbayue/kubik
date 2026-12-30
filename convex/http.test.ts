@@ -2,9 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import { env } from "./_generated/server";
 import { getSessionMaxTtlSeconds, getUtcDayKey } from "./guardrails";
-import type {
-  ProviderCredentials,
-  ProviderRegistry,
+import {
+  ProviderAdapterError,
+  type ProviderCredentials,
+  type ProviderRegistry,
 } from "./providers/adapter";
 import {
   createLuxorAdapter,
@@ -29,6 +30,7 @@ function createHttpTestRegistry(
 }
 
 const TEST_OWNER_SECRET = "http-test-owner-secret-1234";
+const realSetTimeout = globalThis.setTimeout;
 const mutableEnv = env as Record<string, string | undefined>;
 const ORIGINAL_LUXOR_API_KEY = mutableEnv.LUXOR_API_KEY;
 
@@ -1563,17 +1565,18 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
       expect((await res.json()).error.code).toBe("bad_request");
     }
 
-    // BYOK headers are honored only for sessions.
+    // BYOK headers shape Run and Session plans the same way.
     const byokHeaders = {
       ...authHeaders,
       "X-Kubik-Daytona-Key": "dt-plan-test-key",
     };
-    const runIgnoresByok = await (
+    const runUsesByok = await (
       await post("/v1/plan", { provider: "daytona" }, byokHeaders)
     ).json();
-    expect(runIgnoresByok).toMatchObject({
-      ok: false,
-      reason: "no_provider",
+    expect(runUsesByok).toMatchObject({
+      ok: true,
+      kind: "run",
+      placement: { providerId: "daytona" },
     });
     const sessionUsesByok = await (
       await post(
@@ -1586,12 +1589,15 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
       ok: true,
       placement: { providerId: "daytona" },
     });
-    const incompleteByok = await post(
-      "/v1/plan",
-      { kind: "session" },
-      { ...authHeaders, "X-Kubik-Blaxel-Key": "bl-only" },
-    );
-    expect(incompleteByok.status).toBe(400);
+    for (const kind of ["run", "session"]) {
+      const incompleteByok = await post(
+        "/v1/plan",
+        { kind },
+        { ...authHeaders, "X-Kubik-Blaxel-Key": "bl-only" },
+      );
+      expect(incompleteByok.status, kind).toBe(400);
+      expect((await incompleteByok.json()).error.code).toBe("bad_request");
+    }
 
     // Route Preview stays backwards compatible: same shape, ignores `require`.
     const preview = await (
@@ -1685,5 +1691,379 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
       require: ["ports"],
     });
     expect(acceptedRace.status).toBe(202);
+  });
+});
+
+describe("Ticket 05c: stateless BYOK Runs and Run plans over HTTP", () => {
+  const SMOL_KEY = "caller-owned-value-778899";
+  let receivedCreds: Array<ProviderCredentials | undefined> = [];
+  let sharedCreates = 0;
+
+  /** Blaxel and InstaBox are on shared keys; Smol Machines needs the caller's key. */
+  function byokRegistry(createError?: () => Error): ProviderRegistry {
+    const onSharedCreate = () => {
+      sharedCreates += 1;
+    };
+    return createMockProviderRegistry({
+      mockOptions: {
+        blaxel: { configured: true, onCreateSpec: onSharedCreate },
+        instabox: { configured: true, onCreateSpec: onSharedCreate },
+        smolmachines: {
+          configured: (creds) => Boolean(creds?.smolmachinesApiKey),
+          onCreateCreds: (creds) => {
+            receivedCreds.push(creds);
+            if (createError) throw createError();
+          },
+        },
+      },
+    });
+  }
+
+  async function setup() {
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "byok-runs",
+      scopes: ["runs"],
+    });
+    const post = (
+      path: string,
+      body: Record<string, unknown>,
+      headers: Record<string, string> = {
+        "X-Kubik-Smolmachines-Key": SMOL_KEY,
+      },
+    ) =>
+      t.fetch(path, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${rawKey}`,
+          "Content-Type": "application/json",
+          ...headers,
+        },
+        body: JSON.stringify(body),
+      });
+    return { t, rawKey, post };
+  }
+
+  type Setup = Awaited<ReturnType<typeof setup>>;
+
+  /** Every scheduled job and every row a Run can write. */
+  async function readPersisted(t: Setup["t"]) {
+    return await t.run(async (ctx) => ({
+      scheduled: await ctx.db.system.query("_scheduled_functions").collect(),
+      runs: await ctx.db.query("runs").collect(),
+      attempts: await ctx.db.query("attempts").collect(),
+      runLogs: await ctx.db.query("runLogs").collect(),
+      leases: await ctx.db.query("sandboxLeases").collect(),
+      idempotency: await ctx.db.query("idempotencyRecords").collect(),
+      providers: await ctx.db.query("providers").collect(),
+      budget: await ctx.db.query("budgetLedger").collect(),
+    }));
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    receivedCreds = [];
+    sharedCreates = 0;
+    setProviderRegistryForTests(byokRegistry());
+  });
+
+  afterEach(() => {
+    resetProviderRegistryForTests();
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ["pinned", { provider: "smolmachines" }],
+    ["unpinned", {}],
+  ])(
+    "executes a %s BYOK Run in the request and persists no credential",
+    async (_label, routing) => {
+      const { t, post } = await setup();
+      const res = await post(
+        "/v1/runs",
+        { command: `echo ${SMOL_KEY}`, ...routing },
+        { "X-Kubik-Smolmachines-Key": SMOL_KEY, "Idempotency-Key": "byok-1" },
+      );
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body).toMatchObject({
+        deduplicated: false,
+        run: {
+          status: "succeeded",
+          selectedProvider: "smolmachines",
+          isByok: true,
+        },
+      });
+      expect(body.attempts).toHaveLength(1);
+      expect(receivedCreds).toEqual([
+        { smolmachinesApiKey: SMOL_KEY, byokOnly: true },
+      ]);
+      expect(sharedCreates).toBe(0);
+
+      const persisted = await readPersisted(t);
+      expect(persisted.runs).toHaveLength(1);
+      expect(
+        persisted.scheduled.filter((job) => job.name.includes("executeRun")),
+      ).toEqual([]);
+      expect(JSON.stringify(persisted.scheduled)).not.toContain(SMOL_KEY);
+      expect(JSON.stringify(persisted.runLogs)).not.toContain(SMOL_KEY);
+      // The command is the caller's own text; every other row must be clean too.
+      const { runs, ...rest } = persisted;
+      expect(JSON.stringify(rest)).not.toContain(SMOL_KEY);
+      const { command, ...runRow } = runs[0];
+      expect(command).toContain("echo");
+      expect(JSON.stringify(runRow)).not.toContain(SMOL_KEY);
+      expect(persisted.budget).toEqual([]);
+    },
+  );
+
+  it("rejects wait: false, incomplete and partial BYOK sets with 400 and creates nothing", async () => {
+    const { t, post } = await setup();
+    const noWait = await post("/v1/runs", { command: "echo hi", wait: false });
+    expect(noWait.status).toBe(400);
+    const { error } = await noWait.json();
+    expect(error).toMatchObject({ code: "bad_request", retryable: false });
+    expect(error.message).toContain("wait: true");
+    expect(error.message).toContain("never persists BYOK credentials");
+
+    const unusable: Record<string, string>[] = [
+      { "X-Kubik-Blaxel-Key": "bl-only" },
+      { "X-Kubik-Modal-Token-Id": "ak-only" },
+    ];
+    for (const headers of unusable) {
+      const res = await post("/v1/runs", { command: "echo hi" }, headers);
+      expect(res.status).toBe(400);
+      expect((await res.json()).error.code).toBe("bad_request");
+    }
+
+    const persisted = await readPersisted(t);
+    expect(persisted.runs).toEqual([]);
+    expect(persisted.scheduled).toEqual([]);
+    expect(receivedCreds).toEqual([]);
+    expect(sharedCreates).toBe(0);
+  });
+
+  it("deduplicates BYOK retries without executing again and rejects a changed BYOK mode with 409", async () => {
+    const { t, post } = await setup();
+    const byok = { "X-Kubik-Smolmachines-Key": SMOL_KEY };
+    const submit = (key: string, headers: Record<string, string>, body = {}) =>
+      post(
+        "/v1/runs",
+        { command: "echo hi", ...body },
+        { ...headers, "Idempotency-Key": key },
+      );
+
+    const first = await (await submit("retry-1", byok)).json();
+    const retry = await submit("retry-1", byok);
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toMatchObject({
+      deduplicated: true,
+      run: { _id: first.run._id, status: "succeeded" },
+    });
+    expect(receivedCreds).toHaveLength(1);
+
+    const sharedRetry = await submit("retry-1", {});
+    expect(sharedRetry.status).toBe(409);
+    expect((await sharedRetry.json()).error.code).toBe("idempotency_conflict");
+
+    const shared = await submit("retry-2", {}, { wait: false });
+    expect(shared.status).toBe(202);
+    const sharedBody = await shared.json();
+    expect(Object.keys(sharedBody).sort()).toEqual([
+      "deduplicated",
+      "runId",
+      "status",
+    ]);
+    const byokRetry = await submit("retry-2", byok);
+    expect(byokRetry.status).toBe(409);
+    expect((await byokRetry.json()).error.code).toBe("idempotency_conflict");
+    expect(receivedCreds).toHaveLength(1);
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+  });
+
+  it("answers a retry of a BYOK Run that is still executing with its current detail", async () => {
+    const { t, post } = await setup();
+    const key = await t.run(
+      async (ctx) => await ctx.db.query("apiKeys").first(),
+    );
+    const planned = await t.mutation(internal.runs.internalSubmitSdkRun, {
+      apiKeyId: key!._id,
+      ownerId: key!.ownerId!,
+      idempotencyKey: "in-flight",
+      command: "echo hi",
+      runtime: "bash",
+      isByok: true,
+      byokProviders: ["smolmachines"],
+    });
+    expect(planned).toMatchObject({
+      deduplicated: false,
+      byokPlan: { candidateProviders: ["smolmachines"] },
+    });
+
+    const pending = post(
+      "/v1/runs",
+      { command: "echo hi" },
+      { "X-Kubik-Smolmachines-Key": SMOL_KEY, "Idempotency-Key": "in-flight" },
+    );
+    // Request hashing needs real event loop turns between fake clock steps.
+    let settled = false;
+    void pending.finally(() => {
+      settled = true;
+    });
+    while (!settled) {
+      await new Promise((resolve) => realSetTimeout(resolve, 0));
+      await vi.advanceTimersByTimeAsync(5_000);
+    }
+    const res = await pending;
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      deduplicated: true,
+      run: { _id: planned.runId, status: "queued" },
+    });
+    expect(receivedCreds).toEqual([]);
+  });
+
+  it("redacts the caller's key from a failed Run and from error responses", async () => {
+    setProviderRegistryForTests(
+      byokRegistry(
+        () =>
+          new ProviderAdapterError(
+            "smolmachines",
+            "infra",
+            `upstream rejected ${SMOL_KEY}`,
+            503,
+          ),
+      ),
+    );
+    const { t, post } = await setup();
+    const res = await post(
+      "/v1/runs",
+      { command: "echo hi" },
+      { "X-Kubik-Smolmachines-Key": SMOL_KEY, "Idempotency-Key": SMOL_KEY },
+    );
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).not.toContain(SMOL_KEY);
+    const body = JSON.parse(text);
+    // Failover never leaves the caller's Providers for a shared key.
+    expect(body.run).toMatchObject({ status: "failed", failureClass: "infra" });
+    expect(body.run.errorMessage).toContain("[REDACTED]");
+    expect(body.attempts).toHaveLength(1);
+    expect(sharedCreates).toBe(0);
+
+    // The conflict message echoes the Idempotency-Key, here the secret itself.
+    const conflict = await post(
+      "/v1/runs",
+      { command: "echo hi", size: "small" },
+      { "X-Kubik-Smolmachines-Key": SMOL_KEY, "Idempotency-Key": SMOL_KEY },
+    );
+    expect(conflict.status).toBe(409);
+    const conflictText = await conflict.text();
+    expect(conflictText).toContain("[REDACTED]");
+    expect(conflictText).not.toContain(SMOL_KEY);
+
+    // BYOK failures leave shared health alone.
+    const { providers } = await readPersisted(t);
+    expect(
+      providers.find((p) => p.providerId === "smolmachines"),
+    ).toMatchObject({ consecutiveInfraFailures: 0, cooldownUntil: null });
+  });
+
+  it("returns 403 when the pinned Provider is outside the caller's key set", async () => {
+    const { t, post } = await setup();
+    const res = await post("/v1/runs", {
+      command: "echo hi",
+      provider: "blaxel",
+    });
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.code).toBe("forbidden");
+    expect((await readPersisted(t)).runs).toEqual([]);
+    expect(sharedCreates).toBe(0);
+
+    const plan = await (
+      await post("/v1/plan", { kind: "run", provider: "blaxel" })
+    ).json();
+    expect(plan).toMatchObject({ ok: false, reason: "byok_required" });
+    expect(plan.message).not.toContain("sessions scope");
+  });
+
+  it("unlocks xlarge and bypasses the shared daily budget, matching the Run plan", async () => {
+    const { t, post } = await setup();
+    const request = { command: "uname -a", size: "xlarge" };
+
+    const shared = await post("/v1/runs", request, {});
+    expect(shared.status).toBe(422);
+    expect((await shared.json()).error.code).toBe("size_unsupported");
+    await t.mutation(internal.guardrails.internalRecordSpend, {
+      costUsd: 2.05,
+      dayKey: getUtcDayKey(Date.now()),
+    });
+    const overBudget = await post(
+      "/v1/runs",
+      { command: "uname -a", provider: "blaxel" },
+      {},
+    );
+    expect(overBudget.status).toBe(429);
+
+    const plan = await (
+      await post("/v1/plan", { kind: "run", size: "xlarge" })
+    ).json();
+    expect(plan).toMatchObject({
+      ok: true,
+      placement: {
+        providerId: "smolmachines",
+        resources: { vcpu: 8, memoryGb: 16 },
+      },
+      fallbacks: [],
+    });
+
+    const byok = await post("/v1/runs", request);
+    expect(byok.status).toBe(200);
+    expect(await byok.json()).toMatchObject({
+      run: {
+        status: "succeeded",
+        selectedProvider: "smolmachines",
+        size: "xlarge",
+        resources: { vcpu: 8, memoryGb: 16 },
+      },
+    });
+  });
+
+  it("plans Runs on the caller's Providers only, and leaves shared and Race plans unchanged", async () => {
+    const { post } = await setup();
+    const byokPlan = await (await post("/v1/plan", { kind: "run" })).json();
+    expect(byokPlan).toMatchObject({
+      ok: true,
+      kind: "run",
+      placement: { providerId: "smolmachines" },
+      fallbacks: [],
+    });
+    for (const providerId of ["blaxel", "instabox"]) {
+      expect(byokPlan.walk).toContainEqual(
+        expect.objectContaining({
+          providerId,
+          verdict: "skipped",
+          reason: "byok_required",
+        }),
+      );
+    }
+
+    const sharedPlan = await (
+      await post("/v1/plan", { kind: "run" }, {})
+    ).json();
+    expect(sharedPlan.ok).toBe(true);
+    expect(["blaxel", "instabox"]).toContain(sharedPlan.placement.providerId);
+    expect(sharedPlan.walk).not.toContainEqual(
+      expect.objectContaining({ reason: "byok_required" }),
+    );
+
+    const racePlan = await (
+      await post("/v1/plan", {
+        kind: "race",
+        providers: ["blaxel", "instabox"],
+      })
+    ).json();
+    expect(racePlan).toMatchObject({ ok: true, strategy: "race" });
   });
 });

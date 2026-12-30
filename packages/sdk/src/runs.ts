@@ -1,5 +1,6 @@
+import { BYOK_RUN_REQUIRES_WAIT_MESSAGE, buildByokHeaders } from "./byok.js";
+import { KubikError } from "./errors.js";
 import { pollUntilTerminal, type PollConfig } from "./polling.js";
-import { buildByokHeaders } from "./sessions.js";
 import type { SessionsNamespace } from "./sessionTypes.js";
 import { withAfterSeq, type KubikTransport } from "./transport.js";
 import type {
@@ -21,6 +22,12 @@ import type {
   RunSubmitted,
   WaitForPendingCleanupsOptions,
 } from "./types.js";
+
+/** Sandbox boot allowance for a BYOK Run, matching `sessions.create()`. */
+const BYOK_RUN_BOOT_TIMEOUT_MS = 90_000;
+const BYOK_RUN_OVERHEAD_SECONDS = 15;
+/** Server default when `timeoutSeconds` is omitted. */
+const DEFAULT_RUN_TIMEOUT_SECONDS = 30;
 
 /** Provider discovery, route previews, ephemeral runs, and side-by-side races. */
 export interface RunsOperations {
@@ -114,7 +121,7 @@ export function createRunsOperations(
     const kind = rest.kind ?? "run";
     return await transport.requestJson<Plan>("POST", "/v1/plan", {
       body: { ...rest, kind },
-      headers: kind === "session" ? buildByokHeaders(byok) : undefined,
+      headers: kind === "race" ? undefined : buildByokHeaders(byok),
       signal,
       retrySafe: true,
     });
@@ -145,21 +152,15 @@ export function createRunsOperations(
   function run(opts: RunOptions & { wait?: true }): Promise<RunDetail>;
   function run(opts: RunOptions): Promise<RunSubmitted | RunDetail>;
   async function run(opts: RunOptions): Promise<RunSubmitted | RunDetail> {
+    const byokHeaders = buildByokHeaders(opts.byok);
+    if (Object.keys(byokHeaders).length > 0) {
+      return await runWithByok(opts, byokHeaders);
+    }
     const submitted = await transport.requestJson<RunSubmitted>(
       "POST",
       "/v1/runs",
       {
-        body: {
-          command: opts.command,
-          runtime: opts.runtime,
-          provider: opts.provider,
-          policy: opts.policy,
-          ...(opts.size !== undefined ? { size: opts.size } : {}),
-          ...(opts.require !== undefined ? { require: opts.require } : {}),
-          timeoutSeconds: opts.timeoutSeconds,
-          visibility: opts.visibility,
-          wait: false,
-        },
+        body: { ...runRequestBody(opts), wait: false },
         idempotencyKey: opts.idempotencyKey,
         signal: opts.signal,
       },
@@ -168,18 +169,106 @@ export function createRunsOperations(
     if (opts.wait === false) {
       return submitted;
     }
+    return await waitForRun(
+      submitted.runId,
+      opts,
+      opts.waitTimeoutMs ?? pollConfig.defaultWaitTimeoutMs,
+    );
+  }
 
-    lifecycle?.trackRun(submitted.runId);
+  function runRequestBody(opts: RunOptions): Record<string, unknown> {
+    return {
+      command: opts.command,
+      runtime: opts.runtime,
+      provider: opts.provider,
+      policy: opts.policy,
+      ...(opts.size !== undefined ? { size: opts.size } : {}),
+      ...(opts.require !== undefined ? { require: opts.require } : {}),
+      timeoutSeconds: opts.timeoutSeconds,
+      visibility: opts.visibility,
+    };
+  }
+
+  /**
+   * Submits a BYOK Run. The server executes it inside this request because it
+   * never stores the credentials, so the request itself waits for completion.
+   */
+  async function runWithByok(
+    opts: RunOptions,
+    byokHeaders: Record<string, string>,
+  ): Promise<RunDetail> {
+    if (opts.wait === false) {
+      throw new KubikError(
+        400,
+        "bad_request",
+        BYOK_RUN_REQUIRES_WAIT_MESSAGE,
+        false,
+      );
+    }
+    const commandSeconds =
+      opts.timeoutSeconds !== undefined && opts.timeoutSeconds > 0
+        ? opts.timeoutSeconds
+        : DEFAULT_RUN_TIMEOUT_SECONDS;
+    const timeoutMs =
+      opts.waitTimeoutMs !== undefined
+        ? Math.max(1, opts.waitTimeoutMs)
+        : Math.max(
+            transport.defaultRequestTimeoutMs,
+            pollConfig.defaultWaitTimeoutMs,
+            BYOK_RUN_BOOT_TIMEOUT_MS +
+              (commandSeconds + BYOK_RUN_OVERHEAD_SECONDS) * 1000,
+          );
+    const deadline = Date.now() + timeoutMs;
+    const response = await transport.requestJson<RunDetail | RunSubmitted>(
+      "POST",
+      "/v1/runs",
+      {
+        body: { ...runRequestBody(opts), wait: true },
+        headers: byokHeaders,
+        idempotencyKey: opts.idempotencyKey,
+        signal: opts.signal,
+        timeoutMs,
+      },
+    );
+    // The response is the first page: a finished Run returns at once, while a
+    // retry of a Run that is still executing keeps polling.
+    const firstPage = "run" in response ? response : undefined;
+    const detail = await waitForRun(
+      "run" in response ? response.run._id : response.runId,
+      opts,
+      Math.max(0, deadline - Date.now()),
+      firstPage,
+    );
+    return response.deduplicated === undefined
+      ? detail
+      : { ...detail, deduplicated: response.deduplicated };
+  }
+
+  /** Polls a Run to completion, streaming logs. `firstPage` replaces the first request. */
+  async function waitForRun(
+    runId: string,
+    opts: RunOptions,
+    timeoutMs: number,
+    firstPage?: RunDetail,
+  ): Promise<RunDetail> {
+    let pendingPage = firstPage;
+    lifecycle?.trackRun(runId);
     try {
       return await pollUntilTerminal<RunLogEntry, RunDetail>({
-        fetchPage: (afterSeq, timeoutMs) =>
-          fetchRunDetail(submitted.runId, {
+        fetchPage: async (afterSeq, requestTimeoutMs) => {
+          if (pendingPage) {
+            const page = pendingPage;
+            pendingPage = undefined;
+            return page;
+          }
+          return await fetchRunDetail(runId, {
             afterSeq,
-            timeoutMs,
+            timeoutMs: requestTimeoutMs,
             signal: opts.signal,
-          }),
+          });
+        },
         isTerminal: (detail) => isTerminalRunStatus(detail.run.status),
-        timeoutMs: opts.waitTimeoutMs ?? pollConfig.defaultWaitTimeoutMs,
+        timeoutMs,
         pollIntervalMs: pollConfig.pollIntervalMs,
         defaultRequestTimeoutMs: pollConfig.defaultRequestTimeoutMs,
         timeoutMessage: "Timed out waiting for Kubik run completion",
@@ -188,7 +277,7 @@ export function createRunsOperations(
         onStderr: opts.onStderr,
       });
     } finally {
-      lifecycle?.untrackRun(submitted.runId);
+      lifecycle?.untrackRun(runId);
     }
   }
 

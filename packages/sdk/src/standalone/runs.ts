@@ -1,15 +1,23 @@
+import {
+  BYOK_RUN_REQUIRES_WAIT_MESSAGE,
+  validateByokCredentials,
+} from "../byok.js";
 import { createAbortError, KubikError, throwIfAborted } from "../errors.js";
 import {
   estimateRunCostUsd,
   ProviderAdapterError,
   settleRunCostUsd,
   type FailureClass,
+  type ProviderCredentials,
   type ProviderId,
   type SandboxHandle,
   type TrackPendingCleanup,
 } from "../providers/adapter.js";
 import { raceCreateWithDeadline } from "../providers/deadline.js";
-import { createStreamRedactor } from "../providers/streamRedactor.js";
+import {
+  createStreamRedactor,
+  redactStreamText,
+} from "../providers/streamRedactor.js";
 import {
   computePlan,
   computeRoutePreview,
@@ -26,6 +34,7 @@ import {
   type RoutingStrategy,
 } from "../routing/engine.js";
 import type { RunsOperations } from "../runs.js";
+import type { SessionByokCredentials } from "../sessionTypes.js";
 import type {
   AttemptInfo,
   KillRunResult,
@@ -94,6 +103,12 @@ function clampRunTimeoutSeconds(raw?: number): number {
     MAX_TIMEOUT_SECONDS,
     Math.max(MIN_TIMEOUT_SECONDS, Math.round(raw)),
   );
+}
+
+/** Per-request BYOK: strict credentials and the only Providers they may route to. */
+interface RequestByok {
+  credentials: ProviderCredentials;
+  unlocked: ProviderId[];
 }
 
 function appendRunLog(
@@ -268,32 +283,40 @@ export function createStandaloneRunsOperations(
     return { kind: planKind, raceProviders };
   }
 
+  /**
+   * Resolves `opts.byok` with the same 400 rules as BYOK headers over HTTP.
+   * Returns undefined when the caller supplied none, so client credentials apply.
+   */
+  function resolveRequestByok(
+    byok?: SessionByokCredentials,
+  ): RequestByok | undefined {
+    if (byok === undefined || !hasExplicitByokInput(byok)) return undefined;
+    const validation = validateByokCredentials(byok);
+    if (!validation.ok) {
+      throw badRequest(validation.message);
+    }
+    const credentials: ProviderCredentials = { ...byok, byokOnly: true };
+    const unlocked = state.unlockedByokProviders(credentials);
+    if (unlocked.length === 0) {
+      throw badRequest(
+        "BYOK credentials were supplied but incomplete (for example, Blaxel needs both an API key and a workspace).",
+      );
+    }
+    return { credentials, unlocked };
+  }
+
   async function plan(opts: PlanOptions = {}): Promise<Plan> {
     throwIfAborted(opts.signal);
     const { kind, raceProviders } = assertValidPlanOptions(opts);
     assertValidSandboxSize(opts.size);
     const require = assertValidCapabilities(opts.require);
 
-    // BYOK credentials shape routing only for Sessions, matching `POST /v1/plan`.
-    let snapshots = state.routingSnapshots();
-    let byokProviders: ProviderId[] | undefined;
-    let byokOnly = false;
-    if (kind === "session" && hasExplicitByokInput(opts.byok)) {
-      const sessionCreds = { ...opts.byok, byokOnly: true };
-      const unlocked = state.unlockedByokProviders(sessionCreds);
-      if (unlocked.length === 0) {
-        throw badRequest(
-          "BYOK credentials were supplied but incomplete (for example, Blaxel needs both an API key and a workspace).",
-        );
-      }
-      snapshots = state.routingSnapshots(sessionCreds);
-      byokProviders = unlocked;
-      byokOnly = true;
-    }
+    // BYOK credentials shape routing for Runs and Sessions, matching `POST /v1/plan`.
+    const byok = kind === "race" ? undefined : resolveRequestByok(opts.byok);
 
     return computePlan({
       kind,
-      providers: snapshots,
+      providers: state.routingSnapshots(byok?.credentials),
       policy: {
         strategy: opts.policy ?? state.policy.strategy,
         chain: state.policy.chain,
@@ -305,7 +328,7 @@ export function createStandaloneRunsOperations(
       image: kind === "session" ? (opts.image ?? undefined) : undefined,
       require,
       expectedSeconds: opts.expectedSeconds,
-      ...(byokProviders ? { byokProviders, byokOnly } : {}),
+      ...(byok ? { byokProviders: byok.unlocked, byokOnly: true } : {}),
       ...(kind === "session"
         ? {
             ttlSeconds: opts.ttlSeconds ?? undefined,
@@ -314,8 +337,11 @@ export function createStandaloneRunsOperations(
         : {}),
     });
   }
+
+  /** `credentials` belong to this Run alone and are never written to its record. */
   async function executeCandidates(
     stored: StoredRun,
+    credentials: ProviderCredentials | undefined,
     candidates: ProviderId[],
     quickFallbackMs: number | null,
     timeoutSeconds: number,
@@ -323,7 +349,7 @@ export function createStandaloneRunsOperations(
     onStderr?: (chunk: string) => void,
   ): Promise<void> {
     const pendingTimeoutKills: Array<Promise<void>> = [];
-    const runSecrets = collectStandaloneSecrets(state.credentials, state.env);
+    const runSecrets = collectStandaloneSecrets(credentials, state.env);
     const trackPendingCleanup: TrackPendingCleanup = (cleanup, meta) =>
       state.pendingCleanups.track(cleanup, runSecrets, meta);
 
@@ -417,7 +443,7 @@ export function createStandaloneRunsOperations(
             timeoutLabel: "Boot",
             cancelSignal: stored.cancelController.signal,
             create: (specWithSignal) =>
-              adapter.create(specWithSignal, state.credentials),
+              adapter.create(specWithSignal, credentials),
             onTimeoutKill: (killPromise) => {
               pendingTimeoutKills.push(killPromise);
             },
@@ -525,8 +551,7 @@ export function createStandaloneRunsOperations(
 
           state.recordSuccess(providerId, bootMs, execMs, {
             skipMetrics:
-              Boolean(state.credentials?.byokOnly) ||
-              fault.faultMode !== "none",
+              Boolean(credentials?.byokOnly) || fault.faultMode !== "none",
           });
           return;
         } catch (error) {
@@ -537,8 +562,10 @@ export function createStandaloneRunsOperations(
             error instanceof ProviderAdapterError
               ? error.failureClass
               : "infra";
-          const message =
-            error instanceof Error ? error.message : "Sandbox execution failed";
+          const message = redactStreamText(
+            error instanceof Error ? error.message : "Sandbox execution failed",
+            { extraSecrets: runSecrets },
+          );
           const ranExec = execStartedAt > 0 && bootMs > 0;
           const measuredExecMs = ranExec ? Math.max(1, now - execStartedAt) : 0;
           const measuredCostUsd = ranExec
@@ -566,8 +593,7 @@ export function createStandaloneRunsOperations(
           if (failureClass === "infra") {
             state.recordInfraFailure(providerId, {
               skipCooldown:
-                Boolean(state.credentials?.byokOnly) ||
-                fault.faultMode !== "none",
+                Boolean(credentials?.byokOnly) || fault.faultMode !== "none",
             });
           }
 
@@ -651,6 +677,12 @@ export function createStandaloneRunsOperations(
   ): { stored: StoredRun; deduplicated: boolean } {
     assertValidSandboxSize(opts.size);
     const require = assertValidCapabilities(opts.require);
+    const byok = resolveRequestByok(opts.byok);
+    if (byok && opts.wait === false) {
+      throw badRequest(BYOK_RUN_REQUIRES_WAIT_MESSAGE);
+    }
+    const credentials = byok?.credentials ?? state.credentials;
+    const isByok = Boolean(credentials?.byokOnly);
     const trimmedKey = opts.idempotencyKey?.trim();
     if (trimmedKey && !raceId) {
       const existingId = state.idempotency.get(`run:${trimmedKey}`);
@@ -672,6 +704,14 @@ export function createStandaloneRunsOperations(
             false,
           );
         }
+        if (Boolean(existing.run.isByok) !== isByok) {
+          throw new KubikError(
+            409,
+            "idempotency_conflict",
+            `Idempotency key "${trimmedKey}" was already used with a different BYOK mode`,
+            false,
+          );
+        }
         return { stored: existing, deduplicated: true };
       }
     }
@@ -686,10 +726,23 @@ export function createStandaloneRunsOperations(
       );
     }
 
-    const snapshots = state.routingSnapshots();
+    if (byok && opts.provider && !byok.unlocked.includes(opts.provider)) {
+      throw new KubikError(
+        403,
+        "forbidden",
+        `BYOK credentials for provider "${opts.provider}" are required when pinning "${opts.provider}" with opts.byok.`,
+        false,
+      );
+    }
+
+    const byokProviders = byok?.unlocked;
+    const snapshots = state
+      .routingSnapshots(byok?.credentials)
+      .filter((p) => !byok || byok.unlocked.includes(p.providerId));
     const sizeUnsupported = findSizeUnsupported({
       pool: snapshots,
       size: opts.size,
+      byokProviders,
       pinned: opts.provider ?? null,
     });
     if (sizeUnsupported) {
@@ -699,6 +752,7 @@ export function createStandaloneRunsOperations(
     const capabilitiesUnsupported = findCapabilitiesUnsupported({
       pool: narrowPoolBySizeAndImage(snapshots, { size: opts.size }),
       require,
+      byokProviders,
       pinned: opts.provider ?? null,
       detailsPool: snapshots,
     });
@@ -717,6 +771,7 @@ export function createStandaloneRunsOperations(
       size: opts.size,
       require,
       expectedSeconds: opts.timeoutSeconds,
+      byokProviders,
     });
     if (preview.candidates.length === 0) {
       throw new KubikError(503, "no_eligible_provider", preview.reason, true);
@@ -747,7 +802,7 @@ export function createStandaloneRunsOperations(
       pinnedProvider: opts.provider ?? null,
       selectedProvider: preview.providerId,
       raceId,
-      isByok: Boolean(state.credentials?.byokOnly),
+      isByok,
       status: "queued",
       bootMs: 0,
       execMs: 0,
@@ -784,6 +839,7 @@ export function createStandaloneRunsOperations(
     queueMicrotask(() => {
       void executeCandidates(
         stored,
+        credentials,
         candidates,
         preview.quickFallbackMs,
         timeoutSeconds,

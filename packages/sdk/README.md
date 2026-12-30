@@ -101,7 +101,7 @@ boat.dev uses its REST API with no optional package. Standalone credentials are 
 
 ### Smol Machines
 
-Pin a Run to `smolmachines` or add it to your Routing Policy chain. Standalone clients use `smolmachinesApiKey` or `SMOL_CLOUD_TOKEN`. Hosted Kubik can run it on the deployment's shared key. To use your own, enter it in the key drawer for Console Runs or send the `X-Kubik-Smolmachines-Key` header for Sessions. The Provider supports all four Sandbox Sizes, defaults to `small`, and reports settled cost after deleting the machine. The adapter uses the REST API with no optional package. Sessions support commands, detached Session Commands, files and archives, up to Kubik's maximum Session lifetime. Smol fixes a machine's hard TTL at creation, so renewal reports `providerRenewed: false` and Kubik enforces the deadline. Custom Image Sessions boot any public OCI image pinned by tag or digest. Preview URLs are signed, expiring port links; explicit `public` access returns `preview_unsupported`.
+Pin a Run to `smolmachines` or add it to your Routing Policy chain. Standalone clients use `smolmachinesApiKey` or `SMOL_CLOUD_TOKEN`. Hosted Kubik can run it on the deployment's shared key. To use your own, enter it in the key drawer for the Console, or send the `X-Kubik-Smolmachines-Key` header (or `byok.smolmachinesApiKey`) for Runs and Sessions. The Provider supports all four Sandbox Sizes, defaults to `small`, and reports settled cost after deleting the machine. The adapter uses the REST API with no optional package. Sessions support commands, detached Session Commands, files and archives, up to Kubik's maximum Session lifetime. Smol fixes a machine's hard TTL at creation, so renewal reports `providerRenewed: false` and Kubik enforces the deadline. Custom Image Sessions boot any public OCI image pinned by tag or digest. Preview URLs are signed, expiring port links; explicit `public` access returns `preview_unsupported`.
 
 The adapter pins `docker.io/library/node:22-bookworm-slim` to the OCI manifest digest. To resolve the pin, request an anonymous Docker Hub pull token for `repository:library/node:pull`, then send a HEAD request to `registry-1.docker.io/v2/library/node/manifests/22-bookworm-slim` accepting OCI indexes and Docker manifest lists. Use the returned `Docker-Content-Digest` header.
 
@@ -179,7 +179,7 @@ for (const entry of plan.walk)
   console.log(entry.providerId, entry.verdict, entry.reason);
 ```
 
-`kind` is `run` (default), `race` (with `providers`) or `session` (with `image`, `ttlSeconds` and optional `byok`). `reason` matches the error code a create would return.
+`kind` is `run` (default), `race` (with `providers`) or `session` (with `image` and `ttlSeconds`). Runs and Sessions also take an optional `byok`. `reason` matches the error code a create would return.
 
 ## Custom Images
 
@@ -214,7 +214,17 @@ await using session = await kubik.sessions.create({
 
 > A Luxor workspace that has never purchased credits can only reach common developer services, so commands that download from other hosts fail there.
 
-Remote sessions accept per-request BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key` + `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Luxor-Key`, `X-Kubik-Modal-Token-Id` + `X-Kubik-Modal-Token-Secret` with optional `X-Kubik-Modal-Environment`, `X-Kubik-Vercel-Token` + `X-Kubik-Vercel-Team-Id` + `X-Kubik-Vercel-Project-Id`, `X-Kubik-Sprites-Key`, or `X-Kubik-Archil-Key` + `X-Kubik-Archil-Region` (both required together), `X-Kubik-Boat-Key`, or `X-Kubik-Smolmachines-Key`) or the `byok` option. BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
+Remote Runs, Sessions and Plans accept per-request BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key` + `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Luxor-Key`, `X-Kubik-Modal-Token-Id` + `X-Kubik-Modal-Token-Secret` with optional `X-Kubik-Modal-Environment`, `X-Kubik-Vercel-Token` + `X-Kubik-Vercel-Team-Id` + `X-Kubik-Vercel-Project-Id`, `X-Kubik-Sprites-Key`, or `X-Kubik-Archil-Key` + `X-Kubik-Archil-Region` (both required together), `X-Kubik-Boat-Key`, or `X-Kubik-Smolmachines-Key`) or the `byok` option. BYOK covers Runs, Sessions and their Plans; Races use the deployment's shared keys and limits. A BYOK Run uses only the Providers your keys unlock and needs `wait: true`, because Kubik never stores BYOK credentials ([Security & self-hosting](https://kubik.my.id/docs/security)).
+
+```ts
+const run = await kubik.run({
+  command: "uname -a",
+  provider: "smolmachines",
+  byok: { smolmachinesApiKey: process.env.MY_SMOL_KEY },
+});
+```
+
+A BYOK Run holds one request open for boot plus the command, so `onStdout` and `onStderr` receive the output when it ends. If the request drops, retry with the same `idempotencyKey` to get the original Run without executing it again.
 
 ```ts
 // Auto-closes remote sandboxes on block exit via Symbol.asyncDispose

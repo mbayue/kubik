@@ -1,6 +1,5 @@
 "use node";
 
-import { normalizeByokCredentials } from "@kubik-dev/sdk/byok";
 import { isProviderConfiguredWithEnv } from "@kubik-dev/sdk/providers/catalog";
 import { redactStreamText } from "@kubik-dev/sdk/providers/streamRedactor";
 import {
@@ -63,12 +62,12 @@ import {
   previewAccessRequestValidator,
   previewUrlResultValidator,
   providerCredentialsArgValidator,
-  assertValidByok,
   providerIdValidator,
   runtimeValidator,
   sandboxSizeValidator,
   sessionCommandStatusValidator,
   sessionStatusValidator,
+  toProviderCredentials,
 } from "./validators";
 
 const POLL_ACTIVE_INTERVAL_MS = 2_000;
@@ -280,17 +279,6 @@ export function nextAdaptivePollIntervalMs(
     return POLL_BACKOFF_MID_MS;
   }
   return POLL_BACKOFF_MAX_MS;
-}
-
-function toProviderCredentials(
-  input?: ProviderCredentials,
-): ProviderCredentials | undefined {
-  if (!input) return undefined;
-  assertValidByok(input);
-  return {
-    ...normalizeByokCredentials(input),
-    byokOnly: input.byokOnly ?? true,
-  };
 }
 
 /** Non-empty secret values of an in-memory env/secrets payload (ADR-0012). */

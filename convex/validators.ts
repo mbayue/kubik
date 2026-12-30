@@ -1,5 +1,6 @@
 import {
   BYOK_CREDENTIAL_KEYS,
+  normalizeByokCredentials,
   validateByokCredentials,
   type ByokCredentialKey,
   type ByokCredentials,
@@ -215,6 +216,22 @@ export function assertValidByok(
     throw new ConvexError({ code: "bad_request", message: result.message });
   }
   return result.configuredProviders;
+}
+
+/**
+ * Validate and trim in-memory BYOK action arguments, defaulting to strict
+ * `byokOnly` so an adapter never falls back to a shared key. The result must
+ * NEVER be stored in a table or passed to `ctx.scheduler` (ADR-0003).
+ */
+export function toProviderCredentials(
+  input?: ByokCredentials & { byokOnly?: boolean },
+): (ByokCredentials & { byokOnly: boolean }) | undefined {
+  if (!input) return undefined;
+  assertValidByok(input);
+  return {
+    ...normalizeByokCredentials(input),
+    byokOnly: input.byokOnly ?? true,
+  };
 }
 
 /**

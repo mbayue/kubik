@@ -388,6 +388,10 @@ export function getConfiguredByokProviders(
   );
 }
 
+/** 400 `bad_request` message for a BYOK Run submitted with `wait: false`, shared by every surface. */
+export const BYOK_RUN_REQUIRES_WAIT_MESSAGE =
+  "BYOK Runs require wait: true. Kubik never persists BYOK credentials in scheduled jobs, so the Run executes while the request is open.";
+
 export type ByokValidationResult =
   | { ok: true; configuredProviders: ByokProviderId[] }
   | { ok: false; providerId: ByokProviderId; message: string };

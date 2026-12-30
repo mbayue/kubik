@@ -306,6 +306,8 @@ export interface RunDetail {
   logs: RunLogEntry[];
   leases: SandboxLeaseInfo[];
   nextAfterSeq: number;
+  /** Set on submit responses: true when an Idempotency-Key matched an earlier Run. */
+  deduplicated?: boolean;
 }
 
 /** Response returned by `POST /v1/runs/:id/kill`. */
@@ -465,6 +467,13 @@ export interface RunOptions {
   wait?: boolean;
   waitTimeoutMs?: number;
   idempotencyKey?: string;
+  /**
+   * BYOK credentials for this Run only. Routing uses only the Providers they
+   * unlock, never shared keys. They are never stored, so the Run executes while
+   * the request is open: `wait: false` is rejected with 400 `bad_request`, and
+   * in Remote mode `onStdout`/`onStderr` receive the output when the Run ends.
+   */
+  byok?: SessionByokCredentials;
   signal?: AbortSignal;
   onStdout?: (chunk: string) => void;
   onStderr?: (chunk: string) => void;
@@ -555,7 +564,7 @@ export interface PlanOptions {
   /** Requested Session TTL, for `kind` "session". */
   ttlSeconds?: number;
   expectedSeconds?: number;
-  /** BYOK credentials; only sent for `kind` "session". */
+  /** BYOK credentials, for `kind` "run" or "session". Races always use shared keys. */
   byok?: SessionByokCredentials;
   signal?: AbortSignal;
 }

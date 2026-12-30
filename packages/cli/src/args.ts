@@ -1040,12 +1040,12 @@ Flags:
   --providers <ids>        Providers for race plans, repeatable or comma-separated
   --timeout-seconds <n>    Timeout in seconds
   --ttl-seconds <n>        Requested Session TTL in seconds
-  --byok                   Require Remote BYOK credentials for session plans (see below)
+  --byok                   Require Remote BYOK credentials for run or session plans (see below)
   --json                   Print structured Plan JSON to stdout
 
-BYOK on plan: for kind "session", configured Remote BYOK credentials (KUBIK_BYOK_*
-or KUBIK_REMOTE_BYOK=true) are sent automatically. --byok asserts that requirement
-explicitly and fails with no_credentials when none are configured. Run and Race
+BYOK on plan: for kinds "run" and "session", configured Remote BYOK credentials
+(KUBIK_BYOK_* or KUBIK_REMOTE_BYOK=true) are sent automatically. --byok asserts that
+requirement explicitly and fails with no_credentials when none are configured. Race
 plans never send BYOK credentials.`,
   run: `Usage: kubik run [flags] <command...>
        kubik run get <runId>
@@ -1066,6 +1066,10 @@ Flags:
   --no-wait                Submit and return immediately without waiting
   --wait-timeout-ms <n>    Max milliseconds to wait for completion
   --json                   Emit JSONL (started, log, summary) or a JSON object for get/kill
+
+BYOK on run: configured Remote BYOK credentials (KUBIK_BYOK_* or KUBIK_REMOTE_BYOK=true)
+are sent automatically, and the Run uses only the Providers they unlock. Kubik never
+stores them, so --no-wait is rejected and output prints when the Run ends.
 
 Use \`kubik run -- get ...\` to execute a shell command that begins with "get" or "kill".
 `,

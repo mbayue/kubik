@@ -158,7 +158,7 @@ function renderLlmsFullTxt(pages: DocPage[]): string {
 export { getProviderByokHeaderNames as providerByokHeaderNames };
 
 /**
- * The BYOK request headers a caller may send for Sessions: each Provider's
+ * The BYOK request headers a caller may send for Runs and Sessions: each Provider's
  * primary key (the whole set where partial sets are rejected), then the rest.
  */
 export function byokHeaderNames(): string[] {
@@ -528,7 +528,7 @@ function buildSchemas(): Json {
           type: "boolean",
           default: true,
           description:
-            "When true, polls up to 45s and returns 200 if the Run finished, otherwise 202 with { runId, status }.",
+            "When true, polls up to 45s and returns 200 if the Run finished, otherwise 202 with { runId, status }. Must be true with BYOK headers.",
         },
       },
     },
@@ -737,7 +737,7 @@ interface OperationSpec {
   description?: string;
   tag: string;
   /** Sends the stateless BYOK headers. */
-  byok?: "sessions" | "plan";
+  byok?: "runs" | "sessions" | "plan";
   idempotency?: boolean;
   pathParams?: Json[];
   queryParams?: Json[];
@@ -842,7 +842,7 @@ function buildOperations(): OperationSpec[] {
       operationId: "plan",
       summary: "Plan a Run, Race or Session",
       description:
-        "Answers whether a Run, Race or Session can be placed, without creating anything. Returns 200 with ok true or false; only malformed input returns 400. BYOK headers are honored only when kind is session.",
+        "Answers whether a Run, Race or Session can be placed, without creating anything. Returns 200 with ok true or false; only malformed input returns 400. BYOK headers limit a Run or Session Plan to the Providers they unlock; Races ignore them.",
       tag: "Routing",
       byok: "plan",
       requestBody: { schema: ref("PlanRequest") },
@@ -859,13 +859,16 @@ function buildOperations(): OperationSpec[] {
       path: "/v1/runs",
       operationId: "createRun",
       summary: "Submit a Run",
-      description: "Requires the runs scope.",
+      description:
+        "Requires the runs scope. With complete BYOK headers the Run uses only the Providers they unlock, bypasses shared limits and executes within this request, so wait: false returns 400 bad_request. A retry with the same Idempotency-Key returns the original Run without executing it again.",
       tag: "Runs",
+      byok: "runs",
       idempotency: true,
       requestBody: { schema: ref("RunRequest"), required: true },
       responses: {
         "200": {
-          description: "Run finished within the 45s synchronous wait.",
+          description:
+            "Run finished within the 45s synchronous wait, or a BYOK Run.",
           content: jsonContent(ref("RunDetail")),
         },
         "202": {
@@ -1388,7 +1391,7 @@ export function buildOpenApi(): Json {
       in: "header",
       required: false,
       description:
-        "Retry safely: a repeated key returns the original resource. Reusing a key with a different size or image returns 409 idempotency_conflict.",
+        "Retry safely: a repeated key returns the original resource. Reusing a key with a different size, image or BYOK mode returns 409 idempotency_conflict.",
       schema: { type: "string" },
     },
   };
@@ -1398,7 +1401,7 @@ export function buildOpenApi(): Json {
       in: "header",
       required: false,
       description:
-        "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "Stateless BYOK credential for Runs, Sessions and their Plans. Never stored. Races always use Kubik's shared keys.",
       schema: { type: "string" },
     };
   }

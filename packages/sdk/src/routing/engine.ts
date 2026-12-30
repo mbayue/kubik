@@ -1132,8 +1132,8 @@ export interface PlanInput extends RoutingInput {
   maxTtlSeconds?: number;
   /**
    * Route only to the Providers in `byokProviders`; every other Provider is
-   * skipped as `byok_required`. Mirrors Sessions created with BYOK headers or
-   * a `sessions:demo` key.
+   * skipped as `byok_required`. Mirrors Runs and Sessions created with BYOK
+   * headers, and Sessions created with a `sessions:demo` key.
    */
   byokOnly?: boolean;
 }
@@ -1355,7 +1355,9 @@ export function computePlan(rawInput: PlanInput): PlanResult {
       case "byok_required":
         return fail(
           "byok_required",
-          `Provider "${entry.providerName}" needs BYOK credentials for this request. Send its X-Kubik-<Provider>-Key headers or use an API key with the sessions scope.`,
+          input.kind === "session"
+            ? `Provider "${entry.providerName}" needs BYOK credentials for this request. Send its X-Kubik-<Provider>-Key headers or use an API key with the sessions scope.`
+            : `Provider "${entry.providerName}" needs BYOK credentials for this request. Send its X-Kubik-<Provider>-Key headers, or send no BYOK headers to use shared keys.`,
         );
       case "size_unsupported":
         return fail(

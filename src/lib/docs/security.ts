@@ -74,7 +74,7 @@ export function getSecurityDocPage(): DocPage {
               [
                 "Daily Runs USD cap",
                 "$2.00 / UTC day",
-                "Blocks shared cloud Runs until UTC midnight. Local Docker, browser BYOK and Standalone Runs consume no shared cloud budget",
+                "Blocks shared cloud Runs until UTC midnight. Local Docker, BYOK and Standalone Runs consume no shared cloud budget",
               ],
               [
                 "Daily Sessions USD cap",
@@ -99,7 +99,7 @@ export function getSecurityDocPage(): DocPage {
               [
                 "Shared Runs rate limits",
                 "Website: 5/min & 30/day per visitor; API keys: 10/min & 200/day per key; 60/min & 2,000/day global",
-                'Visitor is the workspace owner, falling back to "shared:ui" with no owner; via @convex-dev/rate-limiter; bypassed only by website (browser) BYOK Runs and Standalone mode, never by Remote HTTP/SDK/MCP Runs or Races',
+                'Visitor is the workspace owner, falling back to "shared:ui" with no owner; via @convex-dev/rate-limiter; bypassed only by BYOK Runs and Standalone mode, never by shared-key Runs or any Race',
               ],
               [
                 "UI Demo Session rate limits",
@@ -140,7 +140,7 @@ export function getSecurityDocPage(): DocPage {
           },
           {
             kind: "paragraph",
-            text: "In Remote mode (HTTP API, SDK remote, MCP), stateless BYOK covers Sessions only. Shared Run limits apply to Docker and cloud Providers. Only cloud usage counts against the $2.00/day Runs budget.",
+            text: "In Remote mode (HTTP API, SDK remote, MCP), stateless BYOK covers Runs, Sessions and their Plans, never Races. BYOK credentials travel only as in-memory action arguments, never through tables or scheduled jobs, so a BYOK Run executes while its request is open and wait: false returns 400 bad_request. BYOK Runs skip shared Run limits, the daily budget and shared Provider health, and never fall back to a shared key. Shared-key Run limits apply to Docker and cloud Providers. Only shared cloud usage counts against the $2.00/day Runs budget.",
           },
         ],
       },

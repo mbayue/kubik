@@ -708,10 +708,13 @@ describe("repoGuardrails", () => {
 
     const surfaces: ReadonlyArray<readonly [string, readonly string[]]> = [
       ["packages/sdk/src/sessions.ts", ["buildByokHeaders"]],
+      ["packages/sdk/src/runs.ts", ["buildByokHeaders"]],
       ["convex/http.ts", ["BYOK_CORS_ALLOW_HEADERS", "extractByokHeaders"]],
-      ["convex/validators.ts", ["validateByokCredentials"]],
+      [
+        "convex/validators.ts",
+        ["normalizeByokCredentials", "validateByokCredentials"],
+      ],
       ["convex/byok.ts", ["normalizeByokCredentials"]],
-      ["convex/sessionRunner.ts", ["normalizeByokCredentials"]],
       ["convex/providers/sentry.ts", ["collectByokSecretValues"]],
       ["packages/mcp/src/http.ts", ["extractByokHeaders"]],
       ["packages/mcp/src/config.ts", ["extractByokFromEnv"]],

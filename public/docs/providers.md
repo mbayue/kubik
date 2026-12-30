@@ -58,7 +58,7 @@ When deployment-level shared budgets are exhausted or you want isolated billing,
 
 ## BYOK HTTP headers
 
-Pass stateless BYOK headers on HTTP API requests directly or via the byok option in @kubik-dev/sdk. Self-serve keys with sessions:demo scope require at least one complete provider credential set via X-Kubik-* headers to create real-provider Sessions.
+Pass stateless BYOK headers on HTTP API Runs, Sessions and Plans directly or via the byok option in @kubik-dev/sdk. Races always use shared keys. Self-serve keys with sessions:demo scope require at least one complete provider credential set via X-Kubik-* headers to create real-provider Sessions.
 
 **Allowed CORS BYOK headers parsed by convex/http.ts**
 

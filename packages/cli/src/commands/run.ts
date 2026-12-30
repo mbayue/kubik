@@ -10,8 +10,10 @@ import {
   type RunLogEntry,
   type RunOptions,
   type RunStatus,
+  type RunSubmitted,
   type StreamRedactor,
 } from "@kubik-dev/sdk";
+import { BYOK_RUN_REQUIRES_WAIT_MESSAGE } from "@kubik-dev/sdk/byok";
 import { CliError } from "../errors.js";
 import {
   formatDurationMs,
@@ -275,9 +277,19 @@ async function runCreate(ctx: CliCommandContext): Promise<number> {
   const knownSecrets = config.knownSecrets;
   const flags = parsed.flags;
 
-  const submitted = await client.run({ ...buildRunOptions(ctx), wait: false });
+  const byok = config.remoteByok;
+  if (byok && flags.wait === false) {
+    throw new CliError("bad_request", BYOK_RUN_REQUIRES_WAIT_MESSAGE, {
+      hint: "Drop --no-wait, or unset KUBIK_BYOK_* and KUBIK_REMOTE_BYOK to submit on shared keys.",
+    });
+  }
+  // A BYOK Run executes inside its own request, so there is no Run to follow
+  // until `client.run` returns the finished detail below.
+  const submitted: RunSubmitted | null = byok
+    ? null
+    : await client.run({ ...buildRunOptions(ctx), wait: false });
 
-  if (flags.wait === false) {
+  if (submitted && flags.wait === false) {
     // --no-wait: never call client.closeAll() here; in Standalone mode it would
     // kill the just-submitted Run because client state is in-process.
     ctx.detached = true;
@@ -399,10 +411,10 @@ async function runCreate(ctx: CliCommandContext): Promise<number> {
       io,
       {
         type: "started",
-        runId: submitted.runId,
+        runId: submitted?.runId ?? detail.run._id,
         status: detail.run.status,
         providerId: detail.run.selectedProvider,
-        deduplicated: submitted.deduplicated,
+        deduplicated: submitted?.deduplicated ?? detail.deduplicated ?? false,
       },
       knownSecrets,
     );
@@ -446,18 +458,39 @@ async function runCreate(ctx: CliCommandContext): Promise<number> {
     // Best-effort kill of the Run started by this CLI invocation only. The
     // promise is awaited (bounded) in the catch path below so the kill never
     // races the cli.ts closeAll() teardown.
-    killPromise = client.kill(submitted.runId).catch(() => {});
+    // A BYOK Run has no ID to kill yet; aborting its request is all we can do.
+    if (submitted) {
+      killPromise = client.kill(submitted.runId).catch(() => {});
+    }
   });
 
   let detail: RunDetail;
   try {
-    detail = await waitForRunDetail(client, submitted.runId, {
-      signal: controller.signal,
-      waitTimeoutMs,
-      pollIntervalMs,
-      onLog,
-      onFirstDetail: emitStarted,
-    });
+    if (submitted) {
+      detail = await waitForRunDetail(client, submitted.runId, {
+        signal: controller.signal,
+        waitTimeoutMs,
+        pollIntervalMs,
+        onLog,
+        onFirstDetail: emitStarted,
+      });
+    } else {
+      // Without an explicit ceiling the SDK allows for boot plus the command.
+      const explicitWaitMs = flags.waitTimeoutMs ?? deps.waitTimeoutMs;
+      detail = await client.run({
+        ...buildRunOptions(ctx),
+        byok,
+        wait: true,
+        ...(explicitWaitMs !== undefined
+          ? { waitTimeoutMs: explicitWaitMs }
+          : {}),
+        signal: controller.signal,
+      });
+      emitStarted(detail);
+      for (const entry of detail.logs) {
+        onLog(entry);
+      }
+    }
   } catch (error) {
     // Release both redactor tails first so no already-streamed output is lost
     // and no output ordering puts chunks after the error report.
@@ -473,10 +506,18 @@ async function runCreate(ctx: CliCommandContext): Promise<number> {
           sleepWithSignal(KILL_AWAIT_TIMEOUT_MS).catch(() => {}),
         ]);
       }
-      writeInterruptedError(
-        ctx,
-        `Interrupted by ${signal}; best-effort kill requested for run ${submitted.runId}.`,
-      );
+      if (submitted) {
+        writeInterruptedError(
+          ctx,
+          `Interrupted by ${signal}; best-effort kill requested for run ${submitted.runId}.`,
+        );
+      } else {
+        writeInterruptedError(
+          ctx,
+          `Interrupted by ${signal} before the BYOK Run returned.`,
+          "The request was cancelled, but the sandbox may keep running until the command timeout. Its Run ID is not known yet, so it could not be killed.",
+        );
+      }
       return exitCodeForSignal(signal);
     }
     throw error;
@@ -488,6 +529,7 @@ async function runCreate(ctx: CliCommandContext): Promise<number> {
   // final summary/footer.
   flushLogStreams();
   const run = detail.run;
+  const runId = submitted?.runId ?? run._id;
   const ok = run.status === "succeeded";
   if (json) {
     writeJsonl(
@@ -495,7 +537,7 @@ async function runCreate(ctx: CliCommandContext): Promise<number> {
       {
         type: "summary",
         ok,
-        runId: submitted.runId,
+        runId,
         status: run.status,
         providerId: run.selectedProvider,
         exitCode: run.exitCode,
@@ -509,7 +551,7 @@ async function runCreate(ctx: CliCommandContext): Promise<number> {
     );
   } else {
     io.stderr.write(
-      `${redactSensitiveText(formatRunFooter(submitted.runId, run), knownSecrets)}\n`,
+      `${redactSensitiveText(formatRunFooter(runId, run), knownSecrets)}\n`,
     );
   }
 

@@ -42,7 +42,7 @@ export function getApiDocPage(base: string): DocPage {
           },
           {
             kind: "paragraph",
-            text: "In Remote mode, BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits (see Security & self-hosting).",
+            text: "In Remote mode, BYOK covers Runs, Sessions and their Plans; Races use the deployment's shared keys and limits. A BYOK Run uses only the Providers your keys unlock and needs wait: true, because Kubik never stores BYOK credentials (see Security & self-hosting).",
           },
           {
             kind: "actions",
@@ -98,16 +98,16 @@ export function getApiDocPage(base: string): DocPage {
                 summary:
                   "Plan where a Run, Race or Session would be placed without creating anything. Always returns HTTP 200 with { ok, reason, message, kind, strategy, placement, fallbacks, estimatedCostUsd, quickFallbackMs, walk }, even when nothing can be placed.",
                 notes:
-                  "Body: { kind? (run, race or session), provider?, providers? (race), policy?, size?, require?, image? (session), ttlSeconds? (session), expectedSeconds? } · BYOK headers (X-Kubik-<Id>-Key, X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret for modal, or X-Kubik-Vercel-Token + X-Kubik-Vercel-Team-Id + X-Kubik-Vercel-Project-Id for vercel) apply only when kind is session · Malformed input returns 400 bad_request",
+                  "Body: { kind? (run, race or session), provider?, providers? (race), policy?, size?, require?, image? (session), ttlSeconds? (session), expectedSeconds? } · BYOK headers (X-Kubik-<Id>-Key, X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret for modal, or X-Kubik-Vercel-Token + X-Kubik-Vercel-Team-Id + X-Kubik-Vercel-Project-Id for vercel) apply when kind is run or session · Malformed input returns 400 bad_request",
               },
               {
                 method: "POST",
                 path: "/v1/runs",
                 scope: "runs",
                 summary:
-                  "Submit an ephemeral Run. With wait: true (default), polls up to 45s and returns 200 if terminal, or HTTP 202 with { runId, status } if still running.",
+                  "Submit an ephemeral Run. With wait: true (default), polls up to 45s and returns 200 if terminal, or HTTP 202 with { runId, status } if still running. With X-Kubik-* BYOK headers the Run executes on your Providers within the request and returns 200.",
                 notes:
-                  "Header: Idempotency-Key? · Body: { command, runtime?, provider?, policy?, size?, require?, timeoutSeconds?, visibility?, wait? }",
+                  "Header: Idempotency-Key?, X-Kubik-* BYOK? · Body: { command, runtime?, provider?, policy?, size?, require?, timeoutSeconds?, visibility?, wait? } · With BYOK, wait: false or an incomplete key set returns 400 bad_request, and pinning a Provider outside the set returns 403 forbidden",
               },
               {
                 method: "GET",
@@ -163,7 +163,7 @@ export function getApiDocPage(base: string): DocPage {
           },
           {
             kind: "paragraph",
-            text: "POST /v1/plan takes the same inputs as a create and answers without creating anything. ok is true when the request can be placed. reason is ok, no_provider, budget_exceeded, size_unsupported, image_unsupported, capabilities_unsupported, ttl_unsupported (ttlSeconds above the Session maximum, where POST /v1/sessions clamps instead), byok_required (a Session request that needs BYOK headers, for example from a sessions:demo key) or all_in_cooldown, so a plan that fails reports the same reason the matching create would return as a 422 where one exists. A runs-only key planning a Session gets 403 forbidden, like POST /v1/sessions. placement is the Provider that would take the request, fallbacks are the next candidates in order, and walk lists every Provider with verdict eligible or skipped plus the skip reason (unconfigured, sessions_unsupported, budget_exceeded, byok_required, size_unsupported, image_unsupported, capabilities_unsupported, cooldown, not_pinned, not_in_race, not_in_chain). For kind race, pass providers (2 to 4 distinct IDs); the plan is placeable only when every lane is.",
+            text: "POST /v1/plan takes the same inputs as a create and answers without creating anything. ok is true when the request can be placed. reason is ok, no_provider, budget_exceeded, size_unsupported, image_unsupported, capabilities_unsupported, ttl_unsupported (ttlSeconds above the Session maximum, where POST /v1/sessions clamps instead), byok_required (a Session from a sessions:demo key without BYOK headers, or a pinned Provider that your BYOK headers do not unlock) or all_in_cooldown, so a plan that fails reports the same reason the matching create would return as a 422 where one exists. A runs-only key planning a Session gets 403 forbidden, like POST /v1/sessions. placement is the Provider that would take the request, fallbacks are the next candidates in order, and walk lists every Provider with verdict eligible or skipped plus the skip reason (unconfigured, sessions_unsupported, budget_exceeded, byok_required, size_unsupported, image_unsupported, capabilities_unsupported, cooldown, not_pinned, not_in_race, not_in_chain). For kind race, pass providers (2 to 4 distinct IDs); the plan is placeable only when every lane is.",
           },
         ],
       },

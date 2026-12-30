@@ -112,7 +112,7 @@
       "post": {
         "operationId": "plan",
         "summary": "Plan a Run, Race or Session",
-        "description": "Answers whether a Run, Race or Session can be placed, without creating anything. Returns 200 with ok true or false; only malformed input returns 400. BYOK headers are honored only when kind is session.",
+        "description": "Answers whether a Run, Race or Session can be placed, without creating anything. Returns 200 with ok true or false; only malformed input returns 400. BYOK headers limit a Run or Session Plan to the Providers they unlock; Races ignore them.",
         "tags": [
           "Routing"
         ],
@@ -206,13 +206,67 @@
       "post": {
         "operationId": "createRun",
         "summary": "Submit a Run",
-        "description": "Requires the runs scope.",
+        "description": "Requires the runs scope. With complete BYOK headers the Run uses only the Providers they unlock, bypasses shared limits and executes within this request, so wait: false returns 400 bad_request. A retry with the same Idempotency-Key returns the original Run without executing it again.",
         "tags": [
           "Runs"
         ],
         "parameters": [
           {
             "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikDaytonaKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikInstaboxKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikLuxorKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikModalTokenId"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikModalTokenSecret"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikModalEnvironment"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelToken"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelTeamId"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikVercelProjectId"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikSpritesKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikArchilKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikArchilRegion"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoatKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikSmolmachinesKey"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBlaxelWorkspace"
+          },
+          {
+            "$ref": "#/components/parameters/XKubikBoxdRegion"
           }
         ],
         "requestBody": {
@@ -227,7 +281,7 @@
         },
         "responses": {
           "200": {
-            "description": "Run finished within the 45s synchronous wait.",
+            "description": "Run finished within the 45s synchronous wait, or a BYOK Run.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2176,7 +2230,7 @@
         "name": "Idempotency-Key",
         "in": "header",
         "required": false,
-        "description": "Retry safely: a repeated key returns the original resource. Reusing a key with a different size or image returns 409 idempotency_conflict.",
+        "description": "Retry safely: a repeated key returns the original resource. Reusing a key with a different size, image or BYOK mode returns 409 idempotency_conflict.",
         "schema": {
           "type": "string"
         }
@@ -2185,7 +2239,7 @@
         "name": "X-Kubik-Daytona-Key",
         "in": "header",
         "required": false,
-        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "description": "Stateless BYOK credential for Runs, Sessions and their Plans. Never stored. Races always use Kubik's shared keys.",
         "schema": {
           "type": "string"
         }
@@ -2194,7 +2248,7 @@
         "name": "X-Kubik-Blaxel-Key",
         "in": "header",
         "required": false,
-        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "description": "Stateless BYOK credential for Runs, Sessions and their Plans. Never stored. Races always use Kubik's shared keys.",
         "schema": {
           "type": "string"
         }
@@ -2203,7 +2257,7 @@
         "name": "X-Kubik-Instabox-Key",
         "in": "header",
         "required": false,
-        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "description": "Stateless BYOK credential for Runs, Sessions and their Plans. Never stored. Races always use Kubik's shared keys.",
         "schema": {
           "type": "string"
         }
@@ -2212,7 +2266,7 @@
         "name": "X-Kubik-Boxd-Key",
         "in": "header",
         "required": false,
-        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "description": "Stateless BYOK credential for Runs, Sessions and their Plans. Never stored. Races always use Kubik's shared keys.",
         "schema": {
           "type": "string"
         }
@@ -2221,7 +2275,7 @@
         "name": "X-Kubik-Luxor-Key",
         "in": "header",
         "required": false,
-        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "description": "Stateless BYOK credential for Runs, Sessions and their Plans. Never stored. Races always use Kubik's shared keys.",
         "schema": {
           "type": "string"
         }
@@ -2230,7 +2284,7 @@
         "name": "X-Kubik-Modal-Token-Id",
         "in": "header",
         "required": false,
-        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "description": "Stateless BYOK credential for Runs, Sessions and their Plans. Never stored. Races always use Kubik's shared keys.",
         "schema": {
           "type": "string"
         }
@@ -2239,7 +2293,7 @@
         "name": "X-Kubik-Modal-Token-Secret",
         "in": "header",
         "required": false,
-        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "description": "Stateless BYOK credential for Runs, Sessions and their Plans. Never stored. Races always use Kubik's shared keys.",
         "schema": {
           "type": "string"
         }
@@ -2248,7 +2302,7 @@
         "name": "X-Kubik-Modal-Environment",
         "in": "header",
         "required": false,
-        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "description": "Stateless BYOK credential for Runs, Sessions and their Plans. Never stored. Races always use Kubik's shared keys.",
         "schema": {
           "type": "string"
         }
@@ -2257,7 +2311,7 @@
         "name": "X-Kubik-Vercel-Token",
         "in": "header",
         "required": false,
-        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "description": "Stateless BYOK credential for Runs, Sessions and their Plans. Never stored. Races always use Kubik's shared keys.",
         "schema": {
           "type": "string"
         }
@@ -2266,7 +2320,7 @@
         "name": "X-Kubik-Vercel-Team-Id",
         "in": "header",
         "required": false,
-        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "description": "Stateless BYOK credential for Runs, Sessions and their Plans. Never stored. Races always use Kubik's shared keys.",
         "schema": {
           "type": "string"
         }
@@ -2275,7 +2329,7 @@
         "name": "X-Kubik-Vercel-Project-Id",
         "in": "header",
         "required": false,
-        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "description": "Stateless BYOK credential for Runs, Sessions and their Plans. Never stored. Races always use Kubik's shared keys.",
         "schema": {
           "type": "string"
         }
@@ -2284,7 +2338,7 @@
         "name": "X-Kubik-Sprites-Key",
         "in": "header",
         "required": false,
-        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "description": "Stateless BYOK credential for Runs, Sessions and their Plans. Never stored. Races always use Kubik's shared keys.",
         "schema": {
           "type": "string"
         }
@@ -2293,7 +2347,7 @@
         "name": "X-Kubik-Archil-Key",
         "in": "header",
         "required": false,
-        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "description": "Stateless BYOK credential for Runs, Sessions and their Plans. Never stored. Races always use Kubik's shared keys.",
         "schema": {
           "type": "string"
         }
@@ -2302,7 +2356,7 @@
         "name": "X-Kubik-Archil-Region",
         "in": "header",
         "required": false,
-        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "description": "Stateless BYOK credential for Runs, Sessions and their Plans. Never stored. Races always use Kubik's shared keys.",
         "schema": {
           "type": "string"
         }
@@ -2311,7 +2365,7 @@
         "name": "X-Kubik-Boat-Key",
         "in": "header",
         "required": false,
-        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "description": "Stateless BYOK credential for Runs, Sessions and their Plans. Never stored. Races always use Kubik's shared keys.",
         "schema": {
           "type": "string"
         }
@@ -2320,7 +2374,7 @@
         "name": "X-Kubik-Smolmachines-Key",
         "in": "header",
         "required": false,
-        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "description": "Stateless BYOK credential for Runs, Sessions and their Plans. Never stored. Races always use Kubik's shared keys.",
         "schema": {
           "type": "string"
         }
@@ -2329,7 +2383,7 @@
         "name": "X-Kubik-Blaxel-Workspace",
         "in": "header",
         "required": false,
-        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "description": "Stateless BYOK credential for Runs, Sessions and their Plans. Never stored. Races always use Kubik's shared keys.",
         "schema": {
           "type": "string"
         }
@@ -2338,7 +2392,7 @@
         "name": "X-Kubik-Boxd-Region",
         "in": "header",
         "required": false,
-        "description": "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "description": "Stateless BYOK credential for Runs, Sessions and their Plans. Never stored. Races always use Kubik's shared keys.",
         "schema": {
           "type": "string"
         }
@@ -3109,7 +3163,7 @@
           "wait": {
             "type": "boolean",
             "default": true,
-            "description": "When true, polls up to 45s and returns 200 if the Run finished, otherwise 202 with { runId, status }."
+            "description": "When true, polls up to 45s and returns 200 if the Run finished, otherwise 202 with { runId, status }. Must be true with BYOK headers."
           }
         }
       },

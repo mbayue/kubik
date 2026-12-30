@@ -29,12 +29,12 @@ Docker usage costs $0 in Kubik and consumes no cloud budget. Shared Run and Sess
 
 | Guardrail | Default limit | Scope & behavior |
 | --- | --- | --- |
-| Daily Runs USD cap | $2.00 / UTC day | Blocks shared cloud Runs until UTC midnight. Local Docker, browser BYOK and Standalone Runs consume no shared cloud budget |
+| Daily Runs USD cap | $2.00 / UTC day | Blocks shared cloud Runs until UTC midnight. Local Docker, BYOK and Standalone Runs consume no shared cloud budget |
 | Daily Sessions USD cap | $5.00 / UTC day | Tracks real session spend independently of Runs |
 | Session worst-case budget check | Today's spend + worst case <= cap | Shared-key Sessions, including demo Sessions, check before boot that today's Session spend plus price at the requested Sandbox Size times TTL (the most expensive fitting Provider) fits the daily Sessions cap or demo sub-cap; TTL renewal checks the added seconds the same way. BYOK skips the check |
 | UI Demo Session sub-cap | $2.00 / UTC day | Part of the Sessions cap and never above it; up to 3 active UI demos, never in the last real session slot |
 | Website Sandbox Size limit | Up to large on shared keys | On kubik.my.id, browser Runs and Sessions can request small to large on shared keys; xlarge needs BYOK keys and returns 403 size_requires_byok otherwise. Website Races always use shared keys, so they stop at large. API keys with runs, sessions or sessions:demo scope can use every size |
-| Shared Runs rate limits | Website: 5/min & 30/day per visitor; API keys: 10/min & 200/day per key; 60/min & 2,000/day global | Visitor is the workspace owner, falling back to "shared:ui" with no owner; via @convex-dev/rate-limiter; bypassed only by website (browser) BYOK Runs and Standalone mode, never by Remote HTTP/SDK/MCP Runs or Races |
+| Shared Runs rate limits | Website: 5/min & 30/day per visitor; API keys: 10/min & 200/day per key; 60/min & 2,000/day global | Visitor is the workspace owner, falling back to "shared:ui" with no owner; via @convex-dev/rate-limiter; bypassed only by BYOK Runs and Standalone mode, never by shared-key Runs or any Race |
 | UI Demo Session rate limits | 2/min & 3/day per visitor; 100/day global | Keyed per workspace owner, falling back to "shared:ui:demo"; demos also use the 3/min per-scope and 6/min global Sessions buckets, but not the 60/day one |
 | Shared Sessions rate limits | 3/min per scope; 6/min & 60/day global | Protects deployment provider concurrency |
 | Active shared real sessions | 6 concurrent default (cap 50) | Checked before session provisioning; 1 slot reserved for operator and API-key Sessions |
@@ -43,7 +43,7 @@ Docker usage costs $0 in Kubik and consumes no cloud budget. Shared Run and Sess
 | API key creation quota | Max 25 active keys per owner, then 10/hr per owner & 200/hr global | Key cap checked prior to rate-limit consumption |
 | Run timeout clamp | 5s to 60s (default 30s) | Normalized server-side across UI and HTTP callers |
 
-In Remote mode (HTTP API, SDK remote, MCP), stateless BYOK covers Sessions only. Shared Run limits apply to Docker and cloud Providers. Only cloud usage counts against the $2.00/day Runs budget.
+In Remote mode (HTTP API, SDK remote, MCP), stateless BYOK covers Runs, Sessions and their Plans, never Races. BYOK credentials travel only as in-memory action arguments, never through tables or scheduled jobs, so a BYOK Run executes while its request is open and wait: false returns 400 bad_request. BYOK Runs skip shared Run limits, the daily budget and shared Provider health, and never fall back to a shared key. Shared-key Run limits apply to Docker and cloud Providers. Only shared cloud usage counts against the $2.00/day Runs budget.
 
 ## Telemetry redaction & bundle security
 

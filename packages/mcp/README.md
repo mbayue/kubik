@@ -28,7 +28,7 @@ Connect any Streamable HTTP MCP client directly to **`https://mcp.kubik.my.id`**
 }
 ```
 
-Pass optional per-request `X-Kubik-*` BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key`, `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Boxd-Region`, `X-Kubik-Luxor-Key`, `X-Kubik-Modal-Token-Id` + `X-Kubik-Modal-Token-Secret` with optional `X-Kubik-Modal-Environment`, `X-Kubik-Vercel-Token` + `X-Kubik-Vercel-Team-Id` + `X-Kubik-Vercel-Project-Id`, `X-Kubik-Sprites-Key`, `X-Kubik-Archil-Key` + `X-Kubik-Archil-Region` (both required together), `X-Kubik-Boat-Key`, or `X-Kubik-Smolmachines-Key`) alongside `Authorization` when creating non-demo remote Sessions with a self-serve key. In Remote mode, BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)). The hosted endpoint offers boat.dev for BYOK Sessions. Use Standalone mode for boat.dev Runs.
+Pass optional per-request `X-Kubik-*` BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key`, `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Boxd-Region`, `X-Kubik-Luxor-Key`, `X-Kubik-Modal-Token-Id` + `X-Kubik-Modal-Token-Secret` with optional `X-Kubik-Modal-Environment`, `X-Kubik-Vercel-Token` + `X-Kubik-Vercel-Team-Id` + `X-Kubik-Vercel-Project-Id`, `X-Kubik-Sprites-Key`, `X-Kubik-Archil-Key` + `X-Kubik-Archil-Region` (both required together), `X-Kubik-Boat-Key`, or `X-Kubik-Smolmachines-Key`) alongside `Authorization` to use your own Provider keys. Self-serve keys need them to create non-demo remote Sessions. In Remote mode, BYOK covers Runs, Sessions and their Plans; Races use the deployment's shared keys and limits. A BYOK Run uses only the Providers your keys unlock and needs `wait=true`, because Kubik never stores BYOK credentials ([Security & self-hosting](https://kubik.my.id/docs/security)). The hosted endpoint offers boat.dev for BYOK Runs and Sessions.
 
 ---
 
@@ -205,7 +205,7 @@ All tools accept `response_format`: `"markdown"` (default) or `"json"` (returns 
 
 ### Ephemeral Runs (3)
 
-- `kubik_create_run`: Execute a command in a fresh ephemeral sandbox (`wait=true` by default with progress updates; `wait=false` returns `runId` immediately). Accepts an optional `size`.
+- `kubik_create_run`: Execute a command in a fresh ephemeral sandbox (`wait=true` by default with progress updates; `wait=false` returns `runId` immediately and is rejected with Remote BYOK credentials). Accepts an optional `size`.
 - `kubik_get_run`: Inspect **Run** lifecycle, **Attempts**, **Sandbox Leases**, cost, and incremental logs (`after_seq`).
 - `kubik_kill_run`: Cancel a queued/running **Run** and tear down its **Sandbox Lease**.
 

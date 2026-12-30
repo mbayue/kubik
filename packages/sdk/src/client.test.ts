@@ -22,7 +22,9 @@ import {
   captureKubikError,
   jsonRes,
   makeFetchMock,
+  makeLog,
   makeProvider,
+  makeRunDetail,
   makeSessionInfo,
 } from "./testHelpers.js";
 
@@ -158,7 +160,7 @@ describe("@kubik-dev/sdk createKubikClient", () => {
     });
   });
 
-  it("calls plan() with a typed body, defaults kind to run, and sends BYOK headers only for sessions", async () => {
+  it("calls plan() with a typed body, defaults kind to run, and sends BYOK headers for runs and sessions but not races", async () => {
     const plan: Plan = {
       ok: true,
       reason: "ok",
@@ -212,9 +214,9 @@ describe("@kubik-dev/sdk createKubikClient", () => {
 
     await client.plan({
       kind: "run",
-      byok: { daytonaApiKey: "dt-ignored" },
+      byok: { daytonaApiKey: "dt-run-key" },
     });
-    expect(requests[1].headers["x-kubik-daytona-key"]).toBeUndefined();
+    expect(requests[1].headers["x-kubik-daytona-key"]).toBe("dt-run-key");
     expect(requests[1].body).toEqual({ kind: "run" });
 
     await client.plan({
@@ -232,6 +234,174 @@ describe("@kubik-dev/sdk createKubikClient", () => {
 
     await client.plan();
     expect(requests[3].body).toEqual({ kind: "run" });
+
+    await client.plan({
+      kind: "race",
+      providers: ["daytona", "instabox"],
+      byok: { daytonaApiKey: "dt-ignored" },
+    });
+    expect(requests[4].headers["x-kubik-daytona-key"]).toBeUndefined();
+  });
+
+  it("run({ byok }) executes in one waiting POST, delivers logs and returns the RunDetail", async () => {
+    const { fetchMock, requests } = makeFetchMock(() =>
+      jsonRes({
+        ...makeRunDetail(
+          "succeeded",
+          [makeLog(1, "stdout", "out\n"), makeLog(2, "stderr", "err\n")],
+          2,
+        ),
+        deduplicated: false,
+      }),
+    );
+    const client = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_test",
+      fetch: fetchMock,
+    });
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const detail = await client.run({
+      command: "echo out",
+      provider: "smolmachines",
+      size: "xlarge",
+      timeoutSeconds: 20,
+      idempotencyKey: "byok-1",
+      byok: { smolmachinesApiKey: "smol-caller-key" },
+      onStdout: (chunk) => stdout.push(chunk),
+      onStderr: (chunk) => stderr.push(chunk),
+    });
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0].url).toBe("https://kubik.example/v1/runs");
+    expect(requests[0].headers["x-kubik-smolmachines-key"]).toBe(
+      "smol-caller-key",
+    );
+    expect(requests[0].headers["idempotency-key"]).toBe("byok-1");
+    expect(requests[0].body).toEqual({
+      command: "echo out",
+      provider: "smolmachines",
+      size: "xlarge",
+      timeoutSeconds: 20,
+      wait: true,
+    });
+    expect(stdout).toEqual(["out\n"]);
+    expect(stderr).toEqual(["err\n"]);
+    expect(detail.run.status).toBe("succeeded");
+    expect(detail.logs).toHaveLength(2);
+    expect(detail.deduplicated).toBe(false);
+  });
+
+  it("run({ byok, wait: false }) is rejected with 400 before any request", async () => {
+    const { fetchMock, requests } = makeFetchMock(() => jsonRes({}));
+    const client = createKubikClient({
+      baseUrl: "https://kubik.example",
+      apiKey: "kbk_test",
+      fetch: fetchMock,
+    });
+    const error = await captureKubikError(() =>
+      client.run({
+        command: "echo hi",
+        wait: false,
+        byok: { daytonaApiKey: "dt-caller-key" },
+      }),
+    );
+    expect(error).toMatchObject({
+      status: 400,
+      code: "bad_request",
+      retryable: false,
+    });
+    expect(error.message).toContain("wait: true");
+    expect(requests).toHaveLength(0);
+  });
+
+  it.each([
+    [
+      "a 200 detail that is still running",
+      () => ({
+        ...makeRunDetail("running", [makeLog(1, "stdout", "a\n")], 1),
+        deduplicated: true,
+      }),
+      200,
+      1,
+    ],
+    [
+      "a 202 submission",
+      () => ({ runId: "run_123", status: "queued", deduplicated: true }),
+      202,
+      0,
+    ],
+  ] as const)(
+    "run({ byok }) keeps polling after %s, without resending the credentials",
+    async (_label, firstResponse, status, firstCursor) => {
+      const { fetchMock, requests } = makeFetchMock((req) =>
+        req.method === "POST"
+          ? jsonRes(firstResponse(), status)
+          : jsonRes(
+              makeRunDetail(
+                "succeeded",
+                [makeLog(1, "stdout", "a\n"), makeLog(2, "stdout", "b\n")],
+                2,
+              ),
+            ),
+      );
+      const client = createKubikClient({
+        baseUrl: "https://kubik.example",
+        apiKey: "kbk_test",
+        fetch: fetchMock,
+        pollIntervalMs: 1,
+      });
+      const stdout: string[] = [];
+      const detail = await client.run({
+        command: "echo hi",
+        byok: { daytonaApiKey: "dt-caller-key" },
+        onStdout: (chunk) => stdout.push(chunk),
+      });
+      expect(detail.run.status).toBe("succeeded");
+      expect(detail.deduplicated).toBe(true);
+      expect(stdout).toEqual(["a\n", "b\n"]);
+      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+        "POST https://kubik.example/v1/runs",
+        `GET https://kubik.example/v1/runs/run_123?afterSeq=${firstCursor}`,
+      ]);
+      expect(requests[1].headers["x-kubik-daytona-key"]).toBeUndefined();
+    },
+  );
+
+  it("run({ byok }) allows for boot plus the command instead of the default request timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock: typeof globalThis.fetch = (_input, init) =>
+        new Promise<Response>((resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(new DOMException("Aborted", "AbortError")),
+          );
+          setTimeout(
+            () => resolve(jsonRes(makeRunDetail("succeeded", [], 0))),
+            150_000,
+          );
+        });
+      const client = createKubikClient({
+        baseUrl: "https://kubik.example",
+        apiKey: "kbk_test",
+        fetch: fetchMock,
+      });
+      const byok = { daytonaApiKey: "dt-caller-key" };
+      const slow = client.run({
+        command: "sleep 60",
+        timeoutSeconds: 60,
+        byok,
+      });
+      const capped = captureKubikError(() =>
+        client.run({ command: "sleep 60", waitTimeoutMs: 5_000, byok }),
+      );
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await capped).toMatchObject({ status: 504, code: "timeout" });
+      await vi.advanceTimersByTimeAsync(145_000);
+      expect((await slow).run.status).toBe("succeeded");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("forwards require on run(), race() and sessions.create(), and surfaces 422 capabilities_unsupported details", async () => {

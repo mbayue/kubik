@@ -4,6 +4,8 @@ All notable changes to `@kubik-dev/sdk` are documented in this file.
 
 ## Unreleased
 
+- **BYOK Runs:** `kubik.run({ byok })` and `kubik.plan({ kind: "run", byok })` use only the Providers your credentials unlock, in Remote and Standalone mode, and never fall back to shared keys. Kubik never stores the credentials, so the Run executes in one waiting request: `wait: false` throws `400 bad_request`, a pinned Provider outside the set throws `403 forbidden`, and an `idempotencyKey` reused with a different BYOK mode throws `409 idempotency_conflict`. `kubik.plan()` previously ignored `byok` for Runs. `RunDetail` gains an optional `deduplicated`.
+- **Standalone Run errors:** Provider error messages stored on a Run are scrubbed of known credentials, like Session errors.
 - **Smol Machines detached Session Commands:** native jobs support incremental output and process-group cancellation, with explicit output gap reporting.
 - **Smol Machines Provider:** Runs on all four Sandbox Sizes, with resumable command output and settled per-machine cost. Standalone reads `SMOL_CLOUD_TOKEN`; hosted Kubik uses the deployment's shared key or the caller's key. Smol Machines sits after boat.dev and before Docker in the default routing chain. The REST adapter needs no optional Provider package.
 - **Smol Machines Sessions:** stateful Sessions with resumable execs, file and archive transfer (25 MiB for public Session transfers, 64 MiB for archives through the direct adapter, and deadlines that scale with size) and lifetime set to Kubik's maximum Session lifetime. `renewTtl` reports `providerRenewed: false` because Smol's hard TTL is fixed at creation.

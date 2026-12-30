@@ -51,7 +51,7 @@ export interface CliStatusReport {
  * `kubik status [--check]`: verifies credentials and Provider readiness with a dry
  * Plan (kind "run") that never creates a sandbox. The SDK `PlanOptions` type has no
  * `command` field and `POST /v1/plan` does not accept one, so the dry Plan forwards
- * placement inputs only.
+ * placement inputs only. Remote BYOK credentials are included, as `kubik run` uses them.
  */
 export async function statusCommand(ctx: CliCommandContext): Promise<number> {
   const { io, config, client, parsed, json } = ctx;
@@ -59,7 +59,10 @@ export async function statusCommand(ctx: CliCommandContext): Promise<number> {
 
   const [providers, plan] = await Promise.all([
     client.providers(),
-    client.plan({ kind: "run" }),
+    client.plan({
+      kind: "run",
+      ...(config.remoteByok ? { byok: config.remoteByok } : {}),
+    }),
   ]);
 
   const byokProviders: ProviderId[] = config.remoteByok
