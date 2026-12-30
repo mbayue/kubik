@@ -1,3 +1,4 @@
+import { ConvexError } from "convex/values";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import { env } from "./_generated/server";
@@ -17,6 +18,7 @@ import {
 } from "./providers/registry";
 import {
   createKubikConvexTest,
+  createMockProviderAdapter,
   createMockProviderRegistry,
 } from "./test.setup";
 
@@ -859,6 +861,122 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
       },
     });
     expect(onCreateCreds).toHaveBeenCalledTimes(1);
+  });
+
+  it("scrubs caller BYOK values from thrown errors on GET, PUT, and POST /v1/sessions/*", async () => {
+    const byokKey = "plain-caller-session-889911";
+    const baseSprites = createMockProviderAdapter("sprites", {
+      configured: (creds) => Boolean(creds?.spritesToken),
+    }).adapter;
+    const leakingError = () =>
+      new ConvexError({
+        code: "bad_request",
+        message: `provider echoed ${byokKey}`,
+      });
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        adapters: {
+          sprites: {
+            ...baseSprites,
+            async connectSessionSandbox(sandboxRef, creds) {
+              const handle = await baseSprites.connectSessionSandbox!(
+                sandboxRef,
+                creds,
+              );
+              return {
+                ...handle,
+                async readFile() {
+                  throw leakingError();
+                },
+                async writeFile() {
+                  throw leakingError();
+                },
+              };
+            },
+          },
+        },
+      }),
+    );
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const { rawKey } = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "session-get-put-redaction",
+      scopes: ["sessions"],
+    });
+    const headers = {
+      Authorization: `Bearer ${rawKey}`,
+      "X-Kubik-Sprites-Key": byokKey,
+    };
+
+    const created = await t.fetch("/v1/sessions", {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: "sprites" }),
+    });
+    expect(created.status).toBe(201);
+    const createdBody = (await created.json()) as {
+      session: { _id: string };
+    };
+    const sessionId = createdBody.session._id;
+
+    const getRes = await t.fetch(
+      `/v1/sessions/${sessionId}/files?path=/tmp/test.txt`,
+      { method: "GET", headers },
+    );
+    expect(getRes.status).toBe(400);
+    const getText = await getRes.text();
+    expect(getText).not.toContain(byokKey);
+    expect(JSON.parse(getText)).toMatchObject({
+      error: {
+        code: "bad_request",
+        message: "provider echoed [REDACTED]",
+      },
+    });
+
+    const putRes = await t.fetch(
+      `/v1/sessions/${sessionId}/files?path=/tmp/test.txt`,
+      { method: "PUT", headers, body: "hello" },
+    );
+    expect(putRes.status).toBe(400);
+    const putText = await putRes.text();
+    expect(putText).not.toContain(byokKey);
+    expect(JSON.parse(putText)).toMatchObject({
+      error: {
+        code: "bad_request",
+        message: "provider echoed [REDACTED]",
+      },
+    });
+
+    const cmdHeaders = {
+      ...headers,
+      "Content-Type": "application/json",
+      "Idempotency-Key": byokKey,
+    };
+    const firstCmd = await t.fetch(`/v1/sessions/${sessionId}/commands`, {
+      method: "POST",
+      headers: cmdHeaders,
+      body: JSON.stringify({ command: "echo one" }),
+    });
+    expect(firstCmd.status).toBe(202);
+
+    const postRes = await t.fetch(`/v1/sessions/${sessionId}/commands`, {
+      method: "POST",
+      headers: cmdHeaders,
+      body: JSON.stringify({
+        command: "echo two",
+        secrets: { APP_SECRET: "caller-env-secret-99" },
+      }),
+    });
+    expect(postRes.status).toBe(409);
+    const postText = await postRes.text();
+    expect(postText).not.toContain(byokKey);
+    expect(JSON.parse(postText)).toMatchObject({
+      error: {
+        code: "idempotency_conflict",
+        message: expect.stringContaining("[REDACTED]"),
+      },
+    });
   });
 
   it("uses the request's boat.dev key and rejects a shared Boat Session when no shared key is configured", async () => {

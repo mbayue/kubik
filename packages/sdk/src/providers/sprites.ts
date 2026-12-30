@@ -124,6 +124,7 @@ export type SpritesFetch = (
     method?: string;
     headers?: Record<string, string>;
     body?: Uint8Array<ArrayBuffer> | string;
+    redirect?: "error" | "follow" | "manual";
     signal?: AbortSignal;
   },
 ) => Promise<Response>;
@@ -434,6 +435,7 @@ async function spritesRequest(
       ...(body === undefined
         ? {}
         : { body: isBytes ? body.bytes : JSON.stringify(body.json) }),
+      redirect: "error",
     });
   } catch (error) {
     if (isPreviewAbortError(error)) throw error;
@@ -735,6 +737,7 @@ async function streamSpritesExec(
         method: "POST",
         headers: apiHeaders(ctx.token, "application/json"),
         body: JSON.stringify(body),
+        redirect: "error",
         ...(signal ? { signal } : {}),
       },
     );

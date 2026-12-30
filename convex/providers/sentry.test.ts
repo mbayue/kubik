@@ -135,22 +135,24 @@ describe("Backend redacted Sentry reporter", () => {
     }
   });
 
-  it.each(["BOAT_API_KEY", "SMOL_CLOUD_TOKEN"] as const)(
-    "redacts shared %s by exact value",
-    (name) => {
-      const original = mutableEnv[name];
-      // This value has no recognized credential prefix.
-      const key = "shared-fake-value-0123456789";
-      mutableEnv[name] = key;
-      try {
-        expect(collectServerSecrets()).toContain(key);
-        expect(redactBackendText(`saw ${key}`)).toBe("saw [REDACTED]");
-      } finally {
-        if (original === undefined) delete mutableEnv[name];
-        else mutableEnv[name] = original;
-      }
-    },
-  );
+  it.each([
+    "MODAL_TOKEN_ID",
+    "MODAL_TOKEN_SECRET",
+    "BOAT_API_KEY",
+    "SMOL_CLOUD_TOKEN",
+  ] as const)("redacts shared %s by exact value", (name) => {
+    const original = mutableEnv[name];
+    // This value has no recognized credential prefix.
+    const key = "shared-fake-value-0123456789";
+    mutableEnv[name] = key;
+    try {
+      expect(collectServerSecrets()).toContain(key);
+      expect(redactBackendText(`saw ${key}`)).toBe("saw [REDACTED]");
+    } finally {
+      if (original === undefined) delete mutableEnv[name];
+      else mutableEnv[name] = original;
+    }
+  });
 
   it("parses standard and path-prefixed Sentry DSNs and rejects invalid input", () => {
     expect(

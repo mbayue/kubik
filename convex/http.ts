@@ -1484,7 +1484,7 @@ http.route({
   method: "POST",
   handler: httpAction(async (ctx, request) => {
     // Raw request secret values, used to scrub any error response body.
-    let requestSecretValues: string[] = [];
+    const requestSecretValues: string[] = [];
     try {
       const auth = await authenticateBearerKey(ctx, request);
       if (!auth.ok) return auth.response;
@@ -1567,7 +1567,7 @@ http.route({
 
       const envRes = await parseSessionEnvRequest(body);
       if (!envRes.ok) return envRes.response;
-      requestSecretValues = Object.values(envRes.value.secrets ?? {});
+      requestSecretValues.push(...Object.values(envRes.value.secrets ?? {}));
 
       const byok = extractByokHeaders(request);
       requestSecretValues.push(...byokSecretValues(byok));
@@ -1732,6 +1732,8 @@ http.route({
   pathPrefix: "/v1/sessions/",
   method: "GET",
   handler: httpAction(async (ctx, request) => {
+    // Caller BYOK values, used to scrub any error response body.
+    let requestSecretValues: string[] = [];
     try {
       const auth = await authenticateBearerKey(ctx, request);
       if (!auth.ok) return auth.response;
@@ -1747,6 +1749,7 @@ http.route({
       const url = new URL(request.url);
       const pathname = url.pathname;
       const byok = extractByokHeaders(request);
+      requestSecretValues = byokSecretValues(byok);
 
       const parseAfterSeq = ():
         { ok: true; value?: number } | { ok: false; response: Response } => {
@@ -1961,7 +1964,7 @@ http.route({
         false,
       );
     } catch (err) {
-      return mapConvexErrorToResponse(err);
+      return mapConvexErrorToResponse(err, requestSecretValues);
     }
   }),
 });
@@ -1970,9 +1973,14 @@ http.route({
   pathPrefix: "/v1/sessions/",
   method: "PUT",
   handler: httpAction(async (ctx, request) => {
+    // Caller BYOK values, used to scrub any error response body.
+    let requestSecretValues: string[] = [];
     try {
       const auth = await authenticateBearerKey(ctx, request);
       if (!auth.ok) return auth.response;
+
+      const byok = extractByokHeaders(request);
+      requestSecretValues = byokSecretValues(byok);
 
       const url = new URL(request.url);
       const match = /^\/v1\/sessions\/([^/]+)\/(files|archive)$/.exec(
@@ -2017,7 +2025,6 @@ http.route({
         return errorResponse(404, "not_found", "Session not found", false);
       }
 
-      const byok = extractByokHeaders(request);
       const accessErr = assertSessionOperationAccess(auth, session, byok);
       if (accessErr) return accessErr;
 
@@ -2097,7 +2104,7 @@ http.route({
           .catch(() => {});
       }
     } catch (err) {
-      return mapConvexErrorToResponse(err);
+      return mapConvexErrorToResponse(err, requestSecretValues);
     }
   }),
 });
@@ -2115,6 +2122,7 @@ http.route({
       const url = new URL(request.url);
       const pathname = url.pathname;
       const byok = extractByokHeaders(request);
+      requestSecretValues = byokSecretValues(byok);
 
       const cmdKillMatch =
         /^\/v1\/sessions\/([^/]+)\/commands\/([^/]+)\/kill$/.exec(pathname);
@@ -2325,7 +2333,7 @@ http.route({
 
       const envRes = await parseSessionEnvRequest(body);
       if (!envRes.ok) return envRes.response;
-      requestSecretValues = Object.values(envRes.value.secrets ?? {});
+      requestSecretValues.push(...Object.values(envRes.value.secrets ?? {}));
 
       if (actionName === "exec") {
         const timeoutSeconds =

@@ -275,7 +275,11 @@ interface ArchilModuleLike {
  */
 export type ArchilFetch = (
   input: string,
-  init?: { headers?: Record<string, string>; signal?: AbortSignal },
+  init?: {
+    headers?: Record<string, string>;
+    redirect?: "error" | "follow" | "manual";
+    signal?: AbortSignal;
+  },
 ) => Promise<Response>;
 
 const defaultArchilFetch: ArchilFetch = (input, init) =>
@@ -1219,6 +1223,7 @@ async function readArchilUsage(
       `${ARCHIL_CONTROL_BASE_URLS[creds.region]}/api/sandboxes/${encodeURIComponent(sandboxId)}/usage`,
       {
         headers: { Authorization: `Bearer ${creds.apiKey}` },
+        redirect: "error",
         signal: controller.signal,
       },
     );

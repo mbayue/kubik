@@ -57,6 +57,7 @@ interface CapturedRequest {
   headers: Record<string, string>;
   body: string | Uint8Array | undefined;
   json: unknown;
+  redirect: "error" | "follow" | "manual" | undefined;
   signal: AbortSignal | undefined;
 }
 
@@ -206,6 +207,7 @@ function makeFakeSpritesApi() {
       headers: init?.headers ?? {},
       body: init?.body,
       json: bodyText === undefined ? undefined : JSON.parse(bodyText),
+      redirect: init?.redirect,
       signal: init?.signal,
     });
     const spriteMatch = /^\/v1\/sprites\/([^/]+)(\/.*)?$/.exec(url.pathname);
@@ -2287,5 +2289,32 @@ describe("Fly Sprites names and error classification", () => {
       status: 502,
       message: "Sprites API HTTP 502",
     });
+  });
+
+  it("sets redirect: 'error' on every REST and streaming exec fetch so credentials never cross redirects", async () => {
+    const api = makeFakeSpritesApi();
+    const adapter = makeAdapter(api);
+
+    const handle = await adapter.create(
+      {
+        runId: "run-redirect",
+        runtime: "bash",
+        timeoutSeconds: 30,
+        attemptNumber: 1,
+      },
+      CREDS,
+    );
+    await handle.exec("echo hi", { timeoutSeconds: 5 });
+    await adapter.getUsageByRef!(handle.nativeId, CREDS);
+    await handle.kill();
+
+    expect(api.requests.length).toBeGreaterThanOrEqual(4);
+    expect(api.requests.some((req) => req.path.endsWith("/exec"))).toBe(true);
+    expect(api.requests.some((req) => req.path.startsWith("/v1/usage/"))).toBe(
+      true,
+    );
+    for (const req of api.requests) {
+      expect(req.redirect).toBe("error");
+    }
   });
 });

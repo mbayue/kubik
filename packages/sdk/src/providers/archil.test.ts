@@ -255,9 +255,14 @@ function makeFetch(responses: Array<{ status: number; body: unknown }>) {
   const calls: Array<{
     url: string;
     headers: Record<string, string> | undefined;
+    redirect: "error" | "follow" | "manual" | undefined;
   }> = [];
   const fetchImpl: ArchilFetch = async (input, init) => {
-    calls.push({ url: input, headers: init?.headers });
+    calls.push({
+      url: input,
+      headers: init?.headers,
+      redirect: init?.redirect,
+    });
     const next = responses.shift();
     return new Response(JSON.stringify(next?.body ?? { success: false }), {
       status: next?.status ?? 404,
@@ -2039,6 +2044,7 @@ describe("Archil usage", () => {
     expect(calls[0]).toEqual({
       url: `${ARCHIL_CONTROL_BASE_URLS["aws-us-east-1"]}/api/sandboxes/sb_test/usage`,
       headers: { Authorization: `Bearer ${ENV.ARCHIL_API_KEY}` },
+      redirect: "error",
     });
 
     await adapter.getUsageByRef!("sb/west", BYOK);
@@ -2048,6 +2054,7 @@ describe("Archil usage", () => {
     expect(calls[1].headers).toEqual({
       Authorization: `Bearer ${BYOK.archilApiKey}`,
     });
+    expect(calls[1].redirect).toBe("error");
 
     expect(
       await adapter.getUsageByRef!("sb_x", { archilApiKey: "partial" }),

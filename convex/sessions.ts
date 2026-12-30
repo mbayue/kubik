@@ -12,6 +12,7 @@ import {
 import {
   canAffordSessionBudget,
   clampSessionTtlSeconds,
+  enforceByokSessionGuardrails,
   enforceSessionBudget,
   enforceSessionRealGuardrails,
   HARD_SESSION_MAX_TTL_SECONDS,
@@ -517,7 +518,15 @@ async function planAndCreateSessionInternal(
     });
   }
 
-  if (!args.isByok) {
+  if (args.isByok) {
+    await enforceByokSessionGuardrails(ctx, {
+      scopeKey: sessionRateScopeKey({
+        apiKeyId: args.apiKeyId,
+        isDemoUi: false,
+        ownerId: args.ownerId,
+      }),
+    });
+  } else {
     const isDemoUi = args.source === "ui" && !args.apiKeyId;
     const scopeKey = sessionRateScopeKey({
       apiKeyId: args.apiKeyId,
