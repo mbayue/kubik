@@ -417,7 +417,10 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
       expect(spec.maxTtlSeconds).toBe(maxTtl);
       // The machine TTL starts before Kubik marks the Session ready.
       vi.setSystemTime(start + 4_000);
-      return createSmol(spec, creds);
+      const handle = await createSmol(spec, creds);
+      // The adapter reports the machine's fixed lifetime, anchored to the
+      // pre-request clock, as the Session's hard deadline.
+      return { ...handle, hardDeadlineAt: start + maxTtl * 1000 };
     };
     const connectSmol = registry.smolmachines.connectSessionSandbox!.bind(
       registry.smolmachines,

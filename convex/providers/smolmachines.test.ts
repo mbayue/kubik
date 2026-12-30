@@ -823,6 +823,85 @@ describe("Smol Machines Session adapter", () => {
     }
   });
 
+  it("reports the machine's fixed lifetime as the Session hard deadline", async () => {
+    const startMs = Date.parse("2026-12-26T00:00:00.000Z");
+    vi.useFakeTimers();
+    vi.setSystemTime(startMs);
+    try {
+      const { adapter, fetch } = fixture();
+      // Any request other than the create fails the test.
+      fetch.mockImplementation(async (input, init) => {
+        expect(init?.method).toBe("POST");
+        expect(new URL(requestUrl(input)).pathname).toBe("/v1/machines");
+        return Response.json({
+          id: "machine-1",
+          ready: true,
+          createdAt: new Date(startMs + 1_000).toISOString(),
+          ttlSeconds: 14_400,
+        });
+      });
+      const created = await adapter.createSessionSandbox!(
+        sessionSpec,
+        credentials,
+      );
+      // The machine response's createdAt + ttlSeconds pins the deadline.
+      expect(created.hardDeadlineAt).toBe(startMs + 1_000 + 14_400_000);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      fetch.mockClear();
+      const connected = await adapter.connectSessionSandbox!(
+        "machine-1",
+        credentials,
+      );
+      // A connect makes no request, so it cannot read the machine's own
+      // expiresAt and reports no deadline.
+      expect(connected.hardDeadlineAt).toBeUndefined();
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["no deadline fields", (_startMs: number) => machine()],
+    [
+      "a non-finite TTL",
+      (startMs: number) =>
+        // 1e999 overflows to Infinity once parsed.
+        new Response(
+          `{"id":"machine-1","ready":true,"createdAt":"${new Date(startMs + 1_000).toISOString()}","ttlSeconds":1e999}`,
+          { headers: { "Content-Type": "application/json" } },
+        ),
+    ],
+  ] as const)(
+    "falls back to the pre-request clock when the machine reports %s",
+    async (_field, reply) => {
+      const startMs = Date.parse("2026-12-26T00:00:00.000Z");
+      vi.useFakeTimers();
+      vi.setSystemTime(startMs);
+      try {
+        const { adapter, fetch } = fixture();
+        fetch.mockImplementation(async () => reply(startMs));
+        const created = await adapter.createSessionSandbox!(
+          sessionSpec,
+          credentials,
+        );
+        // Nothing usable on the machine pins the deadline: the create request
+        // left no later than startMs, so the deadline is a conservative lower
+        // bound.
+        expect(created.hardDeadlineAt).toBe(startMs + 14_400_000);
+        fetch.mockClear();
+        const connected = await adapter.connectSessionSandbox!(
+          "machine-1",
+          credentials,
+        );
+        expect(connected.hardDeadlineAt).toBeUndefined();
+        expect(fetch).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("writes and reads files with encoded segments and Content-Length", async () => {
     const { open, requests } = sessionFixture({
       shell: () => finished("4\n"),
@@ -1808,6 +1887,7 @@ describe("Smol Machines preview URLs", () => {
     await expect(handle.getPreviewUrl!(3000)).rejects.toMatchObject({
       status: 409,
     });
+    // Only the refused preview's state check: the connect made no request.
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 

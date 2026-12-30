@@ -375,16 +375,21 @@ async function buildClient(
   }
 }
 
+/** The fixed Sandbox timeout in whole seconds, clamped to Modal's 60 s..24 h bounds. */
+function clampModalLifetimeSeconds(lifetimeSeconds: number): number {
+  return Math.min(
+    MODAL_MAX_TIMEOUT_SECONDS,
+    Math.max(MODAL_MIN_TIMEOUT_SECONDS, Math.ceil(lifetimeSeconds)),
+  );
+}
+
 function sandboxParams(
   size: SizeTableEntry,
   lifetimeSeconds: number,
   tags: Record<string, string>,
 ): ModalSandboxCreateParamsLike {
   const memoryMiB = Math.round(size.memoryGb * 1024);
-  const seconds = Math.min(
-    MODAL_MAX_TIMEOUT_SECONDS,
-    Math.max(MODAL_MIN_TIMEOUT_SECONDS, Math.ceil(lifetimeSeconds)),
-  );
+  const seconds = clampModalLifetimeSeconds(lifetimeSeconds);
   // Always set both limits: without them a Sandbox may burst 16 cores past its
   // request, and Modal bills max(request, actual).
   return {
@@ -674,6 +679,7 @@ async function execModalCommand(
 function buildModalSessionHandle(
   client: ModalClientLike,
   sandbox: ModalSandboxLike,
+  hardDeadlineAt?: number,
 ): SessionSandboxHandle {
   // User-facing exec wraps the command in a PID-file process group so caller
   // abort and timeout kill the whole guest process tree.
@@ -703,7 +709,7 @@ function buildModalSessionHandle(
 
   return {
     nativeId: sandbox.sandboxId,
-
+    ...(hardDeadlineAt !== undefined ? { hardDeadlineAt } : {}),
     exec: execUser,
 
     async startDetached(
@@ -957,19 +963,22 @@ export function createModalAdapter(
     ): Promise<SessionSandboxHandle> {
       const resolved = requireModalCredentials(creds, env);
       const client = await buildClient(clientFactory, resolved);
+      // Fixed for the Sandbox's life. No idle timeout: a detached command
+      // does not count as activity. The deadline clock starts when the create
+      // request leaves, so the pre-request clock bounds it from below.
+      const params = sandboxParams(
+        spec.size ?? MODAL_DESCRIPTOR.sizeTable.default,
+        spec.maxTtlSeconds,
+        {
+          "kubik-session": spec.sessionId,
+          "kubik-attempt": String(spec.attemptNumber),
+        },
+      );
+      const createStartedAt = Date.now();
       const sandbox = await createModalSandbox(
         client,
         spec.image ?? MODAL_DEFAULT_IMAGES.bash,
-        // Fixed for the Sandbox's life. No idle timeout: a detached command
-        // does not count as activity.
-        sandboxParams(
-          spec.size ?? MODAL_DESCRIPTOR.sizeTable.default,
-          spec.maxTtlSeconds,
-          {
-            "kubik-session": spec.sessionId,
-            "kubik-attempt": String(spec.attemptNumber),
-          },
-        ),
+        params,
         {
           deadlineMs:
             spec.createTimeoutMs ??
@@ -977,7 +986,13 @@ export function createModalAdapter(
           signal: spec.signal,
         },
       );
-      return buildModalSessionHandle(client, sandbox);
+      // Read from the same clamped timeout the Sandbox was created with, so
+      // the handle's deadline cannot drift from what Modal will enforce.
+      return buildModalSessionHandle(
+        client,
+        sandbox,
+        createStartedAt + params.timeoutMs,
+      );
     },
 
     async connectSessionSandbox(

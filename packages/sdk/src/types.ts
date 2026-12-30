@@ -512,7 +512,6 @@ export type PlanReason =
 /** Why the plan skipped one Provider. */
 export type PlanSkipReason =
   | "unconfigured"
-  | "sessions_unsupported"
   | "budget_exceeded"
   | "not_pinned"
   | "not_in_race"

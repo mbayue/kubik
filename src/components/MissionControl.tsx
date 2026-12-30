@@ -47,6 +47,7 @@ import {
   formatSessionCostTitle,
   formatSessionTtlLabel,
   formatUsd,
+  getPreviewAccessHint,
   hasEligibleByokExecution,
   isActiveRunStatus,
   isActiveSessionStatus,
@@ -112,7 +113,7 @@ function joinMeta(parts: ReadonlyArray<string | false | null | undefined>) {
 }
 
 function PreviewUrlResult({ preview }: { preview: SessionPreview }) {
-  const nowMs = useSyncExternalStore(subscribeSecondTick, getSecondTickNow);
+  const nowMs = useSyncExternalStore(secondTick.subscribe, secondTick.getNow);
   const expired = preview.expiresAt !== null && nowMs >= preview.expiresAt;
   const { copy, copiedKey, copyError } = useCopyFeedback({
     errorMessage:
@@ -212,6 +213,7 @@ function SessionPreviewControl({
   const missingByok =
     credentials !== undefined &&
     !getActiveByokProviders(credentials).includes(provider);
+  const previewAccessHint = getPreviewAccessHint(provider, access);
 
   async function requestPreview() {
     const portNumber = Number(port);
@@ -330,29 +332,11 @@ function SessionPreviewControl({
           Public access makes the entire Daytona sandbox public.
         </p>
       )}
-      {access === "auto" &&
-        (provider === "boxd" ||
-          provider === "luxor" ||
-          provider === "vercel" ||
-          provider === "sprites" ||
-          provider === "archil") && (
-          <p className="text-[13px] text-[var(--core-mute)]">
-            Auto uses public access on {formatProviderName(provider)}.
-          </p>
-        )}
-      {isSignedOnlyPreviewProvider(provider) && (
+      {previewAccessHint && (
         <p className="text-[13px] text-[var(--core-mute)]">
-          {formatProviderName(provider)} Preview URLs use signed access.
+          {previewAccessHint}
         </p>
       )}
-      {access === "signed" &&
-        (provider === "vercel" ||
-          provider === "sprites" ||
-          provider === "archil") && (
-          <p className="text-[13px] text-[var(--core-mute)]">
-            {formatProviderName(provider)} preview URLs are public only.
-          </p>
-        )}
       {error && (
         <p role="alert" className="text-sm text-[var(--status-err)]">
           {error}
@@ -363,33 +347,40 @@ function SessionPreviewControl({
   );
 }
 
-const secondTickListeners = new Set<() => void>();
-let secondTickTimer: number | null = null;
-let secondTickNow = Date.now();
-
-function getSecondTickNow(): number {
-  return secondTickNow;
-}
-
-function subscribeSecondTick(listener: () => void): () => void {
-  secondTickListeners.add(listener);
-  if (secondTickTimer === null) {
-    secondTickNow = Date.now();
-    secondTickTimer = window.setInterval(() => {
-      secondTickNow = Date.now();
-      for (const fn of secondTickListeners) {
-        fn();
-      }
-    }, 1000);
-  }
-  return () => {
-    secondTickListeners.delete(listener);
-    if (secondTickListeners.size === 0 && secondTickTimer !== null) {
-      window.clearInterval(secondTickTimer);
-      secondTickTimer = null;
+/**
+ * A shared clock that only ticks while at least one listener is subscribed.
+ * `getNow` returns the cached tick time, so `useSyncExternalStore` renders
+ * once per tick instead of once per read.
+ */
+function createSharedTick(intervalMs: number) {
+  const listeners = new Set<() => void>();
+  let timer: number | null = null;
+  let now = Date.now();
+  const subscribe = (listener: () => void): (() => void) => {
+    listeners.add(listener);
+    if (timer === null) {
+      now = Date.now();
+      timer = window.setInterval(() => {
+        now = Date.now();
+        for (const fn of listeners) {
+          fn();
+        }
+      }, intervalMs);
     }
+    return () => {
+      listeners.delete(listener);
+      if (listeners.size === 0 && timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
   };
+  const getNow = (): number => now;
+  return { subscribe, getNow };
 }
+
+const secondTick = createSharedTick(1_000);
+const minuteTick = createSharedTick(60_000);
 
 /** Leaf 1 Hz countdown component so ticking active leases only re-renders tiny text spans. */
 function SessionCountdown({
@@ -399,15 +390,7 @@ function SessionCountdown({
   deadlineAt: number;
   prefix: string;
 }) {
-  const [nowMs, setNowMs] = useState(() =>
-    secondTickListeners.size > 0 ? secondTickNow : Date.now(),
-  );
-
-  useEffect(() => {
-    return subscribeSecondTick(() => {
-      setNowMs(secondTickNow);
-    });
-  }, []);
+  const nowMs = useSyncExternalStore(secondTick.subscribe, secondTick.getNow);
 
   return (
     <>
@@ -417,37 +400,9 @@ function SessionCountdown({
   );
 }
 
-const minuteTickListeners = new Set<() => void>();
-let minuteTickTimer: number | null = null;
-let minuteTickNow = Date.now();
-
-function subscribeMinuteTick(listener: () => void): () => void {
-  minuteTickListeners.add(listener);
-  if (minuteTickTimer === null) {
-    minuteTickNow = Date.now();
-    minuteTickTimer = window.setInterval(() => {
-      minuteTickNow = Date.now();
-      for (const fn of minuteTickListeners) {
-        fn();
-      }
-    }, 60_000);
-  }
-  return () => {
-    minuteTickListeners.delete(listener);
-    if (minuteTickListeners.size === 0 && minuteTickTimer !== null) {
-      window.clearInterval(minuteTickTimer);
-      minuteTickTimer = null;
-    }
-  };
-}
-
-function getMinuteTickNow(): number {
-  return minuteTickNow;
-}
-
 /** Leaf relative start time on a shared 1-minute tick, with the exact local time on hover. */
 function StartedAt({ at }: { at: number }) {
-  const nowMs = useSyncExternalStore(subscribeMinuteTick, getMinuteTickNow);
+  const nowMs = useSyncExternalStore(minuteTick.subscribe, minuteTick.getNow);
   return (
     <time dateTime={new Date(at).toISOString()} title={formatExactTime(at)}>
       {formatRelativeTime(at, nowMs)}

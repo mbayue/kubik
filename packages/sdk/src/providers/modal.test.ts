@@ -316,6 +316,41 @@ describe("Modal create arguments", () => {
     ]);
     expect(creates[2].params).not.toHaveProperty("idleTimeoutMs");
   });
+
+  it.each([
+    [5, 60_000],
+    [3600.2, 3_601_000],
+    [200_000, 86_400_000],
+  ] as const)(
+    "reports the clamped fixed timeout of a %s s maximum as the handle's hard deadline",
+    async (maxTtlSeconds, timeoutMs) => {
+      const startMs = Date.parse("2026-12-26T00:00:00.000Z");
+      vi.useFakeTimers();
+      vi.setSystemTime(startMs);
+      try {
+        const { adapter, creates } = setup();
+        const handle = await adapter.createSessionSandbox!(
+          {
+            sessionId: "s",
+            ttlSeconds: 60,
+            maxTtlSeconds,
+            attemptNumber: 1,
+          },
+          BYOK,
+        );
+        // The create request leaves at startMs, and the deadline is the same
+        // clamped timeout Modal was given, so renewal can never push the
+        // Session past it.
+        expect(creates[0].params.timeoutMs).toBe(timeoutMs);
+        expect(handle.hardDeadlineAt).toBe(startMs + timeoutMs);
+        // A connect cannot learn the remaining fixed timeout from the SDK.
+        const connected = await adapter.connectSessionSandbox!("sb-test", BYOK);
+        expect(connected.hardDeadlineAt).toBeUndefined();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 });
 
 describe("Modal create failures", () => {

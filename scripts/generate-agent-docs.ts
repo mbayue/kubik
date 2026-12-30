@@ -431,7 +431,6 @@ function buildSchemas(): Json {
           type: "string",
           enum: [
             "unconfigured",
-            "sessions_unsupported",
             "budget_exceeded",
             "not_pinned",
             "not_in_race",

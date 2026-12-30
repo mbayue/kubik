@@ -652,12 +652,10 @@ async function executeBootSession(
               providerId,
               sandboxRef: handle.nativeId,
               bootMs,
-              // The TTL starts at machine creation. The pre-request clock is a conservative bound.
-              ...(providerId === "smolmachines"
-                ? {
-                    providerDeadlineAt:
-                      bootStartedAt + Math.ceil(args.maxTtlSeconds) * 1000,
-                  }
+              // The Provider reports a fixed kill deadline (Smol Machines,
+              // Modal) the Session TTL can never renew past.
+              ...(handle.hardDeadlineAt !== undefined
+                ? { providerDeadlineAt: handle.hardDeadlineAt }
                 : {}),
               skipReaper: args.skipReaper,
               faultInjected: faultDoc.faultMode !== "none",

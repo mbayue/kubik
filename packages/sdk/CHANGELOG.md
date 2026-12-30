@@ -4,6 +4,9 @@ All notable changes to `@kubik-dev/sdk` are documented in this file.
 
 ## Unreleased
 
+- **Provider Session deadline:** Added `SessionSandboxHandle.hardDeadlineAt`, the epoch ms when a Provider that fixes its Sandbox lifetime at creation destroys it. Smol Machines and Modal report it, so hosted and Standalone Sessions cannot renew past that Provider deadline. The deadline is recorded with the Session at create; a reconnected handle reports none and makes no request.
+- **Preview access matrix:** Added `ProviderDescriptor.preview` (a `ProviderPreviewAccess` with `auto`, `signed` and `public`), which declares the access an `auto` request resolves to and whether each explicit access is served, or `null` for a Provider with no Preview URLs. `validateProviderAdapterContract` rejects a matrix that disagrees with the `ports` capability or names an `auto` access the Provider does not serve.
+- **Sessions on every Provider:** Removed `ProviderDescriptor.supportsSessions`, `providerSupportsSessions` and the `sessions_unsupported` `PlanSkipReason`. Every Provider supports Sessions, so nothing could produce that skip.
 - **BYOK Runs:** `kubik.run({ byok })` and `kubik.plan({ kind: "run", byok })` use only the Providers your credentials unlock, in Remote and Standalone mode, and never fall back to shared keys. Kubik never stores the credentials, so the Run executes in one waiting request: `wait: false` throws `400 bad_request`, a pinned Provider outside the set throws `403 forbidden`, and an `idempotencyKey` reused with a different BYOK mode throws `409 idempotency_conflict`. `kubik.plan()` previously ignored `byok` for Runs. `RunDetail` gains an optional `deduplicated`.
 - **Standalone Run errors:** Provider error messages stored on a Run are scrubbed of known credentials, like Session errors.
 - **Smol Machines detached Session Commands:** native jobs support incremental output and process-group cancellation, with explicit output gap reporting.
