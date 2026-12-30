@@ -59,6 +59,7 @@ function ByokDrawerPanel({
   const spritesKeyId = useId();
   const archilKeyId = useId();
   const boatKeyId = useId();
+  const smolmachinesKeyId = useId();
   const archilRegionId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const firstInputRef = useRef<HTMLInputElement | null>(null);
@@ -107,6 +108,9 @@ function ByokDrawerPanel({
     credentials.archilApiKey ?? "",
   );
   const [boatApiKey, setBoatApiKey] = useState(credentials.boatApiKey ?? "");
+  const [smolmachinesApiKey, setSmolmachinesApiKey] = useState(
+    credentials.smolmachinesApiKey ?? "",
+  );
   const [archilRegion, setArchilRegion] = useState(
     credentials.archilRegion ?? "",
   );
@@ -206,6 +210,7 @@ function ByokDrawerPanel({
     archilApiKey: archilApiKey.trim() || undefined,
     archilRegion: archilRegion.trim() || undefined,
     boatApiKey: boatApiKey.trim() || undefined,
+    smolmachinesApiKey: smolmachinesApiKey.trim() || undefined,
   };
   const draftActive = getActiveByokProviders(draftCreds);
   const draftDirty = isByokDraftDirty(draftCreds, credentials);
@@ -319,6 +324,7 @@ function ByokDrawerPanel({
     setArchilApiKey("");
     setArchilRegion("");
     setBoatApiKey("");
+    setSmolmachinesApiKey("");
     clearConfirm.cancel();
     onClear();
   }
@@ -844,6 +850,35 @@ function ByokDrawerPanel({
                     updateField(setBoatApiKey, event.target.value)
                   }
                   placeholder="boat.dev API key"
+                  className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
+                />
+              </div>
+
+              <div className="flex flex-col gap-1.5 border-t border-[var(--core-line)] pt-4">
+                <ProviderHeading
+                  providerId="smolmachines"
+                  active={draftActive.includes("smolmachines")}
+                />
+                <label
+                  htmlFor={smolmachinesKeyId}
+                  className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
+                >
+                  <span>Smol Machines API key</span>
+                  <span className="font-mono text-[13px] text-[var(--core-mute)]">
+                    SMOL_CLOUD_TOKEN
+                  </span>
+                </label>
+                <Input
+                  id={smolmachinesKeyId}
+                  name="smolmachinesApiKey"
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={smolmachinesApiKey}
+                  onChange={(event) =>
+                    updateField(setSmolmachinesApiKey, event.target.value)
+                  }
+                  placeholder="smk_…"
                   className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
                 />
               </div>

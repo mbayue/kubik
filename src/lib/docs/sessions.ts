@@ -27,7 +27,7 @@ export function getSessionsDocPage(_base: string): DocPage {
               },
               {
                 label: "Custom Image",
-                text: "sessions.create() accepts an optional image: a public OCI reference pinned to an explicit tag other than latest, or to an @sha256 digest. Remote Custom Images need a sessions-scoped API key or cloud BYOK credentials. Demo Sessions cannot use them. Daytona, Boxd, Modal, Fly.io Sprites, Archil and opt-in Docker have image kind oci. Docker Sessions run in containers sharing the host kernel without VM isolation. Like size, the image is fixed for the Session's whole life and returned on the Session. If no Provider takes images, create fails with 422 image_unsupported.",
+                text: "sessions.create() accepts an optional image: a public OCI reference pinned to an explicit tag other than latest, or to an @sha256 digest. Remote Custom Images need a sessions-scoped API key or cloud BYOK credentials. Demo Sessions cannot use them. Daytona, Boxd, Modal, Fly.io Sprites, Archil, Smol Machines and opt-in Docker have image kind oci. Docker Sessions run in containers sharing the host kernel without VM isolation. Like size, the image is fixed for the Session's whole life and returned on the Session. If no Provider takes images, create fails with 422 image_unsupported.",
               },
               {
                 label: "Create deadline",
@@ -123,11 +123,11 @@ export function getSessionsDocPage(_base: string): DocPage {
           },
           {
             kind: "paragraph",
-            text: "Auto returns signed access on Daytona, Blaxel, InstaBox and Modal, and public access on Luxor, Boxd, Vercel Sandbox, Fly.io Sprites and Archil. Anyone with a signed link can use it while valid. Public links require no token. Explicit signed access fails with 422 preview_unsupported on public-only Providers. Explicit public access on Daytona makes the whole sandbox public. boat.dev does not offer Preview URLs, so preview requests on a boat.dev Session return 422 preview_unsupported.",
+            text: "Auto returns signed access on Daytona, Blaxel, InstaBox, Modal and Smol Machines, and public access on Luxor, Boxd, Vercel Sandbox, Fly.io Sprites and Archil. Anyone with a signed link can use it while valid. Public links require no token. Explicit signed access fails with 422 preview_unsupported on public-only Providers. Explicit public access on Daytona makes the whole sandbox public. Smol Machines returns signed, expiring port links for up to 16 preview ports, and explicit public access on it returns 422 preview_unsupported. boat.dev does not offer Preview URLs, so preview requests on a boat.dev Session return 422 preview_unsupported.",
           },
           {
             kind: "paragraph",
-            text: "For links with native expiry, ttlSeconds defaults to 900, is clamped to 60 to 3600, and is capped by the time left on the Session, even when fewer than 60 seconds remain. expiresAt is epoch milliseconds or null for a Session-lifetime link. Closing or killing the Session removes its previews. HTTP 200 preview responses send Cache-Control: no-store. InstaBox signed requests rotate the port token with rotateToken: true, invalidating earlier signed links for that port. The 303 redirect requires clients to retain the cookie. Boxd proxy DNS can take about 18 seconds to resolve.",
+            text: "For links with native expiry, ttlSeconds defaults to 900, is clamped to 60 to 3600, and is capped by the time left on the Session, even when fewer than 60 seconds remain. Smol Machines returns 409 session_expired when less than 60 seconds remain. expiresAt is epoch milliseconds or null for a Session-lifetime link. Closing or killing the Session removes its previews. HTTP 200 preview responses send Cache-Control: no-store. InstaBox signed requests rotate the port token with rotateToken: true, invalidating earlier signed links for that port. The 303 redirect requires clients to retain the cookie. Boxd proxy DNS can take about 18 seconds to resolve.",
           },
         ],
       },
@@ -191,7 +191,7 @@ export function getSessionsDocPage(_base: string): DocPage {
         blocks: [
           {
             kind: "paragraph",
-            text: "POST /v1/sessions/:id/renew updates both remote provider TTLs (where supported, such as Daytona setTtl and Blaxel metadata renewal) and Convex lease expirations guarded by expectedExpiresAt so stale reapers never kill a renewed session. When a session closes, expires, or is killed, Convex queries provider usage summaries where available or settles elapsed wall-clock cost into sessionBudgetLedger.",
+            text: "POST /v1/sessions/:id/renew updates both remote provider TTLs (where supported, such as Daytona setTtl and Blaxel metadata renewal; Providers with a creation-time hard TTL such as Modal and Smol Machines return providerRenewed: false) and Convex lease expirations guarded by expectedExpiresAt so stale reapers never kill a renewed session. When a session closes, expires, or is killed, Convex queries provider usage summaries where available or settles elapsed wall-clock cost into sessionBudgetLedger.",
           },
         ],
       },

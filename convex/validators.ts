@@ -1,5 +1,6 @@
 import {
   BYOK_CREDENTIAL_KEYS,
+  normalizeByokCredentials,
   validateByokCredentials,
   type ByokCredentialKey,
   type ByokCredentials,
@@ -18,6 +19,7 @@ export const providerIdValidator = v.union(
   v.literal("sprites"),
   v.literal("archil"),
   v.literal("boat"),
+  v.literal("smolmachines"),
   v.literal("docker"),
 );
 
@@ -217,6 +219,22 @@ export function assertValidByok(
 }
 
 /**
+ * Validate and trim in-memory BYOK action arguments, defaulting to strict
+ * `byokOnly` so an adapter never falls back to a shared key. The result must
+ * NEVER be stored in a table or passed to `ctx.scheduler` (ADR-0003).
+ */
+export function toProviderCredentials(
+  input?: ByokCredentials & { byokOnly?: boolean },
+): (ByokCredentials & { byokOnly: boolean }) | undefined {
+  if (!input) return undefined;
+  assertValidByok(input);
+  return {
+    ...normalizeByokCredentials(input),
+    byokOnly: input.byokOnly ?? true,
+  };
+}
+
+/**
  * In-memory `env`/`secrets` record for Node action arguments ONLY (ADR-0012).
  * Values must NEVER be stored in a table or passed to `ctx.scheduler.runAfter`.
  */
@@ -311,6 +329,7 @@ export const planWalkEntryValidator = v.object({
   reason: v.optional(
     v.union(
       v.literal("unconfigured"),
+      v.literal("sessions_unsupported"),
       v.literal("budget_exceeded"),
       v.literal("not_pinned"),
       v.literal("not_in_race"),
@@ -640,6 +659,7 @@ export const sessionDocValidator = v.object({
   cancelRequestedAt: v.union(v.number(), v.null()),
   ttlSeconds: v.number(),
   ttlDeadlineAt: v.number(),
+  providerDeadlineAt: v.optional(v.number()),
   createdAt: v.number(),
   readyAt: v.union(v.number(), v.null()),
   closedAt: v.union(v.number(), v.null()),

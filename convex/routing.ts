@@ -405,7 +405,7 @@ export const internalGetPlan = internalQuery({
     ttlSeconds: v.optional(v.number()),
     expectedSeconds: v.optional(v.number()),
     byokProviders: v.optional(v.array(providerIdValidator)),
-    /** Route only to `byokProviders`, as Sessions with BYOK headers or a `sessions:demo` key do. */
+    /** Route only to `byokProviders`, as Runs and Sessions with BYOK headers, or Sessions on a `sessions:demo` key, do. */
     byokOnly: v.optional(v.boolean()),
     dayKey: v.optional(v.string()),
   },

@@ -197,14 +197,16 @@ The live rate card returned `cpuHourMicros: 50000`, `memoryGbHourMicros: 10000`,
 
 ### Detached jobs (native)
 
-| Kubik method    | Smol Cloud                                                                                                                                                                                                                               |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `startDetached` | `POST .../jobs` `{command, cwd, env, user, timeoutSeconds}` returns 202 with `id`. No PID is reported. Requires `sh`                                                                                                                     |
-| `pollDetached`  | `GET .../jobs/{job_id}` for `state` (`running`, `exited` + `exitCode`, `lost` + `lostReason`), then `GET .../jobs/{job_id}/output?stream=stdout\|stderr&offset=&limit=` (default 262,144, max 1,048,576; `dataB64`, `nextOffset`, `eof`) |
-| `killDetached`  | `POST .../jobs/{job_id}/cancel` sends `SIGTERM`; recorded exit 143                                                                                                                                                                       |
+| Kubik method    | Smol Cloud                                                                                                                                    |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `startDetached` | `POST .../jobs` `{command, cwd, env, user, timeoutSeconds}` returns 202 with `id`. No PID is reported. Requires `sh`                          |
+| `pollDetached`  | `GET .../jobs/{job_id}` for state, then `GET .../jobs/{job_id}/output?stream=stdout\|stderr&offset=&limit=` (default 262,144, max 1,048,576)  |
+| `killDetached`  | A separate Bash exec verifies the guest process group and sends TERM, then KILL if members remain. Native cancel can leave descendants alive. |
 
 Native job reads map directly onto `stdoutOffset` and `stderrOffset`. Use a `setsid` wrapper and verify its PGID before signalling the group. Caveats:
 
+- `MachineJobOutput` includes `offset`, `nextOffset`, `data`, optional `dataB64`, `eof`, `stream` and `size`. It has no `lost` field. Kubik inserts a gap marker when the response starts after the requested offset so detached polls can still deliver the available logs. Resumable exec uses the reported `lost` range to fail an exec whose complete output cannot be returned.
+- The normal job wrapper removes its PID file. The cancellation marker remains in guest `/tmp` for subsequent polls and jobs cancelled before launch. Teardown retains the verified PGID if descendants may still be present so a retry can signal them after the leader disappears. Any remaining marker and PGID files are removed with the ephemeral machine.
 - Native cancel sent `SIGTERM` and left a child alive. A second exec with TERM/KILL escalation cleared the tested group. See [process-group cancellation](#process-group-cancellation).
 - A job is `lost` if the machine stops or restarts.
 - Reading job output **wakes a stopped machine**, which restarts billing.
@@ -232,9 +234,11 @@ Native job reads map directly onto `stdoutOffset` and `stderrOffset`. Use a `set
 - **Public:** `public: true` at create, or `POST /v1/machines/{id}/public` (needs a published port and a lowercase DNS-safe name). `url` is the ingress URL of the first port only.
 - **Port links (login-free):** `POST /v1/machines/{id}/port-links` returns `urls` keyed by port, `https://p<port>-<token>.<appsDomain>`. With `{"ttlSeconds": 60..86400, "port": N}` each call issues a new expiring link and `expiresAt`; without a body the link lasts until `DELETE .../port-links` (`openapi: CreatePortLinksRequest`, `PortLinksResponse`).
 - **Kubik mapping:**
-  - `signed` (and `auto`): port link with `ttlSeconds` from `resolveSessionPreviewTtlSeconds` (Kubik's 60 to 3600 clamp fits), returning the native `expiresAt`.
+  - `signed` (and `auto`): port link with `ttlSeconds` from `resolveSessionPreviewTtlSeconds` (Kubik's 60 to 3600 clamp fits), returning the native `expiresAt`. With less than 60 s left on the Session, the adapter fails with `session_expired` and sends no request.
   - `public`: `public: true` exposes every published port and only `url` covers the first one, so either use non-expiring port links or treat `public` as unsupported. Recommend returning a signed link for `auto` and `preview_unsupported` for explicit `public` until probed.
 - **Security gotcha:** the `cloud-machine` packet states that ingress "forwards the caller's `authorization` header, the account key, to whatever listens". Never send the API key to a preview URL or proxy user traffic through the connect route.
+- **Concurrent port updates (limitation, 2026-12-29):** `PUT ports` replaces the whole list and the request carries no version. The adapter runs updates to one machine in turn within one process. The API's 409 only covers writers whose PUTs overlap. A PUT that starts after another writer's PUT finished still replaces that writer's port.
+  - 2026-12-30 live probe confirmed: stale GET-then-PUT returned HTTP 200 (outcome=overwritten; portA=4101, portB=4102, portBStillPresent=false, finalPorts=[3000,4101]).
 - **Idle interaction:** a published port makes the machine subject to a platform idle stop unless the plan allows always-on (Pro does) and `autoStopSeconds: 0` or an explicit value is set.
 - **Custom domains:** supported (`/v1/custom-domains`), public only. Not needed.
 

@@ -712,10 +712,13 @@ describe("repoGuardrails", () => {
 
     const surfaces: ReadonlyArray<readonly [string, readonly string[]]> = [
       ["packages/sdk/src/sessions.ts", ["buildByokHeaders"]],
+      ["packages/sdk/src/runs.ts", ["buildByokHeaders"]],
       ["convex/http.ts", ["BYOK_CORS_ALLOW_HEADERS", "extractByokHeaders"]],
-      ["convex/validators.ts", ["validateByokCredentials"]],
+      [
+        "convex/validators.ts",
+        ["normalizeByokCredentials", "validateByokCredentials"],
+      ],
       ["convex/byok.ts", ["normalizeByokCredentials"]],
-      ["convex/sessionRunner.ts", ["normalizeByokCredentials"]],
       ["convex/providers/sentry.ts", ["collectByokSecretValues"]],
       ["packages/mcp/src/http.ts", ["extractByokHeaders"]],
       ["packages/mcp/src/config.ts", ["extractByokFromEnv"]],
@@ -971,6 +974,7 @@ describe("repoGuardrails", () => {
       sprites: [`fm2_${"A".repeat(20)}`],
       archil: ["key-AbCd1234EfGh5678IjKl9012MnOp"],
       boat: ["boat_AbCd1234EfGh5678IjKl9012MnOp3456QrStUvWx"],
+      smolmachines: [`smk_${"Az09_-".repeat(5)}ab`],
     };
     const credentialHeaders: Record<string, readonly string[]> = {
       modal: ["x-kubik-modal-token-id", "x-kubik-modal-token-secret"],
@@ -982,6 +986,7 @@ describe("repoGuardrails", () => {
       sprites: ["x-kubik-sprites-key"],
       archil: ["x-kubik-archil-key"],
       boat: ["x-kubik-boat-key"],
+      smolmachines: ["x-kubik-smolmachines-key"],
     };
 
     for (const { id } of CLOUD_PROVIDERS) {
@@ -1028,6 +1033,7 @@ describe("repoGuardrails", () => {
     ).toBe("boat_registration_number box_office_total");
 
     const previewAndSchemes = [
+      "https://p8080-demo-preview-token.apps.smolmachines.com/",
       "https://p.example/app?bl_preview_token=preview_secret_1&x=1",
       "x-blaxel-preview-token: header_secret_3",
       "Authorization: Bearer abc.def.ghi-123",
@@ -1429,6 +1435,32 @@ describe("repoGuardrails", () => {
         getProviderByokSpec("archil"),
         "archil must reject a partial key and region pair",
       ).toMatchObject({ rejectPartial: true });
+      expect(CLOUD_PROVIDERS.map((provider) => provider.id)).toContain(
+        "smolmachines",
+      );
+      expect(providerByokHeaderNames("smolmachines")).toEqual([
+        "X-Kubik-Smolmachines-Key",
+      ]);
+      expect(
+        JSON.stringify(doc.components.schemas.ProviderId),
+        "ProviderId enum must list smolmachines",
+      ).toContain('"smolmachines"');
+      // ByokDrawer.handleClear must reset every BYOK field state.
+      const drawerSource = readRepoFile("src/components/ByokDrawer.tsx");
+      const clearBlock =
+        /function handleClear\(\)\s*\{([\s\S]*?)\n {2}\}/.exec(
+          drawerSource,
+        )?.[1] ?? "";
+      expect(clearBlock.length).toBeGreaterThan(0);
+      for (const spec of PROVIDER_BYOK_SPECS) {
+        for (const field of spec.fields) {
+          const setter = `set${field.key[0].toUpperCase()}${field.key.slice(1)}("")`;
+          expect(
+            clearBlock,
+            `ByokDrawer handleClear must reset ${field.key}`,
+          ).toContain(setter);
+        }
+      }
     });
 
     it("describes command starts, nullable Providers, Plan reasons and throttling accurately in OpenAPI", () => {

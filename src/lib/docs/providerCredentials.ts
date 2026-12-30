@@ -17,6 +17,7 @@ const standaloneNotes = {
   archil:
     "disk (^1.22.0), the npm package for Archil's SDK. Requires Node 22.19+. Use the region that issued the API key.",
   boat: rest + " No Preview URLs, Custom Images or xlarge Sandbox Size.",
+  smolmachines: rest,
   docker: "No package. Requires a running Docker Engine.",
 } satisfies Record<(typeof PROVIDER_CATALOG)[number]["id"], string>;
 

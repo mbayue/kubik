@@ -163,4 +163,56 @@ describe("docsContent", () => {
     const empty = filterDocsIndex(pages, "zxqwv-nonexistent-term-999");
     expect(empty).toEqual([]);
   });
+
+  it("documents Smol Machines setup, pricing, limits, and BYOK headers across guides", () => {
+    const pages = getDocsPages("https://demo.convex.site");
+    const bySlug = new Map(pages.map((page) => [page.slug, page]));
+
+    const providersText = JSON.stringify(bySlug.get("providers"));
+    expect(providersText).toContain("smolmachines");
+    expect(providersText).toContain("SMOL_CLOUD_TOKEN");
+    expect(providersText).toContain("X-Kubik-Smolmachines-Key");
+    expect(providersText).toContain("$0.07/hr");
+    expect(providersText).toContain("$0.14/hr");
+    expect(providersText).toContain("$0.28/hr");
+    expect(providersText).toContain("$0.56/hr");
+    expect(providersText).toContain("active-cpu");
+    expect(providersText).toContain("providerRenewed: false");
+    expect(providersText).toContain("25 MiB");
+    expect(providersText).toContain("64 MiB");
+    expect(providersText).toContain("preview_unsupported");
+    expect(providersText).toContain("session_expired");
+    expect(providersText).toContain("US regions");
+
+    for (const slug of [
+      "providers",
+      "quickstart",
+      "sdk",
+      "mcp",
+      "security",
+    ] as const) {
+      const text = JSON.stringify(bySlug.get(slug));
+      expect(text, `${slug} must document SMOL_CLOUD_TOKEN`).toContain(
+        "SMOL_CLOUD_TOKEN",
+      );
+      expect(text, `${slug} must document X-Kubik-Smolmachines-Key`).toContain(
+        "X-Kubik-Smolmachines-Key",
+      );
+    }
+
+    expect(JSON.stringify(bySlug.get("routing"))).toContain("smolmachines");
+    expect(JSON.stringify(bySlug.get("sessions"))).toContain("Smol Machines");
+    expect(JSON.stringify(bySlug.get("api"))).toContain("Smol Machines");
+
+    const smolMatches = filterDocsIndex(pages, "X-Kubik-Smolmachines-Key");
+    expect(smolMatches.map((entry) => entry.page.slug)).toEqual(
+      expect.arrayContaining([
+        "quickstart",
+        "providers",
+        "sdk",
+        "mcp",
+        "security",
+      ]),
+    );
+  });
 });

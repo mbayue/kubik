@@ -32,6 +32,11 @@ export const PROVIDER_FLAGS: Record<ProviderId, FlagDesign> = {
   boat: {
     red: "M0 0h5l8.500 6.500L22 0h5v3.500L18.500 10l8.500 6.500V20h-5l-8.500-6.500L5 20H0v-3.500L8.500 10 0 3.500z",
   },
+  // Inset frame with a striped canton
+  smolmachines: {
+    ink: "M3 3h21v14H3zM5 5v10h17V5z",
+    red: "M5 5h8v2H5zM5 9h8v2H5z",
+  },
   // Checks
   docker: {
     ink: "M0 0h9v7H0zM18 0h9v7h-9zM9 7h9v6H9zM0 13h9v7H0zM18 13h9v7h-9z",

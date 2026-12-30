@@ -276,6 +276,11 @@ function isByokProviderId(
   return REAL_BYOK_PROVIDERS.has(providerId);
 }
 
+/** Providers whose Preview URLs are signed only (explicit public access is unsupported). */
+export function isSignedOnlyPreviewProvider(provider: ByokProviderId): boolean {
+  return provider === "modal" || provider === "smolmachines";
+}
+
 /** Return whether the target provider should execute using session BYOK keys. */
 export function isByokTarget(
   targetProvider: Doc<"providers">["providerId"] | null,

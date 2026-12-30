@@ -1,6 +1,6 @@
 # @kubik-dev/sdk
 
-Unified sandbox router, parallel provider race runner, and 1h+ stateful session SDK across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), [Boxd](https://boxd.sh/), [Luxor](https://luxor.ai/), [Modal](https://modal.com/), [Vercel Sandbox](https://vercel.com/docs/sandbox), [Fly.io Sprites](https://fly.io/sprites), [Archil](https://archil.com/), [boat.dev](https://boat.dev/), and opt-in local Docker.
+Unified sandbox router, parallel provider race runner, and 1h+ stateful session SDK across [Daytona](https://daytona.io/), [Blaxel](https://blaxel.ai/), [InstaBox](https://instabox.sh/), [Boxd](https://boxd.sh/), [Luxor](https://luxor.ai/), [Modal](https://modal.com/), [Vercel Sandbox](https://vercel.com/docs/sandbox), [Fly.io Sprites](https://fly.io/sprites), [Archil](https://archil.com/), [boat.dev](https://boat.dev/), [Smol Machines](https://smolmachines.com/), and opt-in local Docker.
 
 Use `createKubikClient(...)` in either mode with the exact same interface:
 
@@ -21,7 +21,7 @@ In **Remote mode**, no extra packages are needed, and browser or edge workers ca
 npm install @daytonaio/sdk @blaxel/core @insforge/instabox-sdk @boxd-sh/sdk @luxorai/sandbox modal @vercel/sandbox disk
 ```
 
-`@luxorai/sandbox` and the optional peer `modal@^0.12.1` require Node 22+ or Bun. The optional peer `@vercel/sandbox@^5.4.1` requires Node 22.19+ and does not load under Bun. The optional peer `disk@^1.22.0` is Archil's SDK and requires Node 22.19+: `disk` is a generic npm name that Archil owns, so pin the version. Fly.io Sprites needs no extra package at all: its adapter calls the Sprites REST API with plain `fetch`, so it runs on Node 20+, Bun and in Convex with nothing added to `externalPackages`.
+`@luxorai/sandbox` and the optional peer `modal@^0.12.1` require Node 22+ or Bun. The optional peer `@vercel/sandbox@^5.4.1` requires Node 22.19+ and does not load under Bun. The optional peer `disk@^1.22.0` is Archil's SDK and requires Node 22.19+: `disk` is a generic npm name that Archil owns, so pin the version. Fly.io Sprites, boat.dev, and Smol Machines need no extra package at all: their adapters call the REST API with plain `fetch`, so they run on Node 20+, Bun and in Convex with nothing added to `externalPackages`.
 
 ### Package Entrypoints
 
@@ -30,7 +30,7 @@ npm install @daytonaio/sdk @blaxel/core @insforge/instabox-sdk @boxd-sh/sdk @lux
 
 ## Quick Start: Standalone Mode (No Convex)
 
-Set provider keys in the environment (`DAYTONA_API_KEY`, `BL_API_KEY` + `BL_WORKSPACE`, `INSTABOX_API_KEY`, `BOXD_API_KEY`, `LUXOR_API_KEY`, `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET` with optional `MODAL_ENVIRONMENT`, `VERCEL_TOKEN` + `VERCEL_TEAM_ID` + `VERCEL_PROJECT_ID`, `SPRITES_TOKEN`, `ARCHIL_API_KEY` + `ARCHIL_REGION`, `BOAT_API_KEY`) or pass them via `credentials`:
+Set provider keys in the environment (`DAYTONA_API_KEY`, `BL_API_KEY` + `BL_WORKSPACE`, `INSTABOX_API_KEY`, `BOXD_API_KEY`, `LUXOR_API_KEY`, `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET` with optional `MODAL_ENVIRONMENT`, `VERCEL_TOKEN` + `VERCEL_TEAM_ID` + `VERCEL_PROJECT_ID`, `SPRITES_TOKEN`, `ARCHIL_API_KEY` + `ARCHIL_REGION`, `BOAT_API_KEY`, `SMOL_CLOUD_TOKEN`) or pass them via `credentials`:
 
 ```ts
 import { createKubikClient } from "@kubik-dev/sdk";
@@ -98,6 +98,12 @@ Archil needs `archilApiKey` and `archilRegion` together (or `ARCHIL_API_KEY` and
 ### boat.dev
 
 boat.dev uses its REST API with no optional package. Standalone credentials are `boatApiKey` or `BOAT_API_KEY`; hosted requests supply `X-Kubik-Boat-Key`. Kubik `small` and `medium` use a 2 vCPU / 4 GB machine at $0.018/hr. `large` and an omitted size use a 4 vCPU / 8 GB machine at $0.036/hr. Sessions support detached commands, file transfers, archives, and native TTL extension. Custom Images, Preview URLs, and `xlarge` are unavailable. Sandboxes are created without account environment inheritance or snapshots and deleted at teardown.
+
+### Smol Machines
+
+Pin a Run to `smolmachines` or add it to your Routing Policy chain. Standalone clients use `smolmachinesApiKey` or `SMOL_CLOUD_TOKEN`. Hosted Kubik can run it on the deployment's shared key. To use your own, enter it in the key drawer for the Console, or send the `X-Kubik-Smolmachines-Key` header (or `byok.smolmachinesApiKey`) for Runs and Sessions. The Provider supports all four Sandbox Sizes, defaults to `small`, and reports settled cost after deleting the machine. The adapter uses the REST API with no optional package. Sessions support commands, detached Session Commands, files and archives, up to Kubik's maximum Session lifetime. Smol fixes a machine's hard TTL at creation, and on hosted Kubik that fixed TTL equals `SESSION_MAX_TTL_SECONDS` (default 4h; Standalone mode 24h), so renewal reports `providerRenewed: false` and Kubik enforces the deadline. A renewal that would cross the machine's fixed ceiling returns `409 conflict` (`Session has reached the Provider lifetime limit`). Custom Image Sessions boot any public OCI image pinned by tag or digest. Preview URLs are signed, expiring port links; explicit `public` access returns `preview_unsupported`.
+
+The adapter pins `docker.io/library/node:22-bookworm-slim` to the OCI manifest digest. To resolve the pin, request an anonymous Docker Hub pull token for `repository:library/node:pull`, then send a HEAD request to `registry-1.docker.io/v2/library/node/manifests/22-bookworm-slim` accepting OCI indexes and Docker manifest lists. Use the returned `Docker-Content-Digest` header.
 
 ### Local Docker
 
@@ -173,7 +179,7 @@ for (const entry of plan.walk)
   console.log(entry.providerId, entry.verdict, entry.reason);
 ```
 
-`kind` is `run` (default), `race` (with `providers`) or `session` (with `image`, `ttlSeconds` and optional `byok`). `reason` matches the error code a create would return.
+`kind` is `run` (default), `race` (with `providers`) or `session` (with `image` and `ttlSeconds`). Runs and Sessions also take an optional `byok`. `reason` matches the error code a create would return.
 
 ## Custom Images
 
@@ -186,7 +192,7 @@ await using session = await kubik.sessions.create({
 });
 ```
 
-- **Providers:** Only Providers with `imageKind: "oci"` (Daytona, Boxd, Modal, Fly.io Sprites, Archil and opt-in Docker) can boot one. Blaxel, InstaBox, Luxor and Vercel Sandbox use Provider-managed templates (`imageKind: "provider-template"`) and are skipped. Size and image filters combine.
+- **Providers:** Only Providers with `imageKind: "oci"` (Daytona, Boxd, Modal, Fly.io Sprites, Archil, Smol Machines and opt-in Docker) can boot one. Blaxel, InstaBox, Luxor and Vercel Sandbox use Provider-managed templates (`imageKind: "provider-template"`) and are skipped. Size and image filters combine.
 - **Access:** On Hosted Kubik the key needs the `sessions` scope, or you pass BYOK credentials. Demo Sessions can't use images.
 - **Required tools:** The image must include `bash`, `setsid`, `tar`, `base64`, `stat` and `dd`. Right after boot Kubik checks for them. A missing tool fails the create with `422 provider_setup_error` and does not fail over, because another Provider would boot the same image.
 - **Compatible base images:** Debian and Ubuntu images such as `node:22.11.0-bookworm`, `python:3.12-slim` or `oven/bun:1.2.21-debian` work out of the box. Minimal images such as Alpine, distroless or scratch lack `bash`, and BusyBox `setsid` and `dd` differ from the GNU flags, so they fail the tool check. To use Alpine, install the tools in your `Dockerfile`:
@@ -208,7 +214,17 @@ await using session = await kubik.sessions.create({
 
 > A Luxor workspace that has never purchased credits can only reach common developer services, so commands that download from other hosts fail there.
 
-Remote sessions accept per-request BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key` + `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Luxor-Key`, `X-Kubik-Modal-Token-Id` + `X-Kubik-Modal-Token-Secret` with optional `X-Kubik-Modal-Environment`, `X-Kubik-Vercel-Token` + `X-Kubik-Vercel-Team-Id` + `X-Kubik-Vercel-Project-Id`, `X-Kubik-Sprites-Key`, or `X-Kubik-Archil-Key` + `X-Kubik-Archil-Region` (both required together), or `X-Kubik-Boat-Key`) or the `byok` option. BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits ([Security & self-hosting](https://kubik.my.id/docs/security)).
+Remote Runs, Sessions and Plans accept per-request BYOK headers (`X-Kubik-Daytona-Key`, `X-Kubik-Blaxel-Key` + `X-Kubik-Blaxel-Workspace`, `X-Kubik-Instabox-Key`, `X-Kubik-Boxd-Key`, `X-Kubik-Luxor-Key`, `X-Kubik-Modal-Token-Id` + `X-Kubik-Modal-Token-Secret` with optional `X-Kubik-Modal-Environment`, `X-Kubik-Vercel-Token` + `X-Kubik-Vercel-Team-Id` + `X-Kubik-Vercel-Project-Id`, `X-Kubik-Sprites-Key`, or `X-Kubik-Archil-Key` + `X-Kubik-Archil-Region` (both required together), `X-Kubik-Boat-Key`, or `X-Kubik-Smolmachines-Key`) or the `byok` option. BYOK covers Runs, Sessions and their Plans; Races use the deployment's shared keys and limits. A BYOK Run uses only the Providers your keys unlock and needs `wait: true`, because Kubik never stores BYOK credentials ([Security & self-hosting](https://kubik.my.id/docs/security)).
+
+```ts
+const run = await kubik.run({
+  command: "uname -a",
+  provider: "smolmachines",
+  byok: { smolmachinesApiKey: process.env.MY_SMOL_KEY },
+});
+```
+
+A BYOK Run holds one request open for boot plus the command, so `onStdout` and `onStderr` receive the output when it ends. If the request drops, retry with the same `idempotencyKey` to get the original Run without executing it again.
 
 ```ts
 // Auto-closes remote sandboxes on block exit via Symbol.asyncDispose
@@ -287,7 +303,7 @@ const preview = await session.getPreviewUrl(3000, {
 
 The result is `{ url, port, access, expiresAt }`. Expiry is epoch milliseconds or `null` for Session-lifetime links. For links with native expiry, TTL defaults to 900 seconds, is clamped to 60 to 3600 seconds, and is capped at the remaining Session lifetime. HTTP `200` preview responses send `Cache-Control: no-store`.
 
-Auto prefers signed links on Daytona, Blaxel, InstaBox and Modal and uses public links on Luxor, Boxd, Vercel Sandbox, Fly.io Sprites and Archil. Explicit signed access fails with `422 preview_unsupported` when unsupported. Explicit public access on Daytona makes the whole sandbox public. Each InstaBox signed request rotates the port token with `rotateToken: true`, invalidating previous signed links for that port. The 303 redirect requires clients to retain the cookie. Fly.io Sprites registers the port as a public service on the running Sprite and returns a public `*.sprites.app` link with `expiresAt: null`. Archil exposes the port on the running sandbox and returns a public `*.archil.app` link with `expiresAt: null`. Boxd proxy DNS can take about 18 seconds to resolve.
+Auto prefers signed links on Daytona, Blaxel, InstaBox, Modal and Smol Machines and uses public links on Luxor, Boxd, Vercel Sandbox, Fly.io Sprites and Archil. Explicit signed access fails with `422 preview_unsupported` when unsupported, and explicit public access fails with `422 preview_unsupported` on Modal and Smol Machines. Smol Machines returns signed, expiring port links for up to 16 ports per machine (less than 60 seconds remaining on the Session returns `409 session_expired`). Explicit public access on Daytona makes the whole sandbox public. Each InstaBox signed request rotates the port token with `rotateToken: true`, invalidating previous signed links for that port. The 303 redirect requires clients to retain the cookie. Fly.io Sprites registers the port as a public service on the running Sprite and returns a public `*.sprites.app` link with `expiresAt: null`. Archil exposes the port on the running sandbox and returns a public `*.archil.app` link with `expiresAt: null`. Boxd proxy DNS can take about 18 seconds to resolve.
 
 ## Retries, Cancellation & Client Teardown
 

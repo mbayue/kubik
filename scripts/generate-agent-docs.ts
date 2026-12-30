@@ -112,7 +112,7 @@ function renderLlmsTxt(pages: DocPage[]): string {
   const lines = [
     "# Kubik",
     "",
-    "> Hosted Kubik routes commands to Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil and boat.dev. boat.dev is BYOK only on hosted Kubik: the caller sends X-Kubik-Boat-Key, and it offers no Preview URLs, Custom Images or the xlarge Sandbox Size. Standalone and self-hosted users can opt in to Docker for trusted workloads. Local containers share the host kernel and lack VM isolation.",
+    "> Hosted Kubik routes commands to Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil, boat.dev and Smol Machines. boat.dev is BYOK only on hosted Kubik: the caller sends X-Kubik-Boat-Key, and it offers no Preview URLs, Custom Images or the xlarge Sandbox Size. Smol Machines runs on shared keys or a caller's X-Kubik-Smolmachines-Key, and its Preview URLs are signed only. Standalone and self-hosted users can opt in to Docker for trusted workloads. Local containers share the host kernel and lack VM isolation.",
     "",
     "Use Plan (`POST /v1/plan`, `kubik.plan()`, `kubik_plan`) to check whether a Run, Race or Session can be placed before creating it, and `require` to route only to Providers with the capabilities you need.",
     "",
@@ -158,7 +158,7 @@ function renderLlmsFullTxt(pages: DocPage[]): string {
 export { getProviderByokHeaderNames as providerByokHeaderNames };
 
 /**
- * The BYOK request headers a caller may send for Sessions: each Provider's
+ * The BYOK request headers a caller may send for Runs and Sessions: each Provider's
  * primary key (the whole set where partial sets are rejected), then the rest.
  */
 export function byokHeaderNames(): string[] {
@@ -431,6 +431,7 @@ function buildSchemas(): Json {
           type: "string",
           enum: [
             "unconfigured",
+            "sessions_unsupported",
             "budget_exceeded",
             "not_pinned",
             "not_in_race",
@@ -527,7 +528,7 @@ function buildSchemas(): Json {
           type: "boolean",
           default: true,
           description:
-            "When true, polls up to 45s and returns 200 if the Run finished, otherwise 202 with { runId, status }.",
+            "When true, polls up to 45s and returns 200 if the Run finished, otherwise 202 with { runId, status }. Must be true with BYOK headers.",
         },
       },
     },
@@ -736,7 +737,7 @@ interface OperationSpec {
   description?: string;
   tag: string;
   /** Sends the stateless BYOK headers. */
-  byok?: "sessions" | "plan";
+  byok?: "runs" | "sessions" | "plan";
   idempotency?: boolean;
   pathParams?: Json[];
   queryParams?: Json[];
@@ -841,7 +842,7 @@ function buildOperations(): OperationSpec[] {
       operationId: "plan",
       summary: "Plan a Run, Race or Session",
       description:
-        "Answers whether a Run, Race or Session can be placed, without creating anything. Returns 200 with ok true or false; only malformed input returns 400. BYOK headers are honored only when kind is session.",
+        "Answers whether a Run, Race or Session can be placed, without creating anything. Returns 200 with ok true or false; only malformed input returns 400. BYOK headers limit a Run or Session Plan to the Providers they unlock; Races ignore them.",
       tag: "Routing",
       byok: "plan",
       requestBody: { schema: ref("PlanRequest") },
@@ -858,13 +859,16 @@ function buildOperations(): OperationSpec[] {
       path: "/v1/runs",
       operationId: "createRun",
       summary: "Submit a Run",
-      description: "Requires the runs scope.",
+      description:
+        "Requires the runs scope. With complete BYOK headers the Run uses only the Providers they unlock, bypasses shared limits and executes within this request, so wait: false returns 400 bad_request. A retry with the same Idempotency-Key returns the original Run without executing it again.",
       tag: "Runs",
+      byok: "runs",
       idempotency: true,
       requestBody: { schema: ref("RunRequest"), required: true },
       responses: {
         "200": {
-          description: "Run finished within the 45s synchronous wait.",
+          description:
+            "Run finished within the 45s synchronous wait, or a BYOK Run.",
           content: jsonContent(ref("RunDetail")),
         },
         "202": {
@@ -1045,7 +1049,7 @@ function buildOperations(): OperationSpec[] {
       operationId: "getSessionPreviewUrl",
       summary: "Get a Session Preview URL",
       description:
-        "Get an ephemeral HTTPS URL for a listening port on a ready Session. Auto prefers signed access where supported and uses public access otherwise. Explicit signed access fails if unsupported. Explicit public access on Daytona makes the entire sandbox public. Modal serves signed connect-token URLs for any port from 1 to 65535; explicit public access on Modal returns 422 preview_unsupported, and its links have no native expiry (expiresAt is null, valid for the Session lifetime). Boxd, Luxor, Vercel Sandbox, Fly.io Sprites and Archil serve public links only, so explicit signed access on them returns 422 preview_unsupported; Vercel Sandbox, Fly.io Sprites and Archil register the port on the running sandbox and return links with no native expiry (expiresAt is null). InstaBox rotates the port token on each signed request with rotateToken: true, invalidating previous signed links for that port. boat.dev does not offer Preview URLs at all, so any preview request on a boat.dev Session returns 422 preview_unsupported. Successful HTTP 200 preview responses send Cache-Control: no-store. Requires the owning API key and matching Provider headers for BYOK Sessions. Preview requests are limited to 20 per minute per API key.",
+        "Get an ephemeral HTTPS URL for a listening port on a ready Session. Auto prefers signed access where supported and uses public access otherwise. Explicit signed access fails if unsupported. Explicit public access on Daytona makes the entire sandbox public. Modal serves signed connect-token URLs for any port from 1 to 65535; explicit public access on Modal returns 422 preview_unsupported, and its links have no native expiry (expiresAt is null, valid for the Session lifetime). Smol Machines serves signed, expiring port links for up to 16 preview ports; explicit public access on it returns 422 preview_unsupported. Boxd, Luxor, Vercel Sandbox, Fly.io Sprites and Archil serve public links only, so explicit signed access on them returns 422 preview_unsupported; Vercel Sandbox, Fly.io Sprites and Archil register the port on the running sandbox and return links with no native expiry (expiresAt is null). InstaBox rotates the port token on each signed request with rotateToken: true, invalidating previous signed links for that port. boat.dev does not offer Preview URLs at all, so any preview request on a boat.dev Session returns 422 preview_unsupported. Successful HTTP 200 preview responses send Cache-Control: no-store. Requires the owning API key and matching Provider headers for BYOK Sessions. Preview requests are limited to 20 per minute per API key.",
       tag: "Sessions",
       byok: "sessions",
       pathParams: [sessionId],
@@ -1387,7 +1391,7 @@ export function buildOpenApi(): Json {
       in: "header",
       required: false,
       description:
-        "Retry safely: a repeated key returns the original resource. Reusing a key with a different size or image returns 409 idempotency_conflict.",
+        "Retry safely: a repeated key returns the original resource. Reusing a key with a different size, require, image or BYOK mode returns 409 idempotency_conflict.",
       schema: { type: "string" },
     },
   };
@@ -1397,7 +1401,7 @@ export function buildOpenApi(): Json {
       in: "header",
       required: false,
       description:
-        "Stateless BYOK credential for Sessions. Never stored. Runs and Races always use Kubik's shared keys.",
+        "Stateless BYOK credential for Runs, Sessions and their Plans. Never stored. Races always use Kubik's shared keys.",
       schema: { type: "string" },
     };
   }

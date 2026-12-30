@@ -97,6 +97,7 @@ Set shared Provider keys in the Convex deployment environment.
 | Fly.io Sprites | SPRITES_TOKEN | X-Kubik-Sprites-Key | No package. The adapter uses fetch on Node 20+, Bun or Convex. |
 | Archil | ARCHIL_API_KEY + ARCHIL_REGION | Use together: X-Kubik-Archil-Key + X-Kubik-Archil-Region | disk (^1.22.0), the npm package for Archil's SDK. Requires Node 22.19+. Use the region that issued the API key. |
 | boat.dev | None on hosted Kubik. Standalone clients can read BOAT_API_KEY. | X-Kubik-Boat-Key (required on hosted Kubik for Runs and Sessions) | No package. The adapter uses fetch on Node 20+, Bun or Convex. No Preview URLs, Custom Images or xlarge Sandbox Size. |
+| Smol Machines | SMOL_CLOUD_TOKEN | X-Kubik-Smolmachines-Key | No package. The adapter uses fetch on Node 20+, Bun or Convex. |
 | Docker | KUBIK_DOCKER_ENABLED | None | No package. Requires a running Docker Engine. |
 
 For trusted local commands, createKubikClient({ docker: true }) uses Docker Engine directly. Pin the Run to "docker" to avoid cloud failover. Containers share the host kernel and lack VM isolation.

@@ -269,6 +269,22 @@ describe("redactSensitiveText key prefixes", () => {
     );
   });
 
+  it("scrubs the whole body of a longer smk_ key and leaves short non-keys alone", () => {
+    const longKey = `smk_${"Az09_-".repeat(6)}abcd`;
+    expect(redactSensitiveText(`export SMOL_CLOUD_TOKEN=${longKey}`)).toBe(
+      "export SMOL_CLOUD_TOKEN=[REDACTED]",
+    );
+    expect(redactSensitiveText(`saw ${longKey} in a log line`)).toBe(
+      "saw [REDACTED] in a log line",
+    );
+    expect(redactSensitiveText(longKey)).toBe("[REDACTED]");
+    // A body below the key-length minimum is an ordinary identifier.
+    expect(redactSensitiveText("smk_test")).toBe("smk_test");
+    expect(redactSensitiveText(`smk_${"a".repeat(31)}`)).toBe(
+      `smk_${"a".repeat(31)}`,
+    );
+  });
+
   it("scrubs an Archil key only when key- starts its own token", () => {
     const key = "key-AbCd1234EfGh5678IjKl9012MnOp";
     expect(redactSensitiveText(`Authorization: Bearer ${key}`)).toBe(
@@ -488,6 +504,20 @@ describe("redactSensitiveText query parameters and preview hosts", () => {
     },
   ])("masks the token label of the preview host $raw", ({ raw, masked }) => {
     expect(redactSensitiveText(`https://${raw}/x`)).toBe(`https://${masked}/x`);
+  });
+
+  it("masks a Smol Machines port link whose token is not base64url", () => {
+    expect(
+      redactSensitiveText(
+        "https://p3000-Ab1_-~!*=+$,;()x.apps.smolmachines.com/app",
+      ),
+    ).toBe("https://[REDACTED]/app");
+  });
+
+  it("leaves hosts that only resemble a Smol Machines port link alone", () => {
+    const text =
+      "https://p123-token.apps.example.com/ and https://p3000-token.apps.smolmachines.community/";
+    expect(redactSensitiveText(text)).toBe(text);
   });
 
   it("leaves hostnames without a token label alone", () => {

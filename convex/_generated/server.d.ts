@@ -57,6 +57,7 @@ type Env = {
   readonly SENTRY_ENVIRONMENT: string | undefined;
   readonly SESSION_DAILY_BUDGET_CAP_USD: string | undefined;
   readonly SESSION_MAX_TTL_SECONDS: string | undefined;
+  readonly SMOL_CLOUD_TOKEN: string | undefined;
   readonly SPRITES_TOKEN: string | undefined;
   readonly VERCEL_PROJECT_ID: string | undefined;
   readonly VERCEL_TEAM_ID: string | undefined;

@@ -39,7 +39,7 @@ export function getSdkDocPage(base: string): DocPage {
           providerCredentialsTable,
           {
             kind: "paragraph",
-            text: "In Remote mode, BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits (see Security & self-hosting).",
+            text: "In Remote mode, BYOK covers Runs, Sessions and their Plans; Races use the deployment's shared keys and limits. Pass byok to kubik.run(). A BYOK Run uses only the Providers your keys unlock and needs wait: true, because Kubik never stores BYOK credentials (see Security & self-hosting).",
           },
           {
             kind: "actions",
@@ -68,7 +68,7 @@ export function getSdkDocPage(base: string): DocPage {
               [
                 "credentials",
                 "process.env",
-                "Standalone mode provider credentials (daytonaApiKey, blaxelApiKey, blaxelWorkspace, instaboxApiKey, boxdApiKey, boxdRegion, luxorApiKey, modalTokenId, modalTokenSecret, modalEnvironment, vercelToken, vercelTeamId, vercelProjectId, spritesToken, archilApiKey, archilRegion, boatApiKey)",
+                "Standalone mode provider credentials (daytonaApiKey, blaxelApiKey, blaxelWorkspace, instaboxApiKey, boxdApiKey, boxdRegion, luxorApiKey, modalTokenId, modalTokenSecret, modalEnvironment, vercelToken, vercelTeamId, vercelProjectId, spritesToken, archilApiKey, archilRegion, boatApiKey, smolmachinesApiKey)",
               ],
               [
                 "docker",
@@ -206,7 +206,7 @@ console.log(run.run.size, run.run.resources);`,
           },
           {
             kind: "paragraph",
-            text: "kubik.plan() returns a typed Plan instead of throwing: ok, a reason that matches the error code a create would return, placement, fallbacks, estimatedCostUsd, quickFallbackMs and a per-Provider walk. Set kind to run (default), race (with providers) or session (with image, ttlSeconds and optional byok). BYOK credentials are sent only for kind session.",
+            text: "kubik.plan() returns a typed Plan instead of throwing: ok, a reason that matches the error code a create would return, placement, fallbacks, estimatedCostUsd, quickFallbackMs and a per-Provider walk. Set kind to run (default), race (with providers) or session (with image and ttlSeconds). Runs and Sessions also take byok, which limits the Plan to the Providers it unlocks; Races never send it.",
           },
           {
             kind: "code",
@@ -389,6 +389,10 @@ console.log(session.info.envNames, session.info.secretNames);`,
               [
                 "boat.dev",
                 "Any Preview URL request returns 422 preview_unsupported.",
+              ],
+              [
+                "Smol Machines",
+                "Returns signed, expiring links for up to 16 ports per machine. Explicit public access returns 422 preview_unsupported.",
               ],
               [
                 "InstaBox",

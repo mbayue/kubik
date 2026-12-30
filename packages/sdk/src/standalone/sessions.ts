@@ -50,6 +50,7 @@ import {
   narrowPoolBySizeAndImage,
   normalizeRequire,
   parseCustomImageRef,
+  providerSupportsSessions,
   resolveProviderSizeEntry,
   sameImage,
   sameRequire,
@@ -1308,13 +1309,28 @@ export function createStandaloneSessionsNamespace(
         throwIfAborted(opts?.signal);
         const { sandbox } = requireReadySession(stored);
         const clamped = clampSessionTtl(ttlSeconds);
-        const hardCapAt =
-          stored.info.createdAt + HARD_SESSION_MAX_TTL_SECONDS * 1000;
-        const targetDeadline = Math.min(hardCapAt, Date.now() + clamped * 1000);
-        const effectiveSeconds = Math.max(
-          SESSION_MIN_TTL_SECONDS,
-          Math.round((targetDeadline - Date.now()) / 1000),
+        const now = Date.now();
+        const hardCapAt = Math.min(
+          stored.info.createdAt + HARD_SESSION_MAX_TTL_SECONDS * 1000,
+          stored.providerDeadlineAt ?? Infinity,
         );
+        const targetDeadline = Math.min(hardCapAt, now + clamped * 1000);
+        const remainingSeconds = (targetDeadline - now) / 1000;
+        const effectiveSeconds =
+          stored.providerDeadlineAt === undefined
+            ? Math.max(SESSION_MIN_TTL_SECONDS, Math.round(remainingSeconds))
+            : Math.floor(remainingSeconds);
+        if (effectiveSeconds <= 0) {
+          throw new KubikError(
+            409,
+            "conflict",
+            "Session has reached the maximum lifetime limit",
+          );
+        }
+        const ttlDeadlineAt =
+          stored.providerDeadlineAt === undefined
+            ? targetDeadline
+            : now + effectiveSeconds * 1000;
 
         let providerResult: { providerRenewed: boolean; note?: string };
         try {
@@ -1330,10 +1346,10 @@ export function createStandaloneSessionsNamespace(
         }
 
         stored.info.ttlSeconds = effectiveSeconds;
-        stored.info.ttlDeadlineAt = targetDeadline;
+        stored.info.ttlDeadlineAt = ttlDeadlineAt;
         for (const lease of stored.leases) {
           if (lease.status === "active") {
-            lease.expiresAt = targetDeadline;
+            lease.expiresAt = ttlDeadlineAt;
           }
         }
         scheduleReapTimer(stored);
@@ -1342,7 +1358,7 @@ export function createStandaloneSessionsNamespace(
         return {
           sessionId: stored.info._id,
           ttlSeconds: effectiveSeconds,
-          ttlDeadlineAt: targetDeadline,
+          ttlDeadlineAt,
           providerRenewed: providerResult.providerRenewed,
           ...(providerResult.note ? { note: providerResult.note } : {}),
         };
@@ -1474,11 +1490,31 @@ export function createStandaloneSessionsNamespace(
         );
       }
 
-      const routingSnapshots = hasSessionByok
-        ? state
-            .routingSnapshots(sessionCreds)
-            .filter((p) => unlockedSet.has(p.providerId))
-        : state.routingSnapshots();
+      if (
+        opts.provider &&
+        !providerSupportsSessions({ providerId: opts.provider })
+      ) {
+        const target = state
+          .routingSnapshots()
+          .find((p) => p.providerId === opts.provider);
+        throw new KubikError(
+          422,
+          "no_provider",
+          `Provider "${target?.name ?? opts.provider}" does not support Sessions`,
+          false,
+        );
+      }
+
+      const routingSnapshots = state
+        .routingSnapshots(hasSessionByok ? sessionCreds : undefined)
+        .filter(
+          (p) =>
+            providerSupportsSessions(p) &&
+            (!hasSessionByok || unlockedSet.has(p.providerId)),
+        );
+      const detailsPool = state
+        .routingSnapshots()
+        .filter(providerSupportsSessions);
 
       // Size, image and capability filters combine: each check runs over the
       // Providers the earlier filters left, so the error names the filter that
@@ -1498,7 +1534,7 @@ export function createStandaloneSessionsNamespace(
         image: opts.image,
         byokProviders: unlocked,
         pinned: opts.provider ?? null,
-        detailsPool: state.routingSnapshots(),
+        detailsPool,
       });
       if (imageUnsupported) {
         throw imageUnsupportedError(imageUnsupported);
@@ -1512,7 +1548,7 @@ export function createStandaloneSessionsNamespace(
         require,
         byokProviders: unlocked,
         pinned: opts.provider ?? null,
-        detailsPool: state.routingSnapshots(),
+        detailsPool,
       });
       if (capabilitiesUnsupported) {
         throw capabilitiesUnsupportedError(capabilitiesUnsupported);
@@ -1732,6 +1768,14 @@ export function createStandaloneSessionsNamespace(
 
             const readyAt = Date.now();
             const bootMs = Math.max(1, readyAt - bootStartedAt);
+            if (providerId === "smolmachines") {
+              stored.providerDeadlineAt =
+                bootStartedAt + HARD_SESSION_MAX_TTL_SECONDS * 1000;
+            }
+            const expiresAt = Math.min(
+              readyAt + ttlSeconds * 1000,
+              stored.providerDeadlineAt ?? Infinity,
+            );
             const lease: SandboxLeaseInfo = {
               _id: `${sessionId}_lease_${attemptNumber}`,
               _creationTime: readyAt,
@@ -1741,7 +1785,7 @@ export function createStandaloneSessionsNamespace(
               sandboxRef: sandbox.nativeId,
               status: "active",
               createdAt: readyAt,
-              expiresAt: readyAt + ttlSeconds * 1000,
+              expiresAt,
               reapedAt: null,
             };
 
@@ -1752,7 +1796,7 @@ export function createStandaloneSessionsNamespace(
             stored.info.sandboxRef = sandbox.nativeId;
             stored.info.bootMs = bootMs;
             stored.info.readyAt = readyAt;
-            stored.info.ttlDeadlineAt = readyAt + ttlSeconds * 1000;
+            stored.info.ttlDeadlineAt = expiresAt;
 
             state.adjustLeases(providerId, 1);
             state.recordSuccess(providerId, bootMs, 0, {

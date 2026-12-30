@@ -6,6 +6,7 @@ import {
   buildBoundedLogSlicePollCommand,
   buildDetachedLogCleanupCommand,
   buildDetachedPidKillCommand,
+  buildDetachedProcessGroupKillCommand,
   buildFileBackedDetachedPollScript,
   buildFileBackedDetachedStartScript,
   buildProcessGroupKillCommand,
@@ -89,6 +90,25 @@ describe("dash-safe process-group kill commands", () => {
     expect(parseDetachedRemotePid(":4242")).toBeNull();
     expect(parseDetachedRemotePid("cmd:0")).toBeNull();
   });
+});
+
+it("sends TERM, waits one second and escalates only inside the group liveness guard", () => {
+  const script = buildDetachedProcessGroupKillCommand({
+    pid: "/tmp/job.pid",
+    cancelled: "/tmp/job.cancelled",
+    verifiedGroup: "/tmp/job.pgid",
+  });
+  expect(script).toContain(
+    [
+      'kill -TERM -- -"$p" 2>/dev/null || true',
+      "sleep 1",
+      'if kill -0 -- -"$p" 2>/dev/null; then',
+      '  kill -KILL -- -"$p" 2>/dev/null || true',
+      "else",
+    ].join("\n"),
+  );
+  expect(script.match(/kill -KILL/g)).toHaveLength(1);
+  expect(script).toContain("stat=$(cat /proc/$p/stat 2>/dev/null) || exit 0");
 });
 
 describe("bounded detached log slices (token log dirs)", () => {

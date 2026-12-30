@@ -79,6 +79,7 @@ export function collectStandaloneSecrets(
     credentials?.spritesToken,
     credentials?.archilApiKey,
     credentials?.boatApiKey,
+    credentials?.smolmachinesApiKey,
     env.DAYTONA_API_KEY,
     env.BL_API_KEY,
     env.BL_WORKSPACE,
@@ -93,6 +94,7 @@ export function collectStandaloneSecrets(
     env.SPRITES_TOKEN,
     env.ARCHIL_API_KEY,
     env.BOAT_API_KEY,
+    env.SMOL_CLOUD_TOKEN,
   ]
     .map((entry) => entry?.trim() ?? "")
     .filter((entry) => entry.length >= 4);
@@ -227,6 +229,7 @@ export interface StoredSession {
   nextCommandNumber: number;
   byok?: ProviderCredentials;
   sandbox: SessionSandboxHandle | null;
+  providerDeadlineAt?: number;
   reapTimer: ReturnType<typeof setTimeout> | null;
   inFlightClose: Promise<SessionCloseResult> | null;
   /** SHA-256 of the canonical session env/secrets payload, for idempotency replays. */

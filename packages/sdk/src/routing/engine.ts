@@ -27,6 +27,7 @@ export const DEFAULT_ROUTING_CHAIN: ProviderId[] = [
   "sprites",
   "archil",
   "boat",
+  "smolmachines",
   "docker",
 ];
 export const DEFAULT_QUICK_FALLBACK_MS = 2000;
@@ -513,6 +514,14 @@ export function resolveProviderImageKind(
   );
 }
 
+export function providerSupportsSessions({
+  providerId,
+}: {
+  providerId: ProviderId;
+}): boolean {
+  return PROVIDER_CATALOG_BY_ID.get(providerId)?.supportsSessions !== false;
+}
+
 export function isProviderImageSupported(
   provider: Pick<RoutingProviderSnapshot, "providerId" | "imageKind">,
   image?: string,
@@ -520,7 +529,10 @@ export function isProviderImageSupported(
   if (!image) {
     return true;
   }
-  return resolveProviderImageKind(provider) === "oci";
+  return (
+    providerSupportsSessions(provider) &&
+    resolveProviderImageKind(provider) === "oci"
+  );
 }
 
 export interface ImageUnsupportedCheck {
@@ -638,6 +650,7 @@ export function resolveProviderCapabilities(
     [];
   const resolved = [...base];
   if (
+    providerSupportsSessions(provider) &&
     resolveProviderImageKind(provider) === "oci" &&
     !resolved.includes("custom-image")
   ) {
@@ -1069,6 +1082,7 @@ export type PlanReason =
 
 export type PlanSkipReason =
   | "unconfigured"
+  | "sessions_unsupported"
   | "budget_exceeded"
   | "not_pinned"
   | "not_in_race"
@@ -1118,8 +1132,8 @@ export interface PlanInput extends RoutingInput {
   maxTtlSeconds?: number;
   /**
    * Route only to the Providers in `byokProviders`; every other Provider is
-   * skipped as `byok_required`. Mirrors Sessions created with BYOK headers or
-   * a `sessions:demo` key.
+   * skipped as `byok_required`. Mirrors Runs and Sessions created with BYOK
+   * headers, and Sessions created with a `sessions:demo` key.
    */
   byokOnly?: boolean;
 }
@@ -1179,6 +1193,9 @@ function walkProvider(
   }
   if (input.byokOnly && !byokSet.has(provider.providerId)) {
     return skipped("byok_required");
+  }
+  if (input.kind === "session" && !providerSupportsSessions(provider)) {
+    return skipped("sessions_unsupported");
   }
   if (!isProviderConfigured(provider, byokSet)) {
     return skipped("unconfigured");
@@ -1242,9 +1259,11 @@ export function computePlan(rawInput: PlanInput): PlanResult {
   const byokOnly = Boolean(input.byokOnly);
   const budgetExhaustedForReal = Boolean(input.budgetExhaustedForReal);
   // The Providers a real submit would route over; the walk still lists every Provider.
-  const pool = byokOnly
-    ? input.providers.filter((provider) => byokSet.has(provider.providerId))
-    : input.providers;
+  const pool = input.providers.filter(
+    (provider) =>
+      (input.kind !== "session" || providerSupportsSessions(provider)) &&
+      (!byokOnly || byokSet.has(provider.providerId)),
+  );
   const strategy: PlanResult["strategy"] = isRace
     ? "race"
     : input.pinnedProvider
@@ -1328,10 +1347,17 @@ export function computePlan(rawInput: PlanInput): PlanResult {
 
   function failFromSkip(entry: PlanWalkEntry): PlanResult {
     switch (entry.reason) {
+      case "sessions_unsupported":
+        return fail(
+          "no_provider",
+          `Provider "${entry.providerName}" does not support Sessions`,
+        );
       case "byok_required":
         return fail(
           "byok_required",
-          `Provider "${entry.providerName}" needs BYOK credentials for this request. Send its X-Kubik-<Provider>-Key headers or use an API key with the sessions scope.`,
+          input.kind === "session"
+            ? `Provider "${entry.providerName}" needs BYOK credentials for this request. Send its X-Kubik-<Provider>-Key headers or use an API key with the sessions scope.`
+            : `Provider "${entry.providerName}" needs BYOK credentials for this request. Send its X-Kubik-<Provider>-Key headers, or send no BYOK headers to use shared keys.`,
         );
       case "size_unsupported":
         return fail(

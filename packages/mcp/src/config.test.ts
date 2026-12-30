@@ -455,6 +455,32 @@ describe("kubik-mcp config & redaction", () => {
     expect(remote.knownSecrets).toContain("remote-boat-key");
   });
 
+  it("accepts Smol Machines Standalone and explicit Remote BYOK credentials", () => {
+    const smolEnv = { SMOL_CLOUD_TOKEN: "standalone-smol-token" };
+    const standalone = resolveMcpConfig({
+      ...smolEnv,
+      KUBIK_ROUTING_CHAIN: "smolmachines,daytona",
+    });
+    expect(standalone.mode).toBe("standalone");
+    expect(standalone.providerEnv).toEqual(smolEnv);
+    expect(standalone.standalonePolicy?.chain).toEqual([
+      "smolmachines",
+      "daytona",
+    ]);
+    expect(standalone.knownSecrets).toEqual(["standalone-smol-token"]);
+
+    const remoteEnv = { ...smolEnv, KUBIK_API_KEY: "kbk_remote_smol" };
+    expect(resolveMcpConfig(remoteEnv).remoteByok).toBeUndefined();
+    const remote = resolveMcpConfig({
+      ...remoteEnv,
+      KUBIK_BYOK_SMOLMACHINES_API_KEY: "remote-smol-key",
+    });
+    expect(remote.remoteByok).toEqual({
+      smolmachinesApiKey: "remote-smol-key",
+    });
+    expect(remote.knownSecrets).toContain("remote-smol-key");
+  });
+
   it("parses archil in KUBIK_ROUTING_CHAIN and resolves Archil Standalone and Remote BYOK config", () => {
     const archilChain = resolveMcpConfig({
       KUBIK_MODE: "standalone",

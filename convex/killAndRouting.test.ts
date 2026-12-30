@@ -63,6 +63,9 @@ function createControllableAdapter(providerId: ProviderId): {
             resolvePendingExec = resolve;
           });
         },
+        async closeWithUsage() {
+          return { costUsd: 0.0123, exact: true, currency: "USD" };
+        },
         async kill() {
           handleKillCalls.push(ref);
         },
@@ -152,12 +155,19 @@ describe("Ticket 02: Kill Switch and TTL Reaper", () => {
     expect(afterKill?.attempts[0].status).toBe("killed");
     expect(afterKill?.leases[0].status).toBe("killed");
 
-    // Unblock the in-flight exec and advance all timers (including delayed reaper)
-    controllable.resolveExec();
+    // Let the executor observe cancellation while the Provider exec remains pending.
+    await vi.advanceTimersByTimeAsync(600);
     await t.finishAllScheduledFunctions(vi.runAllTimers);
+    controllable.resolveExec();
 
     const finalDetail = await t.query(api.runs.getRunDetail, { runId });
     expect(finalDetail?.run.status).toBe("killed");
+    expect(finalDetail?.attempts[0].costUsd).toBe(0.0123);
+    expect(finalDetail?.run.costUsd).toBe(0.0123);
+    expect(await t.query(api.guardrails.getBudgetStatus, {})).toMatchObject({
+      spentUsd: 0.0123,
+      realRunsCount: 1,
+    });
     expect(finalDetail?.leases[0].status).toBe("killed");
     expect(controllable.killByRefCalls).toEqual([sandboxRef]);
 
@@ -983,7 +993,7 @@ describe("Ticket 03: Routing Policy, Failover, Cooldown, and Route Preview", () 
     expect(policy.chain).toEqual(
       DEFAULT_ROUTING_CHAIN.filter((id) => realIds.has(id)),
     );
-    expect(policy.chain.length).toBe(realIds.size);
+    expect(policy.chain).toContain("smolmachines");
     expect(new Set(policy.chain).size).toBe(policy.chain.length);
     const preview = await t.query(api.routing.getRoutePreview, { ownerSecret });
     expect(preview.providerId).toBe("boxd");

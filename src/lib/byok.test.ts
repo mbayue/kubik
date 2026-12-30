@@ -105,6 +105,17 @@ describe("Sprites BYOK", () => {
   });
 });
 
+describe("Smol Machines BYOK", () => {
+  it("stores the trimmed key and unlocks Smol Machines with it alone", () => {
+    const creds = { smolmachinesApiKey: " smk_test_key " };
+    expect(writeSessionByok(creds)).toEqual({
+      smolmachinesApiKey: "smk_test_key",
+    });
+    expect(getActiveByokProviders(creds)).toEqual(["smolmachines"]);
+    expect(getActiveByokProviders({ smolmachinesApiKey: "  " })).toEqual([]);
+  });
+});
+
 describe("Archil BYOK", () => {
   it("stores the trimmed pair and unlocks Archil with both fields", () => {
     const creds = {

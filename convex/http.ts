@@ -1,5 +1,7 @@
 import {
   BYOK_CORS_ALLOW_HEADERS,
+  BYOK_RUN_REQUIRES_WAIT_MESSAGE,
+  collectByokSecretValues,
   extractByokHeaders as readByokHeaders,
 } from "@kubik-dev/sdk/byok";
 import { httpRouter } from "convex/server";
@@ -422,6 +424,46 @@ function extractByokHeaders(request: Request): ExtractedByok {
   };
 }
 
+/** 400 for BYOK headers that complete no Provider, which must never fall back to shared keys. */
+function incompleteByokResponse(): Response {
+  return errorResponse(
+    400,
+    "bad_request",
+    "Stateless BYOK headers were supplied but incomplete (e.g., Blaxel requires both X-Kubik-Blaxel-Key and X-Kubik-Blaxel-Workspace).",
+    false,
+  );
+}
+
+/** Caller-supplied BYOK values to scrub from any error response of the same request. */
+function byokSecretValues(byok: ExtractedByok): string[] {
+  return collectByokSecretValues(byok.credentials, {
+    includeIdentifiers: true,
+  });
+}
+
+/** Polls a Run until it is terminal or the synchronous wait budget runs out. */
+async function waitForTerminalRun(
+  ctx: ActionCtx,
+  runId: Id<"runs">,
+): Promise<boolean> {
+  const startedAt = Date.now();
+  const deadline = startedAt + MAX_SYNC_WAIT_MS;
+  while (Date.now() < deadline) {
+    const currentRun = await ctx.runQuery(internal.runs.internalGetRun, {
+      runId,
+    });
+    if (currentRun && isTerminalStatus(currentRun.status)) return true;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    const delayMs = Math.min(
+      remaining,
+      nextSyncPollDelayMs(Date.now() - startedAt),
+    );
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+  }
+  return false;
+}
+
 function hasScope(auth: AuthenticatedKey, scope: ApiKeyScope): boolean {
   return auth.scopes.includes(scope);
 }
@@ -611,16 +653,16 @@ async function parseSessionEnvRequest(
 }
 
 /**
- * Strips `ownerId`, `apiKeyId`, and the internal `envHash` (ADR-0012) from a
- * doc before it leaves the HTTP boundary. `envNames` and `secretNames` stay.
+ * Strips ownership and internal metadata from documents at the HTTP boundary.
  */
 function sanitizeHttpDoc<T extends Record<string, unknown>>(
   doc: T,
-): Omit<T, "ownerId" | "apiKeyId" | "envHash"> {
+): Omit<T, "ownerId" | "apiKeyId" | "envHash" | "providerDeadlineAt"> {
   const {
     ownerId: _ownerId,
     apiKeyId: _apiKeyId,
     envHash: _envHash,
+    providerDeadlineAt: _providerDeadlineAt,
     ...rest
   } = doc;
   return rest;
@@ -818,6 +860,8 @@ http.route({
   path: "/v1/plan",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
+    // Caller BYOK values, used to scrub any error response body.
+    let requestSecretValues: string[] = [];
     try {
       const auth = await authenticateBearerKey(ctx, request);
       if (!auth.ok) return auth.response;
@@ -957,22 +1001,21 @@ http.route({
         );
       }
 
-      // BYOK headers and the key scope shape routing only for Sessions, matching POST /v1/sessions.
+      // BYOK headers shape routing for Runs and Sessions, matching POST /v1/runs and
+      // POST /v1/sessions. Races always use shared keys.
       const byok = extractByokHeaders(request);
+      requestSecretValues = byokSecretValues(byok);
       let byokProviders: ProviderId[] | undefined;
       let byokOnly = false;
-      if (kind === "session") {
+      if (kind !== "race") {
         if (byok.hasAnyHeader && byok.byokProviders.length === 0) {
-          return errorResponse(
-            400,
-            "bad_request",
-            "Stateless BYOK headers were supplied but incomplete (e.g., Blaxel requires both X-Kubik-Blaxel-Key and X-Kubik-Blaxel-Workspace).",
-            false,
-          );
+          return incompleteByokResponse();
         }
         const useByok = byok.byokProviders.length > 0;
-        // A BYOK request, or a sessions:demo key without BYOK, routes only to BYOK Providers.
-        byokOnly = useByok || !hasScope(auth, "sessions");
+        // A BYOK request, or a sessions:demo key planning a Session without BYOK,
+        // routes only to BYOK Providers.
+        byokOnly =
+          useByok || (kind === "session" && !hasScope(auth, "sessions"));
         byokProviders = useByok ? byok.byokProviders : [];
       }
 
@@ -994,7 +1037,7 @@ http.route({
       });
       return jsonResponse(result, 200);
     } catch (err) {
-      return mapConvexErrorToResponse(err);
+      return mapConvexErrorToResponse(err, requestSecretValues);
     }
   }),
 });
@@ -1003,10 +1046,13 @@ http.route({
   path: "/v1/runs",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
+    // Caller BYOK values, used to scrub any error response body.
+    let requestSecretValues: string[] = [];
     try {
       const auth = await authenticateBearerKey(ctx, request);
       if (!auth.ok) return auth.response;
-      extractByokHeaders(request); // rejects partial BYOK sets
+      const byok = extractByokHeaders(request); // rejects partial BYOK sets
+      requestSecretValues = byokSecretValues(byok);
       if (!hasScope(auth, "runs")) {
         return errorResponse(
           403,
@@ -1090,6 +1136,19 @@ http.route({
         request.headers.get("idempotency-key")?.trim() || undefined;
       const wait = body.wait !== false;
 
+      if (byok.hasAnyHeader && byok.byokProviders.length === 0) {
+        return incompleteByokResponse();
+      }
+      const useByok = byok.byokProviders.length > 0;
+      if (useByok && !wait) {
+        return errorResponse(
+          400,
+          "bad_request",
+          BYOK_RUN_REQUIRES_WAIT_MESSAGE,
+          false,
+        );
+      }
+
       const created = await ctx.runMutation(
         internal.runs.internalSubmitSdkRun,
         {
@@ -1104,6 +1163,9 @@ http.route({
           size: sizeRes.value,
           ...(requireRes.value ? { require: requireRes.value } : {}),
           timeoutSeconds,
+          ...(useByok
+            ? { isByok: true, byokProviders: byok.byokProviders }
+            : {}),
         },
       );
 
@@ -1111,39 +1173,43 @@ http.route({
         return jsonResponse(created, 202);
       }
 
-      const startedAt = Date.now();
-      const deadline = startedAt + MAX_SYNC_WAIT_MS;
-      while (Date.now() < deadline) {
-        const currentRun = await ctx.runQuery(internal.runs.internalGetRun, {
+      let finished: boolean;
+      if (created.byokPlan) {
+        // ADR-0003: credentials travel only as in-memory action arguments.
+        await ctx.runAction(internal.runner.executeRun, {
           runId: created.runId,
+          candidateProviders: created.byokPlan.candidateProviders,
+          quickFallbackMs: created.byokPlan.quickFallbackMs,
+          credentials: byok.credentials,
         });
-        if (currentRun && isTerminalStatus(currentRun.status)) {
-          const detail = await ctx.runQuery(
-            internal.runs.internalGetRunDetailWithCursor,
-            { runId: String(created.runId) },
-          );
-          if (detail) {
-            return jsonResponse(
-              {
-                ...sanitizeHttpRunDetail(detail),
-                deduplicated: created.deduplicated,
-              },
-              200,
-            );
-          }
-        }
-        const remaining = deadline - Date.now();
-        if (remaining <= 0) break;
-        const delayMs = Math.min(
-          remaining,
-          nextSyncPollDelayMs(Date.now() - startedAt),
-        );
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        finished = true;
+      } else {
+        // A shared-key Run, or a retried BYOK Run its first request is executing.
+        finished = await waitForTerminalRun(ctx, created.runId);
       }
 
+      // BYOK always answers with the Run detail, even if a retry is still waiting.
+      const detail =
+        finished || useByok
+          ? await ctx.runQuery(internal.runs.internalGetRunDetailWithCursor, {
+              runId: String(created.runId),
+            })
+          : null;
+      if (detail) {
+        return jsonResponse(
+          {
+            ...sanitizeHttpRunDetail(detail),
+            deduplicated: created.deduplicated,
+          },
+          200,
+        );
+      }
+      if (useByok) {
+        return errorResponse(404, "not_found", "Run not found", false);
+      }
       return jsonResponse(created, 202);
     } catch (err) {
-      return mapConvexErrorToResponse(err);
+      return mapConvexErrorToResponse(err, requestSecretValues);
     }
   }),
 });
@@ -1504,13 +1570,9 @@ http.route({
       requestSecretValues = Object.values(envRes.value.secrets ?? {});
 
       const byok = extractByokHeaders(request);
+      requestSecretValues.push(...byokSecretValues(byok));
       if (byok.hasAnyHeader && byok.byokProviders.length === 0) {
-        return errorResponse(
-          400,
-          "bad_request",
-          "Stateless BYOK headers were supplied but incomplete (e.g., Blaxel requires both X-Kubik-Blaxel-Key and X-Kubik-Blaxel-Workspace).",
-          false,
-        );
+        return incompleteByokResponse();
       }
 
       const idempotencyKey =

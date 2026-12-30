@@ -7,6 +7,7 @@ import {
   type RoutePreviewOptions,
   type RunOptions,
 } from "@kubik-dev/sdk";
+import { createRemoteKubikClient } from "@kubik-dev/sdk/remote";
 import { describe, expect, it } from "vitest";
 import { CHARACTER_LIMIT } from "./constants.js";
 import {
@@ -263,6 +264,12 @@ describe("kubik-mcp server (tools, runs, races)", () => {
               verdict: "skipped",
               reason: "capabilities_unsupported",
             },
+            {
+              providerId: "smolmachines",
+              providerName: "Smol Machines",
+              verdict: "skipped",
+              reason: "sessions_unsupported",
+            },
           ],
         };
       },
@@ -337,6 +344,9 @@ describe("kubik-mcp server (tools, runs, races)", () => {
       const planText = (planMd.content[0] as { text: string }).text;
       expect(planText).toContain("not placeable");
       expect(planText).toContain("skipped (capabilities_unsupported)");
+      expect(planText).toContain(
+        "sessions_unsupported): Provider does not support Sessions",
+      );
       expect(seenPlans[1].kind).toBe("run");
       expect("require" in seenPlans[1]).toBe(false);
 
@@ -375,6 +385,110 @@ describe("kubik-mcp server (tools, runs, races)", () => {
       await close();
     }
   });
+
+  it("sends Remote BYOK credentials on Runs and Run or Session plans, never on Races", async () => {
+    const remoteByok = { smolmachinesApiKey: "smol-caller-key" };
+    const seenRuns: RunOptions[] = [];
+    const seenPlans: PlanOptions[] = [];
+    const seenRaces: RaceOptions[] = [];
+    const mock = makeMockKubikClient({
+      run: async (opts) => {
+        seenRuns.push(opts);
+        return makeRunDetail();
+      },
+      plan: async (opts) => {
+        seenPlans.push(opts ?? {});
+        return {
+          ok: true,
+          reason: "ok",
+          message: "ok",
+          kind: opts?.kind ?? "run",
+          strategy: "fastest",
+          placement: null,
+          fallbacks: [],
+          estimatedCostUsd: 0,
+          quickFallbackMs: null,
+          walk: [],
+        };
+      },
+      race: async (opts) => {
+        seenRaces.push(opts);
+        return { raceId: "race_1", runIds: [], deduplicated: false };
+      },
+    });
+    const { client, close } = await connectTestClient({
+      client: mock,
+      mode: "remote",
+      remoteByok,
+    });
+    try {
+      const run = await client.callTool({
+        name: "kubik_create_run",
+        arguments: { command: "echo 1" },
+      });
+      expect(run.isError).not.toBe(true);
+      expect(seenRuns[0]).toMatchObject({ byok: remoteByok, wait: true });
+
+      for (const kind of ["run", "session", "race"]) {
+        await client.callTool({
+          name: "kubik_plan",
+          arguments: {
+            kind,
+            ...(kind === "race" ? { providers: ["daytona", "boxd"] } : {}),
+          },
+        });
+      }
+      expect(seenPlans.map((plan) => plan.byok)).toEqual([
+        remoteByok,
+        remoteByok,
+        undefined,
+      ]);
+
+      await client.callTool({
+        name: "kubik_create_race",
+        arguments: {
+          command: "echo 1",
+          providers: ["daytona", "boxd"],
+          wait: false,
+        },
+      });
+      expect(seenRaces).toHaveLength(1);
+      expect("byok" in seenRaces[0]).toBe(false);
+    } finally {
+      await close();
+    }
+  });
+
+  it("surfaces a clear error for wait=false with BYOK instead of using shared keys", async () => {
+    let requests = 0;
+    const { client, close } = await connectTestClient({
+      client: createRemoteKubikClient({
+        baseUrl: "https://kubik.example",
+        apiKey: "kbk_test",
+        fetch: async () => {
+          requests += 1;
+          return new Response("{}");
+        },
+      }),
+      mode: "remote",
+      remoteByok: { smolmachinesApiKey: "smol-caller-key" },
+    });
+    try {
+      const result = await client.callTool({
+        name: "kubik_create_run",
+        arguments: { command: "echo 1", wait: false },
+      });
+      expect(result.isError).toBe(true);
+      const text = (result.content[0] as { text: string }).text;
+      expect(text).toContain("400 bad_request");
+      expect(text).toContain("wait: true");
+      expect(text).not.toContain("smol-caller-key");
+      expect(requests).toBe(0);
+    } finally {
+      await close();
+    }
+  });
+
   it("executes Runs (awaited with progress, wait=false, get, kill, log truncation) and Races", async () => {
     let racePolls = 0;
     const seenRuns: RunOptions[] = [];

@@ -204,7 +204,7 @@ Examples:
           ...(args.expected_seconds !== undefined
             ? { expectedSeconds: args.expected_seconds }
             : {}),
-          ...(args.kind === "session" && deps.remoteByok
+          ...(args.kind !== "race" && deps.remoteByok
             ? { byok: deps.remoteByok }
             : {}),
           signal: ctx.mcpReq.signal,

@@ -1,5 +1,8 @@
 import type { McpServer } from "@modelcontextprotocol/server";
-import type { KubikClient } from "@kubik-dev/sdk/remote";
+import type {
+  KubikClient,
+  SessionByokCredentials,
+} from "@kubik-dev/sdk/remote";
 import * as z from "zod/v4";
 import { DOCKER_NOTICE } from "../constants.js";
 import {
@@ -24,6 +27,8 @@ import {
 /** Dependencies required to register ephemeral Run tools. */
 export interface RunToolDeps {
   client: KubikClient;
+  /** Caller BYOK credentials; when set, Runs use only the Providers they unlock. */
+  remoteByok?: SessionByokCredentials;
   knownSecrets?: readonly string[];
 }
 
@@ -34,6 +39,8 @@ export function registerRunTools(server: McpServer, deps: RunToolDeps): void {
     {
       title: "Run Command in Ephemeral Sandbox",
       description: `Execute a single command in an ephemeral Run using the active Routing Policy or a pinned Provider. Each Attempt boots a fresh sandbox and tears down its Sandbox Lease upon completion. ${DOCKER_NOTICE}
+
+With Remote BYOK credentials, the Run uses only the Providers they unlock and needs wait=true, because Kubik never stores BYOK credentials.
 
 For multi-step stateful workspaces, persistent files under /tmp/..., or 1h+ background processes, use kubik_create_session instead.
 
@@ -74,7 +81,7 @@ Examples:
           .boolean()
           .default(true)
           .describe(
-            "Wait for Run completion and return Attempts, cost, and logs (default true); set false to return immediately with runId",
+            "Wait for Run completion and return Attempts, cost, and logs (default true); set false to return immediately with runId (not available with BYOK credentials)",
           ),
         wait_timeout_ms: z
           .number()
@@ -113,6 +120,8 @@ Examples:
           ...(args.idempotency_key !== undefined
             ? { idempotencyKey: args.idempotency_key }
             : {}),
+          // The SDK rejects wait=false with BYOK, so a Run never falls back to shared keys.
+          ...(deps.remoteByok ? { byok: deps.remoteByok } : {}),
           signal: ctx.mcpReq.signal,
         };
 

@@ -6,9 +6,11 @@ describe("providerFlags", () => {
   it("gives every catalog Provider its own flag", () => {
     const ids = [...PROVIDER_CATALOG_BY_ID.keys()];
     expect(Object.keys(PROVIDER_FLAGS).sort()).toEqual([...ids].sort());
-    const designs = Object.values(PROVIDER_FLAGS).map((flag) =>
-      JSON.stringify(flag),
-    );
+    const designs = ids.map((id) => {
+      const flag = getProviderFlag(id);
+      expect(flag.ink || flag.red, id).toBeTruthy();
+      return JSON.stringify(flag);
+    });
     expect(new Set(designs).size).toBe(designs.length);
   });
 

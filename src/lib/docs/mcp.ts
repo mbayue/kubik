@@ -54,7 +54,7 @@ curl -sS -X POST https://mcp.kubik.my.id \\
           },
           {
             kind: "paragraph",
-            text: "Self-serve API keys with sessions:demo scope can send these headers to provision real-provider Sessions without storing credentials on the server. In Remote mode, BYOK covers Sessions only. Cloud Runs and Races use the deployment's shared keys and limits (see Security & self-hosting).",
+            text: "Self-serve API keys with sessions:demo scope can send these headers to provision real-provider Sessions. In Remote mode, BYOK covers Runs, Sessions and their Plans. A BYOK Run uses only the Providers your keys unlock and requires wait=true because Kubik never stores the credentials. Races use the deployment's shared keys and limits.",
           },
           remoteByokHeadersTable,
           {
@@ -302,7 +302,7 @@ npx cf deploy
               ],
               [
                 "KUBIK_ROUTING_CHAIN",
-                "daytona,blaxel,instabox,boxd,luxor,modal,vercel,sprites,archil,boat,docker",
+                "daytona,blaxel,instabox,boxd,luxor,modal,vercel,sprites,archil,boat,smolmachines,docker",
                 "Comma-separated Standalone Provider failover order",
               ],
               [
@@ -323,7 +323,7 @@ npx cf deploy
               [
                 "KUBIK_BYOK_*",
                 "Unset",
-                "Explicit Remote BYOK secrets (KUBIK_BYOK_DAYTONA_API_KEY, KUBIK_BYOK_BL_API_KEY, KUBIK_BYOK_BL_WORKSPACE, KUBIK_BYOK_INSTABOX_API_KEY, KUBIK_BYOK_BOXD_API_KEY, KUBIK_BYOK_BOXD_REGION, KUBIK_BYOK_LUXOR_API_KEY, KUBIK_BYOK_MODAL_TOKEN_ID, KUBIK_BYOK_MODAL_TOKEN_SECRET, KUBIK_BYOK_MODAL_ENVIRONMENT, KUBIK_BYOK_VERCEL_TOKEN, KUBIK_BYOK_VERCEL_TEAM_ID, KUBIK_BYOK_VERCEL_PROJECT_ID, KUBIK_BYOK_SPRITES_KEY, KUBIK_BYOK_ARCHIL_KEY, KUBIK_BYOK_ARCHIL_REGION, KUBIK_BYOK_BOAT_API_KEY)",
+                "Explicit Remote BYOK secrets (KUBIK_BYOK_DAYTONA_API_KEY, KUBIK_BYOK_BL_API_KEY, KUBIK_BYOK_BL_WORKSPACE, KUBIK_BYOK_INSTABOX_API_KEY, KUBIK_BYOK_BOXD_API_KEY, KUBIK_BYOK_BOXD_REGION, KUBIK_BYOK_LUXOR_API_KEY, KUBIK_BYOK_MODAL_TOKEN_ID, KUBIK_BYOK_MODAL_TOKEN_SECRET, KUBIK_BYOK_MODAL_ENVIRONMENT, KUBIK_BYOK_VERCEL_TOKEN, KUBIK_BYOK_VERCEL_TEAM_ID, KUBIK_BYOK_VERCEL_PROJECT_ID, KUBIK_BYOK_SPRITES_KEY, KUBIK_BYOK_ARCHIL_KEY, KUBIK_BYOK_ARCHIL_REGION, KUBIK_BYOK_BOAT_API_KEY, KUBIK_BYOK_SMOLMACHINES_API_KEY)",
               ],
               [
                 "KUBIK_REMOTE_BYOK",
@@ -387,7 +387,7 @@ npx cf deploy
               },
               {
                 label: "Preview URLs",
-                text: "kubik_get_session_preview takes sessionId, port (1 to 65535), optional access and optional ttlSeconds. Auto prefers signed links and uses public links on Luxor, Boxd, Vercel Sandbox, Fly.io Sprites and Archil. Explicit signed access on those Providers returns 422 preview_unsupported. Modal serves signed connect tokens for any port; explicit public access on Modal returns 422 preview_unsupported, and its links have no native expiry (they last for the Session lifetime). Vercel Sandbox registers ports dynamically via sandbox.update({ ports }) and returns public *.vercel.run links (expiresAt: null). Fly.io Sprites registers the port as a public service on the running Sprite and returns public *.sprites.app links (expiresAt: null). Archil exposes the port on the running sandbox and returns a public *.archil.app link (expiresAt: null). boat.dev does not offer Preview URLs, so any preview request on a boat.dev Session returns 422 preview_unsupported. The tool returns the HTTPS URL, access mode and expiry (or Session lifetime). Treat signed URLs as credentials. InstaBox signed links need cookies across the redirect. Boxd proxy DNS can take about 18 seconds to resolve.",
+                text: "kubik_get_session_preview takes sessionId, port (1 to 65535), optional access and optional ttlSeconds. Auto prefers signed links and uses public links on Luxor, Boxd, Vercel Sandbox, Fly.io Sprites and Archil. Explicit signed access on those Providers returns 422 preview_unsupported. Modal serves signed connect tokens for any port; explicit public access on Modal returns 422 preview_unsupported, and its links have no native expiry (they last for the Session lifetime). Smol Machines returns signed, expiring port links for up to 16 preview ports, and explicit public access on it returns 422 preview_unsupported. Vercel Sandbox registers ports dynamically via sandbox.update({ ports }) and returns public *.vercel.run links (expiresAt: null). Fly.io Sprites registers the port as a public service on the running Sprite and returns public *.sprites.app links (expiresAt: null). Archil exposes the port on the running sandbox and returns a public *.archil.app link (expiresAt: null). boat.dev does not offer Preview URLs, so any preview request on a boat.dev Session returns 422 preview_unsupported. The tool returns the HTTPS URL, access mode and expiry (or Session lifetime). Treat signed URLs as credentials. InstaBox signed links need cookies across the redirect. Boxd proxy DNS can take about 18 seconds to resolve.",
               },
               {
                 label: "4 read-only JSON Resources",
@@ -424,7 +424,7 @@ npx cf deploy
               },
               {
                 label: "25,000-character budget & redaction",
-                text: "All tool and Resource payloads stay within 25,000 characters (CHARACTER_LIMIT = 25000) with clean log, list, and file truncation while scrubbing kbk_*, dtn_*, bl_*, ibk_*, bxd_*, lx_*, tk_*, vcp_*, vci_*, vca_*, vcr_*, vck_*, fm2_* Fly tokens, length-guarded key-* Archil keys, length-guarded boat_* and box_* boat.dev keys, boat.dev signed file-transfer URLs and ASCII_TOKEN hosting tokens, Modal ak-*/as- token pairs, Vercel, Fly.io Sprites, Archil and boat.dev BYOK headers, Archil's X-Archil-Token port tokens, Bearer tokens, and configured secrets from tools, Resources, progress notifications, and server error logs.",
+                text: "All tool and Resource payloads stay within 25,000 characters (CHARACTER_LIMIT = 25000) with clean log, list, and file truncation while scrubbing kbk_*, dtn_*, bl_*, ibk_*, bxd_*, lx_*, tk_*, vcp_*, vci_*, vca_*, vcr_*, vck_*, fm2_* Fly tokens, length-guarded key-* Archil keys, length-guarded boat_* and box_* boat.dev keys, smk_* Smol Machines keys, boat.dev signed file-transfer URLs and ASCII_TOKEN hosting tokens, Smol Machines signed port links (https://p<port>-<token>.apps.smolmachines.com), Modal ak-*/as- token pairs, Vercel, Fly.io Sprites, Archil, boat.dev and Smol Machines BYOK headers, Archil's X-Archil-Token port tokens, Bearer tokens, and configured secrets from tools, Resources, progress notifications, and server error logs.",
               },
               {
                 label: "Exit teardown (KUBIK_CLOSE_ON_EXIT)",

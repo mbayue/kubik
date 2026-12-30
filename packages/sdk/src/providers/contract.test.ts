@@ -65,6 +65,7 @@ import {
   type ArchilClientLike,
   type ArchilSandboxLike,
 } from "./archil.js";
+import { createSmolmachinesAdapter } from "./smolmachines.js";
 import { createSpritesAdapter, type SpritesFetch } from "./sprites.js";
 
 function catalogDescriptor(id: ProviderId): ProviderDescriptor {
@@ -568,6 +569,20 @@ describe("validateProviderAdapterContract with catalog adapters", () => {
       boatApiKey: "test-key",
     });
     expect(typeof handle.getPreviewUrl).toBe("undefined");
+    expect(() =>
+      validateProviderAdapterContract(adapter, handle),
+    ).not.toThrow();
+  });
+
+  it("accepts the Smol Machines adapter with Preview URLs and detached commands", async () => {
+    const adapter = createSmolmachinesAdapter(
+      async () => Response.json({ id: "machine-1", state: "started" }),
+      {},
+    );
+    const handle = await connectHandle(adapter, "machine-1", {
+      smolmachinesApiKey: "test-key",
+    });
+    expect(typeof handle.getPreviewUrl).toBe("function");
     expect(() =>
       validateProviderAdapterContract(adapter, handle),
     ).not.toThrow();

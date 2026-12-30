@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  createAbortError,
   createStandaloneClient,
   KubikError,
   type PlanOptions,
@@ -409,6 +410,47 @@ describe("plan command", () => {
     });
   });
 
+  it.each([["plan", "run"], ["plan", "run", "--byok"], ["status"]])(
+    "sends configured Remote BYOK credentials on Run plans for: %s %s %s",
+    async (...args) => {
+      const io = makeMockCliIo({
+        ...REMOTE_ENV,
+        KUBIK_BYOK_SMOLMACHINES_API_KEY: "smol_byok_secret",
+      });
+      let captured: PlanOptions | undefined;
+      const { deps } = remoteDeps({
+        plan: async (opts) => {
+          captured = opts;
+          return makePlan({ kind: "run" });
+        },
+      });
+      const argv = args.filter((arg) => arg !== undefined);
+      expect(await runCli(["--json", ...argv], io, deps)).toBe(0);
+      expect(captured).toMatchObject({
+        kind: "run",
+        byok: { smolmachinesApiKey: "smol_byok_secret" },
+      });
+      expect(io.stdoutText()).not.toContain("smol_byok_secret");
+    },
+  );
+
+  it("never sends BYOK credentials for plan race", async () => {
+    const io = makeMockCliIo({
+      ...REMOTE_ENV,
+      KUBIK_BYOK_DAYTONA_API_KEY: "dtn_byok_secret",
+    });
+    let captured: PlanOptions | undefined;
+    const { deps } = remoteDeps({
+      plan: async (opts) => {
+        captured = opts;
+        return makePlan({ kind: "race", strategy: "race" });
+      },
+    });
+    const argv = ["--json", "plan", "race", "--providers", "daytona,instabox"];
+    expect(await runCli(argv, io, deps)).toBe(0);
+    expect(captured && "byok" in captured).toBe(false);
+  });
+
   it("sends configured Remote BYOK credentials for plan session", async () => {
     const io = makeMockCliIo({
       ...REMOTE_ENV,
@@ -446,12 +488,36 @@ describe("plan command", () => {
     expect(lastEnvelope(io).error.code).toBe("no_credentials");
   });
 
-  it("rejects --byok for non-session plan kinds", async () => {
+  it("rejects --byok for Race plans", async () => {
     const io = makeMockCliIo(REMOTE_ENV);
     const { deps } = remoteDeps();
-    const code = await runCli(["--json", "plan", "run", "--byok"], io, deps);
+    const code = await runCli(
+      ["--json", "plan", "race", "--providers", "daytona,instabox", "--byok"],
+      io,
+      deps,
+    );
     expect(code).toBe(1);
     expect(lastEnvelope(io).error.code).toBe("bad_request");
+  });
+
+  it("explains an unsupported Session provider in the walk", async () => {
+    const io = makeMockCliIo(REMOTE_ENV);
+    const { deps } = remoteDeps({
+      plan: async () =>
+        makePlan({
+          kind: "session",
+          walk: [
+            {
+              providerId: "smolmachines",
+              providerName: "Smol Machines",
+              verdict: "skipped",
+              reason: "sessions_unsupported",
+            },
+          ],
+        }),
+    });
+    await runCli(["plan", "session"], io, deps);
+    expect(io.stdoutText()).toContain("Provider does not support Sessions");
   });
 
   it("renders a human-readable plan", async () => {
@@ -869,6 +935,98 @@ describe("run command", () => {
     const envelope = lastEnvelope(io);
     expect(envelope.error.code).toBe("aborted");
     expect(envelope.error.message).toContain("SIGINT");
+  });
+
+  describe("with Remote BYOK credentials", () => {
+    const BYOK_ENV = {
+      ...REMOTE_ENV,
+      KUBIK_BYOK_SMOLMACHINES_API_KEY: "smol_byok_secret",
+    };
+
+    it("submits one waiting Run and emits started, log and summary records", async () => {
+      const io = makeMockCliIo(BYOK_ENV);
+      const captured: RunOptions[] = [];
+      const base = makeRunDetail();
+      const { deps } = remoteDeps({
+        run: async (opts) => {
+          captured.push(opts);
+          return makeRunDetail({
+            run: { ...base.run, _id: "run_byok", isByok: true },
+            logs: [{ ...base.logs[0], text: "key smol_byok_secret ok\n" }],
+            deduplicated: true,
+          });
+        },
+        getRun: async () => {
+          throw new Error("a finished BYOK Run needs no polling");
+        },
+      });
+      const code = await runCli(["--json", "run", "echo", "ok"], io, deps);
+      expect(code).toBe(0);
+      expect(captured).toHaveLength(1);
+      expect(captured[0]).toMatchObject({
+        command: "echo ok",
+        wait: true,
+        byok: { smolmachinesApiKey: "smol_byok_secret" },
+      });
+      // No default ceiling, so the SDK can allow for boot plus the command.
+      expect("waitTimeoutMs" in captured[0]).toBe(false);
+      const records = parseJsonLines(io.stdoutText());
+      expect(records[0]).toMatchObject({
+        type: "started",
+        runId: "run_byok",
+        deduplicated: true,
+      });
+      expect(records[records.length - 1]).toMatchObject({
+        type: "summary",
+        ok: true,
+        runId: "run_byok",
+      });
+      expect(io.stdoutText()).toContain("[REDACTED]");
+      expect(io.stdoutText()).not.toContain("smol_byok_secret");
+    });
+
+    it("rejects --no-wait with bad_request instead of falling back to shared keys", async () => {
+      const io = makeMockCliIo(BYOK_ENV);
+      let runs = 0;
+      const { deps } = remoteDeps({
+        run: async () => {
+          runs += 1;
+          return makeRunDetail();
+        },
+      });
+      const code = await runCli(
+        ["--json", "run", "--no-wait", "echo", "ok"],
+        io,
+        deps,
+      );
+      expect(code).toBe(1);
+      const { error } = lastEnvelope(io);
+      expect(error.code).toBe("bad_request");
+      expect(error.message).toContain("wait: true");
+      expect(runs).toBe(0);
+    });
+
+    it("cancels the request on SIGINT without killing an unknown Run", async () => {
+      const io = makeMockCliIo(BYOK_ENV);
+      const killed: string[] = [];
+      const { deps } = remoteDeps({
+        run: (opts) =>
+          new Promise((_resolve, reject) => {
+            opts.signal?.addEventListener("abort", () =>
+              reject(createAbortError()),
+            );
+            io.triggerSignal("SIGINT");
+          }),
+        kill: async (runId) => {
+          killed.push(runId);
+          return { runId, status: "killed", alreadyTerminal: false };
+        },
+      });
+      const code = await runCli(["--json", "run", "sleep", "9"], io, deps);
+      expect(code).toBe(130);
+      expect(killed).toEqual([]);
+      expect(lastEnvelope(io).error).toMatchObject({ code: "aborted" });
+    });
   });
 
   it("exits 143 on SIGTERM", async () => {

@@ -10,6 +10,7 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import {
+  adjustRealProviderSpend,
   clampTimeoutSeconds,
   enforceSharedRunGuardrails,
   getDailyBudgetCapUsd,
@@ -182,11 +183,19 @@ async function planAndCreateRun(
   });
 
   if (args.isByok && args.pinnedProvider && !byokSet.has(args.pinnedProvider)) {
-    throw new ConvexError({
-      code: "bad_request",
-      message:
-        "Provide BYOK credentials for this provider before running in BYOK mode.",
-    });
+    // API callers get the same 403 as a BYOK Session pinned outside its key set.
+    throw new ConvexError(
+      args.source === "sdk"
+        ? {
+            code: "forbidden",
+            message: `Stateless BYOK credentials for provider "${args.pinnedProvider}" are required for this run request.`,
+          }
+        : {
+            code: "bad_request",
+            message:
+              "Provide BYOK credentials for this provider before running in BYOK mode.",
+          },
+    );
   }
 
   if (args.pinnedProvider) {
@@ -569,6 +578,11 @@ export const internalCreateByokRun = internalMutation({
   },
 });
 
+/**
+ * Plans an API Run and records its Idempotency-Key. Shared-key Runs are scheduled
+ * here. BYOK Runs (`isByok`) never are: the caller gets the routing plan back and
+ * must execute it in-process, so no credential reaches a table or scheduled job.
+ */
 export const internalSubmitSdkRun = internalMutation({
   args: {
     apiKeyId: v.id("apiKeys"),
@@ -582,13 +596,23 @@ export const internalSubmitSdkRun = internalMutation({
     size: v.optional(sandboxSizeValidator),
     require: v.optional(requireValidator),
     timeoutSeconds: v.optional(v.number()),
+    isByok: v.optional(v.boolean()),
+    byokProviders: v.optional(v.array(providerIdValidator)),
   },
   returns: v.object({
     runId: v.id("runs"),
     deduplicated: v.boolean(),
     status: runStatusValidator,
+    /** Set only for a new BYOK Run, which the caller executes. */
+    byokPlan: v.optional(
+      v.object({
+        candidateProviders: v.array(providerIdValidator),
+        quickFallbackMs: v.union(v.number(), v.null()),
+      }),
+    ),
   }),
   handler: async (ctx, args) => {
+    const isByok = args.isByok ?? false;
     const trimmedKey = args.idempotencyKey?.trim();
     if (trimmedKey) {
       const existingRecord = await ctx.db
@@ -621,6 +645,12 @@ export const internalSubmitSdkRun = internalMutation({
               message: `Idempotency key "${trimmedKey}" was already used with different required capabilities`,
             });
           }
+          if (Boolean(existingRun.isByok) !== isByok) {
+            throw new ConvexError({
+              code: "idempotency_conflict",
+              message: `Idempotency key "${trimmedKey}" was already used with a different BYOK mode`,
+            });
+          }
           return {
             runId: existingRunId,
             deduplicated: true,
@@ -643,7 +673,8 @@ export const internalSubmitSdkRun = internalMutation({
       policyOverride: args.policyOverride,
       timeoutSeconds: args.timeoutSeconds,
       scopeKey: `sdk:${args.apiKeyId}`,
-      isByok: false,
+      byokProviders: isByok ? (args.byokProviders ?? []) : undefined,
+      isByok,
     });
 
     if (trimmedKey) {
@@ -654,6 +685,18 @@ export const internalSubmitSdkRun = internalMutation({
         resourceId: String(plan.runId),
         createdAt: Date.now(),
       });
+    }
+
+    if (isByok) {
+      return {
+        runId: plan.runId,
+        deduplicated: false,
+        status: "queued" as const,
+        byokPlan: {
+          candidateProviders: plan.candidateProviders,
+          quickFallbackMs: plan.quickFallbackMs,
+        },
+      };
     }
 
     await ctx.scheduler.runAfter(0, internal.runner.executeRun, {
@@ -1089,7 +1132,11 @@ export const internalCompleteAttempt = internalMutation({
     runId: v.id("runs"),
     attemptId: v.id("attempts"),
     providerId: providerIdValidator,
-    status: v.union(v.literal("succeeded"), v.literal("failed")),
+    status: v.union(
+      v.literal("succeeded"),
+      v.literal("failed"),
+      v.literal("timed_out"),
+    ),
     bootMs: v.number(),
     execMs: v.number(),
     costUsd: v.number(),
@@ -1116,6 +1163,25 @@ export const internalCompleteAttempt = internalMutation({
       attempt.status === "timed_out";
 
     if (alreadyTerminatedByControl) {
+      if (attempt.status === "killed" && args.execMs > 0) {
+        await ctx.db.patch("attempts", args.attemptId, {
+          bootMs: args.bootMs,
+          execMs: args.execMs,
+          costUsd: args.costUsd,
+        });
+        await ctx.db.patch("runs", args.runId, {
+          costUsd: Number(
+            (run.costUsd - attempt.costUsd + args.costUsd).toFixed(6),
+          ),
+        });
+        if (!run.isByok && isRealProvider(args.providerId)) {
+          await adjustRealProviderSpend(ctx, {
+            deltaUsd: args.costUsd - attempt.costUsd,
+            recordedAt: attempt.completedAt ?? now,
+            now,
+          });
+        }
+      }
       return null;
     }
 

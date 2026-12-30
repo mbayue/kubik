@@ -206,7 +206,7 @@ describe("Size error messages", () => {
       },
     };
     expect(formatSubmitError(error, "Failed")).toBe(
-      "The xlarge size needs your own Provider keys on the website. Add BYOK keys for Boxd, Luxor, Modal, Fly.io Sprites or Archil, or pick large or smaller.",
+      "The xlarge size needs your own Provider keys on the website. Add BYOK keys for Boxd, Luxor, Modal, Fly.io Sprites, Archil or Smol Machines, or pick large or smaller.",
     );
   });
 

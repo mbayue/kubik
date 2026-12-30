@@ -49,6 +49,7 @@ export function createKubikMcpServer(deps: KubikMcpServerDeps): McpServer {
   });
   registerRunTools(server, {
     client: deps.client,
+    remoteByok: deps.remoteByok,
     knownSecrets: deps.knownSecrets,
   });
   registerRaceTools(server, {

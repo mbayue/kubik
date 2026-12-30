@@ -63,6 +63,7 @@ import { getDefaultProcessEnv, type ProviderEnv } from "../providers/env.js";
 import { DEFAULT_PENDING_CLEANUP_WAIT_MS } from "../providers/failedCreateReconciliation.js";
 import { createArchilAdapter } from "../providers/archil.js";
 import { createBoatAdapter } from "../providers/boat.js";
+import { createSmolmachinesAdapter } from "../providers/smolmachines.js";
 import { createInstaboxAdapter } from "../providers/instabox.js";
 import { createLuxorAdapter } from "../providers/luxor.js";
 import { createModalAdapter } from "../providers/modal.js";
@@ -358,6 +359,9 @@ export function createStandaloneClient(
     sprites: options.adapters?.sprites ?? createSpritesAdapter(undefined, env),
     archil: options.adapters?.archil ?? createArchilAdapter(undefined, env),
     boat: options.adapters?.boat ?? createBoatAdapter(undefined, env),
+    smolmachines:
+      options.adapters?.smolmachines ??
+      createSmolmachinesAdapter(undefined, env),
   };
 
   const policy: RoutingPolicyConfig = {

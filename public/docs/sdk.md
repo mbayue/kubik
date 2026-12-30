@@ -26,9 +26,10 @@ Guide 06 (Core platform). Canonical page: https://kubik.my.id/docs/sdk
 | Fly.io Sprites | SPRITES_TOKEN | X-Kubik-Sprites-Key | No package. The adapter uses fetch on Node 20+, Bun or Convex. |
 | Archil | ARCHIL_API_KEY + ARCHIL_REGION | Use together: X-Kubik-Archil-Key + X-Kubik-Archil-Region | disk (^1.22.0), the npm package for Archil's SDK. Requires Node 22.19+. Use the region that issued the API key. |
 | boat.dev | None on hosted Kubik. Standalone clients can read BOAT_API_KEY. | X-Kubik-Boat-Key (required on hosted Kubik for Runs and Sessions) | No package. The adapter uses fetch on Node 20+, Bun or Convex. No Preview URLs, Custom Images or xlarge Sandbox Size. |
+| Smol Machines | SMOL_CLOUD_TOKEN | X-Kubik-Smolmachines-Key | No package. The adapter uses fetch on Node 20+, Bun or Convex. |
 | Docker | KUBIK_DOCKER_ENABLED | None | No package. Requires a running Docker Engine. |
 
-In Remote mode, BYOK covers Sessions only; cloud Runs and Races use the deployment's shared keys and limits (see Security & self-hosting).
+In Remote mode, BYOK covers Runs, Sessions and their Plans; Races use the deployment's shared keys and limits. Pass byok to kubik.run(). A BYOK Run uses only the Providers your keys unlock and needs wait: true, because Kubik never stores BYOK credentials (see Security & self-hosting).
 
 Related: [Open Security & self-hosting](https://kubik.my.id/docs/security.md)
 
@@ -38,7 +39,7 @@ Related: [Open Security & self-hosting](https://kubik.my.id/docs/security.md)
 | --- | --- | --- |
 | baseUrl | Optional (remote mode) | Kubik HTTP API origin (for example https://api.kubik.my.id or your self-hosted Convex site URL); omit with apiKey for Standalone mode |
 | apiKey | Optional (remote mode) | Bearer kbk_ token; omit with baseUrl for Standalone mode |
-| credentials | process.env | Standalone mode provider credentials (daytonaApiKey, blaxelApiKey, blaxelWorkspace, instaboxApiKey, boxdApiKey, boxdRegion, luxorApiKey, modalTokenId, modalTokenSecret, modalEnvironment, vercelToken, vercelTeamId, vercelProjectId, spritesToken, archilApiKey, archilRegion, boatApiKey) |
+| credentials | process.env | Standalone mode provider credentials (daytonaApiKey, blaxelApiKey, blaxelWorkspace, instaboxApiKey, boxdApiKey, boxdRegion, luxorApiKey, modalTokenId, modalTokenSecret, modalEnvironment, vercelToken, vercelTeamId, vercelProjectId, spritesToken, archilApiKey, archilRegion, boatApiKey, smolmachinesApiKey) |
 | docker | Off unless KUBIK_DOCKER_ENABLED=1 or true | Standalone only. Pass true or DockerProviderOptions with settings such as host, socketPath and defaultImage. |
 | policy | fastest | Standalone mode Routing Policy ({ strategy, chain, quickFallbackMs }) |
 | fetch | globalThis.fetch | Custom fetch implementation for Remote mode tests or proxies |
@@ -115,7 +116,7 @@ console.log(run.run.size, run.run.resources);
 
 Pass require to kubik.run(), kubik.race() or kubik.sessions.create() to route only to Providers that offer every listed Capability: ports, pause, background, gpu, fault-injection or custom-image. If none qualify, the SDK throws KubikError with code capabilities_unsupported (422) and details listing the required capabilities and what each Provider offers; an unknown capability throws bad_request (400). Standalone mode enforces the same rules.
 
-kubik.plan() returns a typed Plan instead of throwing: ok, a reason that matches the error code a create would return, placement, fallbacks, estimatedCostUsd, quickFallbackMs and a per-Provider walk. Set kind to run (default), race (with providers) or session (with image, ttlSeconds and optional byok). BYOK credentials are sent only for kind session.
+kubik.plan() returns a typed Plan instead of throwing: ok, a reason that matches the error code a create would return, placement, fallbacks, estimatedCostUsd, quickFallbackMs and a per-Provider walk. Set kind to run (default), race (with providers) or session (with image and ttlSeconds). Runs and Sessions also take byok, which limits the Plan to the Providers it unlocks; Races never send it.
 
 **Check a request, then create it**
 
@@ -251,6 +252,7 @@ Auto prefers signed access and uses public access on Boxd, Luxor, Vercel Sandbox
 | Fly.io Sprites | Registers up to 31 ports as public services on the running Sprite. Public *.sprites.app links have expiresAt null. Explicit signed access returns 422 preview_unsupported. |
 | Archil | Exposes ports on the running sandbox. Public *.archil.app links have expiresAt null. Private port tokens require a header browsers cannot send, so explicit signed access returns 422 preview_unsupported. |
 | boat.dev | Any Preview URL request returns 422 preview_unsupported. |
+| Smol Machines | Returns signed, expiring links for up to 16 ports per machine. Explicit public access returns 422 preview_unsupported. |
 | InstaBox | Signed links need cookies across the 303 redirect. |
 | Boxd | Proxy DNS can take about 18 seconds to resolve. |
 

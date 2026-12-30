@@ -63,6 +63,9 @@ const KEY_FAMILIES: readonly {
   { prefixes: ["boat"], separator: "_", body: "[A-Za-z0-9_-]{40,}" },
   // `box_` also starts ordinary identifiers, so only a key-length run counts.
   { prefixes: ["box"], separator: "_", body: "[A-Za-z0-9_-]{40,}" },
+  // `smk_` key bodies are at least 32 characters and can be longer, so the
+  // open-ended run redacts the whole key and never leaves a visible tail.
+  { prefixes: ["smk"], separator: "_", body: "[A-Za-z0-9_-]{32,}" },
   // Archil keys are `key-` and at least 16 base64url characters. A run that
   // long is treated as a key even when it reads as hyphenated words: a key
   // missed here leaks a credential, while an identifier hidden is only text.
@@ -106,6 +109,7 @@ const KUBIK_CREDENTIAL_HEADER_NAMES = [
   "x-kubik-sprites-key",
   "x-kubik-archil-key",
   "x-kubik-boat-key",
+  "x-kubik-smolmachines-key",
 ];
 
 /** Third-party auth headers that surface in echoed curl commands, logs, and JSON. */
@@ -144,6 +148,7 @@ const CREDENTIAL_FIELD_NAMES = [
   "vercelProjectId",
   "archilApiKey",
   "boatApiKey",
+  "smolmachinesApiKey",
   "ASCII_TOKEN",
   "archilRegion",
   "ownerSecret",
@@ -229,10 +234,10 @@ interface RedactionRule {
 
 /**
  * Turns a quantified atom into the shape that matches the same run while it is
- * still arriving at the end of a buffer: `+` and `{n,}` become `*`.
+ * still arriving at the end of a buffer: `+`, `{n}` and `{n,}` become `*`.
  */
 function openEnded(atom: string): string {
-  return atom.replace(/(?:\{\d+,\}|\+)$/, "*");
+  return atom.replace(/(?:\{\d+,?\}|\+)$/, "*");
 }
 
 function authSchemeRule(scheme: string, token: string): RedactionRule {
@@ -414,6 +419,14 @@ const REDACTION_RULES: readonly RedactionRule[] = [
     ],
   },
   jsonStringFieldRule(SENSITIVE_FIELD_NAMES),
+  {
+    // The observed link token falls outside base64url, so take any host character.
+    pattern: /\bp\d+-[^\s"'<>./\\:@?#]+\.apps\.smolmachines\.com\b/gi,
+    replacement: REDACTED,
+    tails: [
+      /(^|[^A-Za-z0-9])p\d{0,5}(?:-[^\s"'<>./\\:@?#]{0,63}(?:\.[A-Za-z0-9.]*)?)?$/i,
+    ],
+  },
   queryParamRule(SENSITIVE_PARAM_NAMES, String.raw`[^&\s"']+`, "^A-Za-z0-9"),
   {
     pattern:

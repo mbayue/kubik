@@ -16,6 +16,7 @@ import {
   type SandboxHandle,
   type SandboxProviderAdapter,
   estimateRunCostUsd,
+  settleRunCostUsd,
 } from "./adapter";
 import { getNodeProviderAdapter } from "./nodeRegistry";
 import {
@@ -167,6 +168,7 @@ export async function executeRunCandidates(
 ): Promise<null> {
   const redact = (value: string) => redactByokSecrets(value, args.credentials);
   const pendingTimeoutKills: Array<Promise<void>> = [];
+  const pendingCleanups: Array<Promise<unknown>> = [];
 
   try {
     for (let index = 0; index < args.candidateProviders.length; index++) {
@@ -361,6 +363,9 @@ export async function executeRunCandidates(
             ...(sizeEntry ? { size: sizeEntry } : {}),
             faultMode: faultDoc.faultMode,
             faultSlowBootMs: faultDoc.faultSlowBootMs,
+            trackPendingCleanup: (cleanup) => {
+              pendingCleanups.push(cleanup);
+            },
           },
           hasMoreCandidates ? args.quickFallbackMs : null,
           args.credentials,
@@ -413,10 +418,9 @@ export async function executeRunCandidates(
         await flushLogs();
 
         const totalMs = bootMs + execResult.durationMs;
-        const costUsd = estimateRunCostUsd(
-          adapter.descriptor,
-          totalMs,
-          sizeEntry,
+        const costUsd = await settleRunCostUsd(
+          handle,
+          estimateRunCostUsd(adapter.descriptor, totalMs, sizeEntry),
         );
         const isSuccess = execResult.exitCode === 0;
 
@@ -424,7 +428,11 @@ export async function executeRunCandidates(
           runId: args.runId,
           attemptId,
           providerId,
-          status: isSuccess ? "succeeded" : "failed",
+          status: execResult.timedOut
+            ? "timed_out"
+            : isSuccess
+              ? "succeeded"
+              : "failed",
           bootMs,
           execMs: execResult.durationMs,
           costUsd,
@@ -432,7 +440,9 @@ export async function executeRunCandidates(
           failureClass: isSuccess ? null : "command",
           errorMessage: isSuccess
             ? null
-            : `Process exited with code ${execResult.exitCode}`,
+            : execResult.timedOut
+              ? `Command timed out after ${timeoutSeconds}s`
+              : `Process exited with code ${execResult.exitCode}`,
           finalizeRun: true,
           faultInjected: faultDoc.faultMode !== "none",
         });
@@ -441,6 +451,33 @@ export async function executeRunCandidates(
         await flushLogs().catch(() => {});
         if (error instanceof RunCancelledError) {
           cancelledMidExec = true;
+          const execMs = execStartedAt
+            ? Math.max(1, Date.now() - execStartedAt)
+            : 0;
+          const costUsd = execStartedAt
+            ? await settleRunCostUsd(
+                handle,
+                estimateRunCostUsd(
+                  adapter.descriptor,
+                  bootMs + execMs,
+                  sizeEntry,
+                ),
+              )
+            : 0;
+          await ctx.runMutation(internal.runs.internalCompleteAttempt, {
+            runId: args.runId,
+            attemptId,
+            providerId,
+            status: "failed",
+            bootMs,
+            execMs,
+            costUsd,
+            exitCode: null,
+            failureClass: null,
+            errorMessage: null,
+            finalizeRun: false,
+            faultInjected: faultDoc.faultMode !== "none",
+          });
         } else {
           const failureClass =
             error instanceof ProviderAdapterError
@@ -455,10 +492,13 @@ export async function executeRunCandidates(
           const ranExec = execStartedAt > 0 && bootMs > 0;
           const measuredExecMs = ranExec ? Math.max(1, now - execStartedAt) : 0;
           const measuredCostUsd = ranExec
-            ? estimateRunCostUsd(
-                adapter.descriptor,
-                finalBootMs + measuredExecMs,
-                sizeEntry,
+            ? await settleRunCostUsd(
+                handle,
+                estimateRunCostUsd(
+                  adapter.descriptor,
+                  finalBootMs + measuredExecMs,
+                  sizeEntry,
+                ),
               )
             : 0;
 
@@ -545,6 +585,9 @@ export async function executeRunCandidates(
   } finally {
     if (pendingTimeoutKills.length > 0) {
       await Promise.allSettled(pendingTimeoutKills);
+    }
+    if (pendingCleanups.length > 0) {
+      await Promise.allSettled(pendingCleanups);
     }
   }
 

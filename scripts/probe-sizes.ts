@@ -24,6 +24,7 @@ import { createSpritesAdapter } from "../packages/sdk/src/providers/sprites.js";
 import { createVercelAdapter } from "../packages/sdk/src/providers/vercel.js";
 import { createBoatAdapter } from "../packages/sdk/src/providers/boat.js";
 import { createArchilAdapter } from "../packages/sdk/src/providers/archil.js";
+import { createSmolmachinesAdapter } from "../packages/sdk/src/providers/smolmachines.js";
 import { PROVIDER_CATALOG } from "../packages/sdk/src/providers/catalog.js";
 import {
   parseCustomImageRef,
@@ -44,9 +45,14 @@ const PROVIDERS: ProviderId[] = [
   "sprites",
   "archil",
   "boat",
+  "smolmachines",
 ];
 
 const CANDIDATES: Record<ProviderId, ProbeCandidate[]> = {
+  smolmachines: SANDBOX_SIZES.map((size) => ({
+    size,
+    ...SANDBOX_SIZE_MINIMUMS[size],
+  })),
   docker: SANDBOX_SIZES.map((size) => ({
     size,
     ...SANDBOX_SIZE_MINIMUMS[size],
@@ -200,6 +206,7 @@ const ADAPTERS: Record<ProviderId, SandboxProviderAdapter> = {
   sprites: createSpritesAdapter(),
   archil: createArchilAdapter(),
   boat: createBoatAdapter(),
+  smolmachines: createSmolmachinesAdapter(undefined, undefined, "kubik-probe-"),
 };
 
 function today(): string {
@@ -355,6 +362,8 @@ function requiredCredentials(providerId: ProviderId): string[] {
       return ["SPRITES_TOKEN"];
     case "boat":
       return ["BOAT_API_KEY"];
+    case "smolmachines":
+      return ["SMOL_CLOUD_TOKEN"];
     case "archil":
       return ["ARCHIL_API_KEY", "ARCHIL_REGION"];
   }

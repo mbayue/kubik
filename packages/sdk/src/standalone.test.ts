@@ -119,6 +119,7 @@ function makeMockRegistry(
     sprites: makeAdapter("sprites"),
     archil: makeAdapter("archil"),
     boat: makeAdapter("boat"),
+    smolmachines: makeAdapter("smolmachines"),
   };
 
   return { adapters, createCalls, killCalls };
@@ -399,7 +400,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
   it("enters standalone mode when baseUrl/apiKey are omitted and still validates partial remote options", async () => {
     const standalone = createKubikClient({ env: {} });
     const providers = await standalone.providers();
-    expect(providers).toHaveLength(11);
+    expect(providers).toHaveLength(12);
     expect(providers.map((p) => p.providerId)).toContain("luxor");
     expect(providers.map((p) => p.providerId)).toContain("modal");
     expect(providers.map((p) => p.providerId)).toContain("vercel");
@@ -413,7 +414,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     expect(preview.reason).toBe("No configured providers available");
 
     const zeroArgs = createKubikClient();
-    expect(await zeroArgs.providers()).toHaveLength(11);
+    expect(await zeroArgs.providers()).toHaveLength(12);
 
     // Passing only baseUrl or only apiKey still routes through remote validation.
     expect(() =>
@@ -717,7 +718,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     ).toMatchObject({ ok: true, kind: "run" });
   });
 
-  it("honors opts.byok for session plans, skipping other Providers as byok_required", async () => {
+  it("honors opts.byok for Run and Session plans, skipping other Providers as byok_required", async () => {
     const { adapters } = makeMockRegistry({
       instabox: { configured: true },
       daytona: { configured: (creds) => Boolean(creds?.daytonaApiKey) },
@@ -751,18 +752,179 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       }),
     ).toMatchObject({ ok: false, reason: "byok_required" });
 
-    const incomplete = await captureKubikError(() =>
-      kubik.plan({ kind: "session", byok: { blaxelApiKey: "bl-only" } }),
-    );
-    expect(incomplete.status).toBe(400);
+    for (const kind of ["run", "session"] as const) {
+      for (const byok of [
+        { blaxelApiKey: "bl-only" },
+        { daytonaApiKey: "dt-key", modalTokenId: "ak-only" },
+      ]) {
+        const incomplete = await captureKubikError(() =>
+          kubik.plan({ kind, byok }),
+        );
+        expect(incomplete.status).toBe(400);
+        expect(incomplete.code).toBe("bad_request");
+      }
+    }
 
-    // BYOK credentials never shape the plan of a Run.
+    const runPlan = await kubik.plan({
+      kind: "run",
+      byok: { daytonaApiKey: "dt-standalone-plan-key" },
+    });
+    expect(runPlan).toMatchObject({
+      ok: true,
+      placement: { providerId: "daytona" },
+      fallbacks: [],
+    });
+    expect(runPlan.walk.find((e) => e.providerId === "instabox")).toMatchObject(
+      { verdict: "skipped", reason: "byok_required" },
+    );
+
+    // Races always use the client's own credentials.
     expect(
       await kubik.plan({
-        kind: "run",
+        kind: "race",
+        providers: ["instabox", "daytona"],
         byok: { daytonaApiKey: "dt-standalone-plan-key" },
       }),
-    ).toMatchObject({ placement: { providerId: "instabox" } });
+    ).toMatchObject({ ok: false, reason: "no_provider" });
+  });
+
+  it.each([
+    { label: "an empty object", byok: {} },
+    { label: "an empty key", byok: { smolmachinesApiKey: "" } },
+    { label: "an undefined key", byok: { smolmachinesApiKey: undefined } },
+    { label: "a partial set", byok: { blaxelApiKey: "bl-only" } },
+  ])(
+    "rejects $label for Runs and Run Plans before routing",
+    async ({ byok }) => {
+      const configured = vi.fn((creds?: ProviderCredentials) =>
+        Boolean(creds?.smolmachinesApiKey),
+      );
+      const { adapters, createCalls } = makeMockRegistry({
+        smolmachines: { configured },
+      });
+      const kubik = createKubikClient({
+        adapters,
+        credentials: { smolmachinesApiKey: "client-supplied-test-key" },
+      });
+      configured.mockClear();
+
+      for (const wait of [true, false]) {
+        const error = await captureKubikError(() =>
+          kubik.run({ command: "echo hi", wait, byok }),
+        );
+        expect(error).toMatchObject({ status: 400, code: "bad_request" });
+        expect(error.message).toContain(wait ? "complete set" : "wait: true");
+      }
+      await expect(kubik.plan({ kind: "run", byok })).rejects.toMatchObject({
+        status: 400,
+        code: "bad_request",
+      });
+      expect(configured).not.toHaveBeenCalled();
+      expect(createCalls).toHaveLength(0);
+    },
+  );
+
+  it("run({ byok }) uses only the caller's Providers and credentials, like POST /v1/runs", async () => {
+    const callerKey = "plain-caller-value-4411";
+    const received: Array<ProviderCredentials | undefined> = [];
+    let failing = true;
+    const { adapters, createCalls } = makeMockRegistry({
+      instabox: { configured: (creds) => !creds?.byokOnly },
+      daytona: {
+        configured: (creds) => Boolean(creds?.daytonaApiKey?.trim()),
+        create: async (_spec, creds) => {
+          received.push(creds);
+          if (failing) {
+            throw new ProviderAdapterError(
+              "daytona",
+              "infra",
+              `rejected ${creds?.daytonaApiKey}`,
+              503,
+            );
+          }
+          return {
+            nativeId: "dt-byok-run",
+            async exec(_command, opts) {
+              opts.onStdout?.(`key ${creds?.daytonaApiKey}\n`);
+              return { exitCode: 0, stdout: "", stderr: "", durationMs: 5 };
+            },
+            async kill() {},
+          };
+        },
+      },
+    });
+    const kubik = createKubikClient({ adapters });
+    const byok = { daytonaApiKey: ` ${callerKey} ` };
+
+    // Infra failures neither fail over to InstaBox nor start a Cooldown.
+    for (let i = 0; i < 2; i++) {
+      const failed = await kubik.run({ command: "echo hi", byok });
+      expect(failed.run).toMatchObject({ status: "failed", isByok: true });
+      expect(failed.attempts).toHaveLength(1);
+      expect(JSON.stringify(failed)).not.toContain(callerKey);
+      expect(failed.run.errorMessage).toContain("[REDACTED]");
+    }
+    const daytona = (await kubik.providers()).find(
+      (p) => p.providerId === "daytona",
+    )!;
+    expect(daytona).toMatchObject({
+      inCooldown: false,
+      consecutiveInfraFailures: 0,
+    });
+
+    failing = false;
+    const stdout: string[] = [];
+    const ok = await kubik.run({
+      command: "echo hi",
+      byok,
+      idempotencyKey: "byok-run",
+      onStdout: (chunk) => stdout.push(chunk),
+    });
+    expect(ok.run).toMatchObject({
+      status: "succeeded",
+      selectedProvider: "daytona",
+      isByok: true,
+    });
+    expect(stdout.join("")).toContain("[REDACTED]");
+    expect(JSON.stringify(ok)).not.toContain(callerKey);
+    expect(received).toEqual(
+      Array.from({ length: 3 }, () => ({
+        daytonaApiKey: callerKey,
+        byokOnly: true,
+      })),
+    );
+    expect(createCalls.every((call) => call.providerId === "daytona")).toBe(
+      true,
+    );
+
+    // A retry returns the same Run; another BYOK mode conflicts.
+    const retry = await kubik.run({
+      command: "echo hi",
+      byok,
+      idempotencyKey: "byok-run",
+    });
+    expect(retry.run._id).toBe(ok.run._id);
+    expect(received).toHaveLength(3);
+    const failures = [
+      [{ idempotencyKey: "byok-run" }, 409, "idempotency_conflict"],
+      [{ byok, wait: false }, 400, "bad_request"],
+      [{ byok: { blaxelApiKey: "bl-only" } }, 400, "bad_request"],
+      [{ byok: { daytonaApiKey: "   " } }, 400, "bad_request"],
+      [{ byok, provider: "instabox" }, 403, "forbidden"],
+    ] as const;
+    for (const [opts, status, code] of failures) {
+      const error = await captureKubikError(() =>
+        kubik.run({ command: "echo hi", ...opts }),
+      );
+      expect(error, JSON.stringify(opts)).toMatchObject({ status, code });
+    }
+
+    // Without opts.byok the client's own credentials still apply.
+    const shared = await kubik.run({ command: "echo hi" });
+    expect(shared.run).toMatchObject({
+      selectedProvider: "instabox",
+      isByok: false,
+    });
   });
 
   it("plans Sessions at 3600s by default and a 60s minimum, like sessions.create", async () => {
@@ -797,6 +959,12 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     expect(capabilitiesOf("boxd")).toContain("custom-image");
     expect(capabilitiesOf("blaxel")).not.toContain("custom-image");
     expect(capabilitiesOf("instabox")).not.toContain("custom-image");
+    expect(capabilitiesOf("smolmachines")).toEqual([
+      "ports",
+      "pause",
+      "background",
+      "custom-image",
+    ]);
 
     const plan = await kubik.plan({
       kind: "session",
@@ -804,6 +972,111 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     });
     expect(plan).toMatchObject({ ok: true });
     expect(["daytona", "boxd"]).toContain(plan.placement?.providerId);
+  });
+
+  it("routes Smol Machines for Runs and Sessions", async () => {
+    const { adapters } = makeMockRegistry({
+      smolmachines: {
+        configured: true,
+        createSessionSandbox: async () => makeNoopSessionSandbox(),
+      },
+    });
+    const kubik = createKubikClient({
+      adapters,
+      policy: { strategy: "failover_chain", chain: ["smolmachines"] },
+    });
+    const run = await kubik.run({ command: "printf hello" });
+    expect(run).toMatchObject({ run: { selectedProvider: "smolmachines" } });
+    expect(await kubik.plan({ kind: "session" })).toMatchObject({
+      ok: true,
+      placement: { providerId: "smolmachines" },
+    });
+    expect(
+      await kubik.plan({ kind: "session", require: ["background"] }),
+    ).toMatchObject({ ok: true, placement: { providerId: "smolmachines" } });
+    const session = await kubik.sessions.create({
+      provider: "smolmachines",
+      require: ["background"],
+    });
+    try {
+      expect(session.info.selectedProvider).toBe("smolmachines");
+    } finally {
+      await session.close();
+    }
+  });
+
+  it.each(["ports", "background"] as const)(
+    "places a standalone Session that requires %s on Smol Machines",
+    async (capability) => {
+      const { adapters } = makeMockRegistry({
+        smolmachines: {
+          configured: true,
+          createSessionSandbox: async () => makeNoopSessionSandbox(),
+        },
+        daytona: { configured: true },
+      });
+      const client = createKubikClient({
+        adapters,
+        policy: {
+          strategy: "failover_chain",
+          chain: ["smolmachines", "daytona"],
+        },
+      });
+      const require = [capability];
+      expect(await client.plan({ kind: "session", require })).toMatchObject({
+        ok: true,
+        placement: { providerId: "smolmachines" },
+      });
+      const session = await client.sessions.create({ require });
+      try {
+        expect(session.info.selectedProvider).toBe("smolmachines");
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  it("clamps standalone Smol Sessions to the original machine lifetime", async () => {
+    const start = Date.now();
+    let machineDeadline = 0;
+    const renewTtl = vi.fn(async (_ttl: number) => ({
+      providerRenewed: false,
+    }));
+    const { adapters } = makeMockRegistry({
+      smolmachines: {
+        configured: true,
+        createSessionSandbox: async (spec) => {
+          machineDeadline = Date.now() + spec.maxTtlSeconds * 1000;
+          return { ...makeNoopSessionSandbox(), renewTtl };
+        },
+      },
+    });
+    const client = createKubikClient({ adapters });
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    try {
+      const session = await client.sessions.create({
+        provider: "smolmachines",
+        ttlSeconds: 86_400,
+      });
+      try {
+        vi.setSystemTime(machineDeadline - 5_000);
+        await expect(session.renewTtl(600)).resolves.toMatchObject({
+          ttlSeconds: 5,
+          ttlDeadlineAt: machineDeadline,
+          providerRenewed: false,
+        });
+        expect(renewTtl).toHaveBeenCalledWith(5, start);
+        vi.setSystemTime(machineDeadline);
+        await expect(session.renewTtl(600)).rejects.toMatchObject({
+          code: "conflict",
+        });
+      } finally {
+        await session.close();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("returns 409 idempotency_conflict when require differs on Runs, Races and Sessions", async () => {
@@ -1027,9 +1300,15 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       kind: "run",
       byok: { daytonaApiKey: "dt-parity-key" },
     });
-    expect(runWithByok.ok).toBe(true);
-    expect(runWithByok.walk).not.toContainEqual(
-      expect.objectContaining({ reason: "byok_required" }),
+    expect(runWithByok).toMatchObject({
+      ok: true,
+      placement: { providerId: "daytona" },
+    });
+    expect(runWithByok.walk).toContainEqual(
+      expect.objectContaining({
+        providerId: "blaxel",
+        reason: "byok_required",
+      }),
     );
 
     const blaxelHourly = PROVIDER_CATALOG.find((p) => p.id === "blaxel")!
@@ -1787,6 +2066,9 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
                 releaseExec = resolve;
               });
             },
+            async closeWithUsage() {
+              return { costUsd: 0.0123, exact: true, currency: "USD" };
+            },
             async kill() {
               execKillCount += 1;
             },
@@ -1829,6 +2111,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
 
     const detailB = await kubik.getRun(subB.runId);
     expect(detailB.run.status).toBe("killed");
+    expect(detailB.attempts[0].costUsd).toBe(0.0123);
     expect(execKillCount).toBe(1);
     expect(detailB.leases[0].status).toBe("killed");
     expect(detailB.logs.some((l) => l.text === "Lease killed")).toBe(true);
@@ -1849,7 +2132,7 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
 
     const standalone = createStandaloneClient({ env: {} });
     const list = await standalone.providers();
-    expect(list).toHaveLength(11);
+    expect(list).toHaveLength(12);
     expect(list.every((p) => p.status === "unconfigured")).toBe(true);
     expect(DEFAULT_REQUEST_TIMEOUT_MS).toBe(30_000);
     expect(DEFAULT_POLL_INTERVAL_MS).toBe(200);
@@ -3328,7 +3611,15 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       expect(unpinned.retryable).toBe(false);
       expect(unpinned.details).toEqual({
         image: IMAGE,
-        providers: ["daytona", "boxd", "modal", "sprites", "archil", "docker"],
+        providers: [
+          "daytona",
+          "boxd",
+          "modal",
+          "sprites",
+          "archil",
+          "smolmachines",
+          "docker",
+        ],
       });
 
       const imagePlan = await kubik.plan({ kind: "session", image: IMAGE });
@@ -3351,7 +3642,15 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       expect(pinned.code).toBe("image_unsupported");
       expect(pinned.details).toEqual({
         image: IMAGE,
-        providers: ["daytona", "boxd", "modal", "sprites", "archil", "docker"],
+        providers: [
+          "daytona",
+          "boxd",
+          "modal",
+          "sprites",
+          "archil",
+          "smolmachines",
+          "docker",
+        ],
       });
     });
 

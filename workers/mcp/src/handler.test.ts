@@ -787,6 +787,7 @@ describe("kubik-mcp Cloudflare Worker handler", () => {
   it.each([
     { provider: "sprites", header: "X-Kubik-Sprites-Key" },
     { provider: "boat", header: "X-Kubik-Boat-Key" },
+    { provider: "smolmachines", header: "X-Kubik-Smolmachines-Key" },
   ])(
     "forwards the $provider BYOK header, redacts the token, and advertises it in CORS preflight",
     async ({ provider, header }) => {

@@ -288,6 +288,22 @@ const SPEC_TABLE = [
       },
     ],
   },
+  {
+    providerId: "smolmachines",
+    displayName: "Smol Machines",
+    shortName: "Smol Machines",
+    rejectPartial: false,
+    fields: [
+      {
+        key: "smolmachinesApiKey",
+        header: "X-Kubik-Smolmachines-Key",
+        remoteEnv: "KUBIK_BYOK_SMOLMACHINES_API_KEY",
+        standaloneEnv: "SMOL_CLOUD_TOKEN",
+        required: true,
+        secret: true,
+      },
+    ],
+  },
 ] as const satisfies readonly SpecShape[];
 
 type TableField = (typeof SPEC_TABLE)[number]["fields"][number];
@@ -371,6 +387,13 @@ export function getConfiguredByokProviders(
     (spec) => spec.providerId,
   );
 }
+
+/** 400 `bad_request` message for a BYOK Run submitted with `wait: false`, shared by every surface. */
+export const BYOK_RUN_REQUIRES_WAIT_MESSAGE =
+  "BYOK Runs require wait: true. Kubik never persists BYOK credentials in scheduled jobs, so the Run executes while the request is open.";
+
+export const BYOK_REQUIRES_COMPLETE_PROVIDER_MESSAGE =
+  "BYOK credentials must include a complete set for at least one Provider (for example, Blaxel needs both an API key and a workspace).";
 
 export type ByokValidationResult =
   | { ok: true; configuredProviders: ByokProviderId[] }

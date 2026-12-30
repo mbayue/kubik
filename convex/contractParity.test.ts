@@ -289,7 +289,7 @@ describe("shared plan() parity on Convex", () => {
     expect((await session.json()).error.code).toBe("capabilities_unsupported");
   });
 
-  it("honors BYOK on session plans only, skipping other Providers as byok_required", async () => {
+  it("honors BYOK on Run and Session plans, skipping other Providers as byok_required", async () => {
     const t = createKubikConvexTest();
     await t.mutation(internal.providers.seedProviders, {});
     const demo = await mintKey(t, "demo", ["runs", "sessions:demo"]);
@@ -313,8 +313,16 @@ describe("shared plan() parity on Convex", () => {
     const run = await (
       await post(t, demo, "/v1/plan", { kind: "run" }, byok)
     ).json();
-    expect(run.walk).not.toContainEqual(
-      expect.objectContaining({ reason: "byok_required" }),
+    expect(run).toMatchObject({
+      ok: true,
+      placement: { providerId: "daytona" },
+    });
+    expect(run.walk).toContainEqual(
+      expect.objectContaining({
+        providerId: "blaxel",
+        verdict: "skipped",
+        reason: "byok_required",
+      }),
     );
   });
 

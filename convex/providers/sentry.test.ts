@@ -18,6 +18,27 @@ afterEach(() => {
 });
 
 describe("Backend redacted Sentry reporter", () => {
+  it("scrubs Smol credentials and signed hosts", () => {
+    const key = "smk_" + "a".repeat(32);
+    const raw = `${key} X-Kubik-Smolmachines-Key: plain-value https://p8080-secret.apps.smolmachines.com/`;
+    const result = redactBackendText(raw);
+    expect(result).not.toContain(key);
+    expect(result).not.toContain("plain-value");
+    expect(result).not.toContain("p8080-secret");
+  });
+
+  it("scrubs Smol port links from messages and event data", () => {
+    // Includes characters outside base64url, as the live token did.
+    const token = "Ab1_-~!*=+".repeat(5);
+    const url = `https://p3000-${token}.apps.smolmachines.com/path`;
+    expect(redactBackendText(`preview ${url} failed`)).not.toContain(token);
+    expect(
+      JSON.stringify(
+        redactBackendRecord({ error: url, details: { links: [url] } }),
+      ),
+    ).not.toContain(token);
+  });
+
   it("scrubs Modal token prefixes, raw token fields, headers, and signed preview URLs", () => {
     const raw =
       'as-needed ak-ABCDEFGHIJKLMNOPQRSTUV as-abcdefghijklmnopqrstuv {"modalTokenId":"raw-id","modalTokenSecret":"raw-secret","x-kubik-modal-token-id":"raw-header-id"} X-Kubik-Modal-Token-Secret: raw-header-secret https://preview.w.modal.host/?_modal_connect_token=raw-preview';
@@ -111,6 +132,20 @@ describe("Backend redacted Sentry reporter", () => {
       );
     } finally {
       [mutableEnv.ARCHIL_API_KEY, mutableEnv.ARCHIL_REGION] = originals;
+    }
+  });
+
+  it("redacts the shared SMOL_CLOUD_TOKEN by exact value", () => {
+    const original = mutableEnv.SMOL_CLOUD_TOKEN;
+    // No `smk_` prefix, so only the exact-value rule can catch it.
+    mutableEnv.SMOL_CLOUD_TOKEN = "shared-smol-fake-0123456789";
+    try {
+      expect(collectServerSecrets()).toContain("shared-smol-fake-0123456789");
+      expect(redactBackendText("saw shared-smol-fake-0123456789")).toBe(
+        "saw [REDACTED]",
+      );
+    } finally {
+      mutableEnv.SMOL_CLOUD_TOKEN = original;
     }
   });
 

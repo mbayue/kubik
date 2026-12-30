@@ -1,7 +1,7 @@
 {
   "name": "@kubik-dev/sdk",
   "version": "0.9.0",
-  "description": "Unified sandbox router, race runner, and 1h+ stateful session SDK for Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil, boat.dev, and local Docker containers sharing the host kernel (standalone or Convex-backed).",
+  "description": "Unified sandbox router, race runner, and 1h+ stateful session SDK for Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil, boat.dev, Smol Machines, and local Docker containers sharing the host kernel (standalone or Convex-backed).",
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
@@ -34,6 +34,7 @@
     "sprites",
     "archil",
     "boat",
+    "smolmachines",
     "docker",
     "convex"
   ],
@@ -136,6 +137,10 @@
     "./providers/sprites": {
       "types": "./dist/providers/sprites.d.ts",
       "default": "./dist/providers/sprites.js"
+    },
+    "./providers/smolmachines": {
+      "types": "./dist/providers/smolmachines.d.ts",
+      "default": "./dist/providers/smolmachines.js"
     },
     "./providers/boat": {
       "types": "./dist/providers/boat.d.ts",
