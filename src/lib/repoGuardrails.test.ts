@@ -1775,4 +1775,63 @@ describe("repoGuardrails", () => {
       ).toContain(`"${key}"`);
     }
   });
+
+  // The last `scrollbar-gutter` value declared in top-level `html { }` rules, ignoring comments.
+  const effectiveHtmlScrollbarGutter = (css: string): string | undefined => {
+    const htmlRuleBodies = Array.from(
+      css
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .matchAll(/(?:^|(?<=[{};]))\s*html\s*\{([^}]*)\}/gm),
+      (match) => match[1],
+    );
+    const gutterValues = htmlRuleBodies.flatMap((body) =>
+      Array.from(
+        body.matchAll(/(?:^|;)\s*scrollbar-gutter\s*:\s*([^;]+?)\s*(?=;|$)/g),
+        (match) => match[1],
+      ),
+    );
+    return gutterValues[gutterValues.length - 1];
+  };
+
+  it("keeps scrollbar-gutter: stable on html in src/index.css", () => {
+    expect(
+      effectiveHtmlScrollbarGutter(readRepoFile("src/index.css")),
+      "src/index.css html rule must declare scrollbar-gutter: stable",
+    ).toBe("stable");
+  });
+
+  it("sees a later same-line html block that overrides scrollbar-gutter", () => {
+    expect(
+      effectiveHtmlScrollbarGutter(
+        "html { scrollbar-gutter: stable } html { scrollbar-gutter: auto }",
+      ),
+    ).toBe("auto");
+    expect(
+      effectiveHtmlScrollbarGutter(
+        "html { scrollbar-gutter: stable; scrollbar-gutter: auto }",
+      ),
+    ).toBe("auto");
+    expect(
+      effectiveHtmlScrollbarGutter(
+        "html {\n  scrollbar-gutter: stable;\n  scrollbar-gutter: auto;\n}",
+      ),
+    ).toBe("auto");
+    expect(
+      effectiveHtmlScrollbarGutter(
+        "html { /* scrollbar-gutter: stable; */ color: red }",
+      ),
+    ).toBeUndefined();
+  });
+
+  it("keeps HarborScene wired to the tested canvas resize helpers", () => {
+    const source = readRepoFile("src/components/HarborScene.tsx");
+    expect(source).toContain("updateCanvasBackingStore(");
+    expect(source).toMatch(
+      /new ResizeObserver\(\s*createCanvasResizeHandler\(/,
+    );
+    expect(
+      source,
+      "HarborScene must size its canvas through updateCanvasBackingStore",
+    ).not.toMatch(/canvas\.(?:width|height)\s*=(?!=)/);
+  });
 });

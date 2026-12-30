@@ -9,6 +9,10 @@ import {
   type SceneShot,
 } from "@/lib/harborScenes";
 import { FRAGMENT_SHADER, VERTEX_SHADER } from "@/lib/harborShader";
+import {
+  createCanvasResizeHandler,
+  updateCanvasBackingStore,
+} from "@/lib/harborCanvasResize";
 
 export interface HarborSceneProps {
   scene: HarborSceneName;
@@ -195,7 +199,7 @@ export function HarborScene({
     const layout = () => {
       const width = box.clientWidth;
       const height = box.clientHeight;
-      if (!width || !height) return;
+      if (!width || !height) return false;
       const next = pickShot(scene);
       if (next.picture !== shot?.picture)
         void loadPicture(next).catch(() => {});
@@ -209,11 +213,8 @@ export function HarborScene({
       const pixelWidth = Math.round(width * scale);
       const pixelHeight = Math.round(height * scale);
       // Assigning a canvas size clears it, even to the same value, so only resize on a real change.
-      const resized =
-        canvas.width !== pixelWidth || canvas.height !== pixelHeight;
+      const resized = updateCanvasBackingStore(canvas, pixelWidth, pixelHeight);
       if (resized) {
-        canvas.width = pixelWidth;
-        canvas.height = pixelHeight;
         gl.viewport(0, 0, canvas.width, canvas.height);
       }
 
@@ -263,6 +264,7 @@ export function HarborScene({
       } else {
         set("uQuiet", 0, 0, 0, 0);
       }
+      return resized;
     };
 
     const draw = (now: number, elapsed: number) => {
@@ -345,17 +347,21 @@ export function HarborScene({
 
     layout();
 
-    const resizeObserver = new ResizeObserver(() => {
-      layout();
-      // A resize clears the canvas; redraw before this frame paints so the page
-      // background never flashes through while a panel opens or closes.
-      if (ready && visible && !document.hidden) {
-        const now = performance.now();
-        draw(now, Math.min(100, now - lastDraw));
-        lastDraw = now;
-      }
-      wake();
-    });
+    const resizeObserver = new ResizeObserver(
+      createCanvasResizeHandler({
+        layout,
+        redraw: () => {
+          // A resize clears the canvas; redraw before this frame paints so the page
+          // background never flashes through while a panel opens or closes.
+          if (ready && visible && !document.hidden) {
+            const now = performance.now();
+            draw(now, Math.min(100, now - lastDraw));
+            lastDraw = now;
+          }
+        },
+        wake,
+      }),
+    );
     resizeObserver.observe(box);
     const viewObserver = new IntersectionObserver(
       ([entry]) => {
