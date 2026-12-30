@@ -66,6 +66,7 @@ function DocsNavPanel({
     [pages, searchQuery],
   );
   const hasFilter = searchQuery.trim().length > 0;
+  const noMatches = matches.length === 0;
 
   return (
     <div className="flex flex-col gap-4">
@@ -80,6 +81,7 @@ function DocsNavPanel({
         <Input
           id={inputId}
           name="docsFilter"
+          type="search"
           autoComplete="off"
           spellCheck={false}
           value={searchQuery}
@@ -92,7 +94,7 @@ function DocsNavPanel({
           }}
           placeholder="Filter guides…"
           aria-label="Filter documentation"
-          className="min-h-11 bg-[var(--core-paper)] pr-12 pl-9 text-sm md:pr-9"
+          className="min-h-11 bg-[var(--core-paper)] pr-12 pl-9 text-sm md:pr-9 [&::-webkit-search-cancel-button]:hidden"
         />
         {hasFilter && (
           <button
@@ -106,12 +108,22 @@ function DocsNavPanel({
         )}
       </div>
 
-      {matches.length === 0 ? (
-        <div className="border-t border-[var(--core-line)] pt-3 text-[13px] text-[var(--core-mute)]">
-          <p>
-            No docs match “{searchQuery.trim()}”. Clear the filter to see all{" "}
-            {pages.length} guides.
-          </p>
+      <div
+        className={
+          noMatches
+            ? "border-t border-[var(--core-line)] pt-3 text-[13px] text-[var(--core-mute)]"
+            : "sr-only"
+        }
+      >
+        <p aria-live="polite">
+          {noMatches && (
+            <>
+              No docs match “{searchQuery.trim()}”. Clear the filter to see all{" "}
+              {pages.length} guides.
+            </>
+          )}
+        </p>
+        {noMatches && (
           <button
             type="button"
             onClick={() => onSearchChange("")}
@@ -119,8 +131,9 @@ function DocsNavPanel({
           >
             Clear filter
           </button>
-        </div>
-      ) : (
+        )}
+      </div>
+      {!noMatches && (
         <nav
           aria-label="Documentation chapters"
           className="flex flex-col gap-5"
@@ -664,7 +677,7 @@ export function DocsPage({
           aria-expanded={mobileMenuOpen}
           aria-controls="mobile-docs-nav"
           onClick={() => setMobileMenuOpen((prev) => !prev)}
-          className="core-panel flex min-h-11 w-full items-center justify-between gap-2 px-4 py-3 text-left text-sm font-medium text-[var(--core-fg)]"
+          className="core-panel flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 px-4 py-3 text-left text-sm font-medium text-[var(--core-fg)] hover:bg-[var(--tint)]!"
         >
           <span>Docs menu: {activePage.title}</span>
           {mobileMenuOpen ? (

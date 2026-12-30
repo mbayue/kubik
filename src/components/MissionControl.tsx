@@ -30,7 +30,7 @@ import {
   type SessionByokCredentials,
 } from "@/lib/byok";
 import { PROVIDER_BYOK_SPECS } from "@kubik-dev/sdk/byok";
-import { formatMs, formatSeconds } from "@/lib/numberFormat";
+import { formatMs, formatNumber, formatSeconds } from "@/lib/numberFormat";
 import { useOwnerSecret } from "@/lib/owner";
 import {
   formatPolicyLabel,
@@ -270,9 +270,11 @@ function SessionPreviewControl({
         <label className="grid w-24 gap-1 text-[13px] font-medium">
           Port
           <Input
-            className="h-11 sm:h-9"
+            className="h-11 tabular-nums sm:h-9"
             name="previewPort"
             type="number"
+            inputMode="numeric"
+            placeholder="3000…"
             autoComplete="off"
             min={1}
             max={65535}
@@ -786,7 +788,7 @@ export function MissionControl({
                 (key) => (
                   <div key={key}>
                     <dt className="core-label">{LEASE_LABELS[key]}</dt>
-                    <dd>{leaseSummary[key]}</dd>
+                    <dd>{formatNumber(leaseSummary[key])}</dd>
                   </div>
                 ),
               )}
@@ -917,6 +919,7 @@ export function MissionControl({
                   className="core-btn-secondary"
                   data-size="sm"
                   disabled={launchingDemoSession}
+                  aria-busy={launchingDemoSession}
                   onClick={() => {
                     void handleLaunchDemoSession();
                   }}
@@ -1009,7 +1012,10 @@ export function MissionControl({
                                   {run.status.replace("_", " ")}
                                 </span>
                               </span>
-                              <span className="truncate font-mono text-[13px]">
+                              <span
+                                translate="no"
+                                className="truncate font-mono text-[13px]"
+                              >
                                 {run.command}
                               </span>
                               <span
@@ -1144,7 +1150,11 @@ export function MissionControl({
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-2 overflow-x-auto rounded-[4px] bg-[var(--core-paper)] px-3.5 py-2.5 font-mono text-[13px] text-[var(--core-fg)]">
+                      <div
+                        tabIndex={0}
+                        translate="no"
+                        className="flex items-center gap-2 overflow-x-auto overscroll-x-contain rounded-[4px] bg-[var(--core-paper)] px-3.5 py-2.5 font-mono text-[13px] text-[var(--core-fg)]"
+                      >
                         <span
                           className="font-semibold text-[var(--core-accent)]"
                           aria-hidden="true"
@@ -1219,8 +1229,14 @@ export function MissionControl({
                                       )}
                                     </span>
                                     <span className="tabular-nums min-w-0 font-mono break-all text-[var(--core-mute)]">
-                                      {attempt.sandboxRef ?? "no sandbox"},
-                                      lease:{" "}
+                                      {attempt.sandboxRef == null ? (
+                                        "no sandbox"
+                                      ) : (
+                                        <span translate="no">
+                                          {attempt.sandboxRef}
+                                        </span>
+                                      )}
+                                      , lease:{" "}
                                       <span
                                         className="font-semibold"
                                         style={{
@@ -1270,7 +1286,7 @@ export function MissionControl({
                             className="tabular-nums text-[13px]"
                             style={{ color: "var(--terminal-muted)" }}
                           >
-                            {runDetail.logs.length} chunks
+                            {formatNumber(runDetail.logs.length)} chunks
                           </span>
                         </div>
 
@@ -1373,7 +1389,10 @@ export function MissionControl({
                                   )}
                                 </span>
                               </span>
-                              <span className="truncate font-mono text-[13px]">
+                              <span
+                                translate={sess.sandboxRef ? "no" : undefined}
+                                className="truncate font-mono text-[13px]"
+                              >
                                 {formatSessionSandboxRef(
                                   sess.sandboxRef,
                                   sess.status,
@@ -1563,7 +1582,14 @@ export function MissionControl({
                       <div className="flex flex-wrap items-center justify-between gap-2 rounded-[4px] bg-[var(--core-paper)] px-3.5 py-2.5 text-[13px] text-[var(--core-mute)]">
                         <span className="min-w-0 truncate">
                           Sandbox:{" "}
-                          <strong className="text-[var(--core-fg)]">
+                          <strong
+                            translate={
+                              sessionDetail.session.sandboxRef
+                                ? "no"
+                                : undefined
+                            }
+                            className="text-[var(--core-fg)]"
+                          >
                             {formatSessionSandboxRef(
                               sessionDetail.session.sandboxRef,
                               sessionDetail.session.status,
@@ -1610,7 +1636,7 @@ export function MissionControl({
                             {sessionDetail.commands.map((cmd) => (
                               <div
                                 key={cmd._id}
-                                className="flex shrink-0 flex-col gap-1 py-2 text-[13px]"
+                                className="flex shrink-0 flex-col gap-1 py-2 text-[13px] [content-visibility:auto] [contain-intrinsic-height:auto_3rem]"
                               >
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <span className="flex items-center gap-1.5 font-mono">
@@ -1644,7 +1670,10 @@ export function MissionControl({
                                     Exit {cmd.exitCode ?? "pending"}
                                   </span>
                                 </div>
-                                <div className="truncate font-mono text-[13px] text-[var(--core-fg)]">
+                                <div
+                                  translate="no"
+                                  className="truncate font-mono text-[13px] text-[var(--core-fg)]"
+                                >
                                   $ {cmd.command}
                                 </div>
                               </div>
@@ -1665,7 +1694,7 @@ export function MissionControl({
                             className="tabular-nums text-[13px]"
                             style={{ color: "var(--terminal-muted)" }}
                           >
-                            {sessionDetail.logs.length} chunks
+                            {formatNumber(sessionDetail.logs.length)} chunks
                           </span>
                         </div>
 

@@ -126,23 +126,6 @@ const HTTP_ENDPOINTS: ReadonlyArray<{
   },
 ];
 
-const COUNT_WORDS = [
-  "Two",
-  "Three",
-  "Four",
-  "Five",
-  "Six",
-  "Seven",
-  "Eight",
-  "Nine",
-  "Ten",
-  "Eleven",
-  "Twelve",
-];
-
-const formatCount = (count: number) =>
-  COUNT_WORDS[count - 2] ?? formatNumber(count);
-
 /**
  * Landing page at `/`: a working command runner wired to a live timetable
  * of every Provider, then the latest Race, the SDK and Failover, from day to night.
@@ -833,7 +816,7 @@ const result = await kubik.run({
           <div className="lg:sticky lg:top-28 lg:self-start">
             <h2 className="core-section-h2">
               {providers && providers.length > 1
-                ? `${formatCount(providers.length)} Providers on one waterfront`
+                ? `${formatNumber(providers.length)} Providers on one waterfront`
                 : "Every Provider on one waterfront"}
             </h2>
             <p className="mt-5 max-w-[42ch] text-[18px] text-[var(--core-mute)]">
@@ -930,9 +913,9 @@ const result = await kubik.run({
               <div className="flex flex-col gap-4">
                 <h2 className="core-section-h2">Race them on one command</h2>
                 <p className="max-w-[46ch] text-[18px]">
-                  Two to four Providers start together, and the one furthest
-                  right is the fastest. The solid wake shows when your command
-                  was running.
+                  2 to 4 Providers start together, and the one furthest right is
+                  the fastest. The solid wake shows when your command was
+                  running.
                 </p>
               </div>
               <a className="core-cta shrink-0 self-start" {...linkTo("race")}>
@@ -942,7 +925,10 @@ const result = await kubik.run({
 
             {latestRaces === undefined ||
             (latestRace && latestRaceDetail === undefined) ? (
-              <Skeleton className="h-[432px] w-full" />
+              <div role="status" aria-busy="true">
+                <span className="sr-only">Loading latest race…</span>
+                <Skeleton className="h-[432px] w-full" />
+              </div>
             ) : latestRaceDetail && latestRaceDetail.lanes.length > 0 ? (
               <div className="flex min-w-0 flex-col gap-4">
                 <p className="flex min-w-0 flex-wrap gap-x-3 text-[15px]">
@@ -1021,7 +1007,9 @@ const result = await kubik.run({
 
           <div className="core-terminal min-w-0 self-start">
             <div className="core-term-head">
-              <span>@kubik-dev/sdk quickstart</span>
+              <span>
+                <span translate="no">@kubik-dev/sdk</span> quickstart
+              </span>
               <button
                 type="button"
                 onClick={() => {
@@ -1052,6 +1040,7 @@ const result = await kubik.run({
             )}
 
             <pre
+              tabIndex={0}
               translate="no"
               className="overflow-x-auto overscroll-x-contain p-4 font-mono text-[13px] leading-relaxed"
             >
@@ -1071,13 +1060,16 @@ const result = await kubik.run({
               If one goes dark, the light turns to the next
             </h2>
             <p className="max-w-[44ch] text-[18px] text-[var(--core-mute)]">
-              Two infrastructure failures in a row put a Provider into Cooldown
+              2 infrastructure failures in a row put a Provider into Cooldown
               for 60 seconds, and routing skips it. If your own command exits
               with an error, it is not run again.
             </p>
             <div className="w-full">
               {routingPolicy === undefined ? (
-                <Skeleton className="h-[230px] w-full" />
+                <div role="status" aria-busy="true">
+                  <span className="sr-only">Loading routing policy…</span>
+                  <Skeleton className="h-[230px] w-full" />
+                </div>
               ) : (
                 <ChainLine
                   chain={chainPreview}

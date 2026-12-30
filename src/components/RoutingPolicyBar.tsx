@@ -1,5 +1,5 @@
 import { ProviderFlag } from "@/components/ProviderFlag";
-import { useId, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { ArrowDownIcon, ArrowUpIcon } from "lucide-react";
 import type { Doc } from "../../convex/_generated/dataModel";
 import {
@@ -74,6 +74,26 @@ export function RoutingPolicyBar({
     value: string;
   } | null>(null);
 
+  const moveFocusRef = useRef<{
+    trigger: HTMLButtonElement;
+    opposite: HTMLButtonElement;
+    providerId: ProviderId;
+    targetIndex: number;
+  } | null>(null);
+  const chain = policy?.chain;
+
+  useLayoutEffect(() => {
+    const move = moveFocusRef.current;
+    if (!move || chain?.[move.targetIndex] !== move.providerId) return;
+    moveFocusRef.current = null;
+    if (
+      document.activeElement === move.trigger ||
+      document.activeElement === document.body
+    ) {
+      move.opposite.focus();
+    }
+  }, [chain]);
+
   if (policy === undefined) {
     return <RoutingPolicySkeleton />;
   }
@@ -119,6 +139,7 @@ export function RoutingPolicyBar({
       await onUpdatePolicy(next);
       setFallbackDraft(null);
     } catch (error) {
+      moveFocusRef.current = null;
       setErrorMessage(
         error instanceof Error
           ? error.message
@@ -138,13 +159,34 @@ export function RoutingPolicyBar({
     });
   }
 
-  function handleMoveProvider(index: number, delta: -1 | 1) {
+  function handleMoveProvider(
+    index: number,
+    delta: -1 | 1,
+    trigger: HTMLButtonElement,
+  ) {
     if (!policy || saving) return;
     const targetIndex = index + delta;
     if (targetIndex < 0 || targetIndex >= policy.chain.length) return;
     const nextChain = [...policy.chain];
     const [moved] = nextChain.splice(index, 1);
     nextChain.splice(targetIndex, 0, moved);
+    if (
+      document.activeElement === trigger &&
+      (targetIndex === 0 || targetIndex === nextChain.length - 1)
+    ) {
+      const opposite =
+        delta === -1
+          ? trigger.nextElementSibling
+          : trigger.previousElementSibling;
+      if (opposite instanceof HTMLButtonElement) {
+        moveFocusRef.current = {
+          trigger,
+          opposite,
+          providerId: moved,
+          targetIndex,
+        };
+      }
+    }
     void commitPolicy({
       strategy: policy.strategy,
       chain: nextChain,
@@ -227,9 +269,10 @@ export function RoutingPolicyBar({
                         type="button"
                         className="core-icon-btn"
                         aria-label={`Move ${providerName} earlier`}
-                        disabled={saving || index === 0}
-                        onClick={() => {
-                          handleMoveProvider(index, -1);
+                        disabled={index === 0}
+                        aria-disabled={saving || undefined}
+                        onClick={(event) => {
+                          handleMoveProvider(index, -1, event.currentTarget);
                         }}
                       >
                         <ArrowUpIcon className="h-4 w-4" aria-hidden="true" />
@@ -238,9 +281,10 @@ export function RoutingPolicyBar({
                         type="button"
                         className="core-icon-btn"
                         aria-label={`Move ${providerName} later`}
-                        disabled={saving || index === policy.chain.length - 1}
-                        onClick={() => {
-                          handleMoveProvider(index, 1);
+                        disabled={index === policy.chain.length - 1}
+                        aria-disabled={saving || undefined}
+                        onClick={(event) => {
+                          handleMoveProvider(index, 1, event.currentTarget);
                         }}
                       >
                         <ArrowDownIcon className="h-4 w-4" aria-hidden="true" />
@@ -290,9 +334,10 @@ export function RoutingPolicyBar({
                   type="submit"
                   className="core-chip-btn"
                   disabled={saving || !isFallbackEdited}
+                  aria-busy={saving}
                   aria-describedby={fallbackHint ? applyHintId : undefined}
                 >
-                  Apply
+                  Save timeout
                 </button>
               </div>
               {/* Reserved line inside the form's own width, so the reason never widens the chain row or shifts it when it appears. */}

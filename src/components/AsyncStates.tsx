@@ -205,7 +205,7 @@ export function ConnectionStatusBanner() {
             className="h-4 w-4 shrink-0 text-[var(--status-warn)]"
             aria-hidden="true"
           />
-          <span className="truncate font-mono text-[13px] text-[var(--core-fg)]">
+          <span className="min-w-0 wrap-break-word font-mono text-[13px] text-[var(--core-fg)]">
             {label}
           </span>
         </div>
@@ -420,6 +420,7 @@ export function WorkspacePageSkeleton({ view }: { view: RouteView }) {
         id="main-content"
         tabIndex={-1}
         aria-busy="true"
+        aria-label="Loading…"
         className="core-wrap core-page-shell flex flex-col gap-6 pb-10"
       >
         <PageBand>
@@ -441,6 +442,7 @@ export function WorkspacePageSkeleton({ view }: { view: RouteView }) {
         id="main-content"
         tabIndex={-1}
         aria-busy="true"
+        aria-label="Loading…"
         className="core-wrap core-page-shell flex flex-col gap-6 pb-10"
       >
         <PageBand>
@@ -611,7 +613,7 @@ export function ByokDrawerSkeleton({ onClose }: { onClose: () => void }) {
         aria-modal="true"
         aria-busy="true"
         aria-label="Loading Provider keys (BYOK) drawer"
-        className="relative z-10 flex h-full w-full max-w-lg flex-col overscroll-contain border-l border-[var(--core-line)] bg-[var(--core-paper)] text-[var(--core-fg)] shadow-2xl"
+        className="relative z-10 flex h-full w-full max-w-md flex-col overscroll-contain border-l border-[var(--core-line)] bg-[var(--core-paper)] text-[var(--core-fg)] shadow-2xl"
       >
         <div className="core-panel-head border-b border-[var(--core-line)] px-5 py-4">
           <h2 className="core-panel-title">Provider keys (BYOK)</h2>

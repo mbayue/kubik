@@ -4,6 +4,7 @@ import { PROVIDER_BYOK_SPECS } from "../../packages/sdk/src/byok";
 import {
   BYOK_FIELDS,
   getActiveByokProviders,
+  getMissingByokDraftFields,
   type SessionByokCredentials,
   isByokDraftDirty,
   writeSessionByok,
@@ -37,6 +38,43 @@ describe("BYOK_FIELDS", () => {
         expect(getActiveByokProviders(partial)).toEqual([]);
       }
     }
+  });
+});
+
+describe("getMissingByokDraftFields", () => {
+  it("returns all missing required fields across partial groups", () => {
+    expect(
+      getMissingByokDraftFields({
+        blaxelApiKey: "fixture-value",
+        modalEnvironment: "dev",
+        vercelTeamId: "fixture-value",
+        vercelProjectId: " ",
+        archilRegion: "aws-us-east-1",
+      }),
+    ).toEqual({
+      blaxel: ["blaxelWorkspace"],
+      modal: ["modalTokenId", "modalTokenSecret"],
+      vercel: ["vercelToken", "vercelProjectId"],
+      archil: ["archilApiKey"],
+    });
+  });
+
+  it("accepts empty and complete groups without requiring optional fields", () => {
+    expect(getMissingByokDraftFields({ blaxelWorkspace: " " })).toEqual({});
+    expect(
+      getMissingByokDraftFields({
+        blaxelApiKey: "fixture-value",
+        blaxelWorkspace: "fixture-value",
+        modalTokenId: "fixture-value",
+        modalTokenSecret: "fixture-value",
+        vercelToken: "fixture-value",
+        vercelTeamId: "fixture-value",
+        vercelProjectId: "fixture-value",
+        archilApiKey: "fixture-value",
+        archilRegion: "aws-us-east-1",
+        boxdRegion: "fra",
+      }),
+    ).toEqual({});
   });
 });
 

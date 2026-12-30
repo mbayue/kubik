@@ -216,13 +216,17 @@ export function QuickRunBar({
         <div
           role="status"
           aria-live="polite"
+          aria-busy={routePreview === undefined}
           className="flex min-h-7 items-center gap-2.5 text-[15px] tabular-nums text-[var(--core-mute)]"
         >
           {routePreview?.providerId && (
             <ProviderFlag providerId={routePreview.providerId} size="sm" />
           )}
           {routePreview === undefined ? (
-            <Skeleton className="h-4 w-56" />
+            <div className="min-w-0">
+              <span className="sr-only">Resolving live route…</span>
+              <Skeleton className="h-4 w-56 max-w-full" />
+            </div>
           ) : routePreview.providerId ? (
             <span
               className={
@@ -254,7 +258,11 @@ export function QuickRunBar({
         </div>
 
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div
+            role="group"
+            aria-label="Example commands"
+            className="flex flex-wrap items-center gap-1.5"
+          >
             {COMMAND_PRESETS.map((preset) => {
               const active = command === preset.command;
               return (

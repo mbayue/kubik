@@ -104,7 +104,9 @@ export function FleetBoard({
                 muted={eligibleRank < 0 && !active}
               />
               <span className="flex min-w-0 flex-wrap items-baseline gap-x-3">
-                <span className="timetable-name">{provider.name}</span>
+                <span className="timetable-name" translate="no">
+                  {provider.name}
+                </span>
                 {note && (
                   <span
                     className="text-[15px] text-[var(--core-mute)]"

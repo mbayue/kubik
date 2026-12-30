@@ -12,6 +12,7 @@ const TRIGGER_CLASS =
   "min-h-11 w-full bg-[var(--core-paper)] text-[14px] sm:min-h-9";
 
 export interface SandboxSizeSelectProps {
+  id?: string;
   items: SizeSelectItem[];
   value: SizeChoice;
   onValueChange: (value: SizeChoice) => void;
@@ -23,6 +24,7 @@ export interface SandboxSizeSelectProps {
 
 /** Sandbox Size dropdown for the Run forms, the Race Playground and the demo Session launcher. */
 export function SandboxSizeSelect({
+  id,
   items,
   value,
   onValueChange,
@@ -40,6 +42,7 @@ export function SandboxSizeSelect({
       disabled={disabled}
     >
       <SelectTrigger
+        id={id}
         aria-label={ariaLabel}
         className={
           triggerClassName

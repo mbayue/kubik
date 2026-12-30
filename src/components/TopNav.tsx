@@ -124,7 +124,7 @@ export function TopNav({
             }}
             aria-label={
               byokCount > 0
-                ? `Provider keys (BYOK), ${byokCount} active`
+                ? `Keys (${byokCount}), Provider keys (BYOK)`
                 : "Provider keys (BYOK)"
             }
             className="core-sign-btn core-from-md"
