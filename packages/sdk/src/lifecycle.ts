@@ -19,37 +19,59 @@ export interface TeardownTask {
 /** Runs teardown tasks in parallel, ignores 404/409, and summarizes non-terminal cleanups and errors. */
 export async function runTeardownTasks(
   tasks: TeardownTask[],
-): Promise<CloseAllResult> {
+  signal?: AbortSignal,
+): Promise<Omit<CloseAllResult, "unconfirmedCleanups" | "pendingCleanups">> {
   let closedSessions = 0;
   let killedRuns = 0;
   const errors: CloseAllResult["errors"] = [];
+  const pending = new Set(tasks);
 
-  await Promise.allSettled(
-    tasks.map(async (task) => {
-      try {
-        const res = await task.run();
-        if (!res.alreadyTerminal) {
-          if (task.kind === "session") {
-            closedSessions += 1;
-          } else {
-            killedRuns += 1;
+  let onAbort: (() => void) | undefined;
+  const stopped = new Promise<void>((resolve) => {
+    onAbort = resolve;
+    if (signal?.aborted) resolve();
+    else signal?.addEventListener("abort", onAbort, { once: true });
+  });
+
+  try {
+    if (!signal?.aborted) {
+      const teardown = Promise.allSettled(
+        tasks.map(async (task) => {
+          try {
+            const res = await task.run();
+            if (!pending.delete(task) || res.alreadyTerminal) return;
+            if (task.kind === "session") closedSessions += 1;
+            else killedRuns += 1;
+          } catch (error) {
+            if (!pending.delete(task)) return;
+            if (
+              error instanceof KubikError &&
+              (error.status === 404 || error.status === 409)
+            )
+              return;
+            errors.push({
+              kind: task.kind,
+              id: task.id,
+              message: error instanceof Error ? error.message : String(error),
+            });
           }
-        }
-      } catch (error) {
-        if (
-          error instanceof KubikError &&
-          (error.status === 404 || error.status === 409)
-        ) {
-          return;
-        }
-        errors.push({
-          kind: task.kind,
-          id: task.id,
-          message: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }),
-  );
-
-  return { closedSessions, killedRuns, errors };
+        }),
+      );
+      await Promise.race([teardown, stopped]);
+    }
+    for (const task of pending) {
+      errors.push({
+        kind: task.kind,
+        id: task.id,
+        message:
+          signal?.reason instanceof Error
+            ? signal.reason.message
+            : "Shutdown aborted",
+      });
+    }
+    pending.clear();
+    return { closedSessions, killedRuns, errors };
+  } finally {
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
+  }
 }

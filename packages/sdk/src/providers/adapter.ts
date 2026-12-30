@@ -1,4 +1,5 @@
 import type { ByokCredentials } from "../byok.js";
+import type { ReconcileReport } from "./failedCreateReconciliation.js";
 import { redactSensitiveText } from "../redaction.js";
 import {
   CAPABILITIES,
@@ -226,6 +227,29 @@ export interface ProviderCredentials extends ByokCredentials {
   byokOnly?: boolean;
 }
 
+export type { ReconcileReport } from "./failedCreateReconciliation.js";
+
+/** Optional metadata describing a tracked failed-create cleanup. */
+export interface PendingCleanupMetadata {
+  /** Redacted Provider identifier (for example `"archil"` or `"daytona"`). */
+  provider: string;
+  /** Redacted sandbox name, id, or lookup tag, when known. */
+  target?: string;
+  /**
+   * Optional uncapped follow-up for a detached late-create delete that outlives
+   * the bounded reconciliation report. Resolves to `"settled"` once the late
+   * create is confirmed deleted or proven not owned, or `"unconfirmed"` if a
+   * sandbox may still exist.
+   */
+  followUp?: Promise<"settled" | "unconfirmed">;
+}
+
+/** Receives the redacted report promise as soon as failed-create recovery starts. */
+export type TrackPendingCleanup = (
+  cleanup: Promise<ReconcileReport>,
+  meta?: PendingCleanupMetadata,
+) => void;
+
 export interface SandboxCreateSpec {
   runId: string;
   runtime?: Runtime;
@@ -236,6 +260,8 @@ export interface SandboxCreateSpec {
   faultMode?: "none" | "forceBootError" | "forceSlowBoot";
   faultSlowBootMs?: number;
   signal?: AbortSignal;
+  /** Internal hook used by the standalone client to track detached failed-create cleanups. */
+  trackPendingCleanup?: TrackPendingCleanup;
 }
 
 export interface SessionCreateSpec {
@@ -251,6 +277,8 @@ export interface SessionCreateSpec {
   /** Remaining create budget in ms; defaults to IMAGE_SESSION_CREATE_DEADLINE_MS when image is set. */
   createTimeoutMs?: number;
   signal?: AbortSignal;
+  /** Internal hook used by the standalone client to track detached failed-create cleanups. */
+  trackPendingCleanup?: TrackPendingCleanup;
 }
 
 export interface ExecOptions {

@@ -23,6 +23,7 @@ import {
   type ProviderCredentials,
   type ProviderId,
   type SessionSandboxHandle,
+  type TrackPendingCleanup,
 } from "../providers/adapter.js";
 import { assertSafeSandboxPath } from "../providers/archive.js";
 import { raceCreateWithDeadline } from "../providers/deadline.js";
@@ -1453,6 +1454,12 @@ export function createStandaloneSessionsNamespace(
       const sessionCreds: ProviderCredentials | undefined = hasSessionByok
         ? { ...opts.byok, byokOnly: true }
         : state.credentials;
+      const trackPendingCleanup: TrackPendingCleanup = (cleanup, meta) =>
+        state.pendingCleanups.track(
+          cleanup,
+          collectStandaloneSecrets(sessionCreds, state.env),
+          meta,
+        );
       const unlocked = hasSessionByok
         ? state.unlockedByokProviders(sessionCreds)
         : [];
@@ -1663,6 +1670,7 @@ export function createStandaloneSessionsNamespace(
                   : {}),
                 faultMode: fault.faultMode,
                 faultSlowBootMs: fault.faultSlowBootMs,
+                trackPendingCleanup,
               },
               // Image boots get a longer create deadline on every candidate and
               // no quick fallback; only an `infra` failure fails over.

@@ -12,6 +12,10 @@ import {
   type SessionSandboxHandle,
 } from "../providers/adapter.js";
 import { getDefaultProcessEnv, type ProviderEnv } from "../providers/env.js";
+import {
+  createPendingCleanupTracker,
+  type PendingCleanupTracker,
+} from "../providers/failedCreateReconciliation.js";
 import type { StreamRedactor } from "../providers/streamRedactor.js";
 import {
   parseRequiredCapabilities,
@@ -244,6 +248,7 @@ export interface StandaloneState {
   readonly idempotency: Map<string, string>;
   readonly bootAbortControllers: Set<AbortController>;
   readonly pendingBackgroundKills: Set<Promise<void>>;
+  readonly pendingCleanups: PendingCleanupTracker;
   nextId(prefix: string): string;
   mergeCredentials(
     override?: ProviderCredentials,
@@ -392,6 +397,7 @@ export function createStandaloneState(opts: {
   const idempotency = new Map<string, string>();
   const bootAbortControllers = new Set<AbortController>();
   const pendingBackgroundKills = new Set<Promise<void>>();
+  const pendingCleanups = createPendingCleanupTracker();
   const isTerminalStatus = (status: string): boolean =>
     status === "succeeded" ||
     status === "failed" ||
@@ -424,6 +430,7 @@ export function createStandaloneState(opts: {
     idempotency,
     bootAbortControllers,
     pendingBackgroundKills,
+    pendingCleanups,
 
     nextId(prefix: string): string {
       idCounter += 1;

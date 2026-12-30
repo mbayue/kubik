@@ -471,7 +471,13 @@ describe("kubik session create", () => {
       sessionOptions: { sessions: [] },
       closeAll: async () => {
         closeAllCalls += 1;
-        return { closedSessions: 1, killedRuns: 0, errors: [] };
+        return {
+          closedSessions: 1,
+          killedRuns: 0,
+          errors: [],
+          unconfirmedCleanups: 0,
+          pendingCleanups: [],
+        };
       },
     });
     const code = await runCli(["--json", "session", "create"], io, deps);

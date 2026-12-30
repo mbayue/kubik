@@ -1,4 +1,8 @@
-import type { KubikClient } from "@kubik-dev/sdk";
+import {
+  PROVIDER_CATALOG,
+  type KubikClient,
+  type PendingCleanupInfo,
+} from "@kubik-dev/sdk";
 import { formatHelp, parseCliArgs, type TopLevelCommand } from "./args.js";
 import {
   collectKnownSecrets,
@@ -15,6 +19,7 @@ import {
   writeError,
   type CliIo,
 } from "./output.js";
+import { redactSensitiveText } from "./redact.js";
 import type { CliCommandContext, CliCommandDeps } from "./commands/context.js";
 import { planCommand } from "./commands/plan.js";
 import { providersCommand } from "./commands/providers.js";
@@ -23,12 +28,47 @@ import { runCommand } from "./commands/run.js";
 import { sessionCommand } from "./commands/session.js";
 import { statusCommand } from "./commands/status.js";
 
+/** Second wait bound on Standalone CLI shutdown for pending failed-create cleanups (120 s). */
+export const CLI_PENDING_CLEANUP_WAIT_MS = 120_000;
+
+const PROVIDER_DISPLAY_NAMES = new Map<string, string>(
+  PROVIDER_CATALOG.map((entry) => [entry.id, entry.name]),
+);
+
+function formatLeftoverCleanupWarning(
+  item: PendingCleanupInfo,
+  knownSecrets: readonly string[],
+): string {
+  const providerId = redactSensitiveText(item.provider, knownSecrets);
+  const displayName =
+    PROVIDER_DISPLAY_NAMES.get(item.provider) ??
+    (providerId && providerId !== "unknown" ? providerId : undefined);
+  const target =
+    item.target !== undefined && item.target.trim() !== ""
+      ? redactSensitiveText(item.target, knownSecrets)
+      : undefined;
+  const subject =
+    providerId && providerId !== "unknown"
+      ? target
+        ? `${providerId} sandbox ${target}`
+        : `${providerId} sandbox`
+      : target
+        ? `sandbox ${target}`
+        : "sandbox";
+  const where = displayName
+    ? `delete it in the ${displayName} dashboard`
+    : "delete it in your Provider dashboard";
+  return `kubik: warning: ${subject} may still exist; ${where}\n`;
+}
+
 /** Injectable dependencies for `runCli` (unit tests and embedders). */
 export interface CliDeps extends CliCommandDeps {
   /** Overrides client construction (defaults to `createCliClient`). */
   clientFactory?: (config: CliRuntimeConfig) => KubikClient;
   /** Overrides the environment map (defaults to `io.env`). */
   env?: CliEnvMap;
+  /** Notifies the executable when Standalone teardown leaves work outstanding. */
+  onUnfinishedShutdown?: () => void;
 }
 
 /** Routes a validated top-level command to its command module. */
@@ -118,7 +158,61 @@ export async function runCli(
       // kills Runs the client still tracks. Signal interrupts already issued a
       // best-effort kill for the active Run, so closing again is safe there.
       if (!ctx.detached) {
-        await client.closeAll().catch(() => {});
+        const res = await client.closeAll().catch(() => null);
+        if (res && config.mode === "standalone") {
+          const alreadyIncomplete = res.pendingCleanups.filter(
+            (item) => item.status === "incomplete",
+          );
+          const stillPending = res.pendingCleanups.filter(
+            (item) => item.status !== "incomplete",
+          );
+          const unnamedAtClose = Math.max(
+            0,
+            res.unconfirmedCleanups - res.pendingCleanups.length,
+          );
+
+          let remainingAfterWait: PendingCleanupInfo[] = [];
+          if (stillPending.length > 0) {
+            const count = stillPending.length;
+            io.stderr.write(
+              `kubik: waiting for ${count} sandbox cleanup${count === 1 ? "" : "s"} (Ctrl-C to skip)\n`,
+            );
+            const waitController = new AbortController();
+            const unregisterSignal = io.signals?.register((sig) => {
+              if (sig === "SIGINT" || sig === "SIGTERM") {
+                waitController.abort();
+              }
+            });
+            try {
+              remainingAfterWait = await client
+                .waitForPendingCleanups({
+                  timeoutMs: CLI_PENDING_CLEANUP_WAIT_MS,
+                  signal: waitController.signal,
+                })
+                .catch(() => stillPending);
+            } finally {
+              unregisterSignal?.();
+            }
+          }
+
+          const leftovers = [...alreadyIncomplete, ...remainingAfterWait];
+          if (
+            res.errors.length > 0 ||
+            leftovers.length > 0 ||
+            unnamedAtClose > 0
+          ) {
+            deps.onUnfinishedShutdown?.();
+          }
+
+          for (const item of leftovers) {
+            io.stderr.write(formatLeftoverCleanupWarning(item, knownSecrets));
+          }
+          if (unnamedAtClose > 0) {
+            io.stderr.write(
+              `kubik: warning: ${unnamedAtClose} sandbox cleanup${unnamedAtClose === 1 ? "" : "s"} could not be confirmed.\n`,
+            );
+          }
+        }
       }
     }
   } catch (error) {

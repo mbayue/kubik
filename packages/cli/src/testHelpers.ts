@@ -6,6 +6,7 @@ import {
   type KillRunResult,
   type KubikClient,
   type LogStream,
+  type PendingCleanupInfo,
   type Plan,
   type PlanOptions,
   type PreviewAccess,
@@ -44,6 +45,7 @@ import {
   type SessionStartCommandOptions,
   type SessionStatus,
   type SessionUploadResult,
+  type WaitForPendingCleanupsOptions,
 } from "@kubik-dev/sdk";
 import type { CliEnvMap } from "./config.js";
 import type { CliIo, CliSignal, CliSignalRegistrar } from "./output.js";
@@ -544,6 +546,9 @@ export interface MockKubikClientOverrides {
     opts?: { signal?: AbortSignal },
   ) => Promise<RaceDetail>;
   closeAll?: () => Promise<CloseAllResult>;
+  waitForPendingCleanups?: (
+    opts?: WaitForPendingCleanupsOptions,
+  ) => Promise<PendingCleanupInfo[]>;
   /** Session namespace state and per-method overrides. */
   sessions?: MockSessionsOverrides;
   /** Session engine seed records and streaming behavior. */
@@ -1197,7 +1202,17 @@ export function makeMockKubikClient(
     closeAll: async () =>
       overrides.closeAll
         ? await overrides.closeAll()
-        : { closedSessions: 0, killedRuns: 0, errors: [] },
+        : {
+            closedSessions: 0,
+            killedRuns: 0,
+            errors: [],
+            unconfirmedCleanups: 0,
+            pendingCleanups: [],
+          },
+    waitForPendingCleanups: async (opts) =>
+      overrides.waitForPendingCleanups
+        ? await overrides.waitForPendingCleanups(opts)
+        : [],
     [Symbol.asyncDispose]: async () => {},
   };
 }

@@ -1,6 +1,6 @@
 # `@kubik-dev/cli` (`kubik`)
 
-Machine-first CLI for [Kubik](https://kubik.my.id): multi-**Provider** cloud sandbox routing, parallel **Races**, ephemeral **Runs**, and 1h+ stateful **Sessions** across Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil, and boat.dev. Built for coding agents, CI scripts, and humans who pipe stdout: deterministic JSON on stdout, one redacted JSON error line on stderr, and meaningful exit codes.
+Machine-first CLI for [Kubik](https://kubik.my.id): multi-**Provider** cloud sandbox routing, parallel **Races**, ephemeral **Runs**, and 1h+ stateful **Sessions** across Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil, and boat.dev. Built for coding agents, CI scripts, and humans who pipe stdout: deterministic JSON on stdout, redacted error output on stderr, and meaningful exit codes.
 
 Zero framework on Node 20+ (`node:util` `parseArgs`), `@kubik-dev/sdk` as the only runtime dependency, and the same optional peer Provider SDKs as the SDK for Standalone mode. The optional peer `modal@^0.12.1` requires Node 22+ (or Bun), and `@vercel/sandbox@^5.4.1` requires Node 22.19+ (does not load under Bun's `undici` shim) when you enable those Providers. The optional peer `disk@^1.22.0` is Archil's SDK and requires Node 22.19+; `disk` is a generic npm name that Archil owns, so pin the version. Fly.io Sprites and boat.dev use REST adapters built on `fetch`.
 
@@ -194,7 +194,7 @@ kubik session exec "$SESSION_ID" --env EXTRA=1 --secret-env DB_PASSWORD -- 'echo
 
 - `--json` on non-streaming commands prints exactly one JSON object to stdout: `{ "ok": true, ... }`.
 - `--json` on `kubik run` (and `session cmd wait`) emits JSON Lines to stdout: `started` (Runs only), one `log` record per output chunk, and a final `summary`.
-- Every failure in `--json` mode writes exactly one JSON line to **stderr** and exits non-zero:
+- Every failure in `--json` mode writes a redacted JSON error envelope line to **stderr** and exits non-zero (in Standalone mode, plain-text shutdown waiting lines, leftover warnings, and redacted SDK cleanup diagnostics may also appear on stderr alongside that JSON error line; stdout always stays pure JSON or JSONL):
 
 ```json
 {
@@ -215,6 +215,15 @@ kubik session exec "$SESSION_ID" --env EXTRA=1 --secret-env DB_PASSWORD -- 'echo
 # Stream a Run as JSONL and keep only the summary
 kubik run --json -- bun test | jq -c 'select(.type == "summary")'
 ```
+
+## Standalone shutdown and late cleanups
+
+In Standalone mode (except `--no-wait` submits), the CLI calls `client.closeAll()` on exit with a 30-second shared bound for teardown and failed-create recovery. If failed-create recovery or a detached late-create delete (such as a slow Archil or Daytona create) is still pending after those 30 seconds:
+
+- The CLI writes one waiting line to stderr (`kubik: waiting for 1 sandbox cleanup (Ctrl-C to skip)`, pluralised when multiple are pending) and waits up to a second 120-second bound via `client.waitForPendingCleanups()`, exiting early as soon as every cleanup settles.
+- Pressing Ctrl-C (`SIGINT`) or sending `SIGTERM` during that wait skips straight to the final warning and exits cleanly without killing the process before printing the warning.
+- Any cleanup that is still unconfirmed after the wait (or that already finished incomplete before `closeAll()` returned) is named on stderr with its Provider and redacted sandbox name or id, pointing to the Provider dashboard (for example, `kubik: warning: archil sandbox kubik-abc123 may still exist; delete it in the Archil dashboard`).
+- Under `--json`, stdout stays strictly the JSON result; the waiting line and warnings go to stderr only. Remote mode does not run this extra shutdown wait.
 
 ## Exit codes
 

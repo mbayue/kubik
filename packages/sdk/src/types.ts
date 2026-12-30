@@ -371,11 +371,36 @@ export interface KubikRetryEvent {
   message: string;
 }
 
+/** A failed-create cleanup that is still pending or finished unconfirmed. */
+export interface PendingCleanupInfo {
+  /** Provider identifier (for example `"archil"` or `"daytona"`). */
+  provider: string;
+  /** Redacted sandbox name, id, or lookup tag, when known. */
+  target?: string;
+  /**
+   * `"pending"` while recovery or a late-create delete is still running;
+   * `"incomplete"` once recovery finished without confirming deletion.
+   */
+  status: "pending" | "incomplete";
+}
+
+/** Options for `kubik.waitForPendingCleanups()`. */
+export interface WaitForPendingCleanupsOptions {
+  /** Maximum time in milliseconds to wait for pending cleanups to settle. Defaults to 30000. */
+  timeoutMs?: number;
+  /** Stops waiting early without cancelling the underlying provider cleanup. */
+  signal?: AbortSignal;
+}
+
 /** Summary returned by `kubik.closeAll()` after tearing down active client resources. */
 export interface CloseAllResult {
   closedSessions: number;
   killedRuns: number;
   errors: Array<{ kind: "session" | "run"; id: string; message: string }>;
+  /** Background failed-create reconciliations still running at the wait limit or settled as incomplete. */
+  unconfirmedCleanups: number;
+  /** Redacted descriptors for failed-create cleanups still pending or unconfirmed when shutdown returned. */
+  pendingCleanups: PendingCleanupInfo[];
 }
 
 /** Configuration options for connecting `createKubikClient` to a remote Kubik deployment. */

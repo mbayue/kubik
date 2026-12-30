@@ -12,6 +12,8 @@
  * Sandbox commands run over the SDK's WebSocket process protocol, so there is
  * no REST-only path. The one REST call the SDK does not expose, per-sandbox
  * usage, is read with plain `fetch` against the region's pinned control plane.
+ * Failed-create reports are capped at 60 s. A create that succeeds later is
+ * still deleted in the background using the handle returned by that create.
  */
 import {
   assertHttpsPreviewUrl,
@@ -42,6 +44,7 @@ import {
   type SessionExecOptions,
   type SessionSandboxHandle,
   type SizeTableEntry,
+  type TrackPendingCleanup,
 } from "./adapter.js";
 import { ARCHIL_SANDBOX_REGIONS } from "../byok.js";
 import { assertSafeSandboxPath, shellQuote } from "./archive.js";
@@ -65,6 +68,12 @@ import {
   importOptionalPackage,
   type ProviderEnv,
 } from "./env.js";
+import {
+  reconcileFailedCreate,
+  type LateCreate,
+  observeCleanupReport,
+  type ReconcileReport,
+} from "./failedCreateReconciliation.js";
 
 export const ARCHIL_DESCRIPTOR: ProviderDescriptor = PROVIDER_CATALOG.find(
   (p) => p.id === "archil",
@@ -558,33 +567,26 @@ async function deleteArchilSandbox(sandbox: ArchilSandboxLike): Promise<void> {
 }
 
 /**
- * Deletes whatever a failed create left under `name`. Archil answers a create
- * whose image cannot boot with 202 and fails asynchronously, so the SDK throws
- * only after a `failed` sandbox exists, and `on_timeout` does not promptly
- * reap it. The name is unique to this attempt, so nothing else is touched.
+ * Reconciles whatever a failed or late create left under `name`. Archil
+ * answers a create whose image cannot boot with 202 and fails asynchronously,
+ * so the SDK throws only after a `failed` sandbox exists, and `on_timeout`
+ * does not promptly reap it. The name is unique to this attempt, and callers
+ * skip this function on an immediate name conflict, so nothing else is touched.
  */
-async function sweepArchilSandboxByName(
+function reconcileArchilFailedCreate(
   client: ArchilClientLike,
   name: string,
-): Promise<void> {
-  try {
-    const leftovers = await client.sandboxes.list({ name });
-    await Promise.all(
-      leftovers.map((leftover) => leftover.delete().catch(() => {})),
-    );
-  } catch {
-    // Best effort: the create error is the caller's answer, not this sweep.
-  }
-}
-
-async function discardArchilSandbox(
-  client: ArchilClientLike,
-  name: string,
-  error: unknown,
-): Promise<void> {
-  // A name conflict means the sandbox under that name is someone else's.
-  if (isArchilNameConflict(error)) return;
-  await sweepArchilSandboxByName(client, name);
+  lateCreate?: Promise<LateCreate<ArchilSandboxLike>>,
+  remove = deleteArchilSandbox,
+): Promise<ReconcileReport> {
+  return reconcileFailedCreate({
+    lookup: () => client.sandboxes.list({ name }),
+    owns: (sandbox) => sandbox.name === name,
+    remove,
+    describe: (sandbox) => sandbox.id,
+    lateCreate,
+    retry: { attempts: 1 },
+  });
 }
 
 /**
@@ -631,14 +633,20 @@ function cancelledBootError(): ProviderAdapterError {
  * Creates a sandbox and returns once it is running. The SDK's create takes
  * no abort signal, so `deadlineMs` and `signal` are enforced here. Every
  * failure short of a name collision may have left a sandbox behind, so the
- * name is swept. After a deadline or an abort the sweep waits for the SDK's
- * answer, which may still turn out to be a name collision; a create that
- * never answers is left to `maxTtlSeconds`.
+ * name is reconciled within a 60 s cap. After a deadline or an abort,
+ * reconciliation waits for the SDK's answer (up to the same 60 s cap), which
+ * may still turn out to be a name collision. A success after the cap is
+ * deleted in the background. A create that never answers relies on `maxTtlSeconds`.
  */
 async function createArchilSandbox(
   client: ArchilClientLike,
   request: ArchilSandboxCreateRequestLike,
-  opts: { deadlineMs?: number; signal?: AbortSignal } = {},
+  opts: {
+    deadlineMs?: number;
+    signal?: AbortSignal;
+    trackPendingCleanup?: TrackPendingCleanup;
+    extraSecrets?: readonly string[];
+  } = {},
 ): Promise<ArchilSandboxLike> {
   // Checked before anything is sent: the SDK's create cannot be aborted.
   if (opts.signal?.aborted) throw cancelledBootError();
@@ -651,7 +659,69 @@ async function createArchilSandbox(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
   let cancelled = false;
+  let cleanupStarted = false;
   let onAbort: (() => void) | undefined;
+  const startBackgroundCleanup = () => {
+    if (cleanupStarted) return;
+    cleanupStarted = true;
+    // Register synchronously so a closeAll() abort never misses this cleanup.
+    let lateSandbox: ArchilSandboxLike | undefined;
+    let lateDeletePromise: Promise<void> | undefined;
+    const mappedLate = pending.then(
+      (sandbox): LateCreate<ArchilSandboxLike> => {
+        lateSandbox = sandbox;
+        return { kind: "owned", resource: sandbox };
+      },
+      (error): LateCreate<ArchilSandboxLike> =>
+        isArchilNameConflict(error)
+          ? { kind: "not-owned" }
+          : { kind: "failed" },
+    );
+    const remove = (sandbox: ArchilSandboxLike) => {
+      if (sandbox === lateSandbox) {
+        lateDeletePromise ??= deleteArchilSandbox(sandbox);
+        return lateDeletePromise;
+      }
+      return deleteArchilSandbox(sandbox);
+    };
+    const cleanup = reconcileArchilFailedCreate(
+      client,
+      name,
+      mappedLate,
+      remove,
+    );
+    const followUp: Promise<"settled" | "unconfirmed"> = cleanup.then(
+      async (report) => {
+        if (report.status === "settled") return "settled";
+        if (lateDeletePromise) {
+          try {
+            await lateDeletePromise;
+            return "settled";
+          } catch {
+            return "unconfirmed";
+          }
+        }
+        try {
+          const sandbox = await pending;
+          lateSandbox = sandbox;
+          await remove(sandbox);
+          return "settled";
+        } catch (error) {
+          return isArchilNameConflict(error) ? "settled" : "unconfirmed";
+        }
+      },
+    );
+    observeCleanupReport(cleanup, opts.trackPendingCleanup, opts.extraSecrets, {
+      provider: "archil",
+      target: name,
+      followUp,
+    });
+    void followUp.catch(() => {});
+  };
+  const detachCreateListeners = () => {
+    clearTimeout(timer);
+    if (onAbort) opts.signal?.removeEventListener("abort", onAbort);
+  };
   let sandbox: ArchilSandboxLike;
   try {
     sandbox = await Promise.race([
@@ -660,11 +730,13 @@ async function createArchilSandbox(
         if (opts.signal) {
           if (opts.signal.aborted) {
             cancelled = true;
+            startBackgroundCleanup();
             reject(cancelledBootError());
             return;
           }
           onAbort = () => {
             cancelled = true;
+            startBackgroundCleanup();
             reject(cancelledBootError());
           };
           opts.signal.addEventListener("abort", onAbort, { once: true });
@@ -688,23 +760,27 @@ async function createArchilSandbox(
       }),
     ]);
   } catch (error) {
+    detachCreateListeners();
     if (timedOut || cancelled) {
       // The caller is told at once; the cleanup is not awaited.
-      void pending.then(
-        (late) => deleteArchilSandbox(late).catch(() => {}),
-        (lateError) => discardArchilSandbox(client, name, lateError),
+      startBackgroundCleanup();
+    } else if (!isArchilNameConflict(error)) {
+      const cleanup = reconcileArchilFailedCreate(client, name);
+      observeCleanupReport(
+        cleanup,
+        opts.trackPendingCleanup,
+        opts.extraSecrets,
+        { provider: "archil", target: name },
       );
-    } else {
-      await discardArchilSandbox(client, name, error);
+      await cleanup;
     }
     throw classifyArchilError(error, { context: "create" });
   } finally {
-    clearTimeout(timer);
-    if (onAbort) opts.signal?.removeEventListener("abort", onAbort);
+    detachCreateListeners();
   }
 
   if (opts.signal?.aborted) {
-    await deleteArchilSandbox(sandbox).catch(() => {});
+    startBackgroundCleanup();
     throw cancelledBootError();
   }
   return sandbox;
@@ -1523,7 +1599,12 @@ export function createArchilAdapter(
             spec.size ?? ARCHIL_DESCRIPTOR.sizeTable.default,
             lifetimeSeconds + RUN_TIMEOUT_MARGIN_SECONDS,
           ),
-          { deadlineMs: spec.createTimeoutMs, signal: spec.signal },
+          {
+            deadlineMs: spec.createTimeoutMs,
+            signal: spec.signal,
+            trackPendingCleanup: spec.trackPendingCleanup,
+            extraSecrets: [resolved.apiKey],
+          },
         );
       } catch (error) {
         throw reclassifySizeRejection(
@@ -1588,6 +1669,8 @@ export function createArchilAdapter(
               spec.createTimeoutMs ??
               (spec.image ? IMAGE_SESSION_CREATE_DEADLINE_MS : undefined),
             signal: spec.signal,
+            trackPendingCleanup: spec.trackPendingCleanup,
+            extraSecrets: [resolved.apiKey],
           },
         );
       } catch (error) {

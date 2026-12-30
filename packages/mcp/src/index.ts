@@ -73,10 +73,11 @@ async function runBoundedShutdown(
           if (
             res.closedSessions > 0 ||
             res.killedRuns > 0 ||
-            res.errors.length > 0
+            res.errors.length > 0 ||
+            res.unconfirmedCleanups > 0
           ) {
             logStderr(
-              `Shutdown teardown closedSessions=${res.closedSessions} killedRuns=${res.killedRuns} errors=${res.errors.length}`,
+              `Shutdown teardown closedSessions=${res.closedSessions} killedRuns=${res.killedRuns} errors=${res.errors.length} unconfirmedCleanups=${res.unconfirmedCleanups}`,
               knownSecrets,
             );
           }

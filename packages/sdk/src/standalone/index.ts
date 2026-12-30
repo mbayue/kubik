@@ -60,6 +60,7 @@ import {
   type DockerTransport,
 } from "../providers/docker.js";
 import { getDefaultProcessEnv, type ProviderEnv } from "../providers/env.js";
+import { DEFAULT_PENDING_CLEANUP_WAIT_MS } from "../providers/failedCreateReconciliation.js";
 import { createArchilAdapter } from "../providers/archil.js";
 import { createBoatAdapter } from "../providers/boat.js";
 import { createInstaboxAdapter } from "../providers/instabox.js";
@@ -114,6 +115,7 @@ import type {
   KillRunResult,
   LeaseStatus,
   LogStream,
+  PendingCleanupInfo,
   Plan,
   PlanKind,
   PlanOptions,
@@ -147,6 +149,7 @@ import type {
   StandaloneKubikClientOptions,
   StandaloneProviderFault,
   StandaloneRoutingPolicy,
+  WaitForPendingCleanupsOptions,
 } from "../types.js";
 import { createStandaloneRunsOperations } from "./runs.js";
 import { createStandaloneSessionsNamespace } from "./sessions.js";
@@ -166,6 +169,7 @@ export type {
   KillRunResult,
   LeaseStatus,
   LogStream,
+  PendingCleanupInfo,
   Plan,
   PlanKind,
   PlanOptions,
@@ -199,6 +203,7 @@ export type {
   StandaloneKubikClientOptions,
   StandaloneProviderFault,
   StandaloneRoutingPolicy,
+  WaitForPendingCleanupsOptions,
 };
 
 export type {
@@ -384,44 +389,85 @@ export function createStandaloneClient(
   );
   const sessions = createStandaloneSessionsNamespace(state, resolvedPollConfig);
 
-  async function closeAll(opts?: {
-    signal?: AbortSignal;
-  }): Promise<CloseAllResult> {
-    for (const controller of state.bootAbortControllers) {
-      controller.abort();
+  let inFlightCloseAll: Promise<CloseAllResult> | undefined;
+
+  function closeAll(opts?: { signal?: AbortSignal }): Promise<CloseAllResult> {
+    inFlightCloseAll ??= Promise.resolve()
+      .then(() => shutdown(opts?.signal))
+      .finally(() => {
+        inFlightCloseAll = undefined;
+      });
+    return inFlightCloseAll;
+  }
+
+  async function shutdown(callerSignal?: AbortSignal): Promise<CloseAllResult> {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const onAbort = () => controller.abort(new Error("Shutdown aborted"));
+    if (callerSignal?.aborted) onAbort();
+    else callerSignal?.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(
+      () => controller.abort(new Error("Shutdown timed out")),
+      DEFAULT_PENDING_CLEANUP_WAIT_MS,
+    );
+
+    try {
+      for (const boot of state.bootAbortControllers) boot.abort();
+      const runTasks = [...state.runs.entries()]
+        .filter(
+          ([, stored]) =>
+            !isTerminalRunStatus(stored.run.status) ||
+            stored.inFlightKill !== null,
+        )
+        .map(([runId]) => ({
+          kind: "run" as const,
+          id: runId,
+          run: () => runs.kill(runId, { signal }),
+        }));
+
+      const sessionTasks = [...state.sessions.entries()]
+        .filter(
+          ([, stored]) =>
+            !isTerminalSessionStatus(stored.info.status) ||
+            stored.inFlightClose !== null,
+        )
+        .map(([sessionId]) => ({
+          kind: "session" as const,
+          id: sessionId,
+          run: () => sessions.close(sessionId, { signal }),
+        }));
+
+      const [teardown] = await Promise.all([
+        runTeardownTasks([...runTasks, ...sessionTasks], signal),
+        state.pendingCleanups.wait(signal),
+      ]);
+      const pending = await state.pendingCleanups.drain({ timeoutMs: 0 });
+      return {
+        ...teardown,
+        unconfirmedCleanups: pending.unconfirmed,
+        pendingCleanups: pending.pendingCleanups,
+      };
+    } finally {
+      clearTimeout(timer);
+      callerSignal?.removeEventListener("abort", onAbort);
     }
+  }
 
-    const runTasks = [...state.runs.entries()]
-      .filter(
-        ([, stored]) =>
-          !isTerminalRunStatus(stored.run.status) ||
-          stored.inFlightKill !== null,
-      )
-      .map(([runId]) => ({
-        kind: "run" as const,
-        id: runId,
-        run: () => runs.kill(runId, opts),
-      }));
-
-    const sessionTasks = [...state.sessions.entries()]
-      .filter(
-        ([, stored]) =>
-          !isTerminalSessionStatus(stored.info.status) ||
-          stored.inFlightClose !== null,
-      )
-      .map(([sessionId]) => ({
-        kind: "session" as const,
-        id: sessionId,
-        run: () => sessions.close(sessionId, opts),
-      }));
-
-    return await runTeardownTasks([...runTasks, ...sessionTasks]);
+  async function waitForPendingCleanups(
+    opts?: WaitForPendingCleanupsOptions,
+  ): Promise<PendingCleanupInfo[]> {
+    const drained = await state.pendingCleanups.drain({
+      timeoutMs: opts?.timeoutMs,
+      signal: opts?.signal,
+    });
+    return drained.pendingCleanups;
   }
 
   return {
     ...runs,
     sessions,
     closeAll,
+    waitForPendingCleanups,
     async [ASYNC_DISPOSE](): Promise<void> {
       await closeAll();
     },

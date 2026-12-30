@@ -1431,6 +1431,11 @@ describe("@kubik-dev/sdk sessions", () => {
     const summary = await cleanupClient.closeAll();
     expect(summary.closedSessions).toBe(1);
     expect(summary.killedRuns).toBe(1);
+    expect(summary.unconfirmedCleanups).toBe(0);
+    expect(summary.pendingCleanups).toEqual([]);
+    await expect(
+      cleanupClient.waitForPendingCleanups({ timeoutMs: 120_000 }),
+    ).resolves.toEqual([]);
     expect(summary.errors).toEqual([
       { kind: "session", id: "sess_owned_3", message: "Cleanup failed" },
     ]);
@@ -1456,6 +1461,8 @@ describe("@kubik-dev/sdk sessions", () => {
       closedSessions: 1,
       killedRuns: 0,
       errors: [],
+      unconfirmedCleanups: 0,
+      pendingCleanups: [],
     });
     expect(closedPaths.map((c) => c.path)).toEqual([
       "/v1/sessions/sess_owned_3/close",
@@ -1655,5 +1662,25 @@ describe("@kubik-dev/sdk sessions", () => {
     expect(requestedUrls).toContain(
       "GET /v1/sessions/sess_attach_cmd/commands/cmd_attach_1?afterSeq=3",
     );
+  });
+
+  it("remote waitForPendingCleanups resolves immediately with [] and schedules no timers", async () => {
+    vi.useFakeTimers();
+    try {
+      const { fetchMock } = makeFetchMock(() => jsonRes({}));
+      const remoteClient = createKubikClient({
+        baseUrl: "https://api.kubik.example",
+        apiKey: "kbk_test",
+        fetch: fetchMock,
+      });
+
+      const pending = await remoteClient.waitForPendingCleanups({
+        timeoutMs: 120_000,
+      });
+      expect(pending).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

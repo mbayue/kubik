@@ -25,6 +25,16 @@ import {
   type SessionSandboxHandle,
   type SizeTableEntry,
 } from "./index.js";
+import {
+  createArchilAdapter,
+  type ArchilClientLike,
+  type ArchilSandboxLike,
+} from "./providers/archil.js";
+import {
+  createDaytonaAdapter,
+  type DaytonaClientLike,
+  type DaytonaSandboxLike,
+} from "./providers/daytona.js";
 import { importOptionalPackage } from "./providers/env.js";
 import { createRemoteKubikClient } from "./remote.js";
 import {
@@ -2393,6 +2403,8 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
       closedSessions: 0,
       killedRuns: 0,
       errors: [],
+      unconfirmedCleanups: 0,
+      pendingCleanups: [],
     });
     const midBootErr = await captureKubikError(() => midBootPromise);
     expect(isAbortError(midBootErr)).toBe(true);
@@ -4182,5 +4194,703 @@ describe("@kubik-dev/sdk standalone session env and secrets", () => {
     expect(conflict.message).not.toContain("value-1");
     expect(conflict.message).not.toContain("value-2");
     await session.close();
+  });
+});
+
+describe("standalone pending-cleanup tracking", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  function makeFakeArchilSandbox(name: string, onDelete: () => Promise<void>) {
+    const sandbox: ArchilSandboxLike = {
+      id: `sb_${name}`,
+      name,
+      status: "running",
+      files: {
+        uploadFile: async () => {},
+        downloadFile: async () => {},
+      },
+      run: async () => {
+        throw new Error("not used");
+      },
+      setTimeout: async () => sandbox,
+      exposePort: async () => "3000-route.prod-aws-us-east-1-green.archil.app",
+      unexposePort: async () => {},
+      delete: onDelete,
+    };
+    return sandbox;
+  }
+
+  function makeArchilPendingClient(opts: {
+    secret?: string;
+    onLateCreate: (
+      name: string,
+      resolve: (sb: ArchilSandboxLike) => void,
+      reject: (err: Error) => void,
+    ) => void;
+    onList?: (name?: string) => Promise<ArchilSandboxLike[]>;
+  }) {
+    let deleteCount = 0;
+    const archilClient: ArchilClientLike = {
+      sandboxes: {
+        create: (req) =>
+          new Promise<ArchilSandboxLike>((resolve, reject) => {
+            opts.onLateCreate(req.name, resolve, reject);
+          }),
+        list: async (query) =>
+          opts.onList ? await opts.onList(query?.name) : [],
+        get: async () => {
+          throw new Error("not used");
+        },
+      },
+    };
+    const env = {
+      ARCHIL_API_KEY: opts.secret ?? "key-archiltest0123456789abcdef0123456789", // secret-scan:allow
+      ARCHIL_REGION: "aws-us-east-1",
+    };
+    const adapter = createArchilAdapter(
+      () => archilClient,
+      env,
+      async () => new Response(null, { status: 404 }),
+    );
+    const client = createStandaloneClient({
+      adapters: { archil: adapter },
+      env,
+      policy: { strategy: "fastest", chain: ["archil"] },
+    });
+    return {
+      client,
+      env,
+      incrementDelete: () => {
+        deleteCount += 1;
+      },
+      getDeleteCount: () => deleteCount,
+    };
+  }
+
+  it("awaits a detached Archil recovery that finishes in time and reports 0 unconfirmed", async () => {
+    vi.useFakeTimers();
+    let resolveCreate!: (sb: ArchilSandboxLike) => void;
+    let releaseDelete!: () => void;
+    let createdName = "";
+    const harness = makeArchilPendingClient({
+      onLateCreate: (name, resolve) => {
+        createdName = name;
+        resolveCreate = resolve;
+      },
+    });
+
+    const createPromise = harness.client.sessions.create({
+      provider: "archil",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    let closeSettled = false;
+    const closePromise = harness.client.closeAll().then((res) => {
+      closeSettled = true;
+      return res;
+    });
+
+    await expect(createPromise).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(closeSettled).toBe(false);
+
+    resolveCreate(
+      makeFakeArchilSandbox(
+        createdName,
+        () =>
+          new Promise<void>((resolve) => {
+            harness.incrementDelete();
+            releaseDelete = resolve;
+          }),
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(harness.getDeleteCount()).toBe(1);
+    expect(closeSettled).toBe(false);
+
+    releaseDelete();
+    await expect(closePromise).resolves.toEqual({
+      closedSessions: 0,
+      killedRuns: 0,
+      errors: [],
+      unconfirmedCleanups: 0,
+      pendingCleanups: [],
+    });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("stops closeAll at its wait bound and counts a hanging Archil recovery as unconfirmed", async () => {
+    vi.useFakeTimers();
+    let resolveCreate!: (sb: ArchilSandboxLike) => void;
+    let createdName = "";
+    const harness = makeArchilPendingClient({
+      onLateCreate: (name, resolve) => {
+        createdName = name;
+        resolveCreate = resolve;
+      },
+    });
+
+    const createPromise = harness.client.sessions.create({
+      provider: "archil",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    let closeSettled = false;
+    const closePromise = harness.client.closeAll().then((res) => {
+      closeSettled = true;
+      return res;
+    });
+    await expect(createPromise).rejects.toThrow();
+
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(closeSettled).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(closeSettled).toBe(true);
+    await expect(closePromise).resolves.toEqual({
+      closedSessions: 0,
+      killedRuns: 0,
+      errors: [],
+      unconfirmedCleanups: 1,
+      pendingCleanups: [
+        { provider: "archil", target: createdName, status: "pending" },
+      ],
+    });
+
+    // Cleanup timer after test ends.
+    resolveCreate(makeFakeArchilSandbox(createdName, async () => {}));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("bounds a hanging Session close and pending cleanup with the same deadline", async () => {
+    vi.useFakeTimers();
+    let createdFirst = false;
+    const teardown = vi.fn(() => new Promise<void>(() => {}));
+    const harness = makeArchilPendingClient({
+      onLateCreate: (name, resolve) => {
+        if (createdFirst) return;
+        createdFirst = true;
+        resolve(makeFakeArchilSandbox(name, teardown));
+      },
+    });
+    const ready = await harness.client.sessions.create({ provider: "archil" });
+    const pending = harness.client.sessions.create({ provider: "archil" });
+    const rejection = expect(pending).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(0);
+
+    let result: Awaited<ReturnType<typeof harness.client.closeAll>> | undefined;
+    const close = harness.client.closeAll();
+    const concurrent = harness.client.closeAll();
+    void close.then((value) => {
+      result = value;
+    });
+    await rejection;
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(result).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(result).toMatchObject({
+      closedSessions: 0,
+      errors: [
+        {
+          kind: "session",
+          id: ready.id,
+          message: expect.stringMatching(/timed out/i),
+        },
+      ],
+      unconfirmedCleanups: 1,
+    });
+    expect(concurrent).toBe(close);
+    expect(teardown).toHaveBeenCalledOnce();
+  });
+
+  it("counts recovery registered during Session teardown in the final snapshot", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    let releaseClose!: () => void;
+    let created = false;
+    const harness = makeArchilPendingClient({
+      onLateCreate: (name, resolve, reject) => {
+        if (created) {
+          reject(new Error("create failed during teardown"));
+          return;
+        }
+        created = true;
+        resolve(
+          makeFakeArchilSandbox(
+            name,
+            () =>
+              new Promise<void>((done) => {
+                releaseClose = done;
+              }),
+          ),
+        );
+      },
+      onList: async () => {
+        throw new Error("lookup failed");
+      },
+    });
+    await harness.client.sessions.create({ provider: "archil" });
+    const close = harness.client.closeAll();
+    await vi.advanceTimersByTimeAsync(0);
+
+    await expect(
+      harness.client.sessions.create({ provider: "archil" }),
+    ).rejects.toThrow("create failed during teardown");
+    releaseClose();
+    await expect(close).resolves.toMatchObject({
+      closedSessions: 1,
+      errors: [],
+      unconfirmedCleanups: 1,
+    });
+  });
+
+  it("counts an incomplete Archil recovery and redacts a Session-only BYOK value", async () => {
+    vi.useFakeTimers();
+    const secret = "synthetic-session-only-marker";
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let rejectCreate!: (err: Error) => void;
+    const harness = makeArchilPendingClient({
+      onLateCreate: (_name, _resolve, reject) => {
+        rejectCreate = reject;
+      },
+      onList: async () => {
+        throw new Error(`list failed with ${secret}`);
+      },
+    });
+
+    const createPromise = harness.client.sessions.create({
+      provider: "archil",
+      byok: {
+        archilApiKey: "archil-test-key",
+        archilRegion: "aws-us-east-1",
+        daytonaApiKey: secret,
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    const closePromise = harness.client.closeAll();
+    await expect(createPromise).rejects.toThrow();
+
+    rejectCreate(new Error(`late failure with ${secret}`));
+    await expect(closePromise).resolves.toEqual({
+      closedSessions: 0,
+      killedRuns: 0,
+      errors: [],
+      unconfirmedCleanups: 1,
+      pendingCleanups: [
+        {
+          provider: "archil",
+          target: expect.stringMatching(/^kubik-session-/),
+          status: "incomplete",
+        },
+      ],
+    });
+
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    const logged = warnSpy.mock.calls[0].map(String).join(" ");
+    expect(logged).not.toContain(secret);
+    expect(logged).toContain("[REDACTED]");
+  });
+
+  it("awaits pending cleanups through await using and isolates trackers per client", async () => {
+    vi.useFakeTimers();
+    let resolveCreate!: (sb: ArchilSandboxLike) => void;
+    let createdName = "";
+    const harnessA = makeArchilPendingClient({
+      onLateCreate: (name, resolve) => {
+        createdName = name;
+        resolveCreate = resolve;
+      },
+    });
+    const clientB = createStandaloneClient({ env: {} });
+
+    let disposed = false;
+    const scope = (async () => {
+      await using scoped = harnessA.client;
+      const createPromise = scoped.sessions.create({ provider: "archil" });
+      await vi.advanceTimersByTimeAsync(0);
+      // Observe the rejection from disposal cancelling the in-flight create.
+      void createPromise.catch(() => {});
+    })().then(() => {
+      disposed = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    // Sibling clientB has no tracked cleanups and closes immediately.
+    await expect(clientB.closeAll()).resolves.toEqual({
+      closedSessions: 0,
+      killedRuns: 0,
+      errors: [],
+      unconfirmedCleanups: 0,
+      pendingCleanups: [],
+    });
+    expect(disposed).toBe(false);
+
+    resolveCreate(
+      makeFakeArchilSandbox(createdName, async () => {
+        harnessA.incrementDelete();
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    await scope;
+    expect(disposed).toBe(true);
+    expect(harnessA.getDeleteCount()).toBe(1);
+  });
+
+  it("waitForPendingCleanups observes a detached late Archil delete past the 60 s reconcile cap and ends early once deleted", async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      let resolveCreate!: (sb: ArchilSandboxLike) => void;
+      let releaseDelete!: () => void;
+      let createdName = "";
+      const harness = makeArchilPendingClient({
+        onLateCreate: (name, resolve) => {
+          createdName = name;
+          resolveCreate = resolve;
+        },
+      });
+
+      const createPromise = harness.client.sessions.create({
+        provider: "archil",
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      const closePromise = harness.client.closeAll();
+      await expect(createPromise).rejects.toThrow();
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      await expect(closePromise).resolves.toEqual({
+        closedSessions: 0,
+        killedRuns: 0,
+        errors: [],
+        unconfirmedCleanups: 1,
+        pendingCleanups: [
+          { provider: "archil", target: createdName, status: "pending" },
+        ],
+      });
+
+      let waitResult: unknown;
+      const waitPromise = harness.client
+        .waitForPendingCleanups({ timeoutMs: 120_000 })
+        .then((res) => {
+          waitResult = res;
+          return res;
+        });
+
+      // Pass the 60 s reconcile cap (30 s already elapsed during closeAll).
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(waitResult).toBeUndefined();
+
+      // Late create finally answers at t = 75 s; delete completes at t = 76 s.
+      resolveCreate(
+        makeFakeArchilSandbox(
+          createdName,
+          () =>
+            new Promise<void>((resolve) => {
+              harness.incrementDelete();
+              releaseDelete = resolve;
+            }),
+        ),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(harness.getDeleteCount()).toBe(1);
+      expect(waitResult).toBeUndefined();
+
+      releaseDelete();
+      await expect(waitPromise).resolves.toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("waitForPendingCleanups returns still-pending targets on timeout or abort", async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      let createdName = "";
+      const harness = makeArchilPendingClient({
+        onLateCreate: (name) => {
+          createdName = name;
+        },
+      });
+
+      const createPromise = harness.client.sessions.create({
+        provider: "archil",
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      const closePromise = harness.client.closeAll();
+      await expect(createPromise).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await closePromise;
+
+      const controller = new AbortController();
+      const abortedWait = harness.client.waitForPendingCleanups({
+        timeoutMs: 120_000,
+        signal: controller.signal,
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      controller.abort();
+      await expect(abortedWait).resolves.toEqual([
+        { provider: "archil", target: createdName, status: "pending" },
+      ]);
+
+      let timedOut = false;
+      const timedWait = harness.client
+        .waitForPendingCleanups({ timeoutMs: 120_000 })
+        .then((res) => {
+          timedOut = true;
+          return res;
+        });
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(timedOut).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(timedWait).resolves.toEqual([
+        { provider: "archil", target: createdName, status: "pending" },
+      ]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("waitForPendingCleanups returns incomplete early when a late Archil delete fails past 60 s", async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      let resolveCreate!: (sb: ArchilSandboxLike) => void;
+      let createdName = "";
+      const harness = makeArchilPendingClient({
+        onLateCreate: (name, resolve) => {
+          createdName = name;
+          resolveCreate = resolve;
+        },
+      });
+
+      const createPromise = harness.client.sessions.create({
+        provider: "archil",
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      const closePromise = harness.client.closeAll();
+      await expect(createPromise).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await closePromise;
+
+      const waitPromise = harness.client.waitForPendingCleanups({
+        timeoutMs: 120_000,
+      });
+      await vi.advanceTimersByTimeAsync(45_000);
+
+      resolveCreate(
+        makeFakeArchilSandbox(createdName, async () => {
+          throw Object.assign(new Error("delete failed"), { status: 500 });
+        }),
+      );
+      await expect(waitPromise).resolves.toEqual([
+        { provider: "archil", target: createdName, status: "incomplete" },
+      ]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("waitForPendingCleanups settles early when a late Archil create fails with name conflict past 60 s", async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      let rejectCreate!: (err: Error) => void;
+      const harness = makeArchilPendingClient({
+        onLateCreate: (_name, _resolve, reject) => {
+          rejectCreate = reject;
+        },
+      });
+
+      const createPromise = harness.client.sessions.create({
+        provider: "archil",
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      const closePromise = harness.client.closeAll();
+      await expect(createPromise).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await closePromise;
+
+      const waitPromise = harness.client.waitForPendingCleanups({
+        timeoutMs: 120_000,
+      });
+      await vi.advanceTimersByTimeAsync(45_000);
+
+      rejectCreate(
+        Object.assign(new Error("name conflict"), {
+          status: 409,
+          code: "sandbox_name_conflict",
+        }),
+      );
+      await expect(waitPromise).resolves.toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  function makeDaytonaPendingClient(opts: {
+    onCreate: (
+      labels: Record<string, string> | undefined,
+      resolve: (sb: DaytonaSandboxLike) => void,
+      reject: (err: Error) => void,
+    ) => void;
+  }) {
+    const env = {
+      DAYTONA_API_KEY: "dtn_test_daytona_key_123456", // secret-scan:allow
+    };
+    const daytonaClient: DaytonaClientLike = {
+      create: (params) =>
+        new Promise<DaytonaSandboxLike>((resolve, reject) => {
+          opts.onCreate(params?.labels, resolve, reject);
+        }),
+      get: async () => {
+        throw Object.assign(new Error("not found"), { statusCode: 404 });
+      },
+      list: () => ({
+        [Symbol.asyncIterator]: () => ({
+          next: async () => ({ done: true, value: undefined }),
+        }),
+      }),
+    };
+    const adapter = createDaytonaAdapter(async () => daytonaClient, env);
+    return createStandaloneClient({
+      adapters: { daytona: adapter },
+      env,
+      policy: { strategy: "fastest", chain: ["daytona"] },
+    });
+  }
+
+  function makeFakeDaytonaSandbox(
+    id: string,
+    labels: Record<string, string> | undefined,
+    onDelete: () => Promise<void>,
+  ): DaytonaSandboxLike {
+    return {
+      id,
+      labels,
+      process: {
+        executeCommand: async () => ({ exitCode: 0, result: "" }),
+      },
+      fs: {
+        downloadFile: async () => "",
+      },
+      delete: onDelete,
+    };
+  }
+
+  it("waitForPendingCleanups observes a detached late Daytona delete past 60 s and resolves [] when settled", async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      let resolveCreate!: (sb: DaytonaSandboxLike) => void;
+      let createdLabels: Record<string, string> | undefined;
+      let deleted = 0;
+      const client = makeDaytonaPendingClient({
+        onCreate: (labels, resolve) => {
+          createdLabels = labels;
+          resolveCreate = resolve;
+        },
+      });
+
+      const createPromise = client.sessions.create({ provider: "daytona" });
+      await vi.advanceTimersByTimeAsync(0);
+
+      const closePromise = client.closeAll();
+      await expect(createPromise).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await expect(closePromise).resolves.toMatchObject({
+        unconfirmedCleanups: 1,
+        pendingCleanups: [
+          {
+            provider: "daytona",
+            target: `kubik-create=${createdLabels?.["kubik-create"]}`,
+            status: "pending",
+          },
+        ],
+      });
+
+      let waitDone = false;
+      const waitPromise = client
+        .waitForPendingCleanups({ timeoutMs: 120_000 })
+        .then((res) => {
+          waitDone = true;
+          return res;
+        });
+
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(waitDone).toBe(false);
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      resolveCreate(
+        makeFakeDaytonaSandbox("daytona-late-1", createdLabels, async () => {
+          deleted += 1;
+        }),
+      );
+      await expect(waitPromise).resolves.toEqual([]);
+      expect(deleted).toBe(1);
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("waitForPendingCleanups returns Daytona kubik-create target as incomplete when a late delete fails past 60 s", async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      let resolveCreate!: (sb: DaytonaSandboxLike) => void;
+      let createdLabels: Record<string, string> | undefined;
+      const client = makeDaytonaPendingClient({
+        onCreate: (labels, resolve) => {
+          createdLabels = labels;
+          resolveCreate = resolve;
+        },
+      });
+
+      const createPromise = client.sessions.create({ provider: "daytona" });
+      await vi.advanceTimersByTimeAsync(0);
+
+      const closePromise = client.closeAll();
+      await expect(createPromise).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await closePromise;
+
+      const waitPromise = client.waitForPendingCleanups({
+        timeoutMs: 120_000,
+      });
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      resolveCreate(
+        makeFakeDaytonaSandbox("daytona-late-2", createdLabels, async () => {
+          throw Object.assign(new Error("delete failed"), { statusCode: 500 });
+        }),
+      );
+      await expect(waitPromise).resolves.toEqual([
+        {
+          provider: "daytona",
+          target: expect.stringMatching(/^kubik-create=/),
+          status: "incomplete",
+        },
+      ]);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

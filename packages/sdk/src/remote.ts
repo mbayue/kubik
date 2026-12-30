@@ -31,6 +31,7 @@ import {
   type CloseAllResult,
   type ImageKind,
   type ImageUnsupportedDetails,
+  type PendingCleanupInfo,
   type ProviderCapabilities,
   type ProviderSizeTable,
   type ProviderSupportedSizes,
@@ -39,6 +40,7 @@ import {
   type SandboxSize,
   type SizeTableEntry,
   type SizeUnsupportedDetails,
+  type WaitForPendingCleanupsOptions,
 } from "./types.js";
 
 export type {
@@ -52,6 +54,7 @@ export type {
   KubikRetryEvent,
   LeaseStatus,
   LogStream,
+  PendingCleanupInfo,
   Plan,
   PlanKind,
   PlanOptions,
@@ -83,6 +86,7 @@ export type {
   RunSubmitted,
   Runtime,
   SandboxLeaseInfo,
+  WaitForPendingCleanupsOptions,
 } from "./types.js";
 
 export type {
@@ -199,7 +203,7 @@ export function createRemoteKubikClient(
     const sessionEntries = [...ownedSessions.entries()];
     const runIds = [...inFlightRuns];
 
-    return await runTeardownTasks([
+    const teardown = await runTeardownTasks([
       ...sessionEntries.map(([sessionId, byok]) => ({
         kind: "session" as const,
         id: sessionId,
@@ -242,12 +246,20 @@ export function createRemoteKubikClient(
         },
       })),
     ]);
+    return { ...teardown, unconfirmedCleanups: 0, pendingCleanups: [] };
+  }
+
+  async function waitForPendingCleanups(
+    _opts?: WaitForPendingCleanupsOptions,
+  ): Promise<PendingCleanupInfo[]> {
+    return [];
   }
 
   return {
     ...runs,
     sessions,
     closeAll,
+    waitForPendingCleanups,
     async [ASYNC_DISPOSE](): Promise<void> {
       await closeAll();
     },

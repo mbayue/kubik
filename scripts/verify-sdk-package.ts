@@ -322,6 +322,7 @@ const asyncDisposeSymbol = Symbol.asyncDispose ?? Symbol.for("Symbol.asyncDispos
     await assert.rejects(() => remote.providers({ signal: ac.signal }), (err) => isAbortError(err));
 
     await remote.sessions.create();
+    assert.deepEqual(await remote.waitForPendingCleanups({ timeoutMs: 1000 }), []);
   } finally {
     await remote[asyncDisposeSymbol]();
   }
@@ -334,7 +335,14 @@ try {
   assert.equal(standaloneProviders.length, 11);
   assert.equal(standaloneProviders.every((p) => p.status === "unconfigured"), true);
   const closeSummary = await standalone.closeAll();
-  assert.deepEqual(closeSummary, { closedSessions: 0, killedRuns: 0, errors: [] });
+  assert.deepEqual(closeSummary, {
+    closedSessions: 0,
+    killedRuns: 0,
+    errors: [],
+    unconfirmedCleanups: 0,
+    pendingCleanups: [],
+  });
+  assert.deepEqual(await standalone.waitForPendingCleanups({ timeoutMs: 0 }), []);
 } finally {
   await standalone[asyncDisposeSymbol]();
 }
@@ -368,22 +376,28 @@ import {
   type CloseAllResult,
   type KubikClient,
   type KubikRetryEvent,
+  type PendingCleanupInfo,
   type SandboxResources,
   type SandboxSize,
   type SessionCommandDetail,
   type SessionCommandKillResult,
   type SessionFileTransferOptions,
   type SessionHandle,
+  type WaitForPendingCleanupsOptions,
 } from "@kubik-dev/sdk";
 import {
   createRemoteKubikClient,
   SANDBOX_SIZES as REMOTE_SANDBOX_SIZES,
+  type PendingCleanupInfo as RemotePendingCleanupInfo,
   type SandboxSize as RemoteSandboxSize,
+  type WaitForPendingCleanupsOptions as RemoteWaitForPendingCleanupsOptions,
 } from "@kubik-dev/sdk/remote";
 import {
   createStandaloneClient,
   SANDBOX_SIZES as STANDALONE_SANDBOX_SIZES,
+  type PendingCleanupInfo as StandalonePendingCleanupInfo,
   type SandboxSize as StandaloneSandboxSize,
+  type WaitForPendingCleanupsOptions as StandaloneWaitForPendingCleanupsOptions,
 } from "@kubik-dev/sdk/standalone";
 import { computeRoutePreview, DEFAULT_ROUTING_CHAIN } from "@kubik-dev/sdk/routing";
 import {
@@ -516,6 +530,19 @@ export async function verifyConsumerTypes(): Promise<CloseAllResult> {
     demuxDockerStream,
     parseDockerHost,
   ];
+
+  const waitOpts: WaitForPendingCleanupsOptions = {
+    timeoutMs: 1000,
+    signal: ac.signal,
+  };
+  const remoteWaitOpts: RemoteWaitForPendingCleanupsOptions = waitOpts;
+  const standaloneWaitOpts: StandaloneWaitForPendingCleanupsOptions = waitOpts;
+  const pendingFromStandalone: PendingCleanupInfo[] =
+    await standalone.waitForPendingCleanups(standaloneWaitOpts);
+  const pendingFromRemote: RemotePendingCleanupInfo[] =
+    await remote.waitForPendingCleanups(remoteWaitOpts);
+  const pendingFromAlias: StandalonePendingCleanupInfo[] = pendingFromStandalone;
+  void [pendingFromRemote, pendingFromAlias];
 
   return await standalone.closeAll({ signal: ac.signal });
 }

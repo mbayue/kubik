@@ -45,6 +45,11 @@ import {
   importOptionalPackage,
   type ProviderEnv,
 } from "./env.js";
+import {
+  observeCleanupReport,
+  reconcileFailedCreate,
+  type LateCreate,
+} from "./failedCreateReconciliation.js";
 import { decodeUtf8BoundarySafe } from "./utf8.js";
 
 export const DAYTONA_DESCRIPTOR: ProviderDescriptor = PROVIDER_CATALOG.find(
@@ -102,6 +107,7 @@ export interface DaytonaFsLike {
 
 export interface DaytonaSandboxLike {
   id: string;
+  labels?: Record<string, string>;
   process: DaytonaProcessLike;
   fs: DaytonaFsLike;
   setTtl?(ttlMinutes: number): Promise<void>;
@@ -837,72 +843,156 @@ function buildDaytonaSessionHandle(
   };
 }
 
-/** Bounded delays before each orphan-list retry, matching Daytona's list-index lag. */
-const DAYTONA_DISCARD_RETRY_DELAYS_MS = [0, 500, 1_000] as const;
-const DAYTONA_DISCARD_MAX_ATTEMPTS = 3;
+/** Bounded delays between failed-create lookup retries, matching Daytona's list-index lag. */
+const DAYTONA_RECONCILE_RETRY_DELAYS_MS = [500, 1_000] as const;
+const DAYTONA_RECONCILE_MAX_ATTEMPTS = 3;
 
 /** Obvious setup failures: an orphan from this create cannot exist, so do not retry. */
 function isDaytonaSetupStatus(status: number | undefined): boolean {
   return status === 400 || status === 401 || status === 403;
 }
 
-function defaultDaytonaSleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
-
-interface DaytonaDiscardOptions {
-  /** How many list attempts to make; 400/401/403 setup errors use 1. */
-  attempts?: number;
-  /** Injectable delay hook so unit tests run without real timers. */
-  sleep?: (ms: number) => Promise<void>;
-}
-
-/**
- * Deletes sandboxes tagged with this create's `kubik-create` label. Daytona's
- * list index lags behind a failed create, so transient failures retry with
- * bounded delays, stopping only once a tagged sandbox was found and every
- * sandbox that list returned was actually deleted. A delete that throws keeps
- * the next attempt alive instead of leaving the orphan behind.
- */
-async function discardTaggedSandboxes(
+async function createDaytonaSandbox(
   client: DaytonaClientLike,
   tag: string,
-  options: DaytonaDiscardOptions = {},
-): Promise<void> {
-  const sleep = options.sleep ?? defaultDaytonaSleep;
-  const maxAttempts = Math.min(
-    DAYTONA_DISCARD_MAX_ATTEMPTS,
-    Math.max(1, options.attempts ?? DAYTONA_DISCARD_MAX_ATTEMPTS),
-  );
+  create: () => Promise<DaytonaSandboxLike>,
+  spec: SandboxCreateSpec | SessionCreateSpec,
+  apiKey: string,
+  sleep?: (ms: number) => Promise<void>,
+): Promise<DaytonaSandboxLike> {
+  const signal = spec.signal;
+  const cancelled = () =>
+    new ProviderAdapterError(
+      "daytona",
+      "infra",
+      "Sandbox boot cancelled on Daytona",
+      499,
+    );
+  if (signal?.aborted) throw cancelled();
 
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    if (attempt > 0) {
-      await sleep(
-        DAYTONA_DISCARD_RETRY_DELAYS_MS[
-          Math.min(attempt, DAYTONA_DISCARD_RETRY_DELAYS_MS.length - 1)
-        ] ?? 0,
-      );
+  const retry = {
+    attempts: DAYTONA_RECONCILE_MAX_ATTEMPTS,
+    delaysMs: DAYTONA_RECONCILE_RETRY_DELAYS_MS,
+  };
+  const target = `kubik-create=${tag}`;
+  let lateSandbox: DaytonaSandboxLike | undefined;
+  let lateDeletePromise: Promise<void> | undefined;
+  const remove = (sandbox: DaytonaSandboxLike) => {
+    if (sandbox === lateSandbox) {
+      lateDeletePromise ??= sandbox.delete();
+      return lateDeletePromise;
     }
-    let foundAny = false;
-    let allDeleted = true;
-    try {
-      const listed = client.list({ labels: { "kubik-create": tag } });
-      for await (const sbx of listed) {
-        foundAny = true;
-        try {
-          await sbx.delete();
-        } catch {
-          allDeleted = false;
+    return sandbox.delete();
+  };
+  const pending = (async () => await create())();
+  const reconcile = (
+    lateCreate?: Promise<LateCreate<DaytonaSandboxLike>>,
+    withFollowUp = false,
+  ) => {
+    const cleanup = reconcileFailedCreate<DaytonaSandboxLike>({
+      lookup: () => client.list({ labels: { "kubik-create": tag } }),
+      owns: (sandbox) =>
+        sandbox === lateSandbox || sandbox.labels?.["kubik-create"] === tag,
+      remove,
+      describe: (sandbox) => sandbox.id,
+      lateCreate,
+      retry,
+      wait: sleep,
+    });
+    const followUp: Promise<"settled" | "unconfirmed"> | undefined =
+      withFollowUp
+        ? cleanup.then(async (report) => {
+            if (report.status === "settled") return "settled";
+            if (lateDeletePromise) {
+              try {
+                await lateDeletePromise;
+                return "settled";
+              } catch {
+                return "unconfirmed";
+              }
+            }
+            try {
+              const sandbox = await pending;
+              lateSandbox = sandbox;
+              await remove(sandbox);
+              return "settled";
+            } catch {
+              return "unconfirmed";
+            }
+          })
+        : undefined;
+    observeCleanupReport(cleanup, spec.trackPendingCleanup, [apiKey], {
+      provider: "daytona",
+      target,
+      ...(followUp ? { followUp } : {}),
+    });
+    void followUp?.catch(() => {});
+    return cleanup;
+  };
+
+  let interruption: ProviderAdapterError | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const detach = () => {
+    clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
+  };
+
+  try {
+    const sandbox = await Promise.race([
+      pending,
+      new Promise<never>((_, reject) => {
+        const interrupt = (error: ProviderAdapterError) => {
+          interruption = error;
+          detach();
+          const lateCreate = pending.then(
+            (sandbox): LateCreate<DaytonaSandboxLike> => {
+              lateSandbox = sandbox;
+              return { kind: "owned", resource: sandbox };
+            },
+            (failure): LateCreate<DaytonaSandboxLike> => {
+              if (isDaytonaSetupStatus(extractHttpStatus(failure)))
+                retry.attempts = 1;
+              return { kind: "failed" };
+            },
+          );
+          // Register before returning control to the shutdown caller.
+          void reconcile(lateCreate, true);
+          reject(error);
+        };
+        onAbort = () => interrupt(cancelled());
+        if (signal?.aborted) {
+          onAbort();
+          return;
         }
-      }
-    } catch {
-      // Best-effort cleanup; original creation error is reported.
+        signal?.addEventListener("abort", onAbort, { once: true });
+        if (spec.createTimeoutMs !== undefined) {
+          timer = setTimeout(
+            () =>
+              interrupt(
+                new ProviderAdapterError(
+                  "daytona",
+                  "infra",
+                  `Daytona sandbox create exceeded ${spec.createTimeoutMs}ms`,
+                  504,
+                ),
+              ),
+            Math.max(0, spec.createTimeoutMs),
+          );
+        }
+      }),
+    ]);
+    if (interruption) throw interruption;
+    return sandbox;
+  } catch (error) {
+    detach();
+    if (!interruption) {
+      if (isDaytonaSetupStatus(extractHttpStatus(error))) retry.attempts = 1;
+      await reconcile();
     }
-    if (foundAny && allDeleted) {
-      return;
-    }
+    throw error;
+  } finally {
+    detach();
   }
 }
 
@@ -1083,23 +1173,27 @@ export function createDaytonaAdapter(
       let sandbox: DaytonaSandboxLike;
 
       try {
-        sandbox = await client.create({
-          labels: {
-            "kubik-create": createTag,
-            "kubik-run": spec.runId,
-            "kubik-attempt": String(spec.attemptNumber),
-          },
-          ...(snapshot ? { snapshot } : {}),
-          autoStopInterval: 1,
-          autoDeleteInterval: 1,
-          ttlMinutes: Math.max(1, Math.ceil(spec.timeoutSeconds / 60)),
-          ephemeral: true,
-        });
+        sandbox = await createDaytonaSandbox(
+          client,
+          createTag,
+          () =>
+            client.create({
+              labels: {
+                "kubik-create": createTag,
+                "kubik-run": spec.runId,
+                "kubik-attempt": String(spec.attemptNumber),
+              },
+              ...(snapshot ? { snapshot } : {}),
+              autoStopInterval: 1,
+              autoDeleteInterval: 1,
+              ttlMinutes: Math.max(1, Math.ceil(spec.timeoutSeconds / 60)),
+              ephemeral: true,
+            }),
+          spec,
+          resolved.apiKey,
+          opts.sleep,
+        );
       } catch (error) {
-        await discardTaggedSandboxes(client, createTag, {
-          attempts: isDaytonaSetupStatus(extractHttpStatus(error)) ? 1 : 3,
-          sleep: opts.sleep,
-        });
         throw reclassifySizeRejection(
           "daytona",
           classifyDaytonaError(error),
@@ -1214,23 +1308,27 @@ export function createDaytonaAdapter(
           ttlMinutes: Math.max(1, Math.ceil(spec.ttlSeconds / 60)),
           ephemeral: true,
         };
-        sandbox = spec.image
-          ? await client.create(params, {
-              // +5s so the "create deadline" race error wins over the SDK timeout.
-              timeout: Math.max(
-                1,
-                Math.ceil(
-                  (spec.createTimeoutMs ?? IMAGE_SESSION_CREATE_DEADLINE_MS) /
-                    1000,
-                ) + 5,
-              ),
-            })
-          : await client.create(params);
+        sandbox = await createDaytonaSandbox(
+          client,
+          createTag,
+          () =>
+            spec.image
+              ? client.create(params, {
+                  // +5s so the "create deadline" race error wins over the SDK timeout.
+                  timeout: Math.max(
+                    1,
+                    Math.ceil(
+                      (spec.createTimeoutMs ??
+                        IMAGE_SESSION_CREATE_DEADLINE_MS) / 1000,
+                    ) + 5,
+                  ),
+                })
+              : client.create(params),
+          spec,
+          resolved.apiKey,
+          opts.sleep,
+        );
       } catch (error) {
-        await discardTaggedSandboxes(client, createTag, {
-          attempts: isDaytonaSetupStatus(extractHttpStatus(error)) ? 1 : 3,
-          sleep: opts.sleep,
-        });
         throw reclassifySizeRejection(
           "daytona",
           classifyDaytonaError(error),
