@@ -1895,6 +1895,11 @@ async function createInstaboxSandbox(
         });
       }),
     ]);
+    // The interrupt can land in the microtask window after the race has
+    // resolved with a machine but before this code resumes. Its recovery is
+    // already deleting that machine, so the caller is told the create was
+    // interrupted instead of being handed a machine that is going away.
+    if (interruption) throw interruption;
     return created;
   } catch (error) {
     detach();

@@ -818,6 +818,60 @@ describe("InstaBox create cancellation", () => {
     }
   });
 
+  it("does not hand the caller a machine when the abort lands as the create settles", async () => {
+    // The abort is queued from the last reply the create reads, tuned to run
+    // in the microtask window between the create race resolving and its
+    // awaiter resuming: the interrupt has fired (so the tracked recovery is
+    // deleting the machine) while the race already resolved with a handle.
+    // Twelve hops is that window; a drift that resolves this test means the
+    // window moved and the tuning needs a second look.
+    const ABORT_HOPS = 12;
+    const controller = new AbortController();
+    const reports: Array<Promise<unknown>> = [];
+    const fetchMock = routedFetch([
+      {
+        method: "POST",
+        path: "/v1/machines",
+        reply: () => Response.json(OP_SUCCEEDED),
+      },
+      {
+        method: "GET",
+        path: "/v1/machines/m_1",
+        reply: () => {
+          void (async () => {
+            for (let i = 0; i < ABORT_HOPS; i += 1) {
+              await Promise.resolve();
+            }
+            controller.abort();
+          })();
+          return Response.json(MACHINE);
+        },
+      },
+      ...deleteRoutes(),
+    ]);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const outcome = adapter
+      .create(
+        {
+          ...runSpec,
+          signal: controller.signal,
+          trackPendingCleanup: (report) => reports.push(report),
+        },
+        creds,
+      )
+      .catch((error: unknown) => error);
+    const error = (await outcome) as ProviderAdapterError;
+    expect(error).toBeInstanceOf(ProviderAdapterError);
+    expect(error.status).toBe(499);
+    // The interrupted create still deletes the machine it had made.
+    await expect(reports[0]).resolves.toMatchObject({
+      status: "settled",
+      found: 1,
+      deleted: 1,
+    });
+    expect(callsOf(fetchMock, "DELETE", "/v1/machines/m_1")).toHaveLength(1);
+  });
+
   it("sends no create at all when the signal is already aborted", async () => {
     const fetchMock = routedFetch([...deleteRoutes()]);
     const adapter = createInstaboxAdapter(fetchMock, {});
