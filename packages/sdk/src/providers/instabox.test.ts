@@ -2064,6 +2064,15 @@ describe("InstaBox delete conflicts with an active operation", () => {
       deleted: 1,
     });
     expect(callsOf(fetchMock, "DELETE", "/v1/machines/m_boot")).toHaveLength(2);
+    // Every delete attempt carries a fresh Idempotency-Key: the API stores
+    // its answer for a repeated key, so a retry that reused the first key
+    // would replay the stored 409 instead of deleting.
+    const deletes = callsOf(fetchMock, "DELETE", "/v1/machines/m_boot");
+    const firstKey = requestHeaders(deletes[0][1]).get("Idempotency-Key");
+    const secondKey = requestHeaders(deletes[1][1]).get("Idempotency-Key");
+    expect(firstKey).toMatch(/^[0-9a-f-]{36}$/);
+    expect(secondKey).toMatch(/^[0-9a-f-]{36}$/);
+    expect(secondKey).not.toBe(firstKey);
   });
 
   it("deletes the machine whose boot outlived createTimeoutMs, once its operation settles", async () => {
