@@ -3942,6 +3942,60 @@ describe("InstaBox transport safety", () => {
     }
   });
 
+  it("fails a create whose poll the operation deadline cuts mid-flight with the wait's own timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = routedFetch([
+        {
+          method: "POST",
+          path: "/v1/machines",
+          reply: () =>
+            Response.json({
+              id: "op_slow",
+              machineId: undefined,
+              state: "running",
+            }),
+        },
+        {
+          method: "GET",
+          path: "/v1/operations/op_slow",
+          reply: () =>
+            new Promise<Response>((resolve) => {
+              setTimeout(
+                () =>
+                  resolve(
+                    Response.json({
+                      id: "op_slow",
+                      machineId: undefined,
+                      state: "running",
+                    }),
+                  ),
+                1_000,
+              );
+            }),
+        },
+      ]);
+      const adapter = createInstaboxAdapter(fetchMock, {});
+      const outcome = adapter
+        .create(runSpec, creds)
+        .catch((error: unknown) => error);
+      // The final poll starts 199 ms before the 90 s deadline and its
+      // clamp cuts it there, so the wait's own 408 is what the caller
+      // sees, never a bare request timeout.
+      await vi.advanceTimersByTimeAsync(95_000);
+      const failure = (await outcome) as ProviderAdapterError;
+      expect(failure).toMatchObject({
+        failureClass: "infra",
+        status: 408,
+      });
+      expect(failure.message).toContain(
+        "InstaBox operation op_slow did not finish within 90000ms",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("aborts a hung exec request at its deadline", async () => {
     vi.useFakeTimers();
     try {

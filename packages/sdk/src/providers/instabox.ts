@@ -580,6 +580,17 @@ async function waitForInstaboxOperation(
   const deadline = Date.now() + timeoutMs;
   let current = initialOp;
   let delay = 250;
+  const timedOut = (): Error =>
+    Object.assign(
+      new Error(
+        `InstaBox operation ${current.id} did not finish within ${timeoutMs}ms`,
+      ),
+      {
+        name: "InstaboxTimeoutError",
+        code: "operation_timeout",
+        status: 408,
+      },
+    );
 
   while (current.state !== "succeeded") {
     if (current.state === "failed") {
@@ -597,29 +608,31 @@ async function waitForInstaboxOperation(
     }
 
     if (Date.now() + delay > deadline) {
-      throw Object.assign(
-        new Error(
-          `InstaBox operation ${current.id} did not finish within ${timeoutMs}ms`,
-        ),
-        {
-          name: "InstaboxTimeoutError",
-          code: "operation_timeout",
-          status: 408,
-        },
-      );
+      throw timedOut();
     }
 
     await sleep(delay, signal);
     delay = Math.min(Math.round(delay * 1.5), 1_500);
+    const left = deadline - Date.now();
+    if (left <= 0) throw timedOut();
     // A poll never outlives the wait's own deadline: clamped to the time
-    // left it cannot hang past it on the default request deadline, and the
-    // min keeps every other wait on the same per-request limit as before.
-    current = await getInstaboxOperation(
-      ctx,
-      current.id,
-      signal,
-      Math.max(1, Math.min(REQUEST_TIMEOUT_MS, deadline - Date.now())),
-    );
+    // left it cannot hang past it on the default request deadline, and
+    // the min keeps every other wait on the same per-request limit as
+    // before. A poll the clamp cuts surfaces as the wait's own timeout,
+    // never as a bare request timeout; a poll that fails for any other
+    // reason keeps its error, as does a caller abort.
+    try {
+      current = await getInstaboxOperation(
+        ctx,
+        current.id,
+        signal,
+        Math.min(REQUEST_TIMEOUT_MS, left),
+      );
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (deadline - Date.now() <= 0) throw timedOut();
+      throw error;
+    }
   }
 
   return current;
