@@ -207,7 +207,6 @@ interface ResolvedBlaxelCredentials {
    * path only: a caller's own credentials never carry a deployment setting.
    */
   region?: string;
-  isByok: boolean;
 }
 
 function resolveBlaxelCredentials(
@@ -224,7 +223,7 @@ function resolveBlaxelCredentials(
     if (!byokKey || !byokWorkspace) {
       return null;
     }
-    return { apiKey: byokKey, workspace: byokWorkspace, isByok: true };
+    return { apiKey: byokKey, workspace: byokWorkspace };
   }
   if (creds?.byokOnly) {
     return null;
@@ -237,7 +236,6 @@ function resolveBlaxelCredentials(
       apiKey: envKey,
       workspace: envWorkspace,
       region: env.BL_REGION?.trim() || undefined,
-      isByok: false,
     };
   }
   return null;
