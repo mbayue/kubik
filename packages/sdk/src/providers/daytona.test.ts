@@ -156,6 +156,61 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
     return out;
   }
 
+  /**
+   * A multipart download reply whose body streams one chunk every `gapMs`:
+   * chunk k of `chunkCount` lands at `(k - 1) * gapMs` and the stream
+   * closes at `chunkCount * gapMs`, so only fake time moves it along.
+   */
+  function spacedDownloadReply(
+    path: string,
+    bytes: Uint8Array,
+    chunkCount: number,
+    gapMs: number,
+    onChunk?: (atMs: number) => void,
+  ): Response {
+    const body = multipartFileBody(path, bytes);
+    const size = Math.ceil(body.byteLength / chunkCount);
+    const chunks: Uint8Array[] = [];
+    for (let at = 0; at < body.byteLength; at += size) {
+      chunks.push(body.subarray(at, Math.min(at + size, body.byteLength)));
+    }
+    let next = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull: (controller) => {
+        if (next === chunks.length) {
+          controller.close();
+          return;
+        }
+        const chunk = chunks[next];
+        next += 1;
+        onChunk?.(Date.now());
+        controller.enqueue(chunk);
+        return new Promise<void>((resolve) => setTimeout(resolve, gapMs));
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "content-type": "multipart/form-data; boundary=DTBOUNDARY" },
+    });
+  }
+
+  /**
+   * A download reply whose body delivers one chunk and then never
+   * finishes, so only a request deadline can end the read.
+   */
+  function stalledDownloadReply(bytes: Uint8Array): Response {
+    const stream = new ReadableStream<Uint8Array>({
+      pull: (controller) => {
+        controller.enqueue(bytes);
+        return new Promise<void>(() => {});
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "content-type": "multipart/form-data; boundary=DTBOUNDARY" },
+    });
+  }
+
   const sandboxDto = (overrides: Record<string, unknown> = {}) => ({
     id: "sbx-123",
     name: "kubik-sandbox",
@@ -647,6 +702,161 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
     expect(
       requests.some((rec) => rec.url === `${TOOLBOX}/files/bulk-download`),
     ).toBe(false);
+  });
+
+  it("reads a file whose body is still arriving after the toolbox deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const fileBytes = utf8.encode("slow file payload");
+      const arrivedAt: number[] = [];
+      const { fetch } = world((rec) => {
+        if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+          return jsonReply(sandboxDto());
+        }
+        if (rec.url === `${TOOLBOX}/process/execute` && rec.method === "POST") {
+          const command = String(bodyOf(rec).command);
+          if (command.includes("wc -c")) {
+            return jsonReply({ exitCode: 0, result: `${fileBytes.length}\n` });
+          }
+          return jsonReply({ exitCode: 0, result: "" });
+        }
+        if (
+          rec.url === `${TOOLBOX}/files/bulk-download` &&
+          rec.method === "POST"
+        ) {
+          return spacedDownloadReply(
+            "/tmp/slow.txt",
+            fileBytes,
+            4,
+            30_000,
+            (at) => arrivedAt.push(at),
+          );
+        }
+        return jsonReply({}, 404);
+      });
+      const adapter = createDaytonaAdapter(fetch, {});
+      const handle = await adapter.connectSessionSandbox!("sbx-123", {
+        daytonaApiKey: API_KEY,
+      });
+      const startedAt = Date.now();
+      const read = handle.readFile("/tmp/slow.txt", 4096);
+      // The last chunk lands at 90 s and the stream closes at 120 s, both
+      // past the 60 s toolbox request deadline and well inside the whole
+      // file download's own budget.
+      await vi.advanceTimersByTimeAsync(150_000);
+      await expect(read).resolves.toEqual(fileBytes);
+      // The body really was still arriving after the old limit passed.
+      expect(arrivedAt).toEqual([
+        startedAt,
+        startedAt + 30_000,
+        startedAt + 60_000,
+        startedAt + 90_000,
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("fails a download whose body never ends at the file download deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const fileBytes = utf8.encode("never ends");
+      const { fetch } = world((rec) => {
+        if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+          return jsonReply(sandboxDto());
+        }
+        if (rec.url === `${TOOLBOX}/process/execute` && rec.method === "POST") {
+          const command = String(bodyOf(rec).command);
+          if (command.includes("wc -c")) {
+            return jsonReply({ exitCode: 0, result: `${fileBytes.length}\n` });
+          }
+          return jsonReply({ exitCode: 0, result: "" });
+        }
+        if (
+          rec.url === `${TOOLBOX}/files/bulk-download` &&
+          rec.method === "POST"
+        ) {
+          return stalledDownloadReply(
+            multipartFileBody("/tmp/stuck.txt", fileBytes),
+          );
+        }
+        return jsonReply({}, 404);
+      });
+      const adapter = createDaytonaAdapter(fetch, {});
+      const handle = await adapter.connectSessionSandbox!("sbx-123", {
+        daytonaApiKey: API_KEY,
+      });
+      const outcome = handle
+        .readFile("/tmp/stuck.txt", 4096)
+        .catch((error: unknown) => error);
+      // Past the old 60 s toolbox deadline the read is still waiting.
+      await vi.advanceTimersByTimeAsync(65_000);
+      let settled = false;
+      void outcome.then(() => {
+        settled = true;
+      });
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      expect(settled).toBe(false);
+      // The file download's own budget ends the read with the same
+      // client-side 408 the live run saw.
+      await vi.advanceTimersByTimeAsync(540_000);
+      const failure = (await outcome) as ProviderAdapterError;
+      expect(failure).toMatchObject({ status: 408 });
+      expect(failure.message).toContain("client-side deadline");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the stderr read after an exec on the toolbox deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const { fetch, requests } = world((rec) => {
+        if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+          return jsonReply(sandboxDto());
+        }
+        if (rec.url === `${TOOLBOX}/process/execute` && rec.method === "POST") {
+          return jsonReply({ exitCode: 0, result: "done" });
+        }
+        if (
+          rec.url === `${TOOLBOX}/files/bulk-download` &&
+          rec.method === "POST"
+        ) {
+          // The stderr temp file read never completes.
+          return stalledDownloadReply(utf8.encode("stderr bytes"));
+        }
+        return jsonReply({}, 404);
+      });
+      const adapter = createDaytonaAdapter(fetch, {});
+      const handle = await adapter.connectSessionSandbox!("sbx-123", {
+        daytonaApiKey: API_KEY,
+      });
+      const outcome = handle
+        .exec("true", { timeoutSeconds: 5 })
+        .catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(59_000);
+      let settled = false;
+      void outcome.then(() => {
+        settled = true;
+      });
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      expect(settled).toBe(false);
+      // The toolbox deadline ends the stderr read at 60 s, so the exec
+      // finishes with empty stderr instead of waiting the whole-file
+      // download budget.
+      await vi.advanceTimersByTimeAsync(3_000);
+      const result = (await outcome) as {
+        exitCode: number;
+        stderr: string;
+      };
+      expect(result).toMatchObject({ exitCode: 0, stderr: "" });
+      const download = requests.find(
+        (rec) => rec.url === `${TOOLBOX}/files/bulk-download`,
+      );
+      expect(download).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("relays a guest archive through exec and the multipart endpoints", async () => {

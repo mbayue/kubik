@@ -35,6 +35,17 @@
 
 **Notes:** the slowest control-plane call was the create POST at 2,607 ms and the slowest toolbox call a session DELETE at 1,428 ms. The 6 MiB whole-operation rows are single samples and say nothing about a median. The public preview URL has a single sample.
 
+#### Daytona second run (2026-12-31, about 20:06 UTC, slower connection)
+
+A repeat of the file-download samples on a slower connection than the first run. The 6 MiB rows are failures: the then-current code cut the whole download at the 60 s toolbox request deadline, body included, although response headers had already arrived within about 265 ms. One of the three 6 MiB reads ran beside other work; two ran alone.
+
+| Request kind                                | Count         | Median    | Slowest                            |
+| ------------------------------------------- | ------------- | --------- | ---------------------------------- |
+| Whole operation, read 1 MiB (body included) | 3             | 13,171 ms | 23,411 ms                          |
+| Whole operation, read 6 MiB (body included) | 3, all failed |           | client-side 408 at about 60,000 ms |
+
+**Notes:** download time varied widely between runs: the first run's single 6 MiB read took 10,735 ms, while all three 6 MiB reads here outran the 60 s deadline. At the slowest rate seen here (1 MiB in 23,411 ms), the permitted 25 MiB takes about 585 s, which is why the file download now carries a 600 s deadline of its own.
+
 ### Blaxel
 
 | Request kind                                  | Count | Median   | Slowest  |

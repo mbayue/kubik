@@ -105,7 +105,10 @@ export interface DaytonaProcessLike {
 }
 
 export interface DaytonaFsLike {
-  downloadFile(remotePath: string): Promise<Uint8Array | ArrayBuffer | string>;
+  downloadFile(
+    remotePath: string,
+    timeout?: number,
+  ): Promise<Uint8Array | ArrayBuffer | string>;
   uploadFile?(
     file: Uint8Array,
     remotePath: string,
@@ -1135,7 +1138,13 @@ async function execViaCommandFallback(
     completed = true;
     let stderr = "";
     try {
-      const raw = await sbx.fs.downloadFile(errFile);
+      const raw = await sbx.fs.downloadFile(
+        errFile,
+        // The toolbox request deadline in seconds: a temp stderr file is
+        // small, and an exec must not wait the whole-file download budget
+        // for it.
+        60,
+      );
       stderr = decodeDownloadedBytes(raw);
     } catch {
       // Missing temp stderr file (e.g., /tmp deleted): treat as empty stderr.
