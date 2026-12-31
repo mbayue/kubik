@@ -127,8 +127,6 @@ Run kubik-mcp-server locally over standard input/output via npx -y @kubik-dev/mc
         "@kubik-dev/mcp",
         "-p",
         "@daytonaio/sdk",
-        "-p",
-        "@insforge/instabox-sdk",
         "kubik-mcp-server"
       ],
       "env": {
@@ -157,7 +155,7 @@ Remote modes install zero cloud Provider SDKs. In Standalone mode, install the o
 | --- | --- | --- | --- |
 | Daytona | DAYTONA_API_KEY | X-Kubik-Daytona-Key | @daytonaio/sdk |
 | Blaxel | BL_API_KEY + BL_WORKSPACE | Use together: X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace | No package. The adapter uses fetch on Node 20+, Bun or Convex. |
-| InstaBox | INSTABOX_API_KEY | X-Kubik-Instabox-Key | @insforge/instabox-sdk |
+| InstaBox | INSTABOX_API_KEY | X-Kubik-Instabox-Key | No package. The adapter uses fetch on Node 20+, Bun or Convex. |
 | Boxd | BOXD_API_KEY, BOXD_REGION (optional) | X-Kubik-Boxd-Key, X-Kubik-Boxd-Region (optional) | @boxd-sh/sdk |
 | Luxor | LUXOR_API_KEY | X-Kubik-Luxor-Key | @luxorai/sandbox. Requires Node 22+ or Bun. |
 | Modal | MODAL_TOKEN_ID + MODAL_TOKEN_SECRET, MODAL_ENVIRONMENT (optional) | Use together: X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret, X-Kubik-Modal-Environment (optional) | modal. Requires Node 22+ or Bun. |

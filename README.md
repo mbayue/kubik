@@ -51,7 +51,7 @@ flowchart LR
   CX -->|"Node actions"| AD["SandboxProviderAdapter Seam"]
   AD --> DY["Daytona (@daytonaio/sdk)"]
   AD --> BL["Blaxel (Blaxel REST API, plain fetch)"]
-  AD --> IB["InstaBox (@insforge/instabox-sdk)"]
+  AD --> IB["InstaBox (InstaBox REST API, plain fetch)"]
   AD --> BX["Boxd (@boxd-sh/sdk)"]
   AD --> LX["Luxor (@luxorai/sandbox)"]
   AD --> MD["Modal (modal)"]
@@ -82,7 +82,7 @@ Hosted Kubik uses the cloud Providers below. Standalone clients and self-hosted 
 | -------------- | -------------------------------- | ------------------- | ---------------------------- | ------------------------------------- | ----------------------------------------------------- |
 | `daytona`      | `@daytonaio/sdk`                 | `small` to `large`  | `$0.0666/hr` (allocated)     | `ports`, `pause`, `background`        | [`daytona.ts`](convex/providers/daytona.ts)           |
 | `blaxel`       | Blaxel REST API (`fetch`)        | `small` to `medium` | `$0.0830/hr` (allocated)     | `ports`, `background`                 | [`blaxel.ts`](convex/providers/blaxel.ts)             |
-| `instabox`     | `@insforge/instabox-sdk`         | `small` to `large`  | `$0.0340/hr` (allocated)     | `ports`, `pause`, `background`, `gpu` | [`instabox.ts`](convex/providers/instabox.ts)         |
+| `instabox`     | InstaBox REST API (`fetch`)      | `small` to `large`  | `$0.0340/hr` (allocated)     | `ports`, `pause`, `background`, `gpu` | [`instabox.ts`](convex/providers/instabox.ts)         |
 | `boxd`         | `@boxd-sh/sdk`                   | `small` to `xlarge` | `$0.2060/hr` (active-cpu)    | `ports`, `pause`, `background`        | [`boxd.ts`](convex/providers/boxd.ts)                 |
 | `luxor`        | `@luxorai/sandbox`               | `small` to `xlarge` | `$0.0666/hr` (allocated)     | `ports`, `pause`, `background`        | [`luxor.ts`](convex/providers/luxor.ts)               |
 | `modal`        | `modal`                          | `small` to `xlarge` | `$0.1659/hr` (allocated)     | `ports`, `background`, `gpu`          | [`modal.ts`](convex/providers/modal.ts)               |
@@ -261,7 +261,7 @@ Connect remotely to hosted **`https://mcp.kubik.my.id`** (`Authorization: Bearer
 KUBIK_API_KEY=kbk_... npx -y @kubik-dev/mcp
 
 # Standalone (direct Provider SDKs alongside @kubik-dev/mcp, no Kubik control plane)
-DAYTONA_API_KEY=dtn_... INSTABOX_API_KEY=ibk_... npx -y -p @kubik-dev/mcp -p @daytonaio/sdk -p @insforge/instabox-sdk kubik-mcp-server
+DAYTONA_API_KEY=dtn_... INSTABOX_API_KEY=ibk_... npx -y -p @kubik-dev/mcp -p @daytonaio/sdk kubik-mcp-server
 ```
 
 See [`packages/mcp/README.md`](packages/mcp/README.md) for client configs, multi-tenant HTTP auth, 20 tool specs, Resources, Prompts, and security boundaries.

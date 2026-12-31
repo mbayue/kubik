@@ -1,3 +1,13 @@
+/**
+ * InstaBox adapter built on the InstaBox REST API with plain `fetch`.
+ *
+ * No Provider SDK is needed, so nothing is added to `externalPackages`
+ * and the same code runs on Node, Bun and in Convex actions. Every wire
+ * detail (paths, headers, the exec body, the file routes, the port
+ * publish payload and the background job scripts the guest runs) was
+ * ported from `@insforge/instabox-sdk` 0.11.0, so requests are identical
+ * to what the vendored SDK sent.
+ */
 import {
   assertHttpsPreviewUrl,
   assertPreviewPort,
@@ -29,13 +39,14 @@ import {
   shellQuote,
 } from "./archive.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
-import {
-  getDefaultProcessEnv,
-  importOptionalPackage,
-  type ProviderEnv,
-} from "./env.js";
+import { getDefaultProcessEnv, type ProviderEnv } from "./env.js";
 import { redactSensitiveText } from "../redaction.js";
-import { createRestClient, type RestClient } from "./restClient.js";
+import {
+  createRestClient,
+  readBoundedBytes,
+  type RestClient,
+  type RestRawResponse,
+} from "./restClient.js";
 import { base64ToUint8Array, decodeUtf8BoundarySafe } from "./utf8.js";
 
 export const INSTABOX_DESCRIPTOR: ProviderDescriptor = PROVIDER_CATALOG.find(
@@ -48,6 +59,18 @@ const CREATE_OP_TIMEOUT_MS = 90_000;
 const REQUEST_TIMEOUT_MS = 30_000;
 /** Longest JSON reply read from the API; an operation or lease reply is a few hundred bytes. */
 const MAX_REPLY_BYTES = 4 * 1024 * 1024;
+/** Added to a command's own timeout to get the request deadline, as the vendor SDK did. */
+const EXEC_DEADLINE_GRACE_MS = 30_000;
+/** Default command window used when a caller gives no timeout, as the vendor SDK did. */
+const EXEC_DEFAULT_SECONDS = 60;
+/** Deadline of one file-content read. */
+const FILE_READ_TIMEOUT_MS = 300_000;
+/** Floor and ceiling for one file upload, plus the throughput a deadline assumes. */
+const FILE_WRITE_MIN_TIMEOUT_MS = 300_000;
+const FILE_WRITE_MAX_TIMEOUT_MS = 7_320_000;
+const FILE_WRITE_BYTES_PER_SECOND = 65_536;
+/** Longest stdin one exec request may carry, as the API refuses more. */
+const MAX_EXEC_STDIN_BYTES = 1024 * 1024;
 
 /** InstaBox reserves the desktop port and Orca's control port from publication. */
 const INSTABOX_RESERVED_PREVIEW_PORTS = new Set([5901, 6768]);
@@ -62,6 +85,8 @@ const SETUP_CODES = new Set([
   "insufficient_scope",
   "not_found",
   "unknown_field",
+  "file_too_large",
+  "background_unsupported",
 ]);
 
 const INFRA_CODES = new Set([
@@ -85,6 +110,13 @@ export interface InstaboxOperationLike {
   } | null;
 }
 
+/** The slice of `GET /v1/machines/{id}` the adapter reads. */
+export interface InstaboxMachineLike {
+  id?: string;
+  operationId?: string | null;
+}
+
+/** Response of `POST /v1/machines/{id}/exec`. */
 export interface InstaboxCommandResultLike {
   stdout: string;
   stderr: string;
@@ -92,12 +124,6 @@ export interface InstaboxCommandResultLike {
   timedOut: boolean;
   truncated?: boolean;
   error?: string;
-}
-
-export interface InstaboxCommandHandleLike {
-  pid: number;
-  jobId: string;
-  kill?(): Promise<boolean>;
 }
 
 export interface InstaboxSandboxUsageLike {
@@ -108,6 +134,7 @@ export interface InstaboxSandboxUsageLike {
   gpuUSD?: number;
 }
 
+/** Response of `POST /v1/machines/{id}/ports`, the fields the adapter uses. */
 export interface InstaboxPublishedPortLike {
   port: number;
   url: string;
@@ -116,41 +143,11 @@ export interface InstaboxPublishedPortLike {
   tokenUrl?: string;
 }
 
-export interface InstaboxPortsLike {
-  publish(
-    port: number,
-    opts?: {
-      name?: string;
-      access?: "public" | "private";
-      rotateToken?: boolean;
-    },
-  ): Promise<InstaboxPublishedPortLike>;
-}
-
-export interface InstaboxSandboxLike {
-  readonly sandboxId: string;
-  ports?: InstaboxPortsLike;
-  commands: {
-    run(
-      command: string,
-      opts?: {
-        cwd?: string;
-        envs?: Record<string, string>;
-        timeoutMs?: number;
-        background?: boolean;
-        onStdout?: (chunk: string) => unknown;
-        onStderr?: (chunk: string) => unknown;
-      },
-    ): Promise<InstaboxCommandResultLike | InstaboxCommandHandleLike>;
-  };
-  files?: {
-    write(path: string, data: string | Uint8Array): Promise<unknown>;
-    read(
-      path: string,
-      opts: { format: "bytes"; maxBytes?: number },
-    ): Promise<Uint8Array>;
-  };
-  kill(): Promise<boolean>;
+/** Ack of `PUT /v1/machines/{id}/files`, checked against what was sent. */
+export interface InstaboxWriteAckLike {
+  path?: string;
+  size?: number;
+  sha256?: string;
 }
 
 export interface InstaboxCreateMachinePayload {
@@ -164,61 +161,16 @@ export interface InstaboxCreateMachinePayload {
   metadata: Record<string, string>;
 }
 
-export interface InstaboxClientLike {
-  createMachine(
-    payload: InstaboxCreateMachinePayload,
-  ): Promise<InstaboxOperationLike>;
-  getOperation(operationId: string): Promise<InstaboxOperationLike>;
-  connectSandbox(sandboxId: string): Promise<InstaboxSandboxLike>;
-  createSandboxFallback(
-    template: string,
-    opts: {
-      name: string;
-      vault: false;
-      archiveMs: number;
-      metadata: Record<string, string>;
-    },
-  ): Promise<InstaboxSandboxLike>;
-  killById(sandboxId: string): Promise<boolean>;
-  putActivityLease?(
-    sandboxId: string,
-    leaseId: string,
-    ttlSeconds: number,
-  ): Promise<boolean>;
-  getUsage?(sandboxId: string): Promise<InstaboxSandboxUsageLike | null>;
-}
-
-export type InstaboxClientFactory = (
-  apiKey: string,
-  apiUrl: string,
-) => Promise<InstaboxClientLike>;
-
-interface InstaboxModuleLike {
-  Sandbox: {
-    connect(
-      sandboxId: string,
-      opts: { apiKey: string; apiUrl: string; resume: boolean },
-    ): Promise<InstaboxSandboxLike>;
-    create(
-      template: string,
-      opts: {
-        name: string;
-        vault: false;
-        archiveMs: number;
-        metadata: Record<string, string>;
-        apiKey: string;
-        apiUrl: string;
-      },
-    ): Promise<InstaboxSandboxLike>;
-    kill(
-      sandboxId: string,
-      opts: { apiKey: string; apiUrl: string },
-    ): Promise<boolean>;
-    getUsage(
-      sandboxId: string,
-      opts: { apiKey: string; apiUrl: string },
-    ): Promise<InstaboxSandboxUsageLike | null>;
-  };
+/**
+ * The reduced create the fallback path sends, exactly what the vendor SDK's
+ * own create built: none of the fields an older server refuses.
+ */
+export interface InstaboxFallbackCreatePayload {
+  name: string;
+  templateId: string;
+  vault: false;
+  archiveSeconds: number;
+  metadata: Record<string, string>;
 }
 
 interface ResolvedInstaboxCredentials {
@@ -386,188 +338,163 @@ function scrubbedNetworkError(
   return scrubbed;
 }
 
-/** The pinned transport for one key against the API. */
-function instaboxRest(apiKey: string, apiUrl: string): RestClient {
+/** The transport and its key redaction, shared by every machine operation. */
+interface InstaboxContext {
+  readonly rest: RestClient;
+  /** Scrubs the API key out of any text an operation builds an error from. */
+  readonly redact: (text: string) => string;
+}
+
+/** The pinned transport for one key against the API, with its redaction. */
+function instaboxRest(
+  fetcher: typeof fetch,
+  apiKey: string,
+  apiUrl: string,
+): InstaboxContext {
   // An error response can echo the key back in its message or its code. The
   // client scrubs only the errors it builds itself, so the hooks that read
   // the response scrub the key out of what they build.
   const redact = (text: string): string => redactSensitiveText(text, [apiKey]);
-  return createRestClient({
-    providerId: "instabox",
-    origin: apiUrl,
-    // Read per call, so a fetch installed later is honoured.
-    fetcher: (input, init) => globalThis.fetch(input, init),
-    headers: () => ({ "X-API-Key": apiKey }),
-    timeoutMs: REQUEST_TIMEOUT_MS,
-    maxBodyBytes: MAX_REPLY_BYTES,
-    secrets: [apiKey],
-    // The same error shape the API client has always thrown, so every caller
-    // keeps classifying it through `classifyInstaboxError`.
-    classifyError: ({ status, statusText, parsed }) => {
-      const body = parsed as Record<string, unknown> | null;
-      const apiErr =
-        body?.error && typeof body.error === "object"
-          ? (body.error as Record<string, unknown>)
-          : body;
-      const errCode =
-        typeof apiErr?.code === "string" ? redact(apiErr.code) : "http_error";
-      const errMsg = redact(
-        typeof apiErr?.message === "string"
-          ? apiErr.message
-          : statusText || `HTTP ${status}`,
-      );
-      return Object.assign(new Error(errMsg), {
-        name:
-          status === 401 || status === 403
-            ? "InstaboxAuthError"
-            : "InstaboxError",
-        status,
-        code: errCode,
-      });
-    },
-    // A failed connection or an expired deadline keeps its name, with the key
-    // scrubbed from its message.
-    onNetworkError: (error) => scrubbedNetworkError(error, redact),
-  });
+  return {
+    redact,
+    rest: createRestClient({
+      providerId: "instabox",
+      origin: apiUrl,
+      fetcher: (input, init) => fetcher(input, init),
+      headers: () => ({ "X-API-Key": apiKey, Accept: "application/json" }),
+      timeoutMs: REQUEST_TIMEOUT_MS,
+      maxBodyBytes: MAX_REPLY_BYTES,
+      secrets: [apiKey],
+      // The same error shape the API client has always thrown, so every caller
+      // keeps classifying it through `classifyInstaboxError`.
+      classifyError: ({ status, statusText, parsed }) => {
+        const body = parsed as Record<string, unknown> | null;
+        const apiErr =
+          body?.error && typeof body.error === "object"
+            ? (body.error as Record<string, unknown>)
+            : body;
+        const errCode =
+          typeof apiErr?.code === "string" ? redact(apiErr.code) : "http_error";
+        const errMsg = redact(
+          typeof apiErr?.message === "string"
+            ? apiErr.message
+            : statusText || `HTTP ${status}`,
+        );
+        return Object.assign(new Error(errMsg), {
+          name:
+            status === 401 || status === 403
+              ? "InstaboxAuthError"
+              : "InstaboxError",
+          status,
+          code: errCode,
+        });
+      },
+      // A failed connection or an expired deadline keeps its name, with the key
+      // scrubbed from its message.
+      onNetworkError: (error) => scrubbedNetworkError(error, redact),
+    }),
+  };
 }
 
-/** Sends one JSON request to the pinned API and reads its 2xx body. */
+/** Sends one JSON or binary request to the pinned API and reads its 2xx body. */
 async function fetchInstaboxJson<T>(
-  rest: RestClient,
+  ctx: InstaboxContext,
   path: string,
   init: {
     method?: string;
     headers?: Record<string, string>;
     json?: unknown;
+    bytes?: Uint8Array<ArrayBuffer>;
+    signal?: AbortSignal;
+    timeoutMs?: number;
   } = {},
 ): Promise<T> {
-  const text = await rest.text({
+  const text = await ctx.rest.text({
     path,
     ...(init.method === undefined ? {} : { method: init.method }),
     ...(init.headers === undefined ? {} : { headers: init.headers }),
     ...(init.json === undefined ? {} : { json: init.json }),
+    ...(init.bytes === undefined ? {} : { bytes: init.bytes }),
+    ...(init.signal === undefined ? {} : { signal: init.signal }),
+    ...(init.timeoutMs === undefined ? {} : { timeoutMs: init.timeoutMs }),
   });
-  let parsed: Record<string, unknown> | null = null;
-  if (text) {
-    try {
-      parsed = JSON.parse(text) as Record<string, unknown>;
-    } catch {
-      parsed = null;
-    }
+  // An empty body is the API's own "nothing to report"; a non-empty body
+  // that is not JSON is a broken reply rather than an empty one.
+  if (text.trim() === "") {
+    return {} as T;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw instaboxError(
+      ctx.redact("InstaBox returned a body that is not valid JSON"),
+      "invalid_response",
+      502,
+    );
   }
   return (parsed ?? {}) as T;
 }
 
-export function buildInstaboxClientFromSdk(
-  Sandbox: InstaboxModuleLike["Sandbox"],
-  apiKey: string,
-  apiUrl: string,
-): InstaboxClientLike {
-  const rest = instaboxRest(apiKey, apiUrl);
-  return {
-    async createMachine(
-      payload: InstaboxCreateMachinePayload,
-    ): Promise<InstaboxOperationLike> {
-      return await fetchInstaboxJson<InstaboxOperationLike>(
-        rest,
-        "/v1/machines",
-        {
-          method: "POST",
-          headers: { "Idempotency-Key": globalThis.crypto.randomUUID() },
-          json: payload,
-        },
-      );
-    },
-
-    async getOperation(operationId: string): Promise<InstaboxOperationLike> {
-      return await fetchInstaboxJson<InstaboxOperationLike>(
-        rest,
-        `/v1/operations/${encodeURIComponent(operationId)}`,
-        { method: "GET" },
-      );
-    },
-
-    async connectSandbox(sandboxId: string): Promise<InstaboxSandboxLike> {
-      return await Sandbox.connect(sandboxId, {
-        apiKey,
-        apiUrl,
-        resume: false,
-      });
-    },
-
-    async createSandboxFallback(
-      template: string,
-      opts: {
-        name: string;
-        vault: false;
-        archiveMs: number;
-        metadata: Record<string, string>;
-      },
-    ): Promise<InstaboxSandboxLike> {
-      return await Sandbox.create(template, {
-        ...opts,
-        apiKey,
-        apiUrl,
-      });
-    },
-
-    async killById(sandboxId: string): Promise<boolean> {
-      return await Sandbox.kill(sandboxId, { apiKey, apiUrl });
-    },
-
-    async putActivityLease(
-      sandboxId: string,
-      leaseId: string,
-      ttlSeconds: number,
-    ): Promise<boolean> {
-      const clampedTtl = Math.min(3600, Math.max(30, Math.round(ttlSeconds)));
-      try {
-        await fetchInstaboxJson<Record<string, unknown>>(
-          rest,
-          `/v1/machines/${encodeURIComponent(sandboxId)}/activity-leases/${encodeURIComponent(leaseId)}`,
-          { method: "PUT", json: { ttlSeconds: clampedTtl } },
-        );
-        return true;
-      } catch (error) {
-        const details = extractErrorDetails(error);
-        if (
-          details.status === 404 ||
-          details.status === 405 ||
-          details.status === 501
-        ) {
-          return false;
-        }
-        throw error;
-      }
-    },
-
-    async getUsage(
-      sandboxId: string,
-    ): Promise<InstaboxSandboxUsageLike | null> {
-      try {
-        return await Sandbox.getUsage(sandboxId, { apiKey, apiUrl });
-      } catch (error) {
-        if (isNotFoundError(error)) return null;
-        throw error;
-      }
-    },
-  };
+function instaboxError(
+  message: string,
+  code: string,
+  status?: number,
+): Error & { code: string; status?: number } {
+  return Object.assign(new Error(message), {
+    name: "InstaboxError",
+    code,
+    ...(status === undefined ? {} : { status }),
+  });
 }
 
-async function defaultInstaboxClientFactory(
-  apiKey: string,
-  apiUrl: string,
-): Promise<InstaboxClientLike> {
-  const { Sandbox } = await importOptionalPackage<InstaboxModuleLike>(
-    "@insforge/instabox-sdk",
-    "instabox",
-    "InstaBox",
+/** A fresh `Idempotency-Key`, as the API asks for on every write it may replay. */
+function idempotencyHeader(): Record<string, string> {
+  return { "Idempotency-Key": globalThis.crypto.randomUUID() };
+}
+
+/**
+ * The machine path prefix. An id that is empty, `.` or `..` is refused before
+ * any request is built, the same guard the smolmachines adapter keeps.
+ */
+function machinePath(id: string): string {
+  if (!id || id === "." || id === "..") {
+    throw instaboxError("invalid machine reference", "bad_request", 400);
+  }
+  return `/v1/machines/${encodeURIComponent(id)}`;
+}
+
+/** `POST /v1/machines`, the create both the primary and the fallback paths send. */
+async function createInstaboxMachine(
+  ctx: InstaboxContext,
+  payload: InstaboxCreateMachinePayload | InstaboxFallbackCreatePayload,
+): Promise<InstaboxOperationLike> {
+  return await fetchInstaboxJson<InstaboxOperationLike>(ctx, "/v1/machines", {
+    method: "POST",
+    headers: idempotencyHeader(),
+    json: payload,
+  });
+}
+
+/** `GET /v1/operations/{id}`, the poll of an async machine operation. */
+async function getInstaboxOperation(
+  ctx: InstaboxContext,
+  operationId: string,
+): Promise<InstaboxOperationLike> {
+  return await fetchInstaboxJson<InstaboxOperationLike>(
+    ctx,
+    `/v1/operations/${encodeURIComponent(operationId)}`,
+    { method: "GET" },
   );
-  return buildInstaboxClientFromSdk(Sandbox, apiKey, apiUrl);
 }
 
-async function waitForCreateOperation(
-  client: InstaboxClientLike,
+/**
+ * Polls an operation until it is `succeeded`, the vendor SDK's own loop:
+ * 250 ms doubling up to 1.5 s, a failed operation thrown with its own error
+ * code, and an expired deadline thrown as the timeout error.
+ */
+async function waitForInstaboxOperation(
+  ctx: InstaboxContext,
   initialOp: InstaboxOperationLike,
   timeoutMs: number,
 ): Promise<InstaboxOperationLike> {
@@ -577,12 +504,16 @@ async function waitForCreateOperation(
 
   while (current.state !== "succeeded") {
     if (current.state === "failed") {
+      // The operation record comes from the server, so its error can quote
+      // the key; both the message and the code are scrubbed.
       throw Object.assign(
         new Error(
-          current.error?.message || `InstaBox operation ${current.id} failed`,
+          ctx.redact(
+            current.error?.message || `InstaBox operation ${current.id} failed`,
+          ),
         ),
         {
-          code: current.error?.code || "operation_failed",
+          code: ctx.redact(current.error?.code || "operation_failed"),
           status: current.error?.status,
         },
       );
@@ -603,10 +534,592 @@ async function waitForCreateOperation(
 
     await sleep(delay);
     delay = Math.min(Math.round(delay * 1.5), 1_500);
-    current = await client.getOperation(current.id);
+    current = await getInstaboxOperation(ctx, current.id);
   }
 
   return current;
+}
+
+/** `GET /v1/machines/{id}`, the machine record the adapter connects through. */
+async function getInstaboxMachine(
+  ctx: InstaboxContext,
+  machineId: string,
+): Promise<InstaboxMachineLike> {
+  return await fetchInstaboxJson<InstaboxMachineLike>(
+    ctx,
+    machinePath(machineId),
+    { method: "GET" },
+  );
+}
+
+/**
+ * Attaches to a machine the way the vendor SDK's `Sandbox.connect` did with
+ * `resume: false`: read the machine, let an operation still recorded on it
+ * settle, then hand back its id.
+ */
+async function connectInstaboxMachine(
+  ctx: InstaboxContext,
+  machineId: string,
+): Promise<string> {
+  let machine = await getInstaboxMachine(ctx, machineId);
+  if (machine.operationId) {
+    const op = await getInstaboxOperation(ctx, machine.operationId);
+    await waitForInstaboxOperation(ctx, op, CREATE_OP_TIMEOUT_MS).catch(
+      () => {},
+    );
+    machine = await getInstaboxMachine(ctx, machineId);
+  }
+  return machine.id || machineId;
+}
+
+/**
+ * Resolves a template name the fallback create sends, the way the vendor
+ * SDK's `resolveSource` did: the template must be one the account's server
+ * lists, or the create is refused before anything is provisioned.
+ */
+async function resolveInstaboxTemplateId(
+  ctx: InstaboxContext,
+  template: string,
+): Promise<string> {
+  const page = await fetchInstaboxJson<{
+    templates?: Array<{ id?: string }>;
+  }>(ctx, "/v1/templates", { method: "GET" });
+  const listed = (page.templates ?? []).some((t) => t?.id === template);
+  if (!listed) {
+    throw instaboxError(
+      `template or snapshot not found: ${template}`,
+      "not_found",
+      404,
+    );
+  }
+  return template;
+}
+
+/**
+ * `DELETE /v1/machines/{id}` with the confirm header the API demands, then
+ * the same operation wait the vendor SDK performed. A machine that is
+ * already gone answers 404 and resolves `false`.
+ */
+async function killInstaboxMachine(
+  ctx: InstaboxContext,
+  machineId: string,
+): Promise<boolean> {
+  let op: InstaboxOperationLike;
+  try {
+    op = await fetchInstaboxJson<InstaboxOperationLike>(
+      ctx,
+      machinePath(machineId),
+      {
+        method: "DELETE",
+        headers: {
+          "X-Confirm-Delete": machineId,
+          ...idempotencyHeader(),
+        },
+      },
+    );
+  } catch (error) {
+    if (isNotFoundError(error)) return false;
+    throw error;
+  }
+  if (!op?.id) return true;
+  await waitForInstaboxOperation(ctx, op, CREATE_OP_TIMEOUT_MS);
+  return true;
+}
+
+/**
+ * `GET /v1/machines/{id}/usage`, the settled per-machine usage report. A
+ * machine the account can no longer see answers 404 and resolves `null`.
+ */
+async function getInstaboxUsage(
+  ctx: InstaboxContext,
+  machineId: string,
+): Promise<InstaboxSandboxUsageLike | null> {
+  try {
+    return await fetchInstaboxJson<InstaboxSandboxUsageLike>(
+      ctx,
+      `${machinePath(machineId)}/usage`,
+      { method: "GET" },
+    );
+  } catch (error) {
+    if (isNotFoundError(error)) return null;
+    throw error;
+  }
+}
+
+/**
+ * `PUT /v1/machines/{id}/activity-leases/{leaseId}`, which keeps a machine
+ * from being archived while a Session still works on it. Servers without
+ * the route answer 404, 405 or 501 and the renewal reports `false`.
+ */
+async function putInstaboxActivityLease(
+  ctx: InstaboxContext,
+  machineId: string,
+  leaseId: string,
+  ttlSeconds: number,
+): Promise<boolean> {
+  const clampedTtl = Math.min(3600, Math.max(30, Math.round(ttlSeconds)));
+  try {
+    await fetchInstaboxJson<Record<string, unknown>>(
+      ctx,
+      `${machinePath(machineId)}/activity-leases/${encodeURIComponent(leaseId)}`,
+      { method: "PUT", json: { ttlSeconds: clampedTtl } },
+    );
+    return true;
+  } catch (error) {
+    const details = extractErrorDetails(error);
+    if (
+      details.status === 404 ||
+      details.status === 405 ||
+      details.status === 501
+    ) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+/** One command the adapter sends to the exec route. */
+interface InstaboxExecOptions {
+  cwd?: string;
+  timeoutMs?: number;
+  stdin?: string;
+  historyCommand?: string;
+  signal?: AbortSignal;
+  onStdout?: (chunk: string) => unknown;
+  onStderr?: (chunk: string) => unknown;
+}
+
+/** The request deadline of an exec: its command timeout plus a grace, as the vendor SDK computed it. */
+function instaboxExecDeadline(timeoutSeconds: number | undefined): number {
+  return (
+    (Number(timeoutSeconds) || EXEC_DEFAULT_SECONDS) * 1_000 +
+    EXEC_DEADLINE_GRACE_MS
+  );
+}
+
+/**
+ * The error a non-zero exit builds, the vendor SDK's `CommandExitError`: the
+ * result rides along so the caller can map it to a normal `ExecResult`.
+ */
+function commandExitError(result: InstaboxCommandResultLike): Error {
+  const tail = result.stderr.trim().split("\n").slice(-1)[0] ?? "";
+  return Object.assign(
+    new Error(
+      `command exited with code ${result.exitCode}${tail ? `: ${tail}` : ""}`,
+    ),
+    {
+      name: "CommandExitError",
+      code: "command_exit",
+      stdout: result.stdout,
+      stderr: result.stderr,
+      exitCode: result.exitCode,
+      timedOut: result.timedOut,
+      truncated: result.truncated === true,
+    },
+  );
+}
+
+/**
+ * `POST /v1/machines/{id}/exec`, the one route every command takes. The body
+ * and the request deadline match the vendor SDK, output callbacks receive
+ * the whole streams (the SDK's own behavior when the server does not
+ * stream), and a non-zero exit throws the command exit error.
+ */
+async function execInstaboxCommand(
+  ctx: InstaboxContext,
+  machineId: string,
+  command: string,
+  opts: InstaboxExecOptions = {},
+): Promise<InstaboxCommandResultLike> {
+  const body: Record<string, unknown> = { cmd: command };
+  if (opts.cwd !== undefined) body.cwd = opts.cwd;
+  if (opts.stdin !== undefined) {
+    if (new TextEncoder().encode(opts.stdin).length > MAX_EXEC_STDIN_BYTES) {
+      throw instaboxError(
+        `stdin is longer than ${MAX_EXEC_STDIN_BYTES} bytes`,
+        "bad_request",
+      );
+    }
+    body.stdin = opts.stdin;
+  }
+  if (opts.historyCommand !== undefined) {
+    body.historyCommand = opts.historyCommand;
+  }
+  if (opts.timeoutMs !== undefined) {
+    if (
+      !Number.isFinite(opts.timeoutMs) ||
+      opts.timeoutMs <= 0 ||
+      opts.timeoutMs > MAX_EXEC_TIMEOUT_MS
+    ) {
+      throw instaboxError(
+        `command timeoutMs must be greater than 0 and at most ${MAX_EXEC_TIMEOUT_MS}`,
+        "bad_request",
+      );
+    }
+    body.timeoutSeconds = Math.ceil(opts.timeoutMs / 1_000);
+  }
+
+  const res = await fetchInstaboxJson<InstaboxCommandResultLike>(
+    ctx,
+    `${machinePath(machineId)}/exec`,
+    {
+      method: "POST",
+      json: body,
+      signal: opts.signal,
+      timeoutMs: instaboxExecDeadline(
+        body.timeoutSeconds as number | undefined,
+      ),
+    },
+  );
+  if (!res || typeof res.exitCode !== "number") {
+    throw instaboxError(
+      "exec returned a result without an exit code",
+      "invalid_response",
+    );
+  }
+  const result: InstaboxCommandResultLike = {
+    stdout: typeof res.stdout === "string" ? res.stdout : "",
+    stderr: typeof res.stderr === "string" ? res.stderr : "",
+    exitCode: res.exitCode,
+    timedOut: res.timedOut === true,
+    ...(res.truncated === undefined ? {} : { truncated: res.truncated }),
+    ...(typeof res.error === "string" && res.error ? { error: res.error } : {}),
+  };
+  if (opts.onStdout && result.stdout) await opts.onStdout(result.stdout);
+  if (opts.onStderr && result.stderr) await opts.onStderr(result.stderr);
+  if (result.exitCode !== 0) throw commandExitError(result);
+  return result;
+}
+
+/** Job ids the guest scripts use: eight lowercase letters and digits, as the vendor SDK drew them. */
+function instaboxJobId(): string {
+  const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+  let suffix = "";
+  for (let i = 0; i < 8; i += 1) {
+    suffix += alphabet[Math.floor(Math.random() * alphabet.length)];
+  }
+  return suffix;
+}
+
+/** The wrapper a detached job runs under: its own session, a PID file, an exit file. */
+export const INSTABOX_JOB_WRAPPER = `d=$1
+s=
+trap 's=129' HUP; trap 's=130' INT; trap 's=131' QUIT; trap 's=143' TERM
+echo $$ > "$d/pid.tmp" && mv -f -- "$d/pid.tmp" "$d/pid"
+g=
+while IFS= read -r l; do case $l in 0::*) g=\${l#0::} ;; esac; done 2>/dev/null < '/proc/self/cgroup'
+ok() { [ -n "$g" ] || return; while read -r k v; do if [ "$k" = oom_kill ]; then echo "$v"; return; fi; done 2>/dev/null < '/sys/fs/cgroup'"$g"'/memory.events'; }
+k0=$(ok)
+x=$(cat -- "$d/cmd")
+c=$?
+if [ -n "$s" ]; then
+  c=$s
+elif [ "$c" = 0 ]; then
+  INSTABOX_EXEC_CMD=$x bash -c 'export -n INSTABOX_EXEC_CMD; eval "$INSTABOX_EXEC_CMD"'
+  c=$?
+fi
+k1=$(ok)
+if [[ $k0 =~ ^[0-9]+$ && $k1 =~ ^[0-9]+$ ]]; then k=$((k1-k0)); else k=-; fi
+[ -n "$g" ] && echo "$k $g" > "$d/oom"
+echo "$c" > "$d/exit.tmp" && mv -f -- "$d/exit.tmp" "$d/exit"
+`;
+
+/** Status helpers every guest job script defines, the vendor SDK's own text. */
+const INSTABOX_JOB_STATUS = `st() {
+  if [ -s "$1/exit" ]; then echo "exited $(cat -- "$1/exit")"; return; fi
+  if [ "$(cat -- "$1/boot" 2>/dev/null)" = "$(cat /proc/sys/kernel/random/boot_id)" ] &&
+    p=$(cat -- "$1/pid" 2>/dev/null) && [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then echo running; return; fi
+  if [ -s "$1/exit" ]; then echo "exited $(cat -- "$1/exit")"; else echo lost; fi
+}
+oo() { local k g b; b=$(cat -- "$1/boot" 2>/dev/null); if read -r k g < "$1/oom" 2>/dev/null && [ -n "$g" ] && [ -n "$b" ]; then printf ' %s %s %s' "$k" "$g" "$b"; fi; }
+`;
+
+const INSTABOX_JOB_UNSUPPORTED = "instabox-job-unsupported:";
+const INSTABOX_JOB_UNSUPPORTED_EXIT = 97;
+
+/** Checks the guest has the tools a background job needs, then reports the refusal verbatim. */
+const INSTABOX_JOB_PREFLIGHT = `p=
+command -v bash >/dev/null 2>&1 || p="$p, bash"
+setsid -f true < /dev/null > /dev/null 2>&1 || p="$p, setsid -f (util-linux)"
+[ "$(stat -c %s -- /dev/null 2>/dev/null)" = 0 ] || p="$p, stat -c (GNU coreutils)"
+[ "$(printf abc | dd iflag=skip_bytes,count_bytes skip=1 count=1 bs=65536 status=none 2>/dev/null)" = b ] ||
+  p="$p, dd iflag=skip_bytes,count_bytes (GNU coreutils)"
+[ "$(printf abc | base64 -w0 2>/dev/null)" = YWJj ] || p="$p, base64 -w0 (GNU coreutils)"
+if [ -n "$p" ]; then echo "${INSTABOX_JOB_UNSUPPORTED}\${p#, }" >&2; exit ${INSTABOX_JOB_UNSUPPORTED_EXIT}; fi
+`;
+
+/** Starts the wrapper as its own session and prints the job's PID, the vendor SDK's own script. */
+const INSTABOX_JOB_START = `${INSTABOX_JOB_PREFLIGHT}set -e
+mkdir -p -- "$J"
+mkdir -- "$d"
+cat > "$d/cmd"
+date +%s.%N > "$d/started"
+cat /proc/sys/kernel/random/boot_id > "$d/boot"
+setsid -f bash -c "$W" instabox-job "$d" < /dev/null > "$d/out" 2>&1
+i=0
+while [ ! -s "$d/pid" ]; do
+  i=$((i+1))
+  if [ "$i" -gt 200 ]; then echo "the job did not start" >&2; exit 1; fi
+  sleep 0.05
+done
+cat -- "$d/pid"
+`;
+
+/** Builds a guest job script the vendor SDK's way: the jobs dir, the quoted vars, the status helpers, the script. */
+function instaboxJobScript(
+  job: string,
+  vars: Record<string, string>,
+  script: string,
+): string {
+  let text = `J=$HOME/.instabox/jobs\nd=$J/${shellQuote(job)}\n`;
+  for (const key of Object.keys(vars).sort()) {
+    text += `${key}=${shellQuote(vars[key])}\n`;
+  }
+  return text + INSTABOX_JOB_STATUS + script;
+}
+
+/** Starts a detached job and returns its handle, the vendor SDK's `startJob` ported verbatim. */
+async function startInstaboxJob(
+  ctx: InstaboxContext,
+  machineId: string,
+  command: string,
+  opts: { cwd?: string; signal?: AbortSignal },
+): Promise<{ jobId: string; pid: number }> {
+  if (command.includes("\0")) {
+    throw instaboxError("the command contains a NUL byte", "bad_request");
+  }
+  const jobId = instaboxJobId();
+  const res = await execInstaboxCommand(
+    ctx,
+    machineId,
+    instaboxJobScript(jobId, { W: INSTABOX_JOB_WRAPPER }, INSTABOX_JOB_START),
+    {
+      ...(opts.cwd === undefined ? {} : { cwd: opts.cwd }),
+      stdin: command,
+      historyCommand: `background: ${command}`,
+      signal: opts.signal,
+    },
+  ).catch((error: unknown) => {
+    // The exec route reports a non-zero exit as a command exit error, so the
+    // preflight's exit 97 is read out of the error the start would otherwise
+    // bury as a plain command failure.
+    if (
+      isCommandExitErrorLike(error) &&
+      error.exitCode === INSTABOX_JOB_UNSUPPORTED_EXIT
+    ) {
+      const missing = error.stderr
+        .split("\n")
+        .find((line) => line.startsWith(INSTABOX_JOB_UNSUPPORTED));
+      if (missing) {
+        throw instaboxError(
+          `background commands need tools this sandbox lacks: ${missing.slice(INSTABOX_JOB_UNSUPPORTED.length).trim()}. Run the command without a background job, or use an image with bash, util-linux and GNU coreutils`,
+          "background_unsupported",
+        );
+      }
+    }
+    throw error;
+  });
+  const pidText = res.stdout.trim();
+  const pid = Number.parseInt(pidText, 10);
+  if (!/^\d+$/.test(pidText) || !Number.isSafeInteger(pid) || pid <= 0) {
+    throw instaboxError(
+      "exec returned an invalid background PID",
+      "invalid_response",
+    );
+  }
+  return { jobId, pid };
+}
+
+/** SHA-256 hex of what was sent, when the runtime can compute one. */
+async function instaboxSha256Hex(
+  bytes: Uint8Array,
+): Promise<string | undefined> {
+  const subtle = (globalThis as { crypto?: { subtle?: Crypto["subtle"] } })
+    .crypto?.subtle;
+  if (!subtle) return undefined;
+  const digest = new Uint8Array(
+    await subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>),
+  );
+  return Array.from(digest, (x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+/** The upload deadline of one buffered write, scaled by size the vendor SDK's way. */
+function instaboxWriteTimeoutMs(sizeBytes: number): number {
+  return Math.min(
+    FILE_WRITE_MAX_TIMEOUT_MS,
+    Math.max(
+      FILE_WRITE_MIN_TIMEOUT_MS,
+      Math.ceil(sizeBytes / FILE_WRITE_BYTES_PER_SECOND) * 1_000,
+    ),
+  );
+}
+
+/**
+ * `PUT /v1/machines/{id}/files?path=...&parents=true`, the binary write the
+ * vendor SDK used. The size and SHA-256 the server reports are checked
+ * against what was sent, and a path that is a directory is refused as such.
+ */
+async function writeInstaboxFile(
+  ctx: InstaboxContext,
+  machineId: string,
+  path: string,
+  bytes: Uint8Array,
+  signal?: AbortSignal,
+): Promise<void> {
+  const abs = assertSafeSandboxPath(path);
+  const query = new URLSearchParams({ path: abs, parents: "true" });
+  let ack: InstaboxWriteAckLike;
+  try {
+    ack = await fetchInstaboxJson<InstaboxWriteAckLike>(
+      ctx,
+      `${machinePath(machineId)}/files?${query.toString()}`,
+      {
+        method: "PUT",
+        bytes: bytes as Uint8Array<ArrayBuffer>,
+        signal,
+        timeoutMs: instaboxWriteTimeoutMs(bytes.byteLength),
+      },
+    );
+  } catch (error) {
+    if (extractErrorDetails(error).code === "not_a_file") {
+      const probe = await execInstaboxCommand(
+        ctx,
+        machineId,
+        `test -d ${shellQuote(abs)}`,
+        { signal },
+      ).catch(() => undefined);
+      if (probe?.exitCode === 0) {
+        throw instaboxError(`is a directory: ${path}`, "is_a_directory", 409);
+      }
+    }
+    throw error;
+  }
+  const sent = bytes.byteLength;
+  const want = await instaboxSha256Hex(bytes);
+  if (ack?.size !== sent || (want !== undefined && ack?.sha256 !== want)) {
+    // The ack comes from the server, so its fields are scrubbed before the
+    // mismatch message is built.
+    throw instaboxError(
+      ctx.redact(
+        `the sandbox received ${ack?.size} bytes with sha256 ${ack?.sha256}; sent ${sent} with ${want}`,
+      ),
+      "transfer_mismatch",
+    );
+  }
+}
+
+/** The error a file read past its limit throws, the vendor SDK's own wording. */
+function instaboxFileTooLargeError(
+  path: string,
+  maxBytes: number,
+): Error & { code: string } {
+  return instaboxError(
+    `${path} is larger than the ${maxBytes}-byte limit of files.read`,
+    "file_too_large",
+    413,
+  );
+}
+
+/**
+ * `GET /v1/machines/{id}/files/content?path=...`, the binary read the vendor
+ * SDK used. The body is read within `maxBytes` on every path, a declared
+ * `Content-Length` past the limit is refused before a byte is read, and a
+ * body that ends short of its declared length reports the change.
+ */
+async function readInstaboxFile(
+  ctx: InstaboxContext,
+  machineId: string,
+  path: string,
+  maxBytes: number,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
+  const abs = assertSafeSandboxPath(path);
+  const query = new URLSearchParams({ path: abs });
+  let raw: RestRawResponse;
+  try {
+    raw = await ctx.rest.requestRaw({
+      path: `${machinePath(machineId)}/files/content?${query.toString()}`,
+      method: "GET",
+      headers: { Accept: "application/octet-stream" },
+      signal,
+      timeoutMs: FILE_READ_TIMEOUT_MS,
+    });
+  } catch (error) {
+    const details = extractErrorDetails(error);
+    if (
+      details.code === "not_found" ||
+      details.code === "not_a_file" ||
+      details.status === 404
+    ) {
+      throw instaboxError(`file not found: ${path}`, "not_found", 404);
+    }
+    throw error;
+  }
+  try {
+    let limitError: (Error & { code: string }) | undefined;
+    let bytes: Uint8Array<ArrayBuffer>;
+    try {
+      bytes = await readBoundedBytes(
+        raw.response,
+        maxBytes,
+        () => {
+          limitError = instaboxFileTooLargeError(path, maxBytes);
+          return limitError;
+        },
+        raw.signal,
+      );
+    } catch (error) {
+      // The limit error is thrown as it is; any other body-read failure is
+      // scrubbed, because a transport message can quote the key.
+      if (limitError !== undefined && error === limitError) throw error;
+      throw scrubbedNetworkError(error, ctx.redact);
+    }
+    // A header that is not a plain digit count says nothing, the vendor SDK
+    // read it the same way, and a blank value never counts as zero.
+    const declaredHeader = raw.response.headers.get("Content-Length");
+    const declared =
+      declaredHeader !== null && /^\d+$/.test(declaredHeader.trim())
+        ? Number(declaredHeader)
+        : Number.NaN;
+    if (Number.isSafeInteger(declared) && bytes.byteLength !== declared) {
+      throw instaboxError(
+        `got ${bytes.byteLength} of ${declared} bytes of ${path}`,
+        "file_changed",
+      );
+    }
+    return bytes;
+  } finally {
+    raw.dispose();
+  }
+}
+
+/**
+ * `POST /v1/machines/{id}/ports`, which publishes a port at an HTTPS URL.
+ * A private publish rotates a token; a public one needs none.
+ */
+async function publishInstaboxPort(
+  ctx: InstaboxContext,
+  machineId: string,
+  port: number,
+  opts: {
+    access: "public" | "private";
+    rotateToken?: boolean;
+    signal?: AbortSignal;
+  },
+): Promise<InstaboxPublishedPortLike> {
+  const body: Record<string, unknown> = { port };
+  body.access = opts.access;
+  if (opts.rotateToken) body.rotateToken = true;
+  return await fetchInstaboxJson<InstaboxPublishedPortLike>(
+    ctx,
+    `${machinePath(machineId)}/ports`,
+    {
+      method: "POST",
+      headers: idempotencyHeader(),
+      json: body,
+      ...(opts.signal === undefined ? {} : { signal: opts.signal }),
+    },
+  );
 }
 
 export function computeInstaboxUsageUsd(
@@ -690,8 +1203,8 @@ export function parseInstaboxPollOutput(
 }
 
 function buildInstaboxSessionHandle(
-  client: InstaboxClientLike,
-  sandbox: InstaboxSandboxLike,
+  ctx: InstaboxContext,
+  machineId: string,
 ): SessionSandboxHandle {
   const execForeground = async (
     command: string,
@@ -707,20 +1220,13 @@ function buildInstaboxSessionHandle(
       : undefined;
 
     try {
-      const res = await sandbox.commands.run(command, {
+      const res = await execInstaboxCommand(ctx, machineId, command, {
         ...(safeCwd ? { cwd: safeCwd } : {}),
         timeoutMs,
+        signal: opts.signal,
         onStdout: opts.onStdout,
         onStderr: opts.onStderr,
       });
-      if (!("exitCode" in res)) {
-        throw new ProviderAdapterError(
-          "instabox",
-          "infra",
-          "Unexpected background handle from foreground command",
-          500,
-        );
-      }
       return {
         exitCode: res.exitCode ?? 0,
         stdout: res.stdout ?? "",
@@ -750,7 +1256,7 @@ function buildInstaboxSessionHandle(
   };
 
   return {
-    nativeId: sandbox.sandboxId,
+    nativeId: machineId,
 
     exec: execForeground,
 
@@ -762,21 +1268,12 @@ function buildInstaboxSessionHandle(
         ? assertSafeSandboxPath(opts.cwd)
         : undefined;
       try {
-        const res = await sandbox.commands.run(command, {
+        const job = await startInstaboxJob(ctx, machineId, command, {
           ...(safeCwd ? { cwd: safeCwd } : {}),
-          background: true,
         });
-        if (!("jobId" in res)) {
-          throw new ProviderAdapterError(
-            "instabox",
-            "infra",
-            "InstaBox did not return a background job handle",
-            500,
-          );
-        }
         return {
-          remoteCommandRef: `${res.jobId}:${res.pid}`,
-          pid: res.pid,
+          remoteCommandRef: `${job.jobId}:${job.pid}`,
+          pid: job.pid,
         };
       } catch (error) {
         if (isCommandExitErrorLike(error)) {
@@ -816,12 +1313,11 @@ function buildInstaboxSessionHandle(
         opts.maxBytes,
       );
       try {
-        const res = await sandbox.commands.run(pollScript, {
+        const res = await execInstaboxCommand(ctx, machineId, pollScript, {
           timeoutMs: 15_000,
         });
-        const stdout = "stdout" in res ? (res.stdout ?? "") : "";
         return parseInstaboxPollOutput(
-          stdout,
+          res.stdout,
           opts.stdoutOffset,
           opts.stderrOffset,
         );
@@ -857,37 +1353,23 @@ function buildInstaboxSessionHandle(
     },
 
     async writeFile(path: string, bytes: Uint8Array): Promise<void> {
-      if (!sandbox.files?.write) {
-        throw new ProviderAdapterError(
-          "instabox",
-          "setup",
-          "InstaBox files.write API is unavailable",
-          501,
-        );
-      }
       const safePath = assertSafeSandboxPath(path);
       try {
-        await sandbox.files.write(safePath, bytes);
+        await writeInstaboxFile(ctx, machineId, safePath, bytes);
       } catch (error) {
         throw classifyInstaboxError(error);
       }
     },
 
     async readFile(path: string, maxBytes: number): Promise<Uint8Array> {
-      if (!sandbox.files?.read) {
-        throw new ProviderAdapterError(
-          "instabox",
-          "setup",
-          "InstaBox files.read API is unavailable",
-          501,
-        );
-      }
       const safePath = assertSafeSandboxPath(path);
       try {
-        const bytes = await sandbox.files.read(safePath, {
-          format: "bytes",
+        const bytes = await readInstaboxFile(
+          ctx,
+          machineId,
+          safePath,
           maxBytes,
-        });
+        );
         if (bytes.byteLength > maxBytes) {
           throw new ProviderAdapterError(
             "instabox",
@@ -903,20 +1385,12 @@ function buildInstaboxSessionHandle(
     },
 
     async uploadArchive(dir: string, tarGzBytes: Uint8Array): Promise<void> {
-      if (!sandbox.files?.write) {
-        throw new ProviderAdapterError(
-          "instabox",
-          "setup",
-          "InstaBox files.write API is unavailable",
-          501,
-        );
-      }
       const safeDir = assertSafeSandboxPath(dir);
       const entries = await extractTarGz(tarGzBytes, 64 * 1024 * 1024);
       const sanitizedTarGz = await createTarGz(entries);
       const tmpPath = `/tmp/kubik-arc-${globalThis.crypto.randomUUID()}.tar.gz`;
       try {
-        await sandbox.files.write(tmpPath, sanitizedTarGz);
+        await writeInstaboxFile(ctx, machineId, tmpPath, sanitizedTarGz);
         const unpackRes = await execForeground(
           `mkdir -p ${shellQuote(safeDir)} && tar -xzf ${shellQuote(tmpPath)} -C ${shellQuote(safeDir)}`,
           { timeoutSeconds: 60 },
@@ -929,6 +1403,9 @@ function buildInstaboxSessionHandle(
             400,
           );
         }
+      } catch (error) {
+        if (error instanceof ProviderAdapterError) throw error;
+        throw classifyInstaboxError(error);
       } finally {
         await execForeground(`rm -f ${shellQuote(tmpPath)}`, {
           timeoutSeconds: 15,
@@ -937,14 +1414,6 @@ function buildInstaboxSessionHandle(
     },
 
     async downloadArchive(dir: string, maxBytes: number): Promise<Uint8Array> {
-      if (!sandbox.files?.read) {
-        throw new ProviderAdapterError(
-          "instabox",
-          "setup",
-          "InstaBox files.read API is unavailable",
-          501,
-        );
-      }
       const safeDir = assertSafeSandboxPath(dir);
       const tmpPath = `/tmp/kubik-arc-${globalThis.crypto.randomUUID()}.tar.gz`;
       try {
@@ -960,10 +1429,7 @@ function buildInstaboxSessionHandle(
             404,
           );
         }
-        const bytes = await sandbox.files.read(tmpPath, {
-          format: "bytes",
-          maxBytes,
-        });
+        const bytes = await readInstaboxFile(ctx, machineId, tmpPath, maxBytes);
         if (bytes.byteLength > maxBytes) {
           throw new ProviderAdapterError(
             "instabox",
@@ -986,15 +1452,10 @@ function buildInstaboxSessionHandle(
     async renewTtl(
       ttlSeconds: number,
     ): Promise<{ providerRenewed: boolean; note?: string }> {
-      if (typeof client.putActivityLease !== "function") {
-        return {
-          providerRenewed: false,
-          note: "InstaBox activity-lease client unavailable",
-        };
-      }
       try {
-        const renewed = await client.putActivityLease(
-          sandbox.sandboxId,
+        const renewed = await putInstaboxActivityLease(
+          ctx,
+          machineId,
           "kubik-session",
           Math.min(3600, Math.max(30, ttlSeconds)),
         );
@@ -1010,8 +1471,10 @@ function buildInstaboxSessionHandle(
     },
 
     async getUsageSummary(): Promise<ProviderUsageSummary | null> {
-      if (typeof client.getUsage !== "function") return null;
-      const usage = await client.getUsage(sandbox.sandboxId);
+      // A machine the account can no longer see reads as null; any other
+      // failure, such as a transient 5xx, propagates instead of reading as
+      // a settled cost of zero.
+      const usage = await getInstaboxUsage(ctx, machineId);
       if (!usage) return null;
       return {
         costUsd: computeInstaboxUsageUsd(usage),
@@ -1034,19 +1497,19 @@ function buildInstaboxSessionHandle(
           `InstaBox cannot publish port ${validPort}: use a port from 1024 to 65535 that is not reserved for the desktop or Orca`,
         );
       }
-      if (!sandbox.ports || typeof sandbox.ports.publish !== "function") {
-        throw previewUnsupportedError(
-          "instabox",
-          "InstaBox SDK ports API is unavailable",
-        );
-      }
       const access = opts?.access ?? "auto";
       try {
         if (access === "public") {
           throwIfPreviewAborted(opts?.signal);
-          const published = await sandbox.ports.publish(validPort, {
-            access: "public",
-          });
+          const published = await publishInstaboxPort(
+            ctx,
+            machineId,
+            validPort,
+            {
+              access: "public",
+              signal: opts?.signal,
+            },
+          );
           return {
             url: assertHttpsPreviewUrl("instabox", published.url),
             expiresAt: null,
@@ -1055,9 +1518,10 @@ function buildInstaboxSessionHandle(
           };
         }
         throwIfPreviewAborted(opts?.signal);
-        const published = await sandbox.ports.publish(validPort, {
+        const published = await publishInstaboxPort(ctx, machineId, validPort, {
           access: "private",
           rotateToken: true,
+          signal: opts?.signal,
         });
         const token = published.token?.trim();
         let url = assertHttpsPreviewUrl("instabox", published.url);
@@ -1097,7 +1561,7 @@ function buildInstaboxSessionHandle(
 
     async kill(): Promise<void> {
       try {
-        await sandbox.kill();
+        await killInstaboxMachine(ctx, machineId);
       } catch (error) {
         if (isNotFoundError(error)) return;
         throw classifyInstaboxError(error);
@@ -1106,8 +1570,85 @@ function buildInstaboxSessionHandle(
   };
 }
 
+/**
+ * Creates a machine and attaches to it, the create both the Run and the
+ * Session paths share. A create that fails after the machine exists is
+ * deleted again before the error is thrown, so no machine is left behind.
+ */
+async function createInstaboxSandbox(
+  ctx: InstaboxContext,
+  name: string,
+  metadata: Record<string, string>,
+  deleteAfterSeconds: number,
+): Promise<string> {
+  let machineId: string | undefined;
+
+  try {
+    try {
+      const initialOp = await createInstaboxMachine(ctx, {
+        name,
+        templateId: "agent-browser",
+        vault: false,
+        secrets: [],
+        envSecrets: [],
+        deleteAfterSeconds,
+        archiveSeconds: deleteAfterSeconds,
+        metadata,
+      });
+      machineId = initialOp.machineId;
+      const settledOp = await waitForInstaboxOperation(
+        ctx,
+        initialOp,
+        CREATE_OP_TIMEOUT_MS,
+      );
+      machineId = settledOp.machineId || machineId;
+    } catch (primaryErr) {
+      const details = extractErrorDetails(primaryErr);
+      if (details.status === 400 && details.code === "unknown_field") {
+        // Older servers refuse fields the hardened payload sends, so the
+        // fallback create sends only what the vendor SDK's own create did.
+        const templateId = await resolveInstaboxTemplateId(
+          ctx,
+          "agent-browser",
+        );
+        const fallbackOp = await createInstaboxMachine(ctx, {
+          name,
+          templateId,
+          vault: false,
+          archiveSeconds: deleteAfterSeconds,
+          metadata,
+        });
+        machineId = fallbackOp.machineId;
+        const settledFallback = await waitForInstaboxOperation(
+          ctx,
+          fallbackOp,
+          CREATE_OP_TIMEOUT_MS,
+        );
+        machineId = settledFallback.machineId || machineId;
+      } else {
+        throw primaryErr;
+      }
+    }
+    if (!machineId) {
+      throw instaboxError(
+        "InstaBox create did not report a machine id",
+        "invalid_response",
+      );
+    }
+    return await connectInstaboxMachine(ctx, machineId);
+  } catch (error) {
+    if (machineId) {
+      await killInstaboxMachine(ctx, machineId).catch(() => {});
+    }
+    throw error;
+  }
+}
+
+const defaultInstaboxFetch: typeof fetch = (input, init) =>
+  globalThis.fetch(input, init);
+
 export function createInstaboxAdapter(
-  clientFactory: InstaboxClientFactory = defaultInstaboxClientFactory,
+  fetcher: typeof fetch = defaultInstaboxFetch,
   env: ProviderEnv = getDefaultProcessEnv(),
 ): SandboxProviderAdapter {
   return {
@@ -1131,62 +1672,24 @@ export function createInstaboxAdapter(
         );
       }
 
-      const client = await clientFactory(resolved.apiKey, resolved.apiUrl);
-      const name = buildMachineName(spec.runId, spec.attemptNumber);
-      const deleteAfterSeconds = Math.min(
-        86_400,
-        Math.max(60, Math.ceil(spec.timeoutSeconds) + 60),
-      );
-      const metadata = {
-        "kubik-run": spec.runId,
-        "kubik-attempt": String(spec.attemptNumber),
-      };
-
-      let sandbox: InstaboxSandboxLike;
-      let createdMachineId: string | undefined;
-
+      const ctx = instaboxRest(fetcher, resolved.apiKey, resolved.apiUrl);
+      let machineId: string;
       try {
-        try {
-          const initialOp = await client.createMachine({
-            name,
-            templateId: "agent-browser",
-            vault: false,
-            secrets: [],
-            envSecrets: [],
-            deleteAfterSeconds,
-            archiveSeconds: deleteAfterSeconds,
-            metadata,
-          });
-          createdMachineId = initialOp.machineId;
-          const settledOp = await waitForCreateOperation(
-            client,
-            initialOp,
-            CREATE_OP_TIMEOUT_MS,
-          );
-          createdMachineId = settledOp.machineId || createdMachineId;
-          sandbox = await client.connectSandbox(createdMachineId);
-        } catch (primaryErr) {
-          const details = extractErrorDetails(primaryErr);
-          if (details.status === 400 && details.code === "unknown_field") {
-            sandbox = await client.createSandboxFallback("agent-browser", {
-              name,
-              vault: false,
-              archiveMs: deleteAfterSeconds * 1000,
-              metadata,
-            });
-          } else {
-            throw primaryErr;
-          }
-        }
+        machineId = await createInstaboxSandbox(
+          ctx,
+          buildMachineName(spec.runId, spec.attemptNumber),
+          {
+            "kubik-run": spec.runId,
+            "kubik-attempt": String(spec.attemptNumber),
+          },
+          Math.min(86_400, Math.max(60, Math.ceil(spec.timeoutSeconds) + 60)),
+        );
       } catch (error) {
-        if (createdMachineId) {
-          await client.killById(createdMachineId).catch(() => {});
-        }
         throw classifyInstaboxError(error);
       }
 
       return {
-        nativeId: sandbox.sandboxId,
+        nativeId: machineId,
 
         async exec(command: string, opts: ExecOptions): Promise<ExecResult> {
           const startedAt = Date.now();
@@ -1196,19 +1699,12 @@ export function createInstaboxAdapter(
           );
 
           try {
-            const res = await sandbox.commands.run(command, {
+            const res = await execInstaboxCommand(ctx, machineId, command, {
               timeoutMs,
+              signal: opts.signal,
               onStdout: opts.onStdout,
               onStderr: opts.onStderr,
             });
-            if (!("exitCode" in res)) {
-              throw new ProviderAdapterError(
-                "instabox",
-                "infra",
-                "Unexpected background handle from foreground command",
-                500,
-              );
-            }
             return {
               exitCode: res.exitCode ?? 0,
               stdout: res.stdout ?? "",
@@ -1239,7 +1735,7 @@ export function createInstaboxAdapter(
 
         async kill(): Promise<void> {
           try {
-            await sandbox.kill();
+            await killInstaboxMachine(ctx, machineId);
           } catch (error) {
             if (isNotFoundError(error)) return;
             throw classifyInstaboxError(error);
@@ -1262,9 +1758,9 @@ export function createInstaboxAdapter(
         );
       }
 
-      const client = await clientFactory(resolved.apiKey, resolved.apiUrl);
+      const ctx = instaboxRest(fetcher, resolved.apiKey, resolved.apiUrl);
       try {
-        await client.killById(sandboxRef);
+        await killInstaboxMachine(ctx, sandboxRef);
       } catch (error) {
         if (isNotFoundError(error)) {
           return;
@@ -1287,8 +1783,7 @@ export function createInstaboxAdapter(
         );
       }
 
-      const client = await clientFactory(resolved.apiKey, resolved.apiUrl);
-      const name = buildMachineName(spec.sessionId, spec.attemptNumber);
+      const ctx = instaboxRest(fetcher, resolved.apiKey, resolved.apiUrl);
       const deleteAfterSeconds = Math.min(
         86_400,
         Math.max(
@@ -1296,65 +1791,29 @@ export function createInstaboxAdapter(
           Math.ceil(Math.max(spec.ttlSeconds, spec.maxTtlSeconds)) + 120,
         ),
       );
-      const metadata = {
-        "kubik-session": spec.sessionId,
-        "kubik-attempt": String(spec.attemptNumber),
-      };
-
-      let sandbox: InstaboxSandboxLike;
-      let createdMachineId: string | undefined;
-
+      let machineId: string;
       try {
-        try {
-          const initialOp = await client.createMachine({
-            name,
-            templateId: "agent-browser",
-            vault: false,
-            secrets: [],
-            envSecrets: [],
-            deleteAfterSeconds,
-            archiveSeconds: deleteAfterSeconds,
-            metadata,
-          });
-          createdMachineId = initialOp.machineId;
-          const settledOp = await waitForCreateOperation(
-            client,
-            initialOp,
-            CREATE_OP_TIMEOUT_MS,
-          );
-          createdMachineId = settledOp.machineId || createdMachineId;
-          sandbox = await client.connectSandbox(createdMachineId);
-        } catch (primaryErr) {
-          const details = extractErrorDetails(primaryErr);
-          if (details.status === 400 && details.code === "unknown_field") {
-            sandbox = await client.createSandboxFallback("agent-browser", {
-              name,
-              vault: false,
-              archiveMs: deleteAfterSeconds * 1000,
-              metadata,
-            });
-          } else {
-            throw primaryErr;
-          }
-        }
-
-        if (client.putActivityLease) {
-          await client
-            .putActivityLease(
-              sandbox.sandboxId,
-              "kubik-session",
-              Math.min(3600, Math.max(30, spec.ttlSeconds)),
-            )
-            .catch(() => {});
-        }
+        machineId = await createInstaboxSandbox(
+          ctx,
+          buildMachineName(spec.sessionId, spec.attemptNumber),
+          {
+            "kubik-session": spec.sessionId,
+            "kubik-attempt": String(spec.attemptNumber),
+          },
+          deleteAfterSeconds,
+        );
       } catch (error) {
-        if (createdMachineId) {
-          await client.killById(createdMachineId).catch(() => {});
-        }
         throw classifyInstaboxError(error);
       }
 
-      return buildInstaboxSessionHandle(client, sandbox);
+      await putInstaboxActivityLease(
+        ctx,
+        machineId,
+        "kubik-session",
+        Math.min(3600, Math.max(30, spec.ttlSeconds)),
+      ).catch(() => {});
+
+      return buildInstaboxSessionHandle(ctx, machineId);
     },
 
     async connectSessionSandbox(
@@ -1371,10 +1830,10 @@ export function createInstaboxAdapter(
         );
       }
 
-      const client = await clientFactory(resolved.apiKey, resolved.apiUrl);
+      const ctx = instaboxRest(fetcher, resolved.apiKey, resolved.apiUrl);
       try {
-        const sandbox = await client.connectSandbox(sandboxRef);
-        return buildInstaboxSessionHandle(client, sandbox);
+        const machineId = await connectInstaboxMachine(ctx, sandboxRef);
+        return buildInstaboxSessionHandle(ctx, machineId);
       } catch (error) {
         throw classifyInstaboxError(error);
       }
@@ -1387,11 +1846,10 @@ export function createInstaboxAdapter(
       const resolved = resolveInstaboxCredentials(creds, env);
       if (!resolved) return null;
 
-      const client = await clientFactory(resolved.apiKey, resolved.apiUrl);
-      if (typeof client.getUsage !== "function") return null;
+      const ctx = instaboxRest(fetcher, resolved.apiKey, resolved.apiUrl);
 
       try {
-        const usage = await client.getUsage(sandboxRef);
+        const usage = await getInstaboxUsage(ctx, sandboxRef);
         if (!usage) return null;
         return {
           costUsd: computeInstaboxUsageUsd(usage),

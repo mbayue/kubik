@@ -36,11 +36,7 @@ import {
   sanitizeDetachedLogToken,
   wrapDetachedCommandWithLogFiles,
 } from "./detachedLogs.js";
-import {
-  createInstaboxAdapter,
-  type InstaboxClientLike,
-  type InstaboxSandboxLike,
-} from "./instabox.js";
+import { createInstaboxAdapter } from "./instabox.js";
 import {
   createLuxorAdapter,
   type LuxorClientLike,
@@ -257,35 +253,35 @@ async function buildBlaxelCase(): Promise<RealAdapterCase> {
 }
 
 async function buildInstaboxCase(): Promise<RealAdapterCase> {
-  const sandbox: InstaboxSandboxLike = {
-    sandboxId: "ib-contract-session",
-    commands: {
-      run: async () => ({
-        stdout: "",
-        stderr: "",
-        exitCode: 0,
-        timedOut: false,
+  // InstaBox is a plain `fetch` REST adapter, so the contract case connects
+  // through a stubbed machine read and makes no live request.
+  const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
+    const url = new URL(
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url,
+    );
+    if (url.pathname === "/v1/machines/ib-contract-session") {
+      return Response.json({
+        id: "ib-contract-session",
+        state: "running",
+        operationId: null,
+      });
+    }
+    return new Response(
+      JSON.stringify({
+        error: { code: "not_found", message: "route not found" },
       }),
-    },
-    kill: async () => true,
-  };
-  const client: InstaboxClientLike = {
-    createMachine: async () => {
-      throw new Error("not implemented in mock");
-    },
-    getOperation: async () => {
-      throw new Error("not implemented in mock");
-    },
-    connectSandbox: async () => sandbox,
-    createSandboxFallback: async () => {
-      throw new Error("not implemented in mock");
-    },
-    killById: async () => true,
-  };
-  const adapter = createInstaboxAdapter(async () => client, {});
-  const handle = await connectHandle(adapter, sandbox.sandboxId, {
+      { status: 404, headers: { "Content-Type": "application/json" } },
+    );
+  });
+  const adapter = createInstaboxAdapter(fetch, {});
+  const handle = await connectHandle(adapter, "ib-contract-session", {
     instaboxApiKey: "ibk_contract_test",
   });
+  expect(fetch).toHaveBeenCalledTimes(1);
   return { id: "instabox", adapter, handle };
 }
 

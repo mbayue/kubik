@@ -46,7 +46,7 @@ export function getProvidersDocPage(): DocPage {
               ],
               [
                 "instabox",
-                "@insforge/instabox-sdk",
+                "InstaBox REST API (fetch)",
                 "small to large",
                 "$0.0340/hr (allocated)",
                 "ports, pause, background, gpu",
