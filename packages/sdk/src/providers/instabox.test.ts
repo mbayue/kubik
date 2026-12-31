@@ -2253,6 +2253,153 @@ describe("InstaBox delete conflicts with an active operation", () => {
     }
   });
 
+  it("ends the conflict bound at its deadline when the machine read spends most of it", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = routedFetch([
+        {
+          method: "DELETE",
+          path: "/v1/machines/m_boot",
+          reply: () =>
+            apiError(
+              409,
+              "conflict",
+              "machine has an active create operation",
+            ),
+        },
+        {
+          method: "GET",
+          path: "/v1/machines/m_boot",
+          reply: () =>
+            new Promise<Response>((resolve) => {
+              setTimeout(
+                () =>
+                  resolve(
+                    Response.json({ id: "m_boot", operationId: "op_boot" }),
+                  ),
+                20_000,
+              );
+            }),
+        },
+        {
+          method: "GET",
+          path: "/v1/operations/op_boot",
+          reply: (_url, init) =>
+            new Promise<Response>((_resolve, reject) => {
+              init.signal?.addEventListener(
+                "abort",
+                () => reject((init.signal as AbortSignal).reason as Error),
+                { once: true },
+              );
+            }),
+        },
+      ]);
+      const adapter = createInstaboxAdapter(fetchMock, {});
+      const outcome = adapter
+        .killByRef("m_boot", creds)
+        .catch((error: unknown) => error);
+      // The refusal lands at once and the machine read spends 20 s of the
+      // 30 s bound, so the operation read is cut at the deadline, not
+      // given the bound's whole span again.
+      await vi.advanceTimersByTimeAsync(30_500);
+      let settled = false;
+      void outcome.then(() => {
+        settled = true;
+      });
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      expect(settled).toBe(true);
+      const failure = (await outcome) as ProviderAdapterError;
+      expect(failure).toMatchObject({ status: 409 });
+      expect(failure.message).toContain(
+        "machine has an active create operation",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ends the conflict bound at its deadline when the reads before the operation wait are slow", async () => {
+    vi.useFakeTimers();
+    try {
+      // A reply that takes `ms` and ends at once when the request is
+      // aborted, the way a real fetch does.
+      const delayed = (
+        response: Response,
+        ms: number,
+        init?: RequestInit,
+      ): Promise<Response> =>
+        new Promise<Response>((resolve, reject) => {
+          const timer = setTimeout(() => resolve(response), ms);
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              reject((init.signal as AbortSignal).reason as Error);
+            },
+            { once: true },
+          );
+        });
+      const fetchMock = routedFetch([
+        {
+          method: "DELETE",
+          path: "/v1/machines/m_boot",
+          reply: () =>
+            apiError(
+              409,
+              "conflict",
+              "machine has an active create operation",
+            ),
+        },
+        {
+          method: "GET",
+          path: "/v1/machines/m_boot",
+          reply: (_url, init) =>
+            delayed(
+              Response.json({ id: "m_boot", operationId: "op_boot" }),
+              12_000,
+              init,
+            ),
+        },
+        {
+          method: "GET",
+          path: "/v1/operations/op_boot",
+          reply: (_url, init) =>
+            delayed(
+              Response.json({
+                ...OP_SUCCEEDED,
+                id: "op_boot",
+                machineId: "m_boot",
+                state: "running",
+              }),
+              12_000,
+              init,
+            ),
+        },
+      ]);
+      const adapter = createInstaboxAdapter(fetchMock, {});
+      const outcome = adapter
+        .killByRef("m_boot", creds)
+        .catch((error: unknown) => error);
+      // The machine read and the operation read each spend 12 s of the
+      // 30 s bound, and the wait after them must live on what is left, so
+      // the whole wait ends at the deadline, not 30 s after the reads.
+      await vi.advanceTimersByTimeAsync(30_500);
+      let settled = false;
+      void outcome.then(() => {
+        settled = true;
+      });
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      expect(settled).toBe(true);
+      const failure = (await outcome) as ProviderAdapterError;
+      expect(failure).toMatchObject({ status: 409 });
+      expect(failure.message).toContain(
+        "machine has an active create operation",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("stays bounded and unconfirmed when the refusal never clears", async () => {
     vi.useFakeTimers();
     try {

@@ -722,20 +722,36 @@ async function resolveInstaboxTemplateId(
  * The operation the machine record names as active, when the caller does
  * not already know it. A machine that is gone surfaces as its own 404,
  * which the caller treats as deleted; an operation record that cannot be
- * read resolves no operation, so the caller retries on the backoff. Both
- * reads are clamped to `timeoutMs`, the time the caller's bound has left.
+ * read resolves no operation, so the caller retries on the backoff. Each
+ * read is clamped to the time `deadline` has left when that read starts,
+ * and neither starts once the deadline has passed, so the two reads
+ * together cannot outlive it.
  */
 async function readActiveInstaboxOperation(
   ctx: InstaboxContext,
   machineId: string,
-  timeoutMs: number,
+  deadline: number,
   signal?: AbortSignal,
 ): Promise<InstaboxOperationLike | undefined> {
-  const machine = await getInstaboxMachine(ctx, machineId, signal, timeoutMs);
+  const beforeMachine = deadline - Date.now();
+  if (beforeMachine <= 0) return undefined;
+  const machine = await getInstaboxMachine(
+    ctx,
+    machineId,
+    signal,
+    beforeMachine,
+  );
   const operationId = asMachineId(machine.operationId);
   if (operationId === undefined) return undefined;
+  const beforeOperation = deadline - Date.now();
+  if (beforeOperation <= 0) return undefined;
   try {
-    return await getInstaboxOperation(ctx, operationId, signal, timeoutMs);
+    return await getInstaboxOperation(
+      ctx,
+      operationId,
+      signal,
+      beforeOperation,
+    );
   } catch {
     return undefined;
   }
@@ -749,11 +765,13 @@ async function readActiveInstaboxOperation(
  * The API refuses to delete a machine with an operation still running, so
  * a 409 waits that operation out and deletes again. The bound covers
  * exactly the machine read, the operation polls and the backoffs of that
- * wait: every one of them is clamped to the time the bound has left, so a
- * hung status request cannot outlive it. A delete in flight when the bound
- * passes keeps its own request deadline, because a cut-off delete has an
- * unknown outcome; no delete starts once the bound is spent, and the
- * API's own 409 is what travels then, never a timeout error. The
+ * wait: the time it has left is recomputed before every one of them, and
+ * none of them starts once it is spent, so together they end at the
+ * bound and a hung status request cannot outlive it. A delete in flight
+ * when the bound passes keeps its own request deadline, because a
+ * cut-off delete has an unknown outcome; no delete starts once the
+ * bound is spent, and the API's own 409 is what travels then, never a
+ * timeout error. The
  * operation is the one the caller knows (`activeOp`, the create's own),
  * else the one the machine record names; an operation that ended failed
  * may still leave the machine record, so the delete is retried then too.
@@ -796,8 +814,7 @@ async function killInstaboxMachine(
       if (isNotFoundError(error)) return false;
       if (!isConflictError(error)) throw error;
       conflict = error as Error;
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) {
+      if (deadline - Date.now() <= 0) {
         // The refusal outlived the bound: it travels as itself, so no
         // caller can read a leaked machine as deleted.
         throw conflict;
@@ -807,7 +824,7 @@ async function killInstaboxMachine(
           activeOp = await readActiveInstaboxOperation(
             ctx,
             machineId,
-            remaining,
+            deadline,
             signal,
           );
         } catch (learnError) {
@@ -816,8 +833,20 @@ async function killInstaboxMachine(
         }
       }
       if (activeOp !== undefined) {
+        if (deadline - Date.now() <= 0) {
+          // The reads spent the whole bound: no wait starts, and the
+          // API's own refusal is what travels.
+          throw conflict;
+        }
         try {
-          await waitForInstaboxOperation(ctx, activeOp, remaining, signal);
+          // The wait's budget is whatever the bound still has left once
+          // the reads above are done, never its full span again.
+          await waitForInstaboxOperation(
+            ctx,
+            activeOp,
+            deadline - Date.now(),
+            signal,
+          );
         } catch (waitError) {
           if (waitError instanceof InstaboxOperationFailedError) {
             // The operation ended failed, but the machine record may
