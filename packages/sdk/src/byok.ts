@@ -388,6 +388,36 @@ export function getConfiguredByokProviders(
   );
 }
 
+/**
+ * Reports whether a Provider's BYOK credentials are usable, driven entirely
+ * by the spec table: caller fields win whole and are never completed from
+ * the environment, `byokOnly` blocks every fallback, and otherwise the
+ * Provider's own environment variables must complete the set on their own.
+ */
+export function isByokProviderConfigured(
+  id: ByokProviderId,
+  creds?: ByokCredentials & { byokOnly?: boolean },
+  env: Readonly<Record<string, string | undefined>> = {},
+): boolean {
+  const spec = getProviderByokSpec(id);
+  if (!spec) return false;
+  // Any caller field means the caller supplied this Provider's set, which is
+  // then used whole and never completed from the environment.
+  const callerSupplied =
+    creds !== undefined &&
+    spec.fields.some((field) => creds[field.key]?.trim());
+  if (callerSupplied) {
+    return isComplete(spec, creds);
+  }
+  if (creds?.byokOnly) return false;
+  const envCreds: ByokCredentials = {};
+  for (const field of spec.fields) {
+    const value = env[field.standaloneEnv]?.trim();
+    if (value) envCreds[field.key] = value;
+  }
+  return isComplete(spec, envCreds);
+}
+
 /** 400 `bad_request` message for a BYOK Run submitted with `wait: false`, shared by every surface. */
 export const BYOK_RUN_REQUIRES_WAIT_MESSAGE =
   "BYOK Runs require wait: true. Kubik never persists BYOK credentials in scheduled jobs, so the Run executes while the request is open.";
@@ -486,6 +516,76 @@ export function extractByokHeaders(
             message: validation.message,
           },
         }),
+  };
+}
+
+/** The 400 `bad_request` a surface raises for a rejected request BYOK source. */
+export class ByokRequestError extends Error {
+  /** The Provider whose partial set was rejected, when one is to blame. */
+  readonly providerId?: ByokProviderId;
+
+  constructor(message: string, providerId?: ByokProviderId) {
+    super(message);
+    this.name = "ByokRequestError";
+    this.providerId = providerId;
+  }
+}
+
+/** One request's resolved BYOK credentials and the Providers they unlock. */
+export interface ResolvedRequestByok {
+  credentials: ByokCredentials & { readonly byokOnly: true };
+  configuredProviders: ByokProviderId[];
+}
+
+/**
+ * Resolves the BYOK source of one request: a `ByokCredentials` object or a
+ * `(headerName) => string | null | undefined` header getter. Returns
+ * `undefined` when the request carries no BYOK input. Throws
+ * `ByokRequestError` with the 400 `bad_request` message for a partial
+ * `rejectPartial` set and, unless `requireComplete` is false, for a set that
+ * completes no Provider.
+ */
+export function resolveRequestByok(
+  source:
+    | ByokCredentials
+    | ((headerName: string) => string | null | undefined)
+    | undefined,
+  opts: { readonly requireComplete?: boolean } = {},
+): ResolvedRequestByok | undefined {
+  if (source === undefined) return undefined;
+  const requireComplete = opts.requireComplete !== false;
+  if (typeof source === "function") {
+    const extracted = extractByokHeaders(source);
+    if (extracted.error) {
+      throw new ByokRequestError(
+        extracted.error.message,
+        extracted.error.providerId,
+      );
+    }
+    if (!extracted.hasAnyHeader) return undefined;
+    if (requireComplete && extracted.configuredProviders.length === 0) {
+      throw new ByokRequestError(BYOK_REQUIRES_COMPLETE_PROVIDER_MESSAGE);
+    }
+    return {
+      credentials: { ...extracted.credentials, byokOnly: true },
+      configuredProviders: extracted.configuredProviders,
+    };
+  }
+  // Validate before normalizing so explicitly empty fields still count toward partial sets.
+  const validation = validateByokCredentials(source);
+  if (!validation.ok) {
+    throw new ByokRequestError(validation.message, validation.providerId);
+  }
+  const credentials = normalizeByokCredentials(source);
+  if (requireComplete && validation.configuredProviders.length === 0) {
+    throw new ByokRequestError(BYOK_REQUIRES_COMPLETE_PROVIDER_MESSAGE);
+  }
+  if (Object.keys(credentials).length === 0 && !requireComplete) {
+    return undefined;
+  }
+  return {
+    credentials: { ...credentials, byokOnly: true },
+    configuredProviders: validation.configuredProviders,
   };
 }
 

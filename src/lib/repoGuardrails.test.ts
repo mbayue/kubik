@@ -718,7 +718,7 @@ describe("repoGuardrails", () => {
         "convex/validators.ts",
         ["normalizeByokCredentials", "validateByokCredentials"],
       ],
-      ["convex/byok.ts", ["normalizeByokCredentials"]],
+      ["convex/byok.ts", ["resolveRequestByok"]],
       ["convex/providers/sentry.ts", ["collectByokSecretValues"]],
       ["packages/mcp/src/http.ts", ["extractByokHeaders"]],
       ["packages/mcp/src/config.ts", ["extractByokFromEnv"]],

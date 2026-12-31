@@ -164,7 +164,13 @@ function resolveBlaxelCredentials(
   const byokKey = creds?.blaxelApiKey?.trim();
   const byokWorkspace = creds?.blaxelWorkspace?.trim();
 
-  if (byokKey && byokWorkspace) {
+  // Any caller field means the caller supplied this Provider's set, which is
+  // then used whole and never completed from the environment, matching
+  // `isByokProviderConfigured`. A half set is unconfigured, not env-backed.
+  if (byokKey || byokWorkspace) {
+    if (!byokKey || !byokWorkspace) {
+      return null;
+    }
     const envKey = env.BL_API_KEY?.trim();
     const envWorkspace = env.BL_WORKSPACE?.trim();
     const isByok = byokKey !== envKey || byokWorkspace !== envWorkspace;

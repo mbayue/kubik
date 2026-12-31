@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { BYOK_HTTP_HEADERS } from "./byok.js";
 import {
   createStreamRedactor,
   DEFAULT_STREAM_REDACTOR_MAX_HOLDBACK_BYTES,
@@ -362,6 +363,15 @@ describe("redactSensitiveText credential headers", () => {
       expect(redactSensitiveText(`${name.toUpperCase()} :  ${value}`)).toBe(
         `${name.toUpperCase()} :  [REDACTED]`,
       );
+    },
+  );
+
+  it.each(BYOK_HTTP_HEADERS)(
+    "scrubs the value of the spec table BYOK header %s",
+    (header) => {
+      const scrubbed = redactSensitiveText(`${header}: secret-value-12345`);
+      expect(scrubbed).not.toContain("secret-value-12345");
+      expect(scrubbed).toContain("[REDACTED]");
     },
   );
 

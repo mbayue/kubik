@@ -1,5 +1,6 @@
 import { ConvexError } from "convex/values";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BYOK_REQUIRES_COMPLETE_PROVIDER_MESSAGE } from "@kubik-dev/sdk/byok";
 import { api, internal } from "./_generated/api";
 import { env } from "./_generated/server";
 import { getSessionMaxTtlSeconds, getUtcDayKey } from "./guardrails";
@@ -1763,7 +1764,12 @@ describe("Ticket 08: HTTP API (/v1/*) and API Key Auth", () => {
         { ...authHeaders, "X-Kubik-Blaxel-Key": "bl-only" },
       );
       expect(incompleteByok.status, kind).toBe(400);
-      expect((await incompleteByok.json()).error.code).toBe("bad_request");
+      expect(await incompleteByok.json()).toMatchObject({
+        error: {
+          code: "bad_request",
+          message: BYOK_REQUIRES_COMPLETE_PROVIDER_MESSAGE,
+        },
+      });
     }
 
     // Route Preview stays backwards compatible: same shape, ignores `require`.
@@ -1994,15 +2000,35 @@ describe("Ticket 05c: stateless BYOK Runs and Run plans over HTTP", () => {
     expect(error.message).toContain("wait: true");
     expect(error.message).toContain("never persists BYOK credentials");
 
-    const unusable: Record<string, string>[] = [
+    const incomplete = await post(
+      "/v1/runs",
+      { command: "echo hi" },
       { "X-Kubik-Blaxel-Key": "bl-only" },
-      { "X-Kubik-Modal-Token-Id": "ak-only" },
-    ];
-    for (const headers of unusable) {
-      const res = await post("/v1/runs", { command: "echo hi" }, headers);
-      expect(res.status).toBe(400);
-      expect((await res.json()).error.code).toBe("bad_request");
-    }
+    );
+    expect(incomplete.status).toBe(400);
+    expect(await incomplete.json()).toMatchObject({
+      error: {
+        code: "bad_request",
+        retryable: false,
+        message: BYOK_REQUIRES_COMPLETE_PROVIDER_MESSAGE,
+      },
+    });
+    const partial = await post(
+      "/v1/runs",
+      { command: "echo hi" },
+      { "X-Kubik-Modal-Token-Id": "modal-id-leak-check-123456" },
+    );
+    expect(partial.status).toBe(400);
+    const partialBody = await partial.text();
+    expect(partialBody).not.toContain("modal-id-leak-check-123456");
+    expect(JSON.parse(partialBody)).toMatchObject({
+      error: {
+        code: "bad_request",
+        retryable: false,
+        message:
+          "Modal BYOK requires both a non-empty token ID and token secret.",
+      },
+    });
 
     const persisted = await readPersisted(t);
     expect(persisted.runs).toEqual([]);

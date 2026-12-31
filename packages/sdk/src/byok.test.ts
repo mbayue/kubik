@@ -3,16 +3,25 @@ import {
   buildByokHeaders,
   BYOK_CREDENTIAL_KEYS,
   BYOK_HEADER_ENTRIES,
+  BYOK_REQUIRES_COMPLETE_PROVIDER_MESSAGE,
   BYOK_SECRET_ENV_KEYS,
+  ByokRequestError,
   collectByokSecretValues,
   extractByokFromEnv,
   extractByokHeaders,
   getProviderByokHeaderNames,
   getProviderByokSpec,
+  isByokProviderConfigured,
   normalizeByokCredentials,
+  PROVIDER_BYOK_SPECS,
+  resolveRequestByok,
   validateByokCredentials,
 } from "./byok.js";
+import { createBlaxelAdapter } from "./providers/blaxel.js";
+import { createBoxdAdapter } from "./providers/boxd.js";
+import { isProviderConfiguredWithEnv } from "./providers/catalog.js";
 import { redactDeep } from "./redaction.js";
+import { collectStandaloneSecrets } from "./standalone/state.js";
 
 const MODAL_MESSAGE =
   "Modal BYOK requires both a non-empty token ID and token secret.";
@@ -233,5 +242,402 @@ describe("secrets", () => {
     expect(BYOK_SECRET_ENV_KEYS).toContain("KUBIK_BYOK_ARCHIL_KEY");
     expect(BYOK_SECRET_ENV_KEYS).not.toContain("VERCEL_TEAM_ID");
     expect(BYOK_SECRET_ENV_KEYS).not.toContain("KUBIK_BYOK_ARCHIL_REGION");
+  });
+});
+
+describe("isByokProviderConfigured", () => {
+  const BLAXEL_ENV = { BL_API_KEY: "env-key", BL_WORKSPACE: "env-ws" };
+  const MODAL_ENV = {
+    MODAL_TOKEN_ID: "env-id",
+    MODAL_TOKEN_SECRET: "env-secret",
+  };
+
+  it("never mixes caller credentials with environment variables", () => {
+    expect(
+      isByokProviderConfigured(
+        "blaxel",
+        { blaxelApiKey: "caller-key" },
+        {
+          BL_WORKSPACE: "env-ws",
+        },
+      ),
+    ).toBe(false);
+    expect(
+      isByokProviderConfigured(
+        "blaxel",
+        { blaxelWorkspace: "caller-ws" },
+        {
+          BL_API_KEY: "env-key",
+        },
+      ),
+    ).toBe(false);
+    expect(
+      isByokProviderConfigured(
+        "blaxel",
+        { blaxelApiKey: "k", blaxelWorkspace: "w" },
+        BLAXEL_ENV,
+      ),
+    ).toBe(true);
+    expect(isByokProviderConfigured("blaxel", undefined, BLAXEL_ENV)).toBe(
+      true,
+    );
+    expect(
+      isByokProviderConfigured("blaxel", { byokOnly: true }, BLAXEL_ENV),
+    ).toBe(false);
+  });
+
+  it("rejects an optional-only caller set even when the environment is complete", () => {
+    expect(
+      isByokProviderConfigured("modal", { modalEnvironment: "dev" }, MODAL_ENV),
+    ).toBe(false);
+    expect(
+      isByokProviderConfigured("modal", { modalTokenId: "id" }, MODAL_ENV),
+    ).toBe(false);
+    expect(
+      isByokProviderConfigured(
+        "boxd",
+        { boxdRegion: "us" },
+        {
+          BOXD_API_KEY: "env-key",
+        },
+      ),
+    ).toBe(false);
+    expect(
+      isByokProviderConfigured("modal", {
+        modalTokenId: "id",
+        modalTokenSecret: "secret",
+      }),
+    ).toBe(true);
+  });
+
+  it("derives every Provider's completeness rule from the spec table", () => {
+    for (const spec of PROVIDER_BYOK_SPECS) {
+      const required = spec.fields.filter((field) => field.required);
+      // A lone required field only completes a multi-field Provider.
+      if (required.length > 1) {
+        for (const field of required) {
+          expect(
+            isByokProviderConfigured(
+              spec.providerId,
+              { [field.key]: "value" },
+              {},
+            ),
+            `${spec.providerId} caller ${field.key} alone`,
+          ).toBe(false);
+        }
+      }
+      const complete = Object.fromEntries(
+        spec.fields.map((field) => [field.key, `${field.key}-value`]),
+      );
+      expect(
+        isByokProviderConfigured(spec.providerId, complete, {}),
+        `${spec.providerId} complete caller set`,
+      ).toBe(true);
+      const envComplete = Object.fromEntries(
+        spec.fields.map((field) => [
+          field.standaloneEnv,
+          `${field.key}-env-value`,
+        ]),
+      );
+      expect(
+        isByokProviderConfigured(spec.providerId, undefined, envComplete),
+        `${spec.providerId} complete environment set`,
+      ).toBe(true);
+      for (const field of required) {
+        const partialEnv = { ...envComplete };
+        delete partialEnv[field.standaloneEnv];
+        expect(
+          isByokProviderConfigured(spec.providerId, undefined, partialEnv),
+          `${spec.providerId} environment without ${field.standaloneEnv}`,
+        ).toBe(false);
+      }
+    }
+  });
+});
+
+describe("isProviderConfiguredWithEnv", () => {
+  const BLAXEL_ENV = { BL_API_KEY: "env-key", BL_WORKSPACE: "env-ws" };
+  const MODAL_ENV = {
+    MODAL_TOKEN_ID: "env-id",
+    MODAL_TOKEN_SECRET: "env-secret",
+  };
+
+  it("delegates cloud Providers to the spec table and never mixes sources", () => {
+    expect(
+      isProviderConfiguredWithEnv(
+        "blaxel",
+        { blaxelApiKey: "caller-key" },
+        {
+          BL_WORKSPACE: "env-ws",
+        },
+      ),
+    ).toBe(false);
+    expect(
+      isProviderConfiguredWithEnv(
+        "blaxel",
+        { blaxelWorkspace: "caller-ws" },
+        {
+          BL_API_KEY: "env-key",
+        },
+      ),
+    ).toBe(false);
+    expect(
+      isProviderConfiguredWithEnv(
+        "modal",
+        { modalEnvironment: "dev" },
+        MODAL_ENV,
+      ),
+    ).toBe(false);
+    expect(
+      isProviderConfiguredWithEnv(
+        "boxd",
+        { boxdRegion: "us" },
+        {
+          BOXD_API_KEY: "env-key",
+        },
+      ),
+    ).toBe(false);
+    expect(
+      isProviderConfiguredWithEnv(
+        "blaxel",
+        { blaxelApiKey: "k", blaxelWorkspace: "w" },
+        BLAXEL_ENV,
+      ),
+    ).toBe(true);
+    expect(isProviderConfiguredWithEnv("blaxel", undefined, BLAXEL_ENV)).toBe(
+      true,
+    );
+    expect(isProviderConfiguredWithEnv("modal", undefined, MODAL_ENV)).toBe(
+      true,
+    );
+  });
+
+  it("keeps the Docker flag outside the spec table", () => {
+    expect(
+      isProviderConfiguredWithEnv("docker", { dockerEnabled: true }, {}),
+    ).toBe(true);
+    expect(
+      isProviderConfiguredWithEnv("docker", undefined, {
+        KUBIK_DOCKER_ENABLED: "1",
+      }),
+    ).toBe(true);
+    expect(
+      isProviderConfiguredWithEnv(
+        "docker",
+        { byokOnly: true },
+        {
+          KUBIK_DOCKER_ENABLED: "1",
+        },
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("adapter.configured", () => {
+  const BLAXEL_ENV = { BL_API_KEY: "env-key", BL_WORKSPACE: "env-ws" };
+  const BOXD_ENV = { BOXD_API_KEY: "env-key", BOXD_REGION: "env-region" };
+
+  it("matches isProviderConfiguredWithEnv for Blaxel caller sets", () => {
+    const adapter = createBlaxelAdapter(undefined, BLAXEL_ENV);
+    const partialSets = [
+      { blaxelApiKey: "caller-key" },
+      { blaxelWorkspace: "caller-ws" },
+    ];
+    for (const creds of [...partialSets, undefined, { byokOnly: true }]) {
+      expect(adapter.configured(creds)).toBe(
+        isProviderConfiguredWithEnv("blaxel", creds, BLAXEL_ENV),
+      );
+    }
+    for (const creds of partialSets) {
+      expect(adapter.configured(creds), JSON.stringify(creds)).toBe(false);
+    }
+  });
+
+  it("matches isProviderConfiguredWithEnv for Boxd caller sets", () => {
+    const adapter = createBoxdAdapter(undefined, BOXD_ENV);
+    const regionOnly = { boxdRegion: "caller-region" };
+    expect(adapter.configured(regionOnly)).toBe(false);
+    expect(adapter.configured(regionOnly)).toBe(
+      isProviderConfiguredWithEnv("boxd", regionOnly, BOXD_ENV),
+    );
+    expect(
+      adapter.configured({ boxdApiKey: "caller-key", boxdRegion: "us" }),
+    ).toBe(true);
+  });
+});
+
+describe("collectStandaloneSecrets", () => {
+  const fields = PROVIDER_BYOK_SPECS.flatMap((spec) => spec.fields);
+
+  it("collects every secret and identifier field from credentials and environment", () => {
+    // One value configured identically in both sources exercises deduplication.
+    const shared = "cred-daytonaApiKey-value";
+    const credentials = Object.fromEntries(
+      fields.map((field) => [field.key, `cred-${field.key}-value`]),
+    );
+    const env = Object.fromEntries(
+      fields.map((field) => [field.standaloneEnv, `env-${field.key}-value`]),
+    );
+    env.DAYTONA_API_KEY = shared;
+    const secrets = collectStandaloneSecrets(credentials, env);
+    for (const field of fields) {
+      if (!field.secret && !field.identifier) continue;
+      expect(secrets, `credentials ${field.key}`).toContain(
+        `cred-${field.key}-value`,
+      );
+      expect(secrets, `environment ${field.standaloneEnv}`).toContain(
+        field.standaloneEnv === "DAYTONA_API_KEY"
+          ? shared
+          : `env-${field.key}-value`,
+      );
+    }
+    expect(
+      secrets.filter((value) => value === shared),
+      "value shared by credentials and environment is deduplicated",
+    ).toHaveLength(1);
+    const optionalFields = fields.filter(
+      (field) => !field.secret && !field.identifier,
+    );
+    expect(optionalFields.map((field) => field.key)).toEqual([
+      "boxdRegion",
+      "modalEnvironment",
+      "archilRegion",
+    ]);
+    for (const field of optionalFields) {
+      expect(secrets, `optional ${field.key}`).not.toContain(
+        `cred-${field.key}-value`,
+      );
+      expect(secrets, `optional ${field.key} environment`).not.toContain(
+        `env-${field.key}-value`,
+      );
+    }
+    expect(new Set(secrets).size, "no duplicate secret values").toBe(
+      secrets.length,
+    );
+  });
+
+  it("drops values shorter than four characters", () => {
+    expect(collectStandaloneSecrets({ daytonaApiKey: "abc" }, {})).toEqual([]);
+    expect(collectStandaloneSecrets({ daytonaApiKey: "abcd" }, {})).toEqual([
+      "abcd",
+    ]);
+  });
+});
+
+describe("resolveRequestByok", () => {
+  it("returns undefined when no source was supplied", () => {
+    expect(resolveRequestByok(undefined)).toBeUndefined();
+  });
+
+  it("rejects an object that completes no Provider with the shared message", () => {
+    for (const source of [
+      {},
+      { blaxelApiKey: "" },
+      { smolmachinesApiKey: undefined },
+    ]) {
+      expect(() => resolveRequestByok(source)).toThrow(ByokRequestError);
+      expect(() => resolveRequestByok(source)).toThrow(
+        BYOK_REQUIRES_COMPLETE_PROVIDER_MESSAGE,
+      );
+    }
+  });
+
+  it("rejects a partial rejectPartial object set with the Provider message", () => {
+    expect(() => resolveRequestByok({ modalTokenId: "id" })).toThrow(
+      MODAL_MESSAGE,
+    );
+    expect(() => resolveRequestByok({ vercelToken: "token" })).toThrow(
+      ByokRequestError,
+    );
+    expect(() => resolveRequestByok({ vercelToken: "token" })).toThrow(
+      VERCEL_MESSAGE,
+    );
+  });
+
+  it("returns trimmed byokOnly credentials for a complete object set", () => {
+    expect(
+      resolveRequestByok({ blaxelApiKey: " key ", blaxelWorkspace: " ws " }),
+    ).toEqual({
+      credentials: {
+        blaxelApiKey: "key",
+        blaxelWorkspace: "ws",
+        byokOnly: true,
+      },
+      configuredProviders: ["blaxel"],
+    });
+  });
+
+  it("keeps an incomplete non-partial object when requireComplete is false", () => {
+    expect(
+      resolveRequestByok({ blaxelApiKey: "key" }, { requireComplete: false }),
+    ).toEqual({
+      credentials: { blaxelApiKey: "key", byokOnly: true },
+      configuredProviders: [],
+    });
+    expect(resolveRequestByok({}, { requireComplete: false })).toBeUndefined();
+  });
+
+  it("returns undefined when no BYOK header was supplied", () => {
+    expect(resolveRequestByok(headersOf({}))).toBeUndefined();
+    expect(
+      resolveRequestByok(headersOf({ "X-Kubik-Daytona-Key": "" })),
+    ).toBeUndefined();
+  });
+
+  it("rejects a partial rejectPartial header set with the Provider message", () => {
+    expect(() =>
+      resolveRequestByok(headersOf({ "X-Kubik-Modal-Token-Id": "id" })),
+    ).toThrow(MODAL_MESSAGE);
+    expect(() =>
+      resolveRequestByok(
+        headersOf({ "X-Kubik-Archil-Region": "aws-us-east-1" }),
+      ),
+    ).toThrow(ARCHIL_MESSAGE);
+  });
+
+  it("rejects headers that complete no Provider with the shared message", () => {
+    expect(() =>
+      resolveRequestByok(headersOf({ "X-Kubik-Blaxel-Key": "key" })),
+    ).toThrow(ByokRequestError);
+    expect(() =>
+      resolveRequestByok(headersOf({ "X-Kubik-Blaxel-Key": "key" })),
+    ).toThrow(BYOK_REQUIRES_COMPLETE_PROVIDER_MESSAGE);
+  });
+
+  it("keeps incomplete non-partial headers when requireComplete is false", () => {
+    expect(
+      resolveRequestByok(headersOf({ "X-Kubik-Blaxel-Key": "key" }), {
+        requireComplete: false,
+      }),
+    ).toEqual({
+      credentials: { blaxelApiKey: "key", byokOnly: true },
+      configuredProviders: [],
+    });
+  });
+
+  it("resolves complete headers into trimmed byokOnly credentials", () => {
+    expect(
+      resolveRequestByok(
+        headersOf({
+          "X-Kubik-Blaxel-Key": " key ",
+          "X-Kubik-Blaxel-Workspace": " ws ",
+        }),
+      ),
+    ).toEqual({
+      credentials: {
+        blaxelApiKey: "key",
+        blaxelWorkspace: "ws",
+        byokOnly: true,
+      },
+      configuredProviders: ["blaxel"],
+    });
+  });
+
+  it("exposes the Provider on ByokRequestError for error mapping", () => {
+    const error = new ByokRequestError("message", "modal");
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toBe("message");
+    expect(error.providerId).toBe("modal");
+    expect(new ByokRequestError("message").providerId).toBeUndefined();
   });
 });

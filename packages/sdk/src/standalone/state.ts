@@ -1,4 +1,8 @@
-import { getConfiguredByokProviders } from "../byok.js";
+import {
+  collectByokSecretValues,
+  extractByokFromEnv,
+  getConfiguredByokProviders,
+} from "../byok.js";
 import { KubikError } from "../errors.js";
 import { PROVIDER_CATALOG } from "../providers/catalog.js";
 import {
@@ -58,46 +62,22 @@ export const MAX_STORED_LOGS = 2_000;
 
 /**
  * BYOK credentials plus configured provider env keys used by the standalone
- * client, seeding the stream redactors that scrub sandbox output.
+ * client, seeding the stream redactors that scrub sandbox output. Both lists
+ * are derived from the spec table, deduplicated, and limited to values long
+ * enough to be credentials.
  */
 export function collectStandaloneSecrets(
   credentials?: ProviderCredentials,
   env: ProviderEnv = getDefaultProcessEnv(),
 ): string[] {
-  return [
-    credentials?.daytonaApiKey,
-    credentials?.blaxelApiKey,
-    credentials?.blaxelWorkspace,
-    credentials?.instaboxApiKey,
-    credentials?.boxdApiKey,
-    credentials?.luxorApiKey,
-    credentials?.modalTokenId,
-    credentials?.modalTokenSecret,
-    credentials?.vercelToken,
-    credentials?.vercelTeamId,
-    credentials?.vercelProjectId,
-    credentials?.spritesToken,
-    credentials?.archilApiKey,
-    credentials?.boatApiKey,
-    credentials?.smolmachinesApiKey,
-    env.DAYTONA_API_KEY,
-    env.BL_API_KEY,
-    env.BL_WORKSPACE,
-    env.INSTABOX_API_KEY,
-    env.BOXD_API_KEY,
-    env.LUXOR_API_KEY,
-    env.MODAL_TOKEN_ID,
-    env.MODAL_TOKEN_SECRET,
-    env.VERCEL_TOKEN,
-    env.VERCEL_TEAM_ID,
-    env.VERCEL_PROJECT_ID,
-    env.SPRITES_TOKEN,
-    env.ARCHIL_API_KEY,
-    env.BOAT_API_KEY,
-    env.SMOL_CLOUD_TOKEN,
-  ]
-    .map((entry) => entry?.trim() ?? "")
-    .filter((entry) => entry.length >= 4);
+  const values = [
+    ...collectByokSecretValues(credentials, { includeIdentifiers: true }),
+    ...collectByokSecretValues(
+      extractByokFromEnv(env, "standalone").credentials,
+      { includeIdentifiers: true },
+    ),
+  ];
+  return [...new Set(values)].filter((value) => value.length >= 4);
 }
 
 /** Validates a requested Sandbox Size against the supported catalog sizes. */

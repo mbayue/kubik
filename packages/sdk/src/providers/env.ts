@@ -1,30 +1,17 @@
+import type { ByokStandaloneEnvKey } from "../byok.js";
 import { ProviderAdapterError, type ProviderId } from "./adapter.js";
 
-/** Environment variables consulted by provider adapters for fallback credentials. */
-export interface ProviderEnv {
-  DAYTONA_API_KEY?: string;
-  BL_API_KEY?: string;
-  BL_WORKSPACE?: string;
+/**
+ * Environment variables consulted by provider adapters for fallback
+ * credentials. Every cloud BYOK variable is derived from the spec table in
+ * `byok.ts`; the rest are Provider or Docker settings the table does not own.
+ */
+export type ProviderEnv = Partial<Record<ByokStandaloneEnvKey, string>> & {
   BL_REGION?: string;
-  INSTABOX_API_KEY?: string;
-  BOXD_API_KEY?: string;
-  BOXD_REGION?: string;
-  LUXOR_API_KEY?: string;
-  MODAL_TOKEN_ID?: string;
-  MODAL_TOKEN_SECRET?: string;
-  MODAL_ENVIRONMENT?: string;
-  VERCEL_TOKEN?: string;
-  VERCEL_TEAM_ID?: string;
-  VERCEL_PROJECT_ID?: string;
-  SPRITES_TOKEN?: string;
-  ARCHIL_API_KEY?: string;
-  ARCHIL_REGION?: string;
-  BOAT_API_KEY?: string;
-  SMOL_CLOUD_TOKEN?: string;
   KUBIK_DOCKER_ENABLED?: string;
   DOCKER_HOST?: string;
   KUBIK_DOCKER_IMAGE?: string;
-}
+};
 
 export function isTruthyEnvFlag(value?: string): boolean {
   return /^(1|true)$/i.test(value?.trim() ?? "");

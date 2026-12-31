@@ -1,3 +1,6 @@
+import type { ProviderId } from "@kubik-dev/sdk/remote";
+import { DEFAULT_ROUTING_CHAIN } from "@kubik-dev/sdk/routing";
+
 export { CAPABILITIES, SANDBOX_SIZES } from "@kubik-dev/sdk/remote";
 
 /** Canonical MCP server implementation name advertised in handshake metadata. */
@@ -24,21 +27,13 @@ export const DEFAULT_RACE_WAIT_TIMEOUT_MS = 120_000;
 /** Polling interval in milliseconds when awaiting a Race. */
 export const DEFAULT_RACE_POLL_INTERVAL_MS = 500;
 
-/** Supported sandbox Providers. */
-export const PROVIDER_IDS = [
-  "daytona",
-  "blaxel",
-  "instabox",
-  "boxd",
-  "luxor",
-  "modal",
-  "vercel",
-  "sprites",
-  "archil",
-  "boat",
-  "smolmachines",
-  "docker",
-] as const;
+/**
+ * Supported sandbox Providers, derived from the SDK default routing chain so
+ * the opt-in local Docker Provider stays last. Annotated against `ProviderId`
+ * so `z.enum` accepts the list and a new Provider cannot drift the entries
+ * out of sync with the union.
+ */
+export const PROVIDER_IDS: readonly ProviderId[] = [...DEFAULT_ROUTING_CHAIN];
 
 export const DOCKER_NOTICE =
   "Docker runs a local container (not a VM) that shares the host kernel.";

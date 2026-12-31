@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
+import { DEFAULT_ROUTING_CHAIN } from "@kubik-dev/sdk";
 import {
   collectKnownSecrets,
   createCliClient,
@@ -7,7 +8,7 @@ import {
   resolveCliConfig,
   REMOTE_BYOK_ENV_VARS,
 } from "./config.js";
-import { DEFAULT_KUBIK_HTTP_URL } from "./constants.js";
+import { DEFAULT_KUBIK_HTTP_URL, PROVIDER_IDS } from "./constants.js";
 import { CliError } from "./errors.js";
 import { redactSensitiveText } from "./redact.js";
 import {
@@ -753,5 +754,12 @@ describe("createCliClient and human formatters", () => {
     };
     io.stdout.write(formatTable(["k"], [["v"]]));
     expect(captured).toBe("k\nv\n");
+  });
+});
+
+describe("PROVIDER_IDS", () => {
+  it("derives from the SDK default routing chain with docker last", () => {
+    expect(DEFAULT_ROUTING_CHAIN.at(-1)).toBe("docker");
+    expect([...PROVIDER_IDS]).toEqual(DEFAULT_ROUTING_CHAIN);
   });
 });

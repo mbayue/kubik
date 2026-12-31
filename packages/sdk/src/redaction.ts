@@ -12,10 +12,12 @@
  * `createStreamRedactor` keeps a credential from being split across two
  * `push()` calls by holding back a bounded suffix of the stream.
  *
- * Zero runtime dependencies: only standard JS and Web APIs (`TextEncoder`), so
- * it runs unchanged in Node 20+, Bun, Convex V8, Cloudflare Workers, and
- * browsers.
+ * Zero runtime dependencies beyond the BYOK spec table in `byok.ts`: only
+ * standard JS and Web APIs (`TextEncoder`), so it runs unchanged in Node 20+,
+ * Bun, Convex V8, Cloudflare Workers, and browsers.
  */
+
+import { BYOK_CREDENTIAL_KEYS, BYOK_HTTP_HEADERS } from "./byok.js";
 
 /** Marker written in place of every scrubbed secret. */
 const REDACTED = "[REDACTED]";
@@ -97,19 +99,13 @@ const THIRD_PARTY_AUTH_SCHEMES = [
 
 /**
  * Kubik credential headers, matched as `Name: value` or `Name=value`. The same
- * spellings are also accepted as JSON field names and object keys.
+ * spellings are also accepted as JSON field names and object keys. Derived
+ * from the BYOK spec table, so a new Provider's headers are scrubbed everywhere
+ * the moment its spec entry lands.
  */
 const KUBIK_CREDENTIAL_HEADER_NAMES = [
   "x-[a-z0-9-]*-preview-token",
-  "x-kubik-modal-token-id",
-  "x-kubik-modal-token-secret",
-  "x-kubik-vercel-token",
-  "x-kubik-vercel-team-id",
-  "x-kubik-vercel-project-id",
-  "x-kubik-sprites-key",
-  "x-kubik-archil-key",
-  "x-kubik-boat-key",
-  "x-kubik-smolmachines-key",
+  ...BYOK_HTTP_HEADERS.map((header) => header.toLowerCase()),
 ];
 
 /** Third-party auth headers that surface in echoed curl commands, logs, and JSON. */
@@ -130,27 +126,13 @@ const THIRD_PARTY_AUTH_HEADER_NAMES = [
 /** Cookie headers: the whole value is a session credential. */
 const COOKIE_HEADER_NAMES = ["set-cookie", "cookie"];
 
-/** Credential fields of the BYOK payload and the query parameters that carry a signed preview token. */
+/**
+ * Credential fields of the BYOK payload and the query parameters that carry a
+ * signed preview token. The BYOK field names are derived from the spec table.
+ */
 const CREDENTIAL_FIELD_NAMES = [
-  "spritesToken",
-  "daytonaApiKey",
-  "blaxelApiKey",
-  "blaxelWorkspace",
-  "instaboxApiKey",
-  "boxdApiKey",
-  "boxdRegion",
-  "luxorApiKey",
-  "modalTokenId",
-  "modalTokenSecret",
-  "modalEnvironment",
-  "vercelToken",
-  "vercelTeamId",
-  "vercelProjectId",
-  "archilApiKey",
-  "boatApiKey",
-  "smolmachinesApiKey",
+  ...BYOK_CREDENTIAL_KEYS,
   "ASCII_TOKEN",
-  "archilRegion",
   "ownerSecret",
   "apiKey",
   "authorization",

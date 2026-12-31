@@ -13,21 +13,15 @@ import {
   type SessionSandboxHandle,
   type SizeTableEntry,
 } from "../providers/adapter.js";
-import { PROVIDER_CATALOG_BY_ID } from "../providers/catalog.js";
+import {
+  PROVIDER_CATALOG,
+  PROVIDER_CATALOG_BY_ID,
+} from "../providers/catalog.js";
 
 export const PRICE_TIE_RATIO = 0.1;
+/** The catalog order with the opt-in local Docker Provider moved last. */
 export const DEFAULT_ROUTING_CHAIN: ProviderId[] = [
-  "daytona",
-  "blaxel",
-  "instabox",
-  "boxd",
-  "luxor",
-  "modal",
-  "vercel",
-  "sprites",
-  "archil",
-  "boat",
-  "smolmachines",
+  ...PROVIDER_CATALOG.filter((p) => p.id !== "docker").map((p) => p.id),
   "docker",
 ];
 export const DEFAULT_QUICK_FALLBACK_MS = 2000;

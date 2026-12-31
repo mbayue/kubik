@@ -72,11 +72,13 @@ export function assertSdkSubpathIsolation(sdkDistDir: string): void {
 /**
  * Ensures `dist/redaction.js` stays self-contained. The shared redaction rules
  * are imported by Convex, both Sentry reporters, the MCP server, the CLI and
- * the browser bundle, so the file may depend on nothing at all: no sibling
- * module (`./providers/`, `./standalone/`, `./routing/`) and no Node builtin.
+ * the browser bundle, so the file may depend on nothing but the equally
+ * dependency-free `dist/byok.js`, whose spec table drives the BYOK header and
+ * credential field name lists: no other sibling module (`./providers/`,
+ * `./standalone/`, `./routing/`) and no Node builtin.
  */
 export function assertSdkRedactionIsSelfContained(sdkDistDir: string): void {
-  assertDistEntryHasNoDependencies(sdkDistDir, "redaction");
+  assertDistEntryHasNoDependencies(sdkDistDir, "redaction", ["./byok.js"]);
 }
 
 /** `dist/byok.js` reaches the same surfaces, plus `dist/remote.js`. */
@@ -84,9 +86,41 @@ export function assertSdkByokIsSelfContained(sdkDistDir: string): void {
   assertDistEntryHasNoDependencies(sdkDistDir, "byok");
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Strips complete `import`/`export ... from` statements whose module
+ * specifier is allowed, so the dependency scan never masks a forbidden
+ * import that shares a line with an allowed one. Matches whole statements
+ * only: single-line imports, multi-line `{ ... }` import blocks, bare
+ * `import "<specifier>";`, and `export ... from "<specifier>";` forms.
+ */
+function stripAllowedImportStatements(
+  code: string,
+  allowedSiblingImports: readonly string[],
+): string {
+  let stripped = code;
+  for (const specifier of allowedSiblingImports) {
+    const spec = escapeRegExp(specifier);
+    const statement = new RegExp(
+      [
+        `^[ \\t]*import\\s[^;"'()]*?from\\s+["']${spec}["'][ \\t]*;?`,
+        `^[ \\t]*import\\s+["']${spec}["'][ \\t]*;?`,
+        `^[ \\t]*export\\s[^;"'()]*?from\\s+["']${spec}["'][ \\t]*;?`,
+      ].join("|"),
+      "gm",
+    );
+    stripped = stripped.replace(statement, "");
+  }
+  return stripped;
+}
+
 function assertDistEntryHasNoDependencies(
   sdkDistDir: string,
   name: string,
+  allowedSiblingImports: readonly string[] = [],
 ): void {
   const entry = path.join(sdkDistDir, `${name}.js`);
   if (!fs.existsSync(entry)) {
@@ -96,12 +130,16 @@ function assertDistEntryHasNoDependencies(
   }
 
   const code = fs.readFileSync(entry, "utf8");
+  // Allowed sibling imports are stripped as complete statements before
+  // scanning; each one is held to zero dependencies by its own assertion, so
+  // the entry still pulls in nothing beyond the allowlist.
+  const scanned = stripAllowedImportStatements(code, allowedSiblingImports);
   const dependency =
     /(?:^|\n)\s*import\s|\bfrom\s+["']|^\s*export\s+[^;\n]*?\sfrom\s+["']|\brequire\s*\(|\bnode:/m;
-  const found = dependency.exec(code);
+  const found = dependency.exec(scanned);
   if (found) {
-    const line = code
-      .slice(code.lastIndexOf("\n", found.index) + 1)
+    const line = scanned
+      .slice(scanned.lastIndexOf("\n", found.index) + 1)
       .split("\n", 1)[0]
       .trim();
     throw new Error(

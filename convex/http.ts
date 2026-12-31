@@ -1,8 +1,11 @@
 import {
   BYOK_CORS_ALLOW_HEADERS,
   BYOK_RUN_REQUIRES_WAIT_MESSAGE,
+  ByokRequestError,
   collectByokSecretValues,
   extractByokHeaders as readByokHeaders,
+  resolveRequestByok,
+  type ResolvedRequestByok,
 } from "@kubik-dev/sdk/byok";
 import { httpRouter } from "convex/server";
 import {
@@ -403,42 +406,44 @@ async function parseJsonObjectOptional(
 }
 
 interface ExtractedByok {
-  hasAnyHeader: boolean;
   byokProviders: ProviderId[];
   credentials?: ProviderCredentials;
 }
 
-function extractByokHeaders(request: Request): ExtractedByok {
-  const { credentials, configuredProviders, hasAnyHeader, error } =
-    readByokHeaders((name) => request.headers.get(name));
-  if (error) {
-    throw new ConvexError({ code: "bad_request", message: error.message });
+/**
+ * Resolves the stateless `X-Kubik-*` BYOK headers of one request through the
+ * shared `resolveRequestByok`, so every route applies the same partial-set and
+ * completeness rules with the same 400 message. The caller's credential values
+ * are collected into `requestSecretValues` before any `bad_request` throw, so
+ * a rejected set is still scrubbed from the error response (ADR-0012).
+ */
+function extractByokHeaders(
+  request: Request,
+  requestSecretValues: string[],
+  opts: { readonly requireComplete?: boolean } = {},
+): ExtractedByok {
+  const getHeader = (name: string) => request.headers.get(name);
+  requestSecretValues.push(
+    ...collectByokSecretValues(readByokHeaders(getHeader).credentials, {
+      includeIdentifiers: true,
+    }),
+  );
+  let resolved: ResolvedRequestByok | undefined;
+  try {
+    resolved = resolveRequestByok(getHeader, opts);
+  } catch (error) {
+    if (error instanceof ByokRequestError) {
+      throw new ConvexError({ code: "bad_request", message: error.message });
+    }
+    throw error;
   }
-  if (!hasAnyHeader) {
-    return { hasAnyHeader: false, byokProviders: [] };
+  if (!resolved) {
+    return { byokProviders: [] };
   }
   return {
-    hasAnyHeader: true,
-    byokProviders: configuredProviders,
-    credentials: { ...credentials, byokOnly: true },
+    byokProviders: resolved.configuredProviders,
+    credentials: resolved.credentials,
   };
-}
-
-/** 400 for BYOK headers that complete no Provider, which must never fall back to shared keys. */
-function incompleteByokResponse(): Response {
-  return errorResponse(
-    400,
-    "bad_request",
-    "Stateless BYOK headers were supplied but incomplete (e.g., Blaxel requires both X-Kubik-Blaxel-Key and X-Kubik-Blaxel-Workspace).",
-    false,
-  );
-}
-
-/** Caller-supplied BYOK values to scrub from any error response of the same request. */
-function byokSecretValues(byok: ExtractedByok): string[] {
-  return collectByokSecretValues(byok.credentials, {
-    includeIdentifiers: true,
-  });
 }
 
 /** Polls a Run until it is terminal or the synchronous wait budget runs out. */
@@ -861,7 +866,7 @@ http.route({
   method: "POST",
   handler: httpAction(async (ctx, request) => {
     // Caller BYOK values, used to scrub any error response body.
-    let requestSecretValues: string[] = [];
+    const requestSecretValues: string[] = [];
     try {
       const auth = await authenticateBearerKey(ctx, request);
       if (!auth.ok) return auth.response;
@@ -1002,15 +1007,14 @@ http.route({
       }
 
       // BYOK headers shape routing for Runs and Sessions, matching POST /v1/runs and
-      // POST /v1/sessions. Races always use shared keys.
-      const byok = extractByokHeaders(request);
-      requestSecretValues = byokSecretValues(byok);
+      // POST /v1/sessions. Races always use shared keys, so a set that completes
+      // no Provider is only rejected on the other kinds.
+      const byok = extractByokHeaders(request, requestSecretValues, {
+        requireComplete: kind !== "race",
+      });
       let byokProviders: ProviderId[] | undefined;
       let byokOnly = false;
       if (kind !== "race") {
-        if (byok.hasAnyHeader && byok.byokProviders.length === 0) {
-          return incompleteByokResponse();
-        }
         const useByok = byok.byokProviders.length > 0;
         // A BYOK request, or a sessions:demo key planning a Session without BYOK,
         // routes only to BYOK Providers.
@@ -1047,12 +1051,10 @@ http.route({
   method: "POST",
   handler: httpAction(async (ctx, request) => {
     // Caller BYOK values, used to scrub any error response body.
-    let requestSecretValues: string[] = [];
+    const requestSecretValues: string[] = [];
     try {
       const auth = await authenticateBearerKey(ctx, request);
       if (!auth.ok) return auth.response;
-      const byok = extractByokHeaders(request); // rejects partial BYOK sets
-      requestSecretValues = byokSecretValues(byok);
       if (!hasScope(auth, "runs")) {
         return errorResponse(
           403,
@@ -1136,9 +1138,7 @@ http.route({
         request.headers.get("idempotency-key")?.trim() || undefined;
       const wait = body.wait !== false;
 
-      if (byok.hasAnyHeader && byok.byokProviders.length === 0) {
-        return incompleteByokResponse();
-      }
+      const byok = extractByokHeaders(request, requestSecretValues); // rejects partial and incomplete BYOK sets
       const useByok = byok.byokProviders.length > 0;
       if (useByok && !wait) {
         return errorResponse(
@@ -1325,10 +1325,11 @@ http.route({
   path: "/v1/races",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
+    // Caller BYOK values, used to scrub any error response body.
+    const requestSecretValues: string[] = [];
     try {
       const auth = await authenticateBearerKey(ctx, request);
       if (!auth.ok) return auth.response;
-      extractByokHeaders(request); // rejects partial BYOK sets
       if (!hasScope(auth, "runs")) {
         return errorResponse(
           403,
@@ -1405,6 +1406,10 @@ http.route({
       const idempotencyKey =
         request.headers.get("idempotency-key")?.trim() || undefined;
 
+      extractByokHeaders(request, requestSecretValues, {
+        requireComplete: false,
+      }); // rejects partial BYOK sets
+
       const created = await ctx.runMutation(
         internal.races.internalSubmitSdkRace,
         {
@@ -1423,7 +1428,7 @@ http.route({
       );
       return jsonResponse(created, 202);
     } catch (err) {
-      return mapConvexErrorToResponse(err);
+      return mapConvexErrorToResponse(err, requestSecretValues);
     }
   }),
 });
@@ -1569,11 +1574,7 @@ http.route({
       if (!envRes.ok) return envRes.response;
       requestSecretValues.push(...Object.values(envRes.value.secrets ?? {}));
 
-      const byok = extractByokHeaders(request);
-      requestSecretValues.push(...byokSecretValues(byok));
-      if (byok.hasAnyHeader && byok.byokProviders.length === 0) {
-        return incompleteByokResponse();
-      }
+      const byok = extractByokHeaders(request, requestSecretValues);
 
       const idempotencyKey =
         request.headers.get("idempotency-key")?.trim() || undefined;
@@ -1733,7 +1734,7 @@ http.route({
   method: "GET",
   handler: httpAction(async (ctx, request) => {
     // Caller BYOK values, used to scrub any error response body.
-    let requestSecretValues: string[] = [];
+    const requestSecretValues: string[] = [];
     try {
       const auth = await authenticateBearerKey(ctx, request);
       if (!auth.ok) return auth.response;
@@ -1748,8 +1749,9 @@ http.route({
 
       const url = new URL(request.url);
       const pathname = url.pathname;
-      const byok = extractByokHeaders(request);
-      requestSecretValues = byokSecretValues(byok);
+      const byok = extractByokHeaders(request, requestSecretValues, {
+        requireComplete: false,
+      });
 
       const parseAfterSeq = ():
         { ok: true; value?: number } | { ok: false; response: Response } => {
@@ -1974,13 +1976,14 @@ http.route({
   method: "PUT",
   handler: httpAction(async (ctx, request) => {
     // Caller BYOK values, used to scrub any error response body.
-    let requestSecretValues: string[] = [];
+    const requestSecretValues: string[] = [];
     try {
       const auth = await authenticateBearerKey(ctx, request);
       if (!auth.ok) return auth.response;
 
-      const byok = extractByokHeaders(request);
-      requestSecretValues = byokSecretValues(byok);
+      const byok = extractByokHeaders(request, requestSecretValues, {
+        requireComplete: false,
+      });
 
       const url = new URL(request.url);
       const match = /^\/v1\/sessions\/([^/]+)\/(files|archive)$/.exec(
@@ -2114,15 +2117,16 @@ http.route({
   method: "POST",
   handler: httpAction(async (ctx, request) => {
     // Raw request secret values, used to scrub any error response body.
-    let requestSecretValues: string[] = [];
+    const requestSecretValues: string[] = [];
     try {
       const auth = await authenticateBearerKey(ctx, request);
       if (!auth.ok) return auth.response;
 
       const url = new URL(request.url);
       const pathname = url.pathname;
-      const byok = extractByokHeaders(request);
-      requestSecretValues = byokSecretValues(byok);
+      const byok = extractByokHeaders(request, requestSecretValues, {
+        requireComplete: false,
+      });
 
       const cmdKillMatch =
         /^\/v1\/sessions\/([^/]+)\/commands\/([^/]+)\/kill$/.exec(pathname);

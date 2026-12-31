@@ -1,8 +1,7 @@
 import {
-  BYOK_REQUIRES_COMPLETE_PROVIDER_MESSAGE,
   BYOK_RUN_REQUIRES_WAIT_MESSAGE,
-  normalizeByokCredentials,
-  validateByokCredentials,
+  ByokRequestError,
+  resolveRequestByok as resolveByokRequest,
 } from "../byok.js";
 import { createAbortError, KubikError, throwIfAborted } from "../errors.js";
 import {
@@ -286,24 +285,28 @@ export function createStandaloneRunsOperations(
   }
 
   /**
-   * Resolves `opts.byok` with the same 400 rules as BYOK headers over HTTP.
-   * Returns undefined when the caller supplied none, so client credentials apply.
+   * Resolves `opts.byok` through the shared `resolveRequestByok`, so Standalone
+   * applies the same 400 rules as BYOK headers over HTTP. Returns undefined
+   * when the caller supplied none, so client credentials apply.
    */
   function resolveRequestByok(
     byok?: SessionByokCredentials,
   ): RequestByok | undefined {
     if (byok === undefined) return undefined;
-    const validation = validateByokCredentials(byok);
-    if (!validation.ok) {
-      throw badRequest(validation.message);
+    try {
+      const resolved = resolveByokRequest(byok);
+      return (
+        resolved && {
+          credentials: resolved.credentials,
+          unlocked: resolved.configuredProviders,
+        }
+      );
+    } catch (error) {
+      if (error instanceof ByokRequestError) {
+        throw badRequest(error.message);
+      }
+      throw error;
     }
-    if (validation.configuredProviders.length === 0) {
-      throw badRequest(BYOK_REQUIRES_COMPLETE_PROVIDER_MESSAGE);
-    }
-    return {
-      credentials: { ...normalizeByokCredentials(byok), byokOnly: true },
-      unlocked: validation.configuredProviders,
-    };
   }
 
   async function plan(opts: PlanOptions = {}): Promise<Plan> {
