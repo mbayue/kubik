@@ -39,7 +39,7 @@ export function getProvidersDocPage(): DocPage {
               ],
               [
                 "blaxel",
-                "@blaxel/core",
+                "Blaxel REST API (fetch)",
                 "small to medium",
                 "$0.0830/hr (allocated)",
                 "ports, background",
