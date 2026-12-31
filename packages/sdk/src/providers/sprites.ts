@@ -34,6 +34,7 @@ import {
   type SessionSandboxHandle,
   type SizeTableEntry,
 } from "./adapter.js";
+import { redactSensitiveText } from "../redaction.js";
 import { assertSafeSandboxPath, shellQuote } from "./archive.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
 import {
@@ -52,6 +53,11 @@ import {
 } from "./guestExec.js";
 import { getDefaultProcessEnv, type ProviderEnv } from "./env.js";
 import { base64ToUint8Array } from "./utf8.js";
+import {
+  createRestClient,
+  type RestClient,
+  type RestRawResponse,
+} from "./restClient.js";
 
 export const SPRITES_DESCRIPTOR: ProviderDescriptor = PROVIDER_CATALOG.find(
   (p) => p.id === "sprites",
@@ -87,6 +93,24 @@ export const SPRITES_MAX_PREVIEW_PORTS = 31;
 
 /** Backstop past the server's own exec deadline. */
 const EXEC_BACKSTOP_GRACE_MS = 5_000;
+/**
+ * Deadline for one control request. The vendor SDK's own default request
+ * timeout is 30 s, and the slowest measured calls on 2026-12-28
+ * (docs/research/sprites-sandbox.md) were a 5.1 s custom-image create and a
+ * 3.8 s default create.
+ */
+const REQUEST_TIMEOUT_MS = 30_000;
+/**
+ * A create answers only once the Sprite runs, and a first image pull can take
+ * minutes, so it gets Kubik's longest create deadline plus a margin. The
+ * request outlives the caller's own deadline on purpose: a Sprite the API
+ * creates after the caller left is still deleted once the answer arrives.
+ */
+const CREATE_TIMEOUT_MS = IMAGE_SESSION_CREATE_DEADLINE_MS + 30_000;
+/** Assumed slowest throughput of one `fs/write` upload. */
+const MIN_UPLOAD_BYTES_PER_SECOND = 256 * 1024;
+/** Caps a runaway reply; the largest real one is a 1 MiB exec result as base64. */
+const MAX_REPLY_BYTES = 16 * 1024 * 1024;
 const RUN_TIMEOUT_MARGIN_SECONDS = 60;
 /** Bound for the best-effort guest process-group kill after abort or timeout. */
 const GUEST_KILL_BUDGET_MS = 3_000;
@@ -123,7 +147,7 @@ export type SpritesFetch = (
   init?: {
     method?: string;
     headers?: Record<string, string>;
-    body?: Uint8Array<ArrayBuffer> | string;
+    body?: Uint8Array<ArrayBuffer> | string | FormData;
     redirect?: "error" | "follow" | "manual";
     signal?: AbortSignal;
   },
@@ -312,11 +336,19 @@ function spritesErrorFromEvent(
   });
 }
 
-function networkError(error: unknown): SpritesApiError {
+/**
+ * The error of a failed connection in the API's own error shape. `redact`
+ * scrubs the credential from the detail, which a connection's error can carry.
+ */
+function networkError(
+  error: unknown,
+  redact: (text: string) => string = (text) => text,
+): SpritesApiError {
   const causeCode = stringField(recordOf(recordOf(error).cause), "code");
   const detail =
     causeCode || (error instanceof Error ? error.message : undefined);
-  const suffix = typeof detail === "string" && detail ? ` (${detail})` : "";
+  const suffix =
+    typeof detail === "string" && detail ? ` (${redact(detail)})` : "";
   return new SpritesApiError({
     code: "network_error",
     message: `Sprites request failed${suffix}`,
@@ -387,24 +419,21 @@ export function classifySpritesError(
   return fail("setup", status);
 }
 
+/** The pinned transport that one credential's Sprite requests go through. */
 interface SpritesRequestContext {
-  fetchImpl: SpritesFetch;
-  token: string;
+  rest: RestClient;
 }
 
-interface SpritesHttpResponse {
-  status: number;
-  text: string;
+interface SpritesRequestOptions {
+  /** Decides how a failure is classified; a 404 on a running Sprite is infra, on create it is setup. */
+  context?: "create" | "runtime";
+  timeoutMs?: number;
 }
 
-function apiHeaders(
-  token: string,
-  contentType: string | undefined,
-): Record<string, string> {
+function apiHeaders(token: string): Record<string, string> {
   return {
     Authorization: `Bearer ${token}`,
     "Sprites-Api-Version": SPRITES_API_VERSION,
-    ...(contentType ? { "Content-Type": contentType } : {}),
   };
 }
 
@@ -412,54 +441,63 @@ function encodePathSegment(value: string): string {
   return encodeURIComponent(value);
 }
 
-/** Sends one JSON or binary request and reads the whole body as text. */
+/** Builds the pinned transport for one token. */
+function spritesContext(
+  fetchImpl: SpritesFetch,
+  token: string,
+): SpritesRequestContext {
+  // A failed request can echo the token back, in the body of an error
+  // response or in the error its connection threw. The client scrubs only the
+  // errors it builds itself, so the hooks that read the response scrub the
+  // token out of what they build. The body is scrubbed before it is read, so
+  // a message cut short cannot keep part of the token.
+  const redact = (text: string): string => redactSensitiveText(text, [token]);
+  const rest = createRestClient({
+    providerId: "sprites",
+    origin: SPRITES_API_BASE_URL,
+    fetcher: fetchImpl,
+    headers: () => apiHeaders(token),
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    maxBodyBytes: MAX_REPLY_BYTES,
+    secrets: [token],
+    // Failures stay unclassified here. Whether a 404 means a refused request
+    // or a Sprite that is gone depends on the caller, which classifies next.
+    classifyError: ({ status, bodyText }) =>
+      spritesErrorFromText(status, redact(bodyText)),
+    onNetworkError: (error) => networkError(error, redact),
+    // A fixed message, which no text from the response can reach.
+    onBodyLimitError: () =>
+      new SpritesApiError({
+        code: "response_too_large",
+        message: "Sprites API response exceeded the byte limit",
+      }),
+  });
+  return { rest };
+}
+
+/** Sends one JSON or binary request and reads its 2xx body as text. */
 async function spritesRequest(
   ctx: SpritesRequestContext,
   method: string,
   path: string,
   body?: { json: unknown } | { bytes: Uint8Array<ArrayBuffer> },
-): Promise<SpritesHttpResponse> {
+  opts: SpritesRequestOptions = {},
+): Promise<string> {
   const isBytes = body !== undefined && "bytes" in body;
-  let response: Response;
   try {
-    response = await ctx.fetchImpl(`${SPRITES_API_BASE_URL}${path}`, {
+    return await ctx.rest.text({
       method,
-      headers: apiHeaders(
-        ctx.token,
-        body === undefined
-          ? undefined
-          : isBytes
-            ? "application/octet-stream"
-            : "application/json",
-      ),
+      path,
       ...(body === undefined
         ? {}
-        : { body: isBytes ? body.bytes : JSON.stringify(body.json) }),
-      redirect: "error",
+        : isBytes
+          ? { bytes: body.bytes }
+          : { json: body.json }),
+      ...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
     });
   } catch (error) {
     if (isPreviewAbortError(error)) throw error;
-    throw networkError(error);
-  }
-  let text: string;
-  try {
-    text = await response.text();
-  } catch (error) {
-    if (isPreviewAbortError(error)) throw error;
-    throw networkError(error);
-  }
-  return { status: response.status, text };
-}
-
-function throwIfRejected(
-  response: SpritesHttpResponse,
-  opts: { context?: "create" | "runtime" },
-): void {
-  if (response.status < 200 || response.status >= 300) {
-    throw classifySpritesError(
-      spritesErrorFromText(response.status, response.text),
-      opts,
-    );
+    throw classifySpritesError(error, opts);
   }
 }
 
@@ -477,25 +515,30 @@ async function readJson<T>(
   method: string,
   path: string,
   body?: unknown,
-  opts: { context?: "create" | "runtime" } = {},
+  opts: SpritesRequestOptions = {},
 ): Promise<T> {
-  const response = await spritesRequest(ctx, method, path, { json: body });
-  return parseJsonResponse<T>(response, opts);
+  const text = await spritesRequest(
+    ctx,
+    method,
+    path,
+    body === undefined ? undefined : { json: body },
+    opts,
+  );
+  return parseJsonResponse<T>(text, opts);
 }
 
 /**
- * Reads a JSON response, rejecting a non-2xx status and the error payload the
- * API can also send with status 200 in place of a record.
+ * Reads a JSON response, rejecting the error payload the API can send with
+ * status 200 in place of a record.
  */
 function parseJsonResponse<T>(
-  response: SpritesHttpResponse,
+  text: string,
   opts: { context?: "create" | "runtime" },
 ): T {
-  throwIfRejected(response, opts);
-  const parsed = parseJson(response.text);
+  const parsed = parseJson(text);
   if (parsed === undefined) {
     try {
-      assertNoStreamError(response.text);
+      assertNoStreamError(text);
     } catch (error) {
       throw classifySpritesError(error, opts);
     }
@@ -549,26 +592,19 @@ async function deleteSprite(
   const path = `/v1/sprites/${encodePathSegment(name)}`;
   let lastError: unknown;
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    let response: SpritesHttpResponse | undefined;
     try {
-      response = await spritesRequest(ctx, "DELETE", path);
+      await spritesRequest(ctx, "DELETE", path, undefined, {
+        context: "runtime",
+      });
+      return;
     } catch (error) {
-      if (isPreviewAbortError(error)) throw error;
-      lastError = classifySpritesError(error, { context: "runtime" });
-      if (attempt === 1) break;
+      if (isSpritesSandboxGone(error)) return;
+      lastError = error;
+      const transient =
+        error instanceof ProviderAdapterError && error.failureClass === "infra";
+      if (!transient || attempt === 1) break;
       await delay(500);
-      continue;
     }
-    if (response.status === 204 || response.status === 404) return;
-    lastError = classifySpritesError(
-      spritesErrorFromText(response.status, response.text),
-      { context: "runtime" },
-    );
-    const transient =
-      lastError instanceof ProviderAdapterError &&
-      lastError.failureClass === "infra";
-    if (!transient || attempt === 1) break;
-    await delay(500);
   }
   throw lastError;
 }
@@ -597,16 +633,28 @@ async function createSprite(
   /** True once the API refused the request, so no Sprite was created. */
   let rejected = false;
   const pending = (async (): Promise<SpritesSpriteRecord> => {
-    const response = await spritesRequest(ctx, "POST", "/v1/sprites", {
-      json: body,
-    });
-    rejected =
-      response.status >= 400 &&
-      response.status < 500 &&
-      response.status !== 408;
-    return parseJsonResponse<SpritesSpriteRecord>(response, {
-      context: "create",
-    });
+    try {
+      const text = await spritesRequest(
+        ctx,
+        "POST",
+        "/v1/sprites",
+        { json: body },
+        { context: "create", timeoutMs: CREATE_TIMEOUT_MS },
+      );
+      return parseJsonResponse<SpritesSpriteRecord>(text, {
+        context: "create",
+      });
+    } catch (error) {
+      // A 4xx refusal means the API acted on nothing. A timeout or a 5xx
+      // may still have created the Sprite, which is then deleted by name.
+      rejected =
+        error instanceof ProviderAdapterError &&
+        error.status !== undefined &&
+        error.status >= 400 &&
+        error.status < 500 &&
+        error.status !== 408;
+      throw error;
+    }
   })();
   const discard = (): Promise<void> => deleteSprite(ctx, name).catch(() => {});
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -727,37 +775,18 @@ async function streamSpritesExec(
   name: string,
   body: Record<string, unknown>,
   onEvent: (event: SpritesExecEvent) => void,
-  signal?: AbortSignal,
+  opts: { signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<void> {
-  let response: Response;
+  let raw: RestRawResponse | undefined;
   try {
-    response = await ctx.fetchImpl(
-      `${SPRITES_API_BASE_URL}/v1/sprites/${encodePathSegment(name)}/exec`,
-      {
-        method: "POST",
-        headers: apiHeaders(ctx.token, "application/json"),
-        body: JSON.stringify(body),
-        redirect: "error",
-        ...(signal ? { signal } : {}),
-      },
-    );
-  } catch (error) {
-    if (isPreviewAbortError(error)) throw error;
-    throw networkError(error);
-  }
-  if (response.status < 200 || response.status >= 300) {
-    let text = "";
-    try {
-      text = await response.text();
-    } catch {
-      // The status alone is enough to classify the failure.
-    }
-    throw classifySpritesError(spritesErrorFromText(response.status, text), {
-      context: "runtime",
+    raw = await ctx.rest.requestRaw({
+      method: "POST",
+      path: `/v1/sprites/${encodePathSegment(name)}/exec`,
+      json: body,
+      signal: opts.signal,
+      timeoutMs: opts.timeoutMs,
     });
-  }
-  try {
-    await readNdjson(response, (line) => {
+    await readNdjson(raw.response, (line) => {
       const event = parseJson(line);
       if (event === undefined) {
         throw new ProviderAdapterError(
@@ -771,8 +800,12 @@ async function streamSpritesExec(
     });
   } catch (error) {
     if (isPreviewAbortError(error)) throw error;
+    if (error instanceof SpritesApiError)
+      throw classifySpritesError(error, { context: "runtime" });
     if (error instanceof ProviderAdapterError) throw error;
     throw networkError(error);
+  } finally {
+    raw?.dispose();
   }
 }
 
@@ -971,7 +1004,11 @@ async function execSpritesCommand(
           streamError = spritesErrorFromEvent(recordOf({ error: event.error }));
         }
       },
-      execController.signal,
+      {
+        signal: execController.signal,
+        // The backstop aborts the stream first; the deadline only backs it up.
+        timeoutMs: timeoutMs + 2 * EXEC_BACKSTOP_GRACE_MS,
+      },
     );
     for (const stream of ["stdout", "stderr"] as const) {
       const tail = decoders[stream].decode();
@@ -1223,14 +1260,19 @@ async function writeStagedChunk(
   // runtime's types, whatever buffer the caller's slice views.
   const staged = new Uint8Array(chunk.byteLength);
   staged.set(chunk);
-  const response = await spritesRequest(
+  const text = await spritesRequest(
     ctx,
     "PUT",
     `/v1/sprites/${encodePathSegment(name)}/fs/write${query}`,
     { bytes: staged },
+    {
+      context: "runtime",
+      timeoutMs:
+        REQUEST_TIMEOUT_MS +
+        Math.ceil((chunk.byteLength / MIN_UPLOAD_BYTES_PER_SECOND) * 1000),
+    },
   );
-  throwIfRejected(response, { context: "runtime" });
-  const written = recordOf(parseJson(response.text)).size;
+  const written = recordOf(parseJson(text)).size;
   if (written !== chunk.byteLength) {
     throw new ProviderAdapterError(
       "sprites",
@@ -1368,14 +1410,14 @@ async function putService(
 ): Promise<void> {
   // A service with only an endpoint routes the port to whatever listens on
   // it, so the caller's own server needs no platform-supervised process.
-  const response = await spritesRequest(
+  const text = await spritesRequest(
     ctx,
     "PUT",
     `/v1/sprites/${encodePathSegment(name)}/services/${encodePathSegment(serviceName)}`,
     { json: { endpoint: { port, protocol: "http" } } },
+    { context: "runtime" },
   );
-  throwIfRejected(response, { context: "runtime" });
-  assertNoStreamError(response.text);
+  assertNoStreamError(text);
 }
 
 /** Keeps a Sprite awake through work no exec covers; a lease replaces any earlier one. */
@@ -1814,7 +1856,7 @@ export function createSpritesAdapter(
       creds?: ProviderCredentials,
     ): Promise<SandboxHandle> {
       const resolved = requireSpritesCredentials(creds, env);
-      const ctx: SpritesRequestContext = { fetchImpl, token: resolved.token };
+      const ctx = spritesContext(fetchImpl, resolved.token);
       let sprite: SpritesSpriteRecord;
       try {
         sprite = await createSprite(
@@ -1857,7 +1899,7 @@ export function createSpritesAdapter(
       creds?: ProviderCredentials,
     ): Promise<void> {
       const resolved = requireSpritesCredentials(creds, env);
-      await deleteSprite({ fetchImpl, token: resolved.token }, sandboxRef);
+      await deleteSprite(spritesContext(fetchImpl, resolved.token), sandboxRef);
     },
 
     async createSessionSandbox(
@@ -1865,7 +1907,7 @@ export function createSpritesAdapter(
       creds?: ProviderCredentials,
     ): Promise<SessionSandboxHandle> {
       const resolved = requireSpritesCredentials(creds, env);
-      const ctx: SpritesRequestContext = { fetchImpl, token: resolved.token };
+      const ctx = spritesContext(fetchImpl, resolved.token);
       let sprite: SpritesSpriteRecord;
       try {
         sprite = await createSprite(
@@ -1904,7 +1946,7 @@ export function createSpritesAdapter(
       creds?: ProviderCredentials,
     ): Promise<SessionSandboxHandle> {
       const resolved = requireSpritesCredentials(creds, env);
-      const ctx: SpritesRequestContext = { fetchImpl, token: resolved.token };
+      const ctx = spritesContext(fetchImpl, resolved.token);
       const sprite = await readJson<SpritesSpriteRecord>(
         ctx,
         "GET",
@@ -1933,10 +1975,7 @@ export function createSpritesAdapter(
         const start = new Date(
           Date.now() - SPRITES_USAGE_LOOKBACK_MS,
         ).toISOString();
-        const ctx: SpritesRequestContext = {
-          fetchImpl,
-          token: resolved.token,
-        };
+        const ctx = spritesContext(fetchImpl, resolved.token);
         const live = await readJson<unknown>(
           ctx,
           "GET",

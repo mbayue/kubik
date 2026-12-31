@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { setTimeout as delay } from "node:timers/promises";
 import { redactSensitiveText } from "../redaction.js";
 import {
   assertHttpsPreviewUrl,
@@ -39,6 +38,12 @@ import {
   uploadGuestArchive,
   wrapWithProcessGroup,
 } from "./guestExec.js";
+import {
+  composeAbortSignal,
+  createRestClient,
+  readBoundedBytes,
+  type ComposedAbortSignal,
+} from "./restClient.js";
 
 const ORIGIN = "https://api.smolmachines.com";
 // Pinned default image, verified with the required guest tools.
@@ -54,6 +59,10 @@ const RUN_TTL_GRACE_SECONDS = 60;
 const TRANSFER_BASE_TIMEOUT_MS = 30_000;
 const TRANSFER_TIMEOUT_MS_PER_MIB = 1_500;
 const MAX_ARCHIVE_TRANSFER_BYTES = 64 * 1024 * 1024;
+// A detached output poll carries at most 1 MiB of output as base64, so this
+// caps a runaway reply rather than any real one.
+const MAX_REPLY_BYTES = 16 * 1024 * 1024;
+const TRANSIENT_STATUSES = [502, 503, 504];
 const ARCHIVE_EXEC_TIMEOUT_SECONDS = 120;
 const PROBE_EXEC_TIMEOUT_SECONDS = 15;
 const GUEST_STOP_TIMEOUT_MS = 3_000;
@@ -177,16 +186,6 @@ function requestError(status: number, problem: Problem, key: string) {
   );
 }
 
-function retryDelay(header: string | null, attempt: number) {
-  if (header !== null) {
-    const ms = /^\d+$/.test(header)
-      ? Number(header) * 1000
-      : Date.parse(header) - Date.now();
-    if (Number.isFinite(ms)) return Math.max(0, ms);
-  }
-  return 200 * 2 ** attempt;
-}
-
 function machinePath(id: string) {
   if (!id || id === "." || id === "..")
     throw providerError("Invalid machine reference", 400, "setup");
@@ -208,6 +207,10 @@ function tooLarge(maxBytes: number) {
   );
 }
 
+function replyTooLarge() {
+  return providerError(`API response exceeds ${MAX_REPLY_BYTES} bytes limit`);
+}
+
 function cancelReaderOnAbort<T>(
   reader: ReadableStreamDefaultReader<T>,
   signal: AbortSignal,
@@ -223,104 +226,93 @@ function cancelReaderOnAbort<T>(
   };
 }
 
+/** The API's error document, or an empty one when the reply is not an object. */
+function problemOf(parsed: unknown): Problem {
+  return typeof parsed === "object" && parsed !== null ? parsed : {};
+}
+
+/** Maps a failed request, or a failed read of its reply, to the Smol error shape. */
+function transportError(
+  error: unknown,
+  key: string,
+  aborted: boolean,
+  timedOut: boolean,
+): Error {
+  if (aborted) return providerError("Request aborted", 408);
+  if (timedOut) return providerError("Request timed out", 408);
+  if (error instanceof ProviderAdapterError) return error;
+  return providerError(
+    `API request failed: ${redactSensitiveText(error instanceof Error ? error.message : String(error), [key])}`,
+  );
+}
+
 function client(fetcher: typeof fetch, key: string) {
+  const rest = createRestClient({
+    providerId: ID,
+    origin: ORIGIN,
+    fetcher,
+    headers: () => ({ Authorization: `Bearer ${key}` }),
+    timeoutMs: API_TIMEOUT_MS,
+    maxBodyBytes: MAX_REPLY_BYTES,
+    secrets: [key],
+    // A request the API never answered is sent again only as a GET, because
+    // a write may already have acted. A 429 is retried on any request and a
+    // transient 5xx only on one that is safe to replay, except a machine that
+    // the API reports as interrupted.
+    retry: {
+      maxAttempts: 3,
+      methods: ["GET"],
+      retryOn: ({ status, parsed, replayable }) =>
+        status === 429 ||
+        (replayable &&
+          TRANSIENT_STATUSES.includes(status) &&
+          !(
+            status === 503 && problemOf(parsed).code === "machine_interrupted"
+          )),
+    },
+    classifyError: ({ status, parsed }) =>
+      requestError(status, problemOf(parsed), key),
+    onNetworkError: (error, timedOut) =>
+      transportError(error, key, false, timedOut),
+  });
+  const utf8 = new TextDecoder();
+
+  /** Sends a request and reads its 2xx reply while the request deadline still runs. */
   async function request<T>(
     path: string,
     options: RequestOptions,
-    read: (response: Response, signal: AbortSignal) => Promise<T>,
+    read: (response: Response, composed: ComposedAbortSignal) => Promise<T>,
   ): Promise<T> {
-    const {
-      method = "GET",
-      body,
-      bytes,
-      signal: external,
-      timeoutMs = API_TIMEOUT_MS,
-    } = options;
-    const timeout = new AbortController();
-    const start = Date.now();
-    const timer = setTimeout(() => timeout.abort(), timeoutMs);
-    const signal = external
-      ? AbortSignal.any([external, timeout.signal])
-      : timeout.signal;
+    const method = options.method ?? "GET";
+    let raw: Awaited<ReturnType<typeof rest.requestRaw>> | undefined;
     try {
-      for (let attempt = 0; ; attempt++) {
-        signal.throwIfAborted();
-        const url = new URL(path, ORIGIN);
-        if (url.origin !== ORIGIN)
-          throw providerError("Invalid API origin", 400, "setup");
-        let response: Response;
-        try {
-          response = await fetcher(url, {
-            method,
-            redirect: "error",
-            headers: {
-              Authorization: `Bearer ${key}`,
-              ...(body ? { "Content-Type": "application/json" } : {}),
-              ...(bytes
-                ? {
-                    "Content-Type": "application/octet-stream",
-                    "Content-Length": String(bytes.byteLength),
-                  }
-                : {}),
-            },
-            body: body
-              ? JSON.stringify(body)
-              : (bytes as Uint8Array<ArrayBuffer> | undefined),
-            signal,
-          });
-        } catch (error) {
-          const waitMs = retryDelay(null, attempt);
-          if (
-            !signal.aborted &&
-            method === "GET" &&
-            attempt < 2 &&
-            Date.now() - start + waitMs < timeoutMs
-          ) {
-            await delay(waitMs, undefined, { signal });
-            continue;
-          }
-          throw error;
-        }
-        if (response.ok) {
-          const result = await read(response, signal);
-          signal.throwIfAborted();
-          return result;
-        }
-        const problem: Problem =
-          (await response.json().catch(() => null)) ?? {};
-        signal.throwIfAborted();
-        const retry =
-          response.status === 429 ||
-          ((options.idempotent ?? method !== "POST") &&
-            [502, 503, 504].includes(response.status) &&
-            !(
-              response.status === 503 && problem.code === "machine_interrupted"
-            ));
-        const waitMs = retryDelay(response.headers.get("Retry-After"), attempt);
-        if (
-          !retry ||
-          attempt >= 2 ||
-          Date.now() - start + waitMs >= timeoutMs
-        ) {
-          throw requestError(response.status, problem, key);
-        }
-        await delay(waitMs, undefined, { signal });
-      }
+      raw = await rest.requestRaw({
+        path,
+        method,
+        ...(options.body === undefined ? {} : { json: options.body }),
+        // A fetch body must be backed by an ArrayBuffer, never a SharedArrayBuffer.
+        ...(options.bytes === undefined
+          ? {}
+          : { bytes: options.bytes as Uint8Array<ArrayBuffer> }),
+        signal: options.signal,
+        timeoutMs: options.timeoutMs ?? API_TIMEOUT_MS,
+        idempotent: options.idempotent ?? method !== "POST",
+      });
+      return await read(raw.response, raw);
     } catch (error) {
-      if (signal.aborted) {
-        throw providerError(
-          external?.aborted ? "Request aborted" : "Request timed out",
-          408,
-        );
-      }
-      if (error instanceof ProviderAdapterError) throw error;
-      throw providerError(
-        `API request failed: ${redactSensitiveText(error instanceof Error ? error.message : String(error), [key])}`,
+      throw transportError(
+        error,
+        key,
+        options.signal?.aborted === true,
+        raw?.timedOut() === true,
       );
     } finally {
-      clearTimeout(timer);
+      raw?.dispose();
     }
   }
+
+  const readReply = (response: Response, composed: ComposedAbortSignal) =>
+    readBoundedBytes(response, MAX_REPLY_BYTES, replyTooLarge, composed.signal);
 
   return {
     upload(path: string, bytes: Uint8Array, signal: AbortSignal) {
@@ -332,7 +324,10 @@ function client(fetcher: typeof fetch, key: string) {
           signal,
           timeoutMs: transferTimeoutMs(bytes.byteLength),
         },
-        async () => {},
+        async (response) => {
+          // The reply carries nothing; release it instead of leaving it open.
+          void response.body?.cancel().catch(() => {});
+        },
       );
     },
     download(
@@ -344,41 +339,25 @@ function client(fetcher: typeof fetch, key: string) {
       return request(
         path,
         { signal, timeoutMs: transferTimeoutMs(expectedBytes) },
-        async (response, requestSignal) => {
-          if (Number(response.headers.get("Content-Length")) > maxBytes) {
-            void response.body?.cancel().catch(() => {});
-            throw tooLarge(maxBytes);
-          }
-          if (!response.body) return new Uint8Array();
-          const reader = response.body.getReader();
-          const finish = cancelReaderOnAbort(reader, requestSignal);
-          const chunks: Uint8Array[] = [];
-          let length = 0;
-          try {
-            while (true) {
-              const { value, done } = await reader.read();
-              requestSignal.throwIfAborted();
-              if (done) break;
-              length += value.byteLength;
-              if (length > maxBytes) throw tooLarge(maxBytes);
-              chunks.push(value);
-            }
-          } finally {
-            finish();
-          }
-          const result = new Uint8Array(length);
-          let offset = 0;
-          for (const chunk of chunks) {
-            result.set(chunk, offset);
-            offset += chunk.byteLength;
-          }
-          return result;
-        },
+        (response, composed) =>
+          readBoundedBytes(
+            response,
+            maxBytes,
+            () => tooLarge(maxBytes),
+            composed.signal,
+          ),
       );
     },
     json<T>(path: string, options: RequestOptions = {}) {
-      return request<T | undefined>(path, options, async (response) =>
-        response.status === 204 ? undefined : ((await response.json()) as T),
+      return request<T | undefined>(
+        path,
+        options,
+        async (response, composed) =>
+          response.status === 204
+            ? undefined
+            : (JSON.parse(
+                utf8.decode(await readReply(response, composed)),
+              ) as T),
       );
     },
     sse(
@@ -386,8 +365,8 @@ function client(fetcher: typeof fetch, key: string) {
       options: RequestOptions,
       emit: (stream: "stdout" | "stderr", text: string) => void,
     ) {
-      return request(path, options, (response, signal) =>
-        readExecEvents(response, emit, key, signal),
+      return request(path, options, (response, composed) =>
+        readExecEvents(response, emit, key, composed.signal),
       );
     },
   };
@@ -524,12 +503,12 @@ function handleFor(
       if (killed) throw providerError("Machine is closing", 409);
       const started = Date.now();
       const abort = new AbortController();
-      const deadline = AbortSignal.timeout((opts.timeoutSeconds + 5) * 1000);
-      const signal = AbortSignal.any([
+      const composed = composeAbortSignal(
+        (opts.timeoutSeconds + 5) * 1000,
         abort.signal,
-        deadline,
-        ...(opts.signal ? [opts.signal] : []),
-      ]);
+        opts.signal,
+      );
+      const signal = composed.signal;
       const execId = crypto.randomUUID();
       const execPath = `${path}/execs/${encodeURIComponent(execId)}`;
       const pgidFile = "/tmp/.kubik-exec-" + execId + ".pid";
@@ -699,7 +678,7 @@ function handleFor(
       } catch (error) {
         stopGroup = true;
         if (
-          deadline.aborted &&
+          composed.timedOut() &&
           !abort.signal.aborted &&
           !opts.signal?.aborted &&
           isStatus(error, 408)
@@ -732,6 +711,7 @@ function handleFor(
             await cleanup.catch(() => {});
             active.delete(running);
           }
+          composed.dispose();
         }
       }
     },
@@ -905,19 +885,27 @@ function sessionHandleFor(
     return `${path}/files/${segments.map(encodeURIComponent).join("/")}`;
   }
   async function exec(command: string, opts: SessionExecOptions) {
-    const result = await run.exec(command, {
-      ...opts,
-      signal: opts.signal
-        ? AbortSignal.any([opts.signal, closing.signal])
-        : closing.signal,
-    });
-    if (result.timedOut)
-      throw providerError(
-        `Command timed out after ${opts.timeoutSeconds}s`,
-        408,
-        "command",
-      );
-    return result;
+    // One signal ends the command when the Session closes or the caller aborts.
+    const composed = composeAbortSignal(
+      Number.POSITIVE_INFINITY,
+      closing.signal,
+      opts.signal,
+    );
+    try {
+      const result = await run.exec(command, {
+        ...opts,
+        signal: composed.signal,
+      });
+      if (result.timedOut)
+        throw providerError(
+          `Command timed out after ${opts.timeoutSeconds}s`,
+          408,
+          "command",
+        );
+      return result;
+    } finally {
+      composed.dispose();
+    }
   }
   function wasDetachedCancelled(ref: string, token: string): Promise<boolean> {
     const cached = cancellationReads.get(ref);
@@ -966,16 +954,20 @@ function sessionHandleFor(
         );
       // Fails a Session with too little time left before any request.
       portLinkTtlSeconds(opts);
-      const signal = opts?.signal
-        ? AbortSignal.any([opts.signal, closing.signal])
-        : closing.signal;
+      const composed = composeAbortSignal(
+        Number.POSITIVE_INFINITY,
+        closing.signal,
+        opts?.signal,
+      );
       try {
-        throwIfPreviewAborted(signal);
-        await publishPort(api, path, validPort, signal, opts?.signal);
-        return await issuePortLink(api, path, validPort, signal, opts);
+        throwIfPreviewAborted(composed.signal);
+        await publishPort(api, path, validPort, composed.signal, opts?.signal);
+        return await issuePortLink(api, path, validPort, composed.signal, opts);
       } catch (error) {
         throwIfPreviewAborted(opts?.signal);
         throw error;
+      } finally {
+        composed.dispose();
       }
     },
     async startDetached(command, opts) {

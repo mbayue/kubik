@@ -55,7 +55,7 @@ interface CapturedRequest {
   path: string;
   query: URLSearchParams;
   headers: Record<string, string>;
-  body: string | Uint8Array | undefined;
+  body: string | Uint8Array | FormData | undefined;
   json: unknown;
   redirect: "error" | "follow" | "manual" | undefined;
   signal: AbortSignal | undefined;
@@ -519,6 +519,59 @@ describe("Fly Sprites adapter contract and credentials", () => {
       expect(request.headers.Authorization).toBe(`Bearer ${BYOK_TOKEN}`);
       expect(request.headers["Sprites-Api-Version"]).toBe(SPRITES_API_VERSION);
       expect(request.headers.Authorization).not.toContain(ENV_TOKEN);
+    }
+  });
+
+  it("scrubs the caller's token from an error body that echoes it back", async () => {
+    const api = makeFakeSpritesApi();
+    api.handlers.get = () => ({
+      status: 401,
+      body: { error: `token ${BYOK_TOKEN} was rejected` },
+    });
+    const echoed: unknown = await makeAdapter(api).connectSessionSandbox!(
+      "sprite-x",
+      CREDS,
+    ).catch((caught: unknown) => caught);
+    expect(echoed).toMatchObject({
+      providerId: "sprites",
+      failureClass: "setup",
+      status: 401,
+      message: "token [REDACTED] was rejected",
+    });
+    expect(
+      `${(echoed as Error).message}\n${(echoed as Error).stack}`,
+    ).not.toContain(BYOK_TOKEN);
+  });
+
+  it("scrubs the caller's token from the error a connection threw", async () => {
+    const thrown = [
+      () => new TypeError(`connect failed for ${BYOK_TOKEN}`),
+      () =>
+        new TypeError("fetch failed", {
+          cause: { code: `ECONNREFUSED for ${BYOK_TOKEN}` },
+        }),
+    ];
+    const expected = [
+      "Sprites request failed (connect failed for [REDACTED])",
+      "Sprites request failed (ECONNREFUSED for [REDACTED])",
+    ];
+    for (let index = 0; index < thrown.length; index += 1) {
+      const failing: SpritesFetch = async () => {
+        throw thrown[index]();
+      };
+      const dropped: unknown = await createSpritesAdapter(failing, ENV)
+        .connectSessionSandbox!("sprite-x", CREDS).catch(
+        (caught: unknown) => caught,
+      );
+      expect(dropped).toMatchObject({
+        providerId: "sprites",
+        failureClass: "infra",
+        status: 502,
+        message: expected[index],
+      });
+      expect(
+        `${(dropped as Error).message}\n${(dropped as Error).stack}`,
+      ).not.toContain(BYOK_TOKEN);
     }
   });
 

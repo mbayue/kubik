@@ -34,6 +34,8 @@ import {
   importOptionalPackage,
   type ProviderEnv,
 } from "./env.js";
+import { redactSensitiveText } from "../redaction.js";
+import { createRestClient, type RestClient } from "./restClient.js";
 import { base64ToUint8Array, decodeUtf8BoundarySafe } from "./utf8.js";
 
 export const INSTABOX_DESCRIPTOR: ProviderDescriptor = PROVIDER_CATALOG.find(
@@ -44,6 +46,8 @@ const DEFAULT_INSTABOX_API_URL = "https://api.instabox.sh";
 const MAX_EXEC_TIMEOUT_MS = 600_000;
 const CREATE_OP_TIMEOUT_MS = 90_000;
 const REQUEST_TIMEOUT_MS = 30_000;
+/** Longest JSON reply read from the API; an operation or lease reply is a few hundred bytes. */
+const MAX_REPLY_BYTES = 4 * 1024 * 1024;
 
 /** InstaBox reserves the desktop port and Orca's control port from publication. */
 const INSTABOX_RESERVED_PREVIEW_PORTS = new Set([5901, 6768]);
@@ -367,52 +371,91 @@ export function classifyInstaboxError(err: unknown): ProviderAdapterError {
   return new ProviderAdapterError("instabox", "infra", message, status);
 }
 
-async function fetchInstaboxJson<T>(
-  url: string,
-  init: RequestInit,
-): Promise<T> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-  try {
-    const response = await globalThis.fetch(url, {
-      ...init,
-      signal: controller.signal,
-    });
-    const text = await response.text();
-    let parsed: Record<string, unknown> | null = null;
-    if (text) {
-      try {
-        parsed = JSON.parse(text) as Record<string, unknown>;
-      } catch {
-        parsed = null;
-      }
-    }
+/**
+ * The error a connection threw, or an expired deadline, as an Error that keeps
+ * its name and has the key scrubbed from its message. Nothing else of the
+ * original is carried over, because its other fields can hold the key too.
+ */
+function scrubbedNetworkError(
+  error: unknown,
+  redact: (text: string) => string,
+): Error {
+  const { name, message } = extractErrorDetails(error);
+  const scrubbed = new Error(redact(message));
+  if (name) scrubbed.name = name;
+  return scrubbed;
+}
 
-    if (!response.ok) {
+/** The pinned transport for one key against the API. */
+function instaboxRest(apiKey: string, apiUrl: string): RestClient {
+  // An error response can echo the key back in its message or its code. The
+  // client scrubs only the errors it builds itself, so the hooks that read
+  // the response scrub the key out of what they build.
+  const redact = (text: string): string => redactSensitiveText(text, [apiKey]);
+  return createRestClient({
+    providerId: "instabox",
+    origin: apiUrl,
+    // Read per call, so a fetch installed later is honoured.
+    fetcher: (input, init) => globalThis.fetch(input, init),
+    headers: () => ({ "X-API-Key": apiKey }),
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    maxBodyBytes: MAX_REPLY_BYTES,
+    secrets: [apiKey],
+    // The same error shape the API client has always thrown, so every caller
+    // keeps classifying it through `classifyInstaboxError`.
+    classifyError: ({ status, statusText, parsed }) => {
+      const body = parsed as Record<string, unknown> | null;
       const apiErr =
-        parsed?.error && typeof parsed.error === "object"
-          ? (parsed.error as Record<string, unknown>)
-          : parsed;
+        body?.error && typeof body.error === "object"
+          ? (body.error as Record<string, unknown>)
+          : body;
       const errCode =
-        typeof apiErr?.code === "string" ? apiErr.code : "http_error";
-      const errMsg =
+        typeof apiErr?.code === "string" ? redact(apiErr.code) : "http_error";
+      const errMsg = redact(
         typeof apiErr?.message === "string"
           ? apiErr.message
-          : response.statusText || `HTTP ${response.status}`;
-      throw Object.assign(new Error(errMsg), {
+          : statusText || `HTTP ${status}`,
+      );
+      return Object.assign(new Error(errMsg), {
         name:
-          response.status === 401 || response.status === 403
+          status === 401 || status === 403
             ? "InstaboxAuthError"
             : "InstaboxError",
-        status: response.status,
+        status,
         code: errCode,
       });
-    }
+    },
+    // A failed connection or an expired deadline keeps its name, with the key
+    // scrubbed from its message.
+    onNetworkError: (error) => scrubbedNetworkError(error, redact),
+  });
+}
 
-    return (parsed ?? {}) as T;
-  } finally {
-    clearTimeout(timer);
+/** Sends one JSON request to the pinned API and reads its 2xx body. */
+async function fetchInstaboxJson<T>(
+  rest: RestClient,
+  path: string,
+  init: {
+    method?: string;
+    headers?: Record<string, string>;
+    json?: unknown;
+  } = {},
+): Promise<T> {
+  const text = await rest.text({
+    path,
+    ...(init.method === undefined ? {} : { method: init.method }),
+    ...(init.headers === undefined ? {} : { headers: init.headers }),
+    ...(init.json === undefined ? {} : { json: init.json }),
+  });
+  let parsed: Record<string, unknown> | null = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      parsed = null;
+    }
   }
+  return (parsed ?? {}) as T;
 }
 
 export function buildInstaboxClientFromSdk(
@@ -420,33 +463,27 @@ export function buildInstaboxClientFromSdk(
   apiKey: string,
   apiUrl: string,
 ): InstaboxClientLike {
+  const rest = instaboxRest(apiKey, apiUrl);
   return {
     async createMachine(
       payload: InstaboxCreateMachinePayload,
     ): Promise<InstaboxOperationLike> {
       return await fetchInstaboxJson<InstaboxOperationLike>(
-        `${apiUrl}/v1/machines`,
+        rest,
+        "/v1/machines",
         {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-API-Key": apiKey,
-            "Idempotency-Key": globalThis.crypto.randomUUID(),
-          },
-          body: JSON.stringify(payload),
+          headers: { "Idempotency-Key": globalThis.crypto.randomUUID() },
+          json: payload,
         },
       );
     },
 
     async getOperation(operationId: string): Promise<InstaboxOperationLike> {
       return await fetchInstaboxJson<InstaboxOperationLike>(
-        `${apiUrl}/v1/operations/${encodeURIComponent(operationId)}`,
-        {
-          method: "GET",
-          headers: {
-            "X-API-Key": apiKey,
-          },
-        },
+        rest,
+        `/v1/operations/${encodeURIComponent(operationId)}`,
+        { method: "GET" },
       );
     },
 
@@ -486,15 +523,9 @@ export function buildInstaboxClientFromSdk(
       const clampedTtl = Math.min(3600, Math.max(30, Math.round(ttlSeconds)));
       try {
         await fetchInstaboxJson<Record<string, unknown>>(
-          `${apiUrl}/v1/machines/${encodeURIComponent(sandboxId)}/activity-leases/${encodeURIComponent(leaseId)}`,
-          {
-            method: "PUT",
-            headers: {
-              "Content-Type": "application/json",
-              "X-API-Key": apiKey,
-            },
-            body: JSON.stringify({ ttlSeconds: clampedTtl }),
-          },
+          rest,
+          `/v1/machines/${encodeURIComponent(sandboxId)}/activity-leases/${encodeURIComponent(leaseId)}`,
+          { method: "PUT", json: { ttlSeconds: clampedTtl } },
         );
         return true;
       } catch (error) {
