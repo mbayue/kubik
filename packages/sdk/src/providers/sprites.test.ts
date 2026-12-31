@@ -24,6 +24,7 @@ import {
   SPRITES_DESCRIPTOR,
   SPRITES_FS_WRITE_MAX_BYTES,
   SPRITES_MAX_PREVIEW_PORTS,
+  SPRITES_MAX_STREAM_LINE_BYTES,
   type SpritesFetch,
 } from "./sprites.js";
 
@@ -1326,6 +1327,84 @@ describe("Fly Sprites exec streaming, abort and timeout", () => {
     expect(
       execCommands(api).some((command) => command.includes("kill -TERM")),
     ).toBe(true);
+  });
+
+  it("rejects an exec stream line that passes the byte cap and cancels the reader", async () => {
+    let cancelled = false;
+    const adapter = createSpritesAdapter(async (input) => {
+      if (input.endsWith("/exec")) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            // One NDJSON line past the cap, still missing its newline.
+            controller.enqueue(
+              new Uint8Array(SPRITES_MAX_STREAM_LINE_BYTES + 1),
+            );
+          },
+          cancel() {
+            cancelled = true;
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "application/x-ndjson" },
+        });
+      }
+      return new Response(
+        JSON.stringify({ name: "sprite-x", status: "running" }),
+      );
+    }, ENV);
+    const handle = await adapter.connectSessionSandbox!("sprite-x", CREDS);
+    await expect(
+      handle.exec("hi", { timeoutSeconds: 5 }),
+    ).rejects.toMatchObject({
+      failureClass: "infra",
+      status: 502,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(cancelled).toBe(true);
+  });
+
+  it("drains a total output past the cap when every line stays small", async () => {
+    // One event line of 64 KiB, sent over and over: the wire total crosses
+    // the 16 MiB cap while no single unfinished line ever does.
+    const line = encoder.encode(
+      `{"type":"stdout","data":"${"e".repeat(64 * 1024)}","encoding":"base64"}\n`,
+    );
+    const done = encoder.encode(
+      `{"type":"exec","exit_status":0,"stdout":"","stderr":""}\n`,
+    );
+    let sent = 0;
+    let wireBytes = 0;
+    const adapter = createSpritesAdapter(async (input) => {
+      if (input.endsWith("/exec")) {
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (sent < 300) {
+              controller.enqueue(line);
+              wireBytes += line.byteLength;
+              sent += 1;
+            } else if (sent === 300) {
+              controller.enqueue(done);
+              sent += 1;
+            } else {
+              controller.close();
+            }
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "application/x-ndjson" },
+        });
+      }
+      return new Response(
+        JSON.stringify({ name: "sprite-x", status: "running" }),
+      );
+    }, ENV);
+    const handle = await adapter.connectSessionSandbox!("sprite-x", CREDS);
+    const result = await handle.exec("emit", { timeoutSeconds: 30 });
+    expect(result.exitCode).toBe(0);
+    expect(wireBytes).toBeGreaterThan(SPRITES_MAX_STREAM_LINE_BYTES);
+    expect(result.stdout.length).toBeGreaterThan(0);
   });
 });
 

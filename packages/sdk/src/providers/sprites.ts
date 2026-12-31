@@ -52,9 +52,10 @@ import {
   wrapWithProcessGroup,
 } from "./guestExec.js";
 import { getDefaultProcessEnv, type ProviderEnv } from "./env.js";
-import { base64ToUint8Array } from "./utf8.js";
+import { base64ToUint8Array, decodeUtf8BoundarySafe } from "./utf8.js";
 import {
   createRestClient,
+  readBoundedBytes,
   type RestClient,
   type RestRawResponse,
 } from "./restClient.js";
@@ -730,36 +731,107 @@ export interface SpritesExecEvent {
   readonly error?: { code?: string; message?: string };
 }
 
-/** Hands every non-empty NDJSON line of a streamed response to `onLine`. */
+/** Longest unfinished NDJSON line accepted from an exec stream, in bytes. */
+export const SPRITES_MAX_STREAM_LINE_BYTES = 16 * 1024 * 1024;
+
+function spritesStreamLineTooLarge(): SpritesApiError {
+  return new SpritesApiError({
+    status: 502,
+    message: `Sprites exec stream line exceeded the ${SPRITES_MAX_STREAM_LINE_BYTES} byte limit`,
+  });
+}
+
+function joinBytes(parts: readonly Uint8Array[], last: Uint8Array): Uint8Array {
+  let length = last.byteLength;
+  for (const part of parts) length += part.byteLength;
+  const joined = new Uint8Array(length);
+  let offset = 0;
+  for (const part of parts) {
+    joined.set(part, offset);
+    offset += part.byteLength;
+  }
+  joined.set(last, offset);
+  return joined;
+}
+
+/**
+ * Hands every non-empty NDJSON line of a streamed response to `onLine`.
+ *
+ * The stream is read as bytes and split on the newline byte, so the cap on
+ * one unfinished line counts bytes and not UTF-16 units, and no byte of a
+ * multi-byte UTF-8 sequence equals a newline, so every line is whole when
+ * it is decoded. A line past the byte cap cancels the reader and fails as
+ * a 502 infra error, so a server that never ends a line cannot grow the
+ * buffer without bound. A reply without a body is read within the same
+ * cap instead of `text()`.
+ */
 async function readNdjson(
   response: Response,
   onLine: (line: string) => void,
 ): Promise<void> {
-  const emit = (text: string): void => {
+  const emitBytes = (bytes: Uint8Array): void => {
+    if (bytes.byteLength === 0) return;
+    const text = decodeUtf8BoundarySafe(bytes, true).text;
     for (const line of text.split("\n")) {
       if (line.trim()) onLine(line);
     }
   };
   if (!response.body) {
-    emit(await response.text());
+    emitBytes(
+      await readBoundedBytes(
+        response,
+        SPRITES_MAX_STREAM_LINE_BYTES,
+        spritesStreamLineTooLarge,
+      ),
+    );
     return;
   }
   const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
+  let pending: Uint8Array[] = [];
+  let pendingBytes = 0;
   try {
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const cut = buffer.lastIndexOf("\n");
-      if (cut !== -1) {
-        emit(buffer.slice(0, cut));
-        buffer = buffer.slice(cut + 1);
+      let from = 0;
+      for (;;) {
+        const newline = value.indexOf(0x0a, from);
+        if (newline === -1) {
+          const tail = value.subarray(from);
+          if (tail.byteLength > 0) {
+            // The limit is checked before the tail is held, the same way a
+            // whole line that ends with a newline is bounded.
+            if (
+              pendingBytes + tail.byteLength >
+              SPRITES_MAX_STREAM_LINE_BYTES
+            ) {
+              throw spritesStreamLineTooLarge();
+            }
+            pending.push(tail);
+            pendingBytes += tail.byteLength;
+          }
+          break;
+        }
+        const segment = value.subarray(from, newline);
+        if (pendingBytes + segment.byteLength > SPRITES_MAX_STREAM_LINE_BYTES) {
+          throw spritesStreamLineTooLarge();
+        }
+        const line =
+          pending.length === 0 ? segment : joinBytes(pending, segment);
+        pending = [];
+        pendingBytes = 0;
+        emitBytes(line);
+        from = newline + 1;
       }
     }
-    buffer += decoder.decode();
-    emit(buffer);
+    // The last line ends with the stream instead of a newline.
+    if (pendingBytes > 0) {
+      emitBytes(
+        pending.length === 1
+          ? pending[0]
+          : joinBytes(pending, new Uint8Array(0)),
+      );
+    }
   } catch (error) {
     // Stop the server streaming a response nobody will read.
     void reader.cancel().catch(() => {});
