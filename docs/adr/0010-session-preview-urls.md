@@ -20,7 +20,7 @@ Redaction is handled by `convex/providers/sentry.ts` for backend Sentry events, 
 
 ## Provider behavior
 
-- **Daytona** computes signed expiry from the issue time and effective TTL because its SDK does not return an expiry timestamp.
+- **Daytona** computes signed expiry from the issue time and effective TTL because the preview API does not return an expiry timestamp.
 - **Blaxel** uses distinct private and public preview names. The token API returns the expiry as an ISO 8601 string at runtime. The adapter parses it to epoch milliseconds.
 - **InstaBox** rejects ports below 1024 and reserved desktop or Orca control ports. Requesting signed access rotates the port token with `rotateToken: true`, invalidating previous signed links for that port. A signed link responds with a 303 redirect to the tokenless URL and sets the `__Host-instabox_port_auth` cookie. Browsers follow the redirect with the cookie. Clients that drop it get HTTP 401.
 - **Boxd** creates an unauthenticated proxy and resolves its domain through the proxy list. DNS propagation took about 18 seconds in the probe.

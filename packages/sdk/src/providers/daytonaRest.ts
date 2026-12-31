@@ -402,8 +402,9 @@ export interface DaytonaMultipartPart {
  * a delimiter that starts a line counts, one that is itself followed by a
  * line ending or the closing `--`, so a binary payload that happens to hold
  * the boundary bytes mid-line is never cut, and a reply that lost its
- * closing `--boundary--` delimiter fails closed instead of handing back
- * corrupted bytes. A bulk-download reply names its payload parts `file` and
+ * closing `--boundary--` delimiter or closed it with trailing data fails
+ * closed instead of handing back corrupted bytes. A bulk-download reply
+ * names its payload parts `file` and
  * its per-file failure parts `error`, whose JSON body carries `message` and
  * `statusCode`.
  */
@@ -418,6 +419,8 @@ export function parseDaytonaMultipart(
   const CR = 0x0d;
   const LF = 0x0a;
   const DASH = 0x2d;
+  const SPACE = 0x20;
+  const TAB = 0x09;
   /** True when a position starts a line, so a delimiter may sit there. */
   const atLineStart = (at: number): boolean =>
     at === 0 || (at >= 2 && body[at - 2] === CR && body[at - 1] === LF);
@@ -430,6 +433,19 @@ export function parseDaytonaMultipart(
     if (!atLineStart(index)) continue;
     const after = index + dashBoundary.length;
     if (body[after] === DASH && body[after + 1] === DASH) {
+      // RFC 2046: the closing delimiter may be followed only by linear
+      // whitespace and its line ending, then the end of the body. Anything
+      // else means the framing is corrupt, so the reply fails closed.
+      let cursor = after + 2;
+      while (body[cursor] === SPACE || body[cursor] === TAB) cursor += 1;
+      if (body[cursor] === CR && body[cursor + 1] === LF) cursor += 2;
+      else if (body[cursor] === LF) cursor += 1;
+      if (cursor < body.length) {
+        throw daytonaError(
+          "Daytona multipart reply closed with a malformed boundary",
+          502,
+        );
+      }
       delimiters.push({ at: index, closing: true });
       // The first closing delimiter ends the multipart body.
       break;
@@ -490,18 +506,23 @@ function parsePartHeaders(text: string): Record<string, string> {
 /**
  * Reads one `Content-Disposition` parameter. The name is anchored to the
  * start or to a preceding `;` or whitespace, so `name` never matches inside
- * `filename`, and a quoted value may hold `;` before its closing quote.
+ * `filename`. A quoted-string value may hold `;` and backslash-escaped
+ * characters (`\"`, `\\`), which are unescaped, exactly as RFC 2045 defines
+ * the token.
  */
 function dispositionParam(
   disposition: string,
   param: string,
 ): string | undefined {
   const match = new RegExp(
-    `(?:^|[;\\s])${param}\\*?\\s*=\\s*(?:"([^"]*)"|(\\S[^;]*))`,
+    `(?:^|[;\\s])${param}\\*?\\s*=\\s*(?:"((?:[^"\\\\]|\\\\[\\s\\S])*)"|(\\S[^;]*))`,
     "i",
   ).exec(disposition);
   if (!match) return undefined;
-  return (match[1] ?? match[2] ?? "").replace(/^"|"$/g, "").trim();
+  if (match[1] !== undefined) {
+    return match[1].replace(/\\([\s\S])/g, "$1").trim();
+  }
+  return (match[2] ?? "").replace(/^"|"$/g, "").trim();
 }
 
 /** The parsed JSON body of a 2xx reply, or an empty object on an empty body. */
@@ -866,6 +887,13 @@ function buildDaytonaProcess(
         // normalized error its head reports.
         throw daytonaError("Daytona session command logs follow aborted", 499);
       }
+      // The wait may have spent the deadline: never poll past it.
+      if (Date.now() >= deadline) {
+        throw daytonaError(
+          "Daytona session command logs follow timed out",
+          408,
+        );
+      }
     }
   };
 
@@ -875,6 +903,7 @@ function buildDaytonaProcess(
       cwd?: string,
       env?: Record<string, string>,
       timeout?: number,
+      opts?: { signal?: AbortSignal },
     ): Promise<{
       exitCode: number;
       result: string;
@@ -899,6 +928,7 @@ function buildDaytonaProcess(
         timeoutMs: bounded
           ? timeout * 1000 + EXEC_TIMEOUT_BUFFER_MS
           : EXEC_DEFAULT_TIMEOUT_MS,
+        ...(opts?.signal ? { signal: opts.signal } : {}),
         maxBodyBytes: MAX_TOOLBOX_JSON_BYTES,
       });
       const result = response.result ?? "";
@@ -1200,9 +1230,17 @@ function buildDaytonaSandbox(
 async function ensureToolboxProxyUrl(
   control: RestClient,
   dto: SandboxDto,
-  opts?: { timeoutMs?: number },
+  opts?: { timeoutMs?: number; deadlineAt?: number },
 ): Promise<SandboxDto> {
   if (dto.toolboxProxyUrl) return dto;
+  // A create whose deadline is already spent spends nothing more on the
+  // lookup; it fails as the timeout it is, with the sandbox id preserved.
+  if (opts?.deadlineAt !== undefined && Date.now() >= opts.deadlineAt) {
+    throw daytonaError(
+      "Sandbox failed to become ready within the timeout period",
+      408,
+    );
+  }
   const sandboxId = assertDtoId(dto);
   const reply = await readJsonReply<{ url?: string }>(control, {
     path: `${CONTROL_API}/sandbox/${daytonaPathSegment(sandboxId, "sandboxId")}/toolbox-proxy-url`,
@@ -1280,6 +1318,13 @@ async function waitUntilStarted(
     await sleep(
       Math.min(POLL_INTERVAL_MS, Math.max(1, deadlineAt - Date.now())),
     );
+    // The wait itself may have spent the deadline: never poll past it.
+    if (Date.now() >= deadlineAt) {
+      throw daytonaError(
+        "Sandbox failed to become ready within the timeout period",
+        408,
+      );
+    }
     current = await readJsonReply<SandboxDto>(control, {
       path: `${CONTROL_API}/sandbox/${daytonaPathSegment(assertDtoId(current), "sandboxId")}`,
       timeoutMs: Math.max(1, deadlineAt - Date.now()),
@@ -1338,17 +1383,22 @@ export function createDaytonaRestClient(
         json: buildCreateBody(params),
         timeoutMs: remaining(),
       });
-      const withToolbox = await ensureToolboxProxyUrl(control, created, {
-        timeoutMs: remaining(),
-      });
+      // One deadline spans the create, the toolbox lookup and the wait, so
+      // no step ever restarts the clock the caller set, and a timeout from
+      // either late step still names the sandbox it belongs to.
+      let withToolbox: SandboxDto;
       try {
+        withToolbox = await ensureToolboxProxyUrl(control, created, {
+          timeoutMs: remaining(),
+          deadlineAt,
+        });
         await waitUntilStarted(control, redact, withToolbox, deadlineAt);
       } catch (error) {
         if (
           error instanceof Error &&
           (error as { statusCode?: number }).statusCode === 408
         ) {
-          Object.assign(error, { sandboxId: withToolbox.id });
+          Object.assign(error, { sandboxId: assertDtoId(created) });
         }
         throw error;
       }

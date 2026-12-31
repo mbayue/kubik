@@ -1397,4 +1397,298 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
     expect(parts[0].filename).toBe("/tmp/a");
     expect(parts[0].data).toEqual(utf8.encode("payload"));
   });
+
+  it("parses quoted disposition values with escaped quotes and semicolons", () => {
+    const body = utf8.encode(
+      `--DTB\r\n` +
+        `Content-Disposition: form-data; name="file"; filename="/tmp/a \\"b\\"; rest.bin"\r\n\r\n` +
+        `payload\r\n--DTB--\r\n`,
+    );
+    const parts = parseDaytonaMultipart(
+      body,
+      'multipart/form-data; boundary="DTB"',
+    );
+    expect(parts).toHaveLength(1);
+    expect(parts[0].name).toBe("file");
+    expect(parts[0].filename).toBe('/tmp/a "b"; rest.bin');
+    expect(parts[0].data).toEqual(utf8.encode("payload"));
+  });
+
+  it("fails a closing boundary that carries trailing data closed", () => {
+    const head = utf8.encode(
+      `--DTB\r\n` +
+        `Content-Disposition: form-data; name="file"; filename="/tmp/a.bin"\r\n\r\n`,
+    );
+    const payload = utf8.encode("payload");
+
+    // Anything after the closing `--` except whitespace and the line ending
+    // means the framing is corrupt: fail closed with 502.
+    const badTail = utf8.encode(`\r\n--DTB--trailing\r\n`);
+    const bad = new Uint8Array(head.length + payload.length + badTail.length);
+    bad.set(head);
+    bad.set(payload, head.length);
+    bad.set(badTail, head.length + payload.length);
+    let failure: unknown;
+    try {
+      parseDaytonaMultipart(bad, "multipart/form-data; boundary=DTB");
+    } catch (caught) {
+      failure = caught;
+    }
+    expect((failure as { statusCode?: number }).statusCode).toBe(502);
+
+    // RFC 2046 padding: linear whitespace and the final CRLF are legal.
+    const paddedTail = utf8.encode(`\r\n--DTB--  \r\n`);
+    const padded = new Uint8Array(
+      head.length + payload.length + paddedTail.length,
+    );
+    padded.set(head);
+    padded.set(payload, head.length);
+    padded.set(paddedTail, head.length + payload.length);
+    const parts = parseDaytonaMultipart(
+      padded,
+      "multipart/form-data; boundary=DTB",
+    );
+    expect(parts).toHaveLength(1);
+    expect(parts[0].data).toEqual(payload);
+  });
+
+  /** Custom fetch whose exec POST hangs until its signal aborts. */
+  function hangingExecFetch(requests: Recorded[]): DaytonaFetch {
+    return async (input, init) => {
+      const rec: Recorded = {
+        url: input,
+        method: init.method,
+        headers: { ...init.headers },
+        ...(init.body === undefined ? {} : { body: init.body }),
+        redirect: init.redirect,
+      };
+      requests.push(rec);
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto());
+      }
+      if (rec.url === `${TOOLBOX}/process/execute` && rec.method === "POST") {
+        const command = String(bodyOf(rec).command);
+        if (command.includes("__kubik_pgid_file")) {
+          // The daemon never answers; only the composed signal ends it.
+          return await new Promise<Response>((_, reject) => {
+            init.signal.addEventListener(
+              "abort",
+              () => reject(new Error("the request signal ended it")),
+              { once: true },
+            );
+          });
+        }
+        return jsonReply({ exitCode: 0, result: "" });
+      }
+      return jsonReply({}, 404);
+    };
+  }
+
+  /** Asserts the kill ran after the exec and before the stderr rm. */
+  function expectKillBeforeRm(requests: Recorded[]): void {
+    const executePosts = requests.filter(
+      (rec) =>
+        rec.url === `${TOOLBOX}/process/execute` && rec.method === "POST",
+    );
+    const commands = executePosts.map((rec) => String(bodyOf(rec).command));
+    const execAt = commands.findIndex((command) =>
+      command.includes("__kubik_pgid_file"),
+    );
+    const killAt = commands.findIndex((command) =>
+      command.includes('kill -TERM -"$pid" "$pid"'),
+    );
+    const rmAt = commands.findIndex((command) =>
+      command.startsWith("rm -f '/tmp/kubik-stderr"),
+    );
+    expect(execAt).toBeGreaterThanOrEqual(0);
+    expect(killAt).toBeGreaterThan(execAt);
+    expect(rmAt).toBeGreaterThan(killAt);
+  }
+
+  it("rejects an exec whose caller already aborted before it starts", async () => {
+    const { fetch, requests } = world(controlRoutes);
+    const adapter = createDaytonaAdapter(fetch, {});
+    const handle = await adapter.connectSessionSandbox!("sbx-123", {
+      daytonaApiKey: API_KEY,
+    });
+    const controller = new AbortController();
+    controller.abort();
+    // The non-streaming fallback path sends nothing at all.
+    await expect(
+      handle.exec("true", { timeoutSeconds: 5, signal: controller.signal }),
+    ).rejects.toMatchObject({ status: 499 });
+    expect(
+      requests.some((rec) => rec.url === `${TOOLBOX}/process/execute`),
+    ).toBe(false);
+    // The session path refuses the same way before creating the session.
+    await expect(
+      handle.exec("true", {
+        timeoutSeconds: 5,
+        signal: controller.signal,
+        onStdout: () => {},
+      }),
+    ).rejects.toMatchObject({ status: 499 });
+    expect(
+      requests.some((rec) => rec.url === `${TOOLBOX}/process/session`),
+    ).toBe(false);
+  });
+
+  it("aborts a non-streaming exec midflight and kills the process group before removing the stderr file", async () => {
+    const requests: Recorded[] = [];
+    const controller = new AbortController();
+    const adapter = createDaytonaAdapter(hangingExecFetch(requests), {});
+    const handle = await adapter.connectSessionSandbox!("sbx-123", {
+      daytonaApiKey: API_KEY,
+    });
+    const outcome = handle
+      .exec("sleep 1000", {
+        timeoutSeconds: 30,
+        signal: controller.signal,
+      })
+      .catch((error: unknown) => error);
+    controller.abort();
+    const error = (await outcome) as ProviderAdapterError;
+    expect(error).toBeInstanceOf(ProviderAdapterError);
+    expect(error.status).toBe(499);
+    expectKillBeforeRm(requests);
+  });
+
+  it("times out a non-streaming exec and kills the process group before removing the stderr file", async () => {
+    vi.useFakeTimers();
+    const requests: Recorded[] = [];
+    const adapter = createDaytonaAdapter(hangingExecFetch(requests), {});
+    const handle = await adapter.connectSessionSandbox!("sbx-123", {
+      daytonaApiKey: API_KEY,
+    });
+    const outcome = handle
+      .exec("sleep 1000", { timeoutSeconds: 1 })
+      .catch((error: unknown) => error);
+    const error = (await vi
+      .advanceTimersByTimeAsync(6500)
+      .then(() => outcome)) as ProviderAdapterError;
+    expect(error).toBeInstanceOf(ProviderAdapterError);
+    expect(error.failureClass).toBe("command");
+    expect(error.status).toBe(408);
+    expectKillBeforeRm(requests);
+  });
+
+  it("spends no poll past the create deadline and preserves the sandbox id", async () => {
+    vi.useFakeTimers();
+    let polls = 0;
+    const { fetch } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox` && rec.method === "POST") {
+        return jsonReply(sandboxDto({ state: "pending_build" }));
+      }
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        polls += 1;
+        return jsonReply(sandboxDto({ state: "pending_build" }));
+      }
+      return jsonReply({}, 404);
+    });
+    const client = createDaytonaRestClient(API_KEY, { fetcher: fetch });
+    const outcome = client
+      .create({}, { timeout: 1 })
+      .catch((error: unknown) => error);
+    const failure = (await vi
+      .advanceTimersByTimeAsync(1500)
+      .then(() => outcome)) as Error & {
+      statusCode?: number;
+      sandboxId?: string;
+    };
+    expect(failure.statusCode).toBe(408);
+    expect(failure.sandboxId).toBe("sbx-123");
+    // The wait that spent the deadline during its sleep never polls again.
+    expect(polls).toBe(0);
+  });
+
+  it("bounds the toolbox proxy lookup by the create deadline and preserves the sandbox id", async () => {
+    vi.useFakeTimers();
+    let releaseCreate!: () => void;
+    const createGate = new Promise<void>((resolve) => {
+      releaseCreate = resolve;
+    });
+    const requests: Recorded[] = [];
+    const fetch: DaytonaFetch = async (input, init) => {
+      const rec: Recorded = {
+        url: input,
+        method: init.method,
+        headers: { ...init.headers },
+        ...(init.body === undefined ? {} : { body: init.body }),
+        redirect: init.redirect,
+      };
+      requests.push(rec);
+      if (rec.url === `${CONTROL}/sandbox` && rec.method === "POST") {
+        await createGate;
+        return jsonReply(sandboxDto({ toolboxProxyUrl: undefined }));
+      }
+      if (rec.url === `${CONTROL}/sandbox/sbx-123/toolbox-proxy-url`) {
+        // The lookup hangs until its own deadline ends it.
+        return await new Promise<Response>((_, reject) => {
+          init.signal.addEventListener(
+            "abort",
+            () => reject(new Error("the request signal ended it")),
+            { once: true },
+          );
+        });
+      }
+      return jsonReply({}, 404);
+    };
+    const client = createDaytonaRestClient(API_KEY, { fetcher: fetch });
+    const outcome = client
+      .create({}, { timeout: 1 })
+      .catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(900);
+    releaseCreate();
+    const failure = (await vi
+      .advanceTimersByTimeAsync(300)
+      .then(() => outcome)) as Error & {
+      statusCode?: number;
+      sandboxId?: string;
+    };
+    expect(failure.statusCode).toBe(408);
+    expect(failure.sandboxId).toBe("sbx-123");
+    expect(
+      requests.some(
+        (rec) => rec.url === `${CONTROL}/sandbox/sbx-123/toolbox-proxy-url`,
+      ),
+    ).toBe(true);
+  });
+
+  it("spends no poll past the follow deadline", async () => {
+    vi.useFakeTimers();
+    let polls = 0;
+    const { fetch } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto());
+      }
+      if (
+        rec.url === `${TOOLBOX}/process/session/s-1/command/c-1` &&
+        rec.method === "GET"
+      ) {
+        polls += 1;
+        return jsonReply({ id: "c-1", command: "x" });
+      }
+      if (rec.url.endsWith("/command/c-1/logs") && rec.method === "GET") {
+        return jsonReply({ output: "", stdout: "", stderr: "" });
+      }
+      return jsonReply({}, 404);
+    });
+    const client = createDaytonaRestClient(API_KEY, { fetcher: fetch });
+    const sandbox = await client.get("sbx-123");
+    const outcome = sandbox.process.getSessionCommandLogs!(
+      "s-1",
+      "c-1",
+      () => {},
+      () => {},
+      {
+        followTimeoutMs: 100,
+      },
+    ).catch((error: unknown) => error);
+    const failure = (await vi
+      .advanceTimersByTimeAsync(1000)
+      .then(() => outcome)) as Error & { statusCode?: number };
+    expect(failure.statusCode).toBe(408);
+    // The wait that spent the deadline during its sleep never polls again.
+    expect(polls).toBe(1);
+  });
 });

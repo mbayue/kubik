@@ -67,6 +67,7 @@ export interface DaytonaProcessLike {
     cwd?: string,
     env?: Record<string, string>,
     timeout?: number,
+    opts?: { signal?: AbortSignal },
   ): Promise<{
     exitCode: number;
     result: string;
@@ -965,12 +966,24 @@ async function createDaytonaSandbox(
   }
 }
 
+/** A caller abort before or during a foreground exec: the exec ends at once. */
+function daytonaCommandAborted(): ProviderAdapterError {
+  return new ProviderAdapterError(
+    "daytona",
+    "infra",
+    "Daytona command aborted",
+    499,
+  );
+}
+
 async function execViaSession(
   sbx: DaytonaSandboxLike,
   command: string,
   opts: ExecOptions,
 ): Promise<ExecResult> {
   const startedAt = Date.now();
+  // A caller that already gave up never creates the remote session.
+  if (opts.signal?.aborted) throw daytonaCommandAborted();
   const sessionId = `kubik-${globalThis.crypto.randomUUID()}`;
   const pgidFile = guestPgidFile(sessionId);
   const proc = sbx.process;
@@ -1078,14 +1091,25 @@ async function execViaCommandFallback(
   // uses, so a timeout or abort can kill the whole remote tree, with its
   // stderr parked in the temp file.
   const wrapped = `{\n${wrapWithProcessGroup(command, pgidFile)}\n} 2>${errFile}`;
+  let sent = false;
   let completed = false;
 
   try {
+    // A caller that already gave up never sends the command, so the finally
+    // block below has no remote state to clean up either.
+    if (opts.signal?.aborted) throw daytonaCommandAborted();
+    // From here the command is on the wire, so the finally block cleans up.
+    sent = true;
+    // The signal rides with the exec request, so a midflight abort ends the
+    // HTTP wait at once instead of leaving the client parked until the
+    // daemon's own timeout; the finally block then kills the remote process
+    // group before the temp stderr file is removed.
     const res = await sbx.process.executeCommand(
       wrapped,
       undefined,
       undefined,
       opts.timeoutSeconds,
+      opts.signal ? { signal: opts.signal } : undefined,
     );
     completed = true;
     let stderr = "";
@@ -1111,6 +1135,9 @@ async function execViaCommandFallback(
       durationMs: Math.max(1, Date.now() - startedAt),
     };
   } catch (error) {
+    // A caller abort wins over whatever the interrupted request reported,
+    // the same 499 the session path reports.
+    if (opts.signal?.aborted) throw daytonaCommandAborted();
     const classified = classifyDaytonaError(error);
     if (classified.status === 408) {
       throw new ProviderAdapterError(
@@ -1122,14 +1149,21 @@ async function execViaCommandFallback(
     }
     throw classified;
   } finally {
-    // A timeout or abort leaves the remote command tree running, so the
-    // process group is killed before the temp stderr file is removed.
-    if (!completed) {
-      await killProcessGroup(sbx, pgidFile);
+    if (sent) {
+      // A timeout or abort leaves the remote command tree running, so the
+      // process group is killed before the temp stderr file is removed.
+      if (!completed) {
+        await killProcessGroup(sbx, pgidFile);
+      }
+      await sbx.process
+        .executeCommand(
+          `rm -f ${shellQuote(errFile)}`,
+          undefined,
+          undefined,
+          15,
+        )
+        .catch(() => {});
     }
-    await sbx.process
-      .executeCommand(`rm -f ${shellQuote(errFile)}`, undefined, undefined, 15)
-      .catch(() => {});
   }
 }
 
