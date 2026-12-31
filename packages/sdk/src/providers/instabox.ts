@@ -1214,7 +1214,10 @@ const INSTABOX_POLL_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
  * reply, a status the script never writes, a non-numeric exit code, an
  * unreadable or base64-invalid `OUT` line, or a slice that reports unread
  * bytes it did not deliver, fails closed as an infra error the caller's
- * poll retry handles. No offset is advanced and no output is dropped.
+ * poll retry handles. No offset is advanced and no output is dropped, and
+ * no reply content reaches the error message: guest output can hold a
+ * secret in a spelling no pattern recognises, so every message is fixed
+ * text.
  */
 export function parseInstaboxPollOutput(
   stdout: string,
@@ -1242,7 +1245,7 @@ export function parseInstaboxPollOutput(
   const exitedMatch = /^exited\s+(-?\d+)$/.exec(statusBody);
   if (statusBody !== "running" && !exitedMatch) {
     throw instaboxPollReplyError(
-      `the STATUS line is not one the guest script writes: ${statusLine}`,
+      "the STATUS line is not one the guest script writes",
     );
   }
   const cmdExited = exitedMatch !== null;
@@ -1251,7 +1254,7 @@ export function parseInstaboxPollOutput(
     : undefined;
   if (exitCode !== undefined && !Number.isSafeInteger(exitCode)) {
     throw instaboxPollReplyError(
-      `the STATUS line carries a non-numeric exit code: ${statusLine}`,
+      "the STATUS line carries an out-of-range exit code",
     );
   }
 
@@ -1261,16 +1264,16 @@ export function parseInstaboxPollOutput(
   const outMatch = /^OUT\s+(\d+)(?:\s+(.*))?$/.exec(outLine);
   if (!outMatch) {
     throw instaboxPollReplyError(
-      `the OUT line is not one the guest script writes: ${outLine}`,
+      "the OUT line is not one the guest script writes",
     );
   }
   const totalBytes = Number.parseInt(outMatch[1], 10);
   if (!Number.isSafeInteger(totalBytes) || totalBytes < 0) {
     throw instaboxPollReplyError(
-      `the OUT line carries an unreadable byte count: ${outLine}`,
+      "the OUT line carries an out-of-range byte count",
     );
   }
-  const rawB64 = outMatch[2].trim();
+  const rawB64 = (outMatch[2] ?? "").trim();
   if (
     rawB64 &&
     (!INSTABOX_POLL_BASE64.test(rawB64) || rawB64.length % 4 !== 0)

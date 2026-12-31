@@ -1221,7 +1221,7 @@ describe("InstaBox Session adapter", () => {
     expect(tick2.stdoutChunk).toBe("🚀 done\n");
   });
 
-  it("keeps the guest's own lost and missing verdicts and fails every unreadable reply closed", () => {
+  it("keeps the guest's own lost and missing verdicts", () => {
     for (const [reply, offset] of [
       ["STATUS lost\nOUT 0 ", 0],
       ["STATUS missing\nOUT 0 ", 12],
@@ -1232,36 +1232,108 @@ describe("InstaBox Session adapter", () => {
         nextStderrOffset: 3,
       });
     }
+  });
 
-    // Every malformed shape fails closed as an infra error: the caller's
-    // poll retry handles it, and no offset or output is advanced or lost.
-    const unreadable: Array<[string, string]> = [
-      ["an empty reply", ""],
-      ["a reply with no STATUS line", "OUT 0 "],
-      ["a reply with an unknown STATUS", "STATUS vanished\nOUT 0 "],
-      ["a non-numeric exit code", "STATUS exited nope\nOUT 0 "],
-      ["a reply with no OUT line", "STATUS running"],
-      ["an OUT line with no byte count", "STATUS running\nOUT abc"],
-      [
-        "an OUT line with a malformed byte count",
-        "STATUS running\nOUT 12x abc",
-      ],
-      ["invalid base64 in the OUT line", "STATUS running\nOUT 10 $$$$"],
-      [
-        "a truncated slice that reports unread bytes it did not deliver",
-        "STATUS running\nOUT 100 ",
-      ],
-    ];
-    for (const [name, reply] of unreadable) {
-      try {
-        parseInstaboxPollOutput(reply, 0, 0);
-        expect.unreachable(`${name} must fail closed`);
-      } catch (error) {
-        expect(error).toBeInstanceOf(ProviderAdapterError);
-        expect((error as ProviderAdapterError).status).toBe(502);
-        expect((error as Error).message).toMatch(/unreadable/);
-      }
-    }
+  it("parses a silent OUT line that ends at its byte count", () => {
+    // The guest writes no trailing space when there is no slice to carry.
+    expect(parseInstaboxPollOutput("STATUS running\nOUT 0", 0, 0)).toMatchObject(
+      {
+        status: "running",
+        stdoutChunk: "",
+        nextStdoutOffset: 0,
+      },
+    );
+    expect(
+      parseInstaboxPollOutput("STATUS exited 0\nOUT 0", 0, 0),
+    ).toMatchObject({
+      status: "exited",
+      exitCode: 0,
+      stdoutChunk: "",
+      nextStdoutOffset: 0,
+    });
+  });
+
+  // A marker the guest output could carry, in both spellings an error message
+  // could leak: plain text and base64. Every malformed reply below embeds it,
+  // and every message below is fixed text, so none of it can reach the caller.
+  const MARKER = "sk-guest-marker-secret-0123456789abcdef";
+  const markedB64 = Buffer.from(MARKER).toString("base64");
+  const fails =
+    "InstaBox detached command poll reply is unreadable: ";
+
+  it.each([
+    [
+      "an empty reply",
+      "",
+      "the reply carries no STATUS line",
+    ],
+    [
+      "a reply with no STATUS line",
+      `OUT 0 ${markedB64}`,
+      "the reply carries no STATUS line",
+    ],
+    [
+      "a reply with an unknown STATUS",
+      `STATUS ${MARKER}\nOUT 0 `,
+      "the STATUS line is not one the guest script writes",
+    ],
+    [
+      "a non-numeric exit code",
+      `STATUS exited ${MARKER}\nOUT 0 `,
+      "the STATUS line is not one the guest script writes",
+    ],
+    [
+      "a reply with no OUT line",
+      `STATUS running\n${MARKER}`,
+      "the reply carries no OUT line",
+    ],
+    [
+      "an OUT line with no byte count",
+      `STATUS running\nOUT ${markedB64}`,
+      "the OUT line is not one the guest script writes",
+    ],
+    [
+      "an OUT line with a malformed byte count",
+      `STATUS running\nOUT 12x ${markedB64}`,
+      "the OUT line is not one the guest script writes",
+    ],
+    [
+      "invalid base64 in the OUT line",
+      `STATUS running\nOUT 10 ${markedB64}$$$$`,
+      "the OUT line is not valid base64",
+    ],
+    [
+      "a truncated slice that reports unread bytes it did not deliver",
+      "STATUS running\nOUT 100 ",
+      "the slice delivered no bytes while 100 stayed unread",
+    ],
+  ])(
+    "fails closed on %s with fixed text, class, status and failure class",
+    async (_name, reply, detail) => {
+      await expect(
+        async () => parseInstaboxPollOutput(reply, 0, 0),
+      ).rejects.toThrowError(ProviderAdapterError);
+      // The message must equal the fixed text exactly, so neither spelling
+      // of the guest marker embedded in the reply can ride along in it.
+      await expect(
+        async () => parseInstaboxPollOutput(reply, 0, 0),
+      ).rejects.toMatchObject({
+        failureClass: "infra",
+        status: 502,
+        message: `${fails}${detail}`,
+      });
+    },
+  );
+
+  it("fails closed on an OUT count that promises bytes the slice never delivered", async () => {
+    await expect(
+      async () => parseInstaboxPollOutput("STATUS running\nOUT 10", 0, 0),
+    ).rejects.toMatchObject({
+      failureClass: "infra",
+      status: 502,
+      message:
+        "InstaBox detached command poll reply is unreadable: the slice delivered no bytes while 10 stayed unread",
+    });
   });
 
   it("completes a detached poll normally when a malformed reply is followed by a good one", async () => {
