@@ -36,6 +36,7 @@ import {
   type DaytonaSandboxLike,
 } from "./providers/daytona.js";
 import { importOptionalPackage } from "./providers/env.js";
+import { parseInstaboxPollOutput } from "./providers/instabox.js";
 import { createRemoteKubikClient } from "./remote.js";
 import {
   createStandaloneClient,
@@ -4444,6 +4445,59 @@ describe("@kubik-dev/sdk standalone session env and secrets", () => {
     expect(logText).toContain("final line");
     expect(logText).not.toContain(cmdSecret);
     expect(logText).not.toContain(sessionSecret);
+    await session.close();
+  });
+
+  it("completes a detached InstaBox command whose poll reply was unreadable once", async () => {
+    // The real fail-closed error the adapter throws on a reply with no
+    // STATUS line at all.
+    const unreadablePoll = (() => {
+      try {
+        parseInstaboxPollOutput("mangled server noise", 0, 0);
+      } catch (error) {
+        return error as Error;
+      }
+      throw new Error("expected the unreadable poll reply to fail closed");
+    })();
+    expect(unreadablePoll).toBeInstanceOf(ProviderAdapterError);
+    expect((unreadablePoll as ProviderAdapterError).status).toBe(502);
+
+    const guest = makeGuestSessionHandle("ib_sess_unreadable", {
+      pollScript: [
+        { status: "running", stdoutChunk: "worker output before the bad reply" },
+        { status: "running", error: unreadablePoll },
+        { status: "exited", exitCode: 0, stdoutChunk: "final line" },
+      ],
+    });
+    const { adapters } = makeMockRegistry({
+      instabox: {
+        configured: true,
+        createSessionSandbox: async () => guest.handle,
+      },
+    });
+    const kubik = createKubikClient({ adapters, env: {}, pollIntervalMs: 1 });
+    const session = await kubik.sessions.create({ provider: "instabox" });
+
+    const cmd = await session.startCommand("run job");
+
+    // The first poll reports progress.
+    const first = await cmd.get();
+    expect(first.command.status).toBe("running");
+
+    // The unreadable reply surfaces as the retryable provider infra error
+    // instead of a lost command.
+    const pollErr = await captureKubikError(() => cmd.get());
+    expect(pollErr.code).toBe("provider_infra_error");
+    expect(pollErr.status).toBe(502);
+    expect(cmd.status).not.toBe("lost");
+
+    // The next poll succeeds and the command completes with all of its
+    // output, none of it lost to the unreadable reply.
+    const final = await cmd.get();
+    expect(final.command.status).toBe("succeeded");
+    const logText = final.logs.map((l) => l.text).join("");
+    expect(logText).toContain("worker output before the bad reply");
+    expect(logText).toContain("final line");
     await session.close();
   });
 
