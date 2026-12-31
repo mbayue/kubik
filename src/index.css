@@ -566,6 +566,7 @@ html:not(.dark) .hour-dusk {
 
 .core-menu > :is(a, button) {
   display: flex;
+  cursor: pointer;
   align-items: center;
   min-height: 58px;
   border-bottom: 1px solid var(--core-line);
@@ -574,10 +575,20 @@ html:not(.dark) .hour-dusk {
   letter-spacing: -0.02em;
 }
 
+.core-menu > :is(a, button):hover {
+  background: var(--tint);
+}
+
 .core-menu a[aria-current="page"] {
   text-decoration: underline;
   text-decoration-thickness: 1.5px;
   text-underline-offset: 6px;
+}
+
+@media (pointer: fine) {
+  html {
+    overscroll-behavior: none;
+  }
 }
 
 @media (max-width: 767px) {
@@ -985,6 +996,10 @@ html:not(.dark) .hour-dusk {
   color: var(--core-fg);
 }
 
+.core-panel[data-variant="toggle"]:hover:not(:disabled) {
+  background: var(--tint);
+}
+
 .core-panel-head {
   display: flex;
   flex-wrap: wrap;
@@ -1002,6 +1017,7 @@ html:not(.dark) .hour-dusk {
 
 .core-panel-title {
   margin: 0;
+  text-wrap: balance;
   font-family: var(--font-display);
   font-size: 25px;
   font-weight: 400;
@@ -1047,7 +1063,7 @@ html:not(.dark) .hour-dusk {
   border: 0;
   font-family: var(--font-mono);
   font-size: 16px;
-  outline: none;
+  outline: 2px solid transparent;
 }
 
 .core-prompt-input::placeholder {
@@ -1269,12 +1285,12 @@ html:not(.dark) .hour-dusk {
   transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.core-icon-btn:hover:not(:disabled) {
+.core-icon-btn:hover:not(:disabled, [aria-disabled="true"]) {
   background: color-mix(in srgb, var(--core-fg) 9%, transparent);
   color: var(--core-fg);
 }
 
-.core-icon-btn:disabled {
+.core-icon-btn:is(:disabled, [aria-disabled="true"]) {
   opacity: 0.3;
   cursor: not-allowed;
 }
@@ -1335,7 +1351,8 @@ html:not(.dark) .hour-dusk {
 }
 
 .core-terminal [role="log"]:focus-visible,
-.core-terminal [role="tabpanel"]:focus-visible {
+.core-terminal [role="tabpanel"]:focus-visible,
+.core-terminal pre:focus-visible {
   outline-offset: -3px;
 }
 

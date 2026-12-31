@@ -103,6 +103,27 @@ export function isByokDraftDirty(
   );
 }
 
+/** Missing required fields in credential groups started in the drawer. */
+export function getMissingByokDraftFields(draft: SessionByokCredentials) {
+  const missing: Partial<
+    Record<ByokProviderId, (keyof SessionByokCredentials)[]>
+  > = {};
+  for (const spec of PROVIDER_BYOK_SPECS) {
+    const required = spec.fields.filter((field) => field.required);
+    if (
+      required.length < 2 ||
+      !spec.fields.some((field) => draft[field.key]?.trim())
+    ) {
+      continue;
+    }
+    const missingFields = required.filter((field) => !draft[field.key]?.trim());
+    if (missingFields.length > 0) {
+      missing[spec.providerId] = missingFields.map((field) => field.key);
+    }
+  }
+  return missing;
+}
+
 export function getActiveByokProviders(
   creds: SessionByokCredentials,
 ): ByokProviderId[] {

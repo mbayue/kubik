@@ -62,6 +62,7 @@ export function LandingRunOptionsPanel({
   onPrefetchByok,
 }: LandingRunOptionsPanelProps) {
   const presetsLabelId = useId();
+  const sizeId = useId();
   const sizeItems = buildRunSizeItems(byokProviders.length > 0, hasLocal);
   const previewSize = routePreview ? describePreviewSize(routePreview) : null;
   return (
@@ -101,12 +102,15 @@ export function LandingRunOptionsPanel({
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="flex flex-col gap-1.5">
-          <span className="core-label">Sandbox Size</span>
+          <label htmlFor={sizeId} className="core-label">
+            Sandbox Size
+          </label>
           <SandboxSizeSelect
+            id={sizeId}
             items={sizeItems}
             value={selectedSize}
             onValueChange={onSelectSize}
-            ariaLabel="Select Sandbox Size"
+            ariaLabel="Sandbox Size"
           />
         </div>
 
@@ -121,6 +125,7 @@ export function LandingRunOptionsPanel({
               <button
                 key={rt}
                 type="button"
+                translate="no"
                 aria-pressed={runtime === rt}
                 onClick={() => {
                   onSelectRuntime(rt);

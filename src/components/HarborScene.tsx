@@ -52,9 +52,13 @@ function mixPalette(hour: number, slot: number): number[] {
 /** Calm scenes that already printed once, so moving between pages does not replay them. */
 const printed = new Set<HarborSceneName>();
 
-function loadImage(url: string): Promise<HTMLImageElement> {
+function loadImage(
+  url: string,
+  highPriority = false,
+): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const image = new Image();
+    if (highPriority) image.fetchPriority = "high";
     image.crossOrigin = "anonymous";
     image.onload = () => resolve(image);
     image.onerror = reject;
@@ -173,6 +177,8 @@ export function HarborScene({
 
     let shot: SceneShot | null = null;
     let crop: readonly number[] = [0, 0, 1, 1];
+    let layoutWidth = 0;
+    let layoutHeight = 0;
     let ready = false;
     let disposed = false;
     let visible = false;
@@ -188,7 +194,7 @@ export function HarborScene({
     const loadPicture = async (next: SceneShot) => {
       ready = false;
       const [picture, noise] = await Promise.all([
-        loadImage(next.picture.url),
+        loadImage(next.picture.url, scene === "bay"),
         loadImage(noiseUrl),
       ]);
       if (disposed || shot?.picture !== next.picture) return;
@@ -199,6 +205,8 @@ export function HarborScene({
     const layout = () => {
       const width = box.clientWidth;
       const height = box.clientHeight;
+      layoutWidth = width;
+      layoutHeight = height;
       if (!width || !height) return false;
       const next = pickShot(scene);
       if (next.picture !== shot?.picture)
@@ -212,6 +220,23 @@ export function HarborScene({
       );
       const pixelWidth = Math.round(width * scale);
       const pixelHeight = Math.round(height * scale);
+      // Text set over the sky keeps the light beams and haze away from it.
+      const text = box.parentElement?.querySelector("[data-scene-text]");
+      const wide = window.innerWidth >= (scene === "lighthouse" ? 1024 : 700);
+      let quiet = [0, 0, 0, 0];
+      if (text && wide) {
+        const inner = text.getBoundingClientRect();
+        const outer = canvas.getBoundingClientRect();
+        // The lighthouse text fills the left side, so its whole column stays dark.
+        const column = scene === "lighthouse";
+        quiet = [
+          column ? 0 : inner.left - outer.left,
+          column ? 0 : inner.top - outer.top,
+          inner.right - outer.left,
+          column ? height : inner.bottom - outer.top,
+        ];
+      }
+
       // Assigning a canvas size clears it, even to the same value, so only resize on a real change.
       const resized = updateCanvasBackingStore(canvas, pixelWidth, pixelHeight);
       if (resized) {
@@ -246,31 +271,12 @@ export function HarborScene({
       set("uLampMode", next.lamp ? (next.beams ? 1 : 2) : 0);
       set("uLamp", ...(next.lamp ?? [0, 0]));
 
-      // Text set over the sky keeps the light beams and haze away from it.
-      const text = box.parentElement?.querySelector("[data-scene-text]");
-      const wide = window.innerWidth >= (scene === "lighthouse" ? 1024 : 700);
-      if (text && wide) {
-        const inner = text.getBoundingClientRect();
-        const outer = canvas.getBoundingClientRect();
-        // The lighthouse text fills the left side, so its whole column stays dark.
-        const column = scene === "lighthouse";
-        set(
-          "uQuiet",
-          column ? 0 : inner.left - outer.left,
-          column ? 0 : inner.top - outer.top,
-          inner.right - outer.left,
-          column ? height : inner.bottom - outer.top,
-        );
-      } else {
-        set("uQuiet", 0, 0, 0, 0);
-      }
+      set("uQuiet", ...quiet);
       return resized;
     };
 
     const draw = (now: number, elapsed: number) => {
-      const width = box.clientWidth;
-      const height = box.clientHeight;
-      if (!width || !height) return;
+      if (!layoutWidth || !layoutHeight) return;
       if (!startedAt) {
         startedAt =
           reducedMotion || (calm && printed.has(scene)) ? now - REVEAL_MS : now;
@@ -304,7 +310,7 @@ export function HarborScene({
       set("uLight", ...mixPalette(hour, 0));
       set("uDark", ...mixPalette(hour, 1));
       set("uFlag", ...mixPalette(hour, 2));
-      const boat = placeBoat(scene, trip, width, height, crop);
+      const boat = placeBoat(scene, trip, layoutWidth, layoutHeight, crop);
       set("uBoat", ...(boat ?? [0, 0, 1]), boat ? 1 : 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     };

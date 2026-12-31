@@ -4,7 +4,12 @@ import type { Doc } from "../../convex/_generated/dataModel";
 import { EmptyState, ProviderFleetSkeleton } from "@/components/AsyncStates";
 import { ProviderFlag } from "@/components/ProviderFlag";
 import { getRovingIndex } from "@/lib/keyboard";
-import { formatHourlyUsd, formatMs } from "@/lib/numberFormat";
+import {
+  formatHourlyUsd,
+  formatMs,
+  formatNumber,
+  NBSP,
+} from "@/lib/numberFormat";
 import {
   formatProviderStatusLabel,
   providerStatusColor,
@@ -256,6 +261,7 @@ export function ProviderFleetStrip({
                     className={`block truncate text-[15px] leading-tight font-semibold ${
                       unconfigured ? "text-[var(--core-mute)]" : ""
                     }`}
+                    translate="no"
                   >
                     {provider.name}
                   </span>
@@ -266,11 +272,14 @@ export function ProviderFleetStrip({
                       </span>
                     ) : provider.inCooldown ? (
                       <span
-                        aria-hidden="true"
                         className="tabular-nums"
                         style={{ color: "var(--status-warn)" }}
                       >
-                        Cooldown, {remainingSeconds}s left
+                        Cooldown
+                        <span aria-hidden="true">
+                          , {remainingSeconds}
+                          {NBSP}s left
+                        </span>
                       </span>
                     ) : (
                       <span
@@ -305,7 +314,7 @@ export function ProviderFleetStrip({
               >
                 <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 tabular-nums">
                   <dt className="text-[var(--core-mute)]">Active leases</dt>
-                  <dd>{provider.activeLeases}</dd>
+                  <dd>{formatNumber(provider.activeLeases)}</dd>
                   <dt className="text-[var(--core-mute)]">Sizes</dt>
                   <dd>
                     {(

@@ -26,6 +26,7 @@ import {
   getActiveByokProviders,
   type SessionByokCredentials,
 } from "@/lib/byok";
+import { formatNumber } from "@/lib/numberFormat";
 import { useOwnerSecret } from "@/lib/owner";
 import { submitFormOnModEnter } from "@/lib/keyboard";
 import {
@@ -73,6 +74,10 @@ import { PageBand } from "@/components/PageBand";
 
 type ProviderId = Doc<"providers">["providerId"];
 type RaceStatus = "running" | "completed" | "failed";
+type RaceFormError = {
+  message: string;
+  target: "command" | "providers" | "submit";
+};
 
 export interface RacePlaygroundProps {
   byokCredentials: SessionByokCredentials;
@@ -91,6 +96,10 @@ function raceStatusColor(status: RaceStatus): string {
 
 export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
   const providerLimitHintId = useId();
+  const raceErrorId = useId();
+  const raceSizeId = useId();
+  const providerGroupId = useId();
+  const providerGroupRef = useRef<HTMLDivElement>(null);
   const commandInputRef = useRef<HTMLInputElement | null>(null);
   const recentRacesStripRef = useRef<HTMLDivElement | null>(null);
   const [recentStripScroll, setRecentStripScroll] = useState({
@@ -136,7 +145,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
   const raceSizeArg = sizeArgs(raceSize).size;
 
   const [submitting, setSubmitting] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [raceError, setRaceError] = useState<RaceFormError | null>(null);
   const [promotingStrategy, setPromotingStrategy] =
     useState<RoutingStrategy | null>(null);
   const [promoteError, setPromoteError] = useState<string | null>(null);
@@ -229,7 +238,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
     setCommand(preset.command);
     setRuntime(preset.runtime);
     setPresetId(preset.id);
-    setErrorMessage(null);
+    setRaceError(null);
     if (
       selectedProviders.length < MIN_RACE_PROVIDERS ||
       selectedProviders.length > MAX_RACE_PROVIDERS
@@ -243,7 +252,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
   }
 
   function handleToggleProvider(providerId: ProviderId) {
-    setErrorMessage(null);
+    setRaceError(null);
     const isSelected = selectedProviders.includes(providerId);
     if (isSelected) {
       setManualProviders(
@@ -266,7 +275,10 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
     event.preventDefault();
     const cleanCommand = command.trim();
     if (!cleanCommand) {
-      setErrorMessage("Enter a command before launching a race.");
+      setRaceError({
+        message: "Enter a command before launching a race.",
+        target: "command",
+      });
       commandInputRef.current?.focus();
       return;
     }
@@ -274,14 +286,16 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
       selectedProviders.length < MIN_RACE_PROVIDERS ||
       selectedProviders.length > MAX_RACE_PROVIDERS
     ) {
-      setErrorMessage(
-        `Select between ${MIN_RACE_PROVIDERS} and ${MAX_RACE_PROVIDERS} configured Providers.`,
-      );
+      setRaceError({
+        message: `Select between ${MIN_RACE_PROVIDERS} and ${MAX_RACE_PROVIDERS} configured Providers.`,
+        target: "providers",
+      });
+      providerGroupRef.current?.focus();
       return;
     }
 
     setSubmitting(true);
-    setErrorMessage(null);
+    setRaceError(null);
     setPromoteError(null);
     try {
       const nextRaceId = await submitRace({
@@ -294,9 +308,10 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
       });
       setManualRaceId(nextRaceId);
     } catch (error) {
-      setErrorMessage(
-        formatSubmitError(error, "Failed to launch race. Try again."),
-      );
+      setRaceError({
+        message: formatSubmitError(error, "Failed to launch race. Try again."),
+        target: "submit",
+      });
     } finally {
       setSubmitting(false);
     }
@@ -411,6 +426,10 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
           <input
             type="text"
             name="raceCommand"
+            aria-invalid={raceError?.target === "command"}
+            aria-describedby={
+              raceError?.target === "command" ? raceErrorId : undefined
+            }
             ref={commandInputRef}
             autoComplete="off"
             spellCheck={false}
@@ -425,7 +444,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                   setPresetId(null);
                 }
               }
-              if (errorMessage) setErrorMessage(null);
+              if (raceError) setRaceError(null);
             }}
             onKeyDown={submitFormOnModEnter}
             placeholder="uname -a && python3 --version && node -v…"
@@ -450,14 +469,27 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
             <span>{submitting ? "Launching…" : "Launch race"}</span>
           </button>
         </form>
-        {errorMessage && (
+        {raceError && (
           <Alert variant="destructive">
-            <AlertDescription>{errorMessage}</AlertDescription>
+            <AlertDescription id={raceErrorId}>
+              {raceError.message}
+            </AlertDescription>
           </Alert>
         )}
-        <div className="flex flex-col gap-2.5">
+        <div
+          ref={providerGroupRef}
+          role="group"
+          aria-labelledby={providerGroupId}
+          aria-describedby={
+            raceError?.target === "providers" ? raceErrorId : undefined
+          }
+          tabIndex={-1}
+          className="flex flex-col gap-2.5"
+        >
           <div className="flex flex-wrap items-baseline justify-between gap-x-4">
-            <h2 className="core-panel-title">Providers to race</h2>
+            <h2 id={providerGroupId} className="core-panel-title">
+              Providers to race
+            </h2>
             <span className="text-[14px] tabular-nums text-[var(--core-mute)]">
               {selectedProviders.length} of {MAX_RACE_PROVIDERS} picked, at
               least {MIN_RACE_PROVIDERS} needed
@@ -473,11 +505,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
               keys (BYOK) to run commands.
             </div>
           ) : (
-            <div
-              role="group"
-              aria-label="Select providers for race"
-              className="flex flex-wrap items-center gap-2"
-            >
+            <div className="flex flex-wrap items-center gap-2">
               {providers.map((provider) => {
                 const isUnconfigured = provider.status === "unconfigured";
                 const isBudgetLocked =
@@ -555,17 +583,19 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
             </p>
           )}
 
-          {providers &&
-            providers.length > 0 &&
-            selectedProviders.length < MIN_RACE_PROVIDERS && (
-              <p className="text-[13px] text-[var(--core-mute)]">
-                {configuredProviderIds.length < MIN_RACE_PROVIDERS
-                  ? raceSizeArg
-                    ? `At least ${MIN_RACE_PROVIDERS} configured Providers with the ${raceSizeArg} size are required to launch a race.`
-                    : `At least ${MIN_RACE_PROVIDERS} configured Providers are required to launch a race.`
-                  : `Select at least ${MIN_RACE_PROVIDERS} Providers to launch a race.`}
-              </p>
-            )}
+          <p
+            aria-live="polite"
+            className="text-[13px] text-[var(--core-mute)] empty:sr-only"
+          >
+            {providers &&
+              providers.length > 0 &&
+              selectedProviders.length < MIN_RACE_PROVIDERS &&
+              (configuredProviderIds.length < MIN_RACE_PROVIDERS
+                ? raceSizeArg
+                  ? `At least ${MIN_RACE_PROVIDERS} configured Providers with the ${raceSizeArg} size are required to launch a race.`
+                  : `At least ${MIN_RACE_PROVIDERS} configured Providers are required to launch a race.`
+                : `Select at least ${MIN_RACE_PROVIDERS} Providers to launch a race.`)}
+          </p>
         </div>
 
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_auto]">
@@ -599,16 +629,19 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
             </p>
           </div>
           <div className="flex flex-col gap-2">
-            <span className="core-label">Size for every lane</span>
+            <label htmlFor={raceSizeId} className="core-label">
+              Size for every lane
+            </label>
             <div className="w-full sm:w-56">
               <SandboxSizeSelect
+                id={raceSizeId}
                 items={raceSizeItems}
                 value={raceSize}
                 onValueChange={(value) => {
                   setRaceSize(value);
-                  setErrorMessage(null);
+                  setRaceError(null);
                 }}
-                ariaLabel="Select Sandbox Size for every lane"
+                ariaLabel="Size for every lane"
                 disabled={submitting}
               />
             </div>
@@ -696,7 +729,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                       ))}
                     </div>
                     <div className="tabular-nums flex items-center justify-between gap-2 text-[13px] text-[var(--core-mute)]">
-                      <span className="truncate font-mono">
+                      <span translate="no" className="truncate font-mono">
                         {item.race.command}
                       </span>
                       <span className="shrink-0">
@@ -750,7 +783,10 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                   {detail.race.runtime}, {detail.race.size ?? "default"} size
                 </span>
                 <InlineRefreshingHint active={detailRefreshing} />
-                <code className="min-w-0 basis-full truncate font-mono text-[14px]">
+                <code
+                  translate="no"
+                  className="min-w-0 basis-full truncate font-mono text-[14px]"
+                >
                   $ {detail.race.command}
                 </code>
               </div>
@@ -808,6 +844,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                       type="button"
                       className="core-btn-secondary"
                       disabled={promotingStrategy !== null}
+                      aria-busy={promotingStrategy === "fastest"}
                       onClick={() => {
                         void handlePromotePolicy(detail.race._id, "fastest");
                       }}
@@ -824,6 +861,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                       type="button"
                       className="core-btn-secondary"
                       disabled={promotingStrategy !== null}
+                      aria-busy={promotingStrategy === "cheapest"}
                       onClick={() => {
                         void handlePromotePolicy(detail.race._id, "cheapest");
                       }}
@@ -840,6 +878,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                       type="button"
                       className="core-cta"
                       disabled={promotingStrategy !== null}
+                      aria-busy={promotingStrategy === "failover_chain"}
                       onClick={() => {
                         void handlePromotePolicy(
                           detail.race._id,
@@ -865,14 +904,20 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                     </Alert>
                   )}
 
-                  {promotionNotice &&
-                    promotionNotice.raceId === detail.race._id && (
-                      <Alert>
-                        <AlertDescription className="text-[var(--core-fg)]">
-                          {promotionNotice.message}
-                        </AlertDescription>
-                      </Alert>
-                    )}
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="empty:sr-only"
+                  >
+                    {promotionNotice &&
+                      promotionNotice.raceId === detail.race._id && (
+                        <Alert role="presentation">
+                          <AlertDescription className="text-[var(--core-fg)]">
+                            {promotionNotice.message}
+                          </AlertDescription>
+                        </Alert>
+                      )}
+                  </div>
                 </div>
               </section>
             )}
@@ -964,7 +1009,7 @@ export function RacePlayground({ byokCredentials }: RacePlaygroundProps) {
                               className="tabular-nums text-[13px]"
                               style={{ color: "var(--terminal-muted)" }}
                             >
-                              {lane.logs.length} chunks
+                              {formatNumber(lane.logs.length)} chunks
                             </span>
                           </div>
 

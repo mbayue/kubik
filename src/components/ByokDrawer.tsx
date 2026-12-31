@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 import { focusOnFinePointer } from "@/lib/keyboard";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ARCHIL_SANDBOX_REGIONS } from "@kubik-dev/sdk/byok";
@@ -6,6 +7,7 @@ import { ProviderFlag } from "@/components/ProviderFlag";
 import { Input } from "@/components/ui/input";
 import {
   getActiveByokProviders,
+  getMissingByokDraftFields,
   isByokDraftDirty,
   type ByokProviderId,
   type SessionByokCredentials,
@@ -64,6 +66,7 @@ function ByokDrawerPanel({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const firstInputRef = useRef<HTMLInputElement | null>(null);
   const discardPromptId = useId();
+  const [validationRequested, setValidationRequested] = useState(false);
   const [discardPrompt, setDiscardPrompt] = useState(false);
   const focusBeforePromptRef = useRef<HTMLElement | null>(null);
   const requestCloseRef = useRef<(source: "button" | "escape") => void>(() =>
@@ -227,27 +230,24 @@ function ByokDrawerPanel({
   const hasAnyDraftOrSaved =
     Object.values(draftCreds).some(Boolean) ||
     Object.values(credentials).some((val) => Boolean(val?.trim()));
-  const partialBlaxel =
-    Boolean(blaxelApiKey.trim()) !== Boolean(blaxelWorkspace.trim());
-  const partialModal =
-    Boolean(
-      draftCreds.modalTokenId ||
-      draftCreds.modalTokenSecret ||
-      draftCreds.modalEnvironment,
-    ) && !(draftCreds.modalTokenId && draftCreds.modalTokenSecret);
-  const partialVercel =
-    Boolean(
-      draftCreds.vercelToken ||
-      draftCreds.vercelTeamId ||
-      draftCreds.vercelProjectId,
-    ) &&
-    !(
-      draftCreds.vercelToken &&
-      draftCreds.vercelTeamId &&
-      draftCreds.vercelProjectId
-    );
-  const partialArchil =
-    Boolean(draftCreds.archilApiKey) !== Boolean(draftCreds.archilRegion);
+  const missingFields = getMissingByokDraftFields(draftCreds);
+  const partialBlaxel = Boolean(missingFields.blaxel);
+  const partialModal = Boolean(missingFields.modal);
+  const partialVercel = Boolean(missingFields.vercel);
+  const partialArchil = Boolean(missingFields.archil);
+
+  function validationProps(
+    providerId: ByokProviderId,
+    field: keyof SessionByokCredentials,
+    descriptionId: string,
+  ) {
+    const invalid =
+      validationRequested && missingFields[providerId]?.includes(field);
+    return {
+      "aria-invalid": invalid || undefined,
+      "aria-describedby": invalid ? descriptionId : undefined,
+    };
+  }
 
   function updateField(setter: (value: string) => void, value: string) {
     setter(value);
@@ -300,13 +300,19 @@ function ByokDrawerPanel({
     requestCloseRef.current = requestClose;
   });
 
-  function handleSubmit(event: FormEvent) {
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (partialModal || partialVercel || partialArchil) return;
+    if (Object.keys(missingFields).length > 0) {
+      const form = event.currentTarget;
+      flushSync(() => setValidationRequested(true));
+      form.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+      return;
+    }
     onSave(draftCreds);
   }
 
   function handleClear() {
+    setValidationRequested(false);
     setDaytonaApiKey("");
     setBlaxelApiKey("");
     setBlaxelWorkspace("");
@@ -330,11 +336,11 @@ function ByokDrawerPanel({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end">
+    <div className="fixed inset-0 z-50 flex justify-end overscroll-contain">
       <div
         aria-hidden="true"
         onClick={() => requestClose("button")}
-        className="fixed inset-0 bg-[color-mix(in_srgb,var(--sea)_55%,transparent)] dark:bg-black/65"
+        className="fixed inset-0 overscroll-contain bg-[color-mix(in_srgb,var(--sea)_55%,transparent)] dark:bg-black/65"
       />
 
       <div
@@ -349,7 +355,7 @@ function ByokDrawerPanel({
           <div>
             <h2
               id="byok-drawer-title"
-              className="font-display text-[30px] leading-tight tracking-[-0.02em] text-[var(--core-fg)]"
+              className="font-display text-[30px] leading-tight tracking-[-0.02em] text-balance text-[var(--core-fg)]"
             >
               Provider keys (BYOK)
             </h2>
@@ -429,7 +435,10 @@ function ByokDrawerPanel({
                   className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                 >
                   <span>Daytona API key</span>
-                  <span className="font-mono text-[13px] text-[var(--core-mute)]">
+                  <span
+                    translate="no"
+                    className="font-mono text-[13px] text-[var(--core-mute)]"
+                  >
                     DAYTONA_API_KEY
                   </span>
                 </label>
@@ -460,13 +469,21 @@ function ByokDrawerPanel({
                     className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                   >
                     <span>Blaxel API key</span>
-                    <span className="font-mono text-[13px] text-[var(--core-mute)]">
+                    <span
+                      translate="no"
+                      className="font-mono text-[13px] text-[var(--core-mute)]"
+                    >
                       BL_API_KEY
                     </span>
                   </label>
                   <Input
                     id={blaxelKeyId}
                     name="blaxelApiKey"
+                    {...validationProps(
+                      "blaxel",
+                      "blaxelApiKey",
+                      blaxelKeyId + "-error",
+                    )}
                     type="password"
                     autoComplete="off"
                     spellCheck={false}
@@ -485,13 +502,21 @@ function ByokDrawerPanel({
                     className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                   >
                     <span>Blaxel workspace</span>
-                    <span className="font-mono text-[13px] text-[var(--core-mute)]">
+                    <span
+                      translate="no"
+                      className="font-mono text-[13px] text-[var(--core-mute)]"
+                    >
                       BL_WORKSPACE
                     </span>
                   </label>
                   <Input
                     id={blaxelWorkspaceId}
                     name="blaxelWorkspace"
+                    {...validationProps(
+                      "blaxel",
+                      "blaxelWorkspace",
+                      blaxelKeyId + "-error",
+                    )}
                     type="text"
                     autoComplete="off"
                     spellCheck={false}
@@ -508,6 +533,7 @@ function ByokDrawerPanel({
               {/* Stays mounted so the hint is announced when it appears. */}
               <p
                 role="status"
+                id={blaxelKeyId + "-error"}
                 className={partialBlaxel ? "text-[13px]" : "sr-only"}
                 style={{ color: "var(--status-warn)" }}
               >
@@ -526,7 +552,10 @@ function ByokDrawerPanel({
                   className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                 >
                   <span>InstaBox API key</span>
-                  <span className="font-mono text-[13px] text-[var(--core-mute)]">
+                  <span
+                    translate="no"
+                    className="font-mono text-[13px] text-[var(--core-mute)]"
+                  >
                     INSTABOX_API_KEY
                   </span>
                 </label>
@@ -556,7 +585,10 @@ function ByokDrawerPanel({
                     className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                   >
                     <span>Boxd API key</span>
-                    <span className="font-mono text-[13px] text-[var(--core-mute)]">
+                    <span
+                      translate="no"
+                      className="font-mono text-[13px] text-[var(--core-mute)]"
+                    >
                       BOXD_API_KEY
                     </span>
                   </label>
@@ -581,7 +613,10 @@ function ByokDrawerPanel({
                     className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                   >
                     <span>Boxd region (optional)</span>
-                    <span className="font-mono text-[13px] text-[var(--core-mute)]">
+                    <span
+                      translate="no"
+                      className="font-mono text-[13px] text-[var(--core-mute)]"
+                    >
                       BOXD_REGION
                     </span>
                   </label>
@@ -611,7 +646,10 @@ function ByokDrawerPanel({
                   className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                 >
                   <span>Luxor API key</span>
-                  <span className="font-mono text-[13px] text-[var(--core-mute)]">
+                  <span
+                    translate="no"
+                    className="font-mono text-[13px] text-[var(--core-mute)]"
+                  >
                     LUXOR_API_KEY
                   </span>
                 </label>
@@ -637,7 +675,7 @@ function ByokDrawerPanel({
                 />
                 {[
                   {
-                    name: "modalTokenId",
+                    name: "modalTokenId" as const,
                     label: "Modal token ID",
                     env: "MODAL_TOKEN_ID",
                     type: "password",
@@ -646,7 +684,7 @@ function ByokDrawerPanel({
                     setValue: setModalTokenId,
                   },
                   {
-                    name: "modalTokenSecret",
+                    name: "modalTokenSecret" as const,
                     label: "Modal token secret",
                     env: "MODAL_TOKEN_SECRET",
                     type: "password",
@@ -655,11 +693,11 @@ function ByokDrawerPanel({
                     setValue: setModalTokenSecret,
                   },
                   {
-                    name: "modalEnvironment",
+                    name: "modalEnvironment" as const,
                     label: "Modal environment (optional)",
                     env: "MODAL_ENVIRONMENT",
                     type: "text",
-                    placeholder: "Workspace default",
+                    placeholder: "Workspace default…",
                     value: modalEnvironment,
                     setValue: setModalEnvironment,
                   },
@@ -681,13 +719,21 @@ function ByokDrawerPanel({
                           className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                         >
                           <span>{label}</span>
-                          <span className="font-mono text-[13px] text-[var(--core-mute)]">
+                          <span
+                            translate="no"
+                            className="font-mono text-[13px] text-[var(--core-mute)]"
+                          >
                             {env}
                           </span>
                         </label>
                         <Input
                           id={id}
                           name={name}
+                          {...validationProps(
+                            "modal",
+                            name,
+                            modalFieldId + "-error",
+                          )}
                           type={type}
                           autoComplete="off"
                           spellCheck={false}
@@ -704,6 +750,7 @@ function ByokDrawerPanel({
                 )}
                 <p
                   role="status"
+                  id={modalFieldId + "-error"}
                   className={partialModal ? "text-[13px]" : "sr-only"}
                   style={{ color: "var(--status-warn)" }}
                 >
@@ -720,7 +767,7 @@ function ByokDrawerPanel({
                 />
                 {[
                   {
-                    name: "vercelToken",
+                    name: "vercelToken" as const,
                     label: "Vercel token",
                     env: "VERCEL_TOKEN",
                     type: "password",
@@ -729,7 +776,7 @@ function ByokDrawerPanel({
                     setValue: setVercelToken,
                   },
                   {
-                    name: "vercelTeamId",
+                    name: "vercelTeamId" as const,
                     label: "Vercel team ID",
                     env: "VERCEL_TEAM_ID",
                     type: "text",
@@ -738,7 +785,7 @@ function ByokDrawerPanel({
                     setValue: setVercelTeamId,
                   },
                   {
-                    name: "vercelProjectId",
+                    name: "vercelProjectId" as const,
                     label: "Vercel project ID",
                     env: "VERCEL_PROJECT_ID",
                     type: "text",
@@ -764,13 +811,21 @@ function ByokDrawerPanel({
                           className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                         >
                           <span>{label}</span>
-                          <span className="font-mono text-[13px] text-[var(--core-mute)]">
+                          <span
+                            translate="no"
+                            className="font-mono text-[13px] text-[var(--core-mute)]"
+                          >
                             {env}
                           </span>
                         </label>
                         <Input
                           id={id}
                           name={name}
+                          {...validationProps(
+                            "vercel",
+                            name,
+                            vercelFieldId + "-error",
+                          )}
                           type={type}
                           autoComplete="off"
                           spellCheck={false}
@@ -787,6 +842,7 @@ function ByokDrawerPanel({
                 )}
                 <p
                   role="status"
+                  id={vercelFieldId + "-error"}
                   className={partialVercel ? "text-[13px]" : "sr-only"}
                   style={{ color: "var(--status-warn)" }}
                 >
@@ -806,7 +862,10 @@ function ByokDrawerPanel({
                   className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                 >
                   <span>Fly.io Sprites token</span>
-                  <span className="font-mono text-[13px] text-[var(--core-mute)]">
+                  <span
+                    translate="no"
+                    className="font-mono text-[13px] text-[var(--core-mute)]"
+                  >
                     SPRITES_TOKEN
                   </span>
                 </label>
@@ -835,7 +894,10 @@ function ByokDrawerPanel({
                   className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                 >
                   <span>boat.dev API key</span>
-                  <span className="font-mono text-[13px] text-[var(--core-mute)]">
+                  <span
+                    translate="no"
+                    className="font-mono text-[13px] text-[var(--core-mute)]"
+                  >
                     BOAT_API_KEY
                   </span>
                 </label>
@@ -849,7 +911,7 @@ function ByokDrawerPanel({
                   onChange={(event) =>
                     updateField(setBoatApiKey, event.target.value)
                   }
-                  placeholder="boat.dev API key"
+                  placeholder="boat_…"
                   className="min-h-11 bg-[var(--core-paper)] font-mono text-sm"
                 />
               </div>
@@ -864,7 +926,10 @@ function ByokDrawerPanel({
                   className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                 >
                   <span>Smol Machines API key</span>
-                  <span className="font-mono text-[13px] text-[var(--core-mute)]">
+                  <span
+                    translate="no"
+                    className="font-mono text-[13px] text-[var(--core-mute)]"
+                  >
                     SMOL_CLOUD_TOKEN
                   </span>
                 </label>
@@ -894,13 +959,21 @@ function ByokDrawerPanel({
                     className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                   >
                     <span>Archil API key</span>
-                    <span className="font-mono text-[13px] text-[var(--core-mute)]">
+                    <span
+                      translate="no"
+                      className="font-mono text-[13px] text-[var(--core-mute)]"
+                    >
                       ARCHIL_API_KEY
                     </span>
                   </label>
                   <Input
                     id={archilKeyId}
                     name="archilApiKey"
+                    {...validationProps(
+                      "archil",
+                      "archilApiKey",
+                      archilKeyId + "-error",
+                    )}
                     type="password"
                     autoComplete="off"
                     spellCheck={false}
@@ -919,18 +992,26 @@ function ByokDrawerPanel({
                     className="flex items-center justify-between text-[15px] font-semibold text-[var(--core-fg)]"
                   >
                     <span>Archil region</span>
-                    <span className="font-mono text-[13px] text-[var(--core-mute)]">
+                    <span
+                      translate="no"
+                      className="font-mono text-[13px] text-[var(--core-mute)]"
+                    >
                       ARCHIL_REGION
                     </span>
                   </label>
                   <select
                     id={archilRegionId}
                     name="archilRegion"
+                    {...validationProps(
+                      "archil",
+                      "archilRegion",
+                      archilKeyId + "-error",
+                    )}
                     value={archilRegion}
                     onChange={(event) => {
                       updateField(setArchilRegion, event.target.value);
                     }}
-                    className="min-h-11 w-full rounded-[4px] border-[1.5px] border-[var(--core-line-strong)] bg-[var(--core-paper)] px-2.5 font-mono text-sm text-[var(--core-fg)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                    className="min-h-11 w-full rounded-[4px] border-[1.5px] border-[var(--core-line-strong)] bg-[var(--core-paper)] px-2.5 font-mono text-sm text-[var(--core-fg)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] aria-invalid:border-[var(--status-err)] aria-invalid:ring-[var(--status-err)]/20"
                   >
                     <option value="">Select a region</option>
                     {ARCHIL_SANDBOX_REGIONS.map((region) => (
@@ -944,6 +1025,7 @@ function ByokDrawerPanel({
                 {/* Stays mounted so the hint is announced when it appears. */}
                 <p
                   role="status"
+                  id={archilKeyId + "-error"}
                   className={partialArchil ? "text-[13px]" : "sr-only"}
                   style={{ color: "var(--status-warn)" }}
                 >
@@ -990,11 +1072,7 @@ function ByokDrawerPanel({
               </button>
             )}
 
-            <button
-              type="submit"
-              className="core-cta"
-              disabled={partialModal || partialVercel || partialArchil}
-            >
+            <button type="submit" className="core-cta">
               Save session keys
             </button>
           </div>

@@ -44,6 +44,11 @@ import { PageBand } from "@/components/PageBand";
 
 type CopyTarget = "rawKey" | "operatorCli" | "sdkSnippet" | "curlSnippet";
 
+type KeyError = {
+  message: string;
+  isLabelValidation: boolean;
+};
+
 export interface RoutingSdkViewProps {
   byokCredentials: SessionByokCredentials;
   onOpenDocs?: (slug?: DocSlug) => void;
@@ -100,7 +105,7 @@ export function RoutingSdkView({
 
   const [keyName, setKeyName] = useState("");
   const [creatingKey, setCreatingKey] = useState(false);
-  const [keyError, setKeyError] = useState<string | null>(null);
+  const [keyError, setKeyError] = useState<KeyError | null>(null);
   const [createdKey, setCreatedKey] = useState<CreatedApiKeyNotice | null>(
     null,
   );
@@ -113,6 +118,7 @@ export function RoutingSdkView({
     getFallbackFocus: () => keyNameInputRef.current,
   });
   const sdkId = useId();
+  const keyErrorId = useId();
   const { tab: sdkTab, selectTab: selectSdkTab } = useUrlTab(
     "routing",
     parseSdkTabSearch,
@@ -209,7 +215,10 @@ console.log("Exit:", done.command.exitCode);`;
     event.preventDefault();
     const trimmed = keyName.trim();
     if (!trimmed) {
-      setKeyError("Enter a label before generating an API key.");
+      setKeyError({
+        message: "Enter a label before generating an API key.",
+        isLabelValidation: true,
+      });
       keyNameInputRef.current?.focus();
       return;
     }
@@ -221,11 +230,13 @@ console.log("Exit:", done.command.exitCode);`;
       setCreatedKey(issued);
       setKeyName("");
     } catch (error) {
-      setKeyError(
-        error instanceof Error
-          ? error.message
-          : "Failed to generate API key. Try again.",
-      );
+      setKeyError({
+        message:
+          error instanceof Error
+            ? error.message
+            : "Failed to generate API key. Try again.",
+        isLabelValidation: false,
+      });
     } finally {
       setCreatingKey(false);
     }
@@ -241,11 +252,13 @@ console.log("Exit:", done.command.exitCode);`;
       await revokeApiKey({ apiKeyId, ownerSecret });
       setCreatedKey((prev) => (prev?.apiKeyId === apiKeyId ? null : prev));
     } catch (error) {
-      setKeyError(
-        error instanceof Error
-          ? error.message
-          : "Failed to revoke API key. Try again.",
-      );
+      setKeyError({
+        message:
+          error instanceof Error
+            ? error.message
+            : "Failed to revoke API key. Try again.",
+        isLabelValidation: false,
+      });
     } finally {
       setRevokingKeyId((prev) => (prev === apiKeyId ? null : prev));
     }
@@ -394,7 +407,9 @@ console.log("Exit:", done.command.exitCode);`;
             <p className="text-[13px] text-[var(--core-mute)]">
               Keys are stored as SHA-256 hashes and stay private to this browser
               workspace. SDK and BYOK sandboxes default to private (pass{" "}
-              <code className="font-mono">visibility: &quot;public&quot;</code>{" "}
+              <code translate="no" className="font-mono">
+                visibility: &quot;public&quot;
+              </code>{" "}
               to share on the read-only demo feed).
             </p>
 
@@ -407,6 +422,10 @@ console.log("Exit:", done.command.exitCode);`;
               <Input
                 ref={keyNameInputRef}
                 name="apiKeyLabel"
+                aria-invalid={Boolean(keyError?.isLabelValidation)}
+                aria-describedby={
+                  keyError?.isLabelValidation ? keyErrorId : undefined
+                }
                 autoComplete="off"
                 spellCheck={false}
                 aria-label="API key label"
@@ -432,7 +451,9 @@ console.log("Exit:", done.command.exitCode);`;
 
             {keyError && (
               <Alert variant="destructive">
-                <AlertDescription>{keyError}</AlertDescription>
+                <AlertDescription id={keyErrorId}>
+                  {keyError.message}
+                </AlertDescription>
               </Alert>
             )}
 
@@ -481,7 +502,11 @@ console.log("Exit:", done.command.exitCode);`;
                   </button>
                 </div>
 
-                <div className="core-terminal overflow-x-auto overscroll-x-contain px-3.5 py-2.5 font-mono text-[13px] select-all">
+                <div
+                  tabIndex={0}
+                  translate="no"
+                  className="core-terminal overflow-x-auto overscroll-x-contain px-3.5 py-2.5 font-mono text-[13px] select-all"
+                >
                   {createdKey.rawKey}
                 </div>
 
@@ -525,7 +550,10 @@ console.log("Exit:", done.command.exitCode);`;
                             <span className="min-w-0 text-[14px] font-semibold wrap-anywhere text-[var(--core-fg)]">
                               {apiKey.name}
                             </span>
-                            <span className="font-mono text-[var(--core-mute)]">
+                            <span
+                              translate="no"
+                              className="font-mono text-[var(--core-mute)]"
+                            >
                               {apiKey.prefix}…
                             </span>
                             <span
@@ -613,12 +641,17 @@ console.log("Exit:", done.command.exitCode);`;
                 <div className="flex flex-col gap-0.5">
                   <span className="font-semibold text-[var(--core-fg)]">
                     Operator keys with full{" "}
-                    <code className="font-mono">sessions</code> scope (CLI)
+                    <code translate="no" className="font-mono">
+                      sessions
+                    </code>{" "}
+                    scope (CLI)
                   </span>
                   <span className="text-[var(--core-mute)]">
                     Keys created here get{" "}
-                    <code className="font-mono">runs, sessions:demo</code>.
-                    Create a full-scope key with the Convex CLI:
+                    <code translate="no" className="font-mono">
+                      runs, sessions:demo
+                    </code>
+                    . Create a full-scope key with the Convex CLI:
                   </span>
                 </div>
                 <button
@@ -639,6 +672,7 @@ console.log("Exit:", done.command.exitCode);`;
                 </button>
               </div>
               <pre
+                tabIndex={0}
                 translate="no"
                 className="mt-2 overflow-x-auto overscroll-x-contain rounded-[4px] bg-[var(--core-paper)] px-3.5 py-2.5 font-mono text-[13px] text-[var(--core-fg)]"
               >
@@ -751,6 +785,7 @@ console.log("Exit:", done.command.exitCode);`;
               </button>
             </div>
             <pre
+              tabIndex={0}
               translate="no"
               className="overflow-x-auto overscroll-x-contain p-4 font-mono text-[13px] leading-relaxed"
             >
@@ -786,6 +821,7 @@ console.log("Exit:", done.command.exitCode);`;
               </button>
             </div>
             <pre
+              tabIndex={0}
               translate="no"
               className="flex-1 overflow-x-auto overscroll-x-contain p-4 font-mono text-[13px] leading-relaxed"
             >

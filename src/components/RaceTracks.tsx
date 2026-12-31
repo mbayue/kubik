@@ -82,7 +82,7 @@ export function RaceTracks({
             <li key={run._id} className="race-lane">
               <span className="race-lane-name">
                 <ProviderFlag providerId={providerId} size="sm" />
-                {name}
+                <span translate="no">{name}</span>
                 {awards.length > 0 && (
                   <span className="font-sans text-[15px] font-semibold tracking-normal">
                     {awards.join(", ")}
