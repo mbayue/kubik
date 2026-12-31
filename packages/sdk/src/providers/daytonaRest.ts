@@ -1409,7 +1409,9 @@ async function waitUntilStarted(
         408,
       );
     }
-    await sleep(Math.min(POLL_INTERVAL_MS, Math.max(1, deadlineAt - Date.now())));
+    await sleep(
+      Math.min(POLL_INTERVAL_MS, Math.max(1, deadlineAt - Date.now())),
+    );
     // The wait itself may have spent the deadline: never poll past it.
     if (Date.now() >= deadlineAt) {
       throw daytonaError(

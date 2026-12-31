@@ -2254,9 +2254,11 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
       const { fetch, requests } = world((rec) => {
         if (rec.url === `${CONTROL}/sandbox` && rec.method === "POST") {
           createTag = String(
-            (JSON.parse(rec.body as string) as {
-              labels: Record<string, string>;
-            }).labels["kubik-create"],
+            (
+              JSON.parse(rec.body as string) as {
+                labels: Record<string, string>;
+              }
+            ).labels["kubik-create"],
           );
           return jsonReply(booting());
         }
@@ -2266,7 +2268,10 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
         if (rec.url.startsWith(`${CONTROL}/sandbox?`)) {
           return jsonReply({ items: [booting()], nextCursor: null });
         }
-        if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "DELETE") {
+        if (
+          rec.url === `${CONTROL}/sandbox/sbx-123` &&
+          rec.method === "DELETE"
+        ) {
           return new Response(null, { status: 200 });
         }
         return jsonReply({}, 404);
