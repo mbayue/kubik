@@ -137,13 +137,17 @@ async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
 
 /**
  * Exit code of `bash -n` parsing a script from stdin, or null when no bash is
- * on the PATH. The script rides on stdin, because a Windows bash shim (the
- * WSL `bash.exe` the System32 directory ships) re-evaluates a `-c` argument
- * through an outer shell and expands it before `-n` ever parses the script.
+ * on the PATH. The script rides on stdin, because a bash shim can re-evaluate
+ * a `-c` argument through an outer shell, and the output pipes are ignored so
+ * the child can never stall on unread output. Windows is excluded by the
+ * caller: its System32 bash.exe is the WSL shim, whose cold start can outrun
+ * a test worker's whole timeout.
  */
 async function bashSyntaxExit(script: string): Promise<number | null> {
   return await new Promise((resolve) => {
-    const child = spawn("bash", ["-n"]);
+    const child = spawn("bash", ["-n"], {
+      stdio: ["pipe", "ignore", "ignore"],
+    });
     child.on("error", (error: Error) => {
       resolve((error as NodeJS.ErrnoException).code === "ENOENT" ? null : 1);
     });
@@ -1289,17 +1293,20 @@ describe("InstaBox guest job scripts", () => {
       const count = INSTABOX_JOB_WRAPPER.split(quote).length - 1;
       expect(count % 2).toBe(0);
     }
-    // When bash is available, the wrapper must parse cleanly from stdin.
-    const bash = await bashSyntaxExit(INSTABOX_JOB_WRAPPER);
-    if (bash !== null) {
-      expect(bash).toBe(0);
-      // The same gate refuses the wrapper's original unmatched quote, so it
-      // can never pass a broken script.
-      const broken = INSTABOX_JOB_WRAPPER.replace(
-        "'/memory.events'; }",
-        "/memory.events'; }",
-      );
-      expect(await bashSyntaxExit(broken)).not.toBe(0);
+    // Windows stops at the quote balance, because its System32 bash.exe is
+    // the WSL shim whose cold start can outrun a test worker's timeout.
+    // Everywhere else bash parses the wrapper from stdin and refuses its
+    // original unmatched quote.
+    if (process.platform !== "win32") {
+      const bash = await bashSyntaxExit(INSTABOX_JOB_WRAPPER);
+      if (bash !== null) {
+        expect(bash).toBe(0);
+        const broken = INSTABOX_JOB_WRAPPER.replace(
+          "'/memory.events'; }",
+          "/memory.events'; }",
+        );
+        expect(await bashSyntaxExit(broken)).not.toBe(0);
+      }
     }
   });
 });
