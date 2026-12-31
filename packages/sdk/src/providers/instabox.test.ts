@@ -2261,11 +2261,7 @@ describe("InstaBox delete conflicts with an active operation", () => {
           method: "DELETE",
           path: "/v1/machines/m_boot",
           reply: () =>
-            apiError(
-              409,
-              "conflict",
-              "machine has an active create operation",
-            ),
+            apiError(409, "conflict", "machine has an active create operation"),
         },
         {
           method: "GET",
@@ -2344,11 +2340,7 @@ describe("InstaBox delete conflicts with an active operation", () => {
           method: "DELETE",
           path: "/v1/machines/m_boot",
           reply: () =>
-            apiError(
-              409,
-              "conflict",
-              "machine has an active create operation",
-            ),
+            apiError(409, "conflict", "machine has an active create operation"),
         },
         {
           method: "GET",
