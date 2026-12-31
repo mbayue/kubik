@@ -38,6 +38,7 @@ All notable changes to `@kubik-dev/sdk` are documented in this file.
 ### Fixed
 
 - **Blaxel BYOK region isolation:** The Blaxel adapter sends the deployment's `BL_REGION` tag only when it runs on the server's own environment credentials. A create made with a caller's own Blaxel credentials (or `byokOnly`) carries Blaxel's default region instead, so a deployment setting never rides along on a request its credentials do not belong to.
+- **Rest client origin scheme:** `createRestClient` accepts an `https:` API origin only. A plain `http:` origin is refused the same way as any other invalid origin, with no opt-out, and embedded credentials in the origin stay refused, so a Provider credential can never travel unencrypted.
 
 ### Changed
 
