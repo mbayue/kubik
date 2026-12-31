@@ -150,7 +150,7 @@ export interface DaytonaClientLike {
       ttlMinutes?: number;
       ephemeral?: boolean;
     },
-    options?: { timeout?: number; signal?: AbortSignal },
+    options?: { timeout?: number },
   ): Promise<DaytonaSandboxLike>;
   get(sandboxIdOrName: string): Promise<DaytonaSandboxLike>;
   list(query?: {

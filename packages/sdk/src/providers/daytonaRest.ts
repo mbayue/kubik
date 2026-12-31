@@ -1384,19 +1384,14 @@ function buildCreateBody(
 /**
  * Polls `GET /sandbox/{id}` until the sandbox reaches `started`. Each poll
  * and each wait between polls is bounded by the deadline it is handed, so a
- * create never runs past the budget its caller set. A `signal` ends the
- * wait and its in-flight poll at once, reported as a clean `499` abort
- * that never replaces the `408` timeout shape.
+ * create never runs past the budget its caller set.
  */
 async function waitUntilStarted(
   control: RestClient,
   redact: (text: string) => string,
   dto: SandboxDto,
   deadlineAt: number,
-  signal?: AbortSignal,
 ): Promise<void> {
-  const waitAborted = (): Error =>
-    daytonaError("Daytona sandbox start wait aborted", 499);
   let current: SandboxDto = dto;
   for (;;) {
     if (current.state === "started") return;
@@ -1414,14 +1409,7 @@ async function waitUntilStarted(
         408,
       );
     }
-    try {
-      await sleep(
-        Math.min(POLL_INTERVAL_MS, Math.max(1, deadlineAt - Date.now())),
-        signal,
-      );
-    } catch {
-      throw waitAborted();
-    }
+    await sleep(Math.min(POLL_INTERVAL_MS, Math.max(1, deadlineAt - Date.now())));
     // The wait itself may have spent the deadline: never poll past it.
     if (Date.now() >= deadlineAt) {
       throw daytonaError(
@@ -1429,16 +1417,10 @@ async function waitUntilStarted(
         408,
       );
     }
-    try {
-      current = await readJsonReply<SandboxDto>(control, {
-        path: `${CONTROL_API}/sandbox/${daytonaPathSegment(assertDtoId(current), "sandboxId")}`,
-        timeoutMs: Math.max(1, deadlineAt - Date.now()),
-        ...(signal ? { signal } : {}),
-      });
-    } catch (error) {
-      if (signal?.aborted) throw waitAborted();
-      throw error;
-    }
+    current = await readJsonReply<SandboxDto>(control, {
+      path: `${CONTROL_API}/sandbox/${daytonaPathSegment(assertDtoId(current), "sandboxId")}`,
+      timeoutMs: Math.max(1, deadlineAt - Date.now()),
+    });
   }
 }
 
@@ -1502,13 +1484,7 @@ export function createDaytonaRestClient(
           timeoutMs: remaining(),
           deadlineAt,
         });
-        await waitUntilStarted(
-          control,
-          redact,
-          withToolbox,
-          deadlineAt,
-          options?.signal,
-        );
+        await waitUntilStarted(control, redact, withToolbox, deadlineAt);
       } catch (error) {
         if (
           error instanceof Error &&

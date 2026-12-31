@@ -2240,47 +2240,78 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
     expect(sessionDelete.signal.aborted).toBe(false);
   });
 
-  it("ends the sandbox start wait on caller abort, without touching the 408 timeout shape", async () => {
-    const controller = new AbortController();
-    const { fetch, requests } = world((rec) => {
-      if (rec.url === `${CONTROL}/sandbox` && rec.method === "POST") {
-        return jsonReply(sandboxDto({ state: "creating" }));
-      }
-      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
-        return new Promise<Response>((_resolve, reject) => {
-          rec.signal.addEventListener(
-            "abort",
-            () => reject(rec.signal.reason as Error),
-            { once: true },
+  it("rejects a startup-wait cancel at once and deletes the sandbox", async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const reports: Promise<unknown>[] = [];
+      let createTag = "";
+      const booting = (): Record<string, unknown> => ({
+        ...sandboxDto(),
+        state: "creating",
+        labels: { "kubik-create": createTag },
+      });
+      const { fetch, requests } = world((rec) => {
+        if (rec.url === `${CONTROL}/sandbox` && rec.method === "POST") {
+          createTag = String(
+            (JSON.parse(rec.body as string) as {
+              labels: Record<string, string>;
+            }).labels["kubik-create"],
           );
-        });
-      }
-      return jsonReply({}, 404);
-    });
-    const client = createDaytonaRestClient(API_KEY, { fetcher: fetch });
-    const outcome = client
-      .create({}, { timeout: 60, signal: controller.signal })
-      .catch((error: unknown) => error);
-    await new Promise<void>((resolve) => {
-      const wait = setInterval(() => {
-        if (
-          requests.some(
-            (rec) =>
-              rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET",
-          )
-        ) {
-          clearInterval(wait);
-          resolve();
+          return jsonReply(booting());
         }
-      }, 5);
-    });
-    controller.abort();
-    const failure = (await outcome) as Error & { statusCode?: number };
-    expect(failure.statusCode).toBe(499);
-    expect(failure.message).toBe("Daytona sandbox start wait aborted");
-    const poll = requests.find(
-      (rec) => rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET",
-    )!;
-    expect(poll.signal.aborted).toBe(true);
+        if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+          return jsonReply(booting());
+        }
+        if (rec.url.startsWith(`${CONTROL}/sandbox?`)) {
+          return jsonReply({ items: [booting()], nextCursor: null });
+        }
+        if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "DELETE") {
+          return new Response(null, { status: 200 });
+        }
+        return jsonReply({}, 404);
+      });
+      const adapter = createDaytonaAdapter(fetch, {});
+      const outcome = adapter
+        .create(
+          {
+            runId: "run-daytona",
+            attemptNumber: 1,
+            timeoutSeconds: 30,
+            signal: controller.signal,
+            trackPendingCleanup: (report) => reports.push(report),
+          },
+          { daytonaApiKey: API_KEY },
+        )
+        .catch((error: unknown) => error);
+      // The create POST lands and the startup wait polls a still-booting
+      // sandbox; the cancel then lands in the middle of that wait.
+      await vi.advanceTimersByTimeAsync(2_500);
+      controller.abort();
+      // At once: no timer advances between the abort and the rejection.
+      const failure = (await outcome) as Error & { status?: number };
+      expect(failure).toMatchObject({ status: 499 });
+      // The create the caller stopped is still polling on its own deadline,
+      // because no signal rides with it: the cleanup first waits out that
+      // poll, then lists the nonce label and deletes the sandbox.
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(
+        requests.some((rec) => rec.url.startsWith(`${CONTROL}/sandbox?`)),
+      ).toBe(true);
+      expect(
+        requests.some(
+          (rec) =>
+            rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "DELETE",
+        ),
+      ).toBe(true);
+      expect(reports).toHaveLength(1);
+      await expect(reports[0]).resolves.toMatchObject({
+        status: "settled",
+        deleted: 1,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
