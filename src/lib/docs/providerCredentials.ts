@@ -6,7 +6,7 @@ const rest = "No package. The adapter uses fetch on Node 20+, Bun or Convex.";
 
 const standaloneNotes = {
   daytona: "@daytonaio/sdk",
-  blaxel: "@blaxel/core",
+  blaxel: rest,
   instabox: "@insforge/instabox-sdk",
   boxd: "@boxd-sh/sdk",
   luxor: "@luxorai/sandbox. Requires Node 22+ or Bun.",

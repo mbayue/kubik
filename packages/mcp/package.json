@@ -79,7 +79,6 @@
     "@types/express": "^5.0.6"
   },
   "peerDependencies": {
-    "@blaxel/core": "^0.3.47",
     "@boxd-sh/sdk": "^0.3.9",
     "@daytonaio/sdk": "^0.241.0",
     "@insforge/instabox-sdk": "^0.11.0",
@@ -89,9 +88,6 @@
     "modal": "^0.12.1"
   },
   "peerDependenciesMeta": {
-    "@blaxel/core": {
-      "optional": true
-    },
     "@boxd-sh/sdk": {
       "optional": true
     },

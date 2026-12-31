@@ -156,7 +156,7 @@ Remote modes install zero cloud Provider SDKs. In Standalone mode, install the o
 | Provider | Deployment env vars | BYOK headers | Standalone package and runtime |
 | --- | --- | --- | --- |
 | Daytona | DAYTONA_API_KEY | X-Kubik-Daytona-Key | @daytonaio/sdk |
-| Blaxel | BL_API_KEY + BL_WORKSPACE | Use together: X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace | @blaxel/core |
+| Blaxel | BL_API_KEY + BL_WORKSPACE | Use together: X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace | No package. The adapter uses fetch on Node 20+, Bun or Convex. |
 | InstaBox | INSTABOX_API_KEY | X-Kubik-Instabox-Key | @insforge/instabox-sdk |
 | Boxd | BOXD_API_KEY, BOXD_REGION (optional) | X-Kubik-Boxd-Key, X-Kubik-Boxd-Region (optional) | @boxd-sh/sdk |
 | Luxor | LUXOR_API_KEY | X-Kubik-Luxor-Key | @luxorai/sandbox. Requires Node 22+ or Bun. |
