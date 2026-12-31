@@ -56,22 +56,28 @@ const DAYTONA_SDK_VERSION = "0.241.0";
  * Deadline for one control-plane request. The vendor SDK set no per-request
  * deadline at all and gave its own create call a 60 second budget, so 60 s
  * never cuts a call the SDK allowed. Control-plane samples on 2026-12-31,
- * docs/research/provider-request-timings.md: 8 create POSTs slowest 2,607 ms,
- * 53 process executes slowest 1,137 ms, 8 deletes slowest 852 ms.
+ * docs/research/provider-request-timings.md: 8 sandbox deletes slowest
+ * 852 ms, 8 sandbox GETs after delete slowest 878 ms, 6 signed preview
+ * calls slowest 494 ms, 6 TTL calls slowest 526 ms. The create POST and
+ * its wait carry the create's own one-deadline budget instead.
  */
 const CONTROL_TIMEOUT_MS = 60_000;
 /**
  * Deadline for one toolbox request that carries no timeout of its own.
  * Toolbox samples on 2026-12-31, docs/research/provider-request-timings.md:
  * 8 session creates slowest 300 ms, 20 command GETs slowest 836 ms,
- * 8 session deletes slowest 1,428 ms.
+ * 8 session deletes slowest 1,428 ms, 15 bulk downloads slowest 1,000 ms,
+ * 64 KiB downloads slowest 2,711 ms (6, body included); one whole 6 MiB
+ * download took 10,735 ms (1 sample). Downloads carry no size-scaled
+ * deadline, so this limit governs them too.
  */
 const TOOLBOX_TIMEOUT_MS = 60_000;
 /**
  * Deadline for a `/process/execute` whose caller set no command timeout.
- * The slowest of 53 whole execute calls on 2026-12-31,
- * docs/research/provider-request-timings.md, was 1,137 ms; the window
- * exists for commands longer than any sampled.
+ * The slowest of 53 process execute requests on 2026-12-31,
+ * docs/research/provider-request-timings.md, request start to response
+ * headers, was 1,137 ms; the window exists for commands longer than any
+ * sampled.
  */
 const EXEC_DEFAULT_TIMEOUT_MS = 120_000;
 /** Client-side slack the vendor SDK added on top of an exec deadline. */
@@ -86,10 +92,11 @@ const DEFAULT_FOLLOW_TIMEOUT_MS = 120_000;
 /** Gap between state polls, the vendor SDK's own polling cadence. */
 const POLL_INTERVAL_MS = 1_000;
 /**
- * Transfer deadlines scale with payload size at this base and per-MiB rate.
- * Whole transfers on 2026-12-31, docs/research/provider-request-timings.md:
- * 64 KiB reads slowest 2,711 ms (6), 64 KiB writes slowest 1,487 ms (6);
- * one 6 MiB read took 10,735 ms (1 sample).
+ * Upload deadlines scale with payload size at this base and per-MiB rate;
+ * downloads carry no size-scaled deadline and use the toolbox default.
+ * Upload samples on 2026-12-31, docs/research/provider-request-timings.md:
+ * 7 bulk uploads slowest 2,658 ms to headers, 64 KiB writes slowest
+ * 1,487 ms (6, body included); one 6 MiB write took 2,967 ms (1 sample).
  */
 const TRANSFER_BASE_TIMEOUT_MS = 120_000;
 const TRANSFER_TIMEOUT_MS_PER_MIB = 1_500;

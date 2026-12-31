@@ -70,10 +70,10 @@ const MAX_EXEC_TIMEOUT_MS = 600_000;
  */
 const CREATE_OP_TIMEOUT_MS = 90_000;
 /**
- * Deadline of one plain request; file transfers carry their own. Plain
- * requests on 2026-12-31, docs/research/provider-request-timings.md: 34
- * exec POSTs slowest 2,100 ms, 10 create POSTs slowest 859 ms, 90 operation
- * GETs slowest 331 ms.
+ * Deadline of one plain request; exec and file requests carry their own.
+ * Plain requests on 2026-12-31, docs/research/provider-request-timings.md:
+ * 10 create POSTs slowest 859 ms, 90 operation GETs slowest 331 ms,
+ * 13 delete requests slowest 641 ms.
  */
 const REQUEST_TIMEOUT_MS = 30_000;
 /**
@@ -88,9 +88,10 @@ const REQUEST_TIMEOUT_MS = 30_000;
 const KILL_CONFLICT_WAIT_MS = 30_000;
 /**
  * The backoff between delete retries when no operation can be learned. Not
- * measured: a client-side pause. The 4 live 409 refusals it spaces
- * (2026-12-31, docs/research/provider-request-timings.md) were each
- * answered within 641 ms.
+ * measured: the pause is client-side and was never timed, and of the 4 live
+ * 409 refusals on 2026-12-31
+ * (docs/research/provider-request-timings.md) only 2 were met by this
+ * code's retry.
  */
 const KILL_CONFLICT_BACKOFF_MS = 500;
 /** Longest JSON reply read from the API; an operation or lease reply is a few hundred bytes. */

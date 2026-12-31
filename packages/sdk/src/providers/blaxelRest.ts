@@ -82,10 +82,11 @@ export const BLAXEL_CREATE_MAX_AUTH_RETRIES = 2;
 export const BLAXEL_CREATE_GATEWAY_POLL_BUDGET_MS = 120_000;
 
 /**
- * Deadline for one control-plane request. Control-plane samples on
- * 2026-12-31, docs/research/provider-request-timings.md: 8 create POSTs
- * slowest 2,199 ms, 55 process POSTs slowest 1,357 ms, 7 preview GETs
- * slowest 3,228 ms.
+ * Deadline for one control-plane request, the create POST excepted: it
+ * carries its own. Control-plane samples on 2026-12-31,
+ * docs/research/provider-request-timings.md: 16 sandbox deletes slowest
+ * 2,059 ms, 7 preview GETs slowest 3,228 ms, 6 preview creates slowest
+ * 1,455 ms.
  */
 export const BLAXEL_CONTROL_TIMEOUT_MS = 30_000;
 
@@ -99,8 +100,9 @@ export const BLAXEL_CREATE_REQUEST_TIMEOUT_MS = 65_000;
 /**
  * Deadline for one data-plane request that is not a transfer or a long
  * poll. Data-plane samples on 2026-12-31,
- * docs/research/provider-request-timings.md: 7 filesystem GETs slowest
- * 829 ms, 6 filesystem PUTs slowest 451 ms.
+ * docs/research/provider-request-timings.md: 23 process GETs slowest
+ * 596 ms, 2 process kills slowest 459 ms. Filesystem reads and writes
+ * are transfers and carry the transfer deadline instead.
  */
 export const BLAXEL_DATA_TIMEOUT_MS = 30_000;
 
