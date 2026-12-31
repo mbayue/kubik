@@ -195,9 +195,13 @@ function transferTimeoutMs(bytes: number): number {
  * The gap between two polls of a loop the caller awaits. The timer keeps the
  * event loop alive until it settles, and a `signal` that aborts ends the
  * wait at once with the signal's reason after clearing the timer and
- * detaching its own listener.
+ * detaching its own listener. A signal that is already aborted rejects at
+ * once and never registers a listener.
  */
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason as Error);
+  }
   return new Promise((resolve, reject) => {
     const onAbort = () => {
       clearTimeout(timer);
@@ -504,25 +508,54 @@ function parsePartHeaders(text: string): Record<string, string> {
 }
 
 /**
- * Reads one `Content-Disposition` parameter. The name is anchored to the
- * start or to a preceding `;` or whitespace, so `name` never matches inside
- * `filename`. A quoted-string value may hold `;` and backslash-escaped
- * characters (`\"`, `\\`), which are unescaped, exactly as RFC 2045 defines
- * the token.
+ * Splits a header at the semicolons that sit outside double-quoted strings,
+ * so a quoted value holding `;` or ` name=` stays one token.
+ */
+function splitDispositionTokens(disposition: string): string[] {
+  const tokens: string[] = [];
+  let start = 0;
+  let inQuotes = false;
+  let escaped = false;
+  for (let at = 0; at < disposition.length; at += 1) {
+    const char = disposition[at];
+    if (escaped) {
+      escaped = false;
+    } else if (inQuotes && char === "\\") {
+      escaped = true;
+    } else if (char === '"') {
+      inQuotes = !inQuotes;
+    } else if (char === ";" && !inQuotes) {
+      tokens.push(disposition.slice(start, at));
+      start = at + 1;
+    }
+  }
+  tokens.push(disposition.slice(start));
+  return tokens;
+}
+
+/**
+ * Reads one `Content-Disposition` parameter. The header is scanned token by
+ * token at semicolons outside quoted strings, so `name` never matches inside
+ * a quoted `filename` value. A quoted-string value may hold `;` and
+ * backslash-escaped characters (`\"`, `\\`), which are unescaped, exactly as
+ * RFC 2045 defines the token.
  */
 function dispositionParam(
   disposition: string,
   param: string,
 ): string | undefined {
-  const match = new RegExp(
-    `(?:^|[;\\s])${param}\\*?\\s*=\\s*(?:"((?:[^"\\\\]|\\\\[\\s\\S])*)"|(\\S[^;]*))`,
-    "i",
-  ).exec(disposition);
-  if (!match) return undefined;
-  if (match[1] !== undefined) {
-    return match[1].replace(/\\([\s\S])/g, "$1").trim();
+  for (const token of splitDispositionTokens(disposition)) {
+    const match = new RegExp(
+      `^\\s*${param}\\*?\\s*=\\s*(?:"((?:[^"\\\\]|\\\\[\\s\\S])*)"|(\\S.*))`,
+      "i",
+    ).exec(token);
+    if (!match) continue;
+    if (match[1] !== undefined) {
+      return match[1].replace(/\\([\s\S])/g, "$1").trim();
+    }
+    return (match[2] ?? "").replace(/^"|"$/g, "").trim();
   }
-  return (match[2] ?? "").replace(/^"|"$/g, "").trim();
+  return undefined;
 }
 
 /** The parsed JSON body of a 2xx reply, or an empty object on an empty body. */

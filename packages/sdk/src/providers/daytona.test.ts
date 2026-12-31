@@ -1414,6 +1414,21 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
     expect(parts[0].data).toEqual(utf8.encode("payload"));
   });
 
+  it("never matches a parameter name inside an earlier quoted value", () => {
+    const body = utf8.encode(
+      `--DTB\r\n` +
+        `Content-Disposition: form-data; filename="/tmp/foo name=bar.txt"; name="file"\r\n\r\n` +
+        `payload\r\n--DTB--\r\n`,
+    );
+    const parts = parseDaytonaMultipart(
+      body,
+      'multipart/form-data; boundary="DTB"',
+    );
+    expect(parts).toHaveLength(1);
+    expect(parts[0].name).toBe("file");
+    expect(parts[0].filename).toBe("/tmp/foo name=bar.txt");
+  });
+
   it("fails a closing boundary that carries trailing data closed", () => {
     const head = utf8.encode(
       `--DTB\r\n` +
