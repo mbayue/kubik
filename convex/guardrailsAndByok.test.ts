@@ -29,6 +29,7 @@ import {
   GLOBAL_REAL_RUNS_PER_MINUTE,
   getUtcDayKey,
   isRealProvider,
+  REAL_SESSIONS_PER_SCOPE_PER_MINUTE,
   recordExplanationSpend,
   recordRealProviderSpend,
   recordRealSessionSpend,
@@ -100,6 +101,29 @@ function restoreLuxorEnv(): void {
   } else {
     mutableEnv.LUXOR_API_KEY = ORIGINAL_LUXOR_API_KEY;
   }
+}
+
+type RateLimitErrorData = {
+  code: string;
+  message: string;
+  retryAfterMs: number;
+};
+
+/**
+ * Awaits a call that must reject with a rate_limited ConvexError and returns
+ * its structured data so tests can pin the message and a positive retryAfterMs.
+ */
+async function captureRateLimitError(
+  promise: Promise<unknown>,
+): Promise<RateLimitErrorData> {
+  const error = await promise.then(
+    () => {
+      throw new Error("Expected the call to reject with rate_limited");
+    },
+    (caught: unknown) => caught,
+  );
+  expect(error).toBeInstanceOf(ConvexError);
+  return (error as ConvexError<RateLimitErrorData>).data;
 }
 
 describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () => {
@@ -1938,8 +1962,8 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
       });
     }
 
-    // Next BYOK Run on key 0 hits rate_limited with positive retryAfterMs.
-    await expect(
+    // Next BYOK Run on key 0 hits rate_limited with the per-key message and a positive retryAfterMs.
+    const perKeyError = await captureRateLimitError(
       t.mutation(internal.runs.internalSubmitSdkRun, {
         apiKeyId: apiKeys[0],
         ownerId: "anon:byok-rl",
@@ -1949,12 +1973,12 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
         isByok: true,
         byokProviders: ["daytona"],
       }),
-    ).rejects.toMatchObject({
-      data: {
-        code: "rate_limited",
-        retryAfterMs: expect.any(Number),
-      },
-    });
+    );
+    expect(perKeyError.code).toBe("rate_limited");
+    expect(perKeyError.message).toBe(
+      "BYOK run per-minute rate limit reached. Try again shortly.",
+    );
+    expect(perKeyError.retryAfterMs).toBeGreaterThan(0);
 
     // Fill the remaining global BYOK Run capacity using distinct keys.
     for (let k = 1; k < keysToFillGlobal; k++) {
@@ -1971,8 +1995,9 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
       }
     }
 
-    // A fresh key with zero prior BYOK Runs is blocked by the global BYOK ceiling.
-    await expect(
+    // A fresh key with zero prior BYOK Runs is blocked by the global BYOK ceiling
+    // with the global message and a positive retryAfterMs.
+    const globalError = await captureRateLimitError(
       t.mutation(internal.runs.internalSubmitSdkRun, {
         apiKeyId: apiKeys[keysToFillGlobal],
         ownerId: "anon:byok-rl",
@@ -1982,22 +2007,29 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
         isByok: true,
         byokProviders: ["daytona"],
       }),
-    ).rejects.toMatchObject({
-      data: {
-        code: "rate_limited",
-        retryAfterMs: expect.any(Number),
-      },
-    });
+    );
+    expect(globalError.code).toBe("rate_limited");
+    expect(globalError.message).toBe(
+      "Global BYOK run per-minute rate limit reached. Try again shortly.",
+    );
+    expect(globalError.retryAfterMs).toBeGreaterThan(0);
 
-    // Shared-key Runs on key 0 and UI shared Runs are unaffected, and shared budget is untouched.
-    const sharedSdkRun = await t.mutation(internal.runs.internalSubmitSdkRun, {
-      apiKeyId: apiKeys[0],
-      ownerId: "anon:byok-rl",
-      command: "echo shared-still-ok",
-      runtime: "bash",
-      providerId: "daytona",
-    });
-    expect(sharedSdkRun.status).toBe("queued");
+    // The full shared per-minute Run quota on key 0 still succeeds, so BYOK
+    // consumption never leaked into the shared API-key Run buckets. UI shared
+    // Runs are unaffected too, and the shared budget is untouched.
+    for (let i = 0; i < API_KEY_REAL_RUNS_PER_MINUTE; i++) {
+      const sharedSdkRun = await t.mutation(
+        internal.runs.internalSubmitSdkRun,
+        {
+          apiKeyId: apiKeys[0],
+          ownerId: "anon:byok-rl",
+          command: `echo shared-still-ok-${i}`,
+          runtime: "bash",
+          providerId: "daytona",
+        },
+      );
+      expect(sharedSdkRun.status).toBe("queued");
+    }
 
     const sharedUiRunId = await t.mutation(api.runs.submitRun, {
       command: "echo ui-shared-still-ok",
@@ -2049,8 +2081,8 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
       });
     }
 
-    // Next BYOK Session on key 0 hits rate_limited with positive retryAfterMs.
-    await expect(
+    // Next BYOK Session on key 0 hits rate_limited with the per-key message and a positive retryAfterMs.
+    const perKeyError = await captureRateLimitError(
       t.mutation(internal.sessions.internalPlanAndCreateSession, {
         source: "sdk",
         apiKeyId: apiKeys[0],
@@ -2060,12 +2092,12 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
         byokProviders: ["daytona"],
         demoOnly: false,
       }),
-    ).rejects.toMatchObject({
-      data: {
-        code: "rate_limited",
-        retryAfterMs: expect.any(Number),
-      },
-    });
+    );
+    expect(perKeyError.code).toBe("rate_limited");
+    expect(perKeyError.message).toBe(
+      "BYOK session per-minute rate limit reached. Try again shortly.",
+    );
+    expect(perKeyError.retryAfterMs).toBeGreaterThan(0);
 
     // Fill the remaining global BYOK Session capacity using distinct keys.
     for (let k = 1; k < keysToFillGlobal; k++) {
@@ -2082,8 +2114,9 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
       }
     }
 
-    // A fresh key with zero prior BYOK Sessions is blocked by the global BYOK ceiling.
-    await expect(
+    // A fresh key with zero prior BYOK Sessions is blocked by the global BYOK
+    // ceiling with the global message and a positive retryAfterMs.
+    const globalError = await captureRateLimitError(
       t.mutation(internal.sessions.internalPlanAndCreateSession, {
         source: "sdk",
         apiKeyId: apiKeys[keysToFillGlobal],
@@ -2093,31 +2126,92 @@ describe("Ticket 07: Public Guardrails and Zero-Persistence Session BYOK", () =>
         byokProviders: ["daytona"],
         demoOnly: false,
       }),
-    ).rejects.toMatchObject({
-      data: {
-        code: "rate_limited",
-        retryAfterMs: expect.any(Number),
-      },
-    });
-
-    // Shared-key Session on key 0 still succeeds and shared Session budget is untouched.
-    const sharedPlan = await t.mutation(
-      internal.sessions.internalPlanAndCreateSession,
-      {
-        source: "sdk",
-        apiKeyId: apiKeys[0],
-        providerId: "daytona",
-        ttlSeconds: 300,
-        isByok: false,
-        demoOnly: false,
-      },
     );
-    expect(sharedPlan.status).toBe("queued");
+    expect(globalError.code).toBe("rate_limited");
+    expect(globalError.message).toBe(
+      "Global BYOK session per-minute rate limit reached. Try again shortly.",
+    );
+    expect(globalError.retryAfterMs).toBeGreaterThan(0);
 
+    // The full shared per-minute Session quota on key 0 still succeeds, so
+    // BYOK consumption never leaked into the shared Session buckets.
+    for (let i = 0; i < REAL_SESSIONS_PER_SCOPE_PER_MINUTE; i++) {
+      const sharedPlan = await t.mutation(
+        internal.sessions.internalPlanAndCreateSession,
+        {
+          source: "sdk",
+          apiKeyId: apiKeys[0],
+          providerId: "daytona",
+          ttlSeconds: 300,
+          isByok: false,
+          demoOnly: false,
+        },
+      );
+      expect(sharedPlan.status).toBe("queued");
+    }
+
+    // The shared Session budget is untouched.
     const sessionBudget = await t.query(api.guardrails.getSessionBudgetStatus, {
       dayKey,
     });
     expect(sessionBudget.spentUsd).toBe(0);
     expect(sessionBudget.tripped).toBe(false);
+  });
+
+  it("keys website BYOK Run rate limits per workspace owner", async () => {
+    onTestFinished(pinRateLimiterShards());
+    setProviderRegistryForTests(
+      createRegistryWithMockDaytona({ daytonaConfigured: true }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+
+    const ownerASecret = "byok-owner-a-run-rate-secret";
+    const ownerBSecret = "byok-owner-b-run-rate-secret";
+
+    // Owner A exhausts their per-owner website BYOK Run bucket. The website
+    // flow plans through internalCreateByokRun, whose scope key is the
+    // workspace owner, so api.byok.executeRunWithByok shares this bucket.
+    for (let i = 0; i < BYOK_RUNS_PER_KEY_PER_MINUTE; i++) {
+      await t.mutation(internal.runs.internalCreateByokRun, {
+        command: `echo owner-a-${i}`,
+        runtime: "bash",
+        byokProviders: ["daytona"],
+        ownerSecret: ownerASecret,
+      });
+    }
+
+    // Owner A's next website BYOK Run is rate_limited with the per-owner
+    // bucket's message and a positive retryAfterMs.
+    const ownerAError = await captureRateLimitError(
+      t.action(api.byok.executeRunWithByok, {
+        command: "echo owner-a-over",
+        runtime: "bash",
+        ownerSecret: ownerASecret,
+        credentials: { daytonaApiKey: "dt_owner_a_key" },
+      }),
+    );
+    expect(ownerAError.code).toBe("rate_limited");
+    expect(ownerAError.message).toBe(
+      "BYOK run per-minute rate limit reached. Try again shortly.",
+    );
+    expect(ownerAError.retryAfterMs).toBeGreaterThan(0);
+
+    // Owner B's website BYOK Run immediately succeeds on an independent bucket.
+    const ownerBRunId = await t.action(api.byok.executeRunWithByok, {
+      command: "echo owner-b-ok",
+      runtime: "bash",
+      ownerSecret: ownerBSecret,
+      credentials: { daytonaApiKey: "dt_owner_b_key" },
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const ownerBDetail = await t.query(api.runs.getRunDetail, {
+      runId: ownerBRunId,
+      ownerSecret: ownerBSecret,
+    });
+    expect(ownerBDetail?.run.status).toBe("succeeded");
+    expect(ownerBDetail?.attempts).toMatchObject([
+      { providerId: "daytona", status: "succeeded" },
+    ]);
   });
 });

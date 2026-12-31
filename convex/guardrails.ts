@@ -48,6 +48,8 @@ export const BYOK_RUNS_PER_KEY_PER_MINUTE = 30;
 export const BYOK_RUNS_GLOBAL_PER_MINUTE = 180;
 export const BYOK_SESSIONS_PER_KEY_PER_MINUTE = 20;
 export const BYOK_SESSIONS_GLOBAL_PER_MINUTE = 120;
+export const REAL_SESSIONS_PER_SCOPE_PER_MINUTE = 3;
+export const GLOBAL_REAL_SESSIONS_PER_MINUTE = 6;
 export const DEMO_SESSIONS_PER_VISITOR_PER_MINUTE = 2;
 export const DEMO_SESSIONS_PER_VISITOR_PER_DAY = 3;
 export const GLOBAL_DEMO_SESSIONS_PER_DAY = 100;
@@ -312,15 +314,15 @@ export const rateLimiter = new RateLimiter(components.rateLimiter, {
   },
   realSessionsPerMinute: {
     kind: "token bucket",
-    rate: 3,
+    rate: REAL_SESSIONS_PER_SCOPE_PER_MINUTE,
     period: MINUTE,
-    capacity: 3,
+    capacity: REAL_SESSIONS_PER_SCOPE_PER_MINUTE,
   },
   globalRealSessionsPerMinute: {
     kind: "token bucket",
-    rate: 6,
+    rate: GLOBAL_REAL_SESSIONS_PER_MINUTE,
     period: MINUTE,
-    capacity: 6,
+    capacity: GLOBAL_REAL_SESSIONS_PER_MINUTE,
   },
   globalRealSessionsPerDay: {
     kind: "fixed window",
