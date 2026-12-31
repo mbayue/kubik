@@ -12,7 +12,7 @@ Hosted Kubik offers Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbo
 
 | Provider ID | SDK or API | Sandbox Sizes | Default rate & billing model | Capabilities |
 | --- | --- | --- | --- | --- |
-| daytona | @daytonaio/sdk | small to large | $0.0666/hr (allocated) | ports, pause, background |
+| daytona | REST (app.daytona.io + toolbox proxy) | small to large | $0.0666/hr (allocated) | ports, pause, background |
 | blaxel | Blaxel REST API (fetch) | small to medium | $0.0830/hr (allocated) | ports, background |
 | instabox | InstaBox REST API (fetch) | small to large | $0.0340/hr (allocated) | ports, pause, background, gpu |
 | boxd | @boxd-sh/sdk | small to xlarge | $0.2060/hr (active-cpu) | ports, pause, background |
@@ -88,8 +88,8 @@ Pass stateless BYOK headers on HTTP API Runs, Sessions and Plans directly or via
 
 ## Non-root sandbox & adapter notes
 
-- **Daytona:** Explicitly passes apiUrl and otelEnabled: false; pre-creates parent directories on uploadFile and checks remote byte counts before download.
-- **Blaxel:** Resets SDK credential state on dispose and wraps credential mutations inside try/finally.
+- **Daytona:** Pure REST on fetch through the pinned control plane and validated toolbox proxy; pre-creates parent directories on uploadFile and checks remote byte counts before download.
+- **Blaxel:** Pure REST on fetch with per-request Authorization, X-Blaxel-Workspace and Blaxel-Version headers, so shared and BYOK credentials never meet in global state.
 - **InstaBox:** Runs machines as uid=1000(user) with home /data/home and world-writable /tmp. Prefer /tmp/... over /workspace/... for portable scripts.
 - **Boxd:** Uses machines.fs binary transfers and POSIX-safe base64 shell piping for archive packing, checking remote file sizes prior to transfer.
 - **Luxor:** Uses @luxorai/sandbox with an explicit key and baseUrl, sizes from small to xlarge, user tenki for /tmp file access, and session.close() on every end path. Sessions enable inbound traffic for public Preview URLs. Runs keep inbound disabled. Existing Sessions with inbound disabled return 422 preview_unsupported. Shared key LUXOR_API_KEY; per-request key X-Kubik-Luxor-Key.

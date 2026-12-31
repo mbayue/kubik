@@ -16,7 +16,7 @@ Guide 06 (Core platform). Canonical page: https://kubik.my.id/docs/sdk
 
 | Provider | Deployment env vars | BYOK headers | Standalone package and runtime |
 | --- | --- | --- | --- |
-| Daytona | DAYTONA_API_KEY | X-Kubik-Daytona-Key | @daytonaio/sdk |
+| Daytona | DAYTONA_API_KEY | X-Kubik-Daytona-Key | No package. The adapter uses fetch on Node 20+, Bun or Convex. |
 | Blaxel | BL_API_KEY + BL_WORKSPACE | Use together: X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace | No package. The adapter uses fetch on Node 20+, Bun or Convex. |
 | InstaBox | INSTABOX_API_KEY | X-Kubik-Instabox-Key | No package. The adapter uses fetch on Node 20+, Bun or Convex. |
 | Boxd | BOXD_API_KEY, BOXD_REGION (optional) | X-Kubik-Boxd-Key, X-Kubik-Boxd-Region (optional) | @boxd-sh/sdk |
@@ -276,8 +276,8 @@ KUBIK_API_KEY=kbk_... npx -y @kubik-dev/cli run --json --size large -- \
 # Read-only placement check (exits 0 when plan.ok, 1 otherwise)
 KUBIK_API_KEY=kbk_... npx -y @kubik-dev/cli plan race --providers daytona,luxor 'bun test'
 
-# Standalone mode with direct Provider SDKs, no Kubik control plane
-DAYTONA_API_KEY=dtn_... npx -y -p @kubik-dev/cli -p @daytonaio/sdk kubik providers
+# Standalone mode with no Kubik control plane (Daytona is pure REST)
+DAYTONA_API_KEY=dtn_... npx -y -p @kubik-dev/cli kubik providers
 ```
 
 **Error envelope on stderr (exit 1)**

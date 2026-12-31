@@ -49,7 +49,7 @@ flowchart LR
   SDK["@kubik-dev/sdk & HTTP Clients"] -->|"HTTPS Bearer kbk_ (/v1/*)"| CX
   BYOK["Stateless BYOK (sessionStorage / X-Kubik-*)"] -.->|"In-memory Node action args"| CX
   CX -->|"Node actions"| AD["SandboxProviderAdapter Seam"]
-  AD --> DY["Daytona (@daytonaio/sdk)"]
+  AD --> DY["Daytona (REST, plain fetch)"]
   AD --> BL["Blaxel (Blaxel REST API, plain fetch)"]
   AD --> IB["InstaBox (InstaBox REST API, plain fetch)"]
   AD --> BX["Boxd (@boxd-sh/sdk)"]
@@ -80,7 +80,7 @@ Hosted Kubik uses the cloud Providers below. Standalone clients and self-hosted 
 
 | Provider ID    | SDK or API                       | Sandbox Sizes       | Default rate & billing model | Capabilities                          | Adapter                                               |
 | -------------- | -------------------------------- | ------------------- | ---------------------------- | ------------------------------------- | ----------------------------------------------------- |
-| `daytona`      | `@daytonaio/sdk`                 | `small` to `large`  | `$0.0666/hr` (allocated)     | `ports`, `pause`, `background`        | [`daytona.ts`](convex/providers/daytona.ts)           |
+| `daytona`      | Daytona REST (`fetch`)           | `small` to `large`  | `$0.0666/hr` (allocated)     | `ports`, `pause`, `background`        | [`daytona.ts`](convex/providers/daytona.ts)           |
 | `blaxel`       | Blaxel REST API (`fetch`)        | `small` to `medium` | `$0.0830/hr` (allocated)     | `ports`, `background`                 | [`blaxel.ts`](convex/providers/blaxel.ts)             |
 | `instabox`     | InstaBox REST API (`fetch`)      | `small` to `large`  | `$0.0340/hr` (allocated)     | `ports`, `pause`, `background`, `gpu` | [`instabox.ts`](convex/providers/instabox.ts)         |
 | `boxd`         | `@boxd-sh/sdk`                   | `small` to `xlarge` | `$0.2060/hr` (active-cpu)    | `ports`, `pause`, `background`        | [`boxd.ts`](convex/providers/boxd.ts)                 |
@@ -185,7 +185,7 @@ bun --env-file=.env.convex run scripts/smoke-sessions.ts
 
 ## HTTP API & `@kubik-dev/sdk`
 
-All 23 `/v1/*` routes on `https://api.kubik.my.id` (backed by the stateless `kubik-api-proxy` Cloudflare Worker in front of your Convex HTTP Actions origin) authenticate via SHA-256-hashed `Authorization: Bearer kbk_...` keys and enforce `doc.apiKeyId === auth.apiKeyId` (`403 forbidden` on cross-key reads/writes), with `/health` returning service status metadata. `@kubik-dev/sdk` works either **Standalone** (`@kubik-dev/sdk/standalone`, or omit `baseUrl`/`apiKey` to route directly against installed Provider SDKs) or **Remote** (`baseUrl` + `apiKey`, with tree-shakable `@kubik-dev/sdk/remote`), requiring `https:` outside loopback hosts (`localhost`, `127.0.0.1`, `::1`) and sending `redirect: "error"` on every request.
+All 23 `/v1/*` routes on `https://api.kubik.my.id` (backed by the stateless `kubik-api-proxy` Cloudflare Worker in front of your Convex HTTP Actions origin) authenticate via SHA-256-hashed `Authorization: Bearer kbk_...` keys and enforce `doc.apiKeyId === auth.apiKeyId` (`403 forbidden` on cross-key reads/writes), with `/health` returning service status metadata. `@kubik-dev/sdk` works either **Standalone** (`@kubik-dev/sdk/standalone`, or omit `baseUrl`/`apiKey` to route directly against your Provider credentials) or **Remote** (`baseUrl` + `apiKey`, with tree-shakable `@kubik-dev/sdk/remote`), requiring `https:` outside loopback hosts (`localhost`, `127.0.0.1`, `::1`) and sending `redirect: "error"` on every request.
 
 - **Runs, Races & Routing (8 routes):** `GET /v1/providers`, `POST /v1/route-preview`, `POST /v1/plan` (answers whether a Run, Race or Session can be placed, with a per-Provider `walk`, without creating anything; always `200` unless the input is malformed), `POST /v1/runs` (`runs` scope; polls up to 45s on `wait: true` and returns HTTP `202` with `{ runId, status }` if still running), `GET /v1/runs/:id`, `POST /v1/runs/:id/kill`, `POST /v1/races` (`runs` scope), `GET /v1/races/:id`. Runs, Races, Sessions and Route Preview accept an optional `size`, and responses include `size` and `resources`. Runs, Races, Sessions and Plan also accept `require`, an array of capabilities (`ports`, `pause`, `background`, `gpu`, `fault-injection`, `custom-image`) every routed Provider must offer; if none qualify the request returns `422 capabilities_unsupported`. In the SDK, `kubik.plan()` returns the typed Plan.
 - **Agent-readable docs:** `https://kubik.my.id/llms.txt` (index), `/llms-full.txt` (all guides), `/docs/<slug>.md` (one guide as Markdown) and `/openapi.json` (OpenAPI 3.1 for every `/v1/*` route). Regenerate them with `bun run docs:generate` after editing `src/lib/docs/`.
@@ -260,8 +260,8 @@ Connect remotely to hosted **`https://mcp.kubik.my.id`** (`Authorization: Bearer
 # Hosted Kubik stdio (default https://api.kubik.my.id) or Self-Hosted (add KUBIK_BASE_URL=...)
 KUBIK_API_KEY=kbk_... npx -y @kubik-dev/mcp
 
-# Standalone (direct Provider SDKs alongside @kubik-dev/mcp, no Kubik control plane)
-DAYTONA_API_KEY=dtn_... INSTABOX_API_KEY=ibk_... npx -y -p @kubik-dev/mcp -p @daytonaio/sdk kubik-mcp-server
+# Standalone (direct Provider credentials alongside @kubik-dev/mcp, no Kubik control plane)
+DAYTONA_API_KEY=dtn_... INSTABOX_API_KEY=ibk_... npx -y -p @kubik-dev/mcp kubik-mcp-server
 ```
 
 See [`packages/mcp/README.md`](packages/mcp/README.md) for client configs, multi-tenant HTTP auth, 20 tool specs, Resources, Prompts, and security boundaries.
@@ -277,8 +277,8 @@ KUBIK_API_KEY=kbk_... npx -y @kubik-dev/cli status --check --json
 # Ephemeral Run with JSONL streaming (started, log, summary)
 KUBIK_API_KEY=kbk_... npx -y @kubik-dev/cli run --json --size large -- python3 -c 'print(2 ** 64)'
 
-# Standalone (direct Provider SDKs alongside the CLI, no Kubik control plane)
-DAYTONA_API_KEY=dtn_... npx -y -p @kubik-dev/cli -p @daytonaio/sdk kubik providers
+# Standalone (direct Provider credentials alongside the CLI, no Kubik control plane)
+DAYTONA_API_KEY=dtn_... npx -y -p @kubik-dev/cli kubik providers
 ```
 
 See [`packages/cli/README.md`](packages/cli/README.md) for all commands (`status`, `providers`, `plan`, `run`, `race`, `session`), the `--json`/JSONL contract, exit codes, and the closed error codes.

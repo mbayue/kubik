@@ -162,7 +162,11 @@ async function buildDaytonaCase(): Promise<RealAdapterCase> {
     get: async () => sandbox,
     list: async function* () {},
   };
-  const adapter = createDaytonaAdapter(async () => client, {});
+  const adapter = createDaytonaAdapter(
+    undefined,
+    {},
+    { clientFactory: async () => client },
+  );
   const handle = await connectHandle(adapter, sandbox.id, {
     daytonaApiKey: "dt_contract_test",
   });
@@ -1101,11 +1105,17 @@ describe("remote file regular-file size probe guard", () => {
         },
         delete: async () => {},
       };
-      const daytonaAdapter = createDaytonaAdapter(async () => ({
-        create: async () => daytonaSandbox,
-        get: async () => daytonaSandbox,
-        list: async function* () {},
-      }));
+      const daytonaAdapter = createDaytonaAdapter(
+        undefined,
+        {},
+        {
+          clientFactory: async () => ({
+            create: async () => daytonaSandbox,
+            get: async () => daytonaSandbox,
+            list: async function* () {},
+          }),
+        },
+      );
       const daytonaHandle = await daytonaAdapter.connectSessionSandbox!(
         "dt-probe-fail",
         { daytonaApiKey: "dtn_test" },
@@ -1406,11 +1416,17 @@ describe("bounded detached log slicing (Daytona & Blaxel)", () => {
       fs: { downloadFile: async () => new Uint8Array() },
       delete: async () => {},
     };
-    const daytonaAdapter = createDaytonaAdapter(async () => ({
-      create: async () => daytonaSandbox,
-      get: async () => daytonaSandbox,
-      list: async function* () {},
-    }));
+    const daytonaAdapter = createDaytonaAdapter(
+      undefined,
+      {},
+      {
+        clientFactory: async () => ({
+          create: async () => daytonaSandbox,
+          get: async () => daytonaSandbox,
+          list: async function* () {},
+        }),
+      },
+    );
     const dtHandle = await daytonaAdapter.connectSessionSandbox!("dt-dd-1", {
       daytonaApiKey: "dtn_test",
     });
@@ -1489,11 +1505,17 @@ describe("bounded detached log slicing (Daytona & Blaxel)", () => {
       fs: { downloadFile: async () => new Uint8Array() },
       delete: async () => {},
     };
-    const dtAdapter = createDaytonaAdapter(async () => ({
-      create: async () => dtSandbox,
-      get: async () => dtSandbox,
-      list: async function* () {},
-    }));
+    const dtAdapter = createDaytonaAdapter(
+      undefined,
+      {},
+      {
+        clientFactory: async () => ({
+          create: async () => dtSandbox,
+          get: async () => dtSandbox,
+          list: async function* () {},
+        }),
+      },
+    );
     const dtHandle = await dtAdapter.connectSessionSandbox!("dt-seq-1", {
       daytonaApiKey: "dtn_test",
     });

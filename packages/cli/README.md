@@ -2,13 +2,13 @@
 
 Machine-first CLI for [Kubik](https://kubik.my.id): multi-**Provider** cloud sandbox routing, parallel **Races**, ephemeral **Runs**, and 1h+ stateful **Sessions** across Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbox, Fly.io Sprites, Archil, boat.dev, and Smol Machines. Built for coding agents, CI scripts, and humans who pipe stdout: deterministic JSON on stdout, redacted error output on stderr, and meaningful exit codes.
 
-Zero framework on Node 20+ (`node:util` `parseArgs`), `@kubik-dev/sdk` as the only runtime dependency, and the same optional peer Provider SDKs as the SDK for Standalone mode. The optional peer `modal@^0.12.1` requires Node 22+ (or Bun), and `@vercel/sandbox@^5.4.1` requires Node 22.19+ (does not load under Bun's `undici` shim) when you enable those Providers. The optional peer `disk@^1.22.0` is Archil's SDK and requires Node 22.19+; `disk` is a generic npm name that Archil owns, so pin the version. Fly.io Sprites, boat.dev, and Smol Machines use REST adapters built on `fetch`.
+Zero framework on Node 20+ (`node:util` `parseArgs`), `@kubik-dev/sdk` as the only runtime dependency, and the same optional peer Provider SDKs as the SDK for Standalone mode. The optional peer `modal@^0.12.1` requires Node 22+ (or Bun), and `@vercel/sandbox@^5.4.1` requires Node 22.19+ (does not load under Bun's `undici` shim) when you enable those Providers. The optional peer `disk@^1.22.0` is Archil's SDK and requires Node 22.19+; `disk` is a generic npm name that Archil owns, so pin the version. Daytona, Blaxel, InstaBox, Fly.io Sprites, boat.dev, and Smol Machines use REST adapters built on `fetch`.
 
 ## Execution modes
 
 - **Hosted Kubik** (`https://api.kubik.my.id` via `KUBIK_API_KEY`)
 - **Self-Hosted Kubik** (any `https://` deployment or loopback `http://` origin via `KUBIK_BASE_URL`)
-- **Standalone Mode** (no Kubik control plane required; uses cloud Provider SDKs or opt-in Docker Engine)
+- **Standalone Mode** (no Kubik control plane required; uses the Providers' REST APIs and optional cloud SDKs, or opt-in Docker Engine)
 
 ---
 
@@ -22,9 +22,9 @@ KUBIK_API_KEY=kbk_... npx -y @kubik-dev/cli status
 npm i -g @kubik-dev/cli
 kubik status
 
-# Standalone Mode with direct Provider SDKs alongside the CLI
+# Standalone Mode with the CLI (Daytona and InstaBox are pure REST)
 DAYTONA_API_KEY=dtn_... INSTABOX_API_KEY=ibk_... \
-  npx -y -p @kubik-dev/cli -p @daytonaio/sdk \
+  npx -y -p @kubik-dev/cli \
   kubik run --size small -- python3 -c 'print(2 ** 64)'
 ```
 

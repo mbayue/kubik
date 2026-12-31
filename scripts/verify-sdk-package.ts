@@ -15,7 +15,6 @@ const SDK_DIR = path.join(REPO_ROOT, "packages/sdk");
 const SDK_DIST = path.join(SDK_DIR, "dist");
 const TSC_BIN = path.join(REPO_ROOT, "node_modules/typescript/lib/tsc.js");
 const OPTIONAL_PEERS = [
-  "@daytonaio/sdk",
   "@boxd-sh/sdk",
   "@luxorai/sandbox",
   "modal",
@@ -179,6 +178,13 @@ assert.equal(typeof shellQuote, "function");
 assert.equal(typeof decodeUtf8BoundarySafe, "function");
 assert.equal(typeof raceCreateWithDeadline, "function");
 assert.equal(DAYTONA_DESCRIPTOR.id, "daytona");
+// Daytona is pure REST: with zero optional peers installed it still
+// resolves credentials and would send plain fetch requests.
+assert.equal(createDaytonaAdapter(undefined, {}).configured(), false);
+assert.equal(
+  createDaytonaAdapter(undefined, { DAYTONA_API_KEY: "dt_cleanroom" }).configured(),
+  true,
+);
 assert.equal(BLAXEL_DESCRIPTOR.id, "blaxel");
 assert.equal(BLAXEL_DESCRIPTOR.imageKind, "provider-template");
 // Blaxel needs no optional package either: its REST adapter runs on fetch.

@@ -87,7 +87,7 @@ Set shared Provider keys in the Convex deployment environment.
 
 | Provider | Deployment env vars | BYOK headers | Standalone package and runtime |
 | --- | --- | --- | --- |
-| Daytona | DAYTONA_API_KEY | X-Kubik-Daytona-Key | @daytonaio/sdk |
+| Daytona | DAYTONA_API_KEY | X-Kubik-Daytona-Key | No package. The adapter uses fetch on Node 20+, Bun or Convex. |
 | Blaxel | BL_API_KEY + BL_WORKSPACE | Use together: X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace | No package. The adapter uses fetch on Node 20+, Bun or Convex. |
 | InstaBox | INSTABOX_API_KEY | X-Kubik-Instabox-Key | No package. The adapter uses fetch on Node 20+, Bun or Convex. |
 | Boxd | BOXD_API_KEY, BOXD_REGION (optional) | X-Kubik-Boxd-Key, X-Kubik-Boxd-Region (optional) | @boxd-sh/sdk |

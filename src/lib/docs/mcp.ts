@@ -143,8 +143,6 @@ curl -sS -X POST https://mcp.kubik.my.id \\
         "-y",
         "-p",
         "@kubik-dev/mcp",
-        "-p",
-        "@daytonaio/sdk",
         "kubik-mcp-server"
       ],
       "env": {
@@ -220,7 +218,7 @@ ALLOWED_HOSTS=mcp.company.internal \\
 KUBIK_MODE=standalone \\
 MCP_AUTH_TOKEN=replace_with_long_random_secret \\
 DAYTONA_API_KEY=dtn_... \\
-npx -y -p @kubik-dev/mcp -p @daytonaio/sdk kubik-mcp-server`,
+npx -y -p @kubik-dev/mcp kubik-mcp-server`,
               },
               {
                 label: "Cloudflare Worker",

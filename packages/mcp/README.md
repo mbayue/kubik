@@ -7,7 +7,7 @@ Official Model Context Protocol (MCP) server for [Kubik](https://kubik.my.id): m
 - **Hosted Kubik MCP** (`https://mcp.kubik.my.id`, Streamable HTTP over Bearer `KUBIK_API_KEY`)
 - **Hosted Kubik (`stdio`)** (`https://api.kubik.my.id`)
 - **Self-Hosted Kubik** (any `https://` deployment or loopback `http://` server via `KUBIK_BASE_URL`)
-- **Standalone Mode** (no Kubik control plane required; uses cloud Provider SDKs or opt-in Docker Engine)
+- **Standalone Mode** (no Kubik control plane required; uses the Providers' REST APIs and optional cloud SDKs, or opt-in Docker Engine)
 
 ---
 
@@ -43,11 +43,11 @@ KUBIK_API_KEY=kbk_... npx -y @kubik-dev/mcp
 # Self-Hosted Kubik instance
 KUBIK_BASE_URL=https://sandbox.example.com KUBIK_API_KEY=kbk_... npx -y @kubik-dev/mcp
 
-# Standalone (provisions selected Provider SDKs alongside @kubik-dev/mcp)
-DAYTONA_API_KEY=dtn_... INSTABOX_API_KEY=ibk_... npx -y -p @kubik-dev/mcp -p @daytonaio/sdk kubik-mcp-server
+# Standalone (direct Provider credentials alongside @kubik-dev/mcp)
+DAYTONA_API_KEY=dtn_... INSTABOX_API_KEY=ibk_... npx -y -p @kubik-dev/mcp kubik-mcp-server
 ```
 
-Standalone mode loads the optional Provider SDK you enable, including `@luxorai/sandbox` for Luxor, the optional peer `modal@^0.12.1` for Modal (both require Node 22+ or Bun), and the optional peer `@vercel/sandbox@^5.4.1` for Vercel Sandbox (requires Node 22.19+; does not load under Bun's `undici` shim). Archil loads the optional peer `disk@^1.22.0` (requires Node 22.19+). `disk` is a generic npm name that is owned by Archil and publishes its SDK, so pin the version. Fly.io Sprites, boat.dev, Smol Machines, and InstaBox use REST adapters built on `fetch`. Set `DAYTONA_API_KEY`, `BL_API_KEY` + `BL_WORKSPACE`, `INSTABOX_API_KEY`, `BOXD_API_KEY`, `LUXOR_API_KEY`, `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET` (with optional `MODAL_ENVIRONMENT`), `VERCEL_TOKEN` + `VERCEL_TEAM_ID` + `VERCEL_PROJECT_ID` (all three required together), `SPRITES_TOKEN`, `ARCHIL_API_KEY` + `ARCHIL_REGION` (both required together, because an Archil key is bound to the region it was created in), `BOAT_API_KEY`, or `SMOL_CLOUD_TOKEN`.
+Standalone mode loads the optional Provider SDK you enable, including `@luxorai/sandbox` for Luxor, the optional peer `modal@^0.12.1` for Modal (both require Node 22+ or Bun), and the optional peer `@vercel/sandbox@^5.4.1` for Vercel Sandbox (requires Node 22.19+; does not load under Bun's `undici` shim). Archil loads the optional peer `disk@^1.22.0` (requires Node 22.19+). `disk` is a generic npm name that is owned by Archil and publishes its SDK, so pin the version. Daytona, Blaxel, InstaBox, Fly.io Sprites, boat.dev, and Smol Machines use REST adapters built on `fetch`. Set `DAYTONA_API_KEY`, `BL_API_KEY` + `BL_WORKSPACE`, `INSTABOX_API_KEY`, `BOXD_API_KEY`, `LUXOR_API_KEY`, `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET` (with optional `MODAL_ENVIRONMENT`), `VERCEL_TOKEN` + `VERCEL_TEAM_ID` + `VERCEL_PROJECT_ID` (all three required together), `SPRITES_TOKEN`, `ARCHIL_API_KEY` + `ARCHIL_REGION` (both required together, because an Archil key is bound to the region it was created in), `BOAT_API_KEY`, or `SMOL_CLOUD_TOKEN`.
 
 > A Luxor workspace that has never purchased credits can only reach common developer services, so commands that download from other hosts fail there.
 
@@ -107,14 +107,7 @@ Hosted MCP does not offer Docker. Only a trusted operator can set the daemon end
   "mcpServers": {
     "kubik": {
       "command": "npx",
-      "args": [
-        "-y",
-        "-p",
-        "@kubik-dev/mcp",
-        "-p",
-        "@daytonaio/sdk",
-        "kubik-mcp-server"
-      ],
+      "args": ["-y", "-p", "@kubik-dev/mcp", "kubik-mcp-server"],
       "env": {
         "KUBIK_MODE": "standalone",
         "KUBIK_ROUTING_POLICY": "cheapest",
@@ -151,7 +144,7 @@ ALLOWED_HOSTS=mcp.internal.example \
 KUBIK_MODE=standalone \
 MCP_AUTH_TOKEN=replace_with_long_random_secret \
 DAYTONA_API_KEY=dtn_... \
-npx -y -p @kubik-dev/mcp -p @daytonaio/sdk kubik-mcp-server
+npx -y -p @kubik-dev/mcp kubik-mcp-server
 ```
 
 > **Fail-closed defaults:** Non-loopback HTTP binds require `ALLOWED_HOSTS` (Origin validation defaults to `ALLOWED_HOSTS` or explicit `ALLOWED_ORIGINS`). Standalone mode exposed beyond loopback also requires `MCP_AUTH_TOKEN`. On loopback (`127.0.0.1` / `localhost` / `::1`), `createMcpExpressApp` enforces Host and Origin checks automatically.

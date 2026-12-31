@@ -32,7 +32,7 @@ export function getProvidersDocPage(): DocPage {
             rows: [
               [
                 "daytona",
-                "@daytonaio/sdk",
+                "REST (app.daytona.io + toolbox proxy)",
                 "small to large",
                 "$0.0666/hr (allocated)",
                 "ports, pause, background",
@@ -306,11 +306,11 @@ export function getProvidersDocPage(): DocPage {
             items: [
               {
                 label: "Daytona",
-                text: "Explicitly passes apiUrl and otelEnabled: false; pre-creates parent directories on uploadFile and checks remote byte counts before download.",
+                text: "Pure REST on fetch through the pinned control plane and validated toolbox proxy; pre-creates parent directories on uploadFile and checks remote byte counts before download.",
               },
               {
                 label: "Blaxel",
-                text: "Resets SDK credential state on dispose and wraps credential mutations inside try/finally.",
+                text: "Pure REST on fetch with per-request Authorization, X-Blaxel-Workspace and Blaxel-Version headers, so shared and BYOK credentials never meet in global state.",
               },
               {
                 label: "InstaBox",

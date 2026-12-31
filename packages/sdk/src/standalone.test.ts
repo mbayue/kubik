@@ -5071,7 +5071,9 @@ describe("standalone pending-cleanup tracking", () => {
         }),
       }),
     };
-    const adapter = createDaytonaAdapter(async () => daytonaClient, env);
+    const adapter = createDaytonaAdapter(undefined, env, {
+      clientFactory: async () => daytonaClient,
+    });
     return createStandaloneClient({
       adapters: { daytona: adapter },
       env,

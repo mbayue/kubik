@@ -30,6 +30,7 @@ import { assertSafeSandboxPath, shellQuote } from "./archive.js";
 import {
   buildBoundedLogSlicePollCommand,
   buildDetachedLogCleanupCommand,
+  buildProcessGroupKillCommand,
   detachedLogDirForToken,
   downloadGuestArchive,
   guestPgidFile,
@@ -40,17 +41,21 @@ import {
   wrapWithProcessGroup,
 } from "./guestExec.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
+import { getDefaultProcessEnv, type ProviderEnv } from "./env.js";
 import {
-  getDefaultProcessEnv,
-  importOptionalPackage,
-  type ProviderEnv,
-} from "./env.js";
+  createDaytonaRestClient,
+  type DaytonaFetch,
+  type DaytonaSessionLogsFollow,
+} from "./daytonaRest.js";
+import { composeAbortSignal } from "./restClient.js";
 import {
   observeCleanupReport,
   reconcileFailedCreate,
   type LateCreate,
 } from "./failedCreateReconciliation.js";
 import { decodeUtf8BoundarySafe } from "./utf8.js";
+
+export type { DaytonaFetch, DaytonaSessionLogsFollow };
 
 export const DAYTONA_DESCRIPTOR: ProviderDescriptor = PROVIDER_CATALOG.find(
   (p) => p.id === "daytona",
@@ -62,6 +67,7 @@ export interface DaytonaProcessLike {
     cwd?: string,
     env?: Record<string, string>,
     timeout?: number,
+    opts?: { signal?: AbortSignal },
   ): Promise<{
     exitCode: number;
     result: string;
@@ -83,6 +89,7 @@ export interface DaytonaProcessLike {
     commandId: string,
     onStdout?: (chunk: string) => void,
     onStderr?: (chunk: string) => void,
+    follow?: DaytonaSessionLogsFollow,
   ): Promise<void | {
     output?: string;
     stdout?: string;
@@ -108,6 +115,9 @@ export interface DaytonaFsLike {
 export interface DaytonaSandboxLike {
   id: string;
   labels?: Record<string, string>;
+  /** Allocation the API reported for the sandbox, in vCPU and GiB. */
+  cpu?: number;
+  memory?: number;
   process: DaytonaProcessLike;
   fs: DaytonaFsLike;
   setTtl?(ttlMinutes: number): Promise<void>;
@@ -124,6 +134,7 @@ export interface DaytonaSandboxLike {
 export interface DaytonaClientLike {
   create(
     params?: {
+      name?: string;
       labels?: Record<string, string>;
       snapshot?: string;
       image?: string;
@@ -143,7 +154,7 @@ export interface DaytonaClientLike {
 
 export type DaytonaClientFactory = (
   apiKey: string,
-  opts?: { isByok?: boolean },
+  opts?: { fetcher?: DaytonaFetch },
 ) => Promise<DaytonaClientLike>;
 
 const DAYTONA_SIZE_SNAPSHOTS = [
@@ -170,18 +181,6 @@ function resolveDaytonaSizeSnapshot(
   }
   return snapshot.name;
 }
-
-interface DaytonaModuleLike {
-  Daytona: new (opts: {
-    apiKey: string;
-    apiUrl?: string;
-    otelEnabled?: boolean;
-  }) => DaytonaClientLike;
-}
-
-type NodeBufferLike = {
-  from(input: Uint8Array): Uint8Array;
-};
 
 function extractHttpStatus(err: unknown): number | undefined {
   if (!err || typeof err !== "object") return undefined;
@@ -253,34 +252,28 @@ export function classifyDaytonaError(err: unknown): ProviderAdapterError {
 function resolveDaytonaCredentials(
   creds: ProviderCredentials | undefined,
   env: ProviderEnv,
-): { apiKey: string; isByok: boolean } | undefined {
+): { apiKey: string } | undefined {
   const fromCreds = creds?.daytonaApiKey?.trim();
   if (fromCreds) {
-    const envKey = env.DAYTONA_API_KEY?.trim();
-    return { apiKey: fromCreds, isByok: fromCreds !== envKey };
+    return { apiKey: fromCreds };
   }
+  // A byok-only caller never falls back to the shared env key, so no request
+  // is ever sent with a key its caller did not supply.
   if (creds?.byokOnly) return undefined;
   const fromEnv = env.DAYTONA_API_KEY?.trim();
-  return fromEnv ? { apiKey: fromEnv, isByok: false } : undefined;
+  return fromEnv ? { apiKey: fromEnv } : undefined;
 }
 
+/**
+ * The default client is the pure REST transport: no optional peer, the
+ * control plane pinned to `https://app.daytona.io/api`, and the API key
+ * attached only to that origin and to a validated toolbox proxy URL.
+ */
 async function defaultDaytonaClientFactory(
   apiKey: string,
-  opts?: { isByok?: boolean },
+  opts?: { fetcher?: DaytonaFetch },
 ): Promise<DaytonaClientLike> {
-  const { Daytona } = await importOptionalPackage<DaytonaModuleLike>(
-    "@daytonaio/sdk",
-    "daytona",
-    "Daytona",
-  );
-  if (opts?.isByok) {
-    return new Daytona({
-      apiKey,
-      apiUrl: "https://app.daytona.io/api",
-      otelEnabled: false,
-    });
-  }
-  return new Daytona({ apiKey });
+  return createDaytonaRestClient(apiKey, { fetcher: opts?.fetcher });
 }
 
 const daytonaTextEncoder = new TextEncoder();
@@ -297,14 +290,6 @@ function toRawBytes(data: Uint8Array | ArrayBuffer | string): Uint8Array {
   if (typeof data === "string") return daytonaTextEncoder.encode(data);
   if (data instanceof ArrayBuffer) return new Uint8Array(data);
   return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-}
-
-function toUploadPayload(bytes: Uint8Array): Uint8Array {
-  const nodeBuffer = (globalThis as { Buffer?: NodeBufferLike }).Buffer;
-  if (nodeBuffer) {
-    return nodeBuffer.from(bytes);
-  }
-  return bytes;
 }
 
 function wrapCommandWithCwd(command: string, cwd?: string): string {
@@ -326,8 +311,8 @@ export { wrapWithProcessGroup };
 
 /**
  * Terminates the remote process group recorded in `pgidFile` with `TERM` and
- * then `KILL`, also reaping direct children with `pkill` when it exists, and
- * always removes the file. Bounded to 5 seconds and error-swallowed so a dead
+ * then `KILL`, through the dash-safe process-group targets, and always
+ * removes the file. Bounded to 5 seconds and error-swallowed so a dead
  * sandbox never masks the original timeout error.
  */
 async function killProcessGroup(
@@ -335,24 +320,10 @@ async function killProcessGroup(
   pgidFile: string,
   logDir?: string,
 ): Promise<void> {
-  const file = shellQuote(pgidFile);
   const cleanupLog = logDir
     ? `\n${buildDetachedLogCleanupCommand(logDir)}`
     : "";
-  const killScript = `pid=$(cat ${file} 2>/dev/null || true)
-case "$pid" in
-  ''|*[!0-9]*) ;;
-  *)
-    kill -TERM -- -"$pid" 2>/dev/null || true
-    pkill -TERM -P "$pid" 2>/dev/null || true
-    kill -TERM "$pid" 2>/dev/null || true
-    sleep 0.2
-    kill -KILL -- -"$pid" 2>/dev/null || true
-    pkill -KILL -P "$pid" 2>/dev/null || true
-    kill -KILL "$pid" 2>/dev/null || true
-    ;;
-esac
-rm -f ${file}${cleanupLog}`;
+  const killScript = `${buildProcessGroupKillCommand({ pidFile: pgidFile })}${cleanupLog}`;
   await sbx.process
     .executeCommand(killScript, undefined, undefined, 5)
     .catch(() => {});
@@ -667,7 +638,7 @@ function buildDaytonaSessionHandle(
           await sandbox.fs.createFolder(parentDir, "0755").catch(() => {});
         }
         if (typeof sandbox.fs.uploadFile === "function") {
-          await sandbox.fs.uploadFile(toUploadPayload(bytes), safePath);
+          await sandbox.fs.uploadFile(bytes, safePath);
           return;
         }
         throw new ProviderAdapterError(
@@ -727,8 +698,7 @@ function buildDaytonaSessionHandle(
         providerId: "daytona",
         dir,
         tarGzBytes,
-        writeBytes: (path, bytes) =>
-          sandbox.fs.uploadFile!(toUploadPayload(bytes), path),
+        writeBytes: (path, bytes) => sandbox.fs.uploadFile!(bytes, path),
         exec: execForeground,
         timeoutSeconds: 60,
       });
@@ -996,12 +966,24 @@ async function createDaytonaSandbox(
   }
 }
 
+/** A caller abort before or during a foreground exec: the exec ends at once. */
+function daytonaCommandAborted(): ProviderAdapterError {
+  return new ProviderAdapterError(
+    "daytona",
+    "infra",
+    "Daytona command aborted",
+    499,
+  );
+}
+
 async function execViaSession(
   sbx: DaytonaSandboxLike,
   command: string,
   opts: ExecOptions,
 ): Promise<ExecResult> {
   const startedAt = Date.now();
+  // A caller that already gave up never creates the remote session.
+  if (opts.signal?.aborted) throw daytonaCommandAborted();
   const sessionId = `kubik-${globalThis.crypto.randomUUID()}`;
   const pgidFile = guestPgidFile(sessionId);
   const proc = sbx.process;
@@ -1010,6 +992,16 @@ async function execViaSession(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let sessionCreated = false;
   let commandCompleted = false;
+  // The follow loop runs until this exec ends, not until its own soft
+  // deadline: the composed signal stops it the moment the command exits,
+  // the exec times out or the caller aborts, instead of letting it poll on
+  // as an untracked background loop.
+  const followAbort = new AbortController();
+  const follow = composeAbortSignal(
+    Number.POSITIVE_INFINITY,
+    opts.signal,
+    followAbort.signal,
+  );
 
   try {
     await proc.createSession!(sessionId);
@@ -1033,6 +1025,12 @@ async function execViaSession(
       (chunk) => {
         stderr += chunk;
         opts.onStderr?.(chunk);
+      },
+      {
+        // The soft deadline still bounds a loop nothing stops, but the
+        // composed signal is what normally ends it, the moment this exec does.
+        followTimeoutMs: Math.max(1, opts.timeoutSeconds) * 1000 + 5_000,
+        signal: follow.signal,
       },
     );
 
@@ -1063,11 +1061,19 @@ async function execViaSession(
       durationMs: Math.max(1, Date.now() - startedAt),
     };
   } catch (error) {
+    // A caller abort wins over whatever the interrupted follow loop or its
+    // in-flight status poll reported, with the same clean 499 the fallback
+    // path reports, so the raw reason a signal carries never reaches the
+    // classified message.
+    if (opts.signal?.aborted) throw daytonaCommandAborted();
     throw classifyDaytonaError(error);
   } finally {
     if (timer !== undefined) {
       clearTimeout(timer);
     }
+    // Whatever ended this exec, the follow loop is stopped at once.
+    followAbort.abort();
+    follow.dispose();
     // Any path that did not see the logs promise settle (local timeout, an SDK
     // 408 rejection, or a dropped connection) leaves the remote command tree
     // running, so the process group is killed before the session is deleted.
@@ -1085,15 +1091,32 @@ async function execViaCommandFallback(
 ): Promise<ExecResult> {
   const startedAt = Date.now();
   const errFile = `/tmp/kubik-stderr-${globalThis.crypto.randomUUID()}`;
-  const wrapped = `{\n(\n${command}\n)\n} 2>${errFile}`;
+  const pgidFile = guestPgidFile(`exec-${globalThis.crypto.randomUUID()}`);
+  // The command runs inside the same process-group wrapper the session path
+  // uses, so a timeout or abort can kill the whole remote tree, with its
+  // stderr parked in the temp file.
+  const wrapped = `{\n${wrapWithProcessGroup(command, pgidFile)}\n} 2>${errFile}`;
+  let sent = false;
+  let completed = false;
 
   try {
+    // A caller that already gave up never sends the command, so the finally
+    // block below has no remote state to clean up either.
+    if (opts.signal?.aborted) throw daytonaCommandAborted();
+    // From here the command is on the wire, so the finally block cleans up.
+    sent = true;
+    // The signal rides with the exec request, so a midflight abort ends the
+    // HTTP wait at once instead of leaving the client parked until the
+    // daemon's own timeout; the finally block then kills the remote process
+    // group before the temp stderr file is removed.
     const res = await sbx.process.executeCommand(
       wrapped,
       undefined,
       undefined,
       opts.timeoutSeconds,
+      opts.signal ? { signal: opts.signal } : undefined,
     );
+    completed = true;
     let stderr = "";
     try {
       const raw = await sbx.fs.downloadFile(errFile);
@@ -1117,6 +1140,9 @@ async function execViaCommandFallback(
       durationMs: Math.max(1, Date.now() - startedAt),
     };
   } catch (error) {
+    // A caller abort wins over whatever the interrupted request reported,
+    // the same 499 the session path reports.
+    if (opts.signal?.aborted) throw daytonaCommandAborted();
     const classified = classifyDaytonaError(error);
     if (classified.status === 408) {
       throw new ProviderAdapterError(
@@ -1128,22 +1154,45 @@ async function execViaCommandFallback(
     }
     throw classified;
   } finally {
-    await sbx.process
-      .executeCommand(`rm -f ${shellQuote(errFile)}`, undefined, undefined, 15)
-      .catch(() => {});
+    if (sent) {
+      // A timeout or abort leaves the remote command tree running, so the
+      // process group is killed before the temp stderr file is removed.
+      if (!completed) {
+        await killProcessGroup(sbx, pgidFile);
+      }
+      await sbx.process
+        .executeCommand(
+          `rm -f ${shellQuote(errFile)}`,
+          undefined,
+          undefined,
+          15,
+        )
+        .catch(() => {});
+    }
   }
 }
 
 export interface DaytonaAdapterOptions {
   /** Injectable delay hook for orphan-cleanup retries, so tests avoid real timers. */
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * Injectable client seam for tests and alternative transports. The default
+   * builds the pure REST client, which is why Daytona needs no optional peer.
+   */
+  clientFactory?: DaytonaClientFactory;
 }
 
 export function createDaytonaAdapter(
-  clientFactory: DaytonaClientFactory = defaultDaytonaClientFactory,
+  fetcher?: DaytonaFetch,
   env: ProviderEnv = getDefaultProcessEnv(),
   opts: DaytonaAdapterOptions = {},
 ): SandboxProviderAdapter {
+  const clientFactory: DaytonaClientFactory =
+    opts.clientFactory ??
+    ((apiKey: string, factoryOpts?: { fetcher?: DaytonaFetch }) =>
+      defaultDaytonaClientFactory(apiKey, {
+        fetcher: factoryOpts?.fetcher ?? fetcher,
+      }));
   return {
     descriptor: DAYTONA_DESCRIPTOR,
 
@@ -1166,7 +1215,7 @@ export function createDaytonaAdapter(
       }
 
       const client = await clientFactory(resolved.apiKey, {
-        isByok: resolved.isByok,
+        fetcher,
       });
       const createTag = globalThis.crypto.randomUUID();
       const snapshot = resolveDaytonaSizeSnapshot(spec.size);
@@ -1242,7 +1291,7 @@ export function createDaytonaAdapter(
       }
 
       const client = await clientFactory(resolved.apiKey, {
-        isByok: resolved.isByok,
+        fetcher,
       });
       try {
         const sandbox = await client.get(sandboxRef);
@@ -1271,7 +1320,7 @@ export function createDaytonaAdapter(
       }
 
       const client = await clientFactory(resolved.apiKey, {
-        isByok: resolved.isByok,
+        fetcher,
       });
       const createTag = globalThis.crypto.randomUUID();
       // `snapshot` and `image` are mutually exclusive in the Daytona SDK, so an
@@ -1354,7 +1403,7 @@ export function createDaytonaAdapter(
       }
 
       const client = await clientFactory(resolved.apiKey, {
-        isByok: resolved.isByok,
+        fetcher,
       });
       try {
         const sandbox = await client.get(sandboxRef);

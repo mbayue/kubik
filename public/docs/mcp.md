@@ -125,8 +125,6 @@ Run kubik-mcp-server locally over standard input/output via npx -y @kubik-dev/mc
         "-y",
         "-p",
         "@kubik-dev/mcp",
-        "-p",
-        "@daytonaio/sdk",
         "kubik-mcp-server"
       ],
       "env": {
@@ -153,7 +151,7 @@ Remote modes install zero cloud Provider SDKs. In Standalone mode, install the o
 
 | Provider | Deployment env vars | BYOK headers | Standalone package and runtime |
 | --- | --- | --- | --- |
-| Daytona | DAYTONA_API_KEY | X-Kubik-Daytona-Key | @daytonaio/sdk |
+| Daytona | DAYTONA_API_KEY | X-Kubik-Daytona-Key | No package. The adapter uses fetch on Node 20+, Bun or Convex. |
 | Blaxel | BL_API_KEY + BL_WORKSPACE | Use together: X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace | No package. The adapter uses fetch on Node 20+, Bun or Convex. |
 | InstaBox | INSTABOX_API_KEY | X-Kubik-Instabox-Key | No package. The adapter uses fetch on Node 20+, Bun or Convex. |
 | Boxd | BOXD_API_KEY, BOXD_REGION (optional) | X-Kubik-Boxd-Key, X-Kubik-Boxd-Region (optional) | @boxd-sh/sdk |
@@ -192,7 +190,7 @@ ALLOWED_HOSTS=mcp.company.internal \
 KUBIK_MODE=standalone \
 MCP_AUTH_TOKEN=replace_with_long_random_secret \
 DAYTONA_API_KEY=dtn_... \
-npx -y -p @kubik-dev/mcp -p @daytonaio/sdk kubik-mcp-server
+npx -y -p @kubik-dev/mcp kubik-mcp-server
 ```
 
 *Cloudflare Worker*

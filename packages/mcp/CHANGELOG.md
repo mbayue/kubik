@@ -4,6 +4,7 @@ All notable changes to `@kubik-dev/mcp` (`kubik-mcp-server`) are documented in t
 
 ## Unreleased
 
+- **Daytona zero-peer Standalone:** Standalone mode reaches Daytona through the SDK's pure REST adapter (pinned `app.daytona.io` control plane plus validated toolbox proxy), so the server no longer bundles or requires `@daytonaio/sdk` as an optional peer.
 - **Blaxel without a Provider package:** Standalone mode reaches Blaxel over its REST API, so the optional `@blaxel/core` peer dependency is removed. `BL_API_KEY` + `BL_WORKSPACE` and the `X-Kubik-Blaxel-Key` + `X-Kubik-Blaxel-Workspace` headers work as before.
 - **InstaBox:** InstaBox runs on the SDK's plain `fetch` REST adapter. The optional `@insforge/instabox-sdk` peer package is removed, so Standalone MCP needs no extra install for it.
 - **Plan walk:** `kubik_plan` no longer formats the removed `sessions_unsupported` skip reason. Every Provider supports Sessions, so no walk entry could carry it.

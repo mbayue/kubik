@@ -13,7 +13,6 @@ const MCP_DIST = path.join(MCP_DIR, "dist");
 const TSC_BIN = path.join(REPO_ROOT, "node_modules/typescript/lib/tsc.js");
 
 const OPTIONAL_PEERS = [
-  "@daytonaio/sdk",
   "@boxd-sh/sdk",
   "@luxorai/sandbox",
   "modal",

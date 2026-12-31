@@ -4,7 +4,6 @@
 // Bun), so probe them with:
 //   node --env-file=.env.convex --import ./scripts/node-ts-resolve.mjs scripts/probe-sizes.ts vercel
 //   node --env-file=.env.convex --import ./scripts/node-ts-resolve.mjs scripts/probe-sizes.ts archil
-import { Daytona, type DaytonaConfig } from "@daytonaio/sdk";
 import { createBlaxelAdapter } from "../packages/sdk/src/providers/blaxel.js";
 import { createBoxdAdapter } from "../packages/sdk/src/providers/boxd.js";
 import {
@@ -16,6 +15,7 @@ import {
   type SizeTableEntry,
 } from "../packages/sdk/src/providers/adapter.js";
 import { createDaytonaAdapter } from "../packages/sdk/src/providers/daytona.js";
+import { createDaytonaRestClient } from "../packages/sdk/src/providers/daytonaRest.js";
 import { createDockerAdapter } from "../packages/sdk/src/providers/docker.js";
 import { createInstaboxAdapter } from "../packages/sdk/src/providers/instabox.js";
 import { createLuxorAdapter } from "../packages/sdk/src/providers/luxor.js";
@@ -343,9 +343,7 @@ function requiredCredentials(providerId: ProviderId): string[] {
     case "docker":
       return ["KUBIK_DOCKER_ENABLED=1"];
     case "daytona":
-      return [
-        "DAYTONA_API_KEY (or DAYTONA_JWT_TOKEN + DAYTONA_ORGANIZATION_ID)",
-      ];
+      return ["DAYTONA_API_KEY"];
     case "blaxel":
       return ["BL_API_KEY", "BL_WORKSPACE"];
     case "instabox":
@@ -581,21 +579,10 @@ async function measureWithAdapter(
   };
 }
 
-function daytonaConfig(): DaytonaConfig | null {
-  const apiKey = process.env.DAYTONA_API_KEY?.trim();
-  const jwtToken = process.env.DAYTONA_JWT_TOKEN?.trim();
-  const organizationId = process.env.DAYTONA_ORGANIZATION_ID?.trim();
-  if (!apiKey && !(jwtToken && organizationId)) return null;
-
-  return {
-    ...(apiKey ? { apiKey } : { jwtToken, organizationId }),
-    ...(process.env.DAYTONA_API_URL?.trim()
-      ? { apiUrl: process.env.DAYTONA_API_URL.trim() }
-      : {}),
-    ...(process.env.DAYTONA_TARGET?.trim()
-      ? { target: process.env.DAYTONA_TARGET.trim() }
-      : {}),
-  };
+function daytonaApiKey(): string | null {
+  // The pure REST client is pinned to https://app.daytona.io/api and
+  // authenticates with the API key only.
+  return process.env.DAYTONA_API_KEY?.trim() || null;
 }
 
 function errorSandboxRef(error: unknown): string | undefined {
@@ -614,17 +601,16 @@ function isDaytonaResourceRejection(error: unknown): boolean {
 
 async function measureDaytona(
   candidate: ProbeCandidate,
-  config: DaytonaConfig,
+  apiKey: string,
   mechanism: "resources" | "snapshot",
 ): Promise<ProbeSample> {
   const startedAt = Date.now();
-  const daytona = new Daytona(config);
+  const daytona = createDaytonaRestClient(apiKey);
   let sandbox: DaytonaProbeSandbox | undefined;
   let sandboxRef: string | undefined;
   let values: ReturnType<typeof parseMeasurement> | undefined;
 
-  // The installed SDK forwards resources on create() at runtime, though its overload types only it on image creates.
-  const create = daytona.create.bind(daytona) as unknown as (
+  const create = daytona.create.bind(daytona) as (
     params: DaytonaCreateParams,
     options?: { timeout?: number },
   ) => Promise<DaytonaProbeSandbox>;
@@ -713,13 +699,12 @@ async function probeDaytona(candidates: ProbeCandidate[]): Promise<{
   samples: ProbeSample[];
   stopReason?: string;
 }> {
-  const config = daytonaConfig();
-  if (!config) {
+  const apiKey = daytonaApiKey();
+  if (!apiKey) {
     return {
       attempts: [],
       samples: [],
-      stopReason:
-        "missing DAYTONA_API_KEY or DAYTONA_JWT_TOKEN + DAYTONA_ORGANIZATION_ID",
+      stopReason: "missing DAYTONA_API_KEY",
     };
   }
 
@@ -730,7 +715,7 @@ async function probeDaytona(candidates: ProbeCandidate[]): Promise<{
     try {
       let sample: ProbeSample;
       try {
-        sample = await measureDaytona(candidate, config, mechanism);
+        sample = await measureDaytona(candidate, apiKey, mechanism);
       } catch (error) {
         if (
           mechanism !== "resources" ||
@@ -745,7 +730,7 @@ async function probeDaytona(candidates: ProbeCandidate[]): Promise<{
             "create-time resources rejected (HTTP 400); trying named snapshot",
         });
         mechanism = "snapshot";
-        sample = await measureDaytona(candidate, config, mechanism);
+        sample = await measureDaytona(candidate, apiKey, mechanism);
       }
       if (
         !qualifiesForRequest(sample) &&
@@ -763,7 +748,7 @@ async function probeDaytona(candidates: ProbeCandidate[]): Promise<{
           };
         }
         mechanism = "snapshot";
-        sample = await measureDaytona(candidate, config, mechanism);
+        sample = await measureDaytona(candidate, apiKey, mechanism);
       }
       attempts.push({
         candidate,
@@ -845,7 +830,7 @@ async function probeImage(
     return false;
   }
   const credentialsConfigured =
-    providerId === "daytona" ? daytonaConfig() !== null : adapter.configured();
+    providerId === "daytona" ? daytonaApiKey() !== null : adapter.configured();
   if (!credentialsConfigured) {
     console.log(
       `Result: SKIPPED (credentials missing: ${requiredCredentials(providerId).join(", ")})`,
@@ -975,7 +960,7 @@ async function main(): Promise<void> {
   const probedAt = today();
   const credentialsConfigured =
     providerId === "daytona"
-      ? daytonaConfig() !== null
+      ? daytonaApiKey() !== null
       : ADAPTERS[providerId].configured();
   if (!credentialsConfigured) {
     printReport(

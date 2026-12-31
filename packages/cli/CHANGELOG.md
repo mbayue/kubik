@@ -4,6 +4,7 @@ All notable changes to `@kubik-dev/cli` (`kubik`) are documented in this file.
 
 ## Unreleased
 
+- **Daytona zero-peer Standalone:** `kubik run --provider daytona` in Standalone mode needs no `@daytonaio/sdk` install; the SDK's pure REST adapter reaches Daytona with plain `fetch` on Node 20+.
 - **Blaxel without a Provider package:** Standalone mode reaches Blaxel over its REST API, so the optional `@blaxel/core` peer dependency is removed. `KUBIK_BYOK_BL_API_KEY` + `KUBIK_BYOK_BL_WORKSPACE` (or `BL_API_KEY` + `BL_WORKSPACE`) work as before.
 - **InstaBox:** Standalone InstaBox runs on the SDK's plain `fetch` REST adapter. The optional `@insforge/instabox-sdk` peer package is removed, so `INSTABOX_API_KEY` needs no extra install.
 - **Plan output:** `kubik plan` no longer formats the removed `sessions_unsupported` skip reason in its Provider walk. Every Provider supports Sessions, so no walk entry could carry it.

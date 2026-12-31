@@ -441,8 +441,8 @@ KUBIK_API_KEY=kbk_... npx -y @kubik-dev/cli run --json --size large -- \\
 # Read-only placement check (exits 0 when plan.ok, 1 otherwise)
 KUBIK_API_KEY=kbk_... npx -y @kubik-dev/cli plan race --providers daytona,luxor 'bun test'
 
-# Standalone mode with direct Provider SDKs, no Kubik control plane
-DAYTONA_API_KEY=dtn_... npx -y -p @kubik-dev/cli -p @daytonaio/sdk kubik providers`,
+# Standalone mode with no Kubik control plane (Daytona is pure REST)
+DAYTONA_API_KEY=dtn_... npx -y -p @kubik-dev/cli kubik providers`,
           },
           {
             kind: "code",
