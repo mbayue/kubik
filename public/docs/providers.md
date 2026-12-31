@@ -14,7 +14,7 @@ Hosted Kubik offers Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbo
 | --- | --- | --- | --- | --- |
 | daytona | @daytonaio/sdk | small to large | $0.0666/hr (allocated) | ports, pause, background |
 | blaxel | @blaxel/core | small to medium | $0.0830/hr (allocated) | ports, background |
-| instabox | @insforge/instabox-sdk | small to large | $0.0340/hr (allocated) | ports, pause, background, gpu |
+| instabox | InstaBox REST API (fetch) | small to large | $0.0340/hr (allocated) | ports, pause, background, gpu |
 | boxd | @boxd-sh/sdk | small to xlarge | $0.2060/hr (active-cpu) | ports, pause, background |
 | luxor | @luxorai/sandbox | small to xlarge | $0.0666/hr (allocated) | ports, pause, background |
 | modal | modal | small to xlarge | $0.1659/hr (allocated) | ports, background, gpu |

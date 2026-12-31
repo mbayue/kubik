@@ -1,138 +1,1754 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+// @vitest-environment node
+import { spawn } from "node:child_process";
+import { describe, expect, it, vi } from "vitest";
 import {
-  buildInstaboxClientFromSdk,
   classifyInstaboxError,
-  type InstaboxCreateMachinePayload,
+  computeInstaboxUsageUsd,
+  createInstaboxAdapter,
+  INSTABOX_JOB_WRAPPER,
+  parseInstaboxPollOutput,
 } from "./instabox.js";
+import { createTarGz } from "./archive.js";
 
-const API_KEY = "instabox_rest_test_credential_0123456789";
+const API_KEY = "ibk_test";
 const API_URL = "https://api.instabox.sh";
-/** Deadline the REST client gives one request. */
-const REQUEST_TIMEOUT_MS = 30_000;
-
-/** What the stubbed `fetch` answers with: a response, or a promise of one. */
-type FetchResponder = (
-  input: RequestInfo | URL,
-  init?: RequestInit,
-) => Response | Promise<Response>;
-
-const PAYLOAD: InstaboxCreateMachinePayload = {
-  name: "kubik-run-1",
-  templateId: "agent-browser",
-  vault: false,
-  secrets: [],
-  envSecrets: [],
-  deleteAfterSeconds: 120,
-  archiveSeconds: 120,
-  metadata: {},
+const creds = { instaboxApiKey: API_KEY };
+const runSpec = { runId: "run_rest_1", attemptNumber: 1, timeoutSeconds: 45 };
+const sessionSpec = {
+  sessionId: "sess_rest_1",
+  ttlSeconds: 3600,
+  maxTtlSeconds: 14400,
+  attemptNumber: 1,
 };
 
-/** A client whose REST calls reach a fake `fetch` in place of the global one. */
-function clientOverFetch(respond: FetchResponder) {
-  const fetchMock = vi.fn<FetchResponder>(respond);
-  vi.stubGlobal("fetch", fetchMock);
-  const sandbox: Parameters<typeof buildInstaboxClientFromSdk>[0] = {
-    connect: vi.fn(),
-    create: vi.fn(),
-    kill: vi.fn(),
-    getUsage: vi.fn(),
-  };
-  return {
-    client: buildInstaboxClientFromSdk(sandbox, API_KEY, API_URL),
-    fetchMock,
-  };
+const OP_SUCCEEDED = {
+  id: "op_1",
+  machineId: "m_1",
+  state: "succeeded" as const,
+};
+const MACHINE = { id: "m_1", state: "running", operationId: null };
+
+/** One route a stubbed `fetch` answers. */
+interface Route {
+  method: string;
+  path: string;
+  reply: (url: URL, init: RequestInit) => Response | Promise<Response>;
 }
 
-/** The error a call rejected with, whatever its type. */
-async function rejection(pending: Promise<unknown>): Promise<unknown> {
-  return await pending.then(
-    () => {
-      throw new Error("Expected the call to fail");
+function requestUrl(input: Parameters<typeof fetch>[0]): string {
+  if (typeof input === "string") return input;
+  return input instanceof URL ? input.href : input.url;
+}
+
+function requestHeaders(init?: RequestInit): Headers {
+  return new Headers(init?.headers);
+}
+
+function requestBody(init?: RequestInit): string {
+  if (typeof init?.body !== "string") {
+    throw new Error("Expected a JSON request body");
+  }
+  return init.body;
+}
+
+function parseBody<T>(init?: RequestInit): T {
+  return JSON.parse(requestBody(init)) as T;
+}
+
+function apiError(status: number, code: string, message: string): Response {
+  return new Response(JSON.stringify({ error: { code, message } }), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+/** A stubbed `fetch` that answers the routes it knows and fails the rest. */
+function routedFetch(routes: Route[]) {
+  return vi.fn<typeof globalThis.fetch>(async (input, init) => {
+    const url = new URL(requestUrl(input));
+    const method = (init?.method ?? "GET").toUpperCase();
+    const route = routes.find(
+      (entry) => entry.method === method && entry.path === url.pathname,
+    );
+    if (!route) {
+      return apiError(
+        404,
+        "not_found",
+        `route not found: ${method} ${url.pathname}`,
+      );
+    }
+    return route.reply(url, init ?? {});
+  });
+}
+
+/** The routes a create needs, with an exec route the Run path can use. */
+function createRoutes(
+  execReply?: (url: URL, init: RequestInit) => Response,
+): Route[] {
+  return [
+    {
+      method: "POST",
+      path: "/v1/machines",
+      reply: () => Response.json(OP_SUCCEEDED),
     },
-    (caught: unknown) => caught,
-  );
+    {
+      method: "GET",
+      path: "/v1/operations/op_1",
+      reply: () => Response.json(OP_SUCCEEDED),
+    },
+    {
+      method: "GET",
+      path: "/v1/machines/m_1",
+      reply: () => Response.json(MACHINE),
+    },
+    ...(execReply
+      ? [
+          {
+            method: "POST",
+            path: "/v1/machines/m_1/exec",
+            reply: execReply,
+          },
+        ]
+      : []),
+  ];
 }
 
-afterEach(() => {
-  vi.unstubAllGlobals();
+function execResult(
+  over: Partial<{
+    stdout: string;
+    stderr: string;
+    exitCode: number;
+    timedOut: boolean;
+  }> = {},
+): Response {
+  return Response.json({
+    stdout: over.stdout ?? "",
+    stderr: over.stderr ?? "",
+    exitCode: over.exitCode ?? 0,
+    timedOut: over.timedOut ?? false,
+    truncated: false,
+  });
+}
+
+async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return Array.from(digest, (x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Exit code of `bash -n` parsing a script from stdin, or null when no bash is
+ * on the PATH. The script rides on stdin, because a bash shim can re-evaluate
+ * a `-c` argument through an outer shell, and the output pipes are ignored so
+ * the child can never stall on unread output. Windows is excluded by the
+ * caller: its System32 bash.exe is the WSL shim, whose cold start can outrun
+ * a test worker's whole timeout.
+ */
+async function bashSyntaxExit(script: string): Promise<number | null> {
+  return await new Promise((resolve) => {
+    const child = spawn("bash", ["-n"], {
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+    child.on("error", (error: Error) => {
+      resolve((error as NodeJS.ErrnoException).code === "ENOENT" ? null : 1);
+    });
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(script);
+    child.on("exit", (code) => resolve(code ?? 1));
+  });
+}
+
+type FetchMock = ReturnType<typeof routedFetch>;
+
+function callsOf(
+  fetchMock: FetchMock,
+  method: string,
+  path: string,
+): Array<[URL, RequestInit]> {
+  return fetchMock.mock.calls
+    .map(([input, init]): [URL, RequestInit] => [
+      new URL(requestUrl(input)),
+      init as RequestInit,
+    ])
+    .filter(
+      ([url, init]) =>
+        url.pathname === path &&
+        (init?.method ?? "GET").toUpperCase() === method,
+    );
+}
+
+describe("InstaBox Run adapter", () => {
+  it("creates a machine over REST, polls the operation, and pins the transport", async () => {
+    const fetchMock = routedFetch([
+      {
+        method: "POST",
+        path: "/v1/machines",
+        reply: () => Response.json({ ...OP_SUCCEEDED, state: "running" }),
+      },
+      {
+        method: "GET",
+        path: "/v1/operations/op_1",
+        reply: () => Response.json(OP_SUCCEEDED),
+      },
+      {
+        method: "GET",
+        path: "/v1/machines/m_1",
+        reply: () => Response.json(MACHINE),
+      },
+    ]);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+
+    const handle = await adapter.create(runSpec, creds);
+    expect(handle.nativeId).toBe("m_1");
+
+    const [createUrl, createInit] = fetchMock.mock.calls[0];
+    expect(requestUrl(createUrl)).toBe(`${API_URL}/v1/machines`);
+    expect(createInit?.redirect).toBe("error");
+    expect(requestHeaders(createInit).get("X-API-Key")).toBe(API_KEY);
+    expect(requestHeaders(createInit).get("Accept")).toBe("application/json");
+    expect(requestHeaders(createInit).get("Content-Type")).toBe(
+      "application/json",
+    );
+    expect(requestHeaders(createInit).get("Idempotency-Key")).toMatch(
+      /^[0-9a-f-]{36}$/,
+    );
+    expect(parseBody(createInit)).toMatchObject({
+      name: expect.stringMatching(/^kubik-/),
+      templateId: "agent-browser",
+      vault: false,
+      secrets: [],
+      envSecrets: [],
+      deleteAfterSeconds: 105,
+      archiveSeconds: 105,
+      metadata: { "kubik-run": "run_rest_1", "kubik-attempt": "1" },
+    });
+
+    // The operation poll and the machine read are plain GETs without an idempotency key.
+    const [opUrl, opInit] = callsOf(fetchMock, "GET", "/v1/operations/op_1")[0];
+    expect(opUrl.origin).toBe(API_URL);
+    expect(requestHeaders(opInit).get("Idempotency-Key")).toBeNull();
+    expect(
+      fetchMock.mock.calls.filter(([, init]) => init?.method === "GET"),
+    ).toHaveLength(2);
+  });
+
+  it("polls a queued operation until it succeeds before connecting", async () => {
+    let polls = 0;
+    const fetchMock = routedFetch([
+      {
+        method: "POST",
+        path: "/v1/machines",
+        reply: () => Response.json({ ...OP_SUCCEEDED, state: "queued" }),
+      },
+      {
+        method: "GET",
+        path: "/v1/operations/op_1",
+        reply: () => {
+          polls += 1;
+          return Response.json({
+            ...OP_SUCCEEDED,
+            state: polls < 2 ? "running" : "succeeded",
+          });
+        },
+      },
+      {
+        method: "GET",
+        path: "/v1/machines/m_1",
+        reply: () => Response.json(MACHINE),
+      },
+    ]);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+
+    const handle = await adapter.create(runSpec, creds);
+    expect(handle.nativeId).toBe("m_1");
+    expect(polls).toBe(2);
+  });
+
+  it("fails the create with the operation's own error when it fails", async () => {
+    const fetchMock = routedFetch([
+      {
+        method: "POST",
+        path: "/v1/machines",
+        reply: () => Response.json({ ...OP_SUCCEEDED, state: "running" }),
+      },
+      {
+        method: "GET",
+        path: "/v1/operations/op_1",
+        reply: () =>
+          Response.json({
+            ...OP_SUCCEEDED,
+            state: "failed",
+            error: { code: "spec_not_allowed", message: "plan refused" },
+          }),
+      },
+    ]);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+
+    await expect(adapter.create(runSpec, creds)).rejects.toMatchObject({
+      failureClass: "setup",
+      message: "plan refused",
+    });
+  });
+
+  it("deletes the machine when the connect step fails, then reports the error", async () => {
+    const fetchMock = routedFetch([
+      {
+        method: "POST",
+        path: "/v1/machines",
+        reply: () => Response.json(OP_SUCCEEDED),
+      },
+      {
+        method: "GET",
+        path: "/v1/machines/m_1",
+        reply: () => apiError(503, "service_unavailable", "gateway down"),
+      },
+      {
+        method: "DELETE",
+        path: "/v1/machines/m_1",
+        reply: () => Response.json(OP_SUCCEEDED),
+      },
+    ]);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+
+    await expect(adapter.create(runSpec, creds)).rejects.toMatchObject({
+      failureClass: "infra",
+      status: 503,
+    });
+    const deletes = callsOf(fetchMock, "DELETE", "/v1/machines/m_1");
+    expect(deletes).toHaveLength(1);
+    const [, deleteInit] = deletes[0];
+    expect(requestHeaders(deleteInit).get("X-Confirm-Delete")).toBe("m_1");
+    expect(requestHeaders(deleteInit).get("Idempotency-Key")).toMatch(
+      /^[0-9a-f-]{36}$/,
+    );
+  });
+
+  it("falls back to the reduced create when the server refuses an unknown field", async () => {
+    const fetchMock = routedFetch([
+      {
+        method: "POST",
+        path: "/v1/machines",
+        reply: (_url, init) => {
+          const body = parseBody<Record<string, unknown>>(init);
+          if ("deleteAfterSeconds" in body) {
+            return apiError(
+              400,
+              "unknown_field",
+              "unknown_field deleteAfterSeconds",
+            );
+          }
+          return Response.json(OP_SUCCEEDED);
+        },
+      },
+      {
+        method: "GET",
+        path: "/v1/templates",
+        reply: () => Response.json({ templates: [{ id: "agent-browser" }] }),
+      },
+      {
+        method: "GET",
+        path: "/v1/operations/op_1",
+        reply: () => Response.json(OP_SUCCEEDED),
+      },
+      {
+        method: "GET",
+        path: "/v1/machines/m_1",
+        reply: () => Response.json(MACHINE),
+      },
+    ]);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+
+    const handle = await adapter.create(runSpec, creds);
+    expect(handle.nativeId).toBe("m_1");
+
+    const templates = callsOf(fetchMock, "GET", "/v1/templates");
+    expect(templates).toHaveLength(1);
+
+    const creates = callsOf(fetchMock, "POST", "/v1/machines");
+    expect(creates).toHaveLength(2);
+    const fallbackBody = parseBody<Record<string, unknown>>(creates[1][1]);
+    expect(fallbackBody).toMatchObject({
+      name: expect.stringMatching(/^kubik-/),
+      templateId: "agent-browser",
+      vault: false,
+      archiveSeconds: 105,
+      metadata: { "kubik-run": "run_rest_1", "kubik-attempt": "1" },
+    });
+    expect(fallbackBody).not.toHaveProperty("deleteAfterSeconds");
+    expect(fallbackBody).not.toHaveProperty("secrets");
+    expect(fallbackBody).not.toHaveProperty("envSecrets");
+  });
+
+  it("refuses the fallback create when the template is not listed", async () => {
+    const fetchMock = routedFetch([
+      {
+        method: "POST",
+        path: "/v1/machines",
+        reply: () =>
+          apiError(400, "unknown_field", "unknown_field deleteAfterSeconds"),
+      },
+      {
+        method: "GET",
+        path: "/v1/templates",
+        reply: () => Response.json({ templates: [{ id: "universal" }] }),
+      },
+    ]);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+
+    await expect(adapter.create(runSpec, creds)).rejects.toMatchObject({
+      failureClass: "setup",
+      status: 404,
+      message: "template or snapshot not found: agent-browser",
+    });
+  });
+
+  it("runs a command, streams the whole output to the callbacks, and maps exit codes", async () => {
+    const fetchMock = routedFetch(
+      createRoutes(() =>
+        execResult({ stdout: "hello\n", stderr: "warn\n", exitCode: 0 }),
+      ),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.create(runSpec, creds);
+
+    const out: string[] = [];
+    const err: string[] = [];
+    const res = await handle.exec("echo hello && echo warn >&2", {
+      timeoutSeconds: 30,
+      onStdout: (chunk) => out.push(chunk),
+      onStderr: (chunk) => err.push(chunk),
+    });
+
+    expect(res.exitCode).toBe(0);
+    expect(res.stdout).toBe("hello\n");
+    expect(res.stderr).toBe("warn\n");
+    expect(out).toEqual(["hello\n"]);
+    expect(err).toEqual(["warn\n"]);
+
+    const [execUrl, execInit] = callsOf(
+      fetchMock,
+      "POST",
+      "/v1/machines/m_1/exec",
+    )[0];
+    expect(execUrl.origin).toBe(API_URL);
+    expect(execInit?.redirect).toBe("error");
+    expect(requestHeaders(execInit).get("Idempotency-Key")).toBeNull();
+    expect(parseBody(execInit)).toEqual({
+      cmd: "echo hello && echo warn >&2",
+      timeoutSeconds: 30,
+    });
+  });
+
+  it("returns a non-zero exit as a normal ExecResult and a timeout as a command error", async () => {
+    let exitCode = 3;
+    let timedOut = false;
+    const fetchMock = routedFetch(
+      createRoutes(() => execResult({ exitCode, timedOut, stdout: "partial" })),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.create(runSpec, creds);
+
+    const failed = await handle.exec("exit 3", { timeoutSeconds: 30 });
+    expect(failed.exitCode).toBe(3);
+    expect(failed.stdout).toBe("partial");
+
+    exitCode = 124;
+    timedOut = true;
+    await expect(
+      handle.exec("sleep 99", { timeoutSeconds: 30 }),
+    ).rejects.toMatchObject({
+      providerId: "instabox",
+      failureClass: "command",
+      status: 408,
+    });
+  });
+
+  it("deletes the Run machine through the confirm-header route on kill", async () => {
+    const fetchMock = routedFetch([
+      ...createRoutes(),
+      {
+        method: "DELETE",
+        path: "/v1/machines/m_1",
+        reply: () => Response.json(OP_SUCCEEDED),
+      },
+    ]);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.create(runSpec, creds);
+    await handle.kill();
+
+    const [, deleteInit] = callsOf(fetchMock, "DELETE", "/v1/machines/m_1")[0];
+    expect(requestHeaders(deleteInit).get("X-Confirm-Delete")).toBe("m_1");
+  });
 });
 
-describe("InstaBox REST errors", () => {
-  it("scrubs the API key that an error body echoes back", async () => {
-    const { client, fetchMock } = clientOverFetch(
-      () =>
-        new Response(
-          JSON.stringify({
-            error: {
-              code: `rejected ${API_KEY}`,
-              message: `key ${API_KEY} is not valid`,
-            },
+describe("InstaBox killByRef and usage", () => {
+  it("waits for the delete operation and resolves once it succeeds", async () => {
+    let polls = 0;
+    const fetchMock = routedFetch([
+      {
+        method: "DELETE",
+        path: "/v1/machines/m_gone",
+        reply: () =>
+          Response.json({
+            ...OP_SUCCEEDED,
+            machineId: "m_gone",
+            state: "queued",
           }),
-          { status: 401, headers: { "Content-Type": "application/json" } },
-        ),
+      },
+      {
+        method: "GET",
+        path: "/v1/operations/op_1",
+        reply: () => {
+          polls += 1;
+          return Response.json({
+            ...OP_SUCCEEDED,
+            machineId: "m_gone",
+            state: polls < 2 ? "queued" : "succeeded",
+          });
+        },
+      },
+    ]);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+
+    await expect(adapter.killByRef("m_gone", creds)).resolves.toBeUndefined();
+    expect(polls).toBe(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("treats a 404 as an idempotent success", async () => {
+    const fetchMock = routedFetch([
+      {
+        method: "DELETE",
+        path: "/v1/machines/m_absent",
+        reply: () => apiError(404, "not_found", "no machine m_absent"),
+      },
+    ]);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+
+    await expect(adapter.killByRef("m_absent", creds)).resolves.toBeUndefined();
+  });
+
+  it("reports other delete failures as infra", async () => {
+    const fetchMock = routedFetch([
+      {
+        method: "DELETE",
+        path: "/v1/machines/m_flaky",
+        reply: () => apiError(503, "service_unavailable", "upstream error"),
+      },
+    ]);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+
+    await expect(adapter.killByRef("m_flaky", creds)).rejects.toMatchObject({
+      failureClass: "infra",
+      status: 503,
+    });
+  });
+
+  it("settles the per-machine usage with exact pricing", async () => {
+    const fetchMock = routedFetch([
+      {
+        method: "GET",
+        path: "/v1/machines/m_1/usage",
+        reply: () =>
+          Response.json({
+            from: "2026-12-01T00:00:00Z",
+            to: "2026-12-31T00:00:00Z",
+            runningSeconds: 1800,
+            vcpuSeconds: 7200,
+            memGiBSeconds: 14400,
+            diskGiBSeconds: 0,
+          }),
+      },
+    ]);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+
+    const usage = await adapter.getUsageByRef!("m_1", creds);
+    expect(usage).toMatchObject({
+      costUsd: 0.017,
+      exact: true,
+      vcpuSeconds: 7200,
+      memGiBSeconds: 14400,
+      runningSeconds: 1800,
+      currency: "usd",
+    });
+  });
+
+  it("resolves usage with null for a machine the account can no longer see", async () => {
+    const fetchMock = routedFetch([
+      {
+        method: "GET",
+        path: "/v1/machines/m_1/usage",
+        reply: () => apiError(404, "not_found", "machine gone"),
+      },
+    ]);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    await expect(adapter.getUsageByRef!("m_1", creds)).resolves.toBeNull();
+  });
+
+  it("prices the verified 4 vCPU / 8 GiB rate", () => {
+    expect(
+      computeInstaboxUsageUsd({
+        runningSeconds: 3600,
+        vcpuSeconds: 14400,
+        memGiBSeconds: 28800,
+      }),
+    ).toBe(0.034);
+  });
+});
+
+describe("InstaBox Session adapter", () => {
+  function sessionRoutes(
+    execReply: () => Response = () => execResult(),
+    extra: Route[] = [],
+  ): Route[] {
+    return [
+      {
+        method: "POST",
+        path: "/v1/machines",
+        reply: () => Response.json(OP_SUCCEEDED),
+      },
+      {
+        method: "GET",
+        path: "/v1/operations/op_1",
+        reply: () => Response.json(OP_SUCCEEDED),
+      },
+      {
+        method: "GET",
+        path: "/v1/machines/m_1",
+        reply: () => Response.json(MACHINE),
+      },
+      {
+        method: "PUT",
+        path: "/v1/machines/m_1/activity-leases/kubik-session",
+        reply: () => Response.json({ ttlSeconds: 3600 }),
+      },
+      {
+        method: "POST",
+        path: "/v1/machines/m_1/exec",
+        reply: execReply,
+      },
+      ...extra,
+    ];
+  }
+
+  it("creates a session machine and renews its activity lease", async () => {
+    const fetchMock = routedFetch(sessionRoutes());
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    expect(handle.nativeId).toBe("m_1");
+    const [leaseUrl, leaseInit] = callsOf(
+      fetchMock,
+      "PUT",
+      "/v1/machines/m_1/activity-leases/kubik-session",
+    )[0];
+    expect(leaseUrl.origin).toBe(API_URL);
+    expect(parseBody(leaseInit)).toEqual({ ttlSeconds: 3600 });
+
+    const createBody = parseBody<Record<string, unknown>>(
+      callsOf(fetchMock, "POST", "/v1/machines")[0][1],
     );
-    const echoed = await rejection(client.createMachine(PAYLOAD));
-    expect(echoed).toMatchObject({
-      name: "InstaboxAuthError",
+    expect(createBody).toMatchObject({
+      metadata: { "kubik-session": "sess_rest_1", "kubik-attempt": "1" },
+      deleteAfterSeconds: 14520,
+    });
+
+    const renewed = await handle.renewTtl(1800);
+    expect(renewed.providerRenewed).toBe(true);
+    expect(renewed.note).toBe("InstaBox activity lease renewed");
+    const leaseBodies = callsOf(
+      fetchMock,
+      "PUT",
+      "/v1/machines/m_1/activity-leases/kubik-session",
+    ).map(([, init]) => parseBody<{ ttlSeconds: number }>(init));
+    expect(leaseBodies.at(-1)).toEqual({ ttlSeconds: 1800 });
+  });
+
+  it("reports a lease renewal the server does not support as not renewed", async () => {
+    const fetchMock = routedFetch([
+      {
+        method: "POST",
+        path: "/v1/machines",
+        reply: () => Response.json(OP_SUCCEEDED),
+      },
+      {
+        method: "GET",
+        path: "/v1/operations/op_1",
+        reply: () => Response.json(OP_SUCCEEDED),
+      },
+      {
+        method: "GET",
+        path: "/v1/machines/m_1",
+        reply: () => Response.json(MACHINE),
+      },
+      {
+        method: "PUT",
+        path: "/v1/machines/m_1/activity-leases/kubik-session",
+        reply: () => new Response(null, { status: 405 }),
+      },
+    ]);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    const renewed = await handle.renewTtl(1800);
+    expect(renewed.providerRenewed).toBe(false);
+    expect(renewed.note).toBe(
+      "InstaBox activity-lease endpoint unsupported; Convex TTL enforced",
+    );
+  });
+
+  it("runs a foreground Session command with a working directory", async () => {
+    const fetchMock = routedFetch(sessionRoutes());
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    const res = await handle.exec("ls", { timeoutSeconds: 20, cwd: "/tmp" });
+    expect(res.exitCode).toBe(0);
+
+    const [, execInit] = callsOf(fetchMock, "POST", "/v1/machines/m_1/exec").at(
+      -1,
+    )!;
+    expect(parseBody(execInit)).toEqual({
+      cmd: "ls",
+      cwd: "/tmp",
+      timeoutSeconds: 20,
+    });
+  });
+
+  it("starts, polls and kills a detached command through the guest job protocol", async () => {
+    const fetchMock = routedFetch(
+      sessionRoutes(() => execResult({ stdout: "4242" })),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    const detached = await handle.startDetached("echo detached", {
+      cwd: "/tmp",
+    });
+    expect(detached.pid).toBe(4242);
+    expect(detached.remoteCommandRef).toMatch(/^[a-z0-9]{8}:4242$/);
+
+    const [, startInit] = callsOf(
+      fetchMock,
+      "POST",
+      "/v1/machines/m_1/exec",
+    )[0];
+    const startBody = parseBody<{
+      cmd: string;
+      cwd?: string;
+      stdin: string;
+      historyCommand: string;
+      timeoutSeconds?: number;
+    }>(startInit);
+    expect(startBody.cwd).toBe("/tmp");
+    expect(startBody.stdin).toBe("echo detached");
+    expect(startBody.historyCommand).toBe("background: echo detached");
+    expect(startBody.timeoutSeconds).toBeUndefined();
+    expect(startBody.cmd).toContain("$HOME/.instabox/jobs");
+    expect(startBody.cmd).toContain("d=$J/");
+    expect(startBody.cmd).toContain('setsid -f bash -c "$W" instabox-job');
+    expect(startBody.cmd).toContain('cat > "$d/cmd"');
+    expect(startBody.cmd).toContain('cat -- "$d/pid"');
+
+    const jobId = detached.remoteCommandRef.split(":")[0];
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = new URL(requestUrl(input));
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "POST" && url.pathname === "/v1/machines/m_1/exec") {
+        return execResult({ stdout: `STATUS exited 0\nOUT 0 ` });
+      }
+      return apiError(
+        404,
+        "not_found",
+        `route not found: ${method} ${url.pathname}`,
+      );
+    });
+    const poll = await handle.pollDetached(detached.remoteCommandRef, {
+      stdoutOffset: 0,
+      stderrOffset: 0,
+      maxBytes: 4096,
+    });
+    expect(poll).toMatchObject({
+      status: "exited",
+      exitCode: 0,
+      nextStdoutOffset: 0,
+    });
+    const [, pollInit] = callsOf(fetchMock, "POST", "/v1/machines/m_1/exec")[1];
+    const pollBody = parseBody<{ cmd: string; timeoutSeconds: number }>(
+      pollInit,
+    );
+    expect(pollBody.timeoutSeconds).toBe(15);
+    expect(pollBody.cmd).toContain(`jobs/${jobId}`);
+    expect(pollBody.cmd).toContain("STATUS $st");
+    expect(pollBody.cmd).toContain("OUT $sz $b64");
+
+    await handle.killDetached(detached.remoteCommandRef);
+    const [, killInit] = callsOf(fetchMock, "POST", "/v1/machines/m_1/exec")[2];
+    expect(parseBody<{ cmd: string }>(killInit).cmd).toBe(
+      "kill -s TERM -- -4242 2>/dev/null || true",
+    );
+  });
+
+  it("surfaces background_unsupported when the job preflight refuses the sandbox", async () => {
+    const fetchMock = routedFetch(
+      sessionRoutes(() =>
+        execResult({
+          exitCode: 97,
+          stderr: "instabox-job-unsupported: bash\n",
+        }),
+      ),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    const error = await handle.startDetached("long job").then(
+      () => {
+        throw new Error("Expected the start to fail");
+      },
+      (caught: unknown) => caught,
+    );
+    expect(error).toMatchObject({
+      failureClass: "setup",
+      status: 400,
+    });
+    expect(`${(error as Error).message}`).toBe(
+      "background commands need tools this sandbox lacks: bash. Run the command without a background job, or use an image with bash, util-linux and GNU coreutils",
+    );
+  });
+
+  it("reports a lost job when the poll command cannot find it", async () => {
+    const fetchMock = routedFetch(
+      sessionRoutes(() =>
+        execResult({ stdout: "STATUS missing\nOUT 0 ", exitCode: 0 }),
+      ),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    const poll = await handle.pollDetached("jobid99:4242", {
+      stdoutOffset: 12,
+      stderrOffset: 0,
+      maxBytes: 4096,
+    });
+    expect(poll).toMatchObject({
+      status: "lost",
+      nextStdoutOffset: 12,
+      stdoutChunk: "",
+    });
+  });
+
+  it("decodes UTF-8 safe poll output across split multibyte chunks", () => {
+    const rocket = new TextEncoder().encode("🚀 done\n");
+    const part = new Uint8Array(rocket.slice(0, 2));
+    const b64Part = Buffer.from(part).toString("base64");
+    const tick1 = parseInstaboxPollOutput(
+      `STATUS running\nOUT ${rocket.length} ${b64Part}`,
+      0,
+      0,
+    );
+    expect(tick1.status).toBe("running");
+    expect(tick1.stdoutChunk).toBe("");
+    expect(tick1.nextStdoutOffset).toBe(0);
+
+    const tick2 = parseInstaboxPollOutput(
+      `STATUS exited 0\nOUT ${rocket.length} ${Buffer.from(rocket).toString("base64")}`,
+      0,
+      0,
+    );
+    expect(tick2.status).toBe("exited");
+    expect(tick2.exitCode).toBe(0);
+    expect(tick2.stdoutChunk).toBe("🚀 done\n");
+  });
+
+  it("writes a file through the binary route and checks the server's ack", async () => {
+    const bytes = new TextEncoder().encode("file body");
+    const fetchMock = routedFetch(
+      sessionRoutes(undefined, [
+        {
+          method: "PUT",
+          path: "/v1/machines/m_1/files",
+          reply: async (url, init) =>
+            Response.json({
+              path: url.searchParams.get("path"),
+              size: (init.body as Uint8Array).byteLength,
+              sha256: await sha256Hex(new Uint8Array(init.body as Uint8Array)),
+            }),
+        },
+      ]),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    await handle.writeFile("/tmp/a.txt", bytes);
+
+    const [writeUrl, writeInit] = callsOf(
+      fetchMock,
+      "PUT",
+      "/v1/machines/m_1/files",
+    )[0];
+    expect(writeUrl.searchParams.get("path")).toBe("/tmp/a.txt");
+    expect(writeUrl.searchParams.get("parents")).toBe("true");
+    expect(requestHeaders(writeInit).get("Content-Type")).toBe(
+      "application/octet-stream",
+    );
+    expect(requestHeaders(writeInit).get("Idempotency-Key")).toBeNull();
+    expect(new Uint8Array(writeInit.body as Uint8Array)).toEqual(bytes);
+  });
+
+  it("refuses a write whose ack does not match what was sent", async () => {
+    const bytes = new TextEncoder().encode("file body");
+    const fetchMock = routedFetch(
+      sessionRoutes(undefined, [
+        {
+          method: "PUT",
+          path: "/v1/machines/m_1/files",
+          reply: () =>
+            Response.json({
+              path: "/tmp/a.txt",
+              size: 3,
+              sha256: "deadbeef",
+            }),
+        },
+      ]),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    await expect(handle.writeFile("/tmp/a.txt", bytes)).rejects.toMatchObject({
+      failureClass: "infra",
+      message: expect.stringContaining("the sandbox received 3 bytes"),
+    });
+  });
+
+  it("refuses a write onto a directory path", async () => {
+    const bytes = new TextEncoder().encode("file body");
+    const fetchMock = routedFetch(
+      sessionRoutes(undefined, [
+        {
+          method: "PUT",
+          path: "/v1/machines/m_1/files",
+          reply: () => apiError(400, "not_a_file", "is a directory"),
+        },
+      ]),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    await expect(handle.writeFile("/tmp/dir", bytes)).rejects.toMatchObject({
+      failureClass: "infra",
+      message: "is a directory: /tmp/dir",
+    });
+    const probe = callsOf(fetchMock, "POST", "/v1/machines/m_1/exec").map(
+      ([, init]) => parseBody<{ cmd: string }>(init),
+    );
+    expect(probe.at(-1)?.cmd).toBe("test -d '/tmp/dir'");
+  });
+
+  it("reads a file within its byte limit and reports a missing file", async () => {
+    const bytes = new TextEncoder().encode("file body");
+    const fetchMock = routedFetch(
+      sessionRoutes(undefined, [
+        {
+          method: "GET",
+          path: "/v1/machines/m_1/files/content",
+          reply: () =>
+            new Response(bytes, {
+              headers: {
+                "Content-Type": "application/octet-stream",
+                "Content-Length": String(bytes.byteLength),
+              },
+            }),
+        },
+      ]),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    const read = await handle.readFile("/tmp/a.txt", 1024);
+    expect(read).toEqual(bytes);
+
+    const [readUrl, readInit] = callsOf(
+      fetchMock,
+      "GET",
+      "/v1/machines/m_1/files/content",
+    )[0];
+    expect(readUrl.searchParams.get("path")).toBe("/tmp/a.txt");
+    expect(requestHeaders(readInit).get("Accept")).toBe(
+      "application/octet-stream",
+    );
+
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = new URL(requestUrl(input));
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (
+        method === "GET" &&
+        url.pathname === "/v1/machines/m_1/files/content"
+      ) {
+        return apiError(404, "not_found", "no file");
+      }
+      return apiError(404, "not_found", `no route: ${method} ${url.pathname}`);
+    });
+    await expect(
+      handle.readFile("/tmp/missing.txt", 1024),
+    ).rejects.toMatchObject({
+      failureClass: "setup",
+      status: 404,
+      message: "file not found: /tmp/missing.txt",
+    });
+  });
+
+  it("refuses a read whose body passes the byte limit", async () => {
+    const bytes = new TextEncoder().encode("0123456789");
+    const fetchMock = routedFetch(
+      sessionRoutes(undefined, [
+        {
+          method: "GET",
+          path: "/v1/machines/m_1/files/content",
+          reply: () =>
+            new Response(bytes, {
+              headers: { "Content-Type": "application/octet-stream" },
+            }),
+        },
+      ]),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    await expect(handle.readFile("/tmp/a.txt", 4)).rejects.toMatchObject({
+      failureClass: "setup",
+      status: 413,
+      message: "/tmp/a.txt is larger than the 4-byte limit of files.read",
+    });
+  });
+
+  it("reads a body with a blank Content-Length without reporting a change", async () => {
+    const bytes = new TextEncoder().encode("file body");
+    const fetchMock = routedFetch(
+      sessionRoutes(undefined, [
+        {
+          method: "GET",
+          path: "/v1/machines/m_1/files/content",
+          reply: () =>
+            new Response(bytes, {
+              headers: {
+                "Content-Type": "application/octet-stream",
+                "Content-Length": "",
+              },
+            }),
+        },
+      ]),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    // A blank header says nothing about the body, so it must not read as a
+    // declared zero and report a change the server never declared.
+    await expect(handle.readFile("/tmp/a.txt", 1024)).resolves.toEqual(bytes);
+  });
+
+  it("scrubs the API key the write ack echoes back", async () => {
+    const bytes = new TextEncoder().encode("file body");
+    const fetchMock = routedFetch(
+      sessionRoutes(undefined, [
+        {
+          method: "PUT",
+          path: "/v1/machines/m_1/files",
+          reply: () =>
+            Response.json({
+              path: "/tmp/a.txt",
+              size: API_KEY,
+              sha256: API_KEY,
+            }),
+        },
+      ]),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    const error = await handle.writeFile("/tmp/a.txt", bytes).then(
+      () => {
+        throw new Error("Expected the write to fail");
+      },
+      (caught: unknown) => caught,
+    );
+    expect(error).toMatchObject({
+      failureClass: "infra",
+      message: expect.stringContaining("[REDACTED]"),
+    });
+    expect(`${(error as Error).message}`).not.toContain(API_KEY);
+    expect(String((error as Error).stack)).not.toContain(API_KEY);
+  });
+
+  it("scrubs the API key a failed body stream echoes back", async () => {
+    const fetchMock = routedFetch(
+      sessionRoutes(undefined, [
+        {
+          method: "GET",
+          path: "/v1/machines/m_1/files/content",
+          reply: () =>
+            new Response(
+              new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.error(
+                    new TypeError(`the stream for ${API_KEY} broke`),
+                  );
+                },
+              }),
+              { headers: { "Content-Type": "application/octet-stream" } },
+            ),
+        },
+      ]),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    const error = await handle.readFile("/tmp/a.txt", 1024).then(
+      () => {
+        throw new Error("Expected the read to fail");
+      },
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect(`${(error as Error).message}`).toBe(
+      "the stream for [REDACTED] broke",
+    );
+    expect(String((error as Error).stack)).not.toContain(API_KEY);
+  });
+
+  it("uploads an archive through a sanitized tarball and unpacks it", async () => {
+    const tarGz = await createTarGz([
+      { path: "work/hello.txt", bytes: new TextEncoder().encode("hello") },
+    ]);
+    const fetchMock = routedFetch(
+      sessionRoutes(
+        () => execResult(),
+        [
+          {
+            method: "PUT",
+            path: "/v1/machines/m_1/files",
+            reply: async (url, init) =>
+              Response.json({
+                path: url.searchParams.get("path"),
+                size: (init.body as Uint8Array).byteLength,
+                sha256: await sha256Hex(
+                  new Uint8Array(init.body as Uint8Array),
+                ),
+              }),
+          },
+        ],
+      ),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    await handle.uploadArchive("/tmp/work", tarGz);
+
+    const [putUrl] = callsOf(fetchMock, "PUT", "/v1/machines/m_1/files")[0];
+    expect(putUrl.searchParams.get("parents")).toBe("true");
+    expect(putUrl.searchParams.get("path")).toMatch(/^\/tmp\/kubik-arc-/);
+
+    const execs = callsOf(fetchMock, "POST", "/v1/machines/m_1/exec").map(
+      ([, init]) => parseBody<{ cmd: string; timeoutSeconds?: number }>(init),
+    );
+    expect(execs.at(-2)?.cmd).toContain("mkdir -p '/tmp/work'");
+    expect(execs.at(-2)?.cmd).toContain("tar -xzf");
+    expect(execs.at(-2)?.cmd).toContain("-C '/tmp/work'");
+    expect(execs.at(-2)?.timeoutSeconds).toBe(60);
+    expect(execs.at(-1)?.cmd).toMatch(/^rm -f '\/tmp\/kubik-arc-/);
+  });
+
+  it("downloads an archive packed on the machine within its byte limit", async () => {
+    const bytes = new TextEncoder().encode("packed archive bytes");
+    const fetchMock = routedFetch(
+      sessionRoutes(
+        () => execResult(),
+        [
+          {
+            method: "GET",
+            path: "/v1/machines/m_1/files/content",
+            reply: () =>
+              new Response(bytes, {
+                headers: {
+                  "Content-Type": "application/octet-stream",
+                  "Content-Length": String(bytes.byteLength),
+                },
+              }),
+          },
+        ],
+      ),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    const downloaded = await handle.downloadArchive("/tmp/work", 1024);
+    expect(downloaded).toEqual(bytes);
+
+    const execs = callsOf(fetchMock, "POST", "/v1/machines/m_1/exec").map(
+      ([, init]) => parseBody<{ cmd: string; timeoutSeconds?: number }>(init),
+    );
+    expect(execs[0]?.cmd).toContain("tar -czf");
+    expect(execs[0]?.cmd).toContain("-C '/tmp/work' .");
+    expect(execs[0]?.timeoutSeconds).toBe(60);
+    expect(execs[1]?.cmd).toMatch(/^rm -f '\/tmp\/kubik-arc-/);
+  });
+
+  it("refuses an archive download that passes the byte limit", async () => {
+    const bytes = new TextEncoder().encode("0123456789");
+    const fetchMock = routedFetch(
+      sessionRoutes(
+        () => execResult(),
+        [
+          {
+            method: "GET",
+            path: "/v1/machines/m_1/files/content",
+            reply: () =>
+              new Response(bytes, {
+                headers: { "Content-Type": "application/octet-stream" },
+              }),
+          },
+        ],
+      ),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    await expect(handle.downloadArchive("/tmp/work", 4)).rejects.toMatchObject({
+      failureClass: "setup",
+      status: 413,
+      message: expect.stringContaining(
+        "is larger than the 4-byte limit of files.read",
+      ),
+    });
+  });
+
+  it("reads the session usage summary it settles with", async () => {
+    const fetchMock = routedFetch(
+      sessionRoutes(undefined, [
+        {
+          method: "GET",
+          path: "/v1/machines/m_1/usage",
+          reply: () =>
+            Response.json({
+              from: "2026-12-01T00:00:00Z",
+              to: "2026-12-31T00:00:00Z",
+              runningSeconds: 1800,
+              vcpuSeconds: 7200,
+              memGiBSeconds: 14400,
+            }),
+        },
+      ]),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    const summary = await handle.getUsageSummary!();
+    expect(summary).toMatchObject({
+      costUsd: 0.017,
+      exact: true,
+      runningSeconds: 1800,
+    });
+  });
+
+  it("propagates a transient usage failure instead of swallowing it", async () => {
+    const fetchMock = routedFetch(
+      sessionRoutes(undefined, [
+        {
+          method: "GET",
+          path: "/v1/machines/m_1/usage",
+          reply: () =>
+            apiError(503, "service_unavailable", "usage backend down"),
+        },
+      ]),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    await expect(handle.getUsageSummary!()).rejects.toMatchObject({
+      name: "InstaboxError",
+      code: "service_unavailable",
+      status: 503,
+    });
+  });
+
+  it("resolves the usage summary with null for a machine the account lost", async () => {
+    const fetchMock = routedFetch(
+      sessionRoutes(undefined, [
+        {
+          method: "GET",
+          path: "/v1/machines/m_1/usage",
+          reply: () => apiError(404, "not_found", "machine gone"),
+        },
+      ]),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    await expect(handle.getUsageSummary!()).resolves.toBeNull();
+  });
+});
+
+describe("InstaBox guest job scripts", () => {
+  it("ships the background job wrapper with balanced, parseable shell syntax", async () => {
+    // Balanced quotes: an unmatched quote in the wrapper can never ship again.
+    for (const quote of ["'", '"'] as const) {
+      const count = INSTABOX_JOB_WRAPPER.split(quote).length - 1;
+      expect(count % 2).toBe(0);
+    }
+    // Windows stops at the quote balance, because its System32 bash.exe is
+    // the WSL shim whose cold start can outrun a test worker's timeout.
+    // Everywhere else bash parses the wrapper from stdin and refuses its
+    // original unmatched quote.
+    if (process.platform !== "win32") {
+      const bash = await bashSyntaxExit(INSTABOX_JOB_WRAPPER);
+      if (bash !== null) {
+        expect(bash).toBe(0);
+        const broken = INSTABOX_JOB_WRAPPER.replace(
+          "'/memory.events'; }",
+          "/memory.events'; }",
+        );
+        expect(await bashSyntaxExit(broken)).not.toBe(0);
+      }
+    }
+  });
+});
+
+describe("InstaBox Preview URLs", () => {
+  function previewRoutes(
+    portsReply: (url: URL, init: RequestInit) => Response,
+  ): Route[] {
+    return [
+      {
+        method: "GET",
+        path: "/v1/machines/m_1",
+        reply: () => Response.json(MACHINE),
+      },
+      {
+        method: "POST",
+        path: "/v1/machines/m_1/ports",
+        reply: portsReply,
+      },
+    ];
+  }
+
+  async function connectedHandle(routes: Route[]) {
+    const fetchMock = routedFetch(routes);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.connectSessionSandbox!("m_1", creds);
+    return { fetchMock, handle };
+  }
+
+  it("auto and signed publish a private port and embed the token", async () => {
+    const { fetchMock, handle } = await connectedHandle(
+      previewRoutes(() =>
+        Response.json({
+          port: 8787,
+          name: "app",
+          protocol: "https",
+          url: "https://8787-m.instabox.tech",
+          access: "private",
+          createdAt: "2026-12-30T00:00:00Z",
+          token: "ibp_secret_token",
+          tokenUrl: "https://8787-m.instabox.tech?_token=ibp_secret_token",
+        }),
+      ),
+    );
+
+    const auto = await handle.getPreviewUrl!(8787);
+    expect(auto).toEqual({
+      url: "https://8787-m.instabox.tech/?_token=ibp_secret_token",
+      expiresAt: null,
+      access: "signed",
+      port: 8787,
+    });
+
+    const [portsUrl, portsInit] = callsOf(
+      fetchMock,
+      "POST",
+      "/v1/machines/m_1/ports",
+    )[0];
+    expect(portsUrl.origin).toBe(API_URL);
+    expect(requestHeaders(portsInit).get("Idempotency-Key")).toMatch(
+      /^[0-9a-f-]{36}$/,
+    );
+    expect(parseBody(portsInit)).toEqual({
+      port: 8787,
+      access: "private",
+      rotateToken: true,
+    });
+
+    const signed = await handle.getPreviewUrl!(8787, { access: "signed" });
+    expect(signed).toEqual(auto);
+  });
+
+  it("publishes a public port without a token", async () => {
+    const { fetchMock, handle } = await connectedHandle(
+      previewRoutes(() =>
+        Response.json({
+          port: 8787,
+          url: "https://8787-m.instabox.tech",
+          access: "public",
+        }),
+      ),
+    );
+
+    const result = await handle.getPreviewUrl!(8787, {
+      access: "public",
+      ttlSeconds: 30,
+    });
+    expect(result).toEqual({
+      url: "https://8787-m.instabox.tech",
+      expiresAt: null,
+      access: "public",
+      port: 8787,
+    });
+    const [, portsInit] = callsOf(
+      fetchMock,
+      "POST",
+      "/v1/machines/m_1/ports",
+    )[0];
+    expect(parseBody(portsInit)).toEqual({ port: 8787, access: "public" });
+  });
+
+  it("uses the returned tokenUrl when the token value is absent", async () => {
+    const { handle } = await connectedHandle(
+      previewRoutes(() =>
+        Response.json({
+          port: 8787,
+          url: "https://8787-m.instabox.tech",
+          access: "private",
+          tokenUrl: "https://8787-m.instabox.tech?_token=server_token",
+        }),
+      ),
+    );
+
+    const result = await handle.getPreviewUrl!(8787);
+    expect(result.url).toBe("https://8787-m.instabox.tech?_token=server_token");
+    expect(result.access).toBe("signed");
+  });
+
+  it("rejects a private publish without any token", async () => {
+    const { handle } = await connectedHandle(
+      previewRoutes(() =>
+        Response.json({
+          port: 8787,
+          url: "https://8787-m.instabox.tech",
+          access: "private",
+        }),
+      ),
+    );
+
+    await expect(handle.getPreviewUrl!(8787)).rejects.toMatchObject({
+      providerId: "instabox",
+      failureClass: "infra",
+      status: 502,
+    });
+  });
+
+  it("rejects a preview URL that is not HTTPS", async () => {
+    const { handle } = await connectedHandle(
+      previewRoutes(() =>
+        Response.json({
+          port: 8787,
+          url: "http://8787-m.instabox.tech",
+          access: "private",
+          token: "ibp_secret_token",
+        }),
+      ),
+    );
+
+    await expect(handle.getPreviewUrl!(8787)).rejects.toMatchObject({
+      providerId: "instabox",
+      failureClass: "infra",
+      status: 502,
+      message: 'Provider "instabox" did not return a valid HTTPS preview URL',
+    });
+  });
+
+  it("refuses privileged and InstaBox-reserved ports before any request", async () => {
+    const { fetchMock, handle } = await connectedHandle(
+      previewRoutes(() =>
+        Response.json({ port: 8787, url: "https://x", access: "public" }),
+      ),
+    );
+
+    for (const port of [80, 1023, 5901, 6768]) {
+      await expect(handle.getPreviewUrl!(port)).rejects.toMatchObject({
+        providerId: "instabox",
+        status: 422,
+        code: "preview_unsupported",
+      });
+    }
+    await expect(handle.getPreviewUrl!(0)).rejects.toMatchObject({
+      status: 400,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("InstaBox transport safety", () => {
+  it("scrubs the API key that an error body echoes back", async () => {
+    const fetchMock = routedFetch([
+      {
+        method: "POST",
+        path: "/v1/machines",
+        reply: () =>
+          apiError(401, `rejected ${API_KEY}`, `key ${API_KEY} is not valid`),
+      },
+    ]);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+
+    const error = await adapter.create(runSpec, creds).then(
+      () => {
+        throw new Error("Expected the create to fail");
+      },
+      (caught: unknown) => caught,
+    );
+    expect(error).toMatchObject({
+      failureClass: "setup",
       status: 401,
-      code: "rejected [REDACTED]",
       message: "key [REDACTED] is not valid",
     });
-    expect(
-      `${(echoed as Error).message}\n${(echoed as Error).stack}`,
-    ).not.toContain(API_KEY);
+    expect(`${(error as Error).message}`).not.toContain(API_KEY);
+    expect(String((error as Error).stack)).not.toContain(API_KEY);
 
-    // The key itself still reaches the API, on the pinned origin only.
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe(`${API_URL}/v1/machines`);
-    expect(init?.headers).toMatchObject({ "X-API-Key": API_KEY });
-    expect(init?.redirect).toBe("error");
+    expect(requestUrl(url)).toBe(`${API_URL}/v1/machines`);
+    expect(requestHeaders(init).get("X-API-Key")).toBe(API_KEY);
   });
 
   it("scrubs the API key from the error a connection threw", async () => {
-    const { client } = clientOverFetch(() => {
-      throw new TypeError(`connect failed for ${API_KEY}`, {
-        cause: new Error(`for ${API_KEY}`),
-      });
+    const fetchMock = vi.fn<typeof globalThis.fetch>(() => {
+      throw new TypeError(`connect failed for ${API_KEY}`);
     });
-    const dropped = await rejection(client.createMachine(PAYLOAD));
+    const adapter = createInstaboxAdapter(fetchMock, {});
+
+    const dropped = await adapter.create(runSpec, creds).then(
+      () => {
+        throw new Error("Expected the create to fail");
+      },
+      (caught: unknown) => caught,
+    );
     expect(dropped).toBeInstanceOf(Error);
     expect(dropped).toMatchObject({
-      name: "TypeError",
+      failureClass: "infra",
       message: "connect failed for [REDACTED]",
     });
-    // Nothing else of the original error is carried over, so its cause, which
-    // holds the key as well, stays behind with it.
-    expect((dropped as Error).cause).toBeUndefined();
     expect(String((dropped as Error).stack)).not.toContain(API_KEY);
   });
 
-  it("reports an expired deadline as an error named for the timeout", async () => {
+  it("scrubs the API key a failed operation echoes back", async () => {
+    const fetchMock = routedFetch([
+      {
+        method: "POST",
+        path: "/v1/machines",
+        reply: () =>
+          Response.json({
+            ...OP_SUCCEEDED,
+            state: "failed",
+            error: {
+              code: "operation_failed",
+              message: `the machine for ${API_KEY} never started`,
+            },
+          }),
+      },
+    ]);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+
+    const error = await adapter.create(runSpec, creds).then(
+      () => {
+        throw new Error("Expected the create to fail");
+      },
+      (caught: unknown) => caught,
+    );
+    expect(error).toMatchObject({
+      failureClass: "infra",
+      message: "the machine for [REDACTED] never started",
+    });
+    expect(`${(error as Error).message}`).not.toContain(API_KEY);
+    expect(String((error as Error).stack)).not.toContain(API_KEY);
+  });
+
+  it("rejects a 2xx body that is not JSON", async () => {
+    const fetchMock = routedFetch([
+      {
+        method: "POST",
+        path: "/v1/machines",
+        reply: () =>
+          new Response("<html>gateway error page</html>", { status: 200 }),
+      },
+    ]);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+
+    await expect(adapter.create(runSpec, creds)).rejects.toMatchObject({
+      failureClass: "infra",
+      status: 502,
+      message: "InstaBox returned a body that is not valid JSON",
+    });
+  });
+
+  it("treats an empty 2xx body as an empty reply", async () => {
+    const fetchMock = routedFetch([
+      {
+        method: "DELETE",
+        path: "/v1/machines/m_gone",
+        reply: () => new Response(null, { status: 200 }),
+      },
+    ]);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+
+    await expect(adapter.killByRef("m_gone", creds)).resolves.toBeUndefined();
+  });
+
+  it("refuses an unsafe machine reference before any request", async () => {
+    const fetchMock = vi.fn<typeof globalThis.fetch>();
+    const adapter = createInstaboxAdapter(fetchMock, {});
+
+    for (const bad of ["", ".", ".."]) {
+      await expect(adapter.killByRef(bad, creds)).rejects.toMatchObject({
+        failureClass: "setup",
+        status: 400,
+        message: "invalid machine reference",
+      });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("reports an expired operation deadline as an infra timeout", async () => {
     vi.useFakeTimers();
     try {
-      const { client } = clientOverFetch(
-        (_input, init) =>
-          new Promise<Response>((_resolve, reject) => {
+      const fetchMock = routedFetch([
+        {
+          method: "POST",
+          path: "/v1/machines",
+          reply: () => Response.json({ ...OP_SUCCEEDED, state: "running" }),
+        },
+        {
+          method: "GET",
+          path: "/v1/operations/op_1",
+          reply: () => Response.json({ ...OP_SUCCEEDED, state: "running" }),
+        },
+      ]);
+      const adapter = createInstaboxAdapter(fetchMock, {});
+
+      const pending = adapter.create(runSpec, creds).then(
+        () => {
+          throw new Error("Expected the create to fail");
+        },
+        (caught: unknown) => caught,
+      );
+      await vi.advanceTimersByTimeAsync(120_000);
+      const timedOut = await pending;
+      expect(timedOut).toMatchObject({
+        failureClass: "infra",
+        status: 408,
+      });
+      expect((timedOut as Error).message).toContain("did not finish within");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("aborts a hung exec request at its deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+        const url = new URL(requestUrl(input));
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (method === "POST" && url.pathname === "/v1/machines/m_1/exec") {
+          return new Promise<Response>((_resolve, reject) => {
             init?.signal?.addEventListener(
               "abort",
               () => reject(init.signal!.reason as Error),
               { once: true },
             );
-          }),
-      );
-      const pending = rejection(client.createMachine(PAYLOAD));
-      await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+          });
+        }
+        if (method === "POST" && url.pathname === "/v1/machines") {
+          return Response.json(OP_SUCCEEDED);
+        }
+        if (method === "GET" && url.pathname === "/v1/operations/op_1") {
+          return Response.json(OP_SUCCEEDED);
+        }
+        if (method === "GET" && url.pathname === "/v1/machines/m_1") {
+          return Response.json(MACHINE);
+        }
+        return apiError(
+          404,
+          "not_found",
+          `no route: ${method} ${url.pathname}`,
+        );
+      });
+      const adapter = createInstaboxAdapter(fetchMock, {});
+
+      const pending = adapter
+        .create(runSpec, creds)
+        .then((handle) => handle.exec("sleep 999", { timeoutSeconds: 30 }))
+        .then(
+          () => {
+            throw new Error("Expected the exec to fail");
+          },
+          (caught: unknown) => caught,
+        );
+      // The create resolves at once; the exec hangs until its deadline of
+      // the 30 s command window plus the 30 s grace ends it.
+      await vi.advanceTimersByTimeAsync(90_000);
       const timedOut = await pending;
       expect(timedOut).toMatchObject({
-        name: "TimeoutError",
-        message: "Request timed out",
-      });
-      expect(classifyInstaboxError(timedOut)).toMatchObject({
-        providerId: "instabox",
         failureClass: "infra",
+        message: "Request timed out",
       });
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("keeps strict byokOnly isolation: no request leaves without a caller key", async () => {
+    const fetchMock = vi.fn<typeof globalThis.fetch>();
+    const adapter = createInstaboxAdapter(fetchMock, {
+      INSTABOX_API_KEY: "ibk_shared_123",
+    });
+
+    expect(adapter.configured()).toBe(true);
+    expect(adapter.configured({ byokOnly: true })).toBe(false);
+    await expect(
+      adapter.create(runSpec, { byokOnly: true }),
+    ).rejects.toMatchObject({
+      providerId: "instabox",
+      failureClass: "setup",
+      status: 401,
+    });
+    await expect(
+      adapter.killByRef("m_1", { byokOnly: true }),
+    ).rejects.toMatchObject({ status: 401 });
+    await expect(
+      adapter.createSessionSandbox!(sessionSpec, { byokOnly: true }),
+    ).rejects.toMatchObject({ status: 401 });
+    await expect(
+      adapter.connectSessionSandbox!("m_1", { byokOnly: true }),
+    ).rejects.toMatchObject({ status: 401 });
+    await expect(
+      adapter.getUsageByRef!("m_1", { byokOnly: true }),
+    ).resolves.toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("classifies the vendor error taxonomy the adapter has always used", () => {
+    for (const [name, code, status] of [
+      ["InstaboxQuotaError", "spec_not_allowed", 400],
+      ["InstaboxAuthError", "invalid_api_key", 401],
+      ["InstaboxError", "retired_option", 0],
+      ["InstaboxError", "not_found", 404],
+    ] as const) {
+      const error = Object.assign(new Error("msg"), { name, code, status });
+      expect(classifyInstaboxError(error).failureClass).toBe("setup");
+    }
+    for (const [name, code, status] of [
+      ["InstaboxQuotaError", "credit_exhausted", 402],
+      ["InstaboxQuotaError", "rate_limited", 429],
+      ["InstaboxTimeoutError", "operation_timeout", 408],
+      ["InstaboxError", "service_unavailable", 503],
+    ] as const) {
+      const error = Object.assign(new Error("msg"), { name, code, status });
+      expect(classifyInstaboxError(error).failureClass).toBe("infra");
     }
   });
 });

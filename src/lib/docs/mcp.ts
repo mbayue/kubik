@@ -145,8 +145,6 @@ curl -sS -X POST https://mcp.kubik.my.id \\
         "@kubik-dev/mcp",
         "-p",
         "@daytonaio/sdk",
-        "-p",
-        "@insforge/instabox-sdk",
         "kubik-mcp-server"
       ],
       "env": {

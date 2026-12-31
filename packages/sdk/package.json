@@ -155,7 +155,6 @@
     "@blaxel/core": "^0.3.47",
     "@boxd-sh/sdk": "^0.3.9",
     "@daytonaio/sdk": "^0.241.0",
-    "@insforge/instabox-sdk": "^0.11.0",
     "@luxorai/sandbox": "^1.12.3",
     "disk": "^1.22.0",
     "modal": "^0.12.1",
@@ -169,9 +168,6 @@
       "optional": true
     },
     "@daytonaio/sdk": {
-      "optional": true
-    },
-    "@insforge/instabox-sdk": {
       "optional": true
     },
     "@luxorai/sandbox": {
