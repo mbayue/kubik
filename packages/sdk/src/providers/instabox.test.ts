@@ -886,7 +886,11 @@ describe("InstaBox create cancellation", () => {
         method: "POST",
         path: "/v1/machines",
         reply: () =>
-          Response.json({ id: "op_noid", machineId: undefined, state: "running" }),
+          Response.json({
+            id: "op_noid",
+            machineId: undefined,
+            state: "running",
+          }),
       },
       {
         method: "GET",
@@ -939,7 +943,11 @@ describe("InstaBox create cancellation", () => {
       found: 1,
       deleted: 1,
     });
-    const [, deleteInit] = callsOf(fetchMock, "DELETE", "/v1/machines/m_late")[0];
+    const [, deleteInit] = callsOf(
+      fetchMock,
+      "DELETE",
+      "/v1/machines/m_late",
+    )[0];
     expect(requestHeaders(deleteInit).get("X-Confirm-Delete")).toBe("m_late");
     expect((deleteInit.signal as AbortSignal).aborted).toBe(false);
   });
@@ -959,7 +967,11 @@ describe("InstaBox create cancellation", () => {
           method: "POST",
           path: "/v1/machines",
           reply: () =>
-            Response.json({ id: "op_noid", machineId: undefined, state: "running" }),
+            Response.json({
+              id: "op_noid",
+              machineId: undefined,
+              state: "running",
+            }),
         },
         {
           method: "GET",
@@ -1012,9 +1024,9 @@ describe("InstaBox create cancellation", () => {
       await expect(reports[0]).resolves.toMatchObject({
         status: "incomplete",
       });
-      expect(
-        callsOf(fetchMock, "DELETE", "/v1/machines/m_late"),
-      ).toHaveLength(0);
+      expect(callsOf(fetchMock, "DELETE", "/v1/machines/m_late")).toHaveLength(
+        0,
+      );
     } finally {
       vi.useRealTimers();
     }
@@ -1077,7 +1089,9 @@ describe("InstaBox create cancellation", () => {
       deleted: 0,
     });
     expect(callsOf(fetchMock, "POST", "/v1/machines")).toHaveLength(1);
-    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "DELETE")).toHaveLength(0);
+    expect(
+      fetchMock.mock.calls.filter(([, init]) => init?.method === "DELETE"),
+    ).toHaveLength(0);
   });
 
   it("sends no create at all when the signal is already aborted", async () => {
@@ -1498,13 +1512,13 @@ describe("InstaBox Session adapter", () => {
 
   it("parses a silent OUT line that ends at its byte count", () => {
     // The guest writes no trailing space when there is no slice to carry.
-    expect(parseInstaboxPollOutput("STATUS running\nOUT 0", 0, 0)).toMatchObject(
-      {
-        status: "running",
-        stdoutChunk: "",
-        nextStdoutOffset: 0,
-      },
-    );
+    expect(
+      parseInstaboxPollOutput("STATUS running\nOUT 0", 0, 0),
+    ).toMatchObject({
+      status: "running",
+      stdoutChunk: "",
+      nextStdoutOffset: 0,
+    });
     expect(
       parseInstaboxPollOutput("STATUS exited 0\nOUT 0", 0, 0),
     ).toMatchObject({
@@ -1520,15 +1534,10 @@ describe("InstaBox Session adapter", () => {
   // and every message below is fixed text, so none of it can reach the caller.
   const MARKER = "sk-guest-marker-secret-0123456789abcdef";
   const markedB64 = Buffer.from(MARKER).toString("base64");
-  const fails =
-    "InstaBox detached command poll reply is unreadable: ";
+  const fails = "InstaBox detached command poll reply is unreadable: ";
 
   it.each([
-    [
-      "an empty reply",
-      "",
-      "the reply carries no STATUS line",
-    ],
+    ["an empty reply", "", "the reply carries no STATUS line"],
     [
       "a reply with no STATUS line",
       `OUT 0 ${markedB64}`,
@@ -1572,13 +1581,13 @@ describe("InstaBox Session adapter", () => {
   ])(
     "fails closed on %s with fixed text, class, status and failure class",
     async (_name, reply, detail) => {
-      await expect(
-        async () => parseInstaboxPollOutput(reply, 0, 0),
+      await expect(async () =>
+        parseInstaboxPollOutput(reply, 0, 0),
       ).rejects.toThrowError(ProviderAdapterError);
       // The message must equal the fixed text exactly, so neither spelling
       // of the guest marker embedded in the reply can ride along in it.
-      await expect(
-        async () => parseInstaboxPollOutput(reply, 0, 0),
+      await expect(async () =>
+        parseInstaboxPollOutput(reply, 0, 0),
       ).rejects.toMatchObject({
         failureClass: "infra",
         status: 502,
@@ -1588,8 +1597,8 @@ describe("InstaBox Session adapter", () => {
   );
 
   it("fails closed on an OUT count that promises bytes the slice never delivered", async () => {
-    await expect(
-      async () => parseInstaboxPollOutput("STATUS running\nOUT 10", 0, 0),
+    await expect(async () =>
+      parseInstaboxPollOutput("STATUS running\nOUT 10", 0, 0),
     ).rejects.toMatchObject({
       failureClass: "infra",
       status: 502,

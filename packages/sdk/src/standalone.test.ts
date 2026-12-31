@@ -4464,7 +4464,10 @@ describe("@kubik-dev/sdk standalone session env and secrets", () => {
 
     const guest = makeGuestSessionHandle("ib_sess_unreadable", {
       pollScript: [
-        { status: "running", stdoutChunk: "worker output before the bad reply" },
+        {
+          status: "running",
+          stdoutChunk: "worker output before the bad reply",
+        },
         { status: "running", error: unreadablePoll },
         { status: "exited", exitCode: 0, stdoutChunk: "final line" },
       ],
