@@ -70,6 +70,8 @@ export function collectSecrets(credentials?: ProviderCredentials): string[] {
 export function collectServerSecrets(): string[] {
   return [
     env.NEBIUS_API_KEY,
+    env.MODAL_TOKEN_ID,
+    env.MODAL_TOKEN_SECRET,
     env.VERCEL_TOKEN,
     env.VERCEL_TEAM_ID,
     env.VERCEL_PROJECT_ID,

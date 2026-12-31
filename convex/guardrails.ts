@@ -44,6 +44,12 @@ export const VISITOR_REAL_RUNS_PER_MINUTE = 5;
 export const VISITOR_REAL_RUNS_PER_DAY = 30;
 export const GLOBAL_REAL_RUNS_PER_MINUTE = 60;
 export const GLOBAL_REAL_RUNS_PER_DAY = 2_000;
+export const BYOK_RUNS_PER_KEY_PER_MINUTE = 30;
+export const BYOK_RUNS_GLOBAL_PER_MINUTE = 180;
+export const BYOK_SESSIONS_PER_KEY_PER_MINUTE = 20;
+export const BYOK_SESSIONS_GLOBAL_PER_MINUTE = 120;
+export const REAL_SESSIONS_PER_SCOPE_PER_MINUTE = 3;
+export const GLOBAL_REAL_SESSIONS_PER_MINUTE = 6;
 export const DEMO_SESSIONS_PER_VISITOR_PER_MINUTE = 2;
 export const DEMO_SESSIONS_PER_VISITOR_PER_DAY = 3;
 export const GLOBAL_DEMO_SESSIONS_PER_DAY = 100;
@@ -259,6 +265,20 @@ export const rateLimiter = new RateLimiter(components.rateLimiter, {
     start: 0,
     shards: 4,
   },
+  // Dedicated BYOK Run buckets (bounds Convex action slots without touching shared limits).
+  byokRunsPerKeyPerMinute: {
+    kind: "token bucket",
+    rate: BYOK_RUNS_PER_KEY_PER_MINUTE,
+    period: MINUTE,
+    capacity: BYOK_RUNS_PER_KEY_PER_MINUTE,
+  },
+  byokRunsGlobalPerMinute: {
+    kind: "token bucket",
+    rate: BYOK_RUNS_GLOBAL_PER_MINUTE,
+    period: MINUTE,
+    capacity: BYOK_RUNS_GLOBAL_PER_MINUTE,
+    shards: 4,
+  },
   createApiKeyPerHour: {
     kind: "token bucket",
     rate: 10,
@@ -294,21 +314,35 @@ export const rateLimiter = new RateLimiter(components.rateLimiter, {
   },
   realSessionsPerMinute: {
     kind: "token bucket",
-    rate: 3,
+    rate: REAL_SESSIONS_PER_SCOPE_PER_MINUTE,
     period: MINUTE,
-    capacity: 3,
+    capacity: REAL_SESSIONS_PER_SCOPE_PER_MINUTE,
   },
   globalRealSessionsPerMinute: {
     kind: "token bucket",
-    rate: 6,
+    rate: GLOBAL_REAL_SESSIONS_PER_MINUTE,
     period: MINUTE,
-    capacity: 6,
+    capacity: GLOBAL_REAL_SESSIONS_PER_MINUTE,
   },
   globalRealSessionsPerDay: {
     kind: "fixed window",
     rate: 60,
     period: DAY,
     start: 0,
+  },
+  // Dedicated BYOK Session buckets (bounds Convex action slots without touching shared limits).
+  byokSessionsPerKeyPerMinute: {
+    kind: "token bucket",
+    rate: BYOK_SESSIONS_PER_KEY_PER_MINUTE,
+    period: MINUTE,
+    capacity: BYOK_SESSIONS_PER_KEY_PER_MINUTE,
+  },
+  byokSessionsGlobalPerMinute: {
+    kind: "token bucket",
+    rate: BYOK_SESSIONS_GLOBAL_PER_MINUTE,
+    period: MINUTE,
+    capacity: BYOK_SESSIONS_GLOBAL_PER_MINUTE,
+    shards: 4,
   },
   explanationsPerOwnerPerHour: {
     kind: "token bucket",
@@ -518,6 +552,79 @@ function throwIfRealRunsRateLimited(
         ) || msUntilNextUtcDay(now),
     });
   }
+}
+
+async function enforceByokPerMinuteBuckets(
+  ctx: MutationCtx,
+  args: {
+    scopeKey: string;
+    perKeyName: "byokRunsPerKeyPerMinute" | "byokSessionsPerKeyPerMinute";
+    globalName: "byokRunsGlobalPerMinute" | "byokSessionsGlobalPerMinute";
+    perKeyMessage: string;
+    globalMessage: string;
+  },
+): Promise<void> {
+  const perKeyArgs = { key: args.scopeKey, count: 1 } as const;
+  const globalArgs = { key: "global", count: 1 } as const;
+
+  const perKeyCheck = await rateLimiter.check(ctx, args.perKeyName, perKeyArgs);
+  if (!perKeyCheck.ok) {
+    throw new ConvexError({
+      code: "rate_limited",
+      message: args.perKeyMessage,
+      retryAfterMs: perKeyCheck.retryAfter || 60_000,
+    });
+  }
+
+  const globalLimit = await rateLimiter.limit(ctx, args.globalName, globalArgs);
+  if (!globalLimit.ok) {
+    throw new ConvexError({
+      code: "rate_limited",
+      message: args.globalMessage,
+      retryAfterMs: globalLimit.retryAfter || 60_000,
+    });
+  }
+
+  const perKeyLimit = await rateLimiter.limit(ctx, args.perKeyName, perKeyArgs);
+  if (!perKeyLimit.ok) {
+    await rateLimiter.credit(ctx, args.globalName, globalArgs);
+    throw new ConvexError({
+      code: "rate_limited",
+      message: args.perKeyMessage,
+      retryAfterMs: perKeyLimit.retryAfter || 60_000,
+    });
+  }
+}
+
+/** Enforces dedicated per-caller and global per-minute limits on BYOK Runs without touching shared quotas. */
+export async function enforceByokRunGuardrails(
+  ctx: MutationCtx,
+  args: { scopeKey: string },
+): Promise<void> {
+  await enforceByokPerMinuteBuckets(ctx, {
+    scopeKey: args.scopeKey,
+    perKeyName: "byokRunsPerKeyPerMinute",
+    globalName: "byokRunsGlobalPerMinute",
+    perKeyMessage: "BYOK run per-minute rate limit reached. Try again shortly.",
+    globalMessage:
+      "Global BYOK run per-minute rate limit reached. Try again shortly.",
+  });
+}
+
+/** Enforces dedicated per-caller and global per-minute limits on BYOK Sessions without touching shared quotas. */
+export async function enforceByokSessionGuardrails(
+  ctx: MutationCtx,
+  args: { scopeKey: string },
+): Promise<void> {
+  await enforceByokPerMinuteBuckets(ctx, {
+    scopeKey: args.scopeKey,
+    perKeyName: "byokSessionsPerKeyPerMinute",
+    globalName: "byokSessionsGlobalPerMinute",
+    perKeyMessage:
+      "BYOK session per-minute rate limit reached. Try again shortly.",
+    globalMessage:
+      "Global BYOK session per-minute rate limit reached. Try again shortly.",
+  });
 }
 
 export type RunBudgetState = {

@@ -99,7 +99,12 @@ export function getSecurityDocPage(): DocPage {
               [
                 "Shared Runs rate limits",
                 "Website: 5/min & 30/day per visitor; API keys: 10/min & 200/day per key; 60/min & 2,000/day global",
-                'Visitor is the workspace owner, falling back to "shared:ui" with no owner; via @convex-dev/rate-limiter; bypassed only by BYOK Runs and Standalone mode, never by shared-key Runs or any Race',
+                'Visitor is the workspace owner, falling back to "shared:ui" with no owner; via @convex-dev/rate-limiter; paid by every shared-key Run and every Race, while BYOK Runs bypass these shared limits and the daily USD cap and pay the dedicated BYOK Run per-minute buckets instead; Standalone mode has no Kubik limits',
+              ],
+              [
+                "BYOK Runs rate limits",
+                "30/min per key or workspace owner; 180/min global",
+                "Dedicated buckets that protect deployment Convex action concurrency without consuming shared Run buckets or the daily USD cap; keyed per API key for SDK Runs and per workspace owner for website Runs; Standalone mode has no Kubik limits",
               ],
               [
                 "UI Demo Session rate limits",
@@ -110,6 +115,11 @@ export function getSecurityDocPage(): DocPage {
                 "Shared Sessions rate limits",
                 "3/min per scope; 6/min & 60/day global",
                 "Protects deployment provider concurrency",
+              ],
+              [
+                "BYOK Sessions rate limits",
+                "20/min per key or workspace owner; 120/min global",
+                "Dedicated buckets that protect deployment Convex action concurrency without consuming shared Session buckets or daily caps; Standalone mode has no Kubik limits",
               ],
               [
                 "Active shared real sessions",
@@ -140,7 +150,7 @@ export function getSecurityDocPage(): DocPage {
           },
           {
             kind: "paragraph",
-            text: "In Remote mode (HTTP API, SDK remote, MCP), stateless BYOK covers Runs, Sessions and their Plans, never Races. BYOK credentials travel only as in-memory action arguments, never through tables or scheduled jobs, so a BYOK Run executes while its request is open and wait: false returns 400 bad_request. BYOK Runs skip shared Run limits, the daily budget and shared Provider health, and never fall back to a shared key. Shared-key Run limits apply to Docker and cloud Providers. Only shared cloud usage counts against the $2.00/day Runs budget.",
+            text: "In Remote mode (HTTP API, SDK remote, MCP), stateless BYOK covers Runs, Sessions and their Plans, never Races. BYOK credentials travel only as in-memory action arguments, never through tables or scheduled jobs, so a BYOK Run executes while its request is open and wait: false returns 400 bad_request. BYOK Runs skip shared Run limits, the daily budget and shared Provider health, and never fall back to a shared key; in hosted and self-hosted Convex they still pay the dedicated BYOK per-minute Run buckets, and Standalone mode has no Kubik limits. Shared-key Run limits apply to Docker and cloud Providers. Only shared cloud usage counts against the $2.00/day Runs budget.",
           },
         ],
       },

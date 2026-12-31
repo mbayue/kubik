@@ -12,6 +12,7 @@ import {
 import {
   adjustRealProviderSpend,
   clampTimeoutSeconds,
+  enforceByokRunGuardrails,
   enforceSharedRunGuardrails,
   getDailyBudgetCapUsd,
   isRealProvider,
@@ -278,7 +279,9 @@ async function planAndCreateRun(
   }
 
   const candidateProviders = candidates.map((c) => c.providerId);
-  if (!args.isByok) {
+  if (args.isByok) {
+    await enforceByokRunGuardrails(ctx, { scopeKey: args.scopeKey });
+  } else {
     await enforceSharedRunGuardrails(ctx, {
       source: args.source,
       scopeKey: args.scopeKey,
@@ -572,7 +575,7 @@ export const internalCreateByokRun = internalMutation({
       policyOverride: args.policyOverride,
       timeoutSeconds: args.timeoutSeconds,
       byokProviders: args.byokProviders,
-      scopeKey: "byok:session",
+      scopeKey: uiRunRateKey(ownerId),
       isByok: true,
     });
   },
