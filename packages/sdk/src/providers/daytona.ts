@@ -1061,6 +1061,11 @@ async function execViaSession(
       durationMs: Math.max(1, Date.now() - startedAt),
     };
   } catch (error) {
+    // A caller abort wins over whatever the interrupted follow loop or its
+    // in-flight status poll reported, with the same clean 499 the fallback
+    // path reports, so the raw reason a signal carries never reaches the
+    // classified message.
+    if (opts.signal?.aborted) throw daytonaCommandAborted();
     throw classifyDaytonaError(error);
   } finally {
     if (timer !== undefined) {

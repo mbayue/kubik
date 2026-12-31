@@ -558,7 +558,11 @@ function dispositionParam(
   return undefined;
 }
 
-/** The parsed JSON body of a 2xx reply, or an empty object on an empty body. */
+/**
+ * The parsed JSON body of a 2xx reply, or an empty object on an empty body.
+ * A caller that gives up is told so with a normalized error, never the raw
+ * reason its signal carries, the same way readRawReply reports it.
+ */
 async function readJsonReply<T>(
   rest: RestClient,
   opts: {
@@ -570,14 +574,22 @@ async function readJsonReply<T>(
     signal?: AbortSignal;
   },
 ): Promise<T> {
-  const text = await rest.text({
-    path: opts.path,
-    ...(opts.method === undefined ? {} : { method: opts.method }),
-    ...(opts.json === undefined ? {} : { json: opts.json }),
-    ...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
-    ...(opts.signal ? { signal: opts.signal } : {}),
-    maxBodyBytes: opts.maxBodyBytes ?? MAX_CONTROL_REPLY_BYTES,
-  });
+  let text: string;
+  try {
+    text = await rest.text({
+      path: opts.path,
+      ...(opts.method === undefined ? {} : { method: opts.method }),
+      ...(opts.json === undefined ? {} : { json: opts.json }),
+      ...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
+      ...(opts.signal ? { signal: opts.signal } : {}),
+      maxBodyBytes: opts.maxBodyBytes ?? MAX_CONTROL_REPLY_BYTES,
+    });
+  } catch (error) {
+    if (opts.signal?.aborted) {
+      throw daytonaError("Daytona request aborted", 499);
+    }
+    throw error;
+  }
   if (!text) return {} as T;
   try {
     return JSON.parse(text) as T;
@@ -902,6 +914,14 @@ function buildDaytonaProcess(
         // so the last snapshot is read after the exit is observed.
         deliver(await getLogsSnapshot(sessionId, commandId, pollOpts()));
         return;
+      }
+      // The status poll may itself have spent the deadline: the logs read
+      // the loop no longer has budget for is never sent.
+      if (Date.now() >= deadline) {
+        throw daytonaError(
+          "Daytona session command logs follow timed out",
+          408,
+        );
       }
       deliver(await getLogsSnapshot(sessionId, commandId, pollOpts()));
       if (Date.now() >= deadline) {

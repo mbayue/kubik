@@ -1258,6 +1258,152 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
     expect(logsReads).toBe(readsAtAbort);
   });
 
+  it("sanitizes a streaming abort that lands while the command status GET is pending", async () => {
+    const SECRET = "kubik-caller-secret-token";
+    const requests: Recorded[] = [];
+    const controller = new AbortController();
+    let logsReads = 0;
+    let statusPending!: () => void;
+    const statusInFlight = new Promise<void>((resolve) => {
+      statusPending = resolve;
+    });
+    const fetch: DaytonaFetch = async (input, init) => {
+      const rec: Recorded = {
+        url: input,
+        method: init.method,
+        headers: { ...init.headers },
+        ...(init.body === undefined ? {} : { body: init.body }),
+        redirect: init.redirect,
+      };
+      requests.push(rec);
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto());
+      }
+      if (rec.url === `${TOOLBOX}/process/session` && rec.method === "POST") {
+        return jsonReply({});
+      }
+      if (rec.url.endsWith("/exec") && rec.method === "POST") {
+        return jsonReply({ cmdId: "cmd-pend" });
+      }
+      if (rec.url.endsWith("/command/cmd-pend") && rec.method === "GET") {
+        // The status poll stays pending until the caller's abort ends it.
+        const pending = new Promise<Response>((_, reject) => {
+          init.signal.addEventListener(
+            "abort",
+            () => reject(new Error("the request signal ended it")),
+            { once: true },
+          );
+        });
+        statusPending();
+        return pending;
+      }
+      if (rec.url.endsWith("/command/cmd-pend/logs") && rec.method === "GET") {
+        logsReads += 1;
+        return jsonReply({ output: "", stdout: "", stderr: "" });
+      }
+      if (rec.url === `${TOOLBOX}/process/execute` && rec.method === "POST") {
+        return jsonReply({ exitCode: 0, result: "" });
+      }
+      if (rec.method === "DELETE" && rec.url.includes("/process/session/")) {
+        return new Response(null, { status: 200 });
+      }
+      return jsonReply({}, 404);
+    };
+    const adapter = createDaytonaAdapter(fetch, {});
+    const handle = await adapter.connectSessionSandbox!("sbx-123", {
+      daytonaApiKey: API_KEY,
+    });
+    const outcome = handle
+      .exec("long-running", {
+        timeoutSeconds: 30,
+        signal: controller.signal,
+        onStdout: () => {},
+      })
+      .catch((error: unknown) => error);
+    // The abort provably lands while the command status GET is pending, so
+    // the follow loop ends inside that poll.
+    await statusInFlight;
+    controller.abort(new Error(`caller gave up: ${SECRET}`));
+    const error = (await outcome) as ProviderAdapterError & {
+      cause?: unknown;
+    };
+    expect(error).toBeInstanceOf(ProviderAdapterError);
+    expect(error.status).toBe(499);
+    expect(error.message).toBe("Daytona command aborted");
+    expect(error.message).not.toContain(SECRET);
+    expect(error.cause).toBeUndefined();
+    // The follow loop stopped inside the status poll: no logs read ran.
+    expect(logsReads).toBe(0);
+    // The remote process group was killed before the session was deleted.
+    expect(
+      requests.some(
+        (rec) =>
+          rec.url === `${TOOLBOX}/process/execute` &&
+          rec.method === "POST" &&
+          String(bodyOf(rec).command).includes('kill -TERM -"$pid" "$pid"'),
+      ),
+    ).toBe(true);
+    expect(
+      requests.some(
+        (rec) =>
+          rec.method === "DELETE" && rec.url.includes("/process/session/"),
+      ),
+    ).toBe(true);
+  });
+
+  it("sanitizes a caller abort of a direct executeCommand into a clean 499", async () => {
+    const SECRET = "kubik-caller-secret-token";
+    const controller = new AbortController();
+    let execPending!: () => void;
+    const execInFlight = new Promise<void>((resolve) => {
+      execPending = resolve;
+    });
+    const fetch: DaytonaFetch = async (input, init) => {
+      const rec: Recorded = {
+        url: input,
+        method: init.method,
+        headers: { ...init.headers },
+        ...(init.body === undefined ? {} : { body: init.body }),
+        redirect: init.redirect,
+      };
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto());
+      }
+      if (rec.url === `${TOOLBOX}/process/execute` && rec.method === "POST") {
+        // The exec stays pending until the caller's abort ends it.
+        const pending = new Promise<Response>((_, reject) => {
+          init.signal.addEventListener(
+            "abort",
+            () => reject(new Error("the request signal ended it")),
+            { once: true },
+          );
+        });
+        execPending();
+        return pending;
+      }
+      return jsonReply({}, 404);
+    };
+    const client = createDaytonaRestClient(API_KEY, { fetcher: fetch });
+    const sandbox = await client.get("sbx-123");
+    const outcome = sandbox.process
+      .executeCommand("sleep 1000", undefined, undefined, undefined, {
+        signal: controller.signal,
+      })
+      .catch((error: unknown) => error);
+    await execInFlight;
+    controller.abort(new Error(`caller gave up: ${SECRET}`));
+    const error = (await outcome) as Error & {
+      statusCode?: number;
+      cause?: unknown;
+    };
+    // The raw caller reason never leaves the transport: the abort is a
+    // fresh normalized 499 with no cause chain.
+    expect(error.statusCode).toBe(499);
+    expect(error.message).toBe("Daytona request aborted");
+    expect(error.message).not.toContain(SECRET);
+    expect(error.cause).toBeUndefined();
+  });
+
   it("looks up the toolbox proxy URL when a reply omits it", async () => {
     const { fetch, requests } = world((rec) => {
       if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
@@ -1443,13 +1589,14 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
     bad.set(head);
     bad.set(payload, head.length);
     bad.set(badTail, head.length + payload.length);
-    let failure: unknown;
-    try {
-      parseDaytonaMultipart(bad, "multipart/form-data; boundary=DTB");
-    } catch (caught) {
-      failure = caught;
-    }
-    expect((failure as { statusCode?: number }).statusCode).toBe(502);
+    expect(() =>
+      parseDaytonaMultipart(bad, "multipart/form-data; boundary=DTB"),
+    ).toThrow(
+      expect.objectContaining({
+        message: "Daytona multipart reply closed with a malformed boundary",
+        statusCode: 502,
+      }),
+    );
 
     // RFC 2046 padding: linear whitespace and the final CRLF are legal.
     const paddedTail = utf8.encode(`\r\n--DTB--  \r\n`);
@@ -1549,6 +1696,7 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
   });
 
   it("aborts a non-streaming exec midflight and kills the process group before removing the stderr file", async () => {
+    const SECRET = "kubik-caller-secret-token";
     const requests: Recorded[] = [];
     const controller = new AbortController();
     const adapter = createDaytonaAdapter(hangingExecFetch(requests), {});
@@ -1561,10 +1709,17 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
         signal: controller.signal,
       })
       .catch((error: unknown) => error);
-    controller.abort();
-    const error = (await outcome) as ProviderAdapterError;
+    // The abort reason is caller-controlled and sensitive: it must never
+    // surface in the error.
+    controller.abort(new Error(`caller gave up: ${SECRET}`));
+    const error = (await outcome) as ProviderAdapterError & {
+      cause?: unknown;
+    };
     expect(error).toBeInstanceOf(ProviderAdapterError);
     expect(error.status).toBe(499);
+    expect(error.message).toBe("Daytona command aborted");
+    expect(error.message).not.toContain(SECRET);
+    expect(error.cause).toBeUndefined();
     expectKillBeforeRm(requests);
   });
 
@@ -1705,5 +1860,52 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
     expect(failure.statusCode).toBe(408);
     // The wait that spent the deadline during its sleep never polls again.
     expect(polls).toBe(1);
+  });
+
+  it("spends no logs read past the follow deadline once a status poll answers at it", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    let statusPolls = 0;
+    let logsReads = 0;
+    const { fetch } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto());
+      }
+      if (
+        rec.url === `${TOOLBOX}/process/session/s-1/command/c-1` &&
+        rec.method === "GET"
+      ) {
+        statusPolls += 1;
+        // The status poll answers only once the loop's deadline has already
+        // passed, without firing the poll's own deadline timer.
+        vi.setSystemTime(101);
+        return jsonReply({ id: "c-1", command: "x", exitCode: undefined });
+      }
+      if (rec.url.endsWith("/command/c-1/logs") && rec.method === "GET") {
+        logsReads += 1;
+        return jsonReply({ output: "", stdout: "", stderr: "" });
+      }
+      return jsonReply({}, 404);
+    });
+    const client = createDaytonaRestClient(API_KEY, { fetcher: fetch });
+    const sandbox = await client.get("sbx-123");
+    const outcome = sandbox.process.getSessionCommandLogs!(
+      "s-1",
+      "c-1",
+      () => {},
+      () => {},
+      {
+        followTimeoutMs: 100,
+      },
+    ).catch((error: unknown) => error);
+    const failure = (await outcome) as Error & { statusCode?: number };
+    expect(failure.statusCode).toBe(408);
+    expect(failure.message).toBe(
+      "Daytona session command logs follow timed out",
+    );
+    expect(statusPolls).toBe(1);
+    // The status poll landed past the deadline, so the loop never sent the
+    // 1 ms logs read it no longer had budget for.
+    expect(logsReads).toBe(0);
   });
 });
