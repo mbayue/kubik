@@ -4,8 +4,8 @@
  * The control plane is pinned to `https://app.daytona.io/api` and the toolbox
  * daemon of one sandbox is reached through the proxy URL the control plane
  * issued for it, validated before any credential is attached. Every wire
- * detail here was verified against the installed `@daytonaio/sdk` 0.241.0
- * source (`@daytona/api-client` and `@daytona/toolbox-api-client`):
+ * detail here was verified against the installed vendor SDK 0.241.0 source
+ * (`@daytona/api-client` and `@daytona/toolbox-api-client`):
  *
  * - Control plane: `POST /sandbox`, `GET /sandbox/{id}`, `GET /sandbox`,
  *   `DELETE /sandbox/{id}`, `POST /sandbox/{id}/ttl/{minutes}`,
@@ -47,6 +47,11 @@ import type {
 /** The one API origin every control-plane request stays on. */
 export const DAYTONA_CONTROL_ORIGIN = "https://app.daytona.io";
 const CONTROL_API = "/api";
+/**
+ * SDK generation the toolbox daemon is told it is serving, the same
+ * `X-Daytona-SDK-Version` header the vendor SDK sends on every request.
+ */
+const DAYTONA_SDK_VERSION = "0.241.0";
 /**
  * Deadline for one control-plane request. The vendor SDK set no per-request
  * deadline at all and gave its own create call a 60 second budget, so 60 s
@@ -186,11 +191,24 @@ function transferTimeoutMs(bytes: number): number {
   );
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(), ms);
-    // A pending timer must not hold a short-lived process open on Node.
-    (timer as { unref?: () => void }).unref?.();
+/**
+ * The gap between two polls of a loop the caller awaits. The timer keeps the
+ * event loop alive until it settles, and a `signal` that aborts ends the
+ * wait at once with the signal's reason after clearing the timer and
+ * detaching its own listener.
+ */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal!.reason as Error);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) onAbort();
   });
 }
 
@@ -261,10 +279,10 @@ export interface DaytonaToolboxTarget {
 
 /**
  * Validates a toolbox proxy URL issued by the control plane before the API
- * key is ever attached to it: `https:` only, no embedded userinfo, no
- * non-default port, and a hostname that is a strictly well-formed DNS name
- * under Daytona's own domain. IP literals, leading, trailing and doubled
- * dots, and cross-host lookalikes are all refused.
+ * key is ever attached to it: `https:` only, no embedded userinfo, no query
+ * or fragment, no non-default port, and a hostname that is a strictly
+ * well-formed DNS name under Daytona's own domain. IP literals, leading,
+ * trailing and doubled dots, and cross-host lookalikes are all refused.
  */
 export function assertDaytonaToolboxTarget(
   rawUrl: string,
@@ -281,6 +299,11 @@ export function assertDaytonaToolboxTarget(
   if (url.username !== "" || url.password !== "") {
     throw toolboxRefusal(
       "Daytona toolbox proxy URL must not embed credentials",
+    );
+  }
+  if (url.search !== "" || url.hash !== "") {
+    throw toolboxRefusal(
+      "Daytona toolbox proxy URL must not carry a query or fragment",
     );
   }
   if (url.port !== "") {
@@ -329,10 +352,18 @@ function toolboxRefusal(message: string): ProviderAdapterError {
   return new ProviderAdapterError("daytona", "setup", message, 400);
 }
 
-/** Extracts the boundary of a multipart reply from its Content-Type. */
+/**
+ * Extracts the boundary of a multipart reply from its Content-Type. The
+ * parameter name is anchored to the start of the header value or to a
+ * preceding `;` or whitespace, so a lookalike parameter never matches, and
+ * a quoted value may hold `;` before its closing quote.
+ */
 function extractMultipartBoundary(contentType: string | null): string | null {
-  const match = /boundary="?([^";]+)"?/i.exec(contentType ?? "");
-  return match ? match[1] : null;
+  const match = /(?:^|[;\s])boundary\s*=\s*(?:"([^"]*)"|([^;\s]+))/i.exec(
+    contentType ?? "",
+  );
+  if (!match) return null;
+  return (match[1] ?? match[2] ?? "").trim() || null;
 }
 
 /** First index at or after `from` where `needle` occurs, or -1. */
@@ -367,9 +398,14 @@ export interface DaytonaMultipartPart {
 /**
  * Parses a `multipart/form-data` reply body the way the vendor SDK does: the
  * parts are split on `--boundary`, each header block ends at the blank line,
- * and a part's data runs to the next boundary minus its trailing CRLF. A
- * bulk-download reply names its payload parts `file` and its per-file failure
- * parts `error`, whose JSON body carries `message` and `statusCode`.
+ * and a part's data runs to the next boundary minus its trailing CRLF. Only
+ * a delimiter that starts a line counts, one that is itself followed by a
+ * line ending or the closing `--`, so a binary payload that happens to hold
+ * the boundary bytes mid-line is never cut, and a reply that lost its
+ * closing `--boundary--` delimiter fails closed instead of handing back
+ * corrupted bytes. A bulk-download reply names its payload parts `file` and
+ * its per-file failure parts `error`, whose JSON body carries `message` and
+ * `statusCode`.
  */
 export function parseDaytonaMultipart(
   body: Uint8Array,
@@ -378,27 +414,49 @@ export function parseDaytonaMultipart(
   const boundary = extractMultipartBoundary(contentType);
   if (!boundary) return [];
   const dashBoundary = utf8Encoder.encode(`--${boundary}`);
-  const crlf = utf8Encoder.encode("\r\n");
   const headerSeparator = utf8Encoder.encode("\r\n\r\n");
-  const parts: DaytonaMultipartPart[] = [];
-  const boundaryPositions: number[] = [];
+  const CR = 0x0d;
+  const LF = 0x0a;
+  const DASH = 0x2d;
+  /** True when a position starts a line, so a delimiter may sit there. */
+  const atLineStart = (at: number): boolean =>
+    at === 0 || (at >= 2 && body[at - 2] === CR && body[at - 1] === LF);
+  /** One delimiter of the frame: a part boundary or the closing `--`. */
+  const delimiters: Array<{ at: number; closing: boolean }> = [];
   for (let at = 0; ;) {
     const index = findBytes(body, dashBoundary, at);
     if (index < 0) break;
-    boundaryPositions.push(index);
     at = index + 1;
-  }
-  for (let index = 0; index < boundaryPositions.length; index += 1) {
-    const start = boundaryPositions[index];
-    const headerStart = start + dashBoundary.length;
-    // A real part delimiter is followed by CRLF; the closing "--" is not.
-    if (headerStart + crlf.length > body.length) continue;
-    if (body[headerStart] !== crlf[0] || body[headerStart + 1] !== crlf[1]) {
-      continue;
+    if (!atLineStart(index)) continue;
+    const after = index + dashBoundary.length;
+    if (body[after] === DASH && body[after + 1] === DASH) {
+      delimiters.push({ at: index, closing: true });
+      // The first closing delimiter ends the multipart body.
+      break;
     }
-    const headersAt = headerStart + crlf.length;
-    const nextBoundary = boundaryPositions[index + 1] ?? body.length;
-    let partEnd = nextBoundary - crlf.length;
+    if ((body[after] === CR && body[after + 1] === LF) || body[after] === LF) {
+      delimiters.push({ at: index, closing: false });
+    }
+  }
+  if (!delimiters.some((delimiter) => delimiter.closing)) {
+    throw daytonaError(
+      "Daytona multipart reply carried no closing boundary",
+      502,
+    );
+  }
+  const parts: DaytonaMultipartPart[] = [];
+  for (let index = 0; index < delimiters.length; index += 1) {
+    const start = delimiters[index].at;
+    if (delimiters[index].closing) break;
+    const next = delimiters[index + 1];
+    if (!next) continue;
+    const headStart = start + dashBoundary.length;
+    // The delimiter's own line ends in CRLF, or leniently in a lone LF.
+    const headersAt =
+      headStart +
+      (body[headStart] === CR && body[headStart + 1] === LF ? 2 : 1);
+    // The data runs to the CRLF that precedes the next delimiter.
+    let partEnd = next.at - 2;
     if (partEnd < headersAt) partEnd = headersAt;
     const separator = findBytes(body, headerSeparator, headersAt, partEnd);
     if (separator < 0) continue;
@@ -429,13 +487,21 @@ function parsePartHeaders(text: string): Record<string, string> {
   return headers;
 }
 
+/**
+ * Reads one `Content-Disposition` parameter. The name is anchored to the
+ * start or to a preceding `;` or whitespace, so `name` never matches inside
+ * `filename`, and a quoted value may hold `;` before its closing quote.
+ */
 function dispositionParam(
   disposition: string,
   param: string,
 ): string | undefined {
-  const match = new RegExp(`${param}\\*?=([^;]+)`, "i").exec(disposition);
+  const match = new RegExp(
+    `(?:^|[;\\s])${param}\\*?\\s*=\\s*(?:"([^"]*)"|(\\S[^;]*))`,
+    "i",
+  ).exec(disposition);
   if (!match) return undefined;
-  return match[1].replace(/^"|"$/g, "").trim();
+  return (match[1] ?? match[2] ?? "").replace(/^"|"$/g, "").trim();
 }
 
 /** The parsed JSON body of a 2xx reply, or an empty object on an empty body. */
@@ -447,6 +513,7 @@ async function readJsonReply<T>(
     json?: unknown;
     timeoutMs?: number;
     maxBodyBytes?: number;
+    signal?: AbortSignal;
   },
 ): Promise<T> {
   const text = await rest.text({
@@ -454,6 +521,7 @@ async function readJsonReply<T>(
     ...(opts.method === undefined ? {} : { method: opts.method }),
     ...(opts.json === undefined ? {} : { json: opts.json }),
     ...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
+    ...(opts.signal ? { signal: opts.signal } : {}),
     maxBodyBytes: opts.maxBodyBytes ?? MAX_CONTROL_REPLY_BYTES,
   });
   if (!text) return {} as T;
@@ -470,10 +538,23 @@ interface RawReply {
 }
 
 /**
- * Reads a 2xx body as bytes together with its Content-Type header. A failure
- * while the body streams, or a body past its byte limit, leaves through the
- * same redaction net as every other error, and a deadline that ends the read
- * reports a timeout instead of a raw abort reason.
+ * True for an error this module built itself, such as the byte-limit error of
+ * a streamed body: it already carries a status and a redacted message, so it
+ * is not re-mapped as a connection failure.
+ */
+function isOwnDaytonaError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    typeof (error as { statusCode?: unknown }).statusCode === "number"
+  );
+}
+
+/**
+ * Reads a 2xx body as bytes together with its Content-Type header. A caller
+ * that gives up is told so with a normalized error, never the raw reason its
+ * signal carries, and an unexpected failure of the body stream after the
+ * headers arrived leaves through the same redaction net as every connection
+ * error: a fresh redacted error with no raw `cause` attached.
  */
 async function readRawReply(
   rest: RestClient,
@@ -483,6 +564,7 @@ async function readRawReply(
     method?: string;
     json?: unknown;
     formData?: FormData;
+    headers?: Record<string, string>;
     timeoutMs?: number;
     maxBodyBytes?: number;
     signal?: AbortSignal;
@@ -495,6 +577,7 @@ async function readRawReply(
       ...(opts.method === undefined ? {} : { method: opts.method }),
       ...(opts.json === undefined ? {} : { json: opts.json }),
       ...(opts.formData === undefined ? {} : { formData: opts.formData }),
+      ...(opts.headers === undefined ? {} : { headers: opts.headers }),
       ...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
       ...(opts.signal === undefined ? {} : { signal: opts.signal }),
     });
@@ -506,11 +589,20 @@ async function readRawReply(
     );
     return { bytes, contentType: raw.response.headers.get("Content-Type") };
   } catch (error) {
+    if (opts.signal?.aborted) {
+      throw daytonaError("Daytona request aborted", 499);
+    }
     if (raw?.timedOut()) {
       throw daytonaError(
         "HTTP request timed out waiting for a response. This is a client-side deadline; any operation already started on the server may still be running.",
         408,
       );
+    }
+    if (raw !== undefined && !isOwnDaytonaError(error)) {
+      // The body stream failed after the headers arrived: an unexpected
+      // failure, or one whose `cause` chain could carry the API key, is
+      // mapped to a fresh redacted connection error.
+      throw networkErrorFactory(redact)(error, false);
     }
     if (error instanceof Error) {
       const detail = redact(error.message);
@@ -562,7 +654,11 @@ function buildToolbox(deps: ToolboxDeps): Toolbox {
     providerId: "daytona",
     origin: target.origin,
     fetcher: deps.fetcher,
-    headers: () => ({ Authorization: `Bearer ${deps.apiKey}` }),
+    headers: () => ({
+      Authorization: `Bearer ${deps.apiKey}`,
+      // The daemon keys its wire format on the generation of its caller.
+      "X-Daytona-SDK-Version": DAYTONA_SDK_VERSION,
+    }),
     timeoutMs: TOOLBOX_TIMEOUT_MS,
     maxBodyBytes: MAX_TOOLBOX_JSON_BYTES,
     secrets: [deps.apiKey],
@@ -599,7 +695,71 @@ interface SessionCommandLogsDto {
   stderr?: string;
 }
 
-function buildDaytonaProcess(toolbox: Toolbox): DaytonaProcessLike {
+/** The 3-byte stream marker the daemon prefixes to a stdout log chunk. */
+const STDOUT_LOG_MARKER = new Uint8Array([0x01, 0x01, 0x01]);
+/** The 3-byte stream marker the daemon prefixes to a stderr log chunk. */
+const STDERR_LOG_MARKER = new Uint8Array([0x02, 0x02, 0x02]);
+
+/** Concatenates byte chunks into one array. */
+function concatBytes(chunks: Uint8Array[]): Uint8Array {
+  const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+/**
+ * Splits the plain-text session log body the toolbox daemon streams when it
+ * does not answer JSON: every chunk is prefixed with the 3-byte marker
+ * `0x01 0x01 0x01` for stdout or `0x02 0x02 0x02` for stderr, and a body
+ * with no marker at all is plain output, so all of it is stdout.
+ */
+export function demuxSessionLogs(bytes: Uint8Array): {
+  stdout: string;
+  stderr: string;
+} {
+  const stdout: Uint8Array[] = [];
+  const stderr: Uint8Array[] = [];
+  let target = stdout;
+  let at = 0;
+  for (;;) {
+    const stdoutAt = findBytes(bytes, STDOUT_LOG_MARKER, at);
+    const stderrAt = findBytes(bytes, STDERR_LOG_MARKER, at);
+    const next =
+      stdoutAt < 0
+        ? stderrAt
+        : stderrAt < 0
+          ? stdoutAt
+          : Math.min(stdoutAt, stderrAt);
+    if (next < 0) {
+      if (at < bytes.length) target.push(bytes.subarray(at));
+      break;
+    }
+    if (next > at) target.push(bytes.subarray(at, next));
+    target = bytes[next] === STDOUT_LOG_MARKER[0] ? stdout : stderr;
+    at = next + STDOUT_LOG_MARKER.length;
+  }
+  return {
+    stdout: utf8Decoder.decode(concatBytes(stdout)),
+    stderr: utf8Decoder.decode(concatBytes(stderr)),
+  };
+}
+
+/** True when a reply's Content-Type says its body is JSON. */
+function isJsonContentType(contentType: string | null): boolean {
+  const mediaType =
+    (contentType ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+  return mediaType === "application/json" || mediaType.endsWith("+json");
+}
+
+function buildDaytonaProcess(
+  toolbox: Toolbox,
+  redact: (text: string) => string,
+): DaytonaProcessLike {
   const rest = toolbox.rest;
   const commandPath = (sessionId: string, commandId: string): string =>
     `${toolbox.path("/process/session")}/${daytonaPathSegment(sessionId, "sessionId")}/command/${daytonaPathSegment(commandId, "commandId")}`;
@@ -607,24 +767,46 @@ function buildDaytonaProcess(toolbox: Toolbox): DaytonaProcessLike {
   const getSessionCommand = async (
     sessionId: string,
     commandId: string,
+    opts?: { timeoutMs?: number; signal?: AbortSignal },
   ): Promise<CommandDto> =>
     readJsonReply<CommandDto>(rest, {
       path: commandPath(sessionId, commandId),
+      ...(opts?.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
+      ...(opts?.signal ? { signal: opts.signal } : {}),
     });
 
   const getLogsSnapshot = async (
     sessionId: string,
     commandId: string,
-  ): Promise<SessionCommandLogsDto> =>
-    readJsonReply<SessionCommandLogsDto>(rest, {
+    opts?: { timeoutMs?: number; signal?: AbortSignal },
+  ): Promise<SessionCommandLogsDto> => {
+    const { bytes, contentType } = await readRawReply(rest, redact, {
       path: `${commandPath(sessionId, commandId)}/logs`,
+      // The daemon answers JSON or its raw demuxed stream, and its
+      // Content-Type says which.
+      headers: { Accept: "application/json,text/plain" },
+      ...(opts?.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
+      ...(opts?.signal ? { signal: opts.signal } : {}),
       maxBodyBytes: MAX_TOOLBOX_JSON_BYTES,
     });
+    if (isJsonContentType(contentType)) {
+      const text = utf8Decoder.decode(bytes);
+      if (!text) return {};
+      try {
+        return JSON.parse(text) as SessionCommandLogsDto;
+      } catch {
+        throw daytonaError("Response body is not valid JSON", 502);
+      }
+    }
+    return demuxSessionLogs(bytes);
+  };
 
   /**
    * Streams stdout and stderr deltas while a session command runs, over plain
    * HTTP: the command status and its accumulated logs are polled together,
    * and once an exit is observed one last log read is guaranteed complete.
+   * Every poll, and the wait between polls, is bounded by the deadline and
+   * stopped by the signal of the caller that owns the loop.
    */
   const followLogs = async (
     sessionId: string,
@@ -635,6 +817,13 @@ function buildDaytonaProcess(toolbox: Toolbox): DaytonaProcessLike {
   ): Promise<void> => {
     const deadline =
       Date.now() + (follow?.followTimeoutMs ?? DEFAULT_FOLLOW_TIMEOUT_MS);
+    const signal = follow?.signal;
+    /** Whatever is left of the loop's own deadline, never less than 1 ms. */
+    const remaining = (): number => Math.max(1, deadline - Date.now());
+    const pollOpts = (): { timeoutMs: number; signal?: AbortSignal } => ({
+      timeoutMs: remaining(),
+      ...(signal ? { signal } : {}),
+    });
     let stdoutLength = 0;
     let stderrLength = 0;
     const deliver = (logs: SessionCommandLogsDto): void => {
@@ -650,24 +839,33 @@ function buildDaytonaProcess(toolbox: Toolbox): DaytonaProcessLike {
       stderrLength = stderr.length;
     };
     for (;;) {
-      if (follow?.signal?.aborted) {
+      if (signal?.aborted) {
         throw daytonaError("Daytona session command logs follow aborted", 499);
       }
-      const command = await getSessionCommand(sessionId, commandId);
+      const command = await getSessionCommand(sessionId, commandId, pollOpts());
       if (command.exitCode !== undefined) {
         // An exit guarantees the log buffer already holds every final byte,
         // so the last snapshot is read after the exit is observed.
-        deliver(await getLogsSnapshot(sessionId, commandId));
+        deliver(await getLogsSnapshot(sessionId, commandId, pollOpts()));
         return;
       }
-      deliver(await getLogsSnapshot(sessionId, commandId));
+      deliver(await getLogsSnapshot(sessionId, commandId, pollOpts()));
       if (Date.now() >= deadline) {
         throw daytonaError(
           "Daytona session command logs follow timed out",
           408,
         );
       }
-      await sleep(POLL_INTERVAL_MS);
+      try {
+        await sleep(
+          Math.min(POLL_INTERVAL_MS, Math.max(1, deadline - Date.now())),
+          signal,
+        );
+      } catch {
+        // The signal ended the wait: the loop stops with the same
+        // normalized error its head reports.
+        throw daytonaError("Daytona session command logs follow aborted", 499);
+      }
     }
   };
 
@@ -685,6 +883,7 @@ function buildDaytonaProcess(toolbox: Toolbox): DaytonaProcessLike {
       const bounded = timeout !== undefined && timeout > 0;
       const response = await readJsonReply<{
         exitCode?: number;
+        code?: number;
         result?: string;
       }>(rest, {
         path: toolbox.path("/process/execute"),
@@ -704,7 +903,9 @@ function buildDaytonaProcess(toolbox: Toolbox): DaytonaProcessLike {
       });
       const result = response.result ?? "";
       return {
-        exitCode: response.exitCode ?? 0,
+        // The daemon reports the exit as `code` when it reports no
+        // `exitCode`, the same fallback the vendor SDK's Process takes.
+        exitCode: response.exitCode ?? response.code ?? 0,
         result,
         artifacts: { stdout: result },
       };
@@ -889,14 +1090,17 @@ function buildDaytonaSandbox(
   dto: SandboxDto,
 ): DaytonaSandboxLike {
   const sandboxId = assertDtoId(dto);
+  let toolboxCached: Toolbox | undefined;
+  // One toolbox transport per sandbox: the proxy validation and the client
+  // are built once, then shared by the process and fs accessors.
   const toolbox = (): Toolbox =>
-    buildToolbox({
+    (toolboxCached ??= buildToolbox({
       apiKey,
       fetcher,
       proxyUrl: dto.toolboxProxyUrl ?? "",
       sandboxId,
       redact,
-    });
+    }));
   const controlPath = (route: string): string =>
     `${CONTROL_API}/sandbox/${daytonaPathSegment(sandboxId, "sandboxId")}${route}`;
   let processCached: DaytonaProcessLike | undefined;
@@ -909,7 +1113,7 @@ function buildDaytonaSandbox(
     ...(typeof dto.memory === "number" ? { memory: dto.memory } : {}),
 
     get process(): DaytonaProcessLike {
-      processCached ??= buildDaytonaProcess(toolbox());
+      processCached ??= buildDaytonaProcess(toolbox(), redact);
       return processCached;
     },
 
@@ -996,11 +1200,13 @@ function buildDaytonaSandbox(
 async function ensureToolboxProxyUrl(
   control: RestClient,
   dto: SandboxDto,
+  opts?: { timeoutMs?: number },
 ): Promise<SandboxDto> {
   if (dto.toolboxProxyUrl) return dto;
   const sandboxId = assertDtoId(dto);
   const reply = await readJsonReply<{ url?: string }>(control, {
     path: `${CONTROL_API}/sandbox/${daytonaPathSegment(sandboxId, "sandboxId")}/toolbox-proxy-url`,
+    ...(opts?.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
   });
   if (typeof reply.url !== "string" || !reply.url) {
     throw daytonaError("Daytona reply carried no toolbox proxy URL", 502);
@@ -1043,7 +1249,11 @@ function buildCreateBody(
   return body;
 }
 
-/** Polls `GET /sandbox/{id}` until the sandbox reaches `started`. */
+/**
+ * Polls `GET /sandbox/{id}` until the sandbox reaches `started`. Each poll
+ * and each wait between polls is bounded by the deadline it is handed, so a
+ * create never runs past the budget its caller set.
+ */
 async function waitUntilStarted(
   control: RestClient,
   redact: (text: string) => string,
@@ -1067,9 +1277,12 @@ async function waitUntilStarted(
         408,
       );
     }
-    await sleep(POLL_INTERVAL_MS);
+    await sleep(
+      Math.min(POLL_INTERVAL_MS, Math.max(1, deadlineAt - Date.now())),
+    );
     current = await readJsonReply<SandboxDto>(control, {
       path: `${CONTROL_API}/sandbox/${daytonaPathSegment(assertDtoId(current), "sandboxId")}`,
+      timeoutMs: Math.max(1, deadlineAt - Date.now()),
     });
   }
 }
@@ -1115,20 +1328,21 @@ export function createDaytonaRestClient(
       const timeoutSec = options?.timeout ?? 60;
       const deadlineMs =
         timeoutSec > 0 ? timeoutSec * 1000 : Number.POSITIVE_INFINITY;
+      // One deadline spans the create, the toolbox lookup and the wait, so
+      // no step ever restarts the clock the caller set.
+      const deadlineAt = Date.now() + deadlineMs;
+      const remaining = (): number => Math.max(1, deadlineAt - Date.now());
       const created = await readJsonReply<SandboxDto>(control, {
         path: `${CONTROL_API}/sandbox`,
         method: "POST",
         json: buildCreateBody(params),
-        timeoutMs: deadlineMs,
+        timeoutMs: remaining(),
       });
-      const withToolbox = await ensureToolboxProxyUrl(control, created);
+      const withToolbox = await ensureToolboxProxyUrl(control, created, {
+        timeoutMs: remaining(),
+      });
       try {
-        await waitUntilStarted(
-          control,
-          redact,
-          withToolbox,
-          Date.now() + deadlineMs,
-        );
+        await waitUntilStarted(control, redact, withToolbox, deadlineAt);
       } catch (error) {
         if (
           error instanceof Error &&

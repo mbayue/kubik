@@ -992,10 +992,9 @@ describe("Daytona process-group kill and orphan recovery (Ticket 02)", () => {
 
       expect(remoteCalls).toEqual(["kill-group", "deleteSession"]);
       const killScript = String(executeCommandMock.mock.calls[0][0]);
-      expect(killScript).toContain('kill -TERM -- -"$pid"');
-      expect(killScript).toContain('kill -TERM "$pid"');
-      expect(killScript).toContain('kill -KILL -- -"$pid"');
-      expect(killScript).toContain('kill -KILL "$pid"');
+      // The kill targets are the dash-safe form /bin/sh (dash) accepts.
+      expect(killScript).toContain('kill -TERM -"$pid" "$pid"');
+      expect(killScript).toContain('kill -KILL -"$pid" "$pid"');
       expect(killScript).toContain("rm -f '/tmp/.kubik-pgid-kubik-");
 
       const wrappedCommand = executeSessionCommandMock.mock.calls[0][1];
@@ -1196,8 +1195,8 @@ describe("Daytona process-group kill and orphan recovery (Ticket 02)", () => {
 
     expect(remoteCalls).toEqual(["kill-group", "deleteSession"]);
     const killScript = String(executeCommandMock.mock.calls[0][0]);
-    expect(killScript).toContain('kill -TERM -- -"$pid"');
-    expect(killScript).toContain('kill -KILL -- -"$pid"');
+    expect(killScript).toContain('kill -TERM -"$pid" "$pid"');
+    expect(killScript).toContain('kill -KILL -"$pid" "$pid"');
     expect(killScript).toContain(`/tmp/.kubik-pgid-${daytonaSessId}`);
     expect(deleteSessionMock).toHaveBeenCalledWith(daytonaSessId);
   });

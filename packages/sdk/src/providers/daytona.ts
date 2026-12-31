@@ -30,6 +30,7 @@ import { assertSafeSandboxPath, shellQuote } from "./archive.js";
 import {
   buildBoundedLogSlicePollCommand,
   buildDetachedLogCleanupCommand,
+  buildProcessGroupKillCommand,
   detachedLogDirForToken,
   downloadGuestArchive,
   guestPgidFile,
@@ -46,6 +47,7 @@ import {
   type DaytonaFetch,
   type DaytonaSessionLogsFollow,
 } from "./daytonaRest.js";
+import { composeAbortSignal } from "./restClient.js";
 import {
   observeCleanupReport,
   reconcileFailedCreate,
@@ -308,8 +310,8 @@ export { wrapWithProcessGroup };
 
 /**
  * Terminates the remote process group recorded in `pgidFile` with `TERM` and
- * then `KILL`, also reaping direct children with `pkill` when it exists, and
- * always removes the file. Bounded to 5 seconds and error-swallowed so a dead
+ * then `KILL`, through the dash-safe process-group targets, and always
+ * removes the file. Bounded to 5 seconds and error-swallowed so a dead
  * sandbox never masks the original timeout error.
  */
 async function killProcessGroup(
@@ -317,24 +319,10 @@ async function killProcessGroup(
   pgidFile: string,
   logDir?: string,
 ): Promise<void> {
-  const file = shellQuote(pgidFile);
   const cleanupLog = logDir
     ? `\n${buildDetachedLogCleanupCommand(logDir)}`
     : "";
-  const killScript = `pid=$(cat ${file} 2>/dev/null || true)
-case "$pid" in
-  ''|*[!0-9]*) ;;
-  *)
-    kill -TERM -- -"$pid" 2>/dev/null || true
-    pkill -TERM -P "$pid" 2>/dev/null || true
-    kill -TERM "$pid" 2>/dev/null || true
-    sleep 0.2
-    kill -KILL -- -"$pid" 2>/dev/null || true
-    pkill -KILL -P "$pid" 2>/dev/null || true
-    kill -KILL "$pid" 2>/dev/null || true
-    ;;
-esac
-rm -f ${file}${cleanupLog}`;
+  const killScript = `${buildProcessGroupKillCommand({ pidFile: pgidFile })}${cleanupLog}`;
   await sbx.process
     .executeCommand(killScript, undefined, undefined, 5)
     .catch(() => {});
@@ -991,6 +979,16 @@ async function execViaSession(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let sessionCreated = false;
   let commandCompleted = false;
+  // The follow loop runs until this exec ends, not until its own soft
+  // deadline: the composed signal stops it the moment the command exits,
+  // the exec times out or the caller aborts, instead of letting it poll on
+  // as an untracked background loop.
+  const followAbort = new AbortController();
+  const follow = composeAbortSignal(
+    Number.POSITIVE_INFINITY,
+    opts.signal,
+    followAbort.signal,
+  );
 
   try {
     await proc.createSession!(sessionId);
@@ -1016,10 +1014,10 @@ async function execViaSession(
         opts.onStderr?.(chunk);
       },
       {
-        // The follow loop stops on its own just after the exec deadline, so a
-        // timeout or abort never leaves a poll running in the background.
+        // The soft deadline still bounds a loop nothing stops, but the
+        // composed signal is what normally ends it, the moment this exec does.
         followTimeoutMs: Math.max(1, opts.timeoutSeconds) * 1000 + 5_000,
-        ...(opts.signal ? { signal: opts.signal } : {}),
+        signal: follow.signal,
       },
     );
 
@@ -1055,6 +1053,9 @@ async function execViaSession(
     if (timer !== undefined) {
       clearTimeout(timer);
     }
+    // Whatever ended this exec, the follow loop is stopped at once.
+    followAbort.abort();
+    follow.dispose();
     // Any path that did not see the logs promise settle (local timeout, an SDK
     // 408 rejection, or a dropped connection) leaves the remote command tree
     // running, so the process group is killed before the session is deleted.
@@ -1072,7 +1073,12 @@ async function execViaCommandFallback(
 ): Promise<ExecResult> {
   const startedAt = Date.now();
   const errFile = `/tmp/kubik-stderr-${globalThis.crypto.randomUUID()}`;
-  const wrapped = `{\n(\n${command}\n)\n} 2>${errFile}`;
+  const pgidFile = guestPgidFile(`exec-${globalThis.crypto.randomUUID()}`);
+  // The command runs inside the same process-group wrapper the session path
+  // uses, so a timeout or abort can kill the whole remote tree, with its
+  // stderr parked in the temp file.
+  const wrapped = `{\n${wrapWithProcessGroup(command, pgidFile)}\n} 2>${errFile}`;
+  let completed = false;
 
   try {
     const res = await sbx.process.executeCommand(
@@ -1081,6 +1087,7 @@ async function execViaCommandFallback(
       undefined,
       opts.timeoutSeconds,
     );
+    completed = true;
     let stderr = "";
     try {
       const raw = await sbx.fs.downloadFile(errFile);
@@ -1115,6 +1122,11 @@ async function execViaCommandFallback(
     }
     throw classified;
   } finally {
+    // A timeout or abort leaves the remote command tree running, so the
+    // process group is killed before the temp stderr file is removed.
+    if (!completed) {
+      await killProcessGroup(sbx, pgidFile);
+    }
     await sbx.process
       .executeCommand(`rm -f ${shellQuote(errFile)}`, undefined, undefined, 15)
       .catch(() => {});

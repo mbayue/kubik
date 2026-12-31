@@ -7,6 +7,7 @@ import {
   assertDaytonaToolboxTarget,
   createDaytonaRestClient,
   daytonaPathSegment,
+  demuxSessionLogs,
   parseDaytonaMultipart,
   type DaytonaFetch,
 } from "./daytonaRest.js";
@@ -240,7 +241,7 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
         // The image create is accepted but not ready yet.
         return jsonReply({ ...sandboxDto(), state: "pending_build" });
       }
-      if (rec.url === `${CONTROL}/toolbox-proxy-url/sbx-123`) {
+      if (rec.url === `${CONTROL}/sandbox/sbx-123/toolbox-proxy-url`) {
         return jsonReply({ url: PROXY });
       }
       if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
@@ -405,7 +406,10 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
         rec.url === `${TOOLBOX}/process/execute` && rec.method === "POST",
     );
     expect(kill.length).toBeGreaterThanOrEqual(1);
-    expect(String(bodyOf(kill[0]).command)).toContain("kill -TERM -- -");
+    // The kill targets the dash-safe form, so /bin/sh (dash) accepts it.
+    expect(String(bodyOf(kill[0]).command)).toContain(
+      'kill -TERM -"$pid" "$pid"',
+    );
     expect(
       requests.some(
         (rec) =>
@@ -542,7 +546,7 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
     const killExec = requests.filter(
       (rec) =>
         rec.url === `${TOOLBOX}/process/execute` &&
-        String(bodyOf(rec).command).includes("kill -KILL -- -"),
+        String(bodyOf(rec).command).includes('kill -KILL -"$pid" "$pid"'),
     );
     expect(killExec.length).toBeGreaterThanOrEqual(1);
   });
@@ -659,12 +663,6 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
       ) {
         return jsonReply({});
       }
-      if (
-        rec.url.startsWith(`${TOOLBOX}/files/folder?`) &&
-        rec.method === "POST"
-      ) {
-        return jsonReply({});
-      }
       if (rec.url === `${TOOLBOX}/files/bulk-upload` && rec.method === "POST") {
         const form = rec.body as FormData;
         const part = form.get("files[0].file") as File;
@@ -710,8 +708,12 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
           rec.url === `${TOOLBOX}/process/execute` && rec.method === "POST",
       )
       .map((rec) => String(bodyOf(rec).command));
+    // The fallback exec carries its command inside the process-group
+    // wrapper, which shell quotes it, so the pieces are asserted apart.
     expect(
-      execCommands.some((cmd) => cmd.includes("mkdir -p '/tmp/site'")),
+      execCommands.some(
+        (cmd) => cmd.includes("mkdir -p") && cmd.includes("/tmp/site"),
+      ),
     ).toBe(true);
     expect(execCommands.some((cmd) => cmd.startsWith("rm -f "))).toBe(true);
 
@@ -1021,6 +1023,8 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
       "http://proxy.app.daytona.io", // scheme
       "https://user:pw@proxy.app.daytona.io", // userinfo
       "https://proxy.app.daytona.io:8443", // non-default port
+      "https://proxy.app.daytona.io/?x=1", // query
+      "https://proxy.app.daytona.io/#frag", // fragment
       "https://proxy.app.daytona.io.evil.example", // cross-host suffix
       "https://proxy.app.daytona.io.evil.com",
       "https://1.2.3.4/", // IPv4 literal
@@ -1085,5 +1089,312 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
     );
     expect(errorParts).toHaveLength(1);
     expect(errorParts[0].name).toBe("error");
+  });
+
+  it("demuxes the 3-byte marker stream and falls back to plain stdout", () => {
+    const marked = (byte: number, payload: string): Uint8Array => {
+      const text = utf8.encode(payload);
+      const out = new Uint8Array(3 + text.length);
+      out.set([byte, byte, byte]);
+      out.set(text, 3);
+      return out;
+    };
+    // A body with no marker at all is plain output, so it is stdout in full.
+    expect(demuxSessionLogs(utf8.encode("plain output"))).toEqual({
+      stdout: "plain output",
+      stderr: "",
+    });
+    // Each marker routes the chunk that follows it.
+    const mixed = new Uint8Array([
+      ...marked(0x01, "out-1"),
+      ...marked(0x02, "err-1"),
+      ...marked(0x01, "out-2"),
+    ]);
+    expect(demuxSessionLogs(mixed)).toEqual({
+      stdout: "out-1out-2",
+      stderr: "err-1",
+    });
+    // Bytes before the first marker are stdout, and a UTF-8 sequence split
+    // across chunks still decodes once.
+    const split = new Uint8Array([
+      ...utf8.encode("pre"),
+      ...marked(0x01, "caf"),
+      ...marked(0x01, "\u00e9"),
+    ]);
+    expect(demuxSessionLogs(split)).toEqual({
+      stdout: "precaf\u00e9",
+      stderr: "",
+    });
+  });
+
+  it("demuxes plain-text session logs and labels every toolbox request", async () => {
+    vi.useFakeTimers();
+    let poll = 0;
+    const { fetch, requests } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto());
+      }
+      if (rec.url === `${TOOLBOX}/process/session` && rec.method === "POST") {
+        return jsonReply({});
+      }
+      if (rec.url.endsWith("/exec") && rec.method === "POST") {
+        return jsonReply({ cmdId: "cmd-plain" });
+      }
+      if (rec.url.endsWith("/command/cmd-plain") && rec.method === "GET") {
+        poll += 1;
+        return jsonReply({
+          id: "cmd-plain",
+          command: "x",
+          exitCode: poll >= 2 ? 0 : undefined,
+        });
+      }
+      if (rec.url.endsWith("/command/cmd-plain/logs") && rec.method === "GET") {
+        const stdout = poll >= 2 ? "out-aout-b" : "out-a";
+        const stderr = poll >= 2 ? "err-1err-2" : "err-1";
+        const bytes = new Uint8Array(6 + stdout.length + stderr.length);
+        bytes.set([0x01, 0x01, 0x01], 0);
+        bytes.set(utf8.encode(stdout), 3);
+        bytes.set([0x02, 0x02, 0x02], 3 + stdout.length);
+        bytes.set(utf8.encode(stderr), 6 + stdout.length);
+        return bytesReply(bytes, "text/plain");
+      }
+      if (rec.method === "DELETE" && rec.url.includes("/process/session/")) {
+        return new Response(null, { status: 200 });
+      }
+      return jsonReply({}, 404);
+    });
+    const adapter = createDaytonaAdapter(fetch, {});
+    const handle = await adapter.connectSessionSandbox!("sbx-123", {
+      daytonaApiKey: API_KEY,
+    });
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const exec = handle.exec("plain-stream", {
+      timeoutSeconds: 10,
+      onStdout: (chunk) => stdout.push(chunk),
+      onStderr: (chunk) => stderr.push(chunk),
+    });
+    const result = await vi.advanceTimersByTimeAsync(2500).then(() => exec);
+    expect(result.exitCode).toBe(0);
+    expect(stdout).toEqual(["out-a", "out-b"]);
+    expect(stderr).toEqual(["err-1", "err-2"]);
+    expect(result.stdout).toBe("out-aout-b");
+    expect(result.stderr).toBe("err-1err-2");
+    // The logs request accepts either wire format, and every toolbox request
+    // carries the SDK version header the daemon keys on.
+    const logsRequest = requests.find((rec) =>
+      rec.url.endsWith("/command/cmd-plain/logs"),
+    )!;
+    expect(logsRequest.headers.Accept).toBe("application/json,text/plain");
+    for (const rec of requests) {
+      if (rec.url.startsWith(TOOLBOX)) {
+        expect(rec.headers["X-Daytona-SDK-Version"]).toBe("0.241.0");
+      }
+    }
+  });
+
+  it("aborts a session exec: kills the process group and stops the follow loop", async () => {
+    vi.useFakeTimers();
+    let logsReads = 0;
+    const controller = new AbortController();
+    const { fetch, requests } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto());
+      }
+      if (rec.url === `${TOOLBOX}/process/session` && rec.method === "POST") {
+        return jsonReply({});
+      }
+      if (rec.url.endsWith("/exec") && rec.method === "POST") {
+        return jsonReply({ cmdId: "cmd-abort" });
+      }
+      if (rec.url.endsWith("/command/cmd-abort") && rec.method === "GET") {
+        return jsonReply({ id: "cmd-abort", command: "x" });
+      }
+      if (rec.url.endsWith("/command/cmd-abort/logs") && rec.method === "GET") {
+        logsReads += 1;
+        return jsonReply({ output: "", stdout: "", stderr: "" });
+      }
+      if (rec.url === `${TOOLBOX}/process/execute` && rec.method === "POST") {
+        return jsonReply({ exitCode: 0, result: "" });
+      }
+      if (rec.method === "DELETE" && rec.url.includes("/process/session/")) {
+        return new Response(null, { status: 200 });
+      }
+      return jsonReply({}, 404);
+    });
+    const adapter = createDaytonaAdapter(fetch, {});
+    const handle = await adapter.connectSessionSandbox!("sbx-123", {
+      daytonaApiKey: API_KEY,
+    });
+    const exec = handle.exec("long-running", {
+      timeoutSeconds: 30,
+      signal: controller.signal,
+      onStdout: () => {},
+    });
+    const outcome = exec.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(10);
+    const readsAtAbort = logsReads;
+    controller.abort();
+    const error = (await outcome) as ProviderAdapterError;
+    expect(error).toBeInstanceOf(ProviderAdapterError);
+    expect(error.status).toBe(499);
+    // The remote process group was killed before the session was deleted.
+    const kill = requests.filter(
+      (rec) =>
+        rec.url === `${TOOLBOX}/process/execute` && rec.method === "POST",
+    );
+    expect(kill.length).toBeGreaterThanOrEqual(1);
+    expect(String(bodyOf(kill[0]).command)).toContain(
+      'kill -TERM -"$pid" "$pid"',
+    );
+    expect(
+      requests.some(
+        (rec) =>
+          rec.method === "DELETE" && rec.url.includes("/process/session/"),
+      ),
+    ).toBe(true);
+    // The follow loop stopped at the abort: no logs poll runs after it.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(logsReads).toBe(readsAtAbort);
+  });
+
+  it("looks up the toolbox proxy URL when a reply omits it", async () => {
+    const { fetch, requests } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto({ toolboxProxyUrl: undefined }));
+      }
+      if (rec.url === `${CONTROL}/sandbox/sbx-123/toolbox-proxy-url`) {
+        return jsonReply({ url: PROXY });
+      }
+      if (rec.url === `${TOOLBOX}/process/execute` && rec.method === "POST") {
+        return jsonReply({ exitCode: 0, result: "" });
+      }
+      return jsonReply({}, 404);
+    });
+    const adapter = createDaytonaAdapter(fetch, {});
+    const handle = await adapter.connectSessionSandbox!("sbx-123", {
+      daytonaApiKey: API_KEY,
+    });
+    const result = await handle.exec("true", { timeoutSeconds: 5 });
+    expect(result.exitCode).toBe(0);
+    // The omitted proxy URL triggered the fallback lookup before the
+    // sandbox served its first toolbox request.
+    const lookup = requests.findIndex(
+      (rec) => rec.url === `${CONTROL}/sandbox/sbx-123/toolbox-proxy-url`,
+    );
+    const firstToolbox = requests.findIndex((rec) =>
+      rec.url.startsWith(TOOLBOX),
+    );
+    expect(lookup).toBeGreaterThanOrEqual(0);
+    expect(firstToolbox).toBeGreaterThan(lookup);
+  });
+
+  it("drops the raw cause of a mid-stream failure and scrubs the key", async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(utf8.encode("--DTBOUNDARY\r\n"));
+        controller.error(
+          Object.assign(new Error("stream broke"), {
+            cause: new Error(`socket died with ${API_KEY}`),
+          }),
+        );
+      },
+    });
+    const { fetch } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto());
+      }
+      if (rec.url === `${TOOLBOX}/files/bulk-download`) {
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            "content-type": "multipart/form-data; boundary=DTBOUNDARY",
+          },
+        });
+      }
+      return jsonReply({}, 404);
+    });
+    const client = createDaytonaRestClient(API_KEY, { fetcher: fetch });
+    const sandbox = await client.get("sbx-123");
+    const error = (await sandbox.fs
+      .downloadFile("/tmp/x.bin")
+      .catch((failure: unknown) => failure)) as Error;
+    // The mid-stream failure leaves as a fresh connection error, so neither
+    // its message nor a `cause` chain can carry the key out.
+    expect(error).toBeInstanceOf(Error);
+    expect(error.name).toBe("DaytonaConnectionError");
+    expect(error.message).not.toContain(API_KEY);
+    expect((error as { cause?: unknown }).cause).toBeUndefined();
+  });
+
+  it("maps the daemon's legacy exit-code field of /process/execute", async () => {
+    const { fetch } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto());
+      }
+      if (rec.url === `${TOOLBOX}/process/execute` && rec.method === "POST") {
+        // No `exitCode`, only the legacy `code` field.
+        return jsonReply({ code: 7, result: "boom" });
+      }
+      return jsonReply({}, 404);
+    });
+    const client = createDaytonaRestClient(API_KEY, { fetcher: fetch });
+    const sandbox = await client.get("sbx-123");
+    const res = await sandbox.process.executeCommand("false");
+    expect(res.exitCode).toBe(7);
+    expect(res.result).toBe("boom");
+  });
+
+  it("fails a truncated multipart reply closed and keeps mid-line boundary bytes intact", () => {
+    const head = utf8.encode(
+      `--DTB\r\n` +
+        `Content-Disposition: form-data; name="file"; filename="/tmp/a.bin"\r\n` +
+        `Content-Type: application/octet-stream\r\n\r\n`,
+    );
+    // A payload that holds the boundary mid-line, and once at a line start
+    // without a delimiter's line ending, must stay intact.
+    const payload = utf8.encode("x--DTB--y\r\n--DTBzz\r\nz");
+    const closing = utf8.encode(`\r\n--DTB--\r\n`);
+
+    // A reply that lost its closing delimiter fails closed with 502 instead
+    // of handing back corrupted bytes.
+    const truncated = new Uint8Array(head.length + payload.length);
+    truncated.set(head);
+    truncated.set(payload, head.length);
+    let truncatedError: unknown;
+    try {
+      parseDaytonaMultipart(truncated, "multipart/form-data; boundary=DTB");
+    } catch (failure) {
+      truncatedError = failure;
+    }
+    expect(truncatedError).toBeInstanceOf(Error);
+    expect((truncatedError as { statusCode?: number }).statusCode).toBe(502);
+
+    const whole = new Uint8Array(head.length + payload.length + closing.length);
+    whole.set(head);
+    whole.set(payload, head.length);
+    whole.set(closing, head.length + payload.length);
+    const parts = parseDaytonaMultipart(
+      whole,
+      "multipart/form-data; boundary=DTB",
+    );
+    expect(parts).toHaveLength(1);
+    expect(parts[0].data).toEqual(payload);
+  });
+
+  it("reads the disposition name even when the filename parameter precedes it", () => {
+    const body = utf8.encode(
+      `--DTB\r\n` +
+        `Content-Disposition: form-data; filename="/tmp/a"; name="file"\r\n\r\n` +
+        `payload\r\n--DTB--\r\n`,
+    );
+    const parts = parseDaytonaMultipart(
+      body,
+      'multipart/form-data; boundary="DTB"',
+    );
+    expect(parts).toHaveLength(1);
+    expect(parts[0].name).toBe("file");
+    expect(parts[0].filename).toBe("/tmp/a");
+    expect(parts[0].data).toEqual(utf8.encode("payload"));
   });
 });
