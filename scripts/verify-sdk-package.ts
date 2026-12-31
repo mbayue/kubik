@@ -16,8 +16,6 @@ const SDK_DIST = path.join(SDK_DIR, "dist");
 const TSC_BIN = path.join(REPO_ROOT, "node_modules/typescript/lib/tsc.js");
 const OPTIONAL_PEERS = [
   "@daytonaio/sdk",
-  "@insforge/instabox-sdk",
-  "@blaxel/core",
   "@boxd-sh/sdk",
   "@luxorai/sandbox",
   "modal",
