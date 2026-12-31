@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 import {
   classifyInstaboxError,
@@ -133,6 +133,24 @@ function execResult(
 async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   return Array.from(digest, (x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Exit code of `bash -n` parsing a script from stdin, or null when no bash is
+ * on the PATH. The script rides on stdin, because a Windows bash shim (the
+ * WSL `bash.exe` the System32 directory ships) re-evaluates a `-c` argument
+ * through an outer shell and expands it before `-n` ever parses the script.
+ */
+async function bashSyntaxExit(script: string): Promise<number | null> {
+  return await new Promise((resolve) => {
+    const child = spawn("bash", ["-n"]);
+    child.on("error", (error: Error) => {
+      resolve((error as NodeJS.ErrnoException).code === "ENOENT" ? null : 1);
+    });
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(script);
+    child.on("exit", (code) => resolve(code ?? 1));
+  });
 }
 
 type FetchMock = ReturnType<typeof routedFetch>;
@@ -1271,18 +1289,17 @@ describe("InstaBox guest job scripts", () => {
       const count = INSTABOX_JOB_WRAPPER.split(quote).length - 1;
       expect(count % 2).toBe(0);
     }
-    // When bash is available, the wrapper must also parse cleanly.
-    const bash = await new Promise<number | null>((resolve) => {
-      execFile("bash", ["-n", "-c", INSTABOX_JOB_WRAPPER], (error) => {
-        if (error && (error as NodeJS.ErrnoException).code === "ENOENT") {
-          resolve(null);
-          return;
-        }
-        resolve(error ? 1 : 0);
-      });
-    });
+    // When bash is available, the wrapper must parse cleanly from stdin.
+    const bash = await bashSyntaxExit(INSTABOX_JOB_WRAPPER);
     if (bash !== null) {
       expect(bash).toBe(0);
+      // The same gate refuses the wrapper's original unmatched quote, so it
+      // can never pass a broken script.
+      const broken = INSTABOX_JOB_WRAPPER.replace(
+        "'/memory.events'; }",
+        "/memory.events'; }",
+      );
+      expect(await bashSyntaxExit(broken)).not.toBe(0);
     }
   });
 });
