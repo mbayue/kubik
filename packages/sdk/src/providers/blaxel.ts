@@ -202,6 +202,12 @@ function extractMessage(err: unknown): string {
 interface ResolvedBlaxelCredentials {
   apiKey: string;
   workspace: string;
+  /**
+   * Deployment region tag, read from `BL_REGION` on the server credential
+   * path only: a caller's own credentials never carry a deployment setting.
+   */
+  region?: string;
+  isByok: boolean;
 }
 
 function resolveBlaxelCredentials(
@@ -218,7 +224,7 @@ function resolveBlaxelCredentials(
     if (!byokKey || !byokWorkspace) {
       return null;
     }
-    return { apiKey: byokKey, workspace: byokWorkspace };
+    return { apiKey: byokKey, workspace: byokWorkspace, isByok: true };
   }
   if (creds?.byokOnly) {
     return null;
@@ -227,7 +233,12 @@ function resolveBlaxelCredentials(
   const envKey = env.BL_API_KEY?.trim();
   const envWorkspace = env.BL_WORKSPACE?.trim();
   if (envKey && envWorkspace) {
-    return { apiKey: envKey, workspace: envWorkspace };
+    return {
+      apiKey: envKey,
+      workspace: envWorkspace,
+      region: env.BL_REGION?.trim() || undefined,
+      isByok: false,
+    };
   }
   return null;
 }
@@ -1228,7 +1239,7 @@ export function createBlaxelAdapter(
         sandboxBody(requestedName, globalThis.crypto.randomUUID(), {
           image: DEFAULT_IMAGE,
           memoryGb: computeBlaxelMemoryGb(size.vcpu, size.memoryGb),
-          region: env.BL_REGION?.trim() || undefined,
+          region: resolved.region,
           ttl: RUN_TTL,
           labels: {
             "kubik-run": spec.runId,
@@ -1274,7 +1285,7 @@ export function createBlaxelAdapter(
         sandboxBody(requestedName, globalThis.crypto.randomUUID(), {
           image: spec.image ?? DEFAULT_IMAGE,
           memoryGb: computeBlaxelMemoryGb(size.vcpu, size.memoryGb),
-          region: env.BL_REGION?.trim() || undefined,
+          region: resolved.region,
           ttl: `${Math.max(MIN_TTL_SECONDS, Math.round(spec.ttlSeconds))}s`,
           labels: {
             "kubik-session": spec.sessionId,

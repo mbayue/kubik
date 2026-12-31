@@ -35,6 +35,10 @@ All notable changes to `@kubik-dev/sdk` are documented in this file.
 - **Modal Provider:** New adapter at `@kubik-dev/sdk/providers/modal` with the optional `modal` peer dependency (Node 22+ or Bun). It supports all four Sandbox Sizes, OCI Custom Images, detached Session Commands, signed Preview URLs and the `gpu` metadata capability. Standalone mode reads `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET` and optional `MODAL_ENVIRONMENT`. Remote BYOK adds `modalTokenId`, `modalTokenSecret` and `modalEnvironment`, sent as `X-Kubik-Modal-Token-Id`, `X-Kubik-Modal-Token-Secret` and `X-Kubik-Modal-Environment`. Modal sits before Docker in the default routing chain.
 - **Redaction:** Modal credential fields and `_modal_connect_token` are scrubbed from stream and preview error text.
 
+### Fixed
+
+- **Blaxel BYOK region isolation:** The Blaxel adapter sends the deployment's `BL_REGION` tag only when it runs on the server's own environment credentials. A create made with a caller's own Blaxel credentials (or `byokOnly`) carries Blaxel's default region instead, so a deployment setting never rides along on a request its credentials do not belong to.
+
 ### Changed
 
 - **Uniform redaction:** Because every surface now shares one rule set, the MCP server, the CLI, HTTP error messages and Provider preview errors additionally scrub shapes that only Sentry scrubbed before: third-party auth headers (`x-api-key`, `Private-Token`, `Proxy-Authorization`, ...), `Cookie` and `Set-Cookie` headers, curl `-u`/`--user` credentials and URL userinfo. `Bearer` tokens are scrubbed regardless of length, and caller-supplied secrets are also matched in their URI-encoded, JSON-escaped and base64 spellings. Sentry events additionally redact the `vercelTeamId`, `vercelProjectId`, `modalEnvironment`, `x-kubik-vercel-team-id` and `x-kubik-vercel-project-id` properties. Structured API output is unchanged: `redactDeep` still leaves flags and name lists such as `isByok` and `secretNames` readable.

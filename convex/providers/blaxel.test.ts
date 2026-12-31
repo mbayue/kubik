@@ -186,13 +186,15 @@ describe("hosted Blaxel credentials", () => {
       "ws_env",
       "ws-caller",
     ]);
+    // The shared create carries the deployment region; the caller's own
+    // create never reads BL_REGION and carries Blaxel's default instead.
     expect(
       creates.map(
         (call) =>
           (JSON.parse(call.body as string) as { spec: { region: string } }).spec
             .region,
       ),
-    ).toEqual(["eu-lon-1", "eu-lon-1"]);
+    ).toEqual(["eu-lon-1", "us-pdx-1"]);
     const execs = calls.filter((call) => call.url.endsWith("/process"));
     expect(execs.map((call) => header(call, "authorization"))).toEqual([
       "Bearer env-deployment-key",
