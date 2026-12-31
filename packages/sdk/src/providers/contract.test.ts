@@ -419,7 +419,11 @@ function makeSpritesProbeFetch(
         { status: 200 },
       );
     }
-    const body = JSON.parse(String(init?.body)) as { command?: string };
+    // The adapter sends an exec as JSON text; a form is not what this probe reads.
+    if (typeof init?.body !== "string") {
+      throw new Error("expected the exec body as JSON text");
+    }
+    const body = JSON.parse(init.body) as { command?: string };
     if (body.command?.startsWith("tail -c +")) onSlice();
     const probed = await onProbe();
     const events = [

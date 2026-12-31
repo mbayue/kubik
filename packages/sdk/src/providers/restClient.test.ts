@@ -31,13 +31,17 @@ function reply(body: string, init?: ResponseInit): Response {
   return new Response(body, init);
 }
 
-/** A response streamed chunk by chunk. `open` leaves the stream unfinished so the body stalls. */
+/**
+ * A response streamed chunk by chunk. `open` leaves the stream unfinished so
+ * the body stalls, and `headers` are sent as given, `Content-Length` included.
+ */
 function streamed(
   chunks: Array<Uint8Array>,
   options: {
     cancel?: () => void;
-    pull?: () => void;
+    headers?: HeadersInit;
     open?: boolean;
+    pull?: () => void;
     status?: number;
   } = {},
 ): Response {
@@ -52,7 +56,7 @@ function streamed(
       },
       cancel: options.cancel,
     }),
-    { status: options.status },
+    { status: options.status, headers: options.headers },
   );
 }
 
@@ -240,6 +244,43 @@ describe("restClient request shape", () => {
     await expect(client.bytes({ path: "/b" })).resolves.toEqual(
       encoder.encode('{"a":1}'),
     );
+  });
+
+  it("passes formData as the body and leaves its Content-Type to fetch", async () => {
+    const { client, fetcher } = makeClient();
+    fetcher.mockResolvedValue(reply("ok"));
+    const formData = new FormData();
+    formData.append("name", "kubik");
+    formData.append("file", new Blob([encoder.encode("abc")]), "note.txt");
+    await client.text({ path: "/form", method: "POST", formData });
+    await client.text({
+      path: "/labelled",
+      method: "POST",
+      formData,
+      headers: { "Content-Type": "multipart/form-data; boundary=kubik" },
+    });
+    const [, plain] = fetcher.mock.calls[0];
+    expect(plain.method).toBe("POST");
+    expect(plain.redirect).toBe("error");
+    expect(plain.signal).toBeInstanceOf(AbortSignal);
+    // No Content-Type is added: fetch labels the encoding it chooses.
+    expect(plain.headers).toEqual({ Authorization: `Bearer ${key}` });
+    // The same form object reaches fetch, which encodes it.
+    expect(plain.body).toBe(formData);
+    // A Content-Type the caller set is kept as it is.
+    const [, labelled] = fetcher.mock.calls[1];
+    expect(labelled.headers).toEqual({
+      Authorization: `Bearer ${key}`,
+      "Content-Type": "multipart/form-data; boundary=kubik",
+    });
+    expect(labelled.body).toBe(formData);
+
+    for (const other of [{ json: { a: 1 } }, { bytes: new Uint8Array(1) }]) {
+      await expect(
+        client.text({ path: "/both", method: "POST", formData, ...other }),
+      ).rejects.toThrow(TypeError);
+    }
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -460,6 +501,33 @@ describe("readBoundedBytes", () => {
     expect(cancel).toHaveBeenCalledTimes(1);
   });
 
+  const unreadableLengths: Array<[string, HeadersInit, string]> = [
+    ["malformed", { "Content-Length": "invalid" }, "invalid"],
+    [
+      "sent twice",
+      [
+        ["Content-Length", "5"],
+        ["Content-Length", "100"],
+      ],
+      "5, 100",
+    ],
+  ];
+
+  it.each(unreadableLengths)(
+    "reads and counts a body with a Content-Length that is %s",
+    async (_shape, headers, seen) => {
+      const response = streamed(
+        [encoder.encode("hello"), encoder.encode(" world")],
+        { headers },
+      );
+      // The response carries the unreadable value the client has to live with.
+      expect(response.headers.get("Content-Length")).toBe(seen);
+      await expect(
+        readBoundedBytes(response, 11, () => new Error("too large")),
+      ).resolves.toEqual(encoder.encode("hello world"));
+    },
+  );
+
   it("cancels a chunked body that crosses the limit without a Content-Length", async () => {
     const cancel = vi.fn();
     const response = streamed(
@@ -639,6 +707,34 @@ describe("restClient failures", () => {
     }
   });
 
+  it("sends nothing when the deadline is already over", async () => {
+    const headers = vi.fn(() => ({ Authorization: `Bearer ${key}` }));
+    const { client, fetcher } = makeClient({ headers });
+    await expect(
+      client.text({ path: "/x", timeoutMs: 0 }),
+    ).rejects.toMatchObject({
+      name: "ProviderAdapterError",
+      failureClass: "infra",
+      status: 504,
+      message: "Request timed out",
+    });
+    // No header is built and no request leaves: there was no time to send one.
+    expect(headers).not.toHaveBeenCalled();
+    expect(fetcher).not.toHaveBeenCalled();
+
+    // A Provider is told the deadline ended the request, as for any timeout.
+    const onNetworkError = vi.fn(() => new Error("mapped"));
+    const hooked = makeClient({ onNetworkError });
+    await expect(
+      hooked.client.text({ path: "/x", timeoutMs: 0 }),
+    ).rejects.toThrow("mapped");
+    expect(onNetworkError).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "TimeoutError" }),
+      true,
+    );
+    expect(hooked.fetcher).not.toHaveBeenCalled();
+  });
+
   it("applies the same deadline to a body that stalls after its headers", async () => {
     vi.useFakeTimers();
     try {
@@ -743,6 +839,36 @@ describe("restClient failures", () => {
     expect(onBodyLimitError).toHaveBeenCalledWith(150);
     // A declared length past the limit cancels the body without reading it.
     expect(cancelUnread).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts the bytes of a 2xx body whose Content-Length is not one number", async () => {
+    const { client, fetcher } = makeClient();
+    const within = streamed(
+      [encoder.encode("hello"), encoder.encode(" world")],
+      {
+        headers: { "Content-Length": "invalid" },
+      },
+    );
+    expect(within.headers.get("Content-Length")).toBe("invalid");
+    fetcher.mockResolvedValueOnce(within);
+    await expect(client.text({ path: "/within" })).resolves.toBe("hello world");
+
+    const cancel = vi.fn();
+    const over = streamed([encoder.encode("x".repeat(65))], {
+      cancel,
+      headers: { "Content-Length": "100, 100" },
+      open: true,
+    });
+    expect(over.headers.get("Content-Length")).toBe("100, 100");
+    fetcher.mockResolvedValueOnce(over);
+    // The declared length is no evidence, so the limit comes from the bytes.
+    await expect(client.text({ path: "/over" })).rejects.toMatchObject({
+      name: "ProviderAdapterError",
+      failureClass: "infra",
+      status: 502,
+      message: "Response exceeded the 64 byte limit",
+    });
+    expect(cancel).toHaveBeenCalledTimes(1);
   });
 
   it("fails an empty or malformed 2xx body read as JSON", async () => {
@@ -1179,5 +1305,104 @@ describe("restClient retry", () => {
       status: 418,
       replayable: true,
     });
+  });
+
+  it("reports a caller abort with a reason that is not an Error as an Error", async () => {
+    const controller = new AbortController();
+    const { client, fetcher } = retryClient(retry);
+    fetcher.mockRejectedValue(new TypeError("socket hang up"));
+    // The abort lands in the backoff that follows a dropped connection, which
+    // waits inside the catch block that has no abort handling of its own.
+    const rejected = expect(
+      client.text({ path: "/x", signal: controller.signal }),
+    ).rejects.toMatchObject({
+      name: "ProviderAdapterError",
+      providerId: "smolmachines",
+      failureClass: "infra",
+      status: 499,
+      message: "Request aborted",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    controller.abort("stop");
+    await rejected;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends nothing more when a backoff ends after the deadline", async () => {
+    const { client, fetcher } = retryClient(retry);
+    fetcher.mockRejectedValue(new TypeError("socket hang up"));
+    // The wall clock moves on while the backoff timer still waits, as it does
+    // when the event loop is blocked, so the wait ends after the deadline.
+    const now = Date.now.bind(Date);
+    let skew = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + skew);
+    try {
+      const rejected = expect(
+        client.text({ path: "/x", timeoutMs: 1_000 }),
+      ).rejects.toMatchObject({ status: 504, message: "Request timed out" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      skew = 1_000;
+      await vi.advanceTimersByTimeAsync(200);
+      await rejected;
+      expect(fetcher).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("never sends again a request its own deadline ended, whatever the wall clock says", async () => {
+    const { client, fetcher } = retryClient(retry);
+    fetcher.mockImplementation(hang);
+    // The deadline timer fires on time while the wall clock has fallen behind
+    // it, so the time left by the clock alone would still allow a resend.
+    const now = Date.now.bind(Date);
+    let skew = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + skew);
+    try {
+      const rejected = expect(
+        client.text({ path: "/x", timeoutMs: 1_000 }),
+      ).rejects.toMatchObject({ status: 504, message: "Request timed out" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      skew = -900;
+      await vi.advanceTimersByTimeAsync(1_000);
+      await rejected;
+      await vi.runAllTimersAsync();
+      expect(fetcher).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("sends a request once when the caller marks a listed method not idempotent", async () => {
+    const { client, fetcher } = retryClient(retry);
+    fetcher.mockResolvedValue(
+      reply("busy", { status: 503, headers: { "Retry-After": "0" } }),
+    );
+    await expect(
+      client.text({ path: "/once", idempotent: false }),
+    ).rejects.toMatchObject({ status: 503 });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    // Without the mark the same method is sent again after the same status.
+    const retried = expect(
+      client.text({ path: "/again" }),
+    ).rejects.toMatchObject({ status: 503 });
+    await vi.runAllTimersAsync();
+    await retried;
+    expect(fetcher).toHaveBeenCalledTimes(1 + retry.maxAttempts);
+
+    // A Provider's own rule is told the request cannot be replayed.
+    const retryOn = vi.fn((_decision: { replayable: boolean }) => false);
+    const seen = retryClient({ maxAttempts: 2, statuses: [], retryOn });
+    seen.fetcher.mockResolvedValue(reply("busy", { status: 503 }));
+    const refused = expect(
+      seen.client.text({ path: "/rule", idempotent: false }),
+    ).rejects.toMatchObject({ status: 503 });
+    await vi.runAllTimersAsync();
+    await refused;
+    expect(retryOn.mock.calls[0][0]).toMatchObject({ replayable: false });
   });
 });

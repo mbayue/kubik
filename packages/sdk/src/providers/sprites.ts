@@ -34,6 +34,7 @@ import {
   type SessionSandboxHandle,
   type SizeTableEntry,
 } from "./adapter.js";
+import { redactSensitiveText } from "../redaction.js";
 import { assertSafeSandboxPath, shellQuote } from "./archive.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
 import {
@@ -146,7 +147,7 @@ export type SpritesFetch = (
   init?: {
     method?: string;
     headers?: Record<string, string>;
-    body?: Uint8Array<ArrayBuffer> | string;
+    body?: Uint8Array<ArrayBuffer> | string | FormData;
     redirect?: "error" | "follow" | "manual";
     signal?: AbortSignal;
   },
@@ -335,11 +336,19 @@ function spritesErrorFromEvent(
   });
 }
 
-function networkError(error: unknown): SpritesApiError {
+/**
+ * The error of a failed connection in the API's own error shape. `redact`
+ * scrubs the credential from the detail, which a connection's error can carry.
+ */
+function networkError(
+  error: unknown,
+  redact: (text: string) => string = (text) => text,
+): SpritesApiError {
   const causeCode = stringField(recordOf(recordOf(error).cause), "code");
   const detail =
     causeCode || (error instanceof Error ? error.message : undefined);
-  const suffix = typeof detail === "string" && detail ? ` (${detail})` : "";
+  const suffix =
+    typeof detail === "string" && detail ? ` (${redact(detail)})` : "";
   return new SpritesApiError({
     code: "network_error",
     message: `Sprites request failed${suffix}`,
@@ -437,6 +446,12 @@ function spritesContext(
   fetchImpl: SpritesFetch,
   token: string,
 ): SpritesRequestContext {
+  // A failed request can echo the token back, in the body of an error
+  // response or in the error its connection threw. The client scrubs only the
+  // errors it builds itself, so the hooks that read the response scrub the
+  // token out of what they build. The body is scrubbed before it is read, so
+  // a message cut short cannot keep part of the token.
+  const redact = (text: string): string => redactSensitiveText(text, [token]);
   const rest = createRestClient({
     providerId: "sprites",
     origin: SPRITES_API_BASE_URL,
@@ -448,8 +463,9 @@ function spritesContext(
     // Failures stay unclassified here. Whether a 404 means a refused request
     // or a Sprite that is gone depends on the caller, which classifies next.
     classifyError: ({ status, bodyText }) =>
-      spritesErrorFromText(status, bodyText),
-    onNetworkError: (error) => networkError(error),
+      spritesErrorFromText(status, redact(bodyText)),
+    onNetworkError: (error) => networkError(error, redact),
+    // A fixed message, which no text from the response can reach.
     onBodyLimitError: () =>
       new SpritesApiError({
         code: "response_too_large",
@@ -501,7 +517,13 @@ async function readJson<T>(
   body?: unknown,
   opts: SpritesRequestOptions = {},
 ): Promise<T> {
-  const text = await spritesRequest(ctx, method, path, { json: body }, opts);
+  const text = await spritesRequest(
+    ctx,
+    method,
+    path,
+    body === undefined ? undefined : { json: body },
+    opts,
+  );
   return parseJsonResponse<T>(text, opts);
 }
 

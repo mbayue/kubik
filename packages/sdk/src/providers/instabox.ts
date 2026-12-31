@@ -34,6 +34,7 @@ import {
   importOptionalPackage,
   type ProviderEnv,
 } from "./env.js";
+import { redactSensitiveText } from "../redaction.js";
 import { createRestClient, type RestClient } from "./restClient.js";
 import { base64ToUint8Array, decodeUtf8BoundarySafe } from "./utf8.js";
 
@@ -370,8 +371,27 @@ export function classifyInstaboxError(err: unknown): ProviderAdapterError {
   return new ProviderAdapterError("instabox", "infra", message, status);
 }
 
+/**
+ * The error a connection threw, or an expired deadline, as an Error that keeps
+ * its name and has the key scrubbed from its message. Nothing else of the
+ * original is carried over, because its other fields can hold the key too.
+ */
+function scrubbedNetworkError(
+  error: unknown,
+  redact: (text: string) => string,
+): Error {
+  const { name, message } = extractErrorDetails(error);
+  const scrubbed = new Error(redact(message));
+  if (name) scrubbed.name = name;
+  return scrubbed;
+}
+
 /** The pinned transport for one key against the API. */
 function instaboxRest(apiKey: string, apiUrl: string): RestClient {
+  // An error response can echo the key back in its message or its code. The
+  // client scrubs only the errors it builds itself, so the hooks that read
+  // the response scrub the key out of what they build.
+  const redact = (text: string): string => redactSensitiveText(text, [apiKey]);
   return createRestClient({
     providerId: "instabox",
     origin: apiUrl,
@@ -390,11 +410,12 @@ function instaboxRest(apiKey: string, apiUrl: string): RestClient {
           ? (body.error as Record<string, unknown>)
           : body;
       const errCode =
-        typeof apiErr?.code === "string" ? apiErr.code : "http_error";
-      const errMsg =
+        typeof apiErr?.code === "string" ? redact(apiErr.code) : "http_error";
+      const errMsg = redact(
         typeof apiErr?.message === "string"
           ? apiErr.message
-          : statusText || `HTTP ${status}`;
+          : statusText || `HTTP ${status}`,
+      );
       return Object.assign(new Error(errMsg), {
         name:
           status === 401 || status === 403
@@ -404,9 +425,9 @@ function instaboxRest(apiKey: string, apiUrl: string): RestClient {
         code: errCode,
       });
     },
-    // A failed connection or an expired deadline is passed on as it is.
-    onNetworkError: (error) =>
-      error instanceof Error ? error : new Error(String(error)),
+    // A failed connection or an expired deadline keeps its name, with the key
+    // scrubbed from its message.
+    onNetworkError: (error) => scrubbedNetworkError(error, redact),
   });
 }
 

@@ -101,6 +101,10 @@ export function composeAbortSignal(
       timedOut = true;
       controller.abort(new DOMException("Request timed out", "TimeoutError"));
     }, delay);
+    // On Node a pending timer keeps the process alive until it fires, so a
+    // deadline left behind by a handle nobody waits for must not hold the
+    // event loop open. Runtimes whose timer has no `unref` are left alone.
+    (timer as { unref?: () => void }).unref?.();
   }
   return result();
 }
@@ -220,10 +224,17 @@ async function readBodyPrefix(
   return { bytes, truncated };
 }
 
-/** True when `Content-Length` already places the body past `maxBytes`; the body is then cancelled unread. */
+/**
+ * True when `Content-Length` already places the body past `maxBytes`; the body
+ * is then cancelled unread. A value that is not one finite number, such as a
+ * malformed header or one that was sent twice, says nothing about how long
+ * the body is, so the body is read and its bytes are counted instead.
+ */
 function declaredPastLimit(response: Response, maxBytes: number): boolean {
   const declared = response.headers.get("Content-Length");
-  if (declared === null || Number(declared) <= maxBytes) return false;
+  const limit = byteLimit(maxBytes);
+  const n = Number(declared);
+  if (declared === null || !Number.isFinite(n) || n <= limit) return false;
   void response.body?.cancel().catch(() => {});
   return true;
 }
@@ -277,7 +288,7 @@ export type RestClientFetch = (
   init: {
     method: string;
     headers: Record<string, string>;
-    body?: string | Uint8Array<ArrayBuffer>;
+    body?: string | Uint8Array<ArrayBuffer> | FormData;
     redirect: "error";
     signal: AbortSignal;
   },
@@ -320,7 +331,11 @@ export interface RestResponseFailure {
 }
 
 export interface RestRetryDecision extends RestResponseFailure {
-  /** True when the method is in `retry.methods` or the request is marked `idempotent`. */
+  /**
+   * True for a request marked `idempotent: true`, and otherwise for a method
+   * in `retry.methods`. A request marked `idempotent: false` is never
+   * replayable.
+   */
   readonly replayable: boolean;
 }
 
@@ -356,6 +371,12 @@ export interface RestRequestOptions {
   readonly json?: unknown;
   /** Binary request body. Sent with `Content-Type: application/octet-stream` and `Content-Length`. */
   readonly bytes?: Uint8Array<ArrayBuffer>;
+  /**
+   * Multipart request body. It is sent as `formData` with no `Content-Type`
+   * of its own, so `fetch` adds the boundary its encoding uses. A request
+   * sends one body: `json`, `bytes` or `formData`.
+   */
+  readonly formData?: FormData;
   /** Extra headers. A same-named header replaces one from the configuration. */
   readonly headers?: Record<string, string>;
   /** Ends the request when it aborts. */
@@ -369,7 +390,8 @@ export interface RestRequestOptions {
   /**
    * Marks a request as safe to send again after a status in `retry.statuses`,
    * for a method that `retry.methods` leaves out. A dropped connection never
-   * resends such a request.
+   * resends such a request. `false` keeps a method in `retry.methods` from
+   * being sent again after a status.
    */
   readonly idempotent?: boolean;
 }
@@ -549,6 +571,7 @@ export function createRestClient(cfg: RestClientConfig): RestClient {
     } else if (opts.json !== undefined && !has("content-type")) {
       headers["Content-Type"] = "application/json";
     }
+    // A form is left unlabelled: fetch adds the boundary of the encoding it uses.
     return headers;
   };
 
@@ -565,7 +588,11 @@ export function createRestClient(cfg: RestClientConfig): RestClient {
       ? retry.retryOn({ ...failure, replayable })
       : replayable && (retry?.statuses ?? []).includes(failure.status);
 
-  /** Waits before a retry. False when the wait would end at or past the deadline. */
+  /**
+   * Waits before a retry. False when the wait would end at or past the
+   * deadline. A caller abort ends the wait with the caller's own error, so
+   * the raw reason of a signal never escapes from inside a catch block.
+   */
   const pause = async (
     waitMs: number,
     signal: AbortSignal | undefined,
@@ -577,7 +604,11 @@ export function createRestClient(cfg: RestClientConfig): RestClient {
         ? waitMs
         : Math.min(waitMs, retry.maxDelayMs);
     if (Date.now() - startedAt + capped >= timeoutMs) return false;
-    await sleep(capped, signal);
+    try {
+      await sleep(capped, signal);
+    } catch (error) {
+      throw signal?.aborted ? abortOf(providerId, signal) : error;
+    }
     return true;
   };
 
@@ -604,6 +635,13 @@ export function createRestClient(cfg: RestClientConfig): RestClient {
     };
   };
 
+  /**
+   * Reads a buffered 2xx body. It stays apart from `readBoundedBytes` because
+   * the two failures have to leave differently: a body that fails to read is
+   * wrapped as a transport failure, so `onNetworkError` maps it and the
+   * request is never resent, while a body past the limit throws the limit
+   * error as it is, which must not be reported as a failed connection.
+   */
   const readBody = async (
     raw: RestRawResponse,
     maxBytes: number,
@@ -632,26 +670,40 @@ export function createRestClient(cfg: RestClientConfig): RestClient {
     consume: (raw: RestRawResponse) => Promise<T>,
   ): Promise<T> => {
     const url = target(opts.path);
-    if (opts.json !== undefined && opts.bytes !== undefined) {
-      throw new TypeError("A request sends either json or bytes, not both");
+    const given = [opts.json, opts.bytes, opts.formData].filter(
+      (part) => part !== undefined,
+    ).length;
+    if (given > 1) {
+      throw new TypeError(
+        "A request sends either json, bytes or formData, not two of them",
+      );
     }
     const method = (opts.method ?? "GET").toUpperCase();
     const timeoutMs = opts.timeoutMs ?? cfg.timeoutMs;
-    const replayable = opts.idempotent === true || retryMethods.has(method);
+    const replayable = opts.idempotent ?? retryMethods.has(method);
     const retries = opts.retry === false ? undefined : retry;
     const startedAt = Date.now();
     // One body serves every attempt, so a retry sends exactly what the first attempt sent.
     const body =
-      opts.json !== undefined ? JSON.stringify(opts.json) : opts.bytes;
+      opts.json !== undefined
+        ? JSON.stringify(opts.json)
+        : (opts.bytes ?? opts.formData);
 
     for (let attempt = 0; ; attempt += 1) {
-      const composed = composeAbortSignal(
-        timeoutMs - (Date.now() - startedAt),
-        opts.signal,
-      );
+      const remaining = timeoutMs - (Date.now() - startedAt);
+      const composed = composeAbortSignal(remaining, opts.signal);
       let handedOff = false;
       try {
         composed.signal.throwIfAborted();
+        if (remaining <= 0) {
+          // The deadline is over before this attempt could start, which is
+          // what a backoff that ends late leaves behind. Nothing is built or
+          // sent, and the request fails as the timeout it already is.
+          throw networkError(
+            new DOMException("Request timed out", "TimeoutError"),
+            true,
+          );
+        }
         const headers = buildHeaders(opts);
         let response: Response;
         try {
@@ -696,6 +748,8 @@ export function createRestClient(cfg: RestClientConfig): RestClient {
         if (error instanceof TransportFailure) {
           if (
             !error.responded &&
+            // A request whose own deadline ended it is never sent again.
+            !composed.timedOut() &&
             attempt + 1 < (retries?.maxAttempts ?? 0) &&
             resendable(method) &&
             (await pause(
