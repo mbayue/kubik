@@ -28,6 +28,7 @@ import {
   observeCleanupReport,
   reconcileFailedCreate,
   type LateCreate,
+  type ReconcileReport,
 } from "./failedCreateReconciliation.js";
 import {
   buildBoundedLogSlicePollCommand,
@@ -486,6 +487,10 @@ async function provisionSandbox(
             () => interrupt(createTimeoutError(spec.createTimeoutMs!)),
             Math.max(0, spec.createTimeoutMs),
           );
+          // On Node a pending timer keeps the process alive until it fires,
+          // so a create deadline nobody waits for must not hold the event
+          // loop open. Runtimes whose timer has no `unref` are left alone.
+          (timer as { unref?: () => void }).unref?.();
         }
       }),
     ]);
@@ -506,6 +511,46 @@ async function provisionSandbox(
   } finally {
     detach();
   }
+}
+
+/**
+ * Deletes a sandbox this adapter created whose data-plane URL was refused,
+ * so it does not keep running until its TTL. The deletion is reported to a
+ * caller that tracks pending cleanups and awaited otherwise, so it is never
+ * left unobserved, and its own failure never replaces the refusal it follows.
+ */
+async function deleteRefusedSandbox(
+  control: BlaxelControlClient,
+  nativeId: string,
+  spec: ProvisionSpec,
+  secrets: readonly string[],
+): Promise<void> {
+  const deletion: Promise<ReconcileReport> = control
+    .deleteSandbox(nativeId)
+    .then(
+      (): ReconcileReport => ({
+        status: "settled",
+        found: 1,
+        deleted: 1,
+        foreign: 0,
+        lookupAttempts: 0,
+        failures: [],
+      }),
+      (error: unknown): ReconcileReport => ({
+        status: "incomplete",
+        reason: "failed",
+        found: 1,
+        deleted: 0,
+        foreign: 0,
+        lookupAttempts: 0,
+        failures: [{ phase: "delete", error }],
+      }),
+    );
+  observeCleanupReport(deletion, spec.trackPendingCleanup, secrets, {
+    provider: "blaxel",
+    target: nativeId,
+  });
+  if (!spec.trackPendingCleanup) await deletion;
 }
 
 /**
@@ -1093,18 +1138,18 @@ export function createBlaxelAdapter(
   env: ProviderEnv = getDefaultProcessEnv(),
   opts: BlaxelAdapterOptions = {},
 ): SandboxProviderAdapter {
-  const sleep = (ms: number, signal?: AbortSignal): Promise<void> =>
-    opts.sleep ? opts.sleep(ms) : blaxelSleep(ms, signal);
+  const sleep = (ms: number): Promise<void> =>
+    opts.sleep ? opts.sleep(ms) : blaxelSleep(ms);
 
   const controlFor = (resolved: ResolvedBlaxelCredentials) =>
     createBlaxelControlClient(resolved, fetcher);
 
-  const handleFor = (
+  const handleFor = async (
     resolved: ResolvedBlaxelCredentials,
-    control: BlaxelControlClient,
     record: BlaxelSandboxRecord,
     requestedName: string,
-  ): { nativeId: string; sb: BlaxelSandboxClient } => {
+    onRefused?: (nativeId: string) => Promise<void>,
+  ): Promise<{ nativeId: string; sb: BlaxelSandboxClient }> => {
     const nativeId = sandboxName(record, requestedName);
     let sb: BlaxelSandboxClient;
     try {
@@ -1114,9 +1159,11 @@ export function createBlaxelAdapter(
         resolveBlaxelSandboxBaseUrl(record, resolved.workspace, nativeId),
       );
     } catch (error) {
-      // A sandbox whose address is refused cannot be used, so it is not
-      // left running until its TTL.
-      void control.deleteSandbox(nativeId).catch(() => {});
+      // A sandbox this adapter created whose address is refused cannot be
+      // used, so the caller that created it has it deleted instead of
+      // leaving it to its TTL. One that was only connected is never
+      // deleted: it predates this request.
+      await onRefused?.(nativeId);
       throw classifyBlaxelError(error);
     }
     return { nativeId, sb };
@@ -1138,17 +1185,18 @@ export function createBlaxelAdapter(
     return { record, control };
   };
 
-  const runHandle = (
+  const runHandle = async (
     resolved: ResolvedBlaxelCredentials,
     control: BlaxelControlClient,
     record: BlaxelSandboxRecord,
     requestedName: string,
-  ): SandboxHandle => {
-    const { nativeId, sb } = handleFor(
+    onRefused: (nativeId: string) => Promise<void>,
+  ): Promise<SandboxHandle> => {
+    const { nativeId, sb } = await handleFor(
       resolved,
-      control,
       record,
       requestedName,
+      onRefused,
     );
     return {
       nativeId,
@@ -1194,7 +1242,12 @@ export function createBlaxelAdapter(
           spec.size,
         );
       });
-      return runHandle(resolved, control, record, requestedName);
+      return runHandle(resolved, control, record, requestedName, (nativeId) =>
+        deleteRefusedSandbox(control, nativeId, spec, [
+          resolved.apiKey,
+          resolved.workspace,
+        ]),
+      );
     },
 
     async killByRef(sandboxRef, creds) {
@@ -1236,11 +1289,15 @@ export function createBlaxelAdapter(
           spec.image,
         );
       });
-      const { nativeId, sb } = handleFor(
+      const { nativeId, sb } = await handleFor(
         resolved,
-        control,
         record,
         requestedName,
+        (nativeId) =>
+          deleteRefusedSandbox(control, nativeId, spec, [
+            resolved.apiKey,
+            resolved.workspace,
+          ]),
       );
       return buildBlaxelSessionHandle(sb, control, nativeId);
     },
@@ -1254,7 +1311,7 @@ export function createBlaxelAdapter(
       } catch (error) {
         throw classifyBlaxelError(error);
       }
-      const { nativeId, sb } = handleFor(resolved, control, record, sandboxRef);
+      const { nativeId, sb } = await handleFor(resolved, record, sandboxRef);
       return buildBlaxelSessionHandle(sb, control, nativeId);
     },
   };

@@ -6,6 +6,7 @@ import {
   BLAXEL_CONTROL_ORIGIN,
   BLAXEL_FS_MULTIPART_PART_BYTES,
   BLAXEL_FS_MULTIPART_THRESHOLD_BYTES,
+  BLAXEL_MAX_STREAM_LINE_BYTES,
   BLAXEL_USER_AGENT,
   resolveBlaxelSandboxBaseUrl,
   type BlaxelFetch,
@@ -741,7 +742,7 @@ describe("Blaxel control plane", () => {
           error_code: "AUTHENTICATION_UNAVAILABLE",
           message: "Unable to verify credentials",
           retryable: true,
-          retry_after: 1,
+          retry_after: 3,
         },
         { status: 503 },
       ),
@@ -767,12 +768,91 @@ describe("Blaxel control plane", () => {
     expect(handle.nativeId).toMatch(/^kubik-/);
     expect(refused).toBe(2);
     expect(between(fake.calls, "POST", "/v0/sandboxes")).toHaveLength(1);
-    // A backoff with jitter, then the server's own Retry-After of one second.
+    // A backoff with jitter, then the wait the 503's own body names.
     expect(delays).toHaveLength(2);
     expect(delays[0]).toBeGreaterThanOrEqual(500);
     expect(delays[0]).toBeLessThan(1000);
-    expect(delays[1]).toBe(1000);
+    expect(delays[1]).toBe(3000);
   });
+
+  it("waits a transient 503 by its own backoff when nothing names a wait", async () => {
+    const fake = fakeBlaxel();
+    const delays: number[] = [];
+    let refused = 0;
+    const reply = () =>
+      Response.json(
+        {
+          code: 503,
+          error_code: "AUTHENTICATION_UNAVAILABLE",
+          message: "Unable to verify credentials",
+          retryable: true,
+        },
+        { status: 503 },
+      );
+    const fetcher: BlaxelFetch = async (input, init) => {
+      if (
+        init.method === "POST" &&
+        input.endsWith("/v0/sandboxes") &&
+        refused < 2
+      ) {
+        refused += 1;
+        return reply();
+      }
+      return fake.fetcher(input, init);
+    };
+    const adapter = createBlaxelAdapter(fetcher, ENV, {
+      sleep: async (ms) => {
+        delays.push(ms);
+      },
+    });
+    const handle = await adapter.create(RUN_SPEC, CREDS);
+    expect(handle.nativeId).toMatch(/^kubik-/);
+    expect(refused).toBe(2);
+    // No header and no body advice, so both waits are the adapter's own
+    // backoff with jitter, not a hardcoded second.
+    expect(delays).toHaveLength(2);
+    expect(delays[0]).toBeGreaterThanOrEqual(500);
+    expect(delays[0]).toBeLessThan(1000);
+    expect(delays[1]).toBeGreaterThanOrEqual(1000);
+    expect(delays[1]).toBeLessThan(1500);
+  });
+
+  it.each([
+    ["the Retry-After header it sends", { "Retry-After": "2" }, 2000],
+    ["an explicit zero it sends", { "Retry-After": "0" }, 0],
+  ] as const)(
+    "waits a transient 503 by %s",
+    async (_name, headers, expected) => {
+      const fake = fakeBlaxel();
+      const delays: number[] = [];
+      const fetcher: BlaxelFetch = async (input, init) => {
+        if (
+          init.method === "POST" &&
+          input.endsWith("/v0/sandboxes") &&
+          delays.length === 0
+        ) {
+          return new Response(
+            JSON.stringify({
+              code: 503,
+              error_code: "AUTHENTICATION_UNAVAILABLE",
+              message: "Unable to verify credentials",
+              retryable: true,
+            }),
+            { status: 503, headers },
+          );
+        }
+        return fake.fetcher(input, init);
+      };
+      const adapter = createBlaxelAdapter(fetcher, ENV, {
+        sleep: async (ms) => {
+          delays.push(ms);
+        },
+      });
+      const handle = await adapter.create(RUN_SPEC, CREDS);
+      expect(handle.nativeId).toMatch(/^kubik-/);
+      expect(delays).toEqual([expected]);
+    },
+  );
 
   it.each([
     [
@@ -1353,6 +1433,39 @@ describe("Blaxel control plane", () => {
     expect(dataPlane).not.toContain(WORKSPACE);
   });
 
+  it("scrubs the key and the workspace from a registered error code", async () => {
+    const coded = await messageOf(
+      createBlaxelAdapter(
+        createReplying(() =>
+          Response.json(
+            {
+              error_code: `BAD_${KEY}`,
+              message: `workspace ${WORKSPACE} refused the key`,
+            },
+            { status: 403 },
+          ),
+        ),
+        ENV,
+        noWait,
+      ).create(RUN_SPEC, CREDS),
+    );
+    expect(coded).not.toContain(KEY);
+    expect(coded).not.toContain(WORKSPACE);
+    expect(coded).toContain("HTTP 403");
+  });
+
+  it("refuses an empty or relative sandbox reference without a request", async () => {
+    const fake = fakeBlaxel();
+    const adapter = createBlaxelAdapter(fake.fetcher, ENV);
+    for (const ref of ["", ".", ".."]) {
+      await expect(adapter.killByRef(ref, CREDS)).rejects.toMatchObject({
+        failureClass: "setup",
+        status: 400,
+      });
+    }
+    expect(fake.calls).toHaveLength(0);
+  });
+
   it("renews the TTL by reading the record and writing it back with the new TTL", async () => {
     const fake = fakeBlaxel();
     const adapter = createBlaxelAdapter(fake.fetcher, ENV);
@@ -1572,6 +1685,10 @@ describe("Blaxel data plane addresses", () => {
       "https://run.blaxel.ai.evil.example/",
     ],
     ["an IP literal", "https://127.0.0.1/ws/sandboxes/sb-1"],
+    ["an IPv6 literal", "https://[::1]/ws/sandboxes/sb-1"],
+    ["a leading dot host", "https://.bl.run/ws/sandboxes/sb-1"],
+    ["an empty label host", "https://a..bl.run/ws/sandboxes/sb-1"],
+    ["a trailing dot host", "https://abc.bl.run./ws/sandboxes/sb-1"],
     ["a non-default port", "https://run.blaxel.ai:8443/ws/sandboxes/sb-1"],
     ["a query string", "https://run.blaxel.ai/ws/sandboxes/sb-1?next=evil"],
     ["a fragment", "https://run.blaxel.ai/ws/sandboxes/sb-1#x"],
@@ -1604,6 +1721,89 @@ describe("Blaxel data plane addresses", () => {
     expect(between(fake.calls, "DELETE", "/v0/sandboxes/kubik-")).toHaveLength(
       1,
     );
+  });
+
+  it("awaits the delete of a sandbox whose address was refused before reporting it", async () => {
+    const fake = fakeBlaxel();
+    fake.state.sandboxUrl = "https://evil.example/sb";
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fetcher: BlaxelFetch = async (input, init) => {
+      if (init.method === "DELETE" && input.includes("/v0/sandboxes/")) {
+        await gate;
+      }
+      return fake.fetcher(input, init);
+    };
+    const adapter = createBlaxelAdapter(fetcher, ENV);
+    const pending = adapter.create(RUN_SPEC, CREDS);
+    // The deletion is awaited, so the refusal cannot be reported while the
+    // delete is still running.
+    const settled = await Promise.race([
+      pending.then(
+        () => "resolved",
+        () => "rejected",
+      ),
+      new Promise<string>((resolve) =>
+        setTimeout(() => resolve("pending"), 25),
+      ),
+    ]);
+    expect(settled).toBe("pending");
+    release();
+    await expect(pending).rejects.toMatchObject({
+      failureClass: "setup",
+      status: 400,
+    });
+    expect(between(fake.calls, "DELETE", "/v0/sandboxes/kubik-")).toHaveLength(
+      1,
+    );
+  });
+
+  it("tracks the delete of a refused sandbox for a caller that reports cleanups", async () => {
+    const fake = fakeBlaxel();
+    fake.state.sandboxUrl = "https://evil.example/sb";
+    const reports: Array<Promise<unknown>> = [];
+    const adapter = createBlaxelAdapter(fake.fetcher, ENV);
+    await expect(
+      adapter.create(
+        { ...RUN_SPEC, trackPendingCleanup: (report) => reports.push(report) },
+        CREDS,
+      ),
+    ).rejects.toMatchObject({ failureClass: "setup", status: 400 });
+    expect(reports).toHaveLength(1);
+    await expect(reports[0]).resolves.toMatchObject({
+      status: "settled",
+      found: 1,
+      deleted: 1,
+    });
+    expect(between(fake.calls, "DELETE", "/v0/sandboxes/kubik-")).toHaveLength(
+      1,
+    );
+  });
+
+  it("refuses a refused address on connect and deletes nothing", async () => {
+    const fake = fakeBlaxel();
+    fake.sandboxes.set("kubik-existing", {
+      record: {
+        metadata: { name: "kubik-existing", url: "https://evil.example/sb" },
+        status: "DEPLOYED",
+      },
+      files: new Map(),
+      logs: new Map(),
+      processes: new Map(),
+      previews: new Map(),
+    });
+    const adapter = createBlaxelAdapter(fake.fetcher, ENV);
+    await expect(
+      adapter.connectSessionSandbox!("kubik-existing", CREDS),
+    ).rejects.toMatchObject({ failureClass: "setup", status: 400 });
+    // The sandbox predates the request, so an address it cannot be reached
+    // on never deletes it.
+    expect(fake.calls.filter((call) => call.method === "DELETE")).toHaveLength(
+      0,
+    );
+    expect(fake.sandboxes.has("kubik-existing")).toBe(true);
   });
 });
 
@@ -1816,6 +2016,118 @@ describe("Blaxel exec", () => {
       status: 502,
     });
     expect(dropped).toBe(1);
+  });
+
+  it("scrubs a stream that fails mid-read, and stops the command it left running", async () => {
+    const fake = fakeBlaxel();
+    const breaking = answering(
+      fake,
+      isProcessPost,
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  `${JSON.stringify({ type: "stdout", data: "x" })}\n`,
+                ),
+              );
+              controller.error(
+                new TypeError(`read failed for ${KEY} (${WORKSPACE})`),
+              );
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/x-ndjson" } },
+        ),
+    );
+    const handle = await createBlaxelAdapter(breaking, ENV).create(
+      RUN_SPEC,
+      CREDS,
+    );
+    const message = await messageOf(handle.exec("boom", { timeoutSeconds: 5 }));
+    expect(message).toContain("Blaxel request failed:");
+    expect(message).not.toContain(KEY);
+    expect(message).not.toContain(WORKSPACE);
+    // The stream failed after the command started, so it is stopped.
+    const kills = between(fake.calls, "DELETE", "/kill");
+    expect(kills).toHaveLength(1);
+    expect(kills[0]?.url).toMatch(/\/process\/kubik-exec-[a-f0-9]{8}\/kill$/);
+  });
+
+  it("scrubs the key and the workspace from an error event", async () => {
+    const fake = fakeBlaxel();
+    const failing = answering(fake, isProcessPost, () =>
+      ndjson([
+        {
+          type: "error",
+          data: `sandbox exploded for ${KEY} in ${WORKSPACE}`,
+        },
+      ]),
+    );
+    const handle = await createBlaxelAdapter(failing, ENV).create(
+      RUN_SPEC,
+      CREDS,
+    );
+    const message = await messageOf(handle.exec("boom", { timeoutSeconds: 5 }));
+    expect(message).toContain("Blaxel process error:");
+    expect(message).not.toContain(KEY);
+    expect(message).not.toContain(WORKSPACE);
+  });
+
+  it("refuses an exec stream line over the limit, newline included", async () => {
+    const fake = fakeBlaxel();
+    // One whole line that ends with a newline, so it cannot slip past a
+    // limit that is only checked on the bytes still waiting for one.
+    const bytes = new Uint8Array(BLAXEL_MAX_STREAM_LINE_BYTES + 2);
+    bytes.fill(0x61);
+    bytes[bytes.byteLength - 1] = 0x0a;
+    const oversized = answering(
+      fake,
+      isProcessPost,
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(bytes);
+              controller.close();
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/x-ndjson" } },
+        ),
+    );
+    const handle = await createBlaxelAdapter(oversized, ENV).create(
+      RUN_SPEC,
+      CREDS,
+    );
+    await expect(
+      handle.exec("big", { timeoutSeconds: 30 }),
+    ).rejects.toMatchObject({
+      failureClass: "infra",
+      status: 502,
+      message: `Blaxel exec stream line exceeded the ${BLAXEL_MAX_STREAM_LINE_BYTES} byte limit`,
+    });
+    // The refusal is the reply's own failure, so no kill is sent for it.
+    expect(between(fake.calls, "DELETE", "/kill")).toHaveLength(0);
+  });
+
+  it("scrubs an unknown process status a wait reports", async () => {
+    const fake = fakeBlaxel();
+    fake.state.waitReplies = [
+      {
+        pid: "96",
+        name: "weird",
+        status: `stuck on ${KEY} in ${WORKSPACE}`,
+      },
+    ];
+    const adapter = createBlaxelAdapter(
+      answering(fake, isProcessPost, () => runningResult("96", "weird")),
+      ENV,
+    );
+    const handle = await adapter.create(RUN_SPEC, CREDS);
+    const message = await messageOf(handle.exec("wait", { timeoutSeconds: 5 }));
+    expect(message).toContain("Blaxel process has an unknown status:");
+    expect(message).not.toContain(KEY);
+    expect(message).not.toContain(WORKSPACE);
   });
 
   it("reports a command that ran out of time as the caller's failure", async () => {
@@ -2104,6 +2416,18 @@ describe("Blaxel detached Session Commands", () => {
       2,
     );
   });
+
+  it("refuses an empty or relative process reference without a request", async () => {
+    const { fake, handle } = await session();
+    const before = fake.calls.length;
+    for (const ref of ["", ".", ".."]) {
+      await expect(handle.killDetached(ref)).rejects.toMatchObject({
+        failureClass: "setup",
+        status: 400,
+      });
+    }
+    expect(fake.calls.length).toBe(before);
+  });
 });
 
 describe("Blaxel files", () => {
@@ -2222,6 +2546,72 @@ describe("Blaxel files", () => {
     expect(failedParts).toBe(1);
   });
 
+  it("ends the parts still in flight when one part fails", async () => {
+    const fake = fakeBlaxel();
+    let partPuts = 0;
+    let firstPartAborted = false;
+    const fetcher: BlaxelFetch = async (input, init) => {
+      if (init.method === "PUT" && input.includes("/part?partNumber=1")) {
+        // Part 1 is held in flight until its request is aborted.
+        partPuts += 1;
+        await new Promise<void>((_, reject) => {
+          init.signal.addEventListener(
+            "abort",
+            () => {
+              firstPartAborted = true;
+              reject(new DOMException("aborted", "AbortError"));
+            },
+            { once: true },
+          );
+        });
+        return Response.json({ etag: "etag-1" });
+      }
+      if (init.method === "PUT" && input.includes("/part?partNumber=2")) {
+        partPuts += 1;
+        return new Response("disk full", { status: 500 });
+      }
+      return fake.fetcher(input, init);
+    };
+    const handle = await createBlaxelAdapter(fetcher, ENV)
+      .createSessionSandbox!(SESSION_SPEC, CREDS);
+    const bytes = new Uint8Array(BLAXEL_FS_MULTIPART_THRESHOLD_BYTES + 1);
+    await expect(handle.writeFile("/tmp/big.bin", bytes)).rejects.toMatchObject(
+      {
+        failureClass: "infra",
+        status: 500,
+      },
+    );
+    // Part 1 was in flight when part 2 failed, and its request was ended
+    // instead of being left to finish on its own.
+    expect(partPuts).toBe(2);
+    expect(firstPartAborted).toBe(true);
+    expect(between(fake.calls, "POST", "/complete")).toHaveLength(0);
+    expect(
+      between(fake.calls, "DELETE", "/filesystem-multipart/up-1/abort"),
+    ).toHaveLength(1);
+    expect(fake.uploads.size).toBe(0);
+  });
+
+  it("scrubs the key and the workspace from a failed part upload", async () => {
+    const fake = fakeBlaxel();
+    const failing = answering(
+      fake,
+      (call) => call.method === "PUT" && call.url.includes("/part?"),
+      () =>
+        Response.json(
+          { message: `quota of ${KEY} in ${WORKSPACE}` },
+          { status: 500 },
+        ),
+    );
+    const handle = await createBlaxelAdapter(failing, ENV)
+      .createSessionSandbox!(SESSION_SPEC, CREDS);
+    const bytes = new Uint8Array(BLAXEL_FS_MULTIPART_THRESHOLD_BYTES + 1);
+    const message = await messageOf(handle.writeFile("/tmp/big.bin", bytes));
+    expect(message).not.toContain(KEY);
+    expect(message).not.toContain(WORKSPACE);
+    expect(message).toContain("HTTP 500");
+  });
+
   it("retries a failed part PUT on a transient status", async () => {
     const fake = fakeBlaxel();
     let outages = 1;
@@ -2313,6 +2703,38 @@ describe("Blaxel files", () => {
       failureClass: "setup",
       status: 413,
     });
+  });
+
+  it("scrubs a download that fails mid-read", async () => {
+    const fake = fakeBlaxel();
+    const handle = await createBlaxelAdapter(fake.fetcher, ENV)
+      .createSessionSandbox!(SESSION_SPEC, CREDS);
+    only(fake.sandboxes.get(handle.nativeId), "sandbox").files.set(
+      "/tmp/bin.dat",
+      encoder.encode("blaxel bytes"),
+    );
+    const breaking = answering(
+      fake,
+      (call) => call.method === "GET" && call.url.includes("/filesystem/"),
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new Uint8Array(8));
+              controller.error(
+                new TypeError(`read failed for ${KEY} (${WORKSPACE})`),
+              );
+            },
+          }),
+          { status: 200 },
+        ),
+    );
+    const other = await createBlaxelAdapter(breaking, ENV)
+      .connectSessionSandbox!(handle.nativeId, CREDS);
+    const message = await messageOf(other.readFile("/tmp/bin.dat", 16));
+    expect(message).toContain("Blaxel request failed:");
+    expect(message).not.toContain(KEY);
+    expect(message).not.toContain(WORKSPACE);
   });
 });
 

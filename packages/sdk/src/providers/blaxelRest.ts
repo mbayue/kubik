@@ -14,8 +14,8 @@ import { ProviderAdapterError, type FailureClass } from "./adapter.js";
 import {
   composeAbortSignal,
   createRestClient,
-  parseRetryAfterMs,
   readBoundedBytes,
+  retryAfterHeaderMs,
   type RestClient,
   type RestClientFetch,
   type RestRawResponse,
@@ -44,15 +44,20 @@ export const BLAXEL_API_VERSION = "2026-09-22";
 export const BLAXEL_USER_AGENT = "kubik-sdk/0.9.0";
 
 /**
- * Hosts a sandbox data-plane URL may point to. Anything else, including a
- * plain `http:` URL or one with user info, is refused before a credential
- * is attached.
+ * True for a host a sandbox data-plane URL may point to: the run host, or a
+ * subdomain of the two Blaxel hosts whose labels follow DNS syntax, so a
+ * hostname with a leading, empty or trailing dot is not an allowed one.
+ * Anything else, including a plain `http:` URL or one with user info, is
+ * refused before a credential is attached.
  */
-const BLAXEL_DATA_PLANE_HOSTS: readonly RegExp[] = [
-  /^run\.blaxel\.ai$/,
-  /\.bl\.run$/,
-  /\.blaxel\.ai$/,
-];
+function isAllowedDataPlaneHost(host: string): boolean {
+  return (
+    host === "run.blaxel.ai" ||
+    /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:bl\.run|blaxel\.ai)$/.test(
+      host,
+    )
+  );
+}
 
 /** Statuses the edge answers when it, not Blaxel, failed to reach the origin. */
 export const BLAXEL_TRANSIENT_STATUSES: readonly number[] = [502, 503, 504];
@@ -108,7 +113,7 @@ const PROCESS_POLL_INTERVAL_MS = 1_000;
 export const BLAXEL_MAX_REPLY_BYTES = 8 * 1024 * 1024;
 
 /** Longest single line of an exec stream that is held in memory. */
-const MAX_STREAM_LINE_BYTES = 16 * 1024 * 1024;
+export const BLAXEL_MAX_STREAM_LINE_BYTES = 16 * 1024 * 1024;
 
 const TRANSFER_BASE_TIMEOUT_MS = 30_000;
 const TRANSFER_TIMEOUT_MS_PER_MIB = 1_500;
@@ -308,10 +313,14 @@ function secondsOf(value: unknown): number | undefined {
   return Number(text);
 }
 
-/** Seconds to wait before a retry, from `Retry-After` or the body. */
+/**
+ * Seconds to wait before a retry, from `Retry-After` or the body. The header
+ * is read only when it carries a value a server may send, so its absence
+ * falls through to the body instead of the transport's own default wait.
+ */
 function retryAfterSeconds(failure: RestResponseFailure): number | undefined {
-  const fromHeader = parseRetryAfterMs(failure.headers.get("retry-after"), 0);
-  if (fromHeader > 0) return Math.ceil(fromHeader / 1000);
+  const fromHeader = retryAfterHeaderMs(failure.headers.get("retry-after"));
+  if (fromHeader !== undefined) return Math.ceil(fromHeader / 1000);
   const body = recordOf(failure.parsed);
   const sources = [recordOf(body.error), body, recordOf(body.details)];
   for (const source of sources) {
@@ -355,7 +364,11 @@ function errorFromResponse(
   const jsonBody =
     typeof failure.parsed === "object" && failure.parsed !== null;
   const body = recordOf(failure.parsed);
-  const blaxelCode = registeredCode(body);
+  const registered = registeredCode(body);
+  // The code ends up in the message and on the error, so it is scrubbed
+  // the same way as the message a server may echo a secret back in.
+  const blaxelCode =
+    registered === undefined ? undefined : redact(collapse(registered));
   const server = collapse(serverMessage(body));
   let message: string;
   if (server) {
@@ -403,6 +416,15 @@ function requestTimedOut(): BlaxelApiError {
 function replyTooLarge(): BlaxelApiError {
   return apiError(
     `Blaxel response exceeded the ${BLAXEL_MAX_REPLY_BYTES} byte limit`,
+    502,
+    "infra",
+    { kind: "too_large" },
+  );
+}
+
+function streamLineTooLarge(): BlaxelApiError {
+  return apiError(
+    `Blaxel exec stream line exceeded the ${BLAXEL_MAX_STREAM_LINE_BYTES} byte limit`,
     502,
     "infra",
     { kind: "too_large" },
@@ -485,7 +507,7 @@ function transferTimeoutMs(bytes: number): number {
 }
 
 function sandboxPath(name: string): string {
-  if (!name) {
+  if (!name || name === "." || name === "..") {
     throw apiError("Invalid Blaxel sandbox reference", 400, "setup", {
       kind: "api",
     });
@@ -812,7 +834,7 @@ function dataPlaneOrigin(rawUrl: string): string {
     url.password !== "" ||
     url.search !== "" ||
     url.hash !== "" ||
-    !BLAXEL_DATA_PLANE_HOSTS.some((allowed) => allowed.test(host))
+    !isAllowedDataPlaneHost(host)
   ) {
     throw refusedSandboxUrl();
   }
@@ -956,26 +978,28 @@ async function readExecStream(
         const newline = chunk.indexOf(0x0a, from);
         if (newline === -1) {
           if (from < chunk.byteLength) {
-            pending.push(chunk.subarray(from));
-            pendingBytes += chunk.byteLength - from;
+            const tail = chunk.subarray(from);
+            if (pendingBytes + tail.byteLength > BLAXEL_MAX_STREAM_LINE_BYTES) {
+              throw streamLineTooLarge();
+            }
+            pending.push(tail);
+            pendingBytes += tail.byteLength;
           }
           break;
         }
         const segment = chunk.subarray(from, newline);
+        // The limit is checked before the line is joined or held, so a whole
+        // line that ends with a newline is bounded the same way as one that
+        // is still waiting for it.
+        if (pendingBytes + segment.byteLength > BLAXEL_MAX_STREAM_LINE_BYTES) {
+          throw streamLineTooLarge();
+        }
         const line =
           pending.length === 0 ? segment : joinBytes(pending, segment);
         pending = [];
         pendingBytes = 0;
         readLine(line);
         from = newline + 1;
-      }
-      if (pendingBytes > MAX_STREAM_LINE_BYTES) {
-        throw apiError(
-          `Blaxel exec stream line exceeded the ${MAX_STREAM_LINE_BYTES} byte limit`,
-          502,
-          "infra",
-          { kind: "too_large" },
-        );
       }
     }
     if (result === undefined) {
@@ -1088,8 +1112,14 @@ export function createBlaxelSandboxClient(
     origin,
     BLAXEL_DATA_TIMEOUT_MS,
   );
-  const processPath = (identifier: string): string =>
-    `process/${encodeURIComponent(identifier)}`;
+  const processPath = (identifier: string): string => {
+    if (!identifier || identifier === "." || identifier === "..") {
+      throw apiError("Invalid Blaxel process reference", 400, "setup", {
+        kind: "api",
+      });
+    }
+    return `process/${encodeURIComponent(identifier)}`;
+  };
   const getProcess = (
     identifier: string,
     signal?: AbortSignal,
@@ -1140,7 +1170,17 @@ export function createBlaxelSandboxClient(
         if (aborted) throw aborted;
         // The deadline ended the request while its reply was being read.
         if (raw?.timedOut()) throw requestTimedOut();
-        throw error;
+        if (error instanceof BlaxelApiError) throw error;
+        // A stream that failed mid-read is the platform's failure. It is
+        // wrapped with the error's kind, so a command that was started is
+        // stopped, and scrubbed of what the connection may echo back.
+        const detail = error instanceof Error ? error.message : String(error);
+        throw apiError(
+          `Blaxel request failed: ${redact(detail)}`,
+          502,
+          "infra",
+          { kind: "stream" },
+        );
       } finally {
         raw?.dispose();
       }
@@ -1205,7 +1245,7 @@ export function createBlaxelSandboxClient(
           if (TERMINAL_PROCESS_STATUSES.includes(result.status)) return result;
           if (result.status !== RUNNING_PROCESS_STATUS) {
             throw invalidResponse(
-              `Blaxel process has an unknown status: ${result.status}`,
+              `Blaxel process has an unknown status: ${redact(collapse(result.status))}`,
             );
           }
         }
@@ -1292,7 +1332,16 @@ export function createBlaxelSandboxClient(
         const aborted = callerAbort(options.signal);
         if (aborted) throw aborted;
         if (raw?.timedOut()) throw requestTimedOut();
-        throw error;
+        if (error instanceof BlaxelApiError) throw error;
+        // A body that failed mid-read is a failed connection, wrapped and
+        // scrubbed of what the connection may echo back.
+        const detail = error instanceof Error ? error.message : String(error);
+        throw apiError(
+          `Blaxel request failed: ${redact(detail)}`,
+          502,
+          "infra",
+          { kind: "network" },
+        );
       } finally {
         raw?.dispose();
       }
@@ -1323,93 +1372,111 @@ async function uploadMultipart(
   filename: string,
   signal: AbortSignal | undefined,
 ): Promise<void> {
-  const initiated = recordOf(
-    await rest.json({
-      method: "POST",
-      path: `filesystem-multipart/initiate/${encodedPath}`,
-      json: { permissions: "0644" },
-      signal,
-    }),
+  // The caller's abort and the first part failure end the whole upload at
+  // once, so parts still in flight stop instead of finishing after it.
+  const uploadCancel = new AbortController();
+  const upload = composeAbortSignal(
+    Number.POSITIVE_INFINITY,
+    signal,
+    uploadCancel.signal,
   );
-  const uploadId = stringField(initiated, "uploadId");
-  if (!uploadId) {
-    throw invalidResponse("Blaxel multipart upload response has no uploadId");
-  }
-  const base = `filesystem-multipart/${encodeURIComponent(uploadId)}`;
   try {
-    const partCount = Math.ceil(
-      bytes.byteLength / BLAXEL_FS_MULTIPART_PART_BYTES,
+    const initiated = recordOf(
+      await rest.json({
+        method: "POST",
+        path: `filesystem-multipart/initiate/${encodedPath}`,
+        json: { permissions: "0644" },
+        signal: upload.signal,
+      }),
     );
-    const parts: Array<{ partNumber: number; etag?: string }> = [];
-    let nextPart = 1;
-    let stopped = false;
-    let failure: Error | undefined;
-    const worker = async (): Promise<void> => {
-      while (!stopped) {
-        const partNumber = nextPart;
-        nextPart += 1;
-        if (partNumber > partCount) return;
-        const start = (partNumber - 1) * BLAXEL_FS_MULTIPART_PART_BYTES;
-        const chunk = bytes.subarray(
-          start,
-          Math.min(start + BLAXEL_FS_MULTIPART_PART_BYTES, bytes.byteLength),
-        );
-        const form = uploadForm(chunk, filename);
-        try {
-          const reply = recordOf(
-            await rest.json({
-              method: "PUT",
-              path: `${base}/part?partNumber=${partNumber}`,
-              formData: form,
-              signal,
-              timeoutMs: transferTimeoutMs(chunk.byteLength),
-            }),
-          );
-          parts.push({
-            partNumber,
-            ...(stringField(reply, "etag")
-              ? { etag: stringField(reply, "etag") }
-              : {}),
-          });
-        } catch (error) {
-          if (!stopped) {
-            stopped = true;
-            failure = error instanceof Error ? error : new Error(String(error));
-          }
-          return;
-        }
-      }
-    };
-    await Promise.all(
-      Array.from(
-        {
-          length: Math.min(partCount, BLAXEL_FS_MULTIPART_MAX_PARALLEL_UPLOADS),
-        },
-        () => worker(),
-      ),
-    );
-    if (failure !== undefined) throw failure;
-    // The parts are assembled in order.
-    parts.sort((a, b) => a.partNumber - b.partNumber);
-    await sendWithoutReply(rest, "POST", `${base}/complete`, {
-      json: { parts },
-      signal,
-    });
-  } catch (error) {
-    const aborted = callerAbort(signal);
-    // The upload is dropped so its parts do not stay in storage. The request
-    // gets its own short deadline and outlives a caller that gave up, since
-    // the cleanup is still wanted then. The original failure is reported.
-    const abortDeadline = composeAbortSignal(MULTIPART_ABORT_TIMEOUT_MS);
-    try {
-      await sendWithoutReply(rest, "DELETE", `${base}/abort`, {
-        signal: abortDeadline.signal,
-      });
-    } catch {
-      // Best effort: the original error is reported either way.
-    } finally {
-      abortDeadline.dispose();
+    const uploadId = stringField(initiated, "uploadId");
+    if (!uploadId) {
+      throw invalidResponse("Blaxel multipart upload response has no uploadId");
     }
-    throw aborted ?? error;
+    const base = `filesystem-multipart/${encodeURIComponent(uploadId)}`;
+    try {
+      const partCount = Math.ceil(
+        bytes.byteLength / BLAXEL_FS_MULTIPART_PART_BYTES,
+      );
+      const parts: Array<{ partNumber: number; etag?: string }> = [];
+      let nextPart = 1;
+      let stopped = false;
+      let failure: Error | undefined;
+      const worker = async (): Promise<void> => {
+        while (!stopped) {
+          const partNumber = nextPart;
+          nextPart += 1;
+          if (partNumber > partCount) return;
+          const start = (partNumber - 1) * BLAXEL_FS_MULTIPART_PART_BYTES;
+          const chunk = bytes.subarray(
+            start,
+            Math.min(start + BLAXEL_FS_MULTIPART_PART_BYTES, bytes.byteLength),
+          );
+          const form = uploadForm(chunk, filename);
+          try {
+            const reply = recordOf(
+              await rest.json({
+                method: "PUT",
+                path: `${base}/part?partNumber=${partNumber}`,
+                formData: form,
+                signal: upload.signal,
+                timeoutMs: transferTimeoutMs(chunk.byteLength),
+              }),
+            );
+            parts.push({
+              partNumber,
+              ...(stringField(reply, "etag")
+                ? { etag: stringField(reply, "etag") }
+                : {}),
+            });
+          } catch (error) {
+            if (!stopped) {
+              stopped = true;
+              failure =
+                error instanceof Error ? error : new Error(String(error));
+              // The parts still in flight end at once.
+              uploadCancel.abort();
+            }
+            return;
+          }
+        }
+      };
+      await Promise.all(
+        Array.from(
+          {
+            length: Math.min(
+              partCount,
+              BLAXEL_FS_MULTIPART_MAX_PARALLEL_UPLOADS,
+            ),
+          },
+          () => worker(),
+        ),
+      );
+      if (failure !== undefined) throw failure;
+      // The parts are assembled in order.
+      parts.sort((a, b) => a.partNumber - b.partNumber);
+      await sendWithoutReply(rest, "POST", `${base}/complete`, {
+        json: { parts },
+        signal: upload.signal,
+      });
+    } catch (error) {
+      const aborted = callerAbort(signal);
+      // The upload is dropped so its parts do not stay in storage. The request
+      // gets its own short deadline and outlives a caller that gave up, since
+      // the cleanup is still wanted then. The original failure is reported.
+      const abortDeadline = composeAbortSignal(MULTIPART_ABORT_TIMEOUT_MS);
+      try {
+        await sendWithoutReply(rest, "DELETE", `${base}/abort`, {
+          signal: abortDeadline.signal,
+        });
+      } catch {
+        // Best effort: the original error is reported either way.
+      } finally {
+        abortDeadline.dispose();
+      }
+      throw aborted ?? error;
+    }
+  } finally {
+    upload.dispose();
   }
 }
