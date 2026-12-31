@@ -1678,12 +1678,14 @@ interface InstaboxProvisionSpec {
   trackPendingCleanup?: TrackPendingCleanup;
 }
 
-/** A create the server definitively refused, so no machine can exist. */
-function instaboxCreateRefused(error: unknown): boolean {
-  const { status } = extractErrorDetails(error);
-  return (
-    status !== undefined && status >= 400 && status < 500 && status !== 408
-  );
+/**
+ * True when the operation wait reported the operation itself as failed, so
+ * the create it belonged to made nothing. A timeout or a recovery stop is a
+ * different shape: the operation may still be running.
+ */
+function isInstaboxOperationFailure(error: unknown): boolean {
+  const { code, name } = extractErrorDetails(error);
+  return code !== "" && name !== "InstaboxTimeoutError";
 }
 
 function instaboxCreateCancelled(): ProviderAdapterError {
@@ -1735,6 +1737,20 @@ async function createInstaboxSandbox(
   );
   /** The machine id the create reported, captured the moment it is known. */
   let machineId: string | undefined;
+  /**
+   * The operation of the last create POST the API accepted. A machine it
+   * ends up creating can be learned from it even when the create flow was
+   * interrupted before the operation named one.
+   */
+  let acceptedOp: InstaboxOperationLike | undefined;
+  /** Machine ids this create itself reported; the recovery deletes only these. */
+  const namedMachineIds = new Set<string>();
+  const noteMachineId = (id: string | undefined): void => {
+    if (id !== undefined) {
+      machineId = id;
+      namedMachineIds.add(id);
+    }
+  };
   let lateMachineId: string | undefined;
   let lateDelete: Promise<void> | undefined;
 
@@ -1758,14 +1774,15 @@ async function createInstaboxSandbox(
         archiveSeconds: deleteAfterSeconds,
         metadata,
       });
-      machineId = initialOp.machineId;
+      acceptedOp = initialOp;
+      noteMachineId(initialOp.machineId);
       const settledOp = await waitForInstaboxOperation(
         ctx,
         initialOp,
         CREATE_OP_TIMEOUT_MS,
         composed.signal,
       );
-      machineId = settledOp.machineId || machineId;
+      noteMachineId(settledOp.machineId);
     } catch (primaryErr) {
       const details = extractErrorDetails(primaryErr);
       if (details.status === 400 && details.code === "unknown_field") {
@@ -1783,14 +1800,15 @@ async function createInstaboxSandbox(
           archiveSeconds: deleteAfterSeconds,
           metadata,
         });
-        machineId = fallbackOp.machineId;
+        acceptedOp = fallbackOp;
+        noteMachineId(fallbackOp.machineId);
         const settledFallback = await waitForInstaboxOperation(
           ctx,
           fallbackOp,
           CREATE_OP_TIMEOUT_MS,
           composed.signal,
         );
-        machineId = settledFallback.machineId || machineId;
+        noteMachineId(settledFallback.machineId);
       } else {
         throw primaryErr;
       }
@@ -1806,14 +1824,40 @@ async function createInstaboxSandbox(
 
   /**
    * Runs the shared recovery for a create this adapter may have left a
-   * machine behind. InstaBox has no list route, so the lookup is empty by
-   * definition: the machine id the create reported is the one resource the
-   * recovery can delete, and it arrives through `lateCreate`.
+   * machine behind. InstaBox has no list route, so the only resource the
+   * recovery can name is a machine id this create itself reported: one that
+   * a reply already carried, or one its accepted operation still names.
+   * When the accepted create has named no machine yet, the lookup polls
+   * that operation, without the aborted signal and within the recovery
+   * budget, so a machine the API ends up creating is still deleted, and a
+   * create whose machine is never learned reports unconfirmed, never
+   * settled.
    */
   const reconcile = (lateCreate?: Promise<LateCreate<string>>) => {
     const cleanup = reconcileFailedCreate<string>({
-      lookup: () => [],
-      owns: (id) => id === machineId,
+      lookup: async (lookupSignal) => {
+        if (acceptedOp === undefined) return [];
+        try {
+          const settled = await waitForInstaboxOperation(
+            ctx,
+            acceptedOp,
+            CREATE_OP_TIMEOUT_MS,
+            lookupSignal,
+          );
+          const learned =
+            settled.machineId ?? acceptedOp.machineId ?? undefined;
+          if (learned === undefined) return [];
+          namedMachineIds.add(learned);
+          return [learned];
+        } catch (error) {
+          // The operation itself failed, so the create it belonged to made
+          // nothing. Any other end leaves the machine unknown, which the
+          // recovery reports as unresolved instead of settled.
+          if (isInstaboxOperationFailure(error)) return [];
+          throw error;
+        }
+      },
+      owns: (id) => namedMachineIds.has(id),
       remove,
       describe: (id) => id,
       lateCreate,
@@ -1876,14 +1920,20 @@ async function createInstaboxSandbox(
               lateMachineId = created;
               return { kind: "owned", resource: created };
             },
-            (failure: unknown): LateCreate<string> => {
+            (): LateCreate<string> => {
               if (machineId !== undefined) {
                 lateMachineId = machineId;
                 return { kind: "owned", resource: machineId };
               }
-              return instaboxCreateRefused(failure)
-                ? { kind: "not-owned" }
-                : { kind: "failed" };
+              // Only a create POST the API refused can count as making
+              // nothing. A POST it accepted may still be creating a
+              // machine, so the recovery polls that operation and deletes
+              // the machine once it names one; the error's own status says
+              // nothing about which request failed, and this adapter's 499
+              // abort sits inside the range a refusal check would test.
+              return acceptedOp !== undefined
+                ? { kind: "failed" }
+                : { kind: "not-owned" };
             },
           );
           // Registered before returning control to the caller.

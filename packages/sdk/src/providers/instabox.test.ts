@@ -872,6 +872,214 @@ describe("InstaBox create cancellation", () => {
     expect(callsOf(fetchMock, "DELETE", "/v1/machines/m_1")).toHaveLength(1);
   });
 
+  it("deletes a machine the accepted create only names on a later poll, after a mid-poll abort", async () => {
+    let pollStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      pollStarted = resolve;
+    });
+    const controller = new AbortController();
+    const reports: Array<Promise<unknown>> = [];
+    let createPolls = 0;
+    const fetchMock = routedFetch([
+      {
+        // The accepted create names no machine yet; only its operation can.
+        method: "POST",
+        path: "/v1/machines",
+        reply: () =>
+          Response.json({ id: "op_noid", machineId: undefined, state: "running" }),
+      },
+      {
+        method: "GET",
+        path: "/v1/operations/op_noid",
+        reply: (_url, init) => {
+          createPolls += 1;
+          if (createPolls === 1) {
+            // The create's own poll stays in flight until the caller's
+            // abort ends it.
+            return new Promise<Response>((_resolve, reject) => {
+              pollStarted();
+              init.signal?.addEventListener(
+                "abort",
+                () => reject((init.signal as AbortSignal).reason as Error),
+                { once: true },
+              );
+            });
+          }
+          // Every poll the recovery makes without that signal learns the
+          // machine id.
+          return Response.json({
+            id: "op_noid",
+            machineId: "m_late",
+            state: "succeeded",
+          });
+        },
+      },
+      ...deleteRoutes("m_late"),
+    ]);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const outcome = adapter
+      .create(
+        {
+          ...runSpec,
+          signal: controller.signal,
+          trackPendingCleanup: (report) => reports.push(report),
+        },
+        creds,
+      )
+      .catch((error: unknown) => error);
+    await started;
+    controller.abort();
+    const error = (await outcome) as ProviderAdapterError;
+    expect(error).toBeInstanceOf(ProviderAdapterError);
+    expect(error.status).toBe(499);
+    // The recovery polled the accepted operation on its own, learned the id
+    // and deleted that machine, so an accepted create leaves nothing behind.
+    await expect(reports[0]).resolves.toMatchObject({
+      status: "settled",
+      found: 1,
+      deleted: 1,
+    });
+    const [, deleteInit] = callsOf(fetchMock, "DELETE", "/v1/machines/m_late")[0];
+    expect(requestHeaders(deleteInit).get("X-Confirm-Delete")).toBe("m_late");
+    expect((deleteInit.signal as AbortSignal).aborted).toBe(false);
+  });
+
+  it("reports the recovery as not settled when the accepted create never names its machine", async () => {
+    vi.useFakeTimers();
+    try {
+      let pollStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        pollStarted = resolve;
+      });
+      const controller = new AbortController();
+      const reports: Array<Promise<unknown>> = [];
+      let createPolls = 0;
+      const fetchMock = routedFetch([
+        {
+          method: "POST",
+          path: "/v1/machines",
+          reply: () =>
+            Response.json({ id: "op_noid", machineId: undefined, state: "running" }),
+        },
+        {
+          method: "GET",
+          path: "/v1/operations/op_noid",
+          reply: (_url, init) => {
+            createPolls += 1;
+            if (createPolls === 1) {
+              // The create's own poll stays in flight until the caller's
+              // abort ends it.
+              return new Promise<Response>((_resolve, reject) => {
+                pollStarted();
+                init.signal?.addEventListener(
+                  "abort",
+                  () => reject((init.signal as AbortSignal).reason as Error),
+                  { once: true },
+                );
+              });
+            }
+            // The operation never settles and never names a machine.
+            return Response.json({
+              id: "op_noid",
+              machineId: undefined,
+              state: "running",
+            });
+          },
+        },
+      ]);
+      const adapter = createInstaboxAdapter(fetchMock, {});
+      const outcome = adapter
+        .create(
+          {
+            ...runSpec,
+            signal: controller.signal,
+            trackPendingCleanup: (report) => reports.push(report),
+          },
+          creds,
+        )
+        .catch((error: unknown) => error);
+      // Fake time must move for the create to reach its first poll, which
+      // then stays in flight until the caller's abort ends it.
+      await vi.advanceTimersByTimeAsync(1_000);
+      await started;
+      controller.abort();
+      const error = (await outcome) as ProviderAdapterError;
+      expect(error.status).toBe(499);
+      // The recovery keeps polling the accepted operation within its
+      // budget, learns nothing, and reports an unconfirmed create instead
+      // of claiming it settled.
+      await vi.advanceTimersByTimeAsync(61_000);
+      await expect(reports[0]).resolves.toMatchObject({
+        status: "incomplete",
+      });
+      expect(
+        callsOf(fetchMock, "DELETE", "/v1/machines/m_late"),
+      ).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("treats an abort between the refused hardened create and the fallback create as making nothing", async () => {
+    let templatesStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      templatesStarted = resolve;
+    });
+    const controller = new AbortController();
+    const reports: Array<Promise<unknown>> = [];
+    const fetchMock = routedFetch([
+      {
+        method: "POST",
+        path: "/v1/machines",
+        reply: (_url, init) => {
+          const body = parseBody<Record<string, unknown>>(init);
+          if (body.secrets !== undefined) {
+            // The hardened create the older server refuses.
+            return apiError(400, "unknown_field", "unknown field: secrets");
+          }
+          return Response.json(OP_SUCCEEDED);
+        },
+      },
+      {
+        method: "GET",
+        path: "/v1/templates",
+        reply: (_url, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            templatesStarted();
+            init.signal?.addEventListener(
+              "abort",
+              () => reject((init.signal as AbortSignal).reason as Error),
+              { once: true },
+            );
+          }),
+      },
+    ]);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const outcome = adapter
+      .create(
+        {
+          ...runSpec,
+          signal: controller.signal,
+          trackPendingCleanup: (report) => reports.push(report),
+        },
+        creds,
+      )
+      .catch((error: unknown) => error);
+    await started;
+    controller.abort();
+    const error = (await outcome) as ProviderAdapterError;
+    expect(error.status).toBe(499);
+    // The hardened create was refused, so no machine can exist and the
+    // recovery settles without a delete; the fallback create never ran.
+    await expect(reports[0]).resolves.toMatchObject({
+      status: "settled",
+      found: 0,
+      deleted: 0,
+    });
+    expect(callsOf(fetchMock, "POST", "/v1/machines")).toHaveLength(1);
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "DELETE")).toHaveLength(0);
+  });
+
   it("sends no create at all when the signal is already aborted", async () => {
     const fetchMock = routedFetch([...deleteRoutes()]);
     const adapter = createInstaboxAdapter(fetchMock, {});
