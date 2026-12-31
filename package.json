@@ -51,7 +51,6 @@
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
-    "@blaxel/core": "^0.3.47",
     "@boxd-sh/sdk": "^0.3.9",
     "@convex-dev/action-retrier": "0.3.2",
     "@convex-dev/cascade-delete": "0.1.0",
@@ -60,7 +59,6 @@
     "@fontsource-variable/geist-mono": "6.0.1",
     "@fontsource-variable/instrument-sans": "6.0.0",
     "@fontsource/hedvig-letters-serif": "6.0.0",
-    "@insforge/instabox-sdk": "^0.11.0",
     "@kubik-dev/sdk": "workspace:*",
     "@luxorai/sandbox": "^1.12.3",
     "@sentry/react": "^11.27.0",

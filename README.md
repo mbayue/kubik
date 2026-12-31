@@ -50,8 +50,8 @@ flowchart LR
   BYOK["Stateless BYOK (sessionStorage / X-Kubik-*)"] -.->|"In-memory Node action args"| CX
   CX -->|"Node actions"| AD["SandboxProviderAdapter Seam"]
   AD --> DY["Daytona (REST, plain fetch)"]
-  AD --> BL["Blaxel (@blaxel/core)"]
-  AD --> IB["InstaBox (@insforge/instabox-sdk)"]
+  AD --> BL["Blaxel (Blaxel REST API, plain fetch)"]
+  AD --> IB["InstaBox (InstaBox REST API, plain fetch)"]
   AD --> BX["Boxd (@boxd-sh/sdk)"]
   AD --> LX["Luxor (@luxorai/sandbox)"]
   AD --> MD["Modal (modal)"]
@@ -81,8 +81,8 @@ Hosted Kubik uses the cloud Providers below. Standalone clients and self-hosted 
 | Provider ID    | SDK or API                       | Sandbox Sizes       | Default rate & billing model | Capabilities                          | Adapter                                               |
 | -------------- | -------------------------------- | ------------------- | ---------------------------- | ------------------------------------- | ----------------------------------------------------- |
 | `daytona`      | Daytona REST (`fetch`)           | `small` to `large`  | `$0.0666/hr` (allocated)     | `ports`, `pause`, `background`        | [`daytona.ts`](convex/providers/daytona.ts)           |
-| `blaxel`       | `@blaxel/core`                   | `small` to `medium` | `$0.0830/hr` (allocated)     | `ports`, `background`                 | [`blaxel.ts`](convex/providers/blaxel.ts)             |
-| `instabox`     | `@insforge/instabox-sdk`         | `small` to `large`  | `$0.0340/hr` (allocated)     | `ports`, `pause`, `background`, `gpu` | [`instabox.ts`](convex/providers/instabox.ts)         |
+| `blaxel`       | Blaxel REST API (`fetch`)        | `small` to `medium` | `$0.0830/hr` (allocated)     | `ports`, `background`                 | [`blaxel.ts`](convex/providers/blaxel.ts)             |
+| `instabox`     | InstaBox REST API (`fetch`)      | `small` to `large`  | `$0.0340/hr` (allocated)     | `ports`, `pause`, `background`, `gpu` | [`instabox.ts`](convex/providers/instabox.ts)         |
 | `boxd`         | `@boxd-sh/sdk`                   | `small` to `xlarge` | `$0.2060/hr` (active-cpu)    | `ports`, `pause`, `background`        | [`boxd.ts`](convex/providers/boxd.ts)                 |
 | `luxor`        | `@luxorai/sandbox`               | `small` to `xlarge` | `$0.0666/hr` (allocated)     | `ports`, `pause`, `background`        | [`luxor.ts`](convex/providers/luxor.ts)               |
 | `modal`        | `modal`                          | `small` to `xlarge` | `$0.1659/hr` (allocated)     | `ports`, `background`, `gpu`          | [`modal.ts`](convex/providers/modal.ts)               |
@@ -261,7 +261,7 @@ Connect remotely to hosted **`https://mcp.kubik.my.id`** (`Authorization: Bearer
 KUBIK_API_KEY=kbk_... npx -y @kubik-dev/mcp
 
 # Standalone (direct Provider SDKs alongside @kubik-dev/mcp, no Kubik control plane)
-DAYTONA_API_KEY=dtn_... INSTABOX_API_KEY=ibk_... npx -y -p @kubik-dev/mcp -p @insforge/instabox-sdk kubik-mcp-server
+DAYTONA_API_KEY=dtn_... INSTABOX_API_KEY=ibk_... npx -y @kubik-dev/mcp kubik-mcp-server
 ```
 
 See [`packages/mcp/README.md`](packages/mcp/README.md) for client configs, multi-tenant HTTP auth, 20 tool specs, Resources, Prompts, and security boundaries.
@@ -294,7 +294,7 @@ See [`.env.example`](.env.example) and [`.env.convex.example`](.env.convex.examp
 | `VITE_SENTRY_DSN`                                     | Frontend   | Optional | Enables redacted `@sentry/react` error boundary capture                                                                                                                  |
 | `VITE_SENTRY_ENVIRONMENT`                             | Frontend   | Optional | Frontend Sentry environment label                                                                                                                                        |
 | `DAYTONA_API_KEY`                                     | Convex env | Optional | Shared server credential for Daytona                                                                                                                                     |
-| `BL_API_KEY`, `BL_WORKSPACE`, `BL_REGION`             | Convex env | Optional | Shared server credentials for Blaxel (`region` optional)                                                                                                                 |
+| `BL_API_KEY`, `BL_WORKSPACE`, `BL_REGION`             | Convex env | Optional | Shared server credentials for Blaxel (plain `fetch` REST adapter, no Provider SDK; `region` optional)                                                                    |
 | `INSTABOX_API_KEY`                                    | Convex env | Optional | Shared server credential for InstaBox                                                                                                                                    |
 | `BOXD_API_KEY`, `BOXD_REGION`                         | Convex env | Optional | Shared server credentials for Boxd (`region` optional)                                                                                                                   |
 | `LUXOR_API_KEY`                                       | Convex env | Optional | Shared server credential for Luxor (per-request BYOK header `X-Kubik-Luxor-Key`)                                                                                         |

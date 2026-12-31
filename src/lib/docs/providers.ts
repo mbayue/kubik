@@ -39,14 +39,14 @@ export function getProvidersDocPage(): DocPage {
               ],
               [
                 "blaxel",
-                "@blaxel/core",
+                "Blaxel REST API (fetch)",
                 "small to medium",
                 "$0.0830/hr (allocated)",
                 "ports, background",
               ],
               [
                 "instabox",
-                "@insforge/instabox-sdk",
+                "InstaBox REST API (fetch)",
                 "small to large",
                 "$0.0340/hr (allocated)",
                 "ports, pause, background, gpu",

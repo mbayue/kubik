@@ -15,8 +15,6 @@ const SDK_DIR = path.join(REPO_ROOT, "packages/sdk");
 const SDK_DIST = path.join(SDK_DIR, "dist");
 const TSC_BIN = path.join(REPO_ROOT, "node_modules/typescript/lib/tsc.js");
 const OPTIONAL_PEERS = [
-  "@blaxel/core",
-  "@insforge/instabox-sdk",
   "@boxd-sh/sdk",
   "@luxorai/sandbox",
   "modal",
@@ -64,6 +62,11 @@ if (!fs.existsSync(SDK_DIST)) {
     `Missing built SDK dist directory: ${SDK_DIST}. Run bun run sdk:build first.`,
   );
 }
+const SDK_VERSION = (
+  JSON.parse(fs.readFileSync(path.join(SDK_DIR, "package.json"), "utf8")) as {
+    version: string;
+  }
+).version;
 
 assertCleanSdkDist(SDK_DIST);
 assertSdkSubpathIsolation(SDK_DIST);
@@ -137,7 +140,7 @@ import { decodeUtf8BoundarySafe } from "@kubik-dev/sdk/providers/utf8";
 import { PROVIDER_CATALOG } from "@kubik-dev/sdk/providers/catalog";
 import { raceCreateWithDeadline } from "@kubik-dev/sdk/providers/deadline";
 import { createDaytonaAdapter, DAYTONA_DESCRIPTOR } from "@kubik-dev/sdk/providers/daytona";
-import { createBlaxelAdapter, BLAXEL_DESCRIPTOR } from "@kubik-dev/sdk/providers/blaxel";
+import { createBlaxelAdapter, BLAXEL_DESCRIPTOR, BLAXEL_USER_AGENT } from "@kubik-dev/sdk/providers/blaxel";
 import { createInstaboxAdapter, INSTABOX_DESCRIPTOR } from "@kubik-dev/sdk/providers/instabox";
 import { createBoxdAdapter, BOXD_DESCRIPTOR } from "@kubik-dev/sdk/providers/boxd";
 import { createLuxorAdapter, LUXOR_DESCRIPTOR } from "@kubik-dev/sdk/providers/luxor";
@@ -183,12 +186,22 @@ assert.equal(
   true,
 );
 assert.equal(BLAXEL_DESCRIPTOR.id, "blaxel");
+assert.equal(BLAXEL_DESCRIPTOR.imageKind, "provider-template");
+// Blaxel needs no optional package either: its REST adapter runs on fetch.
+assert.equal(createBlaxelAdapter(undefined, {}).configured(), false);
+assert.equal(createBlaxelAdapter(undefined, { BL_API_KEY: "bl_key" }).configured(), false);
+assert.equal(createBlaxelAdapter(undefined, { BL_API_KEY: "bl_key", BL_WORKSPACE: "ws_cleanroom" }).configured(), true);
+// The User-Agent Blaxel's edge requires names the published package version.
+assert.equal(BLAXEL_USER_AGENT, "kubik-sdk/" + ${JSON.stringify(SDK_VERSION)});
 assert.equal(INSTABOX_DESCRIPTOR.id, "instabox");
 assert.equal(BOXD_DESCRIPTOR.id, "boxd");
 assert.equal(LUXOR_DESCRIPTOR.id, "luxor");
 assert.equal(typeof createDaytonaAdapter, "function");
 assert.equal(typeof createBlaxelAdapter, "function");
 assert.equal(typeof createInstaboxAdapter, "function");
+// InstaBox needs no optional package either: plain fetch reaches it.
+assert.equal(createInstaboxAdapter(undefined, {}).configured(), false);
+assert.equal(createInstaboxAdapter(undefined, { INSTABOX_API_KEY: "instabox_cleanroom" }).configured(), true);
 assert.equal(typeof createBoxdAdapter, "function");
 assert.equal(typeof createLuxorAdapter, "function");
 assert.equal(MODAL_DESCRIPTOR.id, "modal");
@@ -419,7 +432,7 @@ import { decodeUtf8BoundarySafe } from "@kubik-dev/sdk/providers/utf8";
 import { PROVIDER_CATALOG } from "@kubik-dev/sdk/providers/catalog";
 import { raceCreateWithDeadline } from "@kubik-dev/sdk/providers/deadline";
 import { createDaytonaAdapter, DAYTONA_DESCRIPTOR } from "@kubik-dev/sdk/providers/daytona";
-import { createBlaxelAdapter, BLAXEL_DESCRIPTOR } from "@kubik-dev/sdk/providers/blaxel";
+import { createBlaxelAdapter, BLAXEL_DESCRIPTOR, BLAXEL_USER_AGENT } from "@kubik-dev/sdk/providers/blaxel";
 import { createInstaboxAdapter, INSTABOX_DESCRIPTOR } from "@kubik-dev/sdk/providers/instabox";
 import { createBoxdAdapter, BOXD_DESCRIPTOR } from "@kubik-dev/sdk/providers/boxd";
 import { createLuxorAdapter, LUXOR_DESCRIPTOR } from "@kubik-dev/sdk/providers/luxor";
@@ -524,6 +537,7 @@ export async function verifyConsumerTypes(): Promise<CloseAllResult> {
     PROVIDER_CATALOG,
     ProviderAdapterError,
     ARCHIL_CONTROL_BASE_URLS,
+    BLAXEL_USER_AGENT,
     assertSafeSandboxPath("/tmp/a"),
     decodeUtf8BoundarySafe,
     raceCreateWithDeadline,

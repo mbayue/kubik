@@ -261,6 +261,25 @@ const HTTP_DATE =
   /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
 
 /**
+ * Milliseconds a `Retry-After` header asks for, when it carries a value a
+ * server may send: a number of seconds or an HTTP date in the format RFC
+ * 9110 requires. A missing or unreadable value is undefined, so a caller
+ * with its own fallback can tell the two apart.
+ */
+export function retryAfterHeaderMs(
+  header: string | null | undefined,
+): number | undefined {
+  if (!header) return undefined;
+  const value = header.trim();
+  const ms = HTTP_DATE.test(value)
+    ? Date.parse(value) - Date.now()
+    : /^\d+$/.test(value)
+      ? Number(value) * 1000
+      : Number.NaN;
+  return Number.isFinite(ms) ? Math.max(0, ms) : undefined;
+}
+
+/**
  * Waits for a `Retry-After` header: a number of seconds or an HTTP date in
  * the format RFC 9110 requires servers to send. A missing or unreadable value
  * falls back to an exponential wait that doubles with each failed attempt,
@@ -270,16 +289,9 @@ export function parseRetryAfterMs(
   header: string | null | undefined,
   attempt: number,
 ): number {
-  if (header) {
-    const value = header.trim();
-    const ms = HTTP_DATE.test(value)
-      ? Date.parse(value) - Date.now()
-      : /^\d+$/.test(value)
-        ? Number(value) * 1000
-        : Number.NaN;
-    if (Number.isFinite(ms)) return Math.max(0, ms);
-  }
-  return 200 * 2 ** Math.max(0, Math.floor(attempt));
+  return (
+    retryAfterHeaderMs(header) ?? 200 * 2 ** Math.max(0, Math.floor(attempt))
+  );
 }
 
 /** The slice of `fetch` a client uses; `globalThis.fetch` fits it. */

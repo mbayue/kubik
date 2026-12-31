@@ -21,11 +21,7 @@ import {
   validatePreviewAccessContract,
   validateProviderAdapterContract,
 } from "./catalog.js";
-import {
-  createBlaxelAdapter,
-  type BlaxelSandboxLike,
-  type BlaxelSdkLike,
-} from "./blaxel.js";
+import { createBlaxelAdapter, type BlaxelFetch } from "./blaxel.js";
 import { createBoatAdapter } from "./boat.js";
 import { createDockerAdapter } from "./docker.js";
 import { createBoxdAdapter, type BoxdClientLike } from "./boxd.js";
@@ -40,11 +36,7 @@ import {
   sanitizeDetachedLogToken,
   wrapDetachedCommandWithLogFiles,
 } from "./detachedLogs.js";
-import {
-  createInstaboxAdapter,
-  type InstaboxClientLike,
-  type InstaboxSandboxLike,
-} from "./instabox.js";
+import { createInstaboxAdapter } from "./instabox.js";
 import {
   createLuxorAdapter,
   type LuxorClientLike,
@@ -181,62 +173,119 @@ async function buildDaytonaCase(): Promise<RealAdapterCase> {
   return { id: "daytona", adapter, handle };
 }
 
+const BLAXEL_CONTRACT_CREDS = {
+  blaxelApiKey: "bl_contract_test",
+  blaxelWorkspace: "ws_contract_test",
+};
+const blaxelEncoder = new TextEncoder();
+
+/**
+ * A Blaxel API that boots one sandbox and runs whatever a probe replies to
+ * each command. `onProbe` sees every command; `onFileRead` fires when a file
+ * is downloaded, which a size probe that fails closed must prevent.
+ */
+function makeBlaxelProbeFetch(
+  onProbe: (
+    command: string,
+  ) => Promise<{ exitCode: number; stdout: string; stderr?: string }>,
+  options: {
+    onFileRead?: () => void;
+    status?: () => { status: string; exitCode: number | null };
+  } = {},
+): BlaxelFetch {
+  const name = "kubik-contract-1";
+  const base = `https://run.blaxel.ai/ws_contract_test/sandboxes/${name}`;
+  const record = {
+    metadata: { name, url: base },
+    spec: { runtime: { image: "blaxel/base-image:latest", memory: 2048 } },
+    status: "DEPLOYED",
+  };
+  return async (input, init) => {
+    const url = new URL(input);
+    if (url.origin === "https://api.blaxel.ai") {
+      if (init.method === "POST" && url.pathname === "/v0/sandboxes") {
+        return Response.json(record);
+      }
+      if (init.method === "GET" && url.pathname === `/v0/sandboxes/${name}`) {
+        return Response.json(record);
+      }
+    }
+    const path = url.pathname.slice(
+      `/ws_contract_test/sandboxes/${name}`.length,
+    );
+    const body =
+      typeof init.body === "string"
+        ? (JSON.parse(init.body) as { command: string })
+        : undefined;
+    if (init.method === "POST" && path === "/process") {
+      const command = body?.command ?? "";
+      const probed = await onProbe(command);
+      const result = {
+        pid: "99",
+        name: body && (body as { name?: string }).name,
+        status: "completed",
+        exitCode: probed.exitCode,
+        stdout: probed.stdout,
+        stderr: probed.stderr ?? "",
+      };
+      return Response.json(result);
+    }
+    if (init.method === "GET" && /^\/process\/[^/]+$/.test(path)) {
+      return Response.json(
+        options.status?.() ?? { status: "completed", exitCode: 0 },
+      );
+    }
+    if (init.method === "GET" && path.startsWith("/filesystem/")) {
+      options.onFileRead?.();
+      return new Response(blaxelEncoder.encode("bytes"), { status: 200 });
+    }
+    return Response.json({ error: "not found" }, { status: 404 });
+  };
+}
+
 async function buildBlaxelCase(): Promise<RealAdapterCase> {
-  const sandbox: BlaxelSandboxLike = {
-    metadata: { name: "bl-contract-session" },
-    process: {
-      exec: async () => ({ exitCode: 0, status: "done" }),
-      wait: async () => ({ exitCode: 0, status: "done" }),
-    },
-    delete: async () => {},
-  };
-  const sdk: BlaxelSdkLike = {
-    initialize: () => {},
-    clearCredentials: () => {},
-    SandboxInstance: {
-      create: async () => sandbox,
-      get: async () => sandbox,
-      delete: async () => {},
-    },
-  };
-  const adapter = createBlaxelAdapter(async () => sdk, {});
-  const handle = await connectHandle(adapter, "bl-contract-session", {
-    blaxelApiKey: "bl_contract_test",
-    blaxelWorkspace: "ws_contract_test",
-  });
+  const adapter = createBlaxelAdapter(
+    makeBlaxelProbeFetch(async () => ({ exitCode: 0, stdout: "" })),
+    {},
+  );
+  const handle = await connectHandle(
+    adapter,
+    "kubik-contract-1",
+    BLAXEL_CONTRACT_CREDS,
+  );
   return { id: "blaxel", adapter, handle };
 }
 
 async function buildInstaboxCase(): Promise<RealAdapterCase> {
-  const sandbox: InstaboxSandboxLike = {
-    sandboxId: "ib-contract-session",
-    commands: {
-      run: async () => ({
-        stdout: "",
-        stderr: "",
-        exitCode: 0,
-        timedOut: false,
+  // InstaBox is a plain `fetch` REST adapter, so the contract case connects
+  // through a stubbed machine read and makes no live request.
+  const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
+    const url = new URL(
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url,
+    );
+    if (url.pathname === "/v1/machines/ib-contract-session") {
+      return Response.json({
+        id: "ib-contract-session",
+        state: "running",
+        operationId: null,
+      });
+    }
+    return new Response(
+      JSON.stringify({
+        error: { code: "not_found", message: "route not found" },
       }),
-    },
-    kill: async () => true,
-  };
-  const client: InstaboxClientLike = {
-    createMachine: async () => {
-      throw new Error("not implemented in mock");
-    },
-    getOperation: async () => {
-      throw new Error("not implemented in mock");
-    },
-    connectSandbox: async () => sandbox,
-    createSandboxFallback: async () => {
-      throw new Error("not implemented in mock");
-    },
-    killById: async () => true,
-  };
-  const adapter = createInstaboxAdapter(async () => client, {});
-  const handle = await connectHandle(adapter, sandbox.sandboxId, {
+      { status: 404, headers: { "Content-Type": "application/json" } },
+    );
+  });
+  const adapter = createInstaboxAdapter(fetch, {});
+  const handle = await connectHandle(adapter, "ib-contract-session", {
     instaboxApiKey: "ibk_contract_test",
   });
+  expect(fetch).toHaveBeenCalledTimes(1);
   return { id: "instabox", adapter, handle };
 }
 
@@ -1083,37 +1132,23 @@ describe("remote file regular-file size probe guard", () => {
 
       // Blaxel
       let blaxelDownloaded = false;
-      const blaxelSandbox: BlaxelSandboxLike = {
-        metadata: { name: "bl-probe-fail" },
-        process: {
-          exec: async () => {
-            const res = await testCase.probe();
-            return { exitCode: res.exitCode, stdout: res.stdout, stderr: "" };
+      const blaxelAdapter = createBlaxelAdapter(
+        makeBlaxelProbeFetch(
+          async (command) =>
+            command.includes("wc -c <")
+              ? testCase.probe()
+              : { exitCode: 0, stdout: "" },
+          {
+            onFileRead: () => {
+              blaxelDownloaded = true;
+            },
           },
-          wait: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
-          logs: async () => "",
-        },
-        fs: {
-          writeBinary: async () => {},
-          readBinary: async () => {
-            blaxelDownloaded = true;
-            return new Uint8Array([1, 2, 3]);
-          },
-        },
-        delete: async () => {},
-      };
-      const blaxelSdk: BlaxelSdkLike = {
-        initialize: () => {},
-        SandboxInstance: {
-          create: async () => blaxelSandbox,
-          get: async () => blaxelSandbox,
-          delete: async () => {},
-        },
-      };
-      const blaxelAdapter = createBlaxelAdapter(async () => blaxelSdk);
+        ),
+        {},
+      );
       const blaxelHandle = await blaxelAdapter.connectSessionSandbox!(
-        "bl-probe-fail",
-        { blaxelApiKey: "bl_test", blaxelWorkspace: "ws" },
+        "kubik-contract-1",
+        BLAXEL_CONTRACT_CREDS,
       );
       await expect(
         blaxelHandle.readFile("/tmp/fifo", 1024),
@@ -1412,46 +1447,25 @@ describe("bounded detached log slicing (Daytona & Blaxel)", () => {
 
     // Blaxel
     let blaxelLegacyLogsCalled = false;
-    const blaxelSandbox: BlaxelSandboxLike = {
-      metadata: { name: "bl-dd-1" },
-      process: {
-        exec: async (req) => {
-          if (req.command.includes('echo "OUT $osz $ob64"')) {
-            const payload = Buffer.from("bounded-blaxel\n", "utf8");
-            return {
-              exitCode: 0,
-              stdout: `OUT ${payload.length} ${payload.toString("base64")}\nERR 0 \n`,
-              stderr: "",
-            };
-          }
-          return { name: "proc-dd-1", pid: "99", status: "running" };
-        },
-        wait: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
-        get: async () => ({ status: "completed", exitCode: 0 }),
-        logs: async () => {
-          blaxelLegacyLogsCalled = true;
-          return "should-not-be-called";
-        },
-      },
-      fs: {
-        writeBinary: async () => {},
-        readBinary: async () => new Uint8Array(),
-      },
-      delete: async () => {},
-    };
-    const blaxelSdk: BlaxelSdkLike = {
-      initialize: () => {},
-      SandboxInstance: {
-        create: async () => blaxelSandbox,
-        get: async () => blaxelSandbox,
-        delete: async () => {},
-      },
-    };
-    const blaxelAdapter = createBlaxelAdapter(async () => blaxelSdk);
-    const blHandle = await blaxelAdapter.connectSessionSandbox!("bl-dd-1", {
-      blaxelApiKey: "bl_test",
-      blaxelWorkspace: "ws",
+    const blaxelInner = makeBlaxelProbeFetch(async (command) => {
+      if (command.includes('echo "OUT $osz $ob64"')) {
+        const payload = Buffer.from("bounded-blaxel\n", "utf8");
+        return {
+          exitCode: 0,
+          stdout: `OUT ${payload.length} ${payload.toString("base64")}\nERR 0 \n`,
+        };
+      }
+      return { exitCode: 0, stdout: "" };
     });
+    const blaxelFetch: BlaxelFetch = async (input, init) => {
+      if (input.includes("/logs")) blaxelLegacyLogsCalled = true;
+      return blaxelInner(input, init);
+    };
+    const blaxelAdapter = createBlaxelAdapter(blaxelFetch, {});
+    const blHandle = await blaxelAdapter.connectSessionSandbox!(
+      "kubik-contract-1",
+      BLAXEL_CONTRACT_CREDS,
+    );
     const blStart = await blHandle.startDetached("echo bounded-blaxel", {
       cmdId: "b1",
     });
@@ -1518,47 +1532,34 @@ describe("bounded detached log slicing (Daytona & Blaxel)", () => {
 
     const blOrder: string[] = [];
     let blCleanupCalled = false;
-    const blSandbox: BlaxelSandboxLike = {
-      metadata: { name: "bl-seq-1" },
-      process: {
-        exec: async (req) => {
-          if (req.command.includes('echo "OUT $osz $ob64"')) {
-            blOrder.push("slice");
-            return { exitCode: 0, stdout: "", stderr: "" };
-          }
-          if (req.command.startsWith("rm -rf")) {
-            blCleanupCalled = true;
-            return { exitCode: 0, stdout: "", stderr: "" };
-          }
-          return { name: "proc-seq-1", pid: "11", status: "running" };
-        },
-        wait: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
-        get: async () => {
+    const blInner = makeBlaxelProbeFetch(
+      async (command) => {
+        if (command.includes('echo "OUT $osz $ob64"')) {
+          blOrder.push("slice");
+          return { exitCode: 1, stdout: "" };
+        }
+        if (command.startsWith("rm -rf")) {
+          blCleanupCalled = true;
+          return { exitCode: 0, stdout: "" };
+        }
+        return { exitCode: 0, stdout: "" };
+      },
+      {
+        status: () => {
           blOrder.push("status");
           return { status: "completed", exitCode: 0 };
         },
-        kill: async () => {
-          throw new Error("kill boom");
-        },
       },
-      fs: {
-        writeBinary: async () => {},
-        readBinary: async () => new Uint8Array(),
-      },
-      delete: async () => {},
-    };
-    const blAdapter = createBlaxelAdapter(async () => ({
-      initialize: () => {},
-      SandboxInstance: {
-        create: async () => blSandbox,
-        get: async () => blSandbox,
-        delete: async () => {},
-      },
-    }));
-    const blHandle = await blAdapter.connectSessionSandbox!("bl-seq-1", {
-      blaxelApiKey: "bl_test",
-      blaxelWorkspace: "ws",
-    });
+    );
+    const blFetch: BlaxelFetch = async (input, init) =>
+      init.method === "DELETE" && input.endsWith("/kill")
+        ? Response.json({ error: "kill boom" }, { status: 500 })
+        : blInner(input, init);
+    const blAdapter = createBlaxelAdapter(blFetch, {});
+    const blHandle = await blAdapter.connectSessionSandbox!(
+      "kubik-contract-1",
+      BLAXEL_CONTRACT_CREDS,
+    );
     const blStart = await blHandle.startDetached("echo hi", { cmdId: "s2" });
     await expect(
       blHandle.pollDetached(blStart.remoteCommandRef, {

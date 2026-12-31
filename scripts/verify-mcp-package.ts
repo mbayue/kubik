@@ -13,8 +13,6 @@ const MCP_DIST = path.join(MCP_DIR, "dist");
 const TSC_BIN = path.join(REPO_ROOT, "node_modules/typescript/lib/tsc.js");
 
 const OPTIONAL_PEERS = [
-  "@blaxel/core",
-  "@insforge/instabox-sdk",
   "@boxd-sh/sdk",
   "@luxorai/sandbox",
   "modal",

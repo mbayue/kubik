@@ -18,10 +18,10 @@ bun add @kubik-dev/sdk
 In **Remote mode**, no extra packages are needed, and browser or edge workers can import from `@kubik-dev/sdk/remote` to exclude standalone adapter code from their bundle. In **Standalone mode** (import from `@kubik-dev/sdk` or `@kubik-dev/sdk/standalone`), install the official SDK(s) for the cloud providers you enable:
 
 ```bash
-npm install @blaxel/core @insforge/instabox-sdk @boxd-sh/sdk @luxorai/sandbox modal @vercel/sandbox disk
+npm install @boxd-sh/sdk @luxorai/sandbox modal @vercel/sandbox disk
 ```
 
-`@luxorai/sandbox` and the optional peer `modal@^0.12.1` require Node 22+ or Bun. The optional peer `@vercel/sandbox@^5.4.1` requires Node 22.19+ and does not load under Bun. The optional peer `disk@^1.22.0` is Archil's SDK and requires Node 22.19+: `disk` is a generic npm name that Archil owns, so pin the version. Daytona, Fly.io Sprites, boat.dev, and Smol Machines need no extra package at all: their adapters call the REST API with plain `fetch` (Daytona through its pinned `app.daytona.io` control plane and per-sandbox toolbox proxy), so they run on Node 20+, Bun and in Convex with nothing added to `externalPackages`.
+`@luxorai/sandbox` and the optional peer `modal@^0.12.1` require Node 22+ or Bun. The optional peer `@vercel/sandbox@^5.4.1` requires Node 22.19+ and does not load under Bun. The optional peer `disk@^1.22.0` is Archil's SDK and requires Node 22.19+: `disk` is a generic npm name that Archil owns, so pin the version. Daytona, Blaxel, InstaBox, Fly.io Sprites, boat.dev, and Smol Machines need no extra package at all: their adapters call the REST API with plain `fetch` (Daytona through its pinned `app.daytona.io` control plane and per-sandbox toolbox proxy), so they run on Node 20+, Bun and in Convex with nothing added to `externalPackages`.
 
 ### Package Entrypoints
 
