@@ -2077,6 +2077,135 @@ describe("InstaBox delete conflicts with an active operation", () => {
     expect(callsOf(fetchMock, "GET", "/v1/machines/m_boot")).toHaveLength(1);
   });
 
+  it("ends a hung operation poll at the bound instead of its own request deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      let pollStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        pollStarted = resolve;
+      });
+      const controller = new AbortController();
+      const reports: Array<Promise<unknown>> = [];
+      // The conflict wait's poll backoff reaches the twenty-first poll
+      // around 26 s into the 30 s bound, so a poll that hangs from there
+      // would run about 26 s past the bound on its own 30 s request
+      // deadline.
+      const HANG_FROM_POLL = 21;
+      let opPolls = 0;
+      const fetchMock = routedFetch([
+        {
+          method: "POST",
+          path: "/v1/machines",
+          reply: () =>
+            Response.json({
+              ...OP_SUCCEEDED,
+              id: "op_boot",
+              machineId: "m_boot",
+              state: "running",
+            }),
+        },
+        {
+          method: "GET",
+          path: "/v1/operations/op_boot",
+          reply: (_url, init) => {
+            opPolls += 1;
+            if (opPolls === 1) {
+              // The create's own poll stays in flight until the abort.
+              return new Promise<Response>((_resolve, reject) => {
+                pollStarted();
+                init.signal?.addEventListener(
+                  "abort",
+                  () => reject((init.signal as AbortSignal).reason as Error),
+                  { once: true },
+                );
+              });
+            }
+            if (opPolls >= HANG_FROM_POLL) {
+              // A poll that never answers: its request deadline is the only
+              // thing that can end it, so the bound must be what that
+              // deadline is.
+              return new Promise<Response>((_resolve, reject) => {
+                init.signal?.addEventListener(
+                  "abort",
+                  () => reject((init.signal as AbortSignal).reason as Error),
+                  { once: true },
+                );
+              });
+            }
+            return Response.json({
+              ...OP_SUCCEEDED,
+              id: "op_boot",
+              machineId: "m_boot",
+              state: "running",
+            });
+          },
+        },
+        {
+          method: "GET",
+          path: "/v1/machines/m_boot",
+          reply: () =>
+            Response.json({ id: "m_boot", operationId: "op_boot" }),
+        },
+        {
+          method: "DELETE",
+          path: "/v1/machines/m_boot",
+          reply: () =>
+            apiError(
+              409,
+              "conflict",
+              "machine has an active create operation",
+            ),
+        },
+      ]);
+      const adapter = createInstaboxAdapter(fetchMock, {});
+      const outcome = adapter
+        .create(
+          {
+            ...runSpec,
+            signal: controller.signal,
+            trackPendingCleanup: (report) => reports.push(report),
+          },
+          creds,
+        )
+        .catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(300);
+      await started;
+      controller.abort();
+      const error = (await outcome) as ProviderAdapterError;
+      expect(error.status).toBe(499);
+      // The bound passes with the hung poll clamped to it: the report
+      // settles by then, instead of waiting the poll's own 30 s request
+      // deadline, which ends about 27 s past the bound.
+      await vi.advanceTimersByTimeAsync(31_000);
+      let settledFlag = false;
+      void reports[0].then(() => {
+        settledFlag = true;
+      });
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      const settledByTheBound = settledFlag;
+      expect(settledByTheBound).toBe(true);
+      const report = (await reports[0]) as {
+        status: string;
+        found: number;
+        deleted: number;
+        failures: Array<{ phase: string; error: string }>;
+      };
+      expect(report).toMatchObject({
+        status: "incomplete",
+        found: 1,
+        deleted: 0,
+      });
+      // The bound ends in the API's own refusal, never a timeout error.
+      expect(report.failures[0].phase).toBe("delete");
+      expect(report.failures[0].error).toContain(
+        "machine has an active create operation",
+      );
+      expect(opPolls).toBeGreaterThanOrEqual(HANG_FROM_POLL);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("stays bounded and unconfirmed when the refusal never clears", async () => {
     vi.useFakeTimers();
     try {
