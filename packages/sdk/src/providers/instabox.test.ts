@@ -1253,10 +1253,14 @@ describe("InstaBox Session adapter", () => {
       ],
     ];
     for (const [name, reply] of unreadable) {
-      expect(() => parseInstaboxPollOutput(reply, 0, 0)).toThrowError(
-        /unreadable/,
-        `${name} must fail closed`,
-      );
+      try {
+        parseInstaboxPollOutput(reply, 0, 0);
+        expect.unreachable(`${name} must fail closed`);
+      } catch (error) {
+        expect(error).toBeInstanceOf(ProviderAdapterError);
+        expect((error as ProviderAdapterError).status).toBe(502);
+        expect((error as Error).message).toMatch(/unreadable/);
+      }
     }
   });
 

@@ -105,6 +105,7 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
     headers: Record<string, string>;
     body?: string | Uint8Array | FormData;
     redirect: string;
+    signal: AbortSignal;
   }
 
   function world(handler: (rec: Recorded) => Response | Promise<Response>): {
@@ -119,6 +120,7 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
         headers: { ...init.headers },
         ...(init.body === undefined ? {} : { body: init.body }),
         redirect: init.redirect,
+        signal: init.signal,
       };
       requests.push(rec);
       return await handler(rec);
@@ -1274,6 +1276,7 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
         headers: { ...init.headers },
         ...(init.body === undefined ? {} : { body: init.body }),
         redirect: init.redirect,
+        signal: init.signal,
       };
       requests.push(rec);
       if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
@@ -1365,6 +1368,7 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
         headers: { ...init.headers },
         ...(init.body === undefined ? {} : { body: init.body }),
         redirect: init.redirect,
+        signal: init.signal,
       };
       if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
         return jsonReply(sandboxDto());
@@ -1623,6 +1627,7 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
         headers: { ...init.headers },
         ...(init.body === undefined ? {} : { body: init.body }),
         redirect: init.redirect,
+        signal: init.signal,
       };
       requests.push(rec);
       if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
@@ -1785,6 +1790,7 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
         headers: { ...init.headers },
         ...(init.body === undefined ? {} : { body: init.body }),
         redirect: init.redirect,
+        signal: init.signal,
       };
       requests.push(rec);
       if (rec.url === `${CONTROL}/sandbox` && rec.method === "POST") {
@@ -1907,5 +1913,374 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
     // The status poll landed past the deadline, so the loop never sent the
     // 1 ms logs read it no longer had budget for.
     expect(logsReads).toBe(0);
+  });
+
+  it("ends an in-flight setPublic request on caller abort", async () => {
+    const { fetch, requests } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto());
+      }
+      if (rec.url.endsWith("/public/true") && rec.method === "POST") {
+        return new Promise<Response>((_resolve, reject) => {
+          rec.signal.addEventListener(
+            "abort",
+            () => reject(rec.signal.reason as Error),
+            { once: true },
+          );
+        });
+      }
+      return jsonReply({}, 404);
+    });
+    const adapter = createDaytonaAdapter(fetch, {});
+    const handle = await adapter.connectSessionSandbox!("sbx-123", {
+      daytonaApiKey: API_KEY,
+    });
+    const controller = new AbortController();
+    const outcome = handle.getPreviewUrl!(3000, {
+      access: "public",
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    const setPublic = requests.find((rec) => rec.url.endsWith("/public/true"))!;
+    await new Promise<void>((resolve) => {
+      const wait = setInterval(() => {
+        if (requests.some((rec) => rec.url.endsWith("/public/true"))) {
+          clearInterval(wait);
+          resolve();
+        }
+      }, 5);
+    });
+    controller.abort();
+    const error = (await outcome) as ProviderAdapterError;
+    expect(error).toBeInstanceOf(ProviderAdapterError);
+    expect(error.status).toBe(499);
+    expect(setPublic.signal.aborted).toBe(true);
+  });
+
+  it("ends an in-flight public preview link request on caller abort", async () => {
+    const { fetch, requests } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto());
+      }
+      if (rec.url.endsWith("/public/true") && rec.method === "POST") {
+        return jsonReply({});
+      }
+      if (rec.url.endsWith("/ports/3000/preview-url")) {
+        return new Promise<Response>((_resolve, reject) => {
+          rec.signal.addEventListener(
+            "abort",
+            () => reject(rec.signal.reason as Error),
+            { once: true },
+          );
+        });
+      }
+      return jsonReply({}, 404);
+    });
+    const adapter = createDaytonaAdapter(fetch, {});
+    const handle = await adapter.connectSessionSandbox!("sbx-123", {
+      daytonaApiKey: API_KEY,
+    });
+    const controller = new AbortController();
+    const outcome = handle.getPreviewUrl!(3000, {
+      access: "public",
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    await new Promise<void>((resolve) => {
+      const wait = setInterval(() => {
+        if (requests.some((rec) => rec.url.endsWith("/preview-url"))) {
+          clearInterval(wait);
+          resolve();
+        }
+      }, 5);
+    });
+    controller.abort();
+    const error = (await outcome) as ProviderAdapterError;
+    expect(error).toBeInstanceOf(ProviderAdapterError);
+    expect(error.status).toBe(499);
+    const link = requests.find((rec) =>
+      rec.url.endsWith("/ports/3000/preview-url"),
+    )!;
+    expect(link.signal.aborted).toBe(true);
+  });
+
+  it("ends an in-flight signed preview request on caller abort", async () => {
+    const { fetch, requests } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto());
+      }
+      if (rec.url.includes("/ports/3000/signed-preview-url")) {
+        return new Promise<Response>((_resolve, reject) => {
+          rec.signal.addEventListener(
+            "abort",
+            () => reject(rec.signal.reason as Error),
+            { once: true },
+          );
+        });
+      }
+      return jsonReply({}, 404);
+    });
+    const adapter = createDaytonaAdapter(fetch, {});
+    const handle = await adapter.connectSessionSandbox!("sbx-123", {
+      daytonaApiKey: API_KEY,
+    });
+    const controller = new AbortController();
+    const outcome = handle.getPreviewUrl!(3000, {
+      access: "signed",
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    await new Promise<void>((resolve) => {
+      const wait = setInterval(() => {
+        if (requests.some((rec) => rec.url.includes("/signed-preview-url"))) {
+          clearInterval(wait);
+          resolve();
+        }
+      }, 5);
+    });
+    controller.abort();
+    const error = (await outcome) as ProviderAdapterError;
+    expect(error).toBeInstanceOf(ProviderAdapterError);
+    expect(error.status).toBe(499);
+    const signed = requests.find((rec) =>
+      rec.url.includes("/ports/3000/signed-preview-url"),
+    )!;
+    expect(signed.signal.aborted).toBe(true);
+  });
+
+  it("ends an in-flight session create on caller abort and still deletes the session", async () => {
+    const { fetch, requests } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto());
+      }
+      if (rec.url === `${TOOLBOX}/process/session` && rec.method === "POST") {
+        return new Promise<Response>((_resolve, reject) => {
+          rec.signal.addEventListener(
+            "abort",
+            () => reject(rec.signal.reason as Error),
+            { once: true },
+          );
+        });
+      }
+      if (rec.method === "DELETE" && rec.url.includes("/process/session/")) {
+        return new Response(null, { status: 200 });
+      }
+      return jsonReply({}, 404);
+    });
+    const adapter = createDaytonaAdapter(fetch, {});
+    const handle = await adapter.connectSessionSandbox!("sbx-123", {
+      daytonaApiKey: API_KEY,
+    });
+    const controller = new AbortController();
+    const outcome = handle
+      .exec("long-running", {
+        timeoutSeconds: 30,
+        signal: controller.signal,
+        onStdout: () => {},
+      })
+      .catch((error: unknown) => error);
+    await new Promise<void>((resolve) => {
+      const wait = setInterval(() => {
+        if (requests.some((rec) => rec.url === `${TOOLBOX}/process/session`)) {
+          clearInterval(wait);
+          resolve();
+        }
+      }, 5);
+    });
+    controller.abort();
+    const error = (await outcome) as ProviderAdapterError;
+    expect(error).toBeInstanceOf(ProviderAdapterError);
+    expect(error.status).toBe(499);
+    expect(error.message).toBe("Daytona command aborted");
+    const create = requests.find(
+      (rec) => rec.url === `${TOOLBOX}/process/session`,
+    )!;
+    expect(create.signal.aborted).toBe(true);
+    // The session cleanup still runs, on a signal that was not aborted.
+    const sessionDelete = requests.find(
+      (rec) => rec.method === "DELETE" && rec.url.includes("/process/session/"),
+    )!;
+    expect(sessionDelete.signal.aborted).toBe(false);
+  });
+
+  it("ends an in-flight session exec on caller abort, kills the process group and deletes the session", async () => {
+    const { fetch, requests } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto());
+      }
+      if (rec.url === `${TOOLBOX}/process/session` && rec.method === "POST") {
+        return jsonReply({});
+      }
+      if (rec.url.endsWith("/exec") && rec.method === "POST") {
+        return new Promise<Response>((_resolve, reject) => {
+          rec.signal.addEventListener(
+            "abort",
+            () => reject(rec.signal.reason as Error),
+            { once: true },
+          );
+        });
+      }
+      if (rec.url === `${TOOLBOX}/process/execute` && rec.method === "POST") {
+        return jsonReply({ exitCode: 0, result: "" });
+      }
+      if (rec.method === "DELETE" && rec.url.includes("/process/session/")) {
+        return new Response(null, { status: 200 });
+      }
+      return jsonReply({}, 404);
+    });
+    const adapter = createDaytonaAdapter(fetch, {});
+    const handle = await adapter.connectSessionSandbox!("sbx-123", {
+      daytonaApiKey: API_KEY,
+    });
+    const controller = new AbortController();
+    const outcome = handle
+      .exec("long-running", {
+        timeoutSeconds: 30,
+        signal: controller.signal,
+        onStdout: () => {},
+      })
+      .catch((error: unknown) => error);
+    await new Promise<void>((resolve) => {
+      const wait = setInterval(() => {
+        if (requests.some((rec) => rec.url.endsWith("/exec"))) {
+          clearInterval(wait);
+          resolve();
+        }
+      }, 5);
+    });
+    controller.abort();
+    const error = (await outcome) as ProviderAdapterError;
+    expect(error.status).toBe(499);
+    const exec = requests.find((rec) => rec.url.endsWith("/exec"))!;
+    expect(exec.signal.aborted).toBe(true);
+    // A guest command the aborted request may have started is killed through
+    // the process group, and the session is deleted, both without the
+    // aborted signal.
+    const kill = requests.find(
+      (rec) =>
+        rec.url === `${TOOLBOX}/process/execute` &&
+        String(bodyOf(rec).command).includes('kill -TERM -"$pid" "$pid"'),
+    );
+    expect(kill).toBeDefined();
+    expect(kill!.signal.aborted).toBe(false);
+    const sessionDelete = requests.find(
+      (rec) => rec.method === "DELETE" && rec.url.includes("/process/session/"),
+    )!;
+    expect(sessionDelete.signal.aborted).toBe(false);
+  });
+
+  it("ends an in-flight final command status request on caller abort and still deletes the session", async () => {
+    let statusPolls = 0;
+    const { fetch, requests } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto());
+      }
+      if (rec.url === `${TOOLBOX}/process/session` && rec.method === "POST") {
+        return jsonReply({});
+      }
+      if (rec.url.endsWith("/exec") && rec.method === "POST") {
+        return jsonReply({ cmdId: "cmd-status" });
+      }
+      if (rec.url.endsWith("/command/cmd-status") && rec.method === "GET") {
+        statusPolls += 1;
+        if (statusPolls === 1) {
+          return jsonReply({ id: "cmd-status", command: "x", exitCode: 0 });
+        }
+        return new Promise<Response>((_resolve, reject) => {
+          rec.signal.addEventListener(
+            "abort",
+            () => reject(rec.signal.reason as Error),
+            { once: true },
+          );
+        });
+      }
+      if (rec.url.endsWith("/command/cmd-status/logs")) {
+        return jsonReply({ output: "done", stdout: "done", stderr: "" });
+      }
+      if (rec.method === "DELETE" && rec.url.includes("/process/session/")) {
+        return new Response(null, { status: 200 });
+      }
+      return jsonReply({}, 404);
+    });
+    const adapter = createDaytonaAdapter(fetch, {});
+    const handle = await adapter.connectSessionSandbox!("sbx-123", {
+      daytonaApiKey: API_KEY,
+    });
+    const controller = new AbortController();
+    const outcome = handle
+      .exec("quick", {
+        timeoutSeconds: 30,
+        signal: controller.signal,
+        onStdout: () => {},
+      })
+      .catch((error: unknown) => error);
+    await new Promise<void>((resolve) => {
+      const wait = setInterval(() => {
+        if (statusPolls >= 2) {
+          clearInterval(wait);
+          resolve();
+        }
+      }, 5);
+    });
+    controller.abort();
+    const error = (await outcome) as ProviderAdapterError;
+    expect(error.status).toBe(499);
+    const finalStatus = requests.filter((rec) =>
+      rec.url.endsWith("/command/cmd-status"),
+    )[1];
+    expect(finalStatus.signal.aborted).toBe(true);
+    // The command had already exited, so no process-group kill runs, and
+    // the session cleanup still does.
+    expect(
+      requests.some(
+        (rec) =>
+          rec.url === `${TOOLBOX}/process/execute` && rec.method === "POST",
+      ),
+    ).toBe(false);
+    const sessionDelete = requests.find(
+      (rec) => rec.method === "DELETE" && rec.url.includes("/process/session/"),
+    )!;
+    expect(sessionDelete.signal.aborted).toBe(false);
+  });
+
+  it("ends the sandbox start wait on caller abort, without touching the 408 timeout shape", async () => {
+    const controller = new AbortController();
+    const { fetch, requests } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox` && rec.method === "POST") {
+        return jsonReply(sandboxDto({ state: "creating" }));
+      }
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return new Promise<Response>((_resolve, reject) => {
+          rec.signal.addEventListener(
+            "abort",
+            () => reject(rec.signal.reason as Error),
+            { once: true },
+          );
+        });
+      }
+      return jsonReply({}, 404);
+    });
+    const client = createDaytonaRestClient(API_KEY, { fetcher: fetch });
+    const outcome = client
+      .create({}, { timeout: 60, signal: controller.signal })
+      .catch((error: unknown) => error);
+    await new Promise<void>((resolve) => {
+      const wait = setInterval(() => {
+        if (
+          requests.some(
+            (rec) =>
+              rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET",
+          )
+        ) {
+          clearInterval(wait);
+          resolve();
+        }
+      }, 5);
+    });
+    controller.abort();
+    const failure = (await outcome) as Error & { statusCode?: number };
+    expect(failure.statusCode).toBe(499);
+    expect(failure.message).toBe("Daytona sandbox start wait aborted");
+    const poll = requests.find(
+      (rec) => rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET",
+    )!;
+    expect(poll.signal.aborted).toBe(true);
   });
 });

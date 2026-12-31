@@ -994,12 +994,16 @@ function buildDaytonaProcess(
       };
     },
 
-    async createSession(sessionId: string): Promise<void> {
+    async createSession(
+      sessionId: string,
+      signal?: AbortSignal,
+    ): Promise<void> {
       await readJsonReply(rest, {
         path: toolbox.path("/process/session"),
         method: "POST",
         json: { sessionId },
         maxBodyBytes: MAX_BRIEF_REPLY_BYTES,
+        ...(signal ? { signal } : {}),
       });
     },
 
@@ -1007,6 +1011,7 @@ function buildDaytonaProcess(
       sessionId: string,
       req: { command: string; runAsync?: boolean },
       timeout?: number,
+      signal?: AbortSignal,
     ): Promise<{
       cmdId?: string;
       stdout?: string;
@@ -1027,6 +1032,7 @@ function buildDaytonaProcess(
         },
         // The vendor SDK gave the exec POST exactly the caller's deadline.
         ...(timeout && timeout > 0 ? { timeoutMs: timeout * 1000 } : {}),
+        ...(signal ? { signal } : {}),
         maxBodyBytes: MAX_TOOLBOX_JSON_BYTES,
       });
       return {
@@ -1054,8 +1060,9 @@ function buildDaytonaProcess(
     async getSessionCommand(
       sessionId: string,
       commandId: string,
+      signal?: AbortSignal,
     ): Promise<{ exitCode?: number }> {
-      return getSessionCommand(sessionId, commandId);
+      return getSessionCommand(sessionId, commandId, signal ? { signal } : {});
     },
 
     async deleteSession(sessionId: string): Promise<void> {
@@ -1221,21 +1228,24 @@ function buildDaytonaSandbox(
       });
     },
 
-    async setPublic(isPublic: boolean): Promise<void> {
+    async setPublic(isPublic: boolean, signal?: AbortSignal): Promise<void> {
       await readJsonReply(control, {
         path: `${controlPath("/public")}/${isPublic ? "true" : "false"}`,
         method: "POST",
         maxBodyBytes: MAX_BRIEF_REPLY_BYTES,
+        ...(signal ? { signal } : {}),
       });
     },
 
     async getPreviewLink(
       port: number,
+      signal?: AbortSignal,
     ): Promise<{ url: string; token?: string }> {
       const link = await readJsonReply<{ url?: string; token?: string }>(
         control,
         {
           path: `${controlPath("/ports")}/${daytonaPathSegment(String(port), "port")}/preview-url`,
+          ...(signal ? { signal } : {}),
         },
       );
       if (typeof link.url !== "string" || !link.url) {
@@ -1247,6 +1257,7 @@ function buildDaytonaSandbox(
     async getSignedPreviewUrl(
       port: number,
       expiresInSeconds?: number,
+      signal?: AbortSignal,
     ): Promise<{ url: string; token?: string }> {
       const query =
         expiresInSeconds !== undefined
@@ -1258,6 +1269,7 @@ function buildDaytonaSandbox(
         control,
         {
           path: `${controlPath("/ports")}/${daytonaPathSegment(String(port), "port")}/signed-preview-url${query}`,
+          ...(signal ? { signal } : {}),
         },
       );
       if (typeof signed.url !== "string" || !signed.url) {
@@ -1343,14 +1355,19 @@ function buildCreateBody(
 /**
  * Polls `GET /sandbox/{id}` until the sandbox reaches `started`. Each poll
  * and each wait between polls is bounded by the deadline it is handed, so a
- * create never runs past the budget its caller set.
+ * create never runs past the budget its caller set. A `signal` ends the
+ * wait and its in-flight poll at once, reported as a clean `499` abort
+ * that never replaces the `408` timeout shape.
  */
 async function waitUntilStarted(
   control: RestClient,
   redact: (text: string) => string,
   dto: SandboxDto,
   deadlineAt: number,
+  signal?: AbortSignal,
 ): Promise<void> {
+  const waitAborted = (): Error =>
+    daytonaError("Daytona sandbox start wait aborted", 499);
   let current: SandboxDto = dto;
   for (;;) {
     if (current.state === "started") return;
@@ -1368,9 +1385,14 @@ async function waitUntilStarted(
         408,
       );
     }
-    await sleep(
-      Math.min(POLL_INTERVAL_MS, Math.max(1, deadlineAt - Date.now())),
-    );
+    try {
+      await sleep(
+        Math.min(POLL_INTERVAL_MS, Math.max(1, deadlineAt - Date.now())),
+        signal,
+      );
+    } catch {
+      throw waitAborted();
+    }
     // The wait itself may have spent the deadline: never poll past it.
     if (Date.now() >= deadlineAt) {
       throw daytonaError(
@@ -1378,10 +1400,16 @@ async function waitUntilStarted(
         408,
       );
     }
-    current = await readJsonReply<SandboxDto>(control, {
-      path: `${CONTROL_API}/sandbox/${daytonaPathSegment(assertDtoId(current), "sandboxId")}`,
-      timeoutMs: Math.max(1, deadlineAt - Date.now()),
-    });
+    try {
+      current = await readJsonReply<SandboxDto>(control, {
+        path: `${CONTROL_API}/sandbox/${daytonaPathSegment(assertDtoId(current), "sandboxId")}`,
+        timeoutMs: Math.max(1, deadlineAt - Date.now()),
+        ...(signal ? { signal } : {}),
+      });
+    } catch (error) {
+      if (signal?.aborted) throw waitAborted();
+      throw error;
+    }
   }
 }
 
@@ -1445,7 +1473,13 @@ export function createDaytonaRestClient(
           timeoutMs: remaining(),
           deadlineAt,
         });
-        await waitUntilStarted(control, redact, withToolbox, deadlineAt);
+        await waitUntilStarted(
+          control,
+          redact,
+          withToolbox,
+          deadlineAt,
+          options?.signal,
+        );
       } catch (error) {
         if (
           error instanceof Error &&
