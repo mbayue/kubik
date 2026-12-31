@@ -72,11 +72,13 @@ export function assertSdkSubpathIsolation(sdkDistDir: string): void {
 /**
  * Ensures `dist/redaction.js` stays self-contained. The shared redaction rules
  * are imported by Convex, both Sentry reporters, the MCP server, the CLI and
- * the browser bundle, so the file may depend on nothing at all: no sibling
- * module (`./providers/`, `./standalone/`, `./routing/`) and no Node builtin.
+ * the browser bundle, so the file may depend on nothing but the equally
+ * dependency-free `dist/byok.js`, whose spec table drives the BYOK header and
+ * credential field name lists: no other sibling module (`./providers/`,
+ * `./standalone/`, `./routing/`) and no Node builtin.
  */
 export function assertSdkRedactionIsSelfContained(sdkDistDir: string): void {
-  assertDistEntryHasNoDependencies(sdkDistDir, "redaction");
+  assertDistEntryHasNoDependencies(sdkDistDir, "redaction", ["./byok.js"]);
 }
 
 /** `dist/byok.js` reaches the same surfaces, plus `dist/remote.js`. */
@@ -87,6 +89,7 @@ export function assertSdkByokIsSelfContained(sdkDistDir: string): void {
 function assertDistEntryHasNoDependencies(
   sdkDistDir: string,
   name: string,
+  allowedSiblingImports: readonly string[] = [],
 ): void {
   const entry = path.join(sdkDistDir, `${name}.js`);
   if (!fs.existsSync(entry)) {
@@ -96,12 +99,23 @@ function assertDistEntryHasNoDependencies(
   }
 
   const code = fs.readFileSync(entry, "utf8");
+  // Allowed sibling imports are dropped line by line before scanning; each one
+  // is held to zero dependencies by its own assertion, so the entry still
+  // pulls in nothing beyond the allowlist.
+  const allowedMarkers = allowedSiblingImports.flatMap((specifier) => [
+    `from "${specifier}"`,
+    `from '${specifier}'`,
+  ]);
+  const scanned = code
+    .split("\n")
+    .filter((line) => !allowedMarkers.some((marker) => line.includes(marker)))
+    .join("\n");
   const dependency =
     /(?:^|\n)\s*import\s|\bfrom\s+["']|^\s*export\s+[^;\n]*?\sfrom\s+["']|\brequire\s*\(|\bnode:/m;
-  const found = dependency.exec(code);
+  const found = dependency.exec(scanned);
   if (found) {
-    const line = code
-      .slice(code.lastIndexOf("\n", found.index) + 1)
+    const line = scanned
+      .slice(scanned.lastIndexOf("\n", found.index) + 1)
       .split("\n", 1)[0]
       .trim();
     throw new Error(

@@ -1,3 +1,5 @@
+import { DEFAULT_ROUTING_CHAIN } from "@kubik-dev/sdk";
+
 export { CAPABILITIES, SANDBOX_SIZES } from "@kubik-dev/sdk";
 
 /** Canonical binary name exposed by `@kubik-dev/cli`. */
@@ -9,8 +11,13 @@ export const CLI_VERSION = "0.3.0";
 /** Default Kubik Remote API origin (hosted SaaS). */
 export const DEFAULT_KUBIK_HTTP_URL = "https://api.kubik.my.id";
 
-/** Supported sandbox Providers. */
-export const PROVIDER_IDS = [
+/**
+ * Supported sandbox Providers, derived from the SDK default routing chain so
+ * the opt-in local Docker Provider stays last. zod enums and arg parsing need
+ * the literal tuple type, which cannot be derived from a runtime array, so the
+ * value comes from the chain and tests pin the two never drift apart.
+ */
+export const PROVIDER_IDS = [...DEFAULT_ROUTING_CHAIN] as unknown as readonly [
   "daytona",
   "blaxel",
   "instabox",
@@ -23,7 +30,7 @@ export const PROVIDER_IDS = [
   "boat",
   "smolmachines",
   "docker",
-] as const;
+];
 
 /** Supported workspace Routing Policies. */
 export const ROUTING_POLICIES = [

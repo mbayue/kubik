@@ -12,6 +12,7 @@ import {
   type SessionSandboxHandle,
   type SizeTableEntry,
 } from "./adapter.js";
+import { isByokProviderConfigured } from "../byok.js";
 import {
   getDefaultProcessEnv,
   isTruthyEnvFlag,
@@ -941,7 +942,11 @@ export function findProviderCatalogProblems(
   return problems;
 }
 
-/** Checks whether a provider has credentials via explicit input or environment fallback. */
+/**
+ * Checks whether a provider has credentials via explicit input or environment
+ * fallback. Cloud Providers delegate to the spec table in `byok.ts`, so caller
+ * fields are always used whole and never completed from environment variables.
+ */
 export function isProviderConfiguredWithEnv(
   id: ProviderId,
   creds?: ProviderCredentials,
@@ -953,95 +958,5 @@ export function isProviderConfiguredWithEnv(
       (!creds?.byokOnly && isTruthyEnvFlag(env.KUBIK_DOCKER_ENABLED))
     );
   }
-  if (id === "daytona") {
-    return Boolean(
-      creds?.daytonaApiKey?.trim() ||
-      (!creds?.byokOnly && env.DAYTONA_API_KEY?.trim()),
-    );
-  }
-  if (id === "blaxel") {
-    const apiKey =
-      creds?.blaxelApiKey?.trim() ||
-      (!creds?.byokOnly ? env.BL_API_KEY?.trim() : undefined);
-    const workspace =
-      creds?.blaxelWorkspace?.trim() ||
-      (!creds?.byokOnly ? env.BL_WORKSPACE?.trim() : undefined);
-    return Boolean(apiKey && workspace);
-  }
-  if (id === "instabox") {
-    return Boolean(
-      creds?.instaboxApiKey?.trim() ||
-      (!creds?.byokOnly && env.INSTABOX_API_KEY?.trim()),
-    );
-  }
-  if (id === "luxor") {
-    return Boolean(
-      creds?.luxorApiKey?.trim() ||
-      (!creds?.byokOnly && env.LUXOR_API_KEY?.trim()),
-    );
-  }
-  if (id === "modal") {
-    const tokenId = creds?.modalTokenId?.trim();
-    const tokenSecret = creds?.modalTokenSecret?.trim();
-    const environment = creds?.modalEnvironment?.trim();
-    // A BYOK pair is used whole or not at all, never completed from env.
-    if (tokenId || tokenSecret) return Boolean(tokenId && tokenSecret);
-    // An environment without a BYOK pair must not attach to operator tokens.
-    if (environment) return false;
-    return Boolean(
-      !creds?.byokOnly &&
-      env.MODAL_TOKEN_ID?.trim() &&
-      env.MODAL_TOKEN_SECRET?.trim(),
-    );
-  }
-  if (id === "vercel") {
-    const token = creds?.vercelToken?.trim();
-    const teamId = creds?.vercelTeamId?.trim();
-    const projectId = creds?.vercelProjectId?.trim();
-    // The SDK needs all three fields per call and would otherwise fill the
-    // missing ones from the operator's environment, so a partial set is
-    // never completed from env.
-    if (token || teamId || projectId) {
-      return Boolean(token && teamId && projectId);
-    }
-    return Boolean(
-      !creds?.byokOnly &&
-      env.VERCEL_TOKEN?.trim() &&
-      env.VERCEL_TEAM_ID?.trim() &&
-      env.VERCEL_PROJECT_ID?.trim(),
-    );
-  }
-  if (id === "sprites") {
-    return Boolean(
-      creds?.spritesToken?.trim() ||
-      (!creds?.byokOnly && env.SPRITES_TOKEN?.trim()),
-    );
-  }
-  if (id === "smolmachines") {
-    return Boolean(
-      creds?.smolmachinesApiKey?.trim() ||
-      (!creds?.byokOnly && env.SMOL_CLOUD_TOKEN?.trim()),
-    );
-  }
-  if (id === "boat") {
-    return Boolean(
-      creds?.boatApiKey?.trim() ||
-      (!creds?.byokOnly && env.BOAT_API_KEY?.trim()),
-    );
-  }
-  if (id === "archil") {
-    const apiKey = creds?.archilApiKey?.trim();
-    const region = creds?.archilRegion?.trim();
-    // A key is bound to its region and the SDK would fill a missing one from
-    // the operator's environment, so a partial set is never completed.
-    if (apiKey || region) return Boolean(apiKey && region);
-    return Boolean(
-      !creds?.byokOnly &&
-      env.ARCHIL_API_KEY?.trim() &&
-      env.ARCHIL_REGION?.trim(),
-    );
-  }
-  return Boolean(
-    creds?.boxdApiKey?.trim() || (!creds?.byokOnly && env.BOXD_API_KEY?.trim()),
-  );
+  return isByokProviderConfigured(id, creds, env);
 }

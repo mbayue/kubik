@@ -1,8 +1,10 @@
 "use node";
 
 import {
-  getConfiguredByokProviders,
-  normalizeByokCredentials,
+  BYOK_REQUIRES_COMPLETE_PROVIDER_MESSAGE,
+  ByokRequestError,
+  resolveRequestByok,
+  type ResolvedRequestByok,
 } from "@kubik-dev/sdk/byok";
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
@@ -16,7 +18,6 @@ import {
   routingStrategyValidator,
   runtimeValidator,
   sandboxSizeValidator,
-  assertValidByok,
   byokCredentialFields,
 } from "./validators";
 
@@ -36,20 +37,25 @@ export const executeRunWithByok = action({
   },
   returns: v.id("runs"),
   handler: async (ctx, args): Promise<Id<"runs">> => {
-    assertValidByok(args.credentials);
-    const credentials: ProviderCredentials = {
-      ...normalizeByokCredentials(args.credentials),
-      byokOnly: true,
-    };
-    const byokProviders: ProviderId[] = getConfiguredByokProviders(credentials);
-
-    if (byokProviders.length === 0) {
+    let resolved: ResolvedRequestByok | undefined;
+    try {
+      resolved = resolveRequestByok(args.credentials);
+    } catch (error) {
+      if (error instanceof ByokRequestError) {
+        throw new ConvexError({ code: "bad_request", message: error.message });
+      }
+      throw error;
+    }
+    // Unreachable with a complete set (the resolver throws first), kept so a
+    // future change cannot turn a missing set into a 500 deeper in the action.
+    if (!resolved) {
       throw new ConvexError({
         code: "bad_request",
-        message:
-          "Provide credentials for a supported Provider to run in BYOK mode.",
+        message: BYOK_REQUIRES_COMPLETE_PROVIDER_MESSAGE,
       });
     }
+    const credentials: ProviderCredentials = resolved.credentials;
+    const byokProviders: ProviderId[] = resolved.configuredProviders;
 
     const plan: {
       runId: Id<"runs">;

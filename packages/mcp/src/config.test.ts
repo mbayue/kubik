@@ -1,11 +1,12 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
+import { DEFAULT_ROUTING_CHAIN } from "@kubik-dev/sdk";
 import {
   createConfiguredKubikClient,
   isLoopbackHost,
   resolveMcpConfig,
 } from "./config.js";
-import { DEFAULT_KUBIK_HTTP_URL } from "./constants.js";
+import { DEFAULT_KUBIK_HTTP_URL, PROVIDER_IDS } from "./constants.js";
 import { redactDeep, redactSensitiveText } from "./redact.js";
 
 describe("kubik-mcp config & redaction", () => {
@@ -881,5 +882,12 @@ describe("kubik-mcp config & redaction", () => {
       safe: "visible",
       nested: { url: "https://p.example/app?_token=[REDACTED]" },
     });
+  });
+});
+
+describe("PROVIDER_IDS", () => {
+  it("derives from the SDK default routing chain with docker last", () => {
+    expect(DEFAULT_ROUTING_CHAIN.at(-1)).toBe("docker");
+    expect([...PROVIDER_IDS]).toEqual(DEFAULT_ROUTING_CHAIN);
   });
 });

@@ -1,9 +1,8 @@
 import {
-  BYOK_REQUIRES_COMPLETE_PROVIDER_MESSAGE,
   BYOK_RUN_REQUIRES_WAIT_MESSAGE,
   buildByokHeaders,
-  normalizeByokCredentials,
-  validateByokCredentials,
+  ByokRequestError,
+  resolveRequestByok,
   type ByokCredentials,
 } from "./byok.js";
 import { KubikError } from "./errors.js";
@@ -124,20 +123,15 @@ export function createRunsOperations(
   }
 
   function buildRunByokHeaders(byok: ByokCredentials): Record<string, string> {
-    // Validate before normalizing so explicitly empty fields still count toward partial sets.
-    const validation = validateByokCredentials(byok);
-    if (!validation.ok) {
-      throw new KubikError(400, "bad_request", validation.message, false);
+    try {
+      const resolved = resolveRequestByok(byok);
+      return buildByokHeaders(resolved?.credentials);
+    } catch (error) {
+      if (error instanceof ByokRequestError) {
+        throw new KubikError(400, "bad_request", error.message, false);
+      }
+      throw error;
     }
-    if (validation.configuredProviders.length === 0) {
-      throw new KubikError(
-        400,
-        "bad_request",
-        BYOK_REQUIRES_COMPLETE_PROVIDER_MESSAGE,
-        false,
-      );
-    }
-    return buildByokHeaders(normalizeByokCredentials(byok));
   }
 
   async function plan(opts: PlanOptions = {}): Promise<Plan> {

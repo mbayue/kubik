@@ -1,3 +1,5 @@
+import { DEFAULT_ROUTING_CHAIN } from "@kubik-dev/sdk";
+
 export { CAPABILITIES, SANDBOX_SIZES } from "@kubik-dev/sdk/remote";
 
 /** Canonical MCP server implementation name advertised in handshake metadata. */
@@ -24,8 +26,13 @@ export const DEFAULT_RACE_WAIT_TIMEOUT_MS = 120_000;
 /** Polling interval in milliseconds when awaiting a Race. */
 export const DEFAULT_RACE_POLL_INTERVAL_MS = 500;
 
-/** Supported sandbox Providers. */
-export const PROVIDER_IDS = [
+/**
+ * Supported sandbox Providers, derived from the SDK default routing chain so
+ * the opt-in local Docker Provider stays last. zod enums need the literal
+ * tuple type, which cannot be derived from a runtime array, so the value
+ * comes from the chain and tests pin the two never drift apart.
+ */
+export const PROVIDER_IDS = [...DEFAULT_ROUTING_CHAIN] as unknown as readonly [
   "daytona",
   "blaxel",
   "instabox",
@@ -38,7 +45,7 @@ export const PROVIDER_IDS = [
   "boat",
   "smolmachines",
   "docker",
-] as const;
+];
 
 export const DOCKER_NOTICE =
   "Docker runs a local container (not a VM) that shares the host kernel.";
