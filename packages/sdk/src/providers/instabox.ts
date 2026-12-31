@@ -62,16 +62,36 @@ export const INSTABOX_DESCRIPTOR: ProviderDescriptor = PROVIDER_CATALOG.find(
 
 const DEFAULT_INSTABOX_API_URL = "https://api.instabox.sh";
 const MAX_EXEC_TIMEOUT_MS = 600_000;
+/**
+ * Deadline of the operation wait a create boots through. Create-to-ready on
+ * 2026-12-31, docs/research/provider-request-timings.md: 7 session creates,
+ * slowest 10,960 ms end to end, with 90 operation GETs in between, slowest
+ * 331 ms.
+ */
 const CREATE_OP_TIMEOUT_MS = 90_000;
+/**
+ * Deadline of one plain request; file transfers carry their own. Plain
+ * requests on 2026-12-31, docs/research/provider-request-timings.md: 34
+ * exec POSTs slowest 2,100 ms, 10 create POSTs slowest 859 ms, 90 operation
+ * GETs slowest 331 ms.
+ */
 const REQUEST_TIMEOUT_MS = 30_000;
 /**
  * The total time one delete may spend waiting out a 409 refusal: the API
  * keeps a machine with an active operation undeletable, and a boot runs
  * for seconds, so the wait is long enough to cover one and short enough
- * to stay inside the failed-create recovery's budget.
+ * to stay inside the failed-create recovery's budget. No direct duration
+ * sample: the 2 live 409 waits on 2026-12-31
+ * (docs/research/provider-request-timings.md) were not timed; the boot one
+ * covers ran to 10,960 ms end to end at the slowest.
  */
 const KILL_CONFLICT_WAIT_MS = 30_000;
-/** The backoff between delete retries when no operation can be learned. */
+/**
+ * The backoff between delete retries when no operation can be learned. Not
+ * measured: a client-side pause. The 4 live 409 refusals it spaces
+ * (2026-12-31, docs/research/provider-request-timings.md) were each
+ * answered within 641 ms.
+ */
 const KILL_CONFLICT_BACKOFF_MS = 500;
 /** Longest JSON reply read from the API; an operation or lease reply is a few hundred bytes. */
 const MAX_REPLY_BYTES = 4 * 1024 * 1024;
@@ -79,9 +99,18 @@ const MAX_REPLY_BYTES = 4 * 1024 * 1024;
 const EXEC_DEADLINE_GRACE_MS = 30_000;
 /** Default command window used when a caller gives no timeout, as the vendor SDK did. */
 const EXEC_DEFAULT_SECONDS = 60;
-/** Deadline of one file-content read. */
+/**
+ * Deadline of one file-content read. File reads on 2026-12-31,
+ * docs/research/provider-request-timings.md: 8 file content GETs slowest
+ * 2,289 ms; one whole 6 MiB read took 24,072 ms (1 sample).
+ */
 const FILE_READ_TIMEOUT_MS = 300_000;
-/** Floor and ceiling for one file upload, plus the throughput a deadline assumes. */
+/**
+ * Floor and ceiling for one file upload, plus the throughput a deadline
+ * assumes. File writes on 2026-12-31,
+ * docs/research/provider-request-timings.md: 8 file PUTs slowest 4,194 ms;
+ * one whole 6 MiB write took 4,216 ms (1 sample).
+ */
 const FILE_WRITE_MIN_TIMEOUT_MS = 300_000;
 const FILE_WRITE_MAX_TIMEOUT_MS = 7_320_000;
 const FILE_WRITE_BYTES_PER_SECOND = 65_536;

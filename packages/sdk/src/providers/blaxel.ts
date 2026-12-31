@@ -104,7 +104,11 @@ const RECONCILE_ATTEMPTS = 4;
 const RECONCILE_DELAYS_MS: readonly number[] = [500, 1_500, 4_000];
 /** Slack for a command to report its result after its own timeout. */
 const EXEC_GRACE_SECONDS = 15;
-/** Bound on the best-effort stop of a command whose request ended early. */
+/**
+ * Bound on the best-effort stop of a command whose request ended early.
+ * 2 kill samples on 2026-12-31, docs/research/provider-request-timings.md,
+ * slowest 459 ms: too few for evidence, only the slowest seen.
+ */
 const PROCESS_STOP_BUDGET_MS = 3_000;
 const PROBE_EXEC_TIMEOUT_SECONDS = 15;
 const ARCHIVE_EXEC_TIMEOUT_SECONDS = 60;

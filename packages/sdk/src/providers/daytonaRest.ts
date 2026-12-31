@@ -55,20 +55,42 @@ const DAYTONA_SDK_VERSION = "0.241.0";
 /**
  * Deadline for one control-plane request. The vendor SDK set no per-request
  * deadline at all and gave its own create call a 60 second budget, so 60 s
- * never cuts a call the SDK allowed.
+ * never cuts a call the SDK allowed. Control-plane samples on 2026-12-31,
+ * docs/research/provider-request-timings.md: 8 create POSTs slowest 2,607 ms,
+ * 53 process executes slowest 1,137 ms, 8 deletes slowest 852 ms.
  */
 const CONTROL_TIMEOUT_MS = 60_000;
-/** Deadline for one toolbox request that carries no timeout of its own. */
+/**
+ * Deadline for one toolbox request that carries no timeout of its own.
+ * Toolbox samples on 2026-12-31, docs/research/provider-request-timings.md:
+ * 8 session creates slowest 300 ms, 20 command GETs slowest 836 ms,
+ * 8 session deletes slowest 1,428 ms.
+ */
 const TOOLBOX_TIMEOUT_MS = 60_000;
-/** Deadline for a `/process/execute` whose caller set no command timeout. */
+/**
+ * Deadline for a `/process/execute` whose caller set no command timeout.
+ * The slowest of 53 whole execute calls on 2026-12-31,
+ * docs/research/provider-request-timings.md, was 1,137 ms; the window
+ * exists for commands longer than any sampled.
+ */
 const EXEC_DEFAULT_TIMEOUT_MS = 120_000;
 /** Client-side slack the vendor SDK added on top of an exec deadline. */
 const EXEC_TIMEOUT_BUFFER_MS = 5_000;
-/** Default deadline for a session log follow loop whose caller set none. */
+/**
+ * Default deadline for a session log follow loop whose caller set none. The
+ * follow's polls, 20 session command GETs on 2026-12-31,
+ * docs/research/provider-request-timings.md, were slowest 836 ms; this
+ * budget covers a whole loop of them, not one poll.
+ */
 const DEFAULT_FOLLOW_TIMEOUT_MS = 120_000;
 /** Gap between state polls, the vendor SDK's own polling cadence. */
 const POLL_INTERVAL_MS = 1_000;
-/** Transfer deadlines scale with payload size at this base and per-MiB rate. */
+/**
+ * Transfer deadlines scale with payload size at this base and per-MiB rate.
+ * Whole transfers on 2026-12-31, docs/research/provider-request-timings.md:
+ * 64 KiB reads slowest 2,711 ms (6), 64 KiB writes slowest 1,487 ms (6);
+ * one 6 MiB read took 10,735 ms (1 sample).
+ */
 const TRANSFER_BASE_TIMEOUT_MS = 120_000;
 const TRANSFER_TIMEOUT_MS_PER_MIB = 1_500;
 /** Longest control-plane JSON reply accepted. */

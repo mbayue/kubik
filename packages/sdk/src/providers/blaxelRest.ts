@@ -75,17 +75,33 @@ export const BLAXEL_CREATE_MAX_AUTH_RETRIES = 2;
 /**
  * The edge answers a request it held for 60 seconds with a 504 while the
  * control plane keeps deploying the sandbox, so a create that gets one is
- * resolved by reading the record instead. This bounds that wait.
+ * resolved by reading the record instead. This bounds that wait. Not
+ * measured: the edge never answered a 504 during the 2026-12-31 samples
+ * (docs/research/provider-request-timings.md), so the budget has no sample.
  */
 export const BLAXEL_CREATE_GATEWAY_POLL_BUDGET_MS = 120_000;
 
-/** Deadline for one control-plane request. */
+/**
+ * Deadline for one control-plane request. Control-plane samples on
+ * 2026-12-31, docs/research/provider-request-timings.md: 8 create POSTs
+ * slowest 2,199 ms, 55 process POSTs slowest 1,357 ms, 7 preview GETs
+ * slowest 3,228 ms.
+ */
 export const BLAXEL_CONTROL_TIMEOUT_MS = 30_000;
 
-/** Deadline for one create request, past the edge's 60 second cut. */
+/**
+ * Deadline for one create request, past the edge's 60 second cut. Create
+ * samples on 2026-12-31, docs/research/provider-request-timings.md: 8
+ * create POSTs slowest 2,199 ms, 6 session creates slowest 2,202 ms.
+ */
 export const BLAXEL_CREATE_REQUEST_TIMEOUT_MS = 65_000;
 
-/** Deadline for one data-plane request that is not a transfer or a long poll. */
+/**
+ * Deadline for one data-plane request that is not a transfer or a long
+ * poll. Data-plane samples on 2026-12-31,
+ * docs/research/provider-request-timings.md: 7 filesystem GETs slowest
+ * 829 ms, 6 filesystem PUTs slowest 451 ms.
+ */
 export const BLAXEL_DATA_TIMEOUT_MS = 30_000;
 
 /** A file up to this size goes through one multipart form `PUT`. */
@@ -115,13 +131,23 @@ export const BLAXEL_MAX_REPLY_BYTES = 8 * 1024 * 1024;
 /** Longest single line of an exec stream that is held in memory. */
 export const BLAXEL_MAX_STREAM_LINE_BYTES = 16 * 1024 * 1024;
 
+/**
+ * Transfer deadlines scale with payload size at this base and per-MiB rate.
+ * Whole transfers on 2026-12-31, docs/research/provider-request-timings.md:
+ * 64 KiB reads slowest 1,297 ms (6), 64 KiB writes slowest 451 ms (6); one
+ * 6 MiB read took 9,691 ms (1 sample).
+ */
 const TRANSFER_BASE_TIMEOUT_MS = 30_000;
 const TRANSFER_TIMEOUT_MS_PER_MIB = 1_500;
 const MAX_RETRY_DELAY_MS = 2_000;
 const CREATE_AUTH_RETRY_BASE_DELAY_MS = 500;
 const CREATE_AUTH_RETRY_MAX_DELAY_MS = 2_000;
 const CREATE_RETRY_AFTER_MAX_MS = 10_000;
-/** Bound on the best-effort abort of a failed multipart upload. */
+/**
+ * Bound on the best-effort abort of a failed multipart upload. Not measured:
+ * no multipart upload failed during the 2026-12-31 samples
+ * (docs/research/provider-request-timings.md), so no abort call was made.
+ */
 const MULTIPART_ABORT_TIMEOUT_MS = 5_000;
 const MESSAGE_MAX_CHARS = 300;
 const TERMINAL_PROCESS_STATUSES: readonly string[] = [
