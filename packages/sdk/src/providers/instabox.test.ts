@@ -371,6 +371,38 @@ describe("InstaBox Run adapter", () => {
     );
   });
 
+  it("fails the create and cleans up when the machine record names a different machine", async () => {
+    const fetchMock = routedFetch([
+      {
+        method: "POST",
+        path: "/v1/machines",
+        reply: () => Response.json(OP_SUCCEEDED),
+      },
+      {
+        // The record read under the create's own id names another machine,
+        // which the create never made and must never hand back.
+        method: "GET",
+        path: "/v1/machines/m_1",
+        reply: () => Response.json({ ...MACHINE, id: "m_2" }),
+      },
+      {
+        method: "DELETE",
+        path: "/v1/machines/m_1",
+        reply: () => Response.json(OP_SUCCEEDED),
+      },
+    ]);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+
+    await expect(adapter.create(runSpec, creds)).rejects.toMatchObject({
+      failureClass: "infra",
+      status: 502,
+    });
+    // The machine the create itself named is deleted; the record's id is
+    // never sent anything.
+    expect(callsOf(fetchMock, "DELETE", "/v1/machines/m_1")).toHaveLength(1);
+    expect(callsOf(fetchMock, "DELETE", "/v1/machines/m_2")).toHaveLength(0);
+  });
+
   it("falls back to the reduced create when the server refuses an unknown field", async () => {
     const fetchMock = routedFetch([
       {
@@ -937,6 +969,63 @@ describe("InstaBox create cancellation", () => {
       deleted: 1,
     });
     expect(callsOf(fetchMock, "DELETE", "/v1/machines/m_1")).toHaveLength(1);
+  });
+
+  it("deletes the machine the create named, never the id a mismatched record carries, when the abort lands as the create settles", async () => {
+    // The abort is queued from the last reply the create reads, the same
+    // microtask window as the test above. The record read under the
+    // create's own id names another machine, so the create fails instead
+    // of resolving, and the recovery must still delete the machine the
+    // create itself reported, never the record's id.
+    const ABORT_HOPS = 12;
+    const controller = new AbortController();
+    const reports: Array<Promise<unknown>> = [];
+    const fetchMock = routedFetch([
+      {
+        method: "POST",
+        path: "/v1/machines",
+        reply: () => Response.json(OP_SUCCEEDED),
+      },
+      {
+        method: "GET",
+        path: "/v1/machines/m_1",
+        reply: () => {
+          void (async () => {
+            for (let i = 0; i < ABORT_HOPS; i += 1) {
+              await Promise.resolve();
+            }
+            controller.abort();
+          })();
+          return Response.json({ ...MACHINE, id: "m_2" });
+        },
+      },
+      ...deleteRoutes(),
+    ]);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const outcome = adapter
+      .create(
+        {
+          ...runSpec,
+          signal: controller.signal,
+          trackPendingCleanup: (report) => reports.push(report),
+        },
+        creds,
+      )
+      .catch((error: unknown) => error);
+    const error = (await outcome) as ProviderAdapterError;
+    expect(error).toBeInstanceOf(ProviderAdapterError);
+    // The record mismatch fails the create before the queued abort fires,
+    // so the caller sees the 502 rather than the 499.
+    expect(error.status).toBe(502);
+    // The machine the create itself named is deleted, whatever the record
+    // said, and the record's id is never sent anything.
+    await expect(reports[0]).resolves.toMatchObject({
+      status: "settled",
+      found: 1,
+      deleted: 1,
+    });
+    expect(callsOf(fetchMock, "DELETE", "/v1/machines/m_1")).toHaveLength(1);
+    expect(callsOf(fetchMock, "DELETE", "/v1/machines/m_2")).toHaveLength(0);
   });
 
   it("deletes a machine the accepted create only names on a later poll, after a mid-poll abort", async () => {

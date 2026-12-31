@@ -646,22 +646,49 @@ async function getInstaboxMachine(
 /**
  * Attaches to a machine the way the vendor SDK's `Sandbox.connect` did with
  * `resume: false`: read the machine, let an operation still recorded on it
- * settle, then hand back its id.
+ * settle, then hand back the id the caller asked for. The reply's own id
+ * must agree with that id: a record that names a different machine
+ * contradicts the create's own report, so attaching fails closed with a
+ * 502 rather than handing back, or acting on, an id the create never
+ * reported. The caller's named machine is then cleaned up the way any
+ * failed create is.
  */
 async function connectInstaboxMachine(
   ctx: InstaboxContext,
   machineId: string,
   signal?: AbortSignal,
 ): Promise<string> {
-  let machine = await getInstaboxMachine(ctx, machineId, signal);
+  let machine = await readNamedMachine(ctx, machineId, signal);
   if (machine.operationId) {
     const op = await getInstaboxOperation(ctx, machine.operationId, signal);
     await waitForInstaboxOperation(ctx, op, CREATE_OP_TIMEOUT_MS, signal).catch(
       () => {},
     );
-    machine = await getInstaboxMachine(ctx, machineId, signal);
+    machine = await readNamedMachine(ctx, machineId, signal);
   }
-  return machine.id || machineId;
+  return machineId;
+}
+
+/**
+ * Reads the machine record under the id the create reported, refusing a
+ * reply that names a different machine: the create flow and its recovery
+ * act only on ids the create itself reported.
+ */
+async function readNamedMachine(
+  ctx: InstaboxContext,
+  machineId: string,
+  signal?: AbortSignal,
+): Promise<InstaboxMachineLike> {
+  const machine = await getInstaboxMachine(ctx, machineId, signal);
+  const id = asMachineId(machine.id);
+  if (id !== undefined && id !== machineId) {
+    throw instaboxError(
+      "InstaBox machine record names a different machine",
+      "invalid_response",
+      502,
+    );
+  }
+  return machine;
 }
 
 /**
