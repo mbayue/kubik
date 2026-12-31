@@ -1,4 +1,5 @@
-import { DEFAULT_ROUTING_CHAIN } from "@kubik-dev/sdk";
+import type { ProviderId } from "@kubik-dev/sdk/remote";
+import { DEFAULT_ROUTING_CHAIN } from "@kubik-dev/sdk/routing";
 
 export { CAPABILITIES, SANDBOX_SIZES } from "@kubik-dev/sdk/remote";
 
@@ -28,24 +29,11 @@ export const DEFAULT_RACE_POLL_INTERVAL_MS = 500;
 
 /**
  * Supported sandbox Providers, derived from the SDK default routing chain so
- * the opt-in local Docker Provider stays last. zod enums need the literal
- * tuple type, which cannot be derived from a runtime array, so the value
- * comes from the chain and tests pin the two never drift apart.
+ * the opt-in local Docker Provider stays last. Annotated against `ProviderId`
+ * so `z.enum` accepts the list and a new Provider cannot drift the entries
+ * out of sync with the union.
  */
-export const PROVIDER_IDS = [...DEFAULT_ROUTING_CHAIN] as unknown as readonly [
-  "daytona",
-  "blaxel",
-  "instabox",
-  "boxd",
-  "luxor",
-  "modal",
-  "vercel",
-  "sprites",
-  "archil",
-  "boat",
-  "smolmachines",
-  "docker",
-];
+export const PROVIDER_IDS: readonly ProviderId[] = [...DEFAULT_ROUTING_CHAIN];
 
 export const DOCKER_NOTICE =
   "Docker runs a local container (not a VM) that shares the host kernel.";

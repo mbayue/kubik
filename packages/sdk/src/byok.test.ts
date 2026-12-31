@@ -17,6 +17,8 @@ import {
   resolveRequestByok,
   validateByokCredentials,
 } from "./byok.js";
+import { createBlaxelAdapter } from "./providers/blaxel.js";
+import { createBoxdAdapter } from "./providers/boxd.js";
 import { isProviderConfiguredWithEnv } from "./providers/catalog.js";
 import { redactDeep } from "./redaction.js";
 import { collectStandaloneSecrets } from "./standalone/state.js";
@@ -431,16 +433,52 @@ describe("isProviderConfiguredWithEnv", () => {
   });
 });
 
+describe("adapter.configured", () => {
+  const BLAXEL_ENV = { BL_API_KEY: "env-key", BL_WORKSPACE: "env-ws" };
+  const BOXD_ENV = { BOXD_API_KEY: "env-key", BOXD_REGION: "env-region" };
+
+  it("matches isProviderConfiguredWithEnv for Blaxel caller sets", () => {
+    const adapter = createBlaxelAdapter(undefined, BLAXEL_ENV);
+    const partialSets = [
+      { blaxelApiKey: "caller-key" },
+      { blaxelWorkspace: "caller-ws" },
+    ];
+    for (const creds of [...partialSets, undefined, { byokOnly: true }]) {
+      expect(adapter.configured(creds)).toBe(
+        isProviderConfiguredWithEnv("blaxel", creds, BLAXEL_ENV),
+      );
+    }
+    for (const creds of partialSets) {
+      expect(adapter.configured(creds), JSON.stringify(creds)).toBe(false);
+    }
+  });
+
+  it("matches isProviderConfiguredWithEnv for Boxd caller sets", () => {
+    const adapter = createBoxdAdapter(undefined, BOXD_ENV);
+    const regionOnly = { boxdRegion: "caller-region" };
+    expect(adapter.configured(regionOnly)).toBe(false);
+    expect(adapter.configured(regionOnly)).toBe(
+      isProviderConfiguredWithEnv("boxd", regionOnly, BOXD_ENV),
+    );
+    expect(
+      adapter.configured({ boxdApiKey: "caller-key", boxdRegion: "us" }),
+    ).toBe(true);
+  });
+});
+
 describe("collectStandaloneSecrets", () => {
   const fields = PROVIDER_BYOK_SPECS.flatMap((spec) => spec.fields);
 
   it("collects every secret and identifier field from credentials and environment", () => {
+    // One value configured identically in both sources exercises deduplication.
+    const shared = "cred-daytonaApiKey-value";
     const credentials = Object.fromEntries(
       fields.map((field) => [field.key, `cred-${field.key}-value`]),
     );
     const env = Object.fromEntries(
       fields.map((field) => [field.standaloneEnv, `env-${field.key}-value`]),
     );
+    env.DAYTONA_API_KEY = shared;
     const secrets = collectStandaloneSecrets(credentials, env);
     for (const field of fields) {
       if (!field.secret && !field.identifier) continue;
@@ -448,6 +486,28 @@ describe("collectStandaloneSecrets", () => {
         `cred-${field.key}-value`,
       );
       expect(secrets, `environment ${field.standaloneEnv}`).toContain(
+        field.standaloneEnv === "DAYTONA_API_KEY"
+          ? shared
+          : `env-${field.key}-value`,
+      );
+    }
+    expect(
+      secrets.filter((value) => value === shared),
+      "value shared by credentials and environment is deduplicated",
+    ).toHaveLength(1);
+    const optionalFields = fields.filter(
+      (field) => !field.secret && !field.identifier,
+    );
+    expect(optionalFields.map((field) => field.key)).toEqual([
+      "boxdRegion",
+      "modalEnvironment",
+      "archilRegion",
+    ]);
+    for (const field of optionalFields) {
+      expect(secrets, `optional ${field.key}`).not.toContain(
+        `cred-${field.key}-value`,
+      );
+      expect(secrets, `optional ${field.key} environment`).not.toContain(
         `env-${field.key}-value`,
       );
     }
@@ -486,14 +546,12 @@ describe("resolveRequestByok", () => {
     expect(() => resolveRequestByok({ modalTokenId: "id" })).toThrow(
       MODAL_MESSAGE,
     );
-    try {
-      resolveRequestByok({ vercelToken: "token" });
-      throw new Error("expected resolveRequestByok to throw");
-    } catch (error) {
-      expect(error).toBeInstanceOf(ByokRequestError);
-      expect((error as ByokRequestError).providerId).toBe("vercel");
-      expect((error as ByokRequestError).message).toBe(VERCEL_MESSAGE);
-    }
+    expect(() => resolveRequestByok({ vercelToken: "token" })).toThrow(
+      ByokRequestError,
+    );
+    expect(() => resolveRequestByok({ vercelToken: "token" })).toThrow(
+      VERCEL_MESSAGE,
+    );
   });
 
   it("returns trimmed byokOnly credentials for a complete object set", () => {

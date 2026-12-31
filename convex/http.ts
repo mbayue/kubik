@@ -419,7 +419,7 @@ interface ExtractedByok {
  */
 function extractByokHeaders(
   request: Request,
-  requestSecretValues: string[] = [],
+  requestSecretValues: string[],
   opts: { readonly requireComplete?: boolean } = {},
 ): ExtractedByok {
   const getHeader = (name: string) => request.headers.get(name);
@@ -1055,7 +1055,6 @@ http.route({
     try {
       const auth = await authenticateBearerKey(ctx, request);
       if (!auth.ok) return auth.response;
-      const byok = extractByokHeaders(request, requestSecretValues); // rejects partial and incomplete BYOK sets
       if (!hasScope(auth, "runs")) {
         return errorResponse(
           403,
@@ -1139,6 +1138,7 @@ http.route({
         request.headers.get("idempotency-key")?.trim() || undefined;
       const wait = body.wait !== false;
 
+      const byok = extractByokHeaders(request, requestSecretValues); // rejects partial and incomplete BYOK sets
       const useByok = byok.byokProviders.length > 0;
       if (useByok && !wait) {
         return errorResponse(
@@ -1325,10 +1325,11 @@ http.route({
   path: "/v1/races",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
+    // Caller BYOK values, used to scrub any error response body.
+    const requestSecretValues: string[] = [];
     try {
       const auth = await authenticateBearerKey(ctx, request);
       if (!auth.ok) return auth.response;
-      extractByokHeaders(request, [], { requireComplete: false }); // rejects partial BYOK sets
       if (!hasScope(auth, "runs")) {
         return errorResponse(
           403,
@@ -1405,6 +1406,10 @@ http.route({
       const idempotencyKey =
         request.headers.get("idempotency-key")?.trim() || undefined;
 
+      extractByokHeaders(request, requestSecretValues, {
+        requireComplete: false,
+      }); // rejects partial BYOK sets
+
       const created = await ctx.runMutation(
         internal.races.internalSubmitSdkRace,
         {
@@ -1423,7 +1428,7 @@ http.route({
       );
       return jsonResponse(created, 202);
     } catch (err) {
-      return mapConvexErrorToResponse(err);
+      return mapConvexErrorToResponse(err, requestSecretValues);
     }
   }),
 });

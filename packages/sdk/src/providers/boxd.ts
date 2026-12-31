@@ -196,10 +196,16 @@ function resolveBoxdCredentials(
   env: ProviderEnv,
 ): ResolvedBoxdCredentials | null {
   const fromCreds = creds?.boxdApiKey?.trim();
+  const fromCredsRegion = creds?.boxdRegion?.trim();
 
   if (fromCreds) {
-    const region = creds?.boxdRegion?.trim() || undefined;
+    const region = fromCredsRegion || undefined;
     return { apiKey: fromCreds, region, isByok: true };
+  }
+  // A caller-supplied region alone is an incomplete caller set, never
+  // completed from the environment, matching `isByokProviderConfigured`.
+  if (fromCredsRegion) {
+    return null;
   }
   if (creds?.byokOnly) {
     return null;
@@ -209,8 +215,7 @@ function resolveBoxdCredentials(
   if (!fromEnv) {
     return null;
   }
-  const region =
-    creds?.boxdRegion?.trim() || env.BOXD_REGION?.trim() || undefined;
+  const region = env.BOXD_REGION?.trim() || undefined;
   return { apiKey: fromEnv, region, isByok: false };
 }
 

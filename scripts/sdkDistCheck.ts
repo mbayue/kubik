@@ -86,6 +86,37 @@ export function assertSdkByokIsSelfContained(sdkDistDir: string): void {
   assertDistEntryHasNoDependencies(sdkDistDir, "byok");
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Strips complete `import`/`export ... from` statements whose module
+ * specifier is allowed, so the dependency scan never masks a forbidden
+ * import that shares a line with an allowed one. Matches whole statements
+ * only: single-line imports, multi-line `{ ... }` import blocks, bare
+ * `import "<specifier>";`, and `export ... from "<specifier>";` forms.
+ */
+function stripAllowedImportStatements(
+  code: string,
+  allowedSiblingImports: readonly string[],
+): string {
+  let stripped = code;
+  for (const specifier of allowedSiblingImports) {
+    const spec = escapeRegExp(specifier);
+    const statement = new RegExp(
+      [
+        `^[ \\t]*import\\s[^;"'()]*?from\\s+["']${spec}["'][ \\t]*;?`,
+        `^[ \\t]*import\\s+["']${spec}["'][ \\t]*;?`,
+        `^[ \\t]*export\\s[^;"'()]*?from\\s+["']${spec}["'][ \\t]*;?`,
+      ].join("|"),
+      "gm",
+    );
+    stripped = stripped.replace(statement, "");
+  }
+  return stripped;
+}
+
 function assertDistEntryHasNoDependencies(
   sdkDistDir: string,
   name: string,
@@ -99,17 +130,10 @@ function assertDistEntryHasNoDependencies(
   }
 
   const code = fs.readFileSync(entry, "utf8");
-  // Allowed sibling imports are dropped line by line before scanning; each one
-  // is held to zero dependencies by its own assertion, so the entry still
-  // pulls in nothing beyond the allowlist.
-  const allowedMarkers = allowedSiblingImports.flatMap((specifier) => [
-    `from "${specifier}"`,
-    `from '${specifier}'`,
-  ]);
-  const scanned = code
-    .split("\n")
-    .filter((line) => !allowedMarkers.some((marker) => line.includes(marker)))
-    .join("\n");
+  // Allowed sibling imports are stripped as complete statements before
+  // scanning; each one is held to zero dependencies by its own assertion, so
+  // the entry still pulls in nothing beyond the allowlist.
+  const scanned = stripAllowedImportStatements(code, allowedSiblingImports);
   const dependency =
     /(?:^|\n)\s*import\s|\bfrom\s+["']|^\s*export\s+[^;\n]*?\sfrom\s+["']|\brequire\s*\(|\bnode:/m;
   const found = dependency.exec(scanned);
