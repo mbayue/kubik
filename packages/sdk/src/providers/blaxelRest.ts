@@ -1138,7 +1138,14 @@ export function createBlaxelSandboxClient(
           method: "POST",
           path: "process",
           json: request,
-          headers: { Accept: "application/x-ndjson" },
+          // Only a command that is waited for streams: the server holds an
+          // NDJSON reply open until the process ends, so one that is started
+          // detached asks for the immediate JSON reply instead.
+          headers: {
+            Accept: request.waitForCompletion
+              ? "application/x-ndjson"
+              : "application/json",
+          },
           signal: options.signal,
           ...(options.timeoutMs === undefined
             ? {}

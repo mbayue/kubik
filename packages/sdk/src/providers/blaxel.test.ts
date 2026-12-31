@@ -2305,6 +2305,20 @@ describe("Blaxel detached Session Commands", () => {
     ).toHaveLength(1);
   });
 
+  it("asks a detached start for JSON and a foreground exec for a stream", async () => {
+    const { fake, handle } = await session();
+    await handle.startDetached("npm run dev", { cmdId: "accept" });
+    const detached = first(fake.calls, "POST", "/process");
+    expect(header(detached, "accept")).toBe("application/json");
+    expect(bodyOf(detached)).toMatchObject({ waitForCompletion: false });
+    await handle.exec("true", { timeoutSeconds: 5 });
+    const posts = between(fake.calls, "POST", "/process");
+    expect(posts).toHaveLength(2);
+    const foreground = only(posts[1], "second process request");
+    expect(header(foreground, "accept")).toBe("application/x-ndjson");
+    expect(bodyOf(foreground)).toMatchObject({ waitForCompletion: true });
+  });
+
   it("holds back a character split at the end of a slice", async () => {
     const { fake, handle } = await session();
     const started = await handle.startDetached("yes", { cmdId: "split" });
