@@ -93,7 +93,7 @@ Set shared Provider keys in the Convex deployment environment.
 | --- | --- | --- | --- |
 | Daytona | DAYTONA_API_KEY | X-Kubik-Daytona-Key | @daytonaio/sdk |
 | Blaxel | BL_API_KEY + BL_WORKSPACE | Use together: X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace | @blaxel/core |
-| InstaBox | INSTABOX_API_KEY | X-Kubik-Instabox-Key | @insforge/instabox-sdk |
+| InstaBox | INSTABOX_API_KEY | X-Kubik-Instabox-Key | No package. The adapter uses fetch on Node 20+, Bun or Convex. |
 | Boxd | BOXD_API_KEY, BOXD_REGION (optional) | X-Kubik-Boxd-Key, X-Kubik-Boxd-Region (optional) | @boxd-sh/sdk |
 | Luxor | LUXOR_API_KEY | X-Kubik-Luxor-Key | @luxorai/sandbox. Requires Node 22+ or Bun. |
 | Modal | MODAL_TOKEN_ID + MODAL_TOKEN_SECRET, MODAL_ENVIRONMENT (optional) | Use together: X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret, X-Kubik-Modal-Environment (optional) | modal. Requires Node 22+ or Bun. |
@@ -281,7 +281,7 @@ Hosted Kubik offers Daytona, Blaxel, InstaBox, Boxd, Luxor, Modal, Vercel Sandbo
 | --- | --- | --- | --- | --- |
 | daytona | @daytonaio/sdk | small to large | $0.0666/hr (allocated) | ports, pause, background |
 | blaxel | @blaxel/core | small to medium | $0.0830/hr (allocated) | ports, background |
-| instabox | @insforge/instabox-sdk | small to large | $0.0340/hr (allocated) | ports, pause, background, gpu |
+| instabox | InstaBox REST API (fetch) | small to large | $0.0340/hr (allocated) | ports, pause, background, gpu |
 | boxd | @boxd-sh/sdk | small to xlarge | $0.2060/hr (active-cpu) | ports, pause, background |
 | luxor | @luxorai/sandbox | small to xlarge | $0.0666/hr (allocated) | ports, pause, background |
 | modal | modal | small to xlarge | $0.1659/hr (allocated) | ports, background, gpu |
@@ -601,7 +601,7 @@ Guide 06 (Core platform). Canonical page: https://kubik.my.id/docs/sdk
 | --- | --- | --- | --- |
 | Daytona | DAYTONA_API_KEY | X-Kubik-Daytona-Key | @daytonaio/sdk |
 | Blaxel | BL_API_KEY + BL_WORKSPACE | Use together: X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace | @blaxel/core |
-| InstaBox | INSTABOX_API_KEY | X-Kubik-Instabox-Key | @insforge/instabox-sdk |
+| InstaBox | INSTABOX_API_KEY | X-Kubik-Instabox-Key | No package. The adapter uses fetch on Node 20+, Bun or Convex. |
 | Boxd | BOXD_API_KEY, BOXD_REGION (optional) | X-Kubik-Boxd-Key, X-Kubik-Boxd-Region (optional) | @boxd-sh/sdk |
 | Luxor | LUXOR_API_KEY | X-Kubik-Luxor-Key | @luxorai/sandbox. Requires Node 22+ or Bun. |
 | Modal | MODAL_TOKEN_ID + MODAL_TOKEN_SECRET, MODAL_ENVIRONMENT (optional) | Use together: X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret, X-Kubik-Modal-Environment (optional) | modal. Requires Node 22+ or Bun. |
@@ -1030,8 +1030,6 @@ Run kubik-mcp-server locally over standard input/output via npx -y @kubik-dev/mc
         "@kubik-dev/mcp",
         "-p",
         "@daytonaio/sdk",
-        "-p",
-        "@insforge/instabox-sdk",
         "kubik-mcp-server"
       ],
       "env": {
@@ -1060,7 +1058,7 @@ Remote modes install zero cloud Provider SDKs. In Standalone mode, install the o
 | --- | --- | --- | --- |
 | Daytona | DAYTONA_API_KEY | X-Kubik-Daytona-Key | @daytonaio/sdk |
 | Blaxel | BL_API_KEY + BL_WORKSPACE | Use together: X-Kubik-Blaxel-Key + X-Kubik-Blaxel-Workspace | @blaxel/core |
-| InstaBox | INSTABOX_API_KEY | X-Kubik-Instabox-Key | @insforge/instabox-sdk |
+| InstaBox | INSTABOX_API_KEY | X-Kubik-Instabox-Key | No package. The adapter uses fetch on Node 20+, Bun or Convex. |
 | Boxd | BOXD_API_KEY, BOXD_REGION (optional) | X-Kubik-Boxd-Key, X-Kubik-Boxd-Region (optional) | @boxd-sh/sdk |
 | Luxor | LUXOR_API_KEY | X-Kubik-Luxor-Key | @luxorai/sandbox. Requires Node 22+ or Bun. |
 | Modal | MODAL_TOKEN_ID + MODAL_TOKEN_SECRET, MODAL_ENVIRONMENT (optional) | Use together: X-Kubik-Modal-Token-Id + X-Kubik-Modal-Token-Secret, X-Kubik-Modal-Environment (optional) | modal. Requires Node 22+ or Bun. |

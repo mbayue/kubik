@@ -17,7 +17,6 @@ const TSC_BIN = path.join(REPO_ROOT, "node_modules/typescript/lib/tsc.js");
 const OPTIONAL_PEERS = [
   "@daytonaio/sdk",
   "@blaxel/core",
-  "@insforge/instabox-sdk",
   "@boxd-sh/sdk",
   "@luxorai/sandbox",
   "modal",
@@ -183,6 +182,9 @@ assert.equal(LUXOR_DESCRIPTOR.id, "luxor");
 assert.equal(typeof createDaytonaAdapter, "function");
 assert.equal(typeof createBlaxelAdapter, "function");
 assert.equal(typeof createInstaboxAdapter, "function");
+// InstaBox needs no optional package either: plain fetch reaches it.
+assert.equal(createInstaboxAdapter(undefined, {}).configured(), false);
+assert.equal(createInstaboxAdapter(undefined, { INSTABOX_API_KEY: "instabox_cleanroom" }).configured(), true);
 assert.equal(typeof createBoxdAdapter, "function");
 assert.equal(typeof createLuxorAdapter, "function");
 assert.equal(MODAL_DESCRIPTOR.id, "modal");

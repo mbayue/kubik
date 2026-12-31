@@ -1,50 +1,22 @@
 "use node";
 
 import {
-  buildInstaboxClientFromSdk,
+  createInstaboxAdapter as createStandaloneInstaboxAdapter,
   classifyInstaboxError,
   computeInstaboxUsageUsd,
-  createInstaboxAdapter as createBaseInstaboxAdapter,
   INSTABOX_DESCRIPTOR,
   parseInstaboxPollOutput,
-  type InstaboxClientFactory,
-  type InstaboxClientLike,
-  type InstaboxCommandHandleLike,
-  type InstaboxCommandResultLike,
-  type InstaboxCreateMachinePayload,
-  type InstaboxOperationLike,
-  type InstaboxSandboxLike,
-  type InstaboxSandboxUsageLike,
 } from "@kubik-dev/sdk/providers/instabox";
 import { env } from "../_generated/server";
-import type { SandboxProviderAdapter } from "./adapter";
 
 export {
   classifyInstaboxError,
   computeInstaboxUsageUsd,
   INSTABOX_DESCRIPTOR,
   parseInstaboxPollOutput,
-  type InstaboxClientFactory,
-  type InstaboxClientLike,
-  type InstaboxCommandHandleLike,
-  type InstaboxCommandResultLike,
-  type InstaboxCreateMachinePayload,
-  type InstaboxOperationLike,
-  type InstaboxSandboxLike,
-  type InstaboxSandboxUsageLike,
 };
 
-async function convexInstaboxClientFactory(
-  apiKey: string,
-  apiUrl: string,
-): Promise<InstaboxClientLike> {
-  // Keep static package literal so Convex esbuild bundles @insforge/instabox-sdk.
-  const { Sandbox } = await import("@insforge/instabox-sdk");
-  return buildInstaboxClientFromSdk(Sandbox, apiKey, apiUrl);
-}
-
-export function createInstaboxAdapter(
-  clientFactory: InstaboxClientFactory = convexInstaboxClientFactory,
-): SandboxProviderAdapter {
-  return createBaseInstaboxAdapter(clientFactory, env);
+/** InstaBox is a plain `fetch` REST adapter, so there is no Provider SDK to bundle. */
+export function createInstaboxAdapter(fetcher?: typeof fetch) {
+  return createStandaloneInstaboxAdapter(fetcher, env);
 }

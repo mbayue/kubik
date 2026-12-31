@@ -24,7 +24,7 @@ kubik status
 
 # Standalone Mode with direct Provider SDKs alongside the CLI
 DAYTONA_API_KEY=dtn_... INSTABOX_API_KEY=ibk_... \
-  npx -y -p @kubik-dev/cli -p @daytonaio/sdk -p @insforge/instabox-sdk \
+  npx -y -p @kubik-dev/cli -p @daytonaio/sdk \
   kubik run --size small -- python3 -c 'print(2 ** 64)'
 ```
 
