@@ -4,6 +4,7 @@ All notable changes to `@kubik-dev/mcp` (`kubik-mcp-server`) are documented in t
 
 ## Unreleased
 
+- **InstaBox:** InstaBox runs on the SDK's plain `fetch` REST adapter. The optional `@insforge/instabox-sdk` peer package is removed, so Standalone MCP needs no extra install for it.
 - **Plan walk:** `kubik_plan` no longer formats the removed `sessions_unsupported` skip reason. Every Provider supports Sessions, so no walk entry could carry it.
 - **BYOK Runs:** `kubik_create_run` and `kubik_plan` with `kind: "run"` now send Remote BYOK credentials (`KUBIK_BYOK_*`, `KUBIK_REMOTE_BYOK=true` or `X-Kubik-*` headers over HTTP), and route only to the Providers they unlock. Previously these Runs used shared keys. `wait=false` returns a `bad_request` error with BYOK, because Kubik never stores the credentials. Races still use shared keys.
 - **Standalone shutdown:** The MCP teardown log includes `unconfirmedCleanups` for pending or incomplete Archil and Daytona recovery, alongside the Run and Session teardown counts. Teardown and recovery share a 30-second limit.

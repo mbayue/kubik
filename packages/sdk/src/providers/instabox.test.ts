@@ -1,11 +1,14 @@
 // @vitest-environment node
+import { execFile } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 import {
   classifyInstaboxError,
   computeInstaboxUsageUsd,
   createInstaboxAdapter,
+  INSTABOX_JOB_WRAPPER,
   parseInstaboxPollOutput,
 } from "./instabox.js";
+import { createTarGz } from "./archive.js";
 
 const API_KEY = "ibk_test";
 const API_URL = "https://api.instabox.sh";
@@ -457,22 +460,36 @@ describe("InstaBox Run adapter", () => {
 
 describe("InstaBox killByRef and usage", () => {
   it("waits for the delete operation and resolves once it succeeds", async () => {
+    let polls = 0;
     const fetchMock = routedFetch([
       {
         method: "DELETE",
         path: "/v1/machines/m_gone",
-        reply: () => Response.json({ ...OP_SUCCEEDED, machineId: "m_gone" }),
+        reply: () =>
+          Response.json({
+            ...OP_SUCCEEDED,
+            machineId: "m_gone",
+            state: "queued",
+          }),
       },
       {
         method: "GET",
         path: "/v1/operations/op_1",
-        reply: () => Response.json(OP_SUCCEEDED),
+        reply: () => {
+          polls += 1;
+          return Response.json({
+            ...OP_SUCCEEDED,
+            machineId: "m_gone",
+            state: polls < 2 ? "queued" : "succeeded",
+          });
+        },
       },
     ]);
     const adapter = createInstaboxAdapter(fetchMock, {});
 
     await expect(adapter.killByRef("m_gone", creds)).resolves.toBeUndefined();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(polls).toBe(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it("treats a 404 as an idempotent success", async () => {
@@ -749,6 +766,33 @@ describe("InstaBox Session adapter", () => {
     );
   });
 
+  it("surfaces background_unsupported when the job preflight refuses the sandbox", async () => {
+    const fetchMock = routedFetch(
+      sessionRoutes(() =>
+        execResult({
+          exitCode: 97,
+          stderr: "instabox-job-unsupported: bash\n",
+        }),
+      ),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    const error = await handle.startDetached("long job").then(
+      () => {
+        throw new Error("Expected the start to fail");
+      },
+      (caught: unknown) => caught,
+    );
+    expect(error).toMatchObject({
+      failureClass: "setup",
+      status: 400,
+    });
+    expect(`${(error as Error).message}`).toBe(
+      "background commands need tools this sandbox lacks: bash. Run the command without a background job, or use an image with bash, util-linux and GNU coreutils",
+    );
+  });
+
   it("reports a lost job when the poll command cannot find it", async () => {
     const fetchMock = routedFetch(
       sessionRoutes(() =>
@@ -900,6 +944,16 @@ describe("InstaBox Session adapter", () => {
     const read = await handle.readFile("/tmp/a.txt", 1024);
     expect(read).toEqual(bytes);
 
+    const [readUrl, readInit] = callsOf(
+      fetchMock,
+      "GET",
+      "/v1/machines/m_1/files/content",
+    )[0];
+    expect(readUrl.searchParams.get("path")).toBe("/tmp/a.txt");
+    expect(requestHeaders(readInit).get("Accept")).toBe(
+      "application/octet-stream",
+    );
+
     fetchMock.mockImplementation(async (input, init) => {
       const url = new URL(requestUrl(input));
       const method = (init?.method ?? "GET").toUpperCase();
@@ -938,8 +992,209 @@ describe("InstaBox Session adapter", () => {
     const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
 
     await expect(handle.readFile("/tmp/a.txt", 4)).rejects.toMatchObject({
-      failureClass: "infra",
+      failureClass: "setup",
+      status: 413,
       message: "/tmp/a.txt is larger than the 4-byte limit of files.read",
+    });
+  });
+
+  it("reads a body with a blank Content-Length without reporting a change", async () => {
+    const bytes = new TextEncoder().encode("file body");
+    const fetchMock = routedFetch(
+      sessionRoutes(undefined, [
+        {
+          method: "GET",
+          path: "/v1/machines/m_1/files/content",
+          reply: () =>
+            new Response(bytes, {
+              headers: {
+                "Content-Type": "application/octet-stream",
+                "Content-Length": "",
+              },
+            }),
+        },
+      ]),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    // A blank header says nothing about the body, so it must not read as a
+    // declared zero and report a change the server never declared.
+    await expect(handle.readFile("/tmp/a.txt", 1024)).resolves.toEqual(bytes);
+  });
+
+  it("scrubs the API key the write ack echoes back", async () => {
+    const bytes = new TextEncoder().encode("file body");
+    const fetchMock = routedFetch(
+      sessionRoutes(undefined, [
+        {
+          method: "PUT",
+          path: "/v1/machines/m_1/files",
+          reply: () =>
+            Response.json({
+              path: "/tmp/a.txt",
+              size: API_KEY,
+              sha256: API_KEY,
+            }),
+        },
+      ]),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    const error = await handle.writeFile("/tmp/a.txt", bytes).then(
+      () => {
+        throw new Error("Expected the write to fail");
+      },
+      (caught: unknown) => caught,
+    );
+    expect(error).toMatchObject({
+      failureClass: "infra",
+      message: expect.stringContaining("[REDACTED]"),
+    });
+    expect(`${(error as Error).message}`).not.toContain(API_KEY);
+    expect(String((error as Error).stack)).not.toContain(API_KEY);
+  });
+
+  it("scrubs the API key a failed body stream echoes back", async () => {
+    const fetchMock = routedFetch(
+      sessionRoutes(undefined, [
+        {
+          method: "GET",
+          path: "/v1/machines/m_1/files/content",
+          reply: () =>
+            new Response(
+              new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.error(
+                    new TypeError(`the stream for ${API_KEY} broke`),
+                  );
+                },
+              }),
+              { headers: { "Content-Type": "application/octet-stream" } },
+            ),
+        },
+      ]),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    const error = await handle.readFile("/tmp/a.txt", 1024).then(
+      () => {
+        throw new Error("Expected the read to fail");
+      },
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect(`${(error as Error).message}`).toBe(
+      "the stream for [REDACTED] broke",
+    );
+    expect(String((error as Error).stack)).not.toContain(API_KEY);
+  });
+
+  it("uploads an archive through a sanitized tarball and unpacks it", async () => {
+    const tarGz = await createTarGz([
+      { path: "work/hello.txt", bytes: new TextEncoder().encode("hello") },
+    ]);
+    const fetchMock = routedFetch(
+      sessionRoutes(
+        () => execResult(),
+        [
+          {
+            method: "PUT",
+            path: "/v1/machines/m_1/files",
+            reply: async (url, init) =>
+              Response.json({
+                path: url.searchParams.get("path"),
+                size: (init.body as Uint8Array).byteLength,
+                sha256: await sha256Hex(
+                  new Uint8Array(init.body as Uint8Array),
+                ),
+              }),
+          },
+        ],
+      ),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    await handle.uploadArchive("/tmp/work", tarGz);
+
+    const [putUrl] = callsOf(fetchMock, "PUT", "/v1/machines/m_1/files")[0];
+    expect(putUrl.searchParams.get("parents")).toBe("true");
+    expect(putUrl.searchParams.get("path")).toMatch(/^\/tmp\/kubik-arc-/);
+
+    const execs = callsOf(fetchMock, "POST", "/v1/machines/m_1/exec").map(
+      ([, init]) => parseBody<{ cmd: string; timeoutSeconds?: number }>(init),
+    );
+    expect(execs.at(-2)?.cmd).toContain("mkdir -p '/tmp/work'");
+    expect(execs.at(-2)?.cmd).toContain("tar -xzf");
+    expect(execs.at(-2)?.cmd).toContain("-C '/tmp/work'");
+    expect(execs.at(-2)?.timeoutSeconds).toBe(60);
+    expect(execs.at(-1)?.cmd).toMatch(/^rm -f '\/tmp\/kubik-arc-/);
+  });
+
+  it("downloads an archive packed on the machine within its byte limit", async () => {
+    const bytes = new TextEncoder().encode("packed archive bytes");
+    const fetchMock = routedFetch(
+      sessionRoutes(
+        () => execResult(),
+        [
+          {
+            method: "GET",
+            path: "/v1/machines/m_1/files/content",
+            reply: () =>
+              new Response(bytes, {
+                headers: {
+                  "Content-Type": "application/octet-stream",
+                  "Content-Length": String(bytes.byteLength),
+                },
+              }),
+          },
+        ],
+      ),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    const downloaded = await handle.downloadArchive("/tmp/work", 1024);
+    expect(downloaded).toEqual(bytes);
+
+    const execs = callsOf(fetchMock, "POST", "/v1/machines/m_1/exec").map(
+      ([, init]) => parseBody<{ cmd: string; timeoutSeconds?: number }>(init),
+    );
+    expect(execs[0]?.cmd).toContain("tar -czf");
+    expect(execs[0]?.cmd).toContain("-C '/tmp/work' .");
+    expect(execs[0]?.timeoutSeconds).toBe(60);
+    expect(execs[1]?.cmd).toMatch(/^rm -f '\/tmp\/kubik-arc-/);
+  });
+
+  it("refuses an archive download that passes the byte limit", async () => {
+    const bytes = new TextEncoder().encode("0123456789");
+    const fetchMock = routedFetch(
+      sessionRoutes(
+        () => execResult(),
+        [
+          {
+            method: "GET",
+            path: "/v1/machines/m_1/files/content",
+            reply: () =>
+              new Response(bytes, {
+                headers: { "Content-Type": "application/octet-stream" },
+              }),
+          },
+        ],
+      ),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    await expect(handle.downloadArchive("/tmp/work", 4)).rejects.toMatchObject({
+      failureClass: "setup",
+      status: 413,
+      message: expect.stringContaining(
+        "is larger than the 4-byte limit of files.read",
+      ),
     });
   });
 
@@ -969,6 +1224,66 @@ describe("InstaBox Session adapter", () => {
       exact: true,
       runningSeconds: 1800,
     });
+  });
+
+  it("propagates a transient usage failure instead of swallowing it", async () => {
+    const fetchMock = routedFetch(
+      sessionRoutes(undefined, [
+        {
+          method: "GET",
+          path: "/v1/machines/m_1/usage",
+          reply: () =>
+            apiError(503, "service_unavailable", "usage backend down"),
+        },
+      ]),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    await expect(handle.getUsageSummary!()).rejects.toMatchObject({
+      name: "InstaboxError",
+      code: "service_unavailable",
+      status: 503,
+    });
+  });
+
+  it("resolves the usage summary with null for a machine the account lost", async () => {
+    const fetchMock = routedFetch(
+      sessionRoutes(undefined, [
+        {
+          method: "GET",
+          path: "/v1/machines/m_1/usage",
+          reply: () => apiError(404, "not_found", "machine gone"),
+        },
+      ]),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    await expect(handle.getUsageSummary!()).resolves.toBeNull();
+  });
+});
+
+describe("InstaBox guest job scripts", () => {
+  it("ships the background job wrapper with balanced, parseable shell syntax", async () => {
+    // Balanced quotes: an unmatched quote in the wrapper can never ship again.
+    for (const quote of ["'", '"'] as const) {
+      const count = INSTABOX_JOB_WRAPPER.split(quote).length - 1;
+      expect(count % 2).toBe(0);
+    }
+    // When bash is available, the wrapper must also parse cleanly.
+    const bash = await new Promise<number | null>((resolve) => {
+      execFile("bash", ["-n", "-c", INSTABOX_JOB_WRAPPER], (error) => {
+        if (error && (error as NodeJS.ErrnoException).code === "ENOENT") {
+          resolve(null);
+          return;
+        }
+        resolve(error ? 1 : 0);
+      });
+    });
+    if (bash !== null) {
+      expect(bash).toBe(0);
+    }
   });
 });
 
@@ -1196,6 +1511,83 @@ describe("InstaBox transport safety", () => {
     expect(String((dropped as Error).stack)).not.toContain(API_KEY);
   });
 
+  it("scrubs the API key a failed operation echoes back", async () => {
+    const fetchMock = routedFetch([
+      {
+        method: "POST",
+        path: "/v1/machines",
+        reply: () =>
+          Response.json({
+            ...OP_SUCCEEDED,
+            state: "failed",
+            error: {
+              code: "operation_failed",
+              message: `the machine for ${API_KEY} never started`,
+            },
+          }),
+      },
+    ]);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+
+    const error = await adapter.create(runSpec, creds).then(
+      () => {
+        throw new Error("Expected the create to fail");
+      },
+      (caught: unknown) => caught,
+    );
+    expect(error).toMatchObject({
+      failureClass: "infra",
+      message: "the machine for [REDACTED] never started",
+    });
+    expect(`${(error as Error).message}`).not.toContain(API_KEY);
+    expect(String((error as Error).stack)).not.toContain(API_KEY);
+  });
+
+  it("rejects a 2xx body that is not JSON", async () => {
+    const fetchMock = routedFetch([
+      {
+        method: "POST",
+        path: "/v1/machines",
+        reply: () =>
+          new Response("<html>gateway error page</html>", { status: 200 }),
+      },
+    ]);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+
+    await expect(adapter.create(runSpec, creds)).rejects.toMatchObject({
+      failureClass: "infra",
+      status: 502,
+      message: "InstaBox returned a body that is not valid JSON",
+    });
+  });
+
+  it("treats an empty 2xx body as an empty reply", async () => {
+    const fetchMock = routedFetch([
+      {
+        method: "DELETE",
+        path: "/v1/machines/m_gone",
+        reply: () => new Response(null, { status: 200 }),
+      },
+    ]);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+
+    await expect(adapter.killByRef("m_gone", creds)).resolves.toBeUndefined();
+  });
+
+  it("refuses an unsafe machine reference before any request", async () => {
+    const fetchMock = vi.fn<typeof globalThis.fetch>();
+    const adapter = createInstaboxAdapter(fetchMock, {});
+
+    for (const bad of ["", ".", ".."]) {
+      await expect(adapter.killByRef(bad, creds)).rejects.toMatchObject({
+        failureClass: "setup",
+        status: 400,
+        message: "invalid machine reference",
+      });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("reports an expired operation deadline as an infra timeout", async () => {
     vi.useFakeTimers();
     try {
@@ -1302,6 +1694,12 @@ describe("InstaBox transport safety", () => {
     });
     await expect(
       adapter.killByRef("m_1", { byokOnly: true }),
+    ).rejects.toMatchObject({ status: 401 });
+    await expect(
+      adapter.createSessionSandbox!(sessionSpec, { byokOnly: true }),
+    ).rejects.toMatchObject({ status: 401 });
+    await expect(
+      adapter.connectSessionSandbox!("m_1", { byokOnly: true }),
     ).rejects.toMatchObject({ status: 401 });
     await expect(
       adapter.getUsageByRef!("m_1", { byokOnly: true }),
