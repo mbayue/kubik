@@ -17,9 +17,17 @@ import { PROVIDER_CATALOG_BY_ID } from "./catalog.js";
 import { getDefaultProcessEnv, type ProviderEnv } from "./env.js";
 import { downloadGuestArchive, uploadGuestArchive } from "./guestExec.js";
 import { redactSensitiveText } from "../redaction.js";
+import {
+  abortable,
+  composeAbortSignal,
+  createRestClient,
+  readBoundedBytes,
+} from "./restClient.js";
 
 export const BOAT_DESCRIPTOR = PROVIDER_CATALOG_BY_ID.get("boat")!;
-const API_BASE = "https://boat.dev/api/v1";
+// Every request stays on this origin; the API lives under `API_BASE_PATH`.
+const ORIGIN = "https://boat.dev";
+const API_BASE_PATH = "/api/v1";
 // Observed IDs are `bx_` plus 8 lowercase base32 characters. Accept a wider
 // shape so a format change never strands a created sandbox outside cleanup.
 const SANDBOX_ID = /^bx_[a-z0-9]{6,32}$/;
@@ -162,106 +170,33 @@ function wait(ms: number) {
   return new Promise<void>((resolve) => setTimeout(resolve, ms));
 }
 
-/**
- * Composes a caller signal with a request timeout by hand: `AbortSignal.any`
- * needs Node 20.3+, but the SDK declares Node >= 20. `dispose` detaches the
- * listeners once the composed signal is no longer needed, so a long-lived
- * caller signal never accumulates listeners across requests.
- */
-function composeAbortSignal(
-  timeoutMs: number,
-  caller?: AbortSignal,
-): { signal: AbortSignal; timedOut: () => boolean; dispose: () => void } {
-  const timeout = AbortSignal.timeout(timeoutMs);
-  const controller = new AbortController();
-  const sources: readonly AbortSignal[] = caller
-    ? [timeout, caller]
-    : [timeout];
-  const detach = () => {
-    for (const source of sources) {
-      source.removeEventListener("abort", onAbort);
-    }
-  };
-  const onAbort = () => {
-    controller.abort();
-    detach();
-  };
-  if (sources.some((source) => source.aborted)) {
-    controller.abort();
-  } else {
-    for (const source of sources) {
-      source.addEventListener("abort", onAbort, { once: true });
-    }
-  }
-  return {
-    signal: controller.signal,
-    timedOut: () => timeout.aborted,
-    dispose: detach,
-  };
-}
-
-async function abortable<T>(
-  pending: Promise<T>,
-  signal: AbortSignal,
-): Promise<T> {
-  if (signal.aborted) {
-    void pending.catch(() => {});
-    throw aborted();
-  }
-  let onAbort: () => void = () => {};
-  try {
-    return await Promise.race([
-      pending,
-      new Promise<never>((_, reject) => {
-        onAbort = () => reject(aborted());
-        signal.addEventListener("abort", onAbort, { once: true });
-      }),
-    ]);
-  } finally {
-    signal.removeEventListener("abort", onAbort);
-  }
-}
-
-async function boundedBytes(
-  response: Response,
-  maxBytes: number,
-): Promise<Uint8Array<ArrayBuffer>> {
-  const reader = response.body?.getReader();
-  if (!reader) return new Uint8Array();
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  let complete = false;
-  try {
-    const declared = response.headers.get("content-length");
-    if (declared && Number(declared) > maxBytes) {
-      throw boatError("boat.dev response exceeded the byte limit", 413, true);
-    }
-    while (true) {
-      const next = await reader.read();
-      if (next.done) {
-        complete = true;
-        break;
-      }
-      length += next.value.byteLength;
-      if (length > maxBytes) {
-        throw boatError("boat.dev response exceeded the byte limit", 413, true);
-      }
-      chunks.push(next.value);
-    }
-    const bytes = new Uint8Array(length);
-    let offset = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return bytes;
-  } finally {
-    if (!complete) void reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
-}
-
 function makeClient(fetchImpl: BoatFetch, key: string) {
+  // boat.dev is not retried here: a create is replayed only through its
+  // Idempotency-Key, and a delete repeats on its own schedule below.
+  const rest = createRestClient({
+    providerId: "boat",
+    origin: ORIGIN,
+    fetcher: fetchImpl,
+    headers: () => ({ authorization: "Bearer " + key }),
+    timeoutMs: API_TIMEOUT_MS,
+    maxBodyBytes: MAX_REPLY_BYTES,
+    secrets: [key],
+    classifyError: ({ status, parsed }) => {
+      const code = errorCode(record(parsed));
+      return requestError(
+        status,
+        code === key || (code && redactSensitiveText(code) !== code)
+          ? undefined
+          : code,
+      );
+    },
+    onNetworkError: (_error, timedOut) =>
+      timedOut
+        ? boatError("boat.dev request timed out", 504)
+        : // Network errors may contain the signed URL or headers.
+          boatError("boat.dev network request failed"),
+  });
+
   async function request(
     path: string,
     options: {
@@ -271,54 +206,37 @@ function makeClient(fetchImpl: BoatFetch, key: string) {
       signal?: AbortSignal;
     } = {},
   ): Promise<Json> {
-    const composed = composeAbortSignal(API_TIMEOUT_MS, options.signal);
+    let text: string;
     try {
-      const response = await abortable(
-        fetchImpl(API_BASE + path, {
-          method: options.method ?? "GET",
-          headers: {
-            authorization: "Bearer " + key,
-            ...(options.body ? { "content-type": "application/json" } : {}),
-            ...options.headers,
-          },
-          ...(options.body ? { body: JSON.stringify(options.body) } : {}),
-          redirect: "error",
-          signal: composed.signal,
-        }),
-        composed.signal,
-      );
-      const bytes = await abortable(
-        boundedBytes(response, MAX_REPLY_BYTES),
-        composed.signal,
-      );
-      let body: Json = {};
-      if (bytes.length) {
-        try {
-          body = record(JSON.parse(decoder.decode(bytes)));
-        } catch {
-          if (response.ok) throw boatError("Invalid boat.dev JSON response");
-        }
-      }
-      if (!response.ok || body.ok === false) {
-        const code = errorCode(body);
-        throw requestError(
-          response.ok ? Number(body.status) || 502 : response.status,
-          code === key || (code && redactSensitiveText(code) !== code)
-            ? undefined
-            : code,
-        );
-      }
-      return body;
+      text = await rest.text({
+        path: API_BASE_PATH + path,
+        ...(options.method === undefined ? {} : { method: options.method }),
+        ...(options.body === undefined ? {} : { json: options.body }),
+        ...(options.headers === undefined ? {} : { headers: options.headers }),
+        signal: options.signal,
+      });
     } catch (error) {
       if (options.signal?.aborted) throw aborted();
-      if (composed.timedOut())
-        throw boatError("boat.dev request timed out", 504);
-      if (error instanceof ProviderAdapterError) throw error;
-      // Network errors may contain the signed URL or headers.
-      throw boatError("boat.dev network request failed");
-    } finally {
-      composed.dispose();
+      throw error;
     }
+    let body: Json = {};
+    if (text) {
+      try {
+        body = record(JSON.parse(text));
+      } catch {
+        throw boatError("Invalid boat.dev JSON response");
+      }
+    }
+    if (body.ok === false) {
+      const code = errorCode(body);
+      throw requestError(
+        Number(body.status) || 502,
+        code === key || (code && redactSensitiveText(code) !== code)
+          ? undefined
+          : code,
+      );
+    }
+    return body;
   }
 
   function path(id: string): string {
@@ -496,7 +414,7 @@ function makeClient(fetchImpl: BoatFetch, key: string) {
         ) {
           throw boatError("boat.dev sandbox did not reach a usable state");
         }
-        await abortable(wait(POLL_MS), signal);
+        await abortable(wait(POLL_MS), signal, aborted);
         sandbox = record((await request(path(id), { signal })).sandbox);
       }
     } catch (error) {
@@ -571,7 +489,11 @@ function makeClient(fetchImpl: BoatFetch, key: string) {
     ) {
       throw boatError("boat.dev returned an invalid signed file URL");
     }
-    const signal = AbortSignal.timeout(timeoutMs);
+    // The signed URL is on a different host than the API, so the transfer
+    // uses the transport helpers directly instead of the pinned client.
+    const composed = composeAbortSignal(timeoutMs);
+    const signal = composed.signal;
+    const timedOut = () => boatError("boat.dev file transfer timed out", 504);
     try {
       const response = await abortable(
         fetchImpl(url, {
@@ -581,6 +503,7 @@ function makeClient(fetchImpl: BoatFetch, key: string) {
           signal,
         }),
         signal,
+        timedOut,
       );
       if (!response.ok) {
         void response.body?.cancel().catch(() => {});
@@ -590,12 +513,23 @@ function makeClient(fetchImpl: BoatFetch, key: string) {
         void response.body?.cancel().catch(() => {});
         return new Uint8Array();
       }
-      return await abortable(boundedBytes(response, input), signal);
+      return await abortable(
+        readBoundedBytes(
+          response,
+          input,
+          () =>
+            boatError("boat.dev response exceeded the byte limit", 413, true),
+          signal,
+        ),
+        signal,
+        timedOut,
+      );
     } catch (error) {
-      if (signal.aborted)
-        throw boatError("boat.dev file transfer timed out", 504);
+      if (signal.aborted) throw timedOut();
       if (error instanceof ProviderAdapterError) throw error;
       throw boatError("boat.dev file transfer request failed");
+    } finally {
+      composed.dispose();
     }
   }
 
@@ -831,7 +765,7 @@ function sessionHandle(
     );
     let ref: string | undefined;
     try {
-      ref = (await abortable(pending, signal)).remoteCommandRef;
+      ref = (await abortable(pending, signal, aborted)).remoteCommandRef;
       let stdout = "";
       let stderr = "";
       let stdoutOffset = 0;
@@ -869,7 +803,7 @@ function sessionHandle(
             durationMs: Date.now() - started,
           };
         }
-        if (!progressed) await abortable(wait(POLL_MS), signal);
+        if (!progressed) await abortable(wait(POLL_MS), signal, aborted);
       }
     } catch (error) {
       if (ref) await killDetached(ref).catch(() => {});

@@ -74,6 +74,7 @@ import {
   observeCleanupReport,
   type ReconcileReport,
 } from "./failedCreateReconciliation.js";
+import { composeAbortSignal, readBoundedBytes } from "./restClient.js";
 
 export const ARCHIL_DESCRIPTOR: ProviderDescriptor = PROVIDER_CATALOG.find(
   (p) => p.id === "archil",
@@ -136,6 +137,8 @@ const FILE_PROBE_TIMEOUT_SECONDS = 15;
 /** Exec budget for one archive pack or unpack. */
 const FILE_EXEC_TIMEOUT_SECONDS = 60;
 const USAGE_READ_TIMEOUT_MS = 15_000;
+/** Longest usage report read from the control plane; a real one is a few hundred bytes. */
+const USAGE_READ_MAX_BYTES = 1024 * 1024;
 /** Environment variable that carries the command into the guest unmodified. */
 const COMMAND_ENV = "KUBIK_ARCHIL_COMMAND";
 
@@ -1215,26 +1218,37 @@ async function readArchilUsage(
   creds: ResolvedArchilCredentials,
   sandboxId: string,
 ): Promise<ProviderUsageSummary | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), USAGE_READ_TIMEOUT_MS);
-  (timer as { unref?: () => void }).unref?.();
+  const composed = composeAbortSignal(USAGE_READ_TIMEOUT_MS);
   try {
     const response = await fetchImpl(
       `${ARCHIL_CONTROL_BASE_URLS[creds.region]}/api/sandboxes/${encodeURIComponent(sandboxId)}/usage`,
       {
         headers: { Authorization: `Bearer ${creds.apiKey}` },
         redirect: "error",
-        signal: controller.signal,
+        signal: composed.signal,
       },
     );
-    if (!response.ok) return null;
-    return archilUsageFromResponse(
-      await response.json().catch(() => undefined),
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      return null;
+    }
+    const bytes = await readBoundedBytes(
+      response,
+      USAGE_READ_MAX_BYTES,
+      () => new Error("Archil usage report exceeded the byte limit"),
+      composed.signal,
     );
+    let body: unknown;
+    try {
+      body = JSON.parse(new TextDecoder().decode(bytes));
+    } catch {
+      return null;
+    }
+    return archilUsageFromResponse(body);
   } catch {
     return null;
   } finally {
-    clearTimeout(timer);
+    composed.dispose();
   }
 }
 
