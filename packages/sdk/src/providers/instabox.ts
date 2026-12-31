@@ -1193,16 +1193,41 @@ function buildInstaboxPollScript(
   ].join("\n");
 }
 
+/** The infra error an unreadable poll reply fails closed with. */
+function instaboxPollReplyError(detail: string): ProviderAdapterError {
+  return new ProviderAdapterError(
+    "instabox",
+    "infra",
+    `InstaBox detached command poll reply is unreadable: ${detail}`,
+    502,
+  );
+}
+
+/** Base64 exactly as `base64 -w0` writes it: full groups, at most two pads. */
+const INSTABOX_POLL_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+
+/**
+ * Reads the reply of one detached command poll.
+ *
+ * Only the guest script's own explicit verdicts count: `STATUS lost` and
+ * `STATUS missing` report a lost job. An empty, truncated or malformed
+ * reply, a status the script never writes, a non-numeric exit code, an
+ * unreadable or base64-invalid `OUT` line, or a slice that reports unread
+ * bytes it did not deliver, fails closed as an infra error the caller's
+ * poll retry handles. No offset is advanced and no output is dropped.
+ */
 export function parseInstaboxPollOutput(
   stdout: string,
   stdoutOffset: number,
   stderrOffset: number,
 ): DetachedPollResult {
   const lines = stdout.split(/\r?\n/);
-  const statusLine =
-    lines.find((line) => line.startsWith("STATUS ")) ?? "STATUS lost";
-  const outLine = lines.find((line) => line.startsWith("OUT ")) ?? "OUT 0 ";
+  const statusLine = lines.find((line) => line.startsWith("STATUS "));
+  const outLine = lines.find((line) => line.startsWith("OUT "));
 
+  if (!statusLine) {
+    throw instaboxPollReplyError("the reply carries no STATUS line");
+  }
   const statusBody = statusLine.slice("STATUS ".length).trim();
   if (statusBody === "missing" || statusBody === "lost") {
     return {
@@ -1214,16 +1239,51 @@ export function parseInstaboxPollOutput(
     };
   }
 
-  const outMatch = /^OUT\s+(\d+)\s*(.*)$/.exec(outLine);
-  const totalBytes = outMatch ? Number.parseInt(outMatch[1], 10) : stdoutOffset;
-  const rawB64 = outMatch ? outMatch[2].trim() : "";
-  const rawBytes = rawB64 ? base64ToUint8Array(rawB64) : new Uint8Array(0);
-
-  const exitedMatch = /^exited\s+(-?\d+)/.exec(statusBody);
+  const exitedMatch = /^exited\s+(-?\d+)$/.exec(statusBody);
+  if (statusBody !== "running" && !exitedMatch) {
+    throw instaboxPollReplyError(
+      `the STATUS line is not one the guest script writes: ${statusLine}`,
+    );
+  }
   const cmdExited = exitedMatch !== null;
   const exitCode = exitedMatch
     ? Number.parseInt(exitedMatch[1], 10)
     : undefined;
+  if (exitCode !== undefined && !Number.isSafeInteger(exitCode)) {
+    throw instaboxPollReplyError(
+      `the STATUS line carries a non-numeric exit code: ${statusLine}`,
+    );
+  }
+
+  if (!outLine) {
+    throw instaboxPollReplyError("the reply carries no OUT line");
+  }
+  const outMatch = /^OUT\s+(\d+)(?:\s+(.*))?$/.exec(outLine);
+  if (!outMatch) {
+    throw instaboxPollReplyError(
+      `the OUT line is not one the guest script writes: ${outLine}`,
+    );
+  }
+  const totalBytes = Number.parseInt(outMatch[1], 10);
+  if (!Number.isSafeInteger(totalBytes) || totalBytes < 0) {
+    throw instaboxPollReplyError(
+      `the OUT line carries an unreadable byte count: ${outLine}`,
+    );
+  }
+  const rawB64 = outMatch[2].trim();
+  if (
+    rawB64 &&
+    (!INSTABOX_POLL_BASE64.test(rawB64) || rawB64.length % 4 !== 0)
+  ) {
+    throw instaboxPollReplyError("the OUT line is not valid base64");
+  }
+  const rawBytes = rawB64 ? base64ToUint8Array(rawB64) : new Uint8Array(0);
+  if (totalBytes > stdoutOffset && rawBytes.byteLength === 0) {
+    throw instaboxPollReplyError(
+      `the slice delivered no bytes while ${totalBytes - stdoutOffset} stayed unread`,
+    );
+  }
+
   const hasMoreBytes = stdoutOffset + rawBytes.length < totalBytes;
 
   const decoded = decodeUtf8BoundarySafe(rawBytes, cmdExited && !hasMoreBytes);
@@ -1618,7 +1678,9 @@ interface InstaboxProvisionSpec {
 /** A create the server definitively refused, so no machine can exist. */
 function instaboxCreateRefused(error: unknown): boolean {
   const { status } = extractErrorDetails(error);
-  return status !== undefined && status >= 400 && status < 500 && status !== 408;
+  return (
+    status !== undefined && status >= 400 && status < 500 && status !== 408
+  );
 }
 
 function instaboxCreateCancelled(): ProviderAdapterError {

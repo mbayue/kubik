@@ -683,16 +683,14 @@ describe("InstaBox create cancellation", () => {
     const adapter = createInstaboxAdapter(fetchMock, {});
     const controller = new AbortController();
     const reports: Array<Promise<unknown>> = [];
-    const outcome = adapter
-      .createSessionSandbox!(
-        {
-          ...sessionSpec,
-          signal: controller.signal,
-          trackPendingCleanup: (report) => reports.push(report),
-        },
-        creds,
-      )
-      .catch((error: unknown) => error);
+    const outcome = adapter.createSessionSandbox!(
+      {
+        ...sessionSpec,
+        signal: controller.signal,
+        trackPendingCleanup: (report) => reports.push(report),
+      },
+      creds,
+    ).catch((error: unknown) => error);
     await started;
     controller.abort();
     const error = (await outcome) as ProviderAdapterError;
@@ -773,13 +771,16 @@ describe("InstaBox create cancellation", () => {
         {
           method: "GET",
           path: "/v1/templates",
-          reply: () =>
-            Response.json({ templates: [{ id: "agent-browser" }] }),
+          reply: () => Response.json({ templates: [{ id: "agent-browser" }] }),
         },
         ...deleteRoutes("m_fallback"),
       ]);
       // The fallback create reports its own machine id.
-      const fallbackOp = { ...OP_SUCCEEDED, id: "op_fb", machineId: "m_fallback" };
+      const fallbackOp = {
+        ...OP_SUCCEEDED,
+        id: "op_fb",
+        machineId: "m_fallback",
+      };
       const adapter = createInstaboxAdapter(fetchMock, {});
       const reports: Array<Promise<unknown>> = [];
       const outcome = adapter
@@ -799,11 +800,9 @@ describe("InstaBox create cancellation", () => {
       expect(error.status).toBe(504);
       // The deadline fired once for the whole create: the fallback create
       // never restarted the clock, and it was not aborted either.
-      const [, fallbackInit] = callsOf(
-        fetchMock,
-        "POST",
-        "/v1/machines",
-      ).at(-1)!;
+      const [, fallbackInit] = callsOf(fetchMock, "POST", "/v1/machines").at(
+        -1,
+      )!;
       expect((fallbackInit.signal as AbortSignal).aborted).toBe(false);
       releaseFallback({ ...fallbackOp, state: "succeeded" });
       await expect(reports[0]).resolves.toMatchObject({
@@ -811,9 +810,9 @@ describe("InstaBox create cancellation", () => {
         found: 1,
         deleted: 1,
       });
-      expect(callsOf(fetchMock, "DELETE", "/v1/machines/m_fallback")).toHaveLength(
-        1,
-      );
+      expect(
+        callsOf(fetchMock, "DELETE", "/v1/machines/m_fallback"),
+      ).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }
@@ -1220,6 +1219,88 @@ describe("InstaBox Session adapter", () => {
     expect(tick2.status).toBe("exited");
     expect(tick2.exitCode).toBe(0);
     expect(tick2.stdoutChunk).toBe("🚀 done\n");
+  });
+
+  it("keeps the guest's own lost and missing verdicts and fails every unreadable reply closed", () => {
+    for (const [reply, offset] of [
+      ["STATUS lost\nOUT 0 ", 0],
+      ["STATUS missing\nOUT 0 ", 12],
+    ] as const) {
+      expect(parseInstaboxPollOutput(reply, offset, 3)).toMatchObject({
+        status: "lost",
+        nextStdoutOffset: offset,
+        nextStderrOffset: 3,
+      });
+    }
+
+    // Every malformed shape fails closed as an infra error: the caller's
+    // poll retry handles it, and no offset or output is advanced or lost.
+    const unreadable: Array<[string, string]> = [
+      ["an empty reply", ""],
+      ["a reply with no STATUS line", "OUT 0 "],
+      ["a reply with an unknown STATUS", "STATUS vanished\nOUT 0 "],
+      ["a non-numeric exit code", "STATUS exited nope\nOUT 0 "],
+      ["a reply with no OUT line", "STATUS running"],
+      ["an OUT line with no byte count", "STATUS running\nOUT abc"],
+      [
+        "an OUT line with a malformed byte count",
+        "STATUS running\nOUT 12x abc",
+      ],
+      ["invalid base64 in the OUT line", "STATUS running\nOUT 10 $$$$"],
+      [
+        "a truncated slice that reports unread bytes it did not deliver",
+        "STATUS running\nOUT 100 ",
+      ],
+    ];
+    for (const [name, reply] of unreadable) {
+      expect(() => parseInstaboxPollOutput(reply, 0, 0)).toThrowError(
+        /unreadable/,
+        `${name} must fail closed`,
+      );
+    }
+  });
+
+  it("completes a detached poll normally when a malformed reply is followed by a good one", async () => {
+    let polls = 0;
+    const fetchMock = routedFetch(
+      sessionRoutes(() => {
+        polls += 1;
+        // The first poll replies with a truncated body the guest never sent.
+        if (polls === 1) {
+          return execResult({ stdout: "STATUS running\nOUT 64 ", exitCode: 0 });
+        }
+        return execResult({
+          stdout: "STATUS exited 0\nOUT 0 ",
+          exitCode: 0,
+        });
+      }),
+    );
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const handle = await adapter.createSessionSandbox!(sessionSpec, creds);
+
+    // The malformed reply fails closed instead of reporting a verdict.
+    await expect(
+      handle.pollDetached("jobid99:4242", {
+        stdoutOffset: 0,
+        stderrOffset: 0,
+        maxBytes: 4096,
+      }),
+    ).rejects.toMatchObject({
+      failureClass: "infra",
+      status: 502,
+    });
+    // The caller's own retry polls again, and the good reply completes.
+    const poll = await handle.pollDetached("jobid99:4242", {
+      stdoutOffset: 0,
+      stderrOffset: 0,
+      maxBytes: 4096,
+    });
+    expect(poll).toMatchObject({
+      status: "exited",
+      exitCode: 0,
+      nextStdoutOffset: 0,
+    });
+    expect(polls).toBe(2);
   });
 
   it("writes a file through the binary route and checks the server's ack", async () => {
