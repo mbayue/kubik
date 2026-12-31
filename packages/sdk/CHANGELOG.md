@@ -37,6 +37,7 @@ All notable changes to `@kubik-dev/sdk` are documented in this file.
 
 ### Fixed
 
+- **InstaBox create cancellation and deadline:** The InstaBox Run and Session creates honor `spec.signal` and `spec.createTimeoutMs`. A caller abort rejects at once with `499`, including while an operation poll request is in flight or the wait between polls is sleeping, and an already-aborted signal sends no create at all. `createTimeoutMs` bounds the whole create, the reduced `unknown_field` fallback create included, which never restarts the clock; without it the previous 90 s operation wait stays. No machine is orphaned: the create POST runs without the caller's signal so an abort while it is in flight still learns the machine id, and once a machine id is known an abort or timeout deletes that machine through the shared failed-create reconciliation and the pending-cleanup tracking, which never reuses the aborted signal.
 - **Blaxel BYOK region isolation:** The Blaxel adapter sends the deployment's `BL_REGION` tag only when it runs on the server's own environment credentials. A create made with a caller's own Blaxel credentials (or `byokOnly`) carries Blaxel's default region instead, so a deployment setting never rides along on a request its credentials do not belong to.
 - **Rest client origin scheme:** `createRestClient` accepts an `https:` API origin only. A plain `http:` origin is refused the same way as any other invalid origin, with no opt-out, and embedded credentials in the origin stay refused, so a Provider credential can never travel unencrypted.
 

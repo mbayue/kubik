@@ -31,6 +31,7 @@ import {
   type SessionCreateSpec,
   type SessionExecOptions,
   type SessionSandboxHandle,
+  type TrackPendingCleanup,
 } from "./adapter.js";
 import {
   assertSafeSandboxPath,
@@ -42,6 +43,12 @@ import { PROVIDER_CATALOG } from "./catalog.js";
 import { getDefaultProcessEnv, type ProviderEnv } from "./env.js";
 import { redactSensitiveText } from "../redaction.js";
 import {
+  observeCleanupReport,
+  reconcileFailedCreate,
+  type LateCreate,
+} from "./failedCreateReconciliation.js";
+import {
+  composeAbortSignal,
   createRestClient,
   readBoundedBytes,
   type RestClient,
@@ -211,8 +218,21 @@ function buildMachineName(runId: string, attemptNumber: number): string {
   return `kubik-${cleanRun}-${attemptNumber}-${suffix}`.slice(0, 48);
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason as Error);
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal!.reason as Error);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function isCommandExitErrorLike(
@@ -343,6 +363,8 @@ interface InstaboxContext {
   readonly rest: RestClient;
   /** Scrubs the API key out of any text an operation builds an error from. */
   readonly redact: (text: string) => string;
+  /** The key every request carries, reported as a cleanup secret. */
+  readonly apiKey: string;
 }
 
 /** The pinned transport for one key against the API, with its redaction. */
@@ -357,6 +379,7 @@ function instaboxRest(
   const redact = (text: string): string => redactSensitiveText(text, [apiKey]);
   return {
     redact,
+    apiKey,
     rest: createRestClient({
       providerId: "instabox",
       origin: apiUrl,
@@ -480,23 +503,29 @@ async function createInstaboxMachine(
 async function getInstaboxOperation(
   ctx: InstaboxContext,
   operationId: string,
+  signal?: AbortSignal,
 ): Promise<InstaboxOperationLike> {
   return await fetchInstaboxJson<InstaboxOperationLike>(
     ctx,
     `/v1/operations/${encodeURIComponent(operationId)}`,
-    { method: "GET" },
+    {
+      method: "GET",
+      ...(signal === undefined ? {} : { signal }),
+    },
   );
 }
 
 /**
  * Polls an operation until it is `succeeded`, the vendor SDK's own loop:
  * 250 ms doubling up to 1.5 s, a failed operation thrown with its own error
- * code, and an expired deadline thrown as the timeout error.
+ * code, and an expired deadline thrown as the timeout error. A `signal`
+ * ends the wait and its in-flight poll at once.
  */
 async function waitForInstaboxOperation(
   ctx: InstaboxContext,
   initialOp: InstaboxOperationLike,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<InstaboxOperationLike> {
   const deadline = Date.now() + timeoutMs;
   let current = initialOp;
@@ -532,9 +561,9 @@ async function waitForInstaboxOperation(
       );
     }
 
-    await sleep(delay);
+    await sleep(delay, signal);
     delay = Math.min(Math.round(delay * 1.5), 1_500);
-    current = await getInstaboxOperation(ctx, current.id);
+    current = await getInstaboxOperation(ctx, current.id, signal);
   }
 
   return current;
@@ -544,11 +573,15 @@ async function waitForInstaboxOperation(
 async function getInstaboxMachine(
   ctx: InstaboxContext,
   machineId: string,
+  signal?: AbortSignal,
 ): Promise<InstaboxMachineLike> {
   return await fetchInstaboxJson<InstaboxMachineLike>(
     ctx,
     machinePath(machineId),
-    { method: "GET" },
+    {
+      method: "GET",
+      ...(signal === undefined ? {} : { signal }),
+    },
   );
 }
 
@@ -560,14 +593,15 @@ async function getInstaboxMachine(
 async function connectInstaboxMachine(
   ctx: InstaboxContext,
   machineId: string,
+  signal?: AbortSignal,
 ): Promise<string> {
-  let machine = await getInstaboxMachine(ctx, machineId);
+  let machine = await getInstaboxMachine(ctx, machineId, signal);
   if (machine.operationId) {
-    const op = await getInstaboxOperation(ctx, machine.operationId);
-    await waitForInstaboxOperation(ctx, op, CREATE_OP_TIMEOUT_MS).catch(
+    const op = await getInstaboxOperation(ctx, machine.operationId, signal);
+    await waitForInstaboxOperation(ctx, op, CREATE_OP_TIMEOUT_MS, signal).catch(
       () => {},
     );
-    machine = await getInstaboxMachine(ctx, machineId);
+    machine = await getInstaboxMachine(ctx, machineId, signal);
   }
   return machine.id || machineId;
 }
@@ -580,10 +614,14 @@ async function connectInstaboxMachine(
 async function resolveInstaboxTemplateId(
   ctx: InstaboxContext,
   template: string,
+  signal?: AbortSignal,
 ): Promise<string> {
   const page = await fetchInstaboxJson<{
     templates?: Array<{ id?: string }>;
-  }>(ctx, "/v1/templates", { method: "GET" });
+  }>(ctx, "/v1/templates", {
+    method: "GET",
+    ...(signal === undefined ? {} : { signal }),
+  });
   const listed = (page.templates ?? []).some((t) => t?.id === template);
   if (!listed) {
     throw instaboxError(
@@ -1570,20 +1608,80 @@ function buildInstaboxSessionHandle(
   };
 }
 
+/** Cancellation, deadline and cleanup-tracking hooks a create honors. */
+interface InstaboxProvisionSpec {
+  signal?: AbortSignal;
+  createTimeoutMs?: number;
+  trackPendingCleanup?: TrackPendingCleanup;
+}
+
+/** A create the server definitively refused, so no machine can exist. */
+function instaboxCreateRefused(error: unknown): boolean {
+  const { status } = extractErrorDetails(error);
+  return status !== undefined && status >= 400 && status < 500 && status !== 408;
+}
+
+function instaboxCreateCancelled(): ProviderAdapterError {
+  return new ProviderAdapterError(
+    "instabox",
+    "infra",
+    "Sandbox boot cancelled on InstaBox",
+    499,
+  );
+}
+
+function instaboxCreateTimeout(ms: number): ProviderAdapterError {
+  return new ProviderAdapterError(
+    "instabox",
+    "infra",
+    `InstaBox sandbox create exceeded ${ms}ms`,
+    504,
+  );
+}
+
 /**
  * Creates a machine and attaches to it, the create both the Run and the
- * Session paths share. A create that fails after the machine exists is
- * deleted again before the error is thrown, so no machine is left behind.
+ * Session paths share.
+ *
+ * The create POST is sent without the caller's signal on purpose: an abort
+ * while it is in flight is ambiguous, because the machine may exist although
+ * no id came back. The request keeps running and reports what became of the
+ * machine, and the shared failed-create reconciliation deletes a machine
+ * that was made, through the pending-cleanup tracking. Every wait and poll
+ * after the POST answers the caller's signal at once, because the machine
+ * id is known by then. `createTimeoutMs` bounds the whole create, the
+ * reduced fallback create included, and never restarts the clock.
  */
 async function createInstaboxSandbox(
   ctx: InstaboxContext,
   name: string,
   metadata: Record<string, string>,
   deleteAfterSeconds: number,
+  spec?: InstaboxProvisionSpec,
 ): Promise<string> {
-  let machineId: string | undefined;
+  const signal = spec?.signal;
+  if (signal?.aborted) throw instaboxCreateCancelled();
 
-  try {
+  // One composed signal ends the waits after the create POST at the earlier
+  // of the caller's abort and the create deadline.
+  const composed = composeAbortSignal(
+    spec?.createTimeoutMs ?? Number.POSITIVE_INFINITY,
+    signal,
+  );
+  /** The machine id the create reported, captured the moment it is known. */
+  let machineId: string | undefined;
+  let lateMachineId: string | undefined;
+  let lateDelete: Promise<void> | undefined;
+
+  const remove = (id: string): Promise<void> => {
+    if (id === lateMachineId) {
+      lateDelete ??= killInstaboxMachine(ctx, id).then(() => undefined);
+      return lateDelete;
+    }
+    return killInstaboxMachine(ctx, id).then(() => undefined);
+  };
+
+  const pending = (async (): Promise<string> => {
     try {
       const initialOp = await createInstaboxMachine(ctx, {
         name,
@@ -1600,6 +1698,7 @@ async function createInstaboxSandbox(
         ctx,
         initialOp,
         CREATE_OP_TIMEOUT_MS,
+        composed.signal,
       );
       machineId = settledOp.machineId || machineId;
     } catch (primaryErr) {
@@ -1610,6 +1709,7 @@ async function createInstaboxSandbox(
         const templateId = await resolveInstaboxTemplateId(
           ctx,
           "agent-browser",
+          composed.signal,
         );
         const fallbackOp = await createInstaboxMachine(ctx, {
           name,
@@ -1623,6 +1723,7 @@ async function createInstaboxSandbox(
           ctx,
           fallbackOp,
           CREATE_OP_TIMEOUT_MS,
+          composed.signal,
         );
         machineId = settledFallback.machineId || machineId;
       } else {
@@ -1635,12 +1736,117 @@ async function createInstaboxSandbox(
         "invalid_response",
       );
     }
-    return await connectInstaboxMachine(ctx, machineId);
+    return await connectInstaboxMachine(ctx, machineId, composed.signal);
+  })();
+
+  /**
+   * Runs the shared recovery for a create this adapter may have left a
+   * machine behind. InstaBox has no list route, so the lookup is empty by
+   * definition: the machine id the create reported is the one resource the
+   * recovery can delete, and it arrives through `lateCreate`.
+   */
+  const reconcile = (lateCreate?: Promise<LateCreate<string>>) => {
+    const cleanup = reconcileFailedCreate<string>({
+      lookup: () => [],
+      owns: (id) => id === machineId,
+      remove,
+      describe: (id) => id,
+      lateCreate,
+      retry: { attempts: 1 },
+    });
+    const followUp: Promise<"settled" | "unconfirmed"> | undefined = lateCreate
+      ? cleanup.then(async (report) => {
+          if (report.status === "settled") return "settled";
+          if (lateDelete) {
+            try {
+              await lateDelete;
+              return "settled";
+            } catch {
+              return "unconfirmed";
+            }
+          }
+          // The recovery ran out of budget before the create reported its
+          // machine: the id, once it arrives, is deleted the same way.
+          const id = await pending.then(
+            () => machineId ?? null,
+            () => machineId ?? null,
+          );
+          if (id === null) return "unconfirmed";
+          try {
+            await remove(id);
+            return "settled";
+          } catch {
+            return "unconfirmed";
+          }
+        })
+      : undefined;
+    observeCleanupReport(cleanup, spec?.trackPendingCleanup, [ctx.apiKey], {
+      provider: "instabox",
+      target: name,
+      ...(followUp ? { followUp } : {}),
+    });
+    void followUp?.catch(() => {});
+    return cleanup;
+  };
+
+  let interruption: ProviderAdapterError | undefined;
+  let onComposedAbort: (() => void) | undefined;
+  const detach = () => {
+    if (onComposedAbort) {
+      composed.signal.removeEventListener("abort", onComposedAbort);
+    }
+  };
+
+  try {
+    const created = await Promise.race([
+      pending,
+      new Promise<never>((_, reject) => {
+        onComposedAbort = () => {
+          interruption = composed.timedOut()
+            ? instaboxCreateTimeout(spec?.createTimeoutMs ?? 0)
+            : instaboxCreateCancelled();
+          detach();
+          const lateCreate = pending.then(
+            (created): LateCreate<string> => {
+              lateMachineId = created;
+              return { kind: "owned", resource: created };
+            },
+            (failure: unknown): LateCreate<string> => {
+              if (machineId !== undefined) {
+                lateMachineId = machineId;
+                return { kind: "owned", resource: machineId };
+              }
+              return instaboxCreateRefused(failure)
+                ? { kind: "not-owned" }
+                : { kind: "failed" };
+            },
+          );
+          // Registered before returning control to the caller.
+          void reconcile(lateCreate);
+          reject(interruption);
+        };
+        composed.signal.addEventListener("abort", onComposedAbort, {
+          once: true,
+        });
+      }),
+    ]);
+    return created;
   } catch (error) {
-    if (machineId) {
-      await killInstaboxMachine(ctx, machineId).catch(() => {});
+    detach();
+    // An interrupted create already registered its recovery above. Any
+    // other failure with a known machine id may have left that machine
+    // behind, so it is deleted through the same tracked recovery.
+    if (!interruption && machineId !== undefined) {
+      lateMachineId = machineId;
+      const cleanup = reconcile(
+        Promise.resolve({ kind: "owned" as const, resource: machineId }),
+      );
+      if (!spec?.trackPendingCleanup) await cleanup;
     }
     throw error;
+  } finally {
+    detach();
+    composed.dispose();
   }
 }
 
@@ -1683,6 +1889,15 @@ export function createInstaboxAdapter(
             "kubik-attempt": String(spec.attemptNumber),
           },
           Math.min(86_400, Math.max(60, Math.ceil(spec.timeoutSeconds) + 60)),
+          {
+            ...(spec.signal ? { signal: spec.signal } : {}),
+            ...(spec.createTimeoutMs !== undefined
+              ? { createTimeoutMs: spec.createTimeoutMs }
+              : {}),
+            ...(spec.trackPendingCleanup
+              ? { trackPendingCleanup: spec.trackPendingCleanup }
+              : {}),
+          },
         );
       } catch (error) {
         throw classifyInstaboxError(error);
@@ -1801,6 +2016,15 @@ export function createInstaboxAdapter(
             "kubik-attempt": String(spec.attemptNumber),
           },
           deleteAfterSeconds,
+          {
+            ...(spec.signal ? { signal: spec.signal } : {}),
+            ...(spec.createTimeoutMs !== undefined
+              ? { createTimeoutMs: spec.createTimeoutMs }
+              : {}),
+            ...(spec.trackPendingCleanup
+              ? { trackPendingCleanup: spec.trackPendingCleanup }
+              : {}),
+          },
         );
       } catch (error) {
         throw classifyInstaboxError(error);
