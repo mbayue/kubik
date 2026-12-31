@@ -1659,6 +1659,120 @@ describe("Phase 2 Sessions control, guardrails, reaper, detached poller & settle
     ).rejects.toThrow("24-hour maximum lifetime limit");
   });
 
+  it("caps renewSessionTtl at the hard deadline any Session handle reports", async () => {
+    vi.useFakeTimers();
+    const baseMs = Date.parse("2026-12-16T00:00:00.000Z");
+    vi.setSystemTime(baseMs);
+    // A fixed-TTL Provider (Modal, Smol Machines) kills the sandbox 2 h in,
+    // well before the 24 h Session ceiling.
+    const providerDeadlineAt = baseMs + 7_200_000;
+
+    const modalDesc = PROVIDER_CATALOG.find((p) => p.id === "modal")!;
+    const renewTtlCalls: Array<{ ttl: number; createdAt?: number }> = [];
+    const sessionHandle = (nativeId: string): SessionSandboxHandle => ({
+      nativeId,
+      hardDeadlineAt: providerDeadlineAt,
+      async exec() {
+        return { exitCode: 0, stdout: "", stderr: "", durationMs: 1 };
+      },
+      async startDetached() {
+        return { remoteCommandRef: "j:1" };
+      },
+      async pollDetached(_r, opts) {
+        return {
+          status: "exited",
+          exitCode: 0,
+          stdoutChunk: "",
+          stderrChunk: "",
+          nextStdoutOffset: opts.stdoutOffset,
+          nextStderrOffset: opts.stderrOffset,
+        };
+      },
+      async killDetached() {},
+      async writeFile() {},
+      async readFile() {
+        return new Uint8Array(0);
+      },
+      async uploadArchive() {},
+      async downloadArchive() {
+        return new Uint8Array(0);
+      },
+      async renewTtl(ttl, createdAt) {
+        renewTtlCalls.push({ ttl, createdAt });
+        return { providerRenewed: false };
+      },
+      async kill() {},
+    });
+    setProviderRegistryForTests(
+      createTestRegistry({
+        modal: {
+          descriptor: modalDesc,
+          configured: () => true,
+          create: vi.fn(),
+          killByRef: vi.fn(async () => {}),
+          createSessionSandbox: async () => sessionHandle("modal-fixed-1"),
+          connectSessionSandbox: async (ref) => sessionHandle(ref),
+        },
+      }),
+    );
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const opsKey = await t.mutation(internal.apiKeys.internalCreateApiKey, {
+      name: "ops-provider-deadline",
+    });
+    const plan = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      {
+        source: "sdk",
+        ownerId: "operator",
+        apiKeyId: opsKey.apiKeyId,
+        visibility: "private",
+        providerId: "modal",
+        ttlSeconds: 3_600,
+        isByok: false,
+        demoOnly: false,
+      },
+    );
+    await t.action(internal.sessionRunner.bootSession, {
+      sessionId: plan.sessionId,
+      candidateProviders: ["modal"],
+      quickFallbackMs: null,
+      ttlSeconds: 3_600,
+      maxTtlSeconds: 7_200,
+      skipReaper: true,
+    });
+
+    // The handle's fixed Provider kill deadline is persisted on the Session.
+    const sessionRow = await t.query(internal.sessions.internalGetSession, {
+      sessionId: plan.sessionId,
+    });
+    expect(sessionRow!.providerDeadlineAt).toBe(providerDeadlineAt);
+
+    // 10 s before the Provider's fixed deadline the renewal caps at 10 s.
+    vi.setSystemTime(providerDeadlineAt - 10_000);
+    const renewed = await t.action(
+      internal.sessionRunner.renewSessionTtlAction,
+      {
+        sessionId: plan.sessionId,
+        ttlSeconds: 3_600,
+      },
+    );
+    expect(renewed.ttlSeconds).toBe(10);
+    expect(renewed.ttlDeadlineAt).toBeLessThanOrEqual(providerDeadlineAt);
+    expect(renewTtlCalls[renewTtlCalls.length - 1]?.ttl).toBe(10);
+
+    // At the fixed Provider deadline the renewal refuses with the
+    // Provider-lifetime message, not the 24 h one.
+    vi.setSystemTime(providerDeadlineAt);
+    await expect(
+      t.action(internal.sessionRunner.renewSessionTtlAction, {
+        sessionId: plan.sessionId,
+        ttlSeconds: 3_600,
+      }),
+    ).rejects.toThrow("Provider lifetime limit");
+  });
+
   it("prevents close-during-boot races from booting or leaving active leases on closed sessions", async () => {
     vi.useFakeTimers();
     const t = createKubikConvexTest();

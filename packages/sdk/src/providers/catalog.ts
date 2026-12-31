@@ -6,6 +6,7 @@ import {
   type ProviderCredentials,
   type ProviderDescriptor,
   type ProviderId,
+  type ProviderPreviewAccess,
   type SandboxProviderAdapter,
   type SandboxSize,
   type SessionSandboxHandle,
@@ -104,6 +105,7 @@ export const DOCKER_PROVIDER_DESCRIPTOR = defineProvider({
   kind: "local",
   capabilities: ["background"],
   imageKind: "oci",
+  preview: null,
   sizeTable: {
     default: dockerSize("small"),
     sizes: {
@@ -125,6 +127,9 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     kind: "real",
     capabilities: ["ports", "pause", "background"],
     imageKind: "oci",
+    // `auto` signs with `getSignedPreviewUrl`; public access flips the whole
+    // sandbox public with `setPublic(true)`, not just the preview port.
+    preview: { auto: "signed", signed: true, public: true },
     sizeTable: {
       default: {
         vcpu: 1,
@@ -167,6 +172,9 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     kind: "real",
     capabilities: ["ports", "background"],
     imageKind: "provider-template",
+    // `auto` publishes a private preview and adds a token; a public preview
+    // is a preview resource with `public: true` and no token.
+    preview: { auto: "signed", signed: true, public: true },
     sizeTable: {
       default: {
         vcpu: 1,
@@ -203,6 +211,9 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     kind: "real",
     capabilities: ["ports", "pause", "background", "gpu"],
     imageKind: "provider-template",
+    // `auto` publishes the port privately with a rotating token; public
+    // access publishes without one.
+    preview: { auto: "signed", signed: true, public: true },
     sizeTable: {
       default: {
         vcpu: 4,
@@ -245,6 +256,8 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     kind: "real",
     capabilities: ["ports", "pause", "background"],
     imageKind: "oci",
+    // Boxd proxies are public-only and served with `auth: "off"`.
+    preview: { auto: "public", signed: false, public: true },
     sizeTable: {
       default: {
         vcpu: 2,
@@ -293,6 +306,8 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     kind: "real",
     capabilities: ["ports", "pause", "background"],
     imageKind: "provider-template",
+    // Luxor's exposed ports are public-only, with no token to add.
+    preview: { auto: "public", signed: false, public: true },
     sizeTable: {
       default: {
         vcpu: 1,
@@ -343,6 +358,8 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     kind: "real",
     capabilities: ["ports", "background", "gpu"],
     imageKind: "oci",
+    // `auto` and `signed` mint a connect token; Modal serves no public URL.
+    preview: { auto: "signed", signed: true, public: false },
     sizeTable: {
       default: {
         vcpu: 1,
@@ -394,6 +411,8 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     kind: "real",
     capabilities: ["ports", "background"],
     imageKind: "provider-template",
+    // The Sandbox domain is public-only; Vercel adds no access token.
+    preview: { auto: "public", signed: false, public: true },
     sizeTable: {
       default: {
         vcpu: 1,
@@ -438,6 +457,8 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     kind: "real",
     capabilities: ["ports", "background"],
     imageKind: "oci",
+    // Sprites registers the port with `auth: "public"` and serves no tokens.
+    preview: { auto: "public", signed: false, public: true },
     sizeTable: {
       default: {
         vcpu: 1,
@@ -490,6 +511,8 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     kind: "real",
     capabilities: ["ports", "pause", "background"],
     imageKind: "oci",
+    // Archil exposes ports on a public TLS hostname and serves no tokens.
+    preview: { auto: "public", signed: false, public: true },
     sizeTable: {
       default: {
         vcpu: 1,
@@ -538,6 +561,7 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     kind: "real",
     capabilities: ["background"],
     imageKind: "none",
+    preview: null,
     sizeTable: {
       default: {
         vcpu: 4,
@@ -581,6 +605,9 @@ export const PROVIDER_CATALOG: ProviderDescriptor[] = [
     capabilities: ["ports", "pause", "background"],
     // Set only after the live image probe printed PASS for the pinned image.
     imageKind: "oci",
+    // `auto` and `signed` issue an expiring port link; public ingress exists
+    // but Kubik only links, and never opens, machine ports.
+    preview: { auto: "signed", signed: true, public: false },
     sizeTable: {
       default: {
         vcpu: 1,
@@ -640,6 +667,46 @@ function formatCapabilities(capabilities: readonly string[]): string {
     .sort()
     .map((capability) => `"${capability}"`)
     .join(", ")}]`;
+}
+
+/** Stable rendering of a preview access matrix for invariant messages. */
+function formatPreview(preview: ProviderPreviewAccess | null): string {
+  if (preview === null) return "null";
+  return `{ auto: "${preview.auto}", signed: ${preview.signed}, public: ${preview.public} }`;
+}
+
+function previewsEqual(
+  a: ProviderPreviewAccess | null,
+  b: ProviderPreviewAccess | null,
+): boolean {
+  if (a === null || b === null) return a === b;
+  return a.auto === b.auto && a.signed === b.signed && a.public === b.public;
+}
+
+/**
+ * Checks a descriptor's Preview access matrix against its capabilities: the
+ * matrix exists if and only if the Provider declares `"ports"`, and the mode
+ * `auto` resolves to is one the Provider serves. Throws a descriptive `Error`
+ * on the first violation.
+ */
+export function validatePreviewAccessContract(
+  descriptor: ProviderDescriptor,
+): void {
+  const { id, preview } = descriptor;
+  const ports = descriptor.capabilities.includes("ports");
+  if (ports !== (preview !== null)) {
+    throw new Error(
+      `Provider adapter "${id}" ${ports ? "declares" : "does not declare"} the "ports" capability but its preview is ${formatPreview(preview)}`,
+    );
+  }
+  if (
+    preview !== null &&
+    (preview.auto === "signed" ? !preview.signed : !preview.public)
+  ) {
+    throw new Error(
+      `Provider adapter "${id}" preview resolves "auto" to "${preview.auto}" access it declares the Provider cannot serve`,
+    );
+  }
 }
 
 /**
@@ -736,6 +803,11 @@ export function validateProviderAdapterContract(
       `capabilities ${formatCapabilities(adapterCapabilities)} != catalog ${formatCapabilities(catalogCapabilities)}`,
     );
   }
+  if (!previewsEqual(descriptor.preview, catalogEntry.preview)) {
+    divergences.push(
+      `preview ${formatPreview(descriptor.preview)} != catalog ${formatPreview(catalogEntry.preview)}`,
+    );
+  }
 
   if (divergences.length > 0) {
     throw new Error(
@@ -744,9 +816,13 @@ export function validateProviderAdapterContract(
   }
 
   const capabilities = new Set<string>(descriptor.capabilities);
+
+  // The descriptor's preview and capabilities equal the catalog entry's by
+  // here, so one check on the descriptor covers both.
+  validatePreviewAccessContract(descriptor);
+
   if (
     descriptor.imageKind === "oci" &&
-    descriptor.supportsSessions !== false &&
     typeof adapter.createSessionSandbox !== "function"
   ) {
     throw new Error(

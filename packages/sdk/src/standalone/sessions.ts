@@ -50,7 +50,6 @@ import {
   narrowPoolBySizeAndImage,
   normalizeRequire,
   parseCustomImageRef,
-  providerSupportsSessions,
   resolveProviderSizeEntry,
   sameImage,
   sameRequire,
@@ -1490,31 +1489,10 @@ export function createStandaloneSessionsNamespace(
         );
       }
 
-      if (
-        opts.provider &&
-        !providerSupportsSessions({ providerId: opts.provider })
-      ) {
-        const target = state
-          .routingSnapshots()
-          .find((p) => p.providerId === opts.provider);
-        throw new KubikError(
-          422,
-          "no_provider",
-          `Provider "${target?.name ?? opts.provider}" does not support Sessions`,
-          false,
-        );
-      }
-
       const routingSnapshots = state
         .routingSnapshots(hasSessionByok ? sessionCreds : undefined)
-        .filter(
-          (p) =>
-            providerSupportsSessions(p) &&
-            (!hasSessionByok || unlockedSet.has(p.providerId)),
-        );
-      const detailsPool = state
-        .routingSnapshots()
-        .filter(providerSupportsSessions);
+        .filter((p) => !hasSessionByok || unlockedSet.has(p.providerId));
+      const detailsPool = state.routingSnapshots();
 
       // Size, image and capability filters combine: each check runs over the
       // Providers the earlier filters left, so the error names the filter that
@@ -1768,10 +1746,9 @@ export function createStandaloneSessionsNamespace(
 
             const readyAt = Date.now();
             const bootMs = Math.max(1, readyAt - bootStartedAt);
-            if (providerId === "smolmachines") {
-              stored.providerDeadlineAt =
-                bootStartedAt + HARD_SESSION_MAX_TTL_SECONDS * 1000;
-            }
+            // The Provider reports a fixed kill deadline (Smol Machines,
+            // Modal) the Session TTL can never renew past.
+            stored.providerDeadlineAt = sandbox.hardDeadlineAt;
             const expiresAt = Math.min(
               readyAt + ttlSeconds * 1000,
               stored.providerDeadlineAt ?? Infinity,

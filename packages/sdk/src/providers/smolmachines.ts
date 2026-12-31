@@ -70,6 +70,40 @@ interface Machine {
   ready: boolean;
   state?: string;
   ports?: Array<{ port: number }>;
+  /** RFC 3339 create time, when the API reports it. */
+  createdAt?: string | null;
+  /** Hard TTL the machine was created with, when the API reports it. */
+  ttlSeconds?: number | null;
+  /** RFC 3339 time the API deletes the machine, when it reports one. */
+  expiresAt?: string | null;
+}
+
+/**
+ * Epoch ms when the API deletes the machine. The TTL is fixed at creation, so
+ * the machine response's `expiresAt` (or `createdAt` + `ttlSeconds`) pins it;
+ * a create falls back to the pre-request clock plus the requested TTL, a
+ * conservative bound because the machine was created after that clock.
+ */
+function machineHardDeadlineAt(
+  machine: Machine,
+  requestedTtlSeconds?: number,
+  requestedAtMs?: number,
+): number | undefined {
+  const expiresAt = Date.parse(machine.expiresAt ?? "");
+  if (Number.isFinite(expiresAt)) return expiresAt;
+  const createdAt = Date.parse(machine.createdAt ?? "");
+  const ttlSeconds = machine.ttlSeconds ?? Number.NaN;
+  if (
+    Number.isFinite(createdAt) &&
+    Number.isFinite(ttlSeconds) &&
+    ttlSeconds > 0
+  ) {
+    return createdAt + ttlSeconds * 1000;
+  }
+  if (requestedTtlSeconds !== undefined && requestedAtMs !== undefined) {
+    return requestedAtMs + Math.ceil(requestedTtlSeconds) * 1000;
+  }
+  return undefined;
 }
 
 interface PortLinks {
@@ -845,6 +879,7 @@ function sessionHandleFor(
   },
   api: SmolClient,
   getUsageSummary: () => Promise<ProviderUsageSummary | null>,
+  hardDeadlineAt?: number,
 ): SessionSandboxHandle {
   const path = machinePath(run.nativeId);
   const closing = new AbortController();
@@ -915,6 +950,7 @@ function sessionHandleFor(
 
   return {
     nativeId: run.nativeId,
+    ...(hardDeadlineAt !== undefined ? { hardDeadlineAt } : {}),
     exec,
     kill: () => {
       closing.abort();
@@ -1180,6 +1216,9 @@ export function createSmolmachinesAdapter(
     const api = client(fetcher, key);
     const name = namePrefix + crypto.randomUUID();
     const size = spec.size ?? SMOLMACHINES_DESCRIPTOR.sizeTable.default;
+    // The machine's hard TTL starts when the API accepts the create, so the
+    // pre-request clock bounds it from below.
+    const createStartedAt = Date.now();
     try {
       const machine = await api.json<Machine>("/v1/machines", {
         method: "POST",
@@ -1213,6 +1252,11 @@ export function createSmolmachinesAdapter(
       return {
         api,
         getUsage,
+        hardDeadlineAt: machineHardDeadlineAt(
+          machine,
+          spec.ttlSeconds,
+          createStartedAt,
+        ),
         handle: handleFor(
           id,
           api,
@@ -1274,7 +1318,7 @@ export function createSmolmachinesAdapter(
       return handle;
     },
     async createSessionSandbox(spec, creds) {
-      const { api, handle, getUsage } = await provision(
+      const { api, handle, getUsage, hardDeadlineAt } = await provision(
         {
           size: spec.size,
           image: spec.image,
@@ -1286,10 +1330,14 @@ export function createSmolmachinesAdapter(
         },
         creds,
       );
-      return sessionHandleFor(handle, api, getUsage);
+      return sessionHandleFor(handle, api, getUsage, hardDeadlineAt);
     },
     async connectSessionSandbox(id, creds) {
       // No request here: each operation checks the machine before touching it.
+      // The fixed hard TTL is learned at create and stored with the Session,
+      // so a reconnect reports no `hardDeadlineAt` instead of reading the
+      // machine. That read would also fail a deleted machine with a 404
+      // where a detached poll reports it as lost.
       const key = requireToken(creds);
       const api = client(fetcher, key);
       const getUsage = () => getUsageByRef(id, creds);

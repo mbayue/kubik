@@ -42,6 +42,7 @@ describe("Luxor registration", () => {
       kind: "real",
       capabilities: ["ports", "pause", "background"],
       imageKind: "provider-template",
+      preview: { auto: "public", signed: false, public: true },
       sizeTable: {
         default: {
           vcpu: 1,

@@ -1036,48 +1036,55 @@ describe("@kubik-dev/sdk standalone unified mode", () => {
     },
   );
 
-  it("clamps standalone Smol Sessions to the original machine lifetime", async () => {
-    const start = Date.now();
-    let machineDeadline = 0;
-    const renewTtl = vi.fn(async (_ttl: number) => ({
-      providerRenewed: false,
-    }));
-    const { adapters } = makeMockRegistry({
-      smolmachines: {
-        configured: true,
-        createSessionSandbox: async (spec) => {
-          machineDeadline = Date.now() + spec.maxTtlSeconds * 1000;
-          return { ...makeNoopSessionSandbox(), renewTtl };
+  it.each(["smolmachines", "modal"] as const)(
+    "clamps standalone %s Sessions to the handle's hardDeadlineAt",
+    async (providerId) => {
+      const start = Date.now();
+      let machineDeadline = 0;
+      const renewTtl = vi.fn(async (_ttl: number) => ({
+        providerRenewed: false,
+      }));
+      const { adapters } = makeMockRegistry({
+        [providerId]: {
+          configured: true,
+          createSessionSandbox: async (spec: SessionCreateSpec) => {
+            machineDeadline = Date.now() + spec.maxTtlSeconds * 1000;
+            return {
+              ...makeNoopSessionSandbox(),
+              hardDeadlineAt: machineDeadline,
+              renewTtl,
+            };
+          },
         },
-      },
-    });
-    const client = createKubikClient({ adapters });
-    vi.useFakeTimers();
-    vi.setSystemTime(start);
-    try {
-      const session = await client.sessions.create({
-        provider: "smolmachines",
-        ttlSeconds: 86_400,
       });
+      const client = createKubikClient({ adapters });
+      vi.useFakeTimers();
+      vi.setSystemTime(start);
       try {
-        vi.setSystemTime(machineDeadline - 5_000);
-        await expect(session.renewTtl(600)).resolves.toMatchObject({
-          ttlSeconds: 5,
-          ttlDeadlineAt: machineDeadline,
-          providerRenewed: false,
+        const session = await client.sessions.create({
+          provider: providerId,
+          ttlSeconds: 86_400,
         });
-        expect(renewTtl).toHaveBeenCalledWith(5, start);
-        vi.setSystemTime(machineDeadline);
-        await expect(session.renewTtl(600)).rejects.toMatchObject({
-          code: "conflict",
-        });
+        try {
+          vi.setSystemTime(machineDeadline - 5_000);
+          await expect(session.renewTtl(600)).resolves.toMatchObject({
+            ttlSeconds: 5,
+            ttlDeadlineAt: machineDeadline,
+            providerRenewed: false,
+          });
+          expect(renewTtl).toHaveBeenCalledWith(5, start);
+          vi.setSystemTime(machineDeadline);
+          await expect(session.renewTtl(600)).rejects.toMatchObject({
+            code: "conflict",
+          });
+        } finally {
+          await session.close();
+        }
       } finally {
-        await session.close();
+        vi.useRealTimers();
       }
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+    },
+  );
 
   it("returns 409 idempotency_conflict when require differs on Runs, Races and Sessions", async () => {
     const { adapters } = makeMockRegistry({

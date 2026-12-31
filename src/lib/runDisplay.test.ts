@@ -9,6 +9,8 @@ import {
   formatSessionCostLabel,
   formatSessionCostTitle,
   formatSessionTtlLabel,
+  getPreviewAccessHint,
+  getProviderPreviewAccess,
   getRaceProviderDisabledReason,
   isSignedOnlyPreviewProvider,
   MAX_RACE_PROVIDERS,
@@ -188,7 +190,7 @@ describe("getRaceProviderDisabledReason", () => {
 });
 
 describe("isSignedOnlyPreviewProvider", () => {
-  it("flags Modal and Smol Machines as signed-only preview Providers", () => {
+  it("flags catalog Providers that serve no public Preview URLs", () => {
     expect(isSignedOnlyPreviewProvider("modal")).toBe(true);
     expect(isSignedOnlyPreviewProvider("smolmachines")).toBe(true);
     for (const provider of [
@@ -204,5 +206,48 @@ describe("isSignedOnlyPreviewProvider", () => {
     ] as const) {
       expect(isSignedOnlyPreviewProvider(provider), provider).toBe(false);
     }
+  });
+});
+
+describe("getProviderPreviewAccess", () => {
+  it("reads each Provider's access matrix from the catalog", () => {
+    expect(getProviderPreviewAccess("daytona")).toEqual({
+      auto: "signed",
+      signed: true,
+      public: true,
+    });
+    expect(getProviderPreviewAccess("boxd")).toEqual({
+      auto: "public",
+      signed: false,
+      public: true,
+    });
+    expect(getProviderPreviewAccess("boat")).toBeNull();
+  });
+});
+
+describe("getPreviewAccessHint", () => {
+  it("explains the access a Provider cannot serve and what auto resolves to", () => {
+    expect(getPreviewAccessHint("modal", "auto")).toBe(
+      "Modal Preview URLs use signed access.",
+    );
+    expect(getPreviewAccessHint("smolmachines", "public")).toBe(
+      "Smol Machines Preview URLs use signed access.",
+    );
+    expect(getPreviewAccessHint("boxd", "auto")).toBe(
+      "Auto uses public access on Boxd.",
+    );
+    expect(getPreviewAccessHint("vercel", "signed")).toBe(
+      "Vercel Sandbox Preview URLs are public only.",
+    );
+    expect(getPreviewAccessHint("luxor", "signed")).toBe(
+      "Luxor Preview URLs are public only.",
+    );
+  });
+
+  it("stays quiet when the requested access needs no explanation", () => {
+    expect(getPreviewAccessHint("daytona", "signed")).toBeNull();
+    expect(getPreviewAccessHint("blaxel", "auto")).toBeNull();
+    expect(getPreviewAccessHint("instabox", "public")).toBeNull();
+    expect(getPreviewAccessHint("boat", "auto")).toBeNull();
   });
 });

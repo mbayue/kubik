@@ -196,13 +196,27 @@ export {
   type SizeTableEntry,
 };
 
+/** How a Provider serves Preview URLs, mirroring its `getPreviewUrl` behavior. */
+export interface ProviderPreviewAccess {
+  /** The access mode an `auto` request resolves to. */
+  readonly auto: "signed" | "public";
+  /** Whether the Provider can mint a signed (token-bearing) Preview URL. */
+  readonly signed: boolean;
+  /** Whether the Provider can serve a public (token-free) Preview URL. */
+  readonly public: boolean;
+}
+
 export interface ProviderDescriptor {
   id: ProviderId;
   name: string;
   kind: ProviderKind;
   capabilities: Capability[];
   imageKind: ImageKind;
-  supportsSessions?: false;
+  /**
+   * Preview URL access modes, derived from the adapter's `getPreviewUrl`;
+   * null when the Provider offers no Preview URLs (no `"ports"` capability).
+   */
+  preview: ProviderPreviewAccess | null;
   sizeTable: ProviderSizeTable;
   /** Derived from `sizeTable.default`; `hourlyUsd` mirrors its price. */
   pricing: {
@@ -348,6 +362,8 @@ export async function settleRunCostUsd(
 }
 
 export interface SessionSandboxHandle extends SandboxHandle {
+  /** Epoch ms when the Provider itself destroys the sandbox, when fixed at creation. */
+  readonly hardDeadlineAt?: number;
   exec(command: string, opts: SessionExecOptions): Promise<ExecResult>;
   startDetached(
     command: string,

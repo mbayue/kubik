@@ -2,7 +2,7 @@
 /// <reference types="node" />
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   assertRemoteByteCountWithinLimit,
   assertRemoteRegularFileProbeWithinLimit,
@@ -18,6 +18,7 @@ import {
   ADAPTER_METHOD_CAPABILITIES,
   PROVIDER_CATALOG,
   PROVIDER_METADATA_CAPABILITIES,
+  validatePreviewAccessContract,
   validateProviderAdapterContract,
 } from "./catalog.js";
 import {
@@ -528,6 +529,21 @@ async function buildArchilCase(): Promise<RealAdapterCase> {
   return { id: "archil", adapter, handle };
 }
 
+/** One case per real adapter that serves Preview URLs, on contract-safe mocks. */
+async function buildRealAdapterCases(): Promise<RealAdapterCase[]> {
+  return [
+    await buildDaytonaCase(),
+    await buildBlaxelCase(),
+    await buildInstaboxCase(),
+    await buildBoxdCase(),
+    await buildLuxorCase(),
+    await buildModalCase(),
+    await buildVercelCase(),
+    await buildSpritesCase(),
+    await buildArchilCase(),
+  ];
+}
+
 describe("capability partition", () => {
   it("splits CAPABILITIES into adapter-method and metadata classes with no overlap and no omission", () => {
     const methodSet = new Set<string>(ADAPTER_METHOD_CAPABILITIES);
@@ -575,31 +591,25 @@ describe("validateProviderAdapterContract with catalog adapters", () => {
   });
 
   it("accepts the Smol Machines adapter with Preview URLs and detached commands", async () => {
-    const adapter = createSmolmachinesAdapter(
-      async () => Response.json({ id: "machine-1", state: "started" }),
-      {},
+    const fetch = vi.fn(async () =>
+      Response.json({ id: "machine-1", state: "started" }),
     );
+    const adapter = createSmolmachinesAdapter(fetch, {});
     const handle = await connectHandle(adapter, "machine-1", {
       smolmachinesApiKey: "test-key",
     });
     expect(typeof handle.getPreviewUrl).toBe("function");
+    // A connect makes no request, so it cannot learn the machine's fixed TTL
+    // and reports no hard deadline.
+    expect(handle.hardDeadlineAt).toBeUndefined();
+    expect(fetch).not.toHaveBeenCalled();
     expect(() =>
       validateProviderAdapterContract(adapter, handle),
     ).not.toThrow();
   });
 
   it("accepts the nine real adapters with Preview URLs and their Session handles", async () => {
-    const cases: RealAdapterCase[] = [
-      await buildDaytonaCase(),
-      await buildBlaxelCase(),
-      await buildInstaboxCase(),
-      await buildBoxdCase(),
-      await buildLuxorCase(),
-      await buildModalCase(),
-      await buildVercelCase(),
-      await buildSpritesCase(),
-      await buildArchilCase(),
-    ];
+    const cases = await buildRealAdapterCases();
     expect(cases.map((c) => c.id).sort()).toEqual([
       "archil",
       "blaxel",
@@ -731,6 +741,19 @@ describe("validateProviderAdapterContract rejections", () => {
     ).toThrow(/capabilities \["background", "pause", "ports"\] != catalog/);
   });
 
+  it("throws when the descriptor preview matrix diverges from the catalog", () => {
+    const base = catalogDescriptor("daytona");
+    const descriptor: ProviderDescriptor = {
+      ...base,
+      preview: { auto: "public", signed: false, public: true },
+    };
+    expect(() =>
+      validateProviderAdapterContract(makeStubAdapter(descriptor)),
+    ).toThrow(
+      /preview \{ auto: "public", signed: false, public: true \} != catalog/,
+    );
+  });
+
   it("throws when an oci adapter does not implement createSessionSandbox", () => {
     const adapter = makeStubAdapter(catalogDescriptor("daytona"));
     expect(() => validateProviderAdapterContract(adapter)).toThrow(
@@ -756,20 +779,21 @@ describe("validateProviderAdapterContract rejections", () => {
     const handle = makeMockSessionHandle();
     delete handle.getPreviewUrl;
     expect(() => validateProviderAdapterContract(adapter, handle)).toThrow(
-      /getPreviewUrl/,
+      /declares the "ports" capability but the Session handle does not implement getPreviewUrl/,
     );
   });
 
   it("throws when the handle implements getPreviewUrl but ports is not declared", () => {
-    const base = catalogDescriptor("daytona");
-    const descriptor = {
-      ...base,
-      capabilities: base.capabilities.filter((c) => c !== "ports"),
-    };
-    const adapter = makeStubAdapter(descriptor, { sessionCreate: true });
+    // boat.dev matches its catalog entry and offers no ports, so the Session
+    // handle is the only side out of contract.
+    const adapter = makeStubAdapter(catalogDescriptor("boat"), {
+      sessionCreate: true,
+    });
     expect(() =>
       validateProviderAdapterContract(adapter, makeMockSessionHandle()),
-    ).toThrow(/"ports"/);
+    ).toThrow(
+      /does not declare the "ports" capability but the Session handle implements getPreviewUrl/,
+    );
   });
 
   it("throws when background is declared but the detached methods are missing", () => {
@@ -784,6 +808,110 @@ describe("validateProviderAdapterContract rejections", () => {
     expect(() => validateProviderAdapterContract(adapter, handle)).toThrow(
       /startDetached, pollDetached, killDetached/,
     );
+  });
+});
+
+describe("Preview access contract", () => {
+  // The catalog holds no violation, and validateProviderAdapterContract
+  // reports a descriptor that diverges from its entry before it checks the
+  // contract, so each refusal is checked against the contract check itself.
+  it("rejects ports without a Preview access matrix", () => {
+    const descriptor = { ...catalogDescriptor("daytona"), preview: null };
+    expect(() => validatePreviewAccessContract(descriptor)).toThrow(
+      /declares the "ports" capability but its preview is null/,
+    );
+  });
+
+  it("rejects a Preview access matrix without ports", () => {
+    const base = catalogDescriptor("daytona");
+    const descriptor = {
+      ...base,
+      capabilities: base.capabilities.filter((c) => c !== "ports"),
+    };
+    expect(() => validatePreviewAccessContract(descriptor)).toThrow(
+      /does not declare the "ports" capability but its preview is \{ auto: "signed", signed: true, public: true \}/,
+    );
+  });
+
+  it.each([
+    ["signed", { auto: "signed", signed: false, public: true }],
+    ["public", { auto: "public", signed: true, public: false }],
+  ] as const)(
+    'rejects "auto" resolving to %s access the Provider does not serve',
+    (_access, preview) => {
+      const descriptor = { ...catalogDescriptor("daytona"), preview };
+      expect(() => validatePreviewAccessContract(descriptor)).toThrow(
+        new RegExp(
+          `resolves "auto" to "${preview.auto}" access it declares the Provider cannot serve`,
+        ),
+      );
+    },
+  );
+
+  it("is enforced on a descriptor that matches its catalog entry", () => {
+    // A stub descriptor copies the catalog entry, so bending the shared entry
+    // puts the same violation on both sides and only the contract check can
+    // see it. The stub is otherwise conforming.
+    const entry = catalogDescriptor("daytona");
+    const original = entry.preview;
+    entry.preview = null;
+    try {
+      expect(() =>
+        validateProviderAdapterContract(
+          makeStubAdapter({ ...entry }, { sessionCreate: true }),
+          makeMockSessionHandle(),
+        ),
+      ).toThrow(/declares the "ports" capability but its preview is null/);
+    } finally {
+      entry.preview = original;
+    }
+  });
+
+  it("rejects, with preview_unsupported, each access the preview matrix marks unsupported", async () => {
+    const smolFetch = vi.fn(async () =>
+      Response.json({ id: "machine-1", state: "started" }),
+    );
+    const smol = createSmolmachinesAdapter(smolFetch, {});
+    const cases: RealAdapterCase[] = [
+      ...(await buildRealAdapterCases()),
+      {
+        id: "smolmachines",
+        adapter: smol,
+        handle: await connectHandle(smol, "machine-1", {
+          smolmachinesApiKey: "test-key",
+        }),
+      },
+    ];
+    const refused: string[] = [];
+    for (const { id, adapter, handle } of cases) {
+      const preview = adapter.descriptor.preview;
+      if (!preview) continue;
+      for (const access of ["signed", "public"] as const) {
+        if (preview[access]) continue;
+        await expect(
+          handle.getPreviewUrl!(3000, { access }),
+          `${id} ${access}`,
+        ).rejects.toMatchObject({
+          status: 422,
+          code: "preview_unsupported",
+          // Only the access refusal names the Preview URLs. A mock that lacks
+          // an SDK API reports that API instead, with the same code.
+          message: expect.stringContaining("preview URLs"),
+        });
+        refused.push(`${id} ${access}`);
+      }
+    }
+    expect(refused).toEqual([
+      "boxd signed",
+      "luxor signed",
+      "modal public",
+      "vercel signed",
+      "sprites signed",
+      "archil signed",
+      "smolmachines public",
+    ]);
+    // Smol Machines refuses before any request.
+    expect(smolFetch).not.toHaveBeenCalled();
   });
 });
 

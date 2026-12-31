@@ -125,6 +125,7 @@ export {
   type ProviderAdapterErrorCode,
   type ProviderCredentials,
   type ProviderDescriptor,
+  type ProviderPreviewAccess,
   type ProviderRegistry,
   type ProviderSizeTable,
   type ProviderUsageSummary,

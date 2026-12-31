@@ -514,14 +514,6 @@ export function resolveProviderImageKind(
   );
 }
 
-export function providerSupportsSessions({
-  providerId,
-}: {
-  providerId: ProviderId;
-}): boolean {
-  return PROVIDER_CATALOG_BY_ID.get(providerId)?.supportsSessions !== false;
-}
-
 export function isProviderImageSupported(
   provider: Pick<RoutingProviderSnapshot, "providerId" | "imageKind">,
   image?: string,
@@ -529,10 +521,7 @@ export function isProviderImageSupported(
   if (!image) {
     return true;
   }
-  return (
-    providerSupportsSessions(provider) &&
-    resolveProviderImageKind(provider) === "oci"
-  );
+  return resolveProviderImageKind(provider) === "oci";
 }
 
 export interface ImageUnsupportedCheck {
@@ -650,7 +639,6 @@ export function resolveProviderCapabilities(
     [];
   const resolved = [...base];
   if (
-    providerSupportsSessions(provider) &&
     resolveProviderImageKind(provider) === "oci" &&
     !resolved.includes("custom-image")
   ) {
@@ -1082,7 +1070,6 @@ export type PlanReason =
 
 export type PlanSkipReason =
   | "unconfigured"
-  | "sessions_unsupported"
   | "budget_exceeded"
   | "not_pinned"
   | "not_in_race"
@@ -1194,9 +1181,6 @@ function walkProvider(
   if (input.byokOnly && !byokSet.has(provider.providerId)) {
     return skipped("byok_required");
   }
-  if (input.kind === "session" && !providerSupportsSessions(provider)) {
-    return skipped("sessions_unsupported");
-  }
   if (!isProviderConfigured(provider, byokSet)) {
     return skipped("unconfigured");
   }
@@ -1260,9 +1244,7 @@ export function computePlan(rawInput: PlanInput): PlanResult {
   const budgetExhaustedForReal = Boolean(input.budgetExhaustedForReal);
   // The Providers a real submit would route over; the walk still lists every Provider.
   const pool = input.providers.filter(
-    (provider) =>
-      (input.kind !== "session" || providerSupportsSessions(provider)) &&
-      (!byokOnly || byokSet.has(provider.providerId)),
+    (provider) => !byokOnly || byokSet.has(provider.providerId),
   );
   const strategy: PlanResult["strategy"] = isRace
     ? "race"
@@ -1347,11 +1329,6 @@ export function computePlan(rawInput: PlanInput): PlanResult {
 
   function failFromSkip(entry: PlanWalkEntry): PlanResult {
     switch (entry.reason) {
-      case "sessions_unsupported":
-        return fail(
-          "no_provider",
-          `Provider "${entry.providerName}" does not support Sessions`,
-        );
       case "byok_required":
         return fail(
           "byok_required",

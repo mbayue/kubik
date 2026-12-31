@@ -87,6 +87,40 @@ describe("Provider catalog check", () => {
     }
   });
 
+  it("declares the Preview access matrix each adapter actually serves", () => {
+    const matrix = Object.fromEntries(
+      PROVIDER_CATALOG.map((provider) => [provider.id, provider.preview]),
+    );
+    expect(matrix).toEqual({
+      daytona: { auto: "signed", signed: true, public: true },
+      blaxel: { auto: "signed", signed: true, public: true },
+      instabox: { auto: "signed", signed: true, public: true },
+      boxd: { auto: "public", signed: false, public: true },
+      luxor: { auto: "public", signed: false, public: true },
+      modal: { auto: "signed", signed: true, public: false },
+      vercel: { auto: "public", signed: false, public: true },
+      sprites: { auto: "public", signed: false, public: true },
+      archil: { auto: "public", signed: false, public: true },
+      boat: null,
+      smolmachines: { auto: "signed", signed: true, public: false },
+      docker: null,
+    });
+    for (const provider of PROVIDER_CATALOG) {
+      expect(
+        provider.capabilities.includes("ports"),
+        `${provider.id} ports capability matches its preview matrix`,
+      ).toBe(provider.preview !== null);
+      if (provider.preview) {
+        expect(
+          provider.preview.auto === "signed"
+            ? provider.preview.signed
+            : provider.preview.public,
+          `${provider.id} auto access is one it serves`,
+        ).toBe(true);
+      }
+    }
+  });
+
   it("lists each Provider’s supported Sandbox Sizes", () => {
     const expectedSizes = {
       daytona: ["small", "medium", "large"],

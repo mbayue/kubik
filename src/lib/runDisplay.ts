@@ -1,6 +1,9 @@
 import { PROVIDER_BYOK_SPECS } from "@kubik-dev/sdk/byok";
 import type { Doc } from "../../convex/_generated/dataModel";
+import type { ProviderPreviewAccess } from "../../packages/sdk/src/providers/adapter";
+import { PROVIDER_CATALOG_BY_ID } from "../../packages/sdk/src/providers/catalog";
 import type { ByokProviderId } from "./byok";
+import { formatProviderName } from "./routingLabels";
 import { formatSeconds, formatUsd, NBSP } from "./numberFormat";
 
 export { formatSeconds, formatUsd };
@@ -276,9 +279,47 @@ function isByokProviderId(
   return REAL_BYOK_PROVIDERS.has(providerId);
 }
 
+/**
+ * The Provider's Preview URL access modes from the Provider catalog: what an
+ * `auto` request resolves to and whether each access is actually served.
+ * Null when the Provider serves no Preview URLs.
+ */
+export function getProviderPreviewAccess(
+  provider: ByokProviderId,
+): ProviderPreviewAccess | null {
+  return PROVIDER_CATALOG_BY_ID.get(provider)?.preview ?? null;
+}
+
 /** Providers whose Preview URLs are signed only (explicit public access is unsupported). */
 export function isSignedOnlyPreviewProvider(provider: ByokProviderId): boolean {
-  return provider === "modal" || provider === "smolmachines";
+  const preview = getProviderPreviewAccess(provider);
+  return preview !== null && !preview.public;
+}
+
+/**
+ * The access hint under the Preview URL form, from the Provider catalog: the
+ * access the Provider cannot serve, what `auto` resolves to, or null when the
+ * requested access needs no explanation.
+ */
+export function getPreviewAccessHint(
+  provider: ByokProviderId,
+  access: "auto" | "signed" | "public",
+): string | null {
+  const preview = getProviderPreviewAccess(provider);
+  if (preview === null) {
+    return null;
+  }
+  const name = formatProviderName(provider);
+  if (access === "signed" && !preview.signed) {
+    return `${name} Preview URLs are public only.`;
+  }
+  if (access === "auto" && preview.auto === "public") {
+    return `Auto uses public access on ${name}.`;
+  }
+  if (!preview.public) {
+    return `${name} Preview URLs use signed access.`;
+  }
+  return null;
 }
 
 /** Return whether the target provider should execute using session BYOK keys. */
