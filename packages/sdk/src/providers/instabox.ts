@@ -64,6 +64,15 @@ const DEFAULT_INSTABOX_API_URL = "https://api.instabox.sh";
 const MAX_EXEC_TIMEOUT_MS = 600_000;
 const CREATE_OP_TIMEOUT_MS = 90_000;
 const REQUEST_TIMEOUT_MS = 30_000;
+/**
+ * The total time one delete may spend waiting out a 409 refusal: the API
+ * keeps a machine with an active operation undeletable, and a boot runs
+ * for seconds, so the wait is long enough to cover one and short enough
+ * to stay inside the failed-create recovery's budget.
+ */
+const KILL_CONFLICT_WAIT_MS = 30_000;
+/** The backoff between delete retries when no operation can be learned. */
+const KILL_CONFLICT_BACKOFF_MS = 500;
 /** Longest JSON reply read from the API; an operation or lease reply is a few hundred bytes. */
 const MAX_REPLY_BYTES = 4 * 1024 * 1024;
 /** Added to a command's own timeout to get the request deadline, as the vendor SDK did. */
@@ -299,6 +308,15 @@ function extractErrorDetails(err: unknown): {
 function isNotFoundError(err: unknown): boolean {
   const details = extractErrorDetails(err);
   return details.status === 404 || details.code === "not_found";
+}
+
+/**
+ * True when the API refused a delete because the machine has an operation
+ * still running. Matched on the status alone: the message text belongs to
+ * the server and may change.
+ */
+function isConflictError(err: unknown): boolean {
+  return extractErrorDetails(err).status === 409;
 }
 
 export function classifyInstaboxError(err: unknown): ProviderAdapterError {
@@ -632,34 +650,118 @@ async function resolveInstaboxTemplateId(
 }
 
 /**
+ * The operation the machine record names as active, when the caller does
+ * not already know it. A machine that is gone surfaces as its own 404,
+ * which the caller treats as deleted; an operation record that cannot be
+ * read resolves no operation, so the caller retries on the backoff.
+ */
+async function readActiveInstaboxOperation(
+  ctx: InstaboxContext,
+  machineId: string,
+  signal?: AbortSignal,
+): Promise<InstaboxOperationLike | undefined> {
+  const machine = await getInstaboxMachine(ctx, machineId, signal);
+  const operationId = asMachineId(machine.operationId);
+  if (operationId === undefined) return undefined;
+  try {
+    return await getInstaboxOperation(ctx, operationId, signal);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * `DELETE /v1/machines/{id}` with the confirm header the API demands, then
  * the same operation wait the vendor SDK performed. A machine that is
  * already gone answers 404 and resolves `false`.
+ *
+ * The API refuses to delete a machine with an operation still running, so
+ * a 409 waits that operation out and deletes again, within one bounded
+ * total time: the operation the caller knows (`activeOp`, the create's
+ * own), else the one the machine record names, else a short backoff. An
+ * operation that ended failed may still leave the machine record, so the
+ * delete is retried then too. A refusal that outlives the bound is thrown
+ * as the API's own 409, never reported as deleted. The `signal` is the
+ * failed-create recovery's stop signal, never the aborted create's: it
+ * ends the waits and the in-flight requests at once.
  */
 async function killInstaboxMachine(
   ctx: InstaboxContext,
   machineId: string,
+  opts: { activeOp?: InstaboxOperationLike; signal?: AbortSignal } = {},
 ): Promise<boolean> {
-  let op: InstaboxOperationLike;
-  try {
-    op = await fetchInstaboxJson<InstaboxOperationLike>(
-      ctx,
-      machinePath(machineId),
-      {
-        method: "DELETE",
-        headers: {
-          "X-Confirm-Delete": machineId,
-          ...idempotencyHeader(),
+  const signal = opts.signal;
+  const deadline = Date.now() + KILL_CONFLICT_WAIT_MS;
+  let activeOp = opts.activeOp;
+  for (;;) {
+    let op: InstaboxOperationLike;
+    try {
+      op = await fetchInstaboxJson<InstaboxOperationLike>(
+        ctx,
+        machinePath(machineId),
+        {
+          method: "DELETE",
+          headers: {
+            "X-Confirm-Delete": machineId,
+            // A fresh Idempotency-Key on every attempt: the API stores
+            // its answer for a repeated key, so a retry that reused the
+            // key would replay the stored 409 instead of deleting.
+            ...idempotencyHeader(),
+          },
+          ...(signal === undefined ? {} : { signal }),
         },
-      },
-    );
-  } catch (error) {
-    if (isNotFoundError(error)) return false;
-    throw error;
+      );
+    } catch (error) {
+      if (isNotFoundError(error)) return false;
+      if (!isConflictError(error)) throw error;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        // The refusal outlived the bound: it travels as itself, so no
+        // caller can read a leaked machine as deleted.
+        throw error;
+      }
+      if (activeOp === undefined) {
+        try {
+          activeOp = await readActiveInstaboxOperation(ctx, machineId, signal);
+        } catch (learnError) {
+          if (isNotFoundError(learnError)) return false;
+          if (signal?.aborted) throw learnError;
+        }
+      }
+      if (activeOp !== undefined) {
+        try {
+          await waitForInstaboxOperation(ctx, activeOp, remaining, signal);
+        } catch (waitError) {
+          if (waitError instanceof InstaboxOperationFailedError) {
+            // The operation ended failed, but the machine record may
+            // still exist, so the delete is retried, not reported done.
+          } else if (signal?.aborted) {
+            throw waitError;
+          } else if (
+            extractErrorDetails(waitError).name === "InstaboxTimeoutError"
+          ) {
+            // The operation outlived the bound: the API's own refusal
+            // is the truthful thing to throw.
+            throw error;
+          }
+          // A poll that failed: the bound decides on the next round.
+        }
+        // The next round learns the machine's current operation instead
+        // of the one that may have settled already.
+        activeOp = undefined;
+      }
+      // Every round waits a little before its next delete, so a server
+      // that refuses without an operation to wait out cannot spin.
+      await sleep(
+        Math.max(0, Math.min(KILL_CONFLICT_BACKOFF_MS, deadline - Date.now())),
+        signal,
+      );
+      continue;
+    }
+    if (!op?.id) return true;
+    await waitForInstaboxOperation(ctx, op, CREATE_OP_TIMEOUT_MS, signal);
+    return true;
   }
-  if (!op?.id) return true;
-  await waitForInstaboxOperation(ctx, op, CREATE_OP_TIMEOUT_MS);
-  return true;
 }
 
 /**
@@ -1806,12 +1908,25 @@ async function createInstaboxSandbox(
   let lateMachineId: string | undefined;
   let lateDelete: Promise<void> | undefined;
 
-  const remove = (id: string): Promise<void> => {
+  /**
+   * Deletes a machine this create reported, handing the delete the create's
+   * own accepted operation to wait out a 409 refusal with, and the stop
+   * signal it is given, which is the recovery's, never the aborted
+   * create's.
+   */
+  const killNamed = (id: string, signal?: AbortSignal): Promise<void> => {
+    const knownCreate = acceptedOp !== undefined && namedMachineIds.has(id);
+    return killInstaboxMachine(ctx, id, {
+      ...(knownCreate ? { activeOp: acceptedOp } : {}),
+      ...(signal === undefined ? {} : { signal }),
+    }).then(() => undefined);
+  };
+  const remove = (id: string, signal?: AbortSignal): Promise<void> => {
     if (id === lateMachineId) {
-      lateDelete ??= killInstaboxMachine(ctx, id).then(() => undefined);
+      lateDelete ??= killNamed(id, signal);
       return lateDelete;
     }
-    return killInstaboxMachine(ctx, id).then(() => undefined);
+    return killNamed(id, signal);
   };
 
   /** Sends one create POST and records its own outcome, whatever it is. */
@@ -1945,12 +2060,27 @@ async function createInstaboxSandbox(
     const followUp: Promise<"settled" | "unconfirmed"> | undefined = lateCreate
       ? cleanup.then(async (report) => {
           if (report.status === "settled") return "settled";
+          // A delete the recovery's budget cut short must not read as
+          // final: one fresh attempt, free of its stop signal, runs before
+          // anything is called unconfirmed.
+          const retryDelete = async (
+            id: string,
+          ): Promise<"settled" | "unconfirmed"> => {
+            try {
+              await killNamed(id);
+              return "settled";
+            } catch {
+              return "unconfirmed";
+            }
+          };
           if (lateDelete) {
             try {
               await lateDelete;
               return "settled";
             } catch {
-              return "unconfirmed";
+              return lateMachineId !== undefined
+                ? await retryDelete(lateMachineId)
+                : "unconfirmed";
             }
           }
           // The recovery ran out of budget before the create reported its
@@ -1960,12 +2090,7 @@ async function createInstaboxSandbox(
             () => machineId ?? null,
           );
           if (id === null) return "unconfirmed";
-          try {
-            await remove(id);
-            return "settled";
-          } catch {
-            return "unconfirmed";
-          }
+          return await retryDelete(id);
         })
       : undefined;
     observeCleanupReport(cleanup, spec?.trackPendingCleanup, [ctx.apiKey], {
