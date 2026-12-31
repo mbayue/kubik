@@ -1,6 +1,15 @@
 // @vitest-environment node
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createTarGz } from "./archive.js";
+import { ProviderAdapterError } from "./adapter.js";
 import { createDaytonaAdapter, type DaytonaSandboxLike } from "./daytona.js";
+import {
+  assertDaytonaToolboxTarget,
+  createDaytonaRestClient,
+  daytonaPathSegment,
+  parseDaytonaMultipart,
+  type DaytonaFetch,
+} from "./daytonaRest.js";
 
 afterEach(() => vi.useRealTimers());
 
@@ -18,19 +27,22 @@ it.each(["abort", "deadline", "rejection"] as const)(
     }));
     let resolveCreate!: (sandbox: DaytonaSandboxLike) => void;
     const adapter = createDaytonaAdapter(
-      async () => ({
-        create: () =>
-          cause === "rejection"
-            ? Promise.reject(
-                Object.assign(new Error("unauthorized"), { statusCode: 401 }),
-              )
-            : new Promise<DaytonaSandboxLike>((resolve) => {
-                resolveCreate = resolve;
-              }),
-        list,
-        get: vi.fn(),
-      }),
+      undefined,
       {},
+      {
+        clientFactory: async () => ({
+          create: () =>
+            cause === "rejection"
+              ? Promise.reject(
+                  Object.assign(new Error("unauthorized"), { statusCode: 401 }),
+                )
+              : new Promise<DaytonaSandboxLike>((resolve) => {
+                  resolveCreate = resolve;
+                }),
+          list,
+          get: vi.fn(),
+        }),
+      },
     );
     const creation = adapter.create(
       {
@@ -72,3 +84,1006 @@ it.each(["abort", "deadline", "rejection"] as const)(
     }
   },
 );
+
+/**
+ * Fetch-mocked coverage of the pure REST transport: every request below is
+ * recorded and served by a fake `fetch`, so the exact Daytona wire protocol
+ * (control plane on `app.daytona.io/api`, toolbox under the proxy URL plus
+ * sandbox id) is asserted end to end.
+ */
+describe("Daytona pure REST transport (Ticket 05)", () => {
+  const API_KEY = "daytona-secret-test-key";
+  const PROXY = "https://toolbox-proxy.app.daytona.io";
+  const CONTROL = "https://app.daytona.io/api";
+  const TOOLBOX = `${PROXY}/sbx-123`;
+  const utf8 = new TextEncoder();
+
+  interface Recorded {
+    url: string;
+    method: string;
+    headers: Record<string, string>;
+    body?: string | Uint8Array | FormData;
+    redirect: string;
+  }
+
+  function world(handler: (rec: Recorded) => Response | Promise<Response>): {
+    fetch: DaytonaFetch;
+    requests: Recorded[];
+  } {
+    const requests: Recorded[] = [];
+    const fetch: DaytonaFetch = async (input, init) => {
+      const rec: Recorded = {
+        url: input,
+        method: init.method,
+        headers: { ...init.headers },
+        ...(init.body === undefined ? {} : { body: init.body }),
+        redirect: init.redirect,
+      };
+      requests.push(rec);
+      return await handler(rec);
+    };
+    return { fetch, requests };
+  }
+
+  function jsonReply(body: unknown, status = 200): Response {
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+  }
+
+  function bytesReply(bytes: Uint8Array, contentType: string): Response {
+    return new Response(new Uint8Array(bytes.slice()), {
+      status: 200,
+      headers: { "content-type": contentType },
+    });
+  }
+
+  function multipartFileBody(path: string, bytes: Uint8Array): Uint8Array {
+    const head = utf8.encode(
+      `--DTBOUNDARY\r\n` +
+        `Content-Disposition: form-data; name="file"; filename="${path}"\r\n` +
+        `Content-Type: application/octet-stream\r\n\r\n`,
+    );
+    const tail = utf8.encode(`\r\n--DTBOUNDARY--\r\n`);
+    const out = new Uint8Array(head.length + bytes.length + tail.length);
+    out.set(head);
+    out.set(bytes, head.length);
+    out.set(tail, head.length + bytes.length);
+    return out;
+  }
+
+  const sandboxDto = (overrides: Record<string, unknown> = {}) => ({
+    id: "sbx-123",
+    name: "kubik-sandbox",
+    state: "started",
+    labels: { "kubik-create": "nonce-1" },
+    cpu: 2,
+    memory: 4,
+    toolboxProxyUrl: PROXY,
+    ...overrides,
+  });
+
+  /** Standard control-plane dispatch for one ready sandbox. */
+  function controlRoutes(
+    rec: Recorded,
+    opts: { sandbox?: Record<string, unknown> } = {},
+  ): Response {
+    const sandbox = opts.sandbox ?? sandboxDto();
+    if (rec.url === `${CONTROL}/sandbox` && rec.method === "POST") {
+      return jsonReply({ id: sandbox.id, ...sandbox, name: sandbox.name });
+    }
+    if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+      return jsonReply({ ...sandbox, id: "sbx-123" });
+    }
+    if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "DELETE") {
+      return new Response(null, { status: 200 });
+    }
+    if (rec.url.startsWith(`${CONTROL}/sandbox?`)) {
+      return jsonReply({ items: [], nextCursor: null });
+    }
+    return jsonReply({}, 404);
+  }
+
+  const bodyOf = (rec: Recorded): Record<string, unknown> =>
+    typeof rec.body === "string" ? JSON.parse(rec.body) : {};
+
+  it("creates a snapshot sandbox over the pinned control plane with safety-net intervals", async () => {
+    const { fetch, requests } = world(controlRoutes);
+    const adapter = createDaytonaAdapter(fetch, {});
+    const handle = await adapter.create(
+      {
+        runId: "run-rest",
+        attemptNumber: 2,
+        timeoutSeconds: 120,
+        size: {
+          vcpu: 1,
+          memoryGb: 2,
+          hourlyUsd: 0.0829,
+          probedAt: "2026-12-21",
+        },
+      },
+      { daytonaApiKey: API_KEY },
+    );
+    expect(handle.nativeId).toBe("sbx-123");
+
+    const create = requests.find(
+      (rec) => rec.url === `${CONTROL}/sandbox` && rec.method === "POST",
+    );
+    expect(create).toBeDefined();
+    expect(create!.headers.Authorization).toBe(`Bearer ${API_KEY}`);
+    expect(create!.redirect).toBe("error");
+    const body = bodyOf(create!);
+    // Kubik's small (1 vCPU / 2 GiB) needs the medium snapshot, whose
+    // 1 GiB small cannot cover.
+    expect(body.snapshot).toBe("daytona-medium");
+    // The vendor SDK maps an ephemeral create to autoDeleteInterval 0.
+    expect(body.autoDeleteInterval).toBe(0);
+    expect(body.autoStopInterval).toBe(1);
+    expect(body.ttlMinutes).toBe(2);
+    expect(body.ephemeral).toBeUndefined();
+    expect(body.labels).toMatchObject({
+      "code-toolbox-language": "python",
+      "kubik-run": "run-rest",
+      "kubik-attempt": "2",
+    });
+    expect(
+      String((body.labels as Record<string, string>)["kubik-create"]),
+    ).toMatch(/^[0-9a-f-]{10,}$/);
+  });
+
+  it("creates a custom OCI image Session and waits until it is started", async () => {
+    vi.useFakeTimers();
+    let getSandboxCalls = 0;
+    const { fetch, requests } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox` && rec.method === "POST") {
+        // The image create is accepted but not ready yet.
+        return jsonReply({ ...sandboxDto(), state: "pending_build" });
+      }
+      if (rec.url === `${CONTROL}/toolbox-proxy-url/sbx-123`) {
+        return jsonReply({ url: PROXY });
+      }
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        getSandboxCalls += 1;
+        return jsonReply({
+          ...sandboxDto(),
+          state: getSandboxCalls < 2 ? "building_snapshot" : "started",
+        });
+      }
+      return jsonReply({}, 404);
+    });
+    const adapter = createDaytonaAdapter(fetch, {});
+    const size = {
+      vcpu: 2,
+      memoryGb: 4,
+      hourlyUsd: 0.1656,
+      probedAt: "2026-12-21",
+    };
+    const session = adapter.createSessionSandbox!(
+      {
+        sessionId: "sess-rest",
+        ttlSeconds: 3600,
+        maxTtlSeconds: 14400,
+        attemptNumber: 1,
+        size,
+        image: "ghcr.io/kubik/example:1.2.3",
+        createTimeoutMs: 300_000,
+      },
+      { daytonaApiKey: API_KEY },
+    );
+    const settled = await vi.advanceTimersByTimeAsync(2500).then(() => session);
+    expect(settled.nativeId).toBe("sbx-123");
+
+    const create = requests.find(
+      (rec) => rec.url === `${CONTROL}/sandbox` && rec.method === "POST",
+    )!;
+    const body = bodyOf(create);
+    expect(body.buildInfo).toEqual({
+      dockerfileContent: "FROM ghcr.io/kubik/example:1.2.3\n",
+    });
+    expect(body.cpu).toBe(2);
+    expect(body.memory).toBe(4);
+    expect(body.snapshot).toBeUndefined();
+    expect(body.autoStopInterval).toBe(0);
+    expect(getSandboxCalls).toBeGreaterThanOrEqual(2);
+  });
+
+  it("reconciles a failed create by listing the exact nonce label and deleting the orphan", async () => {
+    const deleted: string[] = [];
+    let createTag = "";
+    const { fetch, requests } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox` && rec.method === "POST") {
+        createTag = String(
+          (JSON.parse(rec.body as string) as { labels: Record<string, string> })
+            .labels["kubik-create"],
+        );
+        return jsonReply({ message: "capacity exhausted" }, 503);
+      }
+      if (rec.url.startsWith(`${CONTROL}/sandbox?`) && rec.method === "GET") {
+        return jsonReply({
+          items: [
+            {
+              id: "sbx-orphan",
+              state: "started",
+              labels: { "kubik-create": createTag },
+              cpu: 1,
+              memory: 1,
+              toolboxProxyUrl: PROXY,
+            },
+          ],
+          nextCursor: null,
+        });
+      }
+      if (
+        rec.url === `${CONTROL}/sandbox/sbx-orphan` &&
+        rec.method === "DELETE"
+      ) {
+        deleted.push("sbx-orphan");
+        return new Response(null, { status: 200 });
+      }
+      return jsonReply({}, 404);
+    });
+    const adapter = createDaytonaAdapter(fetch, {});
+    await expect(
+      adapter.create(
+        { runId: "run-fail", attemptNumber: 1, timeoutSeconds: 30 },
+        { daytonaApiKey: API_KEY },
+      ),
+    ).rejects.toMatchObject({ failureClass: "infra", status: 503 });
+
+    const create = requests.find(
+      (rec) => rec.url === `${CONTROL}/sandbox` && rec.method === "POST",
+    );
+    expect(create).toBeDefined();
+    const tag = String(
+      (bodyOf(create!).labels as Record<string, string> | undefined)?.[
+        "kubik-create"
+      ],
+    );
+    const listUrl = new URL(
+      requests.find((rec) => rec.url.startsWith(`${CONTROL}/sandbox?`))!.url,
+    );
+    expect(JSON.parse(listUrl.searchParams.get("labels")!)).toEqual({
+      "kubik-create": tag,
+    });
+    expect(deleted).toEqual(["sbx-orphan"]);
+  });
+
+  it("runs a Run exec through a session and kills the remote process group on timeout", async () => {
+    vi.useFakeTimers();
+    const { fetch, requests } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox` && rec.method === "POST") {
+        return jsonReply(sandboxDto());
+      }
+      if (rec.url === `${TOOLBOX}/process/session` && rec.method === "POST") {
+        return jsonReply({});
+      }
+      if (rec.url.endsWith("/exec") && rec.method === "POST") {
+        return jsonReply({ cmdId: "cmd-9" });
+      }
+      if (rec.url.endsWith("/command/cmd-9") && rec.method === "GET") {
+        return jsonReply({ id: "cmd-9", command: "x", exitCode: undefined });
+      }
+      if (rec.url.endsWith("/command/cmd-9/logs") && rec.method === "GET") {
+        return jsonReply({ output: "", stdout: "waiting", stderr: "" });
+      }
+      if (rec.url === `${TOOLBOX}/process/execute` && rec.method === "POST") {
+        return jsonReply({ exitCode: 0, result: "" });
+      }
+      if (rec.method === "DELETE" && rec.url.includes("/process/session/")) {
+        return new Response(null, { status: 200 });
+      }
+      return jsonReply({}, 404);
+    });
+    const adapter = createDaytonaAdapter(fetch, {});
+    const handle = await adapter.create(
+      { runId: "run-exec", attemptNumber: 1, timeoutSeconds: 60 },
+      { daytonaApiKey: API_KEY },
+    );
+    const onStdout = vi.fn();
+    const exec = handle.exec("sleep 1000", {
+      timeoutSeconds: 1,
+      onStdout,
+    });
+    const outcome = exec.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(1500);
+    const error = (await outcome) as ProviderAdapterError;
+    expect(error).toBeInstanceOf(ProviderAdapterError);
+    expect(error.failureClass).toBe("command");
+    expect(error.status).toBe(408);
+
+    // The exec ran inside a process group wrapper, so the timeout kill
+    // addresses the whole remote tree before the session is deleted.
+    const execPost = requests.find(
+      (rec) => rec.url.endsWith("/exec") && rec.method === "POST",
+    )!;
+    expect(String(bodyOf(execPost).command)).toContain("__kubik_pgid_file");
+    expect(bodyOf(execPost).runAsync).toBe(true);
+
+    const kill = requests.filter(
+      (rec) =>
+        rec.url === `${TOOLBOX}/process/execute` && rec.method === "POST",
+    );
+    expect(kill.length).toBeGreaterThanOrEqual(1);
+    expect(String(bodyOf(kill[0]).command)).toContain("kill -TERM -- -");
+    expect(
+      requests.some(
+        (rec) =>
+          rec.method === "DELETE" && rec.url.includes("/process/session/"),
+      ),
+    ).toBe(true);
+  });
+
+  it("streams separated stdout and stderr deltas for a Session foreground exec", async () => {
+    vi.useFakeTimers();
+    let poll = 0;
+    const { fetch, requests } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto());
+      }
+      if (rec.url === `${TOOLBOX}/process/session` && rec.method === "POST") {
+        return jsonReply({});
+      }
+      if (rec.url.endsWith("/exec") && rec.method === "POST") {
+        return jsonReply({ cmdId: "cmd-stream" });
+      }
+      if (rec.url.endsWith("/command/cmd-stream") && rec.method === "GET") {
+        poll += 1;
+        return jsonReply({
+          id: "cmd-stream",
+          command: "x",
+          exitCode: poll >= 3 ? 0 : undefined,
+        });
+      }
+      if (
+        rec.url.endsWith("/command/cmd-stream/logs") &&
+        rec.method === "GET"
+      ) {
+        return jsonReply(
+          poll >= 3
+            ? { output: "", stdout: "partial", stderr: "warn-1warn-2" }
+            : { output: "", stdout: "par", stderr: "warn-1" },
+        );
+      }
+      if (rec.method === "DELETE" && rec.url.includes("/process/session/")) {
+        return new Response(null, { status: 200 });
+      }
+      return jsonReply({}, 404);
+    });
+    const adapter = createDaytonaAdapter(fetch, {});
+    const handle = await adapter.connectSessionSandbox!("sbx-123", {
+      daytonaApiKey: API_KEY,
+    });
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const exec = handle.exec("long-running", {
+      timeoutSeconds: 10,
+      cwd: "/tmp",
+      onStdout: (chunk) => stdout.push(chunk),
+      onStderr: (chunk) => stderr.push(chunk),
+    });
+    const result = await vi.advanceTimersByTimeAsync(2500).then(() => exec);
+    expect(result.exitCode).toBe(0);
+    expect(stdout).toEqual(["par", "tial"]);
+    expect(stderr).toEqual(["warn-1", "warn-2"]);
+    expect(result.stdout).toBe("partial");
+    expect(result.stderr).toBe("warn-1warn-2");
+    expect(
+      requests.some((rec) => rec.url === `${TOOLBOX}/process/session`),
+    ).toBe(true);
+    expect(
+      requests.some(
+        (rec) =>
+          rec.method === "DELETE" && rec.url.includes("/process/session/"),
+      ),
+    ).toBe(true);
+  });
+
+  it("starts, polls and kills a detached Session Command over the toolbox", async () => {
+    const b64 = (text: string) =>
+      globalThis.btoa(text).replace(/\n$/, "").replace(/=+$/, "");
+    const detachedOutput = `OUT 11 ${b64("hello world")}\nERR 0 ${b64("")}`;
+    const sliceCalls: string[] = [];
+    const { fetch, requests } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto());
+      }
+      if (rec.url === `${TOOLBOX}/process/session` && rec.method === "POST") {
+        return jsonReply({});
+      }
+      if (rec.url.endsWith("/exec") && rec.method === "POST") {
+        return jsonReply({ cmdId: "cmd-detached" });
+      }
+      if (rec.url.endsWith("/command/cmd-detached") && rec.method === "GET") {
+        return jsonReply({
+          id: "cmd-detached",
+          command: "x",
+          exitCode: 0,
+        });
+      }
+      if (rec.url === `${TOOLBOX}/process/execute` && rec.method === "POST") {
+        sliceCalls.push(String(bodyOf(rec).command));
+        return jsonReply({ exitCode: 0, result: detachedOutput });
+      }
+      if (rec.method === "DELETE" && rec.url.includes("/process/session/")) {
+        return new Response(null, { status: 200 });
+      }
+      return jsonReply({}, 404);
+    });
+    const adapter = createDaytonaAdapter(fetch, {});
+    const handle = await adapter.connectSessionSandbox!("sbx-123", {
+      daytonaApiKey: API_KEY,
+    });
+    const started = await handle.startDetached("while true; do sleep 1; done", {
+      cwd: "/tmp",
+      cmdId: "job-7",
+    });
+    expect(started.remoteCommandRef).toContain("cmd-detached");
+    expect(started.remoteCommandRef).toContain("::log=");
+    const detachedExec = requests.find(
+      (rec) => rec.url.endsWith("/exec") && rec.method === "POST",
+    )!;
+    expect(String(bodyOf(detachedExec).command)).toContain("__kubik_pgid_file");
+    expect(bodyOf(detachedExec).runAsync).toBe(true);
+
+    const poll = await handle.pollDetached(started.remoteCommandRef, {
+      stdoutOffset: 0,
+      stderrOffset: 0,
+      maxBytes: 1024,
+    });
+    expect(poll.status).toBe("exited");
+    expect(poll.exitCode).toBe(0);
+    expect(poll.stdoutChunk).toBe("hello world");
+    // Fully drained polls delete the session and clean the log dir.
+    expect(sliceCalls.some((cmd) => cmd.startsWith("rm -rf"))).toBe(true);
+
+    const second = await handle.startDetached("sleep 5");
+    await handle.killDetached(second.remoteCommandRef);
+    const killExec = requests.filter(
+      (rec) =>
+        rec.url === `${TOOLBOX}/process/execute` &&
+        String(bodyOf(rec).command).includes("kill -KILL -- -"),
+    );
+    expect(killExec.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("writes and reads guest files over the toolbox multipart endpoints", async () => {
+    const uploaded: Array<{ path: string; bytes: Uint8Array }> = [];
+    const fileBytes = utf8.encode("file payload");
+    const { fetch, requests } = world(async (rec) => {
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto());
+      }
+      if (
+        rec.url.startsWith(`${TOOLBOX}/files/folder?`) &&
+        rec.method === "POST"
+      ) {
+        return jsonReply({});
+      }
+      if (rec.url === `${TOOLBOX}/files/bulk-upload` && rec.method === "POST") {
+        const form = rec.body as FormData;
+        uploaded.push({
+          path: form.get("files[0].path") as string,
+          bytes: new Uint8Array(
+            await (form.get("files[0].file") as File).arrayBuffer(),
+          ),
+        });
+        return jsonReply({});
+      }
+      if (
+        rec.url === `${TOOLBOX}/files/bulk-download` &&
+        rec.method === "POST"
+      ) {
+        return bytesReply(
+          multipartFileBody("/tmp/site/app.txt", fileBytes),
+          "multipart/form-data; boundary=DTBOUNDARY",
+        );
+      }
+      if (rec.url === `${TOOLBOX}/process/execute` && rec.method === "POST") {
+        const command = String(bodyOf(rec).command);
+        if (command.includes("wc -c")) {
+          return jsonReply({ exitCode: 0, result: `${fileBytes.length}\n` });
+        }
+        return jsonReply({ exitCode: 0, result: "" });
+      }
+      if (rec.method === "DELETE" && rec.url.includes("/process/session/")) {
+        return new Response(null, { status: 200 });
+      }
+      return jsonReply({}, 404);
+    });
+    const adapter = createDaytonaAdapter(fetch, {});
+    const handle = await adapter.connectSessionSandbox!("sbx-123", {
+      daytonaApiKey: API_KEY,
+    });
+
+    await handle.writeFile("/tmp/site/app.txt", fileBytes);
+    const upload = requests.find(
+      (rec) => rec.url === `${TOOLBOX}/files/bulk-upload`,
+    )!;
+    const form = upload.body as FormData;
+    expect(form.get("files[0].path")).toBe("/tmp/site/app.txt");
+    const part = form.get("files[0].file") as File;
+    expect(part.name).toBe("/tmp/site/app.txt");
+    expect(new Uint8Array(await part.arrayBuffer())).toEqual(fileBytes);
+    // The parent folder is created with 0755 before the upload.
+    const folder = requests.find((rec) =>
+      rec.url.startsWith(`${TOOLBOX}/files/folder`),
+    )!;
+    expect(new URL(folder.url).searchParams.get("path")).toBe("/tmp/site");
+    expect(new URL(folder.url).searchParams.get("mode")).toBe("0755");
+
+    const read = await handle.readFile("/tmp/site/app.txt", 4096);
+    expect(read).toEqual(fileBytes);
+    const download = requests.find(
+      (rec) => rec.url === `${TOOLBOX}/files/bulk-download`,
+    )!;
+    expect(bodyOf(download)).toEqual({ paths: ["/tmp/site/app.txt"] });
+  });
+
+  it("refuses a guest file over the size cap with 413 before downloading", async () => {
+    const { fetch, requests } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto());
+      }
+      if (rec.url === `${TOOLBOX}/process/execute` && rec.method === "POST") {
+        return jsonReply({ exitCode: 0, result: "999999999\n" });
+      }
+      return jsonReply({}, 404);
+    });
+    const adapter = createDaytonaAdapter(fetch, {});
+    const handle = await adapter.connectSessionSandbox!("sbx-123", {
+      daytonaApiKey: API_KEY,
+    });
+    await expect(handle.readFile("/tmp/big.bin", 1024)).rejects.toMatchObject({
+      failureClass: "setup",
+      status: 413,
+    });
+    expect(
+      requests.some((rec) => rec.url === `${TOOLBOX}/files/bulk-download`),
+    ).toBe(false);
+  });
+
+  it("relays a guest archive through exec and the multipart endpoints", async () => {
+    vi.useFakeTimers();
+    const archiveBytes = await createTarGz([
+      { path: "nested/a.txt", bytes: utf8.encode("archive body") },
+    ]);
+    const servedFiles = new Map<string, Uint8Array>();
+    const { fetch, requests } = world(async (rec) => {
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto());
+      }
+      if (
+        rec.url.startsWith(`${TOOLBOX}/files/folder?`) &&
+        rec.method === "POST"
+      ) {
+        return jsonReply({});
+      }
+      if (
+        rec.url.startsWith(`${TOOLBOX}/files/folder?`) &&
+        rec.method === "POST"
+      ) {
+        return jsonReply({});
+      }
+      if (rec.url === `${TOOLBOX}/files/bulk-upload` && rec.method === "POST") {
+        const form = rec.body as FormData;
+        const part = form.get("files[0].file") as File;
+        void part.arrayBuffer().then((buffer) => {
+          servedFiles.set(
+            form.get("files[0].path") as string,
+            new Uint8Array(buffer),
+          );
+        });
+        return jsonReply({});
+      }
+      if (
+        rec.url === `${TOOLBOX}/files/bulk-download` &&
+        rec.method === "POST"
+      ) {
+        const path = String((bodyOf(rec).paths as string[] | undefined)?.[0]);
+        return bytesReply(
+          multipartFileBody(path, servedFiles.get(path) ?? archiveBytes),
+          "multipart/form-data; boundary=DTBOUNDARY",
+        );
+      }
+      if (rec.url === `${TOOLBOX}/process/execute` && rec.method === "POST") {
+        const command = String(bodyOf(rec).command);
+        if (command.includes("tar -czf")) {
+          return jsonReply({
+            exitCode: 0,
+            result: `${archiveBytes.length}\n`,
+          });
+        }
+        return jsonReply({ exitCode: 0, result: "" });
+      }
+      return jsonReply({}, 404);
+    });
+    const adapter = createDaytonaAdapter(fetch, {});
+    const handle = await adapter.connectSessionSandbox!("sbx-123", {
+      daytonaApiKey: API_KEY,
+    });
+
+    await handle.uploadArchive("/tmp/site", archiveBytes);
+    const execCommands = requests
+      .filter(
+        (rec) =>
+          rec.url === `${TOOLBOX}/process/execute` && rec.method === "POST",
+      )
+      .map((rec) => String(bodyOf(rec).command));
+    expect(
+      execCommands.some((cmd) => cmd.includes("mkdir -p '/tmp/site'")),
+    ).toBe(true);
+    expect(execCommands.some((cmd) => cmd.startsWith("rm -f "))).toBe(true);
+
+    const downloaded = await handle.downloadArchive("/tmp/site", 1024 * 1024);
+    expect(downloaded.byteLength).toBeGreaterThan(0);
+    const pack = requests.filter((rec) =>
+      String(bodyOf(rec).command).includes("tar -czf"),
+    );
+    expect(pack.length).toBe(1);
+  });
+
+  it("serves signed and public Preview URLs and refuses a non-https link", async () => {
+    const { fetch, requests } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto());
+      }
+      if (rec.url.includes("/ports/3000/signed-preview-url")) {
+        return jsonReply({
+          sandboxId: "sbx-123",
+          port: 3000,
+          token: "signed-token",
+          url: "https://preview-3000.sbx.daytona.io",
+        });
+      }
+      if (rec.url.endsWith("/ports/3000/preview-url")) {
+        return jsonReply({
+          sandboxId: "sbx-123",
+          url: "https://preview-3000.sbx.daytona.io",
+          token: "public-token",
+        });
+      }
+      if (rec.url.endsWith("/public/true") && rec.method === "POST") {
+        return jsonReply({});
+      }
+      return jsonReply({}, 404);
+    });
+    const adapter = createDaytonaAdapter(fetch, {});
+    const handle = await adapter.connectSessionSandbox!("sbx-123", {
+      daytonaApiKey: API_KEY,
+    });
+
+    const signed = await handle.getPreviewUrl!(3000, {
+      access: "signed",
+      ttlSeconds: 600,
+    });
+    expect(signed.url).toBe("https://preview-3000.sbx.daytona.io");
+    expect(signed.access).toBe("signed");
+    const signedRequest = requests.find((rec) =>
+      rec.url.includes("/ports/3000/signed-preview-url"),
+    )!;
+    expect(
+      new URL(signedRequest.url).searchParams.get("expiresInSeconds"),
+    ).toBe("600");
+
+    const publicLink = await handle.getPreviewUrl!(3000, {
+      access: "public",
+    });
+    expect(publicLink.url).toBe("https://preview-3000.sbx.daytona.io");
+    expect(publicLink.access).toBe("public");
+    expect(
+      requests.some(
+        (rec) => rec.url.endsWith("/public/true") && rec.method === "POST",
+      ),
+    ).toBe(true);
+  });
+
+  it("refuses an http preview URL from the provider", async () => {
+    const { fetch } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto());
+      }
+      if (rec.url.endsWith("/ports/8080/signed-preview-url")) {
+        return jsonReply({
+          sandboxId: "sbx-123",
+          port: 8080,
+          token: "t",
+          url: "http://insecure.example",
+        });
+      }
+      return jsonReply({}, 404);
+    });
+    const adapter = createDaytonaAdapter(fetch, {});
+    const handle = await adapter.connectSessionSandbox!("sbx-123", {
+      daytonaApiKey: API_KEY,
+    });
+    await expect(
+      handle.getPreviewUrl!(8080, { access: "signed" }),
+    ).rejects.toMatchObject({
+      providerId: "daytona",
+    });
+  });
+
+  it("renews the TTL through last-activity and the ttl endpoint", async () => {
+    const { fetch, requests } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto());
+      }
+      if (rec.url === `${CONTROL}/sandbox/sbx-123/last-activity`) {
+        return jsonReply({});
+      }
+      if (rec.url === `${CONTROL}/sandbox/sbx-123/ttl/62`) {
+        return jsonReply({});
+      }
+      return jsonReply({}, 404);
+    });
+    const adapter = createDaytonaAdapter(fetch, {});
+    const handle = await adapter.connectSessionSandbox!("sbx-123", {
+      daytonaApiKey: API_KEY,
+    });
+    const renewed = await handle.renewTtl(3700);
+    expect(renewed).toMatchObject({
+      providerRenewed: true,
+      note: "Daytona TTL renewed to 62m",
+    });
+    expect(
+      requests.some(
+        (rec) => rec.url.endsWith("/last-activity") && rec.method === "POST",
+      ),
+    ).toBe(true);
+    expect(
+      requests.some(
+        (rec) => rec.url.endsWith("/ttl/62") && rec.method === "POST",
+      ),
+    ).toBe(true);
+  });
+
+  it("kills by reference idempotently on a 404", async () => {
+    const deleted: string[] = [];
+    const { fetch } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto());
+      }
+      if (rec.url === `${CONTROL}/sandbox/sbx-gone` && rec.method === "GET") {
+        return jsonReply({ message: "not found" }, 404);
+      }
+      if (rec.method === "DELETE") {
+        deleted.push(rec.url);
+        return new Response(null, { status: 200 });
+      }
+      return jsonReply({}, 404);
+    });
+    const adapter = createDaytonaAdapter(fetch, {});
+    await adapter.killByRef("sbx-123", { daytonaApiKey: API_KEY });
+    expect(deleted).toEqual([`${CONTROL}/sandbox/sbx-123`]);
+    // A sandbox that is already gone is a success, not an error.
+    await adapter.killByRef("sbx-gone", { daytonaApiKey: API_KEY });
+    expect(deleted).toEqual([`${CONTROL}/sandbox/sbx-123`]);
+  });
+
+  it("never sends the API key to a toolbox host outside Daytona's domain", async () => {
+    const { fetch, requests } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(
+          sandboxDto({ toolboxProxyUrl: "https://evil.example" }),
+        );
+      }
+      return jsonReply({}, 404);
+    });
+    const adapter = createDaytonaAdapter(fetch, {});
+    const handle = await adapter.connectSessionSandbox!("sbx-123", {
+      daytonaApiKey: API_KEY,
+    });
+    await expect(
+      handle.exec("true", { timeoutSeconds: 5 }),
+    ).rejects.toMatchObject({
+      failureClass: "setup",
+      status: 400,
+    });
+    expect(requests.every((rec) => rec.url.startsWith(CONTROL))).toBe(true);
+  });
+
+  it("scrubs the exact API key from non-2xx, network and mid-stream failures", async () => {
+    // Non-2xx body echoing the key.
+    const http = world(() =>
+      jsonReply({ message: `auth failed for ${API_KEY}` }, 500),
+    );
+    const httpAdapter = createDaytonaAdapter(http.fetch, {});
+    const httpError = (await httpAdapter
+      .killByRef("sbx-1", { daytonaApiKey: API_KEY })
+      .catch((error: unknown) => error)) as ProviderAdapterError;
+    expect(httpError).toBeInstanceOf(ProviderAdapterError);
+    expect(httpError.message).not.toContain(API_KEY);
+    expect(httpError.status).toBe(500);
+
+    // Connection failure whose error message carries the key.
+    const net = world(() => {
+      throw new Error(`socket closed while sending ${API_KEY}`);
+    });
+    const netAdapter = createDaytonaAdapter(net.fetch, {});
+    const netError = (await netAdapter
+      .killByRef("sbx-1", { daytonaApiKey: API_KEY })
+      .catch((error: unknown) => error)) as ProviderAdapterError;
+    expect(netError.message).not.toContain(API_KEY);
+
+    // Body stream that fails mid-read after the sandbox is connected.
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(utf8.encode("--DTBOUNDARY\r\n"));
+        controller.error(new Error(`stream broke with ${API_KEY}`));
+      },
+    });
+    const mid = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto());
+      }
+      if (rec.url === `${TOOLBOX}/process/execute` && rec.method === "POST") {
+        return jsonReply({ exitCode: 0, result: "128\n" });
+      }
+      if (rec.url === `${TOOLBOX}/files/bulk-download`) {
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            "content-type": "multipart/form-data; boundary=DTBOUNDARY",
+          },
+        });
+      }
+      return jsonReply({}, 404);
+    });
+    const midAdapter = createDaytonaAdapter(mid.fetch, {});
+    const midHandle = await midAdapter.connectSessionSandbox!("sbx-123", {
+      daytonaApiKey: API_KEY,
+    });
+    const midError = (await midHandle
+      .readFile("/tmp/x.bin", 4096)
+      .catch((error: unknown) => error)) as Error;
+    expect(midError).toBeInstanceOf(Error);
+    expect(midError.message).not.toContain(API_KEY);
+  });
+
+  it("keeps byokOnly isolation: zero fetch calls when only the shared env key exists", async () => {
+    const { fetch, requests } = world(() => jsonReply({}));
+    const adapter = createDaytonaAdapter(fetch, {
+      DAYTONA_API_KEY: "daytona-shared-env-key",
+    });
+    const creds = { byokOnly: true };
+
+    expect(adapter.configured(creds)).toBe(false);
+    const spec = {
+      runId: "run-byok",
+      attemptNumber: 1,
+      timeoutSeconds: 30,
+    };
+    await expect(adapter.create(spec, creds)).rejects.toMatchObject({
+      failureClass: "setup",
+      status: 401,
+    });
+    await expect(adapter.killByRef("sbx-1", creds)).rejects.toMatchObject({
+      status: 401,
+    });
+    await expect(
+      adapter.createSessionSandbox!(
+        {
+          sessionId: "sess-byok",
+          ttlSeconds: 3600,
+          maxTtlSeconds: 14400,
+          attemptNumber: 1,
+        },
+        creds,
+      ),
+    ).rejects.toMatchObject({ status: 401 });
+    await expect(
+      adapter.connectSessionSandbox!("sbx-1", creds),
+    ).rejects.toMatchObject({ status: 401 });
+    expect(requests).toHaveLength(0);
+
+    // A caller-supplied key still works in byokOnly mode.
+    expect(adapter.configured({ byokOnly: true, daytonaApiKey: API_KEY })).toBe(
+      true,
+    );
+  });
+
+  it("sends every request with redirect: error and only to Daytona origins", async () => {
+    const { fetch, requests } = world(controlRoutes);
+    const adapter = createDaytonaAdapter(fetch, {});
+    const handle = await adapter.create(
+      { runId: "run-wire", attemptNumber: 1, timeoutSeconds: 30 },
+      { daytonaApiKey: API_KEY },
+    );
+    await handle.kill();
+    for (const rec of requests) {
+      expect(rec.redirect).toBe("error");
+      expect(new URL(rec.url).protocol).toBe("https:");
+      const host = new URL(rec.url).hostname;
+      expect(host === "app.daytona.io" || host.endsWith(".daytona.io")).toBe(
+        true,
+      );
+    }
+  });
+
+  it("rejects toolbox proxy URLs that could redirect credentials", () => {
+    expect(assertDaytonaToolboxTarget("https://proxy.app.daytona.io")).toEqual({
+      origin: "https://proxy.app.daytona.io",
+      basePath: "",
+    });
+    expect(
+      assertDaytonaToolboxTarget(
+        "https://sbx-1.sandbox.eu.daytona.io/toolbox/",
+      ),
+    ).toEqual({
+      origin: "https://sbx-1.sandbox.eu.daytona.io",
+      basePath: "/toolbox",
+    });
+    const refused = [
+      "https://proxy.app.daytona.io.", // trailing dot
+      "https://proxy..daytona.io", // doubled dot
+      ".https://proxy.app.daytona.io", // unparseable
+      "http://proxy.app.daytona.io", // scheme
+      "https://user:pw@proxy.app.daytona.io", // userinfo
+      "https://proxy.app.daytona.io:8443", // non-default port
+      "https://proxy.app.daytona.io.evil.example", // cross-host suffix
+      "https://proxy.app.daytona.io.evil.com",
+      "https://1.2.3.4/", // IPv4 literal
+      "https://[2001:db8::1]/", // IPv6 literal
+      "https://1.2.3.4.daytona.io/", // all-digit labels
+      "not a url",
+    ];
+    for (const url of refused) {
+      expect(() => assertDaytonaToolboxTarget(url)).toThrow(
+        /toolbox|DNS|IP|https|credentials|port|domain/i,
+      );
+    }
+  });
+
+  it("builds sandbox and session ids as exactly one path segment", async () => {
+    expect(daytonaPathSegment("sbx-123", "sandboxId")).toBe("sbx-123");
+    expect(daytonaPathSegment("a b/c", "sessionId")).toBe("a%20b%2Fc");
+    expect(() => daytonaPathSegment(".", "sessionId")).toThrow(/must not be/i);
+    expect(() => daytonaPathSegment("..", "sessionId")).toThrow(/must not be/i);
+    expect(() => daytonaPathSegment("", "sessionId")).toThrow(/non-empty/i);
+    expect(() => daytonaPathSegment(" \t", "sessionId")).toThrow(/non-empty/i);
+
+    const { fetch, requests } = world(controlRoutes);
+    const client = createDaytonaRestClient(API_KEY, { fetcher: fetch });
+    await client.get("../escape").catch(() => {});
+    expect(requests[0].url).toBe(`${CONTROL}/sandbox/..%2Fescape`);
+  });
+
+  it("parses multipart replies with file and error parts", () => {
+    const fileBytes = utf8.encode("payload bytes");
+    const body = utf8.encode(
+      `--DTB\r\n` +
+        `Content-Disposition: form-data; name="file"; filename="/tmp/a.bin"\r\n` +
+        `Content-Type: application/octet-stream\r\n\r\n`,
+    );
+    const closing = utf8.encode(`\r\n--DTB--\r\n`);
+    const whole = new Uint8Array(
+      body.length + fileBytes.length + closing.length,
+    );
+    whole.set(body);
+    whole.set(fileBytes, body.length);
+    whole.set(closing, body.length + fileBytes.length);
+
+    const parts = parseDaytonaMultipart(
+      whole,
+      'multipart/form-data; boundary="DTB"',
+    );
+    expect(parts).toHaveLength(1);
+    expect(parts[0].name).toBe("file");
+    expect(parts[0].filename).toBe("/tmp/a.bin");
+    expect(parts[0].data).toEqual(fileBytes);
+    expect(parseDaytonaMultipart(whole, null)).toEqual([]);
+
+    const errorBody = utf8.encode(
+      `--DTB\r\n` +
+        `Content-Disposition: form-data; name="error"; filename="/tmp/gone.bin"\r\n\r\n` +
+        `{"message":"file not found","statusCode":404}\r\n--DTB--\r\n`,
+    );
+    const errorParts = parseDaytonaMultipart(
+      errorBody,
+      "multipart/form-data; boundary=DTB",
+    );
+    expect(errorParts).toHaveLength(1);
+    expect(errorParts[0].name).toBe("error");
+  });
+});

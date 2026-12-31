@@ -1,10 +1,13 @@
+"use node";
+
 import {
   classifyDaytonaError,
-  createDaytonaAdapter as createBaseDaytonaAdapter,
+  createDaytonaAdapter as createStandaloneDaytonaAdapter,
   DAYTONA_DESCRIPTOR,
   type DaytonaAdapterOptions,
   type DaytonaClientFactory,
   type DaytonaClientLike,
+  type DaytonaFetch,
   type DaytonaFsLike,
   type DaytonaProcessLike,
   type DaytonaSandboxLike,
@@ -15,32 +18,19 @@ import type { SandboxProviderAdapter } from "./adapter";
 export {
   classifyDaytonaError,
   DAYTONA_DESCRIPTOR,
+  type DaytonaAdapterOptions,
   type DaytonaClientFactory,
   type DaytonaClientLike,
+  type DaytonaFetch,
   type DaytonaFsLike,
   type DaytonaProcessLike,
   type DaytonaSandboxLike,
 };
 
-async function convexDaytonaClientFactory(
-  apiKey: string,
-  opts?: { isByok?: boolean },
-): Promise<DaytonaClientLike> {
-  // Keep static package literal so Convex esbuild bundles @daytonaio/sdk.
-  const { Daytona } = await import("@daytonaio/sdk");
-  if (opts?.isByok) {
-    return new Daytona({
-      apiKey,
-      apiUrl: "https://app.daytona.io/api",
-      otelEnabled: false,
-    });
-  }
-  return new Daytona({ apiKey });
-}
-
+/** Daytona talks pure REST, so there is no Provider SDK to bundle. */
 export function createDaytonaAdapter(
-  clientFactory: DaytonaClientFactory = convexDaytonaClientFactory,
+  fetcher?: DaytonaFetch,
   opts?: DaytonaAdapterOptions,
 ): SandboxProviderAdapter {
-  return createBaseDaytonaAdapter(clientFactory, env, opts);
+  return createStandaloneDaytonaAdapter(fetcher, env, opts);
 }

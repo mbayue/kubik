@@ -32,7 +32,7 @@ export function getProvidersDocPage(): DocPage {
             rows: [
               [
                 "daytona",
-                "@daytonaio/sdk",
+                "REST (app.daytona.io + toolbox proxy)",
                 "small to large",
                 "$0.0666/hr (allocated)",
                 "ports, pause, background",

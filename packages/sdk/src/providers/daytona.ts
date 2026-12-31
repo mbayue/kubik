@@ -40,17 +40,20 @@ import {
   wrapWithProcessGroup,
 } from "./guestExec.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
+import { getDefaultProcessEnv, type ProviderEnv } from "./env.js";
 import {
-  getDefaultProcessEnv,
-  importOptionalPackage,
-  type ProviderEnv,
-} from "./env.js";
+  createDaytonaRestClient,
+  type DaytonaFetch,
+  type DaytonaSessionLogsFollow,
+} from "./daytonaRest.js";
 import {
   observeCleanupReport,
   reconcileFailedCreate,
   type LateCreate,
 } from "./failedCreateReconciliation.js";
 import { decodeUtf8BoundarySafe } from "./utf8.js";
+
+export type { DaytonaFetch, DaytonaSessionLogsFollow };
 
 export const DAYTONA_DESCRIPTOR: ProviderDescriptor = PROVIDER_CATALOG.find(
   (p) => p.id === "daytona",
@@ -83,6 +86,7 @@ export interface DaytonaProcessLike {
     commandId: string,
     onStdout?: (chunk: string) => void,
     onStderr?: (chunk: string) => void,
+    follow?: DaytonaSessionLogsFollow,
   ): Promise<void | {
     output?: string;
     stdout?: string;
@@ -108,6 +112,9 @@ export interface DaytonaFsLike {
 export interface DaytonaSandboxLike {
   id: string;
   labels?: Record<string, string>;
+  /** Allocation the API reported for the sandbox, in vCPU and GiB. */
+  cpu?: number;
+  memory?: number;
   process: DaytonaProcessLike;
   fs: DaytonaFsLike;
   setTtl?(ttlMinutes: number): Promise<void>;
@@ -124,6 +131,7 @@ export interface DaytonaSandboxLike {
 export interface DaytonaClientLike {
   create(
     params?: {
+      name?: string;
       labels?: Record<string, string>;
       snapshot?: string;
       image?: string;
@@ -143,7 +151,7 @@ export interface DaytonaClientLike {
 
 export type DaytonaClientFactory = (
   apiKey: string,
-  opts?: { isByok?: boolean },
+  opts?: { fetcher?: DaytonaFetch },
 ) => Promise<DaytonaClientLike>;
 
 const DAYTONA_SIZE_SNAPSHOTS = [
@@ -170,18 +178,6 @@ function resolveDaytonaSizeSnapshot(
   }
   return snapshot.name;
 }
-
-interface DaytonaModuleLike {
-  Daytona: new (opts: {
-    apiKey: string;
-    apiUrl?: string;
-    otelEnabled?: boolean;
-  }) => DaytonaClientLike;
-}
-
-type NodeBufferLike = {
-  from(input: Uint8Array): Uint8Array;
-};
 
 function extractHttpStatus(err: unknown): number | undefined {
   if (!err || typeof err !== "object") return undefined;
@@ -253,34 +249,28 @@ export function classifyDaytonaError(err: unknown): ProviderAdapterError {
 function resolveDaytonaCredentials(
   creds: ProviderCredentials | undefined,
   env: ProviderEnv,
-): { apiKey: string; isByok: boolean } | undefined {
+): { apiKey: string } | undefined {
   const fromCreds = creds?.daytonaApiKey?.trim();
   if (fromCreds) {
-    const envKey = env.DAYTONA_API_KEY?.trim();
-    return { apiKey: fromCreds, isByok: fromCreds !== envKey };
+    return { apiKey: fromCreds };
   }
+  // A byok-only caller never falls back to the shared env key, so no request
+  // is ever sent with a key its caller did not supply.
   if (creds?.byokOnly) return undefined;
   const fromEnv = env.DAYTONA_API_KEY?.trim();
-  return fromEnv ? { apiKey: fromEnv, isByok: false } : undefined;
+  return fromEnv ? { apiKey: fromEnv } : undefined;
 }
 
+/**
+ * The default client is the pure REST transport: no optional peer, the
+ * control plane pinned to `https://app.daytona.io/api`, and the API key
+ * attached only to that origin and to a validated toolbox proxy URL.
+ */
 async function defaultDaytonaClientFactory(
   apiKey: string,
-  opts?: { isByok?: boolean },
+  opts?: { fetcher?: DaytonaFetch },
 ): Promise<DaytonaClientLike> {
-  const { Daytona } = await importOptionalPackage<DaytonaModuleLike>(
-    "@daytonaio/sdk",
-    "daytona",
-    "Daytona",
-  );
-  if (opts?.isByok) {
-    return new Daytona({
-      apiKey,
-      apiUrl: "https://app.daytona.io/api",
-      otelEnabled: false,
-    });
-  }
-  return new Daytona({ apiKey });
+  return createDaytonaRestClient(apiKey, { fetcher: opts?.fetcher });
 }
 
 const daytonaTextEncoder = new TextEncoder();
@@ -297,14 +287,6 @@ function toRawBytes(data: Uint8Array | ArrayBuffer | string): Uint8Array {
   if (typeof data === "string") return daytonaTextEncoder.encode(data);
   if (data instanceof ArrayBuffer) return new Uint8Array(data);
   return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-}
-
-function toUploadPayload(bytes: Uint8Array): Uint8Array {
-  const nodeBuffer = (globalThis as { Buffer?: NodeBufferLike }).Buffer;
-  if (nodeBuffer) {
-    return nodeBuffer.from(bytes);
-  }
-  return bytes;
 }
 
 function wrapCommandWithCwd(command: string, cwd?: string): string {
@@ -667,7 +649,7 @@ function buildDaytonaSessionHandle(
           await sandbox.fs.createFolder(parentDir, "0755").catch(() => {});
         }
         if (typeof sandbox.fs.uploadFile === "function") {
-          await sandbox.fs.uploadFile(toUploadPayload(bytes), safePath);
+          await sandbox.fs.uploadFile(bytes, safePath);
           return;
         }
         throw new ProviderAdapterError(
@@ -727,8 +709,7 @@ function buildDaytonaSessionHandle(
         providerId: "daytona",
         dir,
         tarGzBytes,
-        writeBytes: (path, bytes) =>
-          sandbox.fs.uploadFile!(toUploadPayload(bytes), path),
+        writeBytes: (path, bytes) => sandbox.fs.uploadFile!(bytes, path),
         exec: execForeground,
         timeoutSeconds: 60,
       });
@@ -1034,6 +1015,12 @@ async function execViaSession(
         stderr += chunk;
         opts.onStderr?.(chunk);
       },
+      {
+        // The follow loop stops on its own just after the exec deadline, so a
+        // timeout or abort never leaves a poll running in the background.
+        followTimeoutMs: Math.max(1, opts.timeoutSeconds) * 1000 + 5_000,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      },
     );
 
     const timeoutMs = Math.max(1, opts.timeoutSeconds) * 1000;
@@ -1137,13 +1124,24 @@ async function execViaCommandFallback(
 export interface DaytonaAdapterOptions {
   /** Injectable delay hook for orphan-cleanup retries, so tests avoid real timers. */
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * Injectable client seam for tests and alternative transports. The default
+   * builds the pure REST client, which is why Daytona needs no optional peer.
+   */
+  clientFactory?: DaytonaClientFactory;
 }
 
 export function createDaytonaAdapter(
-  clientFactory: DaytonaClientFactory = defaultDaytonaClientFactory,
+  fetcher?: DaytonaFetch,
   env: ProviderEnv = getDefaultProcessEnv(),
   opts: DaytonaAdapterOptions = {},
 ): SandboxProviderAdapter {
+  const clientFactory: DaytonaClientFactory =
+    opts.clientFactory ??
+    ((apiKey: string, factoryOpts?: { fetcher?: DaytonaFetch }) =>
+      defaultDaytonaClientFactory(apiKey, {
+        fetcher: factoryOpts?.fetcher ?? fetcher,
+      }));
   return {
     descriptor: DAYTONA_DESCRIPTOR,
 
@@ -1166,7 +1164,7 @@ export function createDaytonaAdapter(
       }
 
       const client = await clientFactory(resolved.apiKey, {
-        isByok: resolved.isByok,
+        fetcher,
       });
       const createTag = globalThis.crypto.randomUUID();
       const snapshot = resolveDaytonaSizeSnapshot(spec.size);
@@ -1242,7 +1240,7 @@ export function createDaytonaAdapter(
       }
 
       const client = await clientFactory(resolved.apiKey, {
-        isByok: resolved.isByok,
+        fetcher,
       });
       try {
         const sandbox = await client.get(sandboxRef);
@@ -1271,7 +1269,7 @@ export function createDaytonaAdapter(
       }
 
       const client = await clientFactory(resolved.apiKey, {
-        isByok: resolved.isByok,
+        fetcher,
       });
       const createTag = globalThis.crypto.randomUUID();
       // `snapshot` and `image` are mutually exclusive in the Daytona SDK, so an
@@ -1354,7 +1352,7 @@ export function createDaytonaAdapter(
       }
 
       const client = await clientFactory(resolved.apiKey, {
-        isByok: resolved.isByok,
+        fetcher,
       });
       try {
         const sandbox = await client.get(sandboxRef);

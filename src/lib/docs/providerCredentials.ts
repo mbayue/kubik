@@ -5,7 +5,7 @@ import type { DocBlock } from "./types";
 const rest = "No package. The adapter uses fetch on Node 20+, Bun or Convex.";
 
 const standaloneNotes = {
-  daytona: "@daytonaio/sdk",
+  daytona: rest,
   blaxel: "@blaxel/core",
   instabox: "@insforge/instabox-sdk",
   boxd: "@boxd-sh/sdk",

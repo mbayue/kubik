@@ -81,7 +81,9 @@ describe("Daytona adapter (Ticket 05)", () => {
       list: listMock,
     };
 
-    const adapter = createDaytonaAdapter(async () => mockClient);
+    const adapter = createDaytonaAdapter(undefined, {
+      clientFactory: async () => mockClient,
+    });
 
     let thrown: unknown;
     try {
@@ -139,11 +141,13 @@ describe("Daytona adapter (Ticket 05)", () => {
       delete: async () => {},
     };
     const createMock = vi.fn(async (_params?: unknown) => sandbox);
-    const adapter = createDaytonaAdapter(async () => ({
-      create: createMock,
-      get: vi.fn(),
-      list: async function* () {},
-    }));
+    const adapter = createDaytonaAdapter(undefined, {
+      clientFactory: async () => ({
+        create: createMock,
+        get: vi.fn(),
+        list: async function* () {},
+      }),
+    });
     const creds = { daytonaApiKey: "dt_test" };
 
     for (const { entry: size, snapshot } of sizes) {
@@ -191,11 +195,13 @@ describe("Daytona adapter (Ticket 05)", () => {
 
   it("refuses a size no snapshot covers as infra without creating a sandbox", async () => {
     const createMock = vi.fn();
-    const adapter = createDaytonaAdapter(async () => ({
-      create: createMock,
-      get: vi.fn(),
-      list: async function* () {},
-    }));
+    const adapter = createDaytonaAdapter(undefined, {
+      clientFactory: async () => ({
+        create: createMock,
+        get: vi.fn(),
+        list: async function* () {},
+      }),
+    });
     const size = {
       vcpu: 8,
       memoryGb: 16,
@@ -237,7 +243,9 @@ describe("Daytona adapter (Ticket 05)", () => {
       get: vi.fn(),
       list: async function* () {},
     };
-    const adapter = createDaytonaAdapter(async () => client);
+    const adapter = createDaytonaAdapter(undefined, {
+      clientFactory: async () => client,
+    });
     const size = {
       vcpu: 2,
       memoryGb: 4,
@@ -282,7 +290,9 @@ describe("Daytona adapter (Ticket 05)", () => {
       get: vi.fn(),
       list: async function* () {},
     };
-    const adapter = createDaytonaAdapter(async () => client);
+    const adapter = createDaytonaAdapter(undefined, {
+      clientFactory: async () => client,
+    });
     await expect(
       adapter.create(
         {
@@ -321,11 +331,13 @@ describe("Daytona adapter (Ticket 05)", () => {
       delete: sandboxDeleteMock,
     };
 
-    const adapter = createDaytonaAdapter(async () => ({
-      create: async () => fakeSandbox,
-      get: async () => fakeSandbox,
-      list: async function* () {},
-    }));
+    const adapter = createDaytonaAdapter(undefined, {
+      clientFactory: async () => ({
+        create: async () => fakeSandbox,
+        get: async () => fakeSandbox,
+        list: async function* () {},
+      }),
+    });
 
     const handle = await adapter.create(
       { runId: "run_1", attemptNumber: 1, timeoutSeconds: 30 },
@@ -372,11 +384,13 @@ describe("Daytona adapter (Ticket 05)", () => {
       delete: vi.fn(async () => {}),
     };
 
-    const adapter = createDaytonaAdapter(async () => ({
-      create: async () => fakeSandbox,
-      get: async () => fakeSandbox,
-      list: async function* () {},
-    }));
+    const adapter = createDaytonaAdapter(undefined, {
+      clientFactory: async () => ({
+        create: async () => fakeSandbox,
+        get: async () => fakeSandbox,
+        list: async function* () {},
+      }),
+    });
 
     const handle = await adapter.create(
       { runId: "run_2", attemptNumber: 1, timeoutSeconds: 30 },
@@ -422,18 +436,20 @@ describe("Daytona adapter (Ticket 05)", () => {
 
   it("treats killByRef 404 as idempotent success and rethrows transient 503 as infra", async () => {
     let mode: "404" | "503" = "404";
-    const adapter = createDaytonaAdapter(async () => ({
-      create: vi.fn(),
-      list: async function* () {},
-      get: async () => {
-        if (mode === "404") {
-          throw Object.assign(new Error("Not found"), { statusCode: 404 });
-        }
-        throw Object.assign(new Error("Upstream unavailable"), {
-          statusCode: 503,
-        });
-      },
-    }));
+    const adapter = createDaytonaAdapter(undefined, {
+      clientFactory: async () => ({
+        create: vi.fn(),
+        list: async function* () {},
+        get: async () => {
+          if (mode === "404") {
+            throw Object.assign(new Error("Not found"), { statusCode: 404 });
+          }
+          throw Object.assign(new Error("Upstream unavailable"), {
+            statusCode: 503,
+          });
+        },
+      }),
+    });
 
     await expect(
       adapter.killByRef("missing-ref", { daytonaApiKey: "dt_test" }),
@@ -520,11 +536,13 @@ describe("Daytona adapter (Ticket 05)", () => {
     const createMock = vi.fn(async () => fakeSandbox);
     const getMock = vi.fn(async () => fakeSandbox);
 
-    const adapter = createDaytonaAdapter(async () => ({
-      create: createMock,
-      get: getMock,
-      list: async function* () {},
-    }));
+    const adapter = createDaytonaAdapter(undefined, {
+      clientFactory: async () => ({
+        create: createMock,
+        get: getMock,
+        list: async function* () {},
+      }),
+    });
 
     const sessionHandle = await adapter.createSessionSandbox!(
       {
@@ -632,11 +650,13 @@ describe("Daytona Custom Image Sessions", () => {
     const createMock = vi.fn(
       async (_params?: unknown, _options?: { timeout?: number }) => sandbox,
     );
-    const adapter = createDaytonaAdapter(async () => ({
-      create: createMock,
-      get: vi.fn(),
-      list: async function* () {},
-    }));
+    const adapter = createDaytonaAdapter(undefined, {
+      clientFactory: async () => ({
+        create: createMock,
+        get: vi.fn(),
+        list: async function* () {},
+      }),
+    });
 
     await adapter.createSessionSandbox!(
       {
@@ -668,11 +688,13 @@ describe("Daytona Custom Image Sessions", () => {
     const createMock = vi.fn(
       async (_params?: unknown, _options?: { timeout?: number }) => sandbox,
     );
-    const adapter = createDaytonaAdapter(async () => ({
-      create: createMock,
-      get: vi.fn(),
-      list: async function* () {},
-    }));
+    const adapter = createDaytonaAdapter(undefined, {
+      clientFactory: async () => ({
+        create: createMock,
+        get: vi.fn(),
+        list: async function* () {},
+      }),
+    });
 
     await adapter.createSessionSandbox!(spec, creds);
 
@@ -687,11 +709,13 @@ describe("Daytona Custom Image Sessions", () => {
     const createMock = vi.fn(
       async (_params?: unknown, _options?: { timeout?: number }) => sandbox,
     );
-    const adapter = createDaytonaAdapter(async () => ({
-      create: createMock,
-      get: vi.fn(),
-      list: async function* () {},
-    }));
+    const adapter = createDaytonaAdapter(undefined, {
+      clientFactory: async () => ({
+        create: createMock,
+        get: vi.fn(),
+        list: async function* () {},
+      }),
+    });
 
     await adapter.createSessionSandbox!(
       { ...spec, createTimeoutMs: 120_500 },
@@ -704,11 +728,13 @@ describe("Daytona Custom Image Sessions", () => {
     const createMock = vi.fn(
       async (_params?: unknown, _options?: { timeout?: number }) => sandbox,
     );
-    const adapter = createDaytonaAdapter(async () => ({
-      create: createMock,
-      get: vi.fn(),
-      list: async function* () {},
-    }));
+    const adapter = createDaytonaAdapter(undefined, {
+      clientFactory: async () => ({
+        create: createMock,
+        get: vi.fn(),
+        list: async function* () {},
+      }),
+    });
 
     await adapter.createSessionSandbox!({ ...spec, image: undefined }, creds);
 
@@ -725,13 +751,15 @@ describe("Daytona Custom Image Sessions", () => {
       probedAt: "2026-12-21",
     };
     const failing = (message: string, statusCode: number) =>
-      createDaytonaAdapter(async () => ({
-        create: vi.fn(async () => {
-          throw Object.assign(new Error(message), { statusCode });
+      createDaytonaAdapter(undefined, {
+        clientFactory: async () => ({
+          create: vi.fn(async () => {
+            throw Object.assign(new Error(message), { statusCode });
+          }),
+          get: vi.fn(),
+          list: async function* () {},
         }),
-        get: vi.fn(),
-        list: async function* () {},
-      }));
+      });
 
     await expect(
       failing("Failed to pull image: manifest unknown (memory)", 400)
@@ -767,11 +795,13 @@ describe("Daytona preview URLs", () => {
       getPreviewLink,
       ...overrides,
     };
-    const adapter = createDaytonaAdapter(async () => ({
-      create: vi.fn(async () => sandbox),
-      get: vi.fn(async () => sandbox),
-      list: async function* () {},
-    }));
+    const adapter = createDaytonaAdapter(undefined, {
+      clientFactory: async () => ({
+        create: vi.fn(async () => sandbox),
+        get: vi.fn(async () => sandbox),
+        list: async function* () {},
+      }),
+    });
     const handle = await adapter.connectSessionSandbox!("dt-preview-1", {
       daytonaApiKey: "dt_test",
     });
@@ -933,11 +963,13 @@ describe("Daytona process-group kill and orphan recovery (Ticket 02)", () => {
         delete: vi.fn(async () => {}),
       };
 
-      const adapter = createDaytonaAdapter(async () => ({
-        create: async () => fakeSandbox,
-        get: async () => fakeSandbox,
-        list: async function* () {},
-      }));
+      const adapter = createDaytonaAdapter(undefined, {
+        clientFactory: async () => ({
+          create: async () => fakeSandbox,
+          get: async () => fakeSandbox,
+          list: async function* () {},
+        }),
+      });
 
       const handle = await adapter.create(
         { runId: "run_timeout", attemptNumber: 1, timeoutSeconds: 30 },
@@ -1016,11 +1048,13 @@ describe("Daytona process-group kill and orphan recovery (Ticket 02)", () => {
       delete: vi.fn(async () => {}),
     };
 
-    const adapter = createDaytonaAdapter(async () => ({
-      create: async () => fakeSandbox,
-      get: async () => fakeSandbox,
-      list: async function* () {},
-    }));
+    const adapter = createDaytonaAdapter(undefined, {
+      clientFactory: async () => ({
+        create: async () => fakeSandbox,
+        get: async () => fakeSandbox,
+        list: async function* () {},
+      }),
+    });
 
     const handle = await adapter.create(
       { runId: "run_reject", attemptNumber: 1, timeoutSeconds: 30 },
@@ -1076,14 +1110,14 @@ describe("Daytona process-group kill and orphan recovery (Ticket 02)", () => {
       return iter();
     });
 
-    const adapter = createDaytonaAdapter(
-      async () => ({
+    const adapter = createDaytonaAdapter(undefined, {
+      clientFactory: async () => ({
         create: createMock,
         get: vi.fn(),
         list: listMock,
       }),
-      { sleep: sleepMock },
-    );
+      sleep: sleepMock,
+    });
 
     let thrown: unknown;
     try {
@@ -1137,11 +1171,13 @@ describe("Daytona process-group kill and orphan recovery (Ticket 02)", () => {
       delete: vi.fn(async () => {}),
     };
 
-    const adapter = createDaytonaAdapter(async () => ({
-      create: async () => fakeSandbox,
-      get: async () => fakeSandbox,
-      list: async function* () {},
-    }));
+    const adapter = createDaytonaAdapter(undefined, {
+      clientFactory: async () => ({
+        create: async () => fakeSandbox,
+        get: async () => fakeSandbox,
+        list: async function* () {},
+      }),
+    });
 
     const handle = await adapter.createSessionSandbox!(
       {
@@ -1201,14 +1237,14 @@ describe("Daytona process-group kill and orphan recovery (Ticket 02)", () => {
       return iter();
     });
 
-    const adapter = createDaytonaAdapter(
-      async () => ({
+    const adapter = createDaytonaAdapter(undefined, {
+      clientFactory: async () => ({
         create: createMock,
         get: vi.fn(),
         list: listMock,
       }),
-      { sleep: sleepMock },
-    );
+      sleep: sleepMock,
+    });
 
     let thrown: unknown;
     try {
@@ -1239,8 +1275,8 @@ describe("Daytona process-group kill and orphan recovery (Ticket 02)", () => {
       return iter();
     });
 
-    const adapter = createDaytonaAdapter(
-      async () => ({
+    const adapter = createDaytonaAdapter(undefined, {
+      clientFactory: async () => ({
         create: vi.fn(async () => {
           throw Object.assign(new Error("Invalid API key"), {
             statusCode: 401,
@@ -1249,8 +1285,8 @@ describe("Daytona process-group kill and orphan recovery (Ticket 02)", () => {
         get: vi.fn(),
         list: listMock,
       }),
-      { sleep: sleepMock },
-    );
+      sleep: sleepMock,
+    });
 
     let thrown: unknown;
     try {
@@ -1313,11 +1349,13 @@ describe("Daytona process-group kill and orphan recovery (Ticket 02)", () => {
           return iter();
         });
 
-        const adapter = createDaytonaAdapter(async () => ({
-          create: createMock,
-          get: vi.fn(),
-          list: listMock,
-        }));
+        const adapter = createDaytonaAdapter(undefined, {
+          clientFactory: async () => ({
+            create: createMock,
+            get: vi.fn(),
+            list: listMock,
+          }),
+        });
 
         let settled = false;
         const pending =
@@ -1442,14 +1480,14 @@ describe("Daytona process-group kill and orphan recovery (Ticket 02)", () => {
       return iter();
     });
 
-    const adapter = createDaytonaAdapter(
-      async () => ({
+    const adapter = createDaytonaAdapter(undefined, {
+      clientFactory: async () => ({
         create: createMock,
         get: vi.fn(),
         list: listMock,
       }),
-      { sleep: sleepMock },
-    );
+      sleep: sleepMock,
+    });
 
     await expect(
       adapter.create(
@@ -1479,5 +1517,48 @@ describe("Daytona process-group kill and orphan recovery (Ticket 02)", () => {
     expect(shiftMatches).toHaveLength(2);
     expect(wrapped).toContain("/tmp/.kubik-pgid-test");
     expect(wrapped).toContain('echo "[$#:$1:$2]"');
+  });
+  it("makes zero fetch calls for a byokOnly caller when only the shared env key exists", async () => {
+    mutableEnv.DAYTONA_API_KEY = "dt_shared_key";
+    const fetcher = vi.fn(
+      async (): Promise<Response> =>
+        new Response("{}", {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    const adapter = createDaytonaAdapter(fetcher);
+    const creds = { byokOnly: true };
+
+    expect(adapter.configured(creds)).toBe(false);
+    await expect(
+      adapter.create(
+        { runId: "run_byok_rest", attemptNumber: 1, timeoutSeconds: 30 },
+        creds,
+      ),
+    ).rejects.toMatchObject({ failureClass: "setup", status: 401 });
+    await expect(adapter.killByRef("sbx-1", creds)).rejects.toMatchObject({
+      status: 401,
+    });
+    await expect(
+      adapter.createSessionSandbox!(
+        {
+          sessionId: "sess_byok_rest",
+          ttlSeconds: 3600,
+          maxTtlSeconds: 14400,
+          attemptNumber: 1,
+        },
+        creds,
+      ),
+    ).rejects.toMatchObject({ status: 401 });
+    await expect(
+      adapter.connectSessionSandbox!("sbx-1", creds),
+    ).rejects.toMatchObject({ status: 401 });
+    expect(fetcher).not.toHaveBeenCalled();
+
+    // A caller-supplied key still drives the pure REST transport.
+    expect(
+      adapter.configured({ byokOnly: true, daytonaApiKey: "dt_user_key" }),
+    ).toBe(true);
   });
 });
