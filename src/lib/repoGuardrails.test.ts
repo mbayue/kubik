@@ -5,9 +5,9 @@ import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { isInEmDashScope } from "../../scripts/em-dash-scope";
 import {
-  findOverlongUnreleasedBullets,
-  MAX_UNRELEASED_BULLET_CHARS,
-} from "../../scripts/changelog-bullets";
+  findOverlongUnreleasedBlocks,
+  MAX_UNRELEASED_BLOCK_CHARS,
+} from "../../scripts/changelog-blocks";
 import {
   DEFAULT_MAX_RETRIES,
   DEFAULT_POLL_INTERVAL_MS,
@@ -520,16 +520,16 @@ describe("repoGuardrails", () => {
     }
   });
 
-  it("keeps unreleased changelog bullets at most 400 characters", () => {
+  it("keeps unreleased changelog text blocks at most 400 characters", () => {
     for (const pkg of ["sdk", "mcp", "cli"]) {
       const relPath = `packages/${pkg}/CHANGELOG.md`;
-      const overlong = findOverlongUnreleasedBullets(readRepoFile(relPath));
+      const overlong = findOverlongUnreleasedBlocks(readRepoFile(relPath));
       if (overlong === null) {
         throw new Error(`${relPath} has no "## Unreleased" heading`);
       }
       expect(
         overlong,
-        `${relPath} has unreleased bullets over ${MAX_UNRELEASED_BULLET_CHARS} characters (line, length): ${JSON.stringify(overlong)}`,
+        `${relPath} has unreleased blocks over ${MAX_UNRELEASED_BLOCK_CHARS} characters (line, length): ${JSON.stringify(overlong)}`,
       ).toEqual([]);
     }
   });
