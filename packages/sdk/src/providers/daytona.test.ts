@@ -156,13 +156,7 @@ it("reports a delete that fails after the budget through the final report", asyn
     delete: remove,
   });
   await vi.advanceTimersByTimeAsync(0);
-  const final = (await tracked[0].meta!.finalReport!) as {
-    status: string;
-    reason?: string;
-    found: number;
-    deleted: number;
-    failures: Array<{ phase: string; target?: string }>;
-  };
+  const final = await tracked[0].meta!.finalReport!;
   expect(final).toMatchObject({
     status: "incomplete",
     reason: "failed",

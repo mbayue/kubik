@@ -1329,13 +1329,7 @@ describe("Blaxel control plane", () => {
     // The create lands late; its delete fails with a 503.
     release();
     await vi.advanceTimersByTimeAsync(0);
-    const final = (await tracked[0].meta!.finalReport!) as {
-      status: string;
-      reason?: string;
-      found: number;
-      deleted: number;
-      failures: Array<{ phase: string; target?: string }>;
-    };
+    const final = await tracked[0].meta!.finalReport!;
     expect(final).toMatchObject({
       status: "incomplete",
       reason: "failed",
