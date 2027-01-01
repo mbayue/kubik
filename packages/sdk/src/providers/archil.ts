@@ -1617,6 +1617,11 @@ function buildArchilSessionHandle(
         holdReleased = true;
         return releasePreviewHold(validPort);
       };
+      // True once this call's own exposure landed, whatever it did after.
+      let landed = false;
+      // True once the after-abort branch already closed or recorded this
+      // call's landing, so the catch does not decide for it a second time.
+      let landingHandledByAbort = false;
       try {
         // The SDK call carries no signal, so the caller's abort races it
         // here; a port that lands after the abort is unexposed at once, but
@@ -1646,9 +1651,11 @@ function buildArchilSessionHandle(
             abandonedExposures.add(validPort);
           }
         });
+        landed = true;
         if (opts?.signal?.aborted) {
           // A cancelled call must not leave a public port behind, unless a
           // sibling on this handle still holds it.
+          landingHandledByAbort = true;
           if (releaseHold()) {
             await unexposeAbandonedPort(validPort);
           } else {
@@ -1658,15 +1665,17 @@ function buildArchilSessionHandle(
           }
           throwIfPreviewAborted(opts.signal);
         }
-        // A success keeps its hold for the handle's lifetime and makes the
-        // port wanted again: an earlier landing nobody wanted stops counting.
-        abandonedExposures.delete(validPort);
         // Archil returns a bare hostname; every exposed port is served over TLS.
         const rawUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(hostname)
           ? hostname
           : `https://${hostname}`;
+        const url = assertHttpsPreviewUrl("archil", rawUrl);
+        // Only a URL this call accepted makes the landing wanted: the record
+        // of an earlier landing nobody wanted stops counting now, and this
+        // call keeps its hold for the handle's lifetime.
+        abandonedExposures.delete(validPort);
         return {
-          url: assertHttpsPreviewUrl("archil", rawUrl),
+          url,
           access: "public",
           port: validPort,
           expiresAt: null,
@@ -1674,7 +1683,17 @@ function buildArchilSessionHandle(
       } catch (error) {
         // A call that gave up or never confirmed a port holds none; a late
         // landing above decides the unexpose from the remaining holders.
-        if (releaseHold() && abandonedExposures.has(validPort)) {
+        const wasLastHolder = releaseHold();
+        if (!landingHandledByAbort && landed) {
+          // This call's own landing produced no URL it accepted, so the port
+          // is public and unwanted: the last holder closes it, and a port
+          // other calls still hold is recorded for its last holder to close.
+          if (wasLastHolder) {
+            void unexposeAbandonedPort(validPort);
+          } else {
+            abandonedExposures.add(validPort);
+          }
+        } else if (wasLastHolder && abandonedExposures.has(validPort)) {
           void unexposeAbandonedPort(validPort);
         }
         throw classifyArchilError(error, { context: "runtime" });

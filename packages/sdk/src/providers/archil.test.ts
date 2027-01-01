@@ -1876,6 +1876,99 @@ describe("Archil preview URLs", () => {
     expect(fake.exposePort).toHaveBeenCalledTimes(1);
   });
 
+  it("unexposes a landing whose URL failed validation", async () => {
+    const fake = makeFakeSandbox();
+    const handle = await connectHandle(fake.sandbox);
+    fake.exposePort.mockImplementation(async () => "http://insecure.example");
+    await expect(handle.getPreviewUrl!(3000)).rejects.toMatchObject({
+      failureClass: "infra",
+      status: 502,
+    });
+    expect(
+      fake.unexposePort,
+      "a landing whose URL failed validation stayed public",
+    ).toHaveBeenCalledWith(3000);
+  });
+
+  it("unexposes an abandoned landing a sibling's invalid URL leaves behind", async () => {
+    const fake = makeFakeSandbox();
+    const handle = await connectHandle(fake.sandbox);
+    let releaseA!: () => void;
+    const exposeA = new Promise<string>((resolve) => {
+      releaseA = () => resolve(fake.state.hostname);
+    });
+    let releaseB!: () => void;
+    const gateB = new Promise<void>((resolve) => {
+      releaseB = resolve;
+    });
+    const exposes = [
+      // The aborted call's exposure lands late.
+      () => exposeA,
+      // The sibling's own exposure lands with a URL that fails validation.
+      () => gateB.then(() => "http://insecure.example"),
+    ] as Array<() => Promise<string>>;
+    fake.exposePort.mockImplementation(() => exposes.shift()!());
+
+    const controller = new AbortController();
+    const aborted = handle.getPreviewUrl!(3000, {
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    const sibling = handle.getPreviewUrl!(3000).catch(
+      (error: unknown) => error,
+    );
+    controller.abort();
+    await expect(aborted).resolves.toMatchObject({ name: "AbortError" });
+    // The aborted call's landing is recorded while the sibling still waits.
+    releaseA();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(fake.unexposePort).not.toHaveBeenCalled();
+    // The sibling's own landing then fails validation as the last holder,
+    // so the port it leaves behind must be closed, not left public.
+    releaseB();
+    await expect(sibling).resolves.toMatchObject({
+      failureClass: "infra",
+      status: 502,
+    });
+    expect(
+      fake.unexposePort,
+      "the abandoned landing stayed public behind a failed validation",
+    ).toHaveBeenCalledWith(3000);
+  });
+
+  it("keeps an abandoned landing public for a sibling whose URL is valid", async () => {
+    const fake = makeFakeSandbox();
+    const handle = await connectHandle(fake.sandbox);
+    let releaseA!: () => void;
+    const exposeA = new Promise<string>((resolve) => {
+      releaseA = () => resolve(fake.state.hostname);
+    });
+    const exposes = [
+      // The aborted call's exposure lands late.
+      () => exposeA,
+      // The sibling's exposure lands with a valid URL.
+      () => Promise.resolve(fake.state.hostname),
+      // A later call fails while the sibling still holds the port.
+      () => Promise.reject(new Error("archil expose failed")),
+    ] as Array<() => Promise<string>>;
+    fake.exposePort.mockImplementation(() => exposes.shift()!());
+
+    const controller = new AbortController();
+    const aborted = handle.getPreviewUrl!(3000, {
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    const sibling = handle.getPreviewUrl!(3000).catch(
+      (error: unknown) => error,
+    );
+    controller.abort();
+    await expect(aborted).resolves.toMatchObject({ name: "AbortError" });
+    releaseA();
+    await expect(sibling).resolves.toMatchObject({ access: "public" });
+    // A later failure behind the live sibling must not close the port.
+    const later = handle.getPreviewUrl!(3000).catch((error: unknown) => error);
+    await expect(later).resolves.toMatchObject({ failureClass: "infra" });
+    expect(fake.unexposePort).not.toHaveBeenCalled();
+  });
+
   it("keeps a scheme the SDK already includes and rejects one that is not HTTPS", async () => {
     const https = makeFakeSandbox(undefined, {
       hostname: "https://3000-sandboxroute.prod-aws-us-east-1-green.archil.app",
