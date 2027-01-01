@@ -644,20 +644,45 @@ export function remoteTrackingRefs(cwd: string, remoteName: string): string[] {
     .filter((ref) => ref.startsWith(prefix));
 }
 
+/** True when git can read the object a pushed sha names. */
+function objectExists(cwd: string, sha: string): boolean {
+  try {
+    execFileSync("git", ["cat-file", "-e", sha], {
+      cwd,
+      stdio: ["ignore", "ignore", "ignore"],
+      maxBuffer: GIT_MAX_BUFFER,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The rev-list selection whose commits one ref update pushes. A deleted
- * remote ref pushes no content (null); a new remote branch has no remote tip
- * to exclude, so it selects the local tip minus the destination remote's
- * tracking refs; an update selects `remote..local`.
+ * remote ref pushes no content (null); a new remote branch, and a force push
+ * whose remote tip this checkout never fetched, select the local tip minus
+ * the destination remote's tracking refs; an update selects `remote..local`.
+ * A local tip git cannot read throws, because an unscannable push must not
+ * pass as scanned.
  */
 export function pushRangeArgs(
+  cwd: string,
   ref: PushedRef,
   remoteRefs: readonly string[] = [],
 ): readonly string[] | null {
   if (NULL_SHA.test(ref.localSha)) return null;
-  if (NULL_SHA.test(ref.remoteSha)) {
-    return [ref.localSha, ...remoteRefs.map((refName) => `^${refName}`)];
+  if (!objectExists(cwd, ref.localSha)) {
+    throw new Error(
+      `git could not read the pushed tip ${ref.localSha}; the scan fails closed instead of skipping it.`,
+    );
   }
+  const withoutRemoteTip = (): readonly string[] => [
+    ref.localSha,
+    ...remoteRefs.map((refName) => `^${refName}`),
+  ];
+  if (NULL_SHA.test(ref.remoteSha)) return withoutRemoteTip();
+  if (!objectExists(cwd, ref.remoteSha)) return withoutRemoteTip();
   return [`${ref.remoteSha}..${ref.localSha}`];
 }
 
@@ -788,7 +813,7 @@ export function runPrePushScan(
   try {
     const remoteRefs = remoteTrackingRefs(cwd, remoteName);
     const ranges = parsePushedRefs(input).flatMap((ref) => {
-      const args = pushRangeArgs(ref, remoteRefs);
+      const args = pushRangeArgs(cwd, ref, remoteRefs);
       return args ? [args] : [];
     });
     if (ranges.length === 0) {

@@ -412,7 +412,7 @@ describe("pre-push range scan", () => {
     remoteName = "",
   ): (readonly string[])[] =>
     parsePushedRefs(input).flatMap((ref) => {
-      const args = pushRangeArgs(ref, remoteTrackingRefs(cwd, remoteName));
+      const args = pushRangeArgs(cwd, ref, remoteTrackingRefs(cwd, remoteName));
       return args ? [args] : [];
     });
 
@@ -546,7 +546,7 @@ describe("pre-push range scan", () => {
       addCommit(temp, "base.ts", "const base = 1;\n", "base");
       const sha = shaOf(temp, "HEAD");
       expect(
-        pushRangeArgs({
+        pushRangeArgs(temp, {
           localRef: "refs/heads/gone",
           localSha: ZERO_SHA,
           remoteRef: "refs/heads/gone",
@@ -566,14 +566,62 @@ describe("pre-push range scan", () => {
     }
   });
 
+  it("passes a force push whose remote tip this checkout never fetched", () => {
+    const temp = makeRepo();
+    try {
+      addCommit(temp, "base.ts", "const base = 1;\n", "base");
+      addCommit(temp, "next.ts", "const next = 2;\n", "next");
+      const head = shaOf(temp, "HEAD");
+      const neverFetched = "e".repeat(40);
+      // The remote tip names an object the checkout does not have, which is
+      // what a force push onto an unseen history looks like locally.
+      expect(rangesFor(temp, pushLine(head, neverFetched))).toEqual([[head]]);
+      silence();
+      expect(runPrePushScan(temp, pushLine(head, neverFetched))).toBe(0);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("scans a force push's commits when the remote tip is missing locally", () => {
+    const temp = makeRepo();
+    try {
+      addCommit(temp, "base.ts", "const base = 1;\n", "base");
+      git(temp, [
+        "update-ref",
+        "refs/remotes/origin/main",
+        shaOf(temp, "HEAD"),
+      ]);
+      addCommit(temp, "leaked.ts", `const key = "${daytonaKey()}";\n`, "leak");
+      const head = shaOf(temp, "HEAD");
+      const neverFetched = "e".repeat(40);
+      const ranges = rangesFor(temp, pushLine(head, neverFetched), "origin");
+      expect(ranges).toEqual([[head, "^refs/remotes/origin/main"]]);
+      const findings = scanFilesForSecrets(
+        collectPushRangeScanFiles(temp, ranges),
+      );
+      expect(findings).toEqual([
+        expect.objectContaining({ file: "leaked.ts", line: 1 }),
+      ]);
+      silence();
+      expect(runPrePushScan(temp, pushLine(head, neverFetched), "origin")).toBe(
+        1,
+      );
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+      vi.restoreAllMocks();
+    }
+  });
+
   it("blocks the push when the scanner itself fails", () => {
     const temp = makeRepo();
     try {
       addCommit(temp, "base.ts", "const base = 1;\n", "base");
       const head = shaOf(temp, "HEAD");
       silence();
-      const missing = "1".repeat(40);
-      expect(runPrePushScan(temp, pushLine(head, missing))).toBe(1);
+      const unreadable = "f".repeat(40);
+      expect(runPrePushScan(temp, pushLine(unreadable, head))).toBe(1);
       const malformed = `refs/heads/feat not-a-sha refs/heads/feat ${"2".repeat(40)}\n`;
       expect(() => rangesFor(temp, malformed)).toThrow(
         /Unrecognized pre-push ref line/,
