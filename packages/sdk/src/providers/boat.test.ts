@@ -98,6 +98,11 @@ describe("boat.dev adapter", () => {
     // sandbox that reply names.
     await cancelled;
     expect(mock.requests[1]).toMatchObject({ method: "POST" });
+    // The recovery replays under the first POST's idempotency key, so the
+    // server answers with the sandbox the first POST lands.
+    expect(mock.requests[1]?.headers["idempotency-key"]).toBe(
+      mock.requests[0]?.headers["idempotency-key"],
+    );
     expect(mock.requests[2]).toMatchObject({
       method: "DELETE",
       headers: { "x-ascii-confirm-delete": id },
@@ -137,6 +142,11 @@ describe("boat.dev adapter", () => {
       message: "boat.dev request failed: HTTP 499 (client_closed)",
     });
     expect(mock.requests[1]).toMatchObject({ method: "POST" });
+    // The recovery replays under the first POST's idempotency key, so the
+    // server answers with the sandbox the first POST lands.
+    expect(mock.requests[1]?.headers["idempotency-key"]).toBe(
+      mock.requests[0]?.headers["idempotency-key"],
+    );
     expect(mock.requests[2]).toMatchObject({
       method: "DELETE",
       headers: { "x-ascii-confirm-delete": id },
