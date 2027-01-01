@@ -2831,7 +2831,7 @@ describe("Blaxel files", () => {
         encoder.encode("slow"),
       );
       // The body delivers one chunk every 25 s and closes at 300 s, past
-      // the 135 s the previous constants gave a read capped at the 25 MiB
+      // the 67.5 s the previous constants gave a read capped at the 25 MiB
       // session limit. The concurrent five-provider run on 2027-01-01
       // (docs/research/provider-request-timings.md) read 6 MiB in 32,296 ms
       // (1 sample), which puts 25 MiB at about 135 s, and the deadline must
@@ -2864,6 +2864,41 @@ describe("Blaxel files", () => {
       const read = other.readFile("/tmp/slow.dat", 25 * 1024 * 1024);
       await vi.advanceTimersByTimeAsync(300_000);
       await expect(read).resolves.toEqual(encoder.encode("slow".repeat(12)));
+
+      // The upper edge: a transfer that never finishes is still pending
+      // just before the 310 s deadline and is aborted at it.
+      const hanging = answering(
+        fake,
+        (call) => call.method === "GET" && call.url.includes("/filesystem/"),
+        () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start: (controller) => {
+                controller.enqueue(encoder.encode("slow"));
+              },
+            }),
+            { status: 200 },
+          ),
+      );
+      const waiting = await createBlaxelAdapter(hanging, ENV)
+        .connectSessionSandbox!(handle.nativeId, CREDS);
+      const stalled = waiting.readFile("/tmp/slow.dat", 25 * 1024 * 1024);
+      let settled = false;
+      void stalled.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        },
+      );
+      await vi.advanceTimersByTimeAsync(309_900);
+      expect(settled, "the read settled before its deadline").toBe(false);
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(stalled).rejects.toMatchObject({
+        failureClass: "infra",
+        status: 504,
+      });
     } finally {
       vi.useRealTimers();
     }

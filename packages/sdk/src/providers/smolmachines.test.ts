@@ -1254,7 +1254,7 @@ describe("Smol Machines Session adapter", () => {
   it("gives a 25 MiB read a deadline with margin over the slowest measured transfer", async () => {
     vi.useFakeTimers();
     try {
-      // The body arrives at 200 s, past the 135 s the previous constants
+      // The body arrives at 200 s, past the 67.5 s the previous constants
       // gave the 25 MiB session cap. The concurrent five-provider run on
       // 2027-01-01 (docs/research/provider-request-timings.md) read 6 MiB
       // in 23,883 ms (1 sample), which puts 25 MiB at about 100 s, and the
@@ -1270,6 +1270,37 @@ describe("Smol Machines Session adapter", () => {
       const read = handle.readFile("slow", 25 * MIB);
       await vi.advanceTimersByTimeAsync(200_000);
       await expect(read).resolves.toHaveLength(7);
+
+      // The upper edge: a transfer that never finishes is still pending
+      // just before the 247.5 s deadline and is aborted at it.
+      const { open: openStalled } = sessionFixture({
+        shell: () =>
+          finished(`${25 * MIB}
+`),
+        file: () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(new Uint8Array(2));
+              },
+            }),
+          ),
+      });
+      const stalledHandle = await openStalled();
+      const stalled = stalledHandle.readFile("stalled", 25 * MIB);
+      let settled = false;
+      void stalled.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        },
+      );
+      await vi.advanceTimersByTimeAsync(247_400);
+      expect(settled, "the read settled before its deadline").toBe(false);
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(stalled).rejects.toMatchObject({ status: 408 });
     } finally {
       vi.useRealTimers();
     }
