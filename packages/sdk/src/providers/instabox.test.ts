@@ -4015,43 +4015,50 @@ describe("InstaBox transport safety", () => {
   it("fails a create whose poll the operation deadline cuts mid-flight with the wait's own timeout", async () => {
     vi.useFakeTimers();
     try {
+      const startedAt = Date.now();
+      const hungPollSignals: AbortSignal[] = [];
+      const running = () =>
+        Response.json({
+          id: "op_slow",
+          machineId: undefined,
+          state: "running",
+        });
       const fetchMock = routedFetch([
         {
           method: "POST",
           path: "/v1/machines",
-          reply: () =>
-            Response.json({
-              id: "op_slow",
-              machineId: undefined,
-              state: "running",
-            }),
+          reply: running,
         },
         {
           method: "GET",
           path: "/v1/operations/op_slow",
-          reply: () =>
-            new Promise<Response>((resolve) => {
-              setTimeout(
-                () =>
-                  resolve(
-                    Response.json({
-                      id: "op_slow",
-                      machineId: undefined,
-                      state: "running",
-                    }),
-                  ),
-                1_000,
-              );
-            }),
+          reply: (_url, init) => {
+            if (Date.now() - startedAt > 89_000) {
+              // The last poll hangs past the deadline, so only its own
+              // request deadline can end it.
+              return new Promise<Response>((_resolve, reject) => {
+                hungPollSignals.push(init.signal as AbortSignal);
+                init.signal?.addEventListener(
+                  "abort",
+                  () =>
+                    reject((init.signal as AbortSignal).reason as Error),
+                  { once: true },
+                );
+              });
+            }
+            return new Promise<Response>((resolve) => {
+              setTimeout(() => resolve(running()), 1_000);
+            });
+          },
         },
       ]);
       const adapter = createInstaboxAdapter(fetchMock, {});
       const outcome = adapter
         .create(runSpec, creds)
         .catch((error: unknown) => error);
-      // The final poll starts 199 ms before the 90 s deadline and its
-      // clamp cuts it there, so the wait's own 408 is what the caller
-      // sees, never a bare request timeout.
+      // The final poll starts 199 ms before the 90 s deadline and hangs,
+      // so its clamp really cuts it there and the wait's own 408 is what
+      // the caller sees, never a bare request timeout.
       await vi.advanceTimersByTimeAsync(95_000);
       const failure = (await outcome) as ProviderAdapterError;
       expect(failure).toMatchObject({
@@ -4061,6 +4068,9 @@ describe("InstaBox transport safety", () => {
       expect(failure.message).toContain(
         "InstaBox operation op_slow did not finish within 90000ms",
       );
+      // The cut poll's request was really aborted by its clamp.
+      expect(hungPollSignals.length).toBeGreaterThanOrEqual(1);
+      expect(hungPollSignals[0].aborted).toBe(true);
     } finally {
       vi.useRealTimers();
     }
