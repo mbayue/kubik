@@ -120,15 +120,23 @@ function deadlineDelay(timeoutMs: number): number | undefined {
 /**
  * Stops waiting for `pending` once `signal` aborts, and detaches the listener
  * when either side settles. A signal that is already aborted rejects at once
- * and leaves `pending` to settle on its own.
+ * and leaves `pending` to settle on its own. Without a signal the call is
+ * simply awaited. `onLate` observes a value that settles after the abort won,
+ * so the caller that stopped waiting never loses track of what it made; it
+ * never runs when the call settles first, because that value is returned.
  */
 export function abortable<T>(
   pending: Promise<T>,
-  signal: AbortSignal,
+  signal: AbortSignal | undefined,
   onAbortError: () => Error,
+  onLate?: (value: T) => void,
 ): Promise<T> {
+  if (!signal) return pending;
+  const trackLate = (value: T): void => {
+    if (onLate) onLate(value);
+  };
   if (signal.aborted) {
-    void pending.catch(() => {});
+    void pending.then(trackLate, () => {});
     return Promise.reject(onAbortError());
   }
   return new Promise<T>((resolve, reject) => {
@@ -140,6 +148,7 @@ export function abortable<T>(
     };
     const onAbort = () => {
       detach();
+      void pending.then(trackLate, () => {});
       reject(onAbortError());
     };
     signal.addEventListener("abort", onAbort, { once: true });
@@ -154,6 +163,25 @@ export function abortable<T>(
       },
     );
   });
+}
+
+/**
+ * Stops waiting for a Preview URL request the moment the caller's signal
+ * aborts, surfacing the same raw abort `throwIfPreviewAborted` would, and
+ * leaves the Provider call itself to settle. `onLate` observes a value that
+ * lands after the abort, so nothing it created is left untracked.
+ */
+export function racePreviewAbort<T>(
+  pending: Promise<T>,
+  signal: AbortSignal | undefined,
+  onLate?: (value: T) => void,
+): Promise<T> {
+  return abortable(
+    pending,
+    signal,
+    () => new DOMException("Preview URL request aborted", "AbortError"),
+    onLate,
+  );
 }
 
 interface BodyPrefix {

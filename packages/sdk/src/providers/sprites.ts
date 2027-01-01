@@ -55,6 +55,7 @@ import { getDefaultProcessEnv, type ProviderEnv } from "./env.js";
 import { base64ToUint8Array, decodeUtf8BoundarySafe } from "./utf8.js";
 import {
   createRestClient,
+  racePreviewAbort,
   readBoundedBytes,
   type RestClient,
   type RestRawResponse,
@@ -1842,16 +1843,28 @@ function buildSpritesSessionHandle(
           );
         }
         throwIfPreviewAborted(opts?.signal);
-        await putService(ctx, name, serviceName, validPort);
+        // The requests carry no signal, so the caller's abort races each one;
+        // a service that lands after the abort stays until the Sprite is
+        // deleted at session close, and its public auth only follows the
+        // second request, which the race already abandoned.
+        await racePreviewAbort(
+          putService(ctx, name, serviceName, validPort),
+          opts?.signal,
+        );
         throwIfPreviewAborted(opts?.signal);
         // Public access is a separate request: the API refuses `url_settings`
         // combined with any other update.
-        const updated = await readJson<SpritesSpriteRecord>(
-          ctx,
-          "PUT",
-          `/v1/sprites/${encodePathSegment(name)}`,
-          { url_settings: { services: { [serviceName]: { auth: "public" } } } },
-          { context: "runtime" },
+        const updated = await racePreviewAbort(
+          readJson<SpritesSpriteRecord>(
+            ctx,
+            "PUT",
+            `/v1/sprites/${encodePathSegment(name)}`,
+            {
+              url_settings: { services: { [serviceName]: { auth: "public" } } },
+            },
+            { context: "runtime" },
+          ),
+          opts?.signal,
         );
         const service = updated.services
           ? updated.services[serviceName]

@@ -74,7 +74,11 @@ import {
   observeCleanupReport,
   type ReconcileReport,
 } from "./failedCreateReconciliation.js";
-import { composeAbortSignal, readBoundedBytes } from "./restClient.js";
+import {
+  composeAbortSignal,
+  racePreviewAbort,
+  readBoundedBytes,
+} from "./restClient.js";
 
 export const ARCHIL_DESCRIPTOR: ProviderDescriptor = PROVIDER_CATALOG.find(
   (p) => p.id === "archil",
@@ -1545,7 +1549,15 @@ function buildArchilSessionHandle(
         );
       }
       try {
-        const hostname = await sandbox.exposePort(validPort);
+        // The SDK call carries no signal, so the caller's abort races it
+        // here; a port that lands after the abort is unexposed at once.
+        const hostname = await racePreviewAbort(
+          sandbox.exposePort(validPort),
+          opts?.signal,
+          () => {
+            void sandbox.unexposePort(validPort).catch(() => {});
+          },
+        );
         if (opts?.signal?.aborted) {
           // A cancelled call must not leave a public port behind.
           await sandbox.unexposePort(validPort).catch(() => {});

@@ -31,6 +31,7 @@ import {
 } from "./adapter.js";
 import { assertSafeSandboxPath, shellQuote } from "./archive.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
+import { abortable } from "./restClient.js";
 import {
   buildDetachedPidKillCommand,
   buildFileBackedDetachedPollScript,
@@ -637,10 +638,12 @@ async function createVercelSandbox(
   let timedOut = false;
   let sandbox: VercelSandboxLike;
   try {
-    sandbox =
+    // A caller abort races the create the same way the deadline does; the
+    // SDK call itself keeps running either way.
+    sandbox = await abortable(
       opts.deadlineMs === undefined
-        ? await pending
-        : await Promise.race([
+        ? pending
+        : Promise.race([
             pending,
             new Promise<never>((_, reject) => {
               timer = setTimeout(
@@ -658,9 +661,18 @@ async function createVercelSandbox(
                 Math.max(0, opts.deadlineMs!),
               );
             }),
-          ]);
+          ]),
+      opts.signal,
+      () =>
+        new ProviderAdapterError(
+          "vercel",
+          "infra",
+          "Sandbox boot cancelled on Vercel Sandbox",
+          499,
+        ),
+    );
   } catch (error) {
-    if (timedOut) {
+    if (timedOut || opts.signal?.aborted) {
       void pending.then(stopVercelSandbox).catch(() => {});
     }
     throw classifyVercelError(error);

@@ -3,21 +3,26 @@
  * Shared cancellation contract for every Provider adapter.
  *
  * For each public adapter operation that takes a caller signal (Run and
- * Session create, exec, and preview where supported), the caller's signal
- * is aborted while each request of that operation is in flight in turn,
- * including follow-up requests after the main one (a non-streaming Daytona
- * exec reads its stderr back over a second request, the case an earlier
- * regression missed). Every attempt asserts the same three rules:
+ * Session create, exec, and preview), the caller's signal is aborted while
+ * each request of that operation is in flight in turn, including follow-up
+ * requests after the main one (a non-streaming Daytona exec reads its
+ * stderr back over a second request, the case an earlier regression
+ * missed). Every attempt asserts the same three rules:
  *
  * 1. The operation rejects promptly, without waiting for the held request.
  * 2. No output callback fires after the abort.
  * 3. Requests the adapter starts after the abort (cleanup) never reuse the
  *    already-aborted caller signal.
  *
+ * Where a raced Provider call keeps running after the abort, the case also
+ * checks that whatever it lands late is still cleaned up: a sandbox is
+ * deleted or stopped, a session closed, an exposed port unexposed.
+ *
  * Fake transports honour the signal: a held request rejects with the abort
  * reason the moment its signal aborts and never answers late, exactly like
  * a real fetch. A request the adapter never handed the caller's signal
- * stays pending forever, the way a real one nobody can cancel does.
+ * stays pending forever, the way a real one nobody can cancel does, unless
+ * the case asks for it to land after the abort so late cleanup is observed.
  *
  * Operations and providers this table cannot cover are recorded as explicit
  * exceptions below, never skipped silently, and the completeness test fails
@@ -47,6 +52,15 @@ import { createInstaboxAdapter } from "./instabox.js";
 import { createModalAdapter } from "./modal.js";
 import type { ModalSandboxLike } from "./modal.js";
 import { createSmolmachinesAdapter } from "./smolmachines.js";
+import { createSpritesAdapter } from "./sprites.js";
+import { createLuxorAdapter } from "./luxor.js";
+import type {
+  LuxorClientLike,
+  LuxorExecOptionsLike,
+  LuxorSessionLike,
+} from "./luxor.js";
+import { createBoxdAdapter } from "./boxd.js";
+import type { BoxdClientLike } from "./boxd.js";
 import { createVercelAdapter } from "./vercel.js";
 import type { VercelClientLike, VercelSandboxLike } from "./vercel.js";
 
@@ -84,6 +98,12 @@ interface CancellationCase {
   run: (signal: AbortSignal, outputs: Outputs) => Promise<World>;
   /** Asserts the rejection is the provider's own abort error. */
   expect: (error: unknown) => void;
+  /**
+   * Case-specific checks that run after the shared rules, once detached
+   * late cleanup has had time to settle (for example that a sandbox which
+   * lands after the abort is still deleted).
+   */
+  after?: (world: World) => void | Promise<void>;
 }
 
 /**
@@ -99,12 +119,18 @@ interface CancellationException {
 
 const ABORT_PROMPTNESS_MS = 5_000;
 
-/** A fetch whose requests can be held and that honours every signal. */
+/**
+ * A fetch whose requests can be held and that honours every signal. With
+ * `landAfterAbort`, a held request the adapter never handed a signal resolves
+ * shortly after the caller aborts, the way a real vendor call nobody can
+ * cancel still lands; without it, such a request never answers.
+ */
 function gatedFetch(
   caller: AbortSignal,
   opts: {
     target: (url: string, method: string, body: unknown) => boolean;
     reply: (url: string, method: string, body: unknown) => Response;
+    landAfterAbort?: boolean;
   },
 ) {
   const calls: RecordedCall[] = [];
@@ -128,14 +154,35 @@ function gatedFetch(
       markHeld();
       // A held request rejects with the abort reason the moment its signal
       // aborts, and never answers after that.
-      return await new Promise<Response>((_, reject) => {
-        const onAbort = () =>
-          reject(new DOMException("This operation was aborted", "AbortError"));
-        if (signal?.aborted) {
-          onAbort();
-          return;
-        }
-        signal?.addEventListener("abort", onAbort, { once: true });
+      if (signal) {
+        return await new Promise<Response>((_, reject) => {
+          const onAbort = () =>
+            reject(
+              new DOMException("This operation was aborted", "AbortError"),
+            );
+          if (signal.aborted) {
+            onAbort();
+            return;
+          }
+          signal.addEventListener("abort", onAbort, { once: true });
+        });
+      }
+      if (!opts.landAfterAbort) {
+        return await new Promise<Response>(() => {});
+      }
+      return await new Promise<Response>((resolve) => {
+        caller.addEventListener(
+          "abort",
+          () => {
+            setTimeout(() => {
+              void Promise.resolve(opts.reply(url, method, body)).then(
+                resolve,
+                () => resolve(new Response(null, { status: 500 })),
+              );
+            }, 0);
+          },
+          { once: true },
+        );
       });
     }
     return opts.reply(url, method, body);
@@ -147,9 +194,17 @@ function gatedFetch(
  * A gate around one injectable client method. The call is recorded, held
  * when it is the target, and rejected with the abort reason when the call
  * carries a signal and that signal aborts. A call without a signal stays
- * pending, so only the adapter's own abort race can end the operation.
+ * pending unless `landAfterAbort` is set, in which case it resolves with
+ * its implementation's result shortly after the caller aborts, the way a
+ * real vendor call nobody can cancel still lands; late cleanup can then be
+ * observed. Only the adapter's own abort race can end the operation before
+ * that.
  */
-function gatedClient(caller: AbortSignal, target: string) {
+function gatedClient(
+  caller: AbortSignal,
+  target: string,
+  landAfterAbort = false,
+) {
   const calls: RecordedCall[] = [];
   let held = false;
   let markHeld!: () => void;
@@ -165,14 +220,35 @@ function gatedClient(caller: AbortSignal, target: string) {
     if (!held && label === target) {
       held = true;
       markHeld();
-      return await new Promise<T>((_, reject) => {
-        const onAbort = () =>
-          reject(new DOMException("This operation was aborted", "AbortError"));
-        if (signal?.aborted) {
-          onAbort();
-          return;
-        }
-        signal?.addEventListener("abort", onAbort, { once: true });
+      if (signal) {
+        return await new Promise<T>((_, reject) => {
+          const onAbort = () =>
+            reject(
+              new DOMException("This operation was aborted", "AbortError"),
+            );
+          if (signal.aborted) {
+            onAbort();
+            return;
+          }
+          signal.addEventListener("abort", onAbort, { once: true });
+        });
+      }
+      if (!landAfterAbort) {
+        return await new Promise<T>(() => {});
+      }
+      return await new Promise<T>((resolve) => {
+        caller.addEventListener(
+          "abort",
+          () => {
+            setTimeout(() => {
+              void Promise.resolve(impl()).then(
+                (value) => resolve(value),
+                () => resolve(undefined as T),
+              );
+            }, 0);
+          },
+          { once: true },
+        );
       });
     }
     return await impl();
@@ -235,6 +311,13 @@ async function runCase(testCase: CancellationCase): Promise<void> {
       `${testCase.name}: ${call.label} reused the aborted caller signal`,
     ).toBe(false);
   }
+  if (testCase.after) await testCase.after(world);
+}
+
+/** The raw abort a Preview URL request surfaces to its caller. */
+function expectPreviewAbort(error: unknown): void {
+  expect(error).toBeInstanceOf(Error);
+  expect((error as Error).name).toBe("AbortError");
 }
 
 function json(body: unknown, status = 200): Response {
@@ -278,100 +361,16 @@ const EXCEPTIONS: CancellationException[] = [
       "the adapter interface carries no caller signal for this operation; the standalone Session layer pre-checks the signal and races the adapter call instead",
   })),
   {
-    provider: "boxd",
-    op: "create",
-    reason:
-      "known gap: the Boxd client calls carry no signal and the adapter only checks the signal between the create and the readiness wait, so an abort during either request does not reject until the request settles",
-  },
-  {
-    provider: "boxd",
-    op: "exec",
-    reason:
-      "known gap: the Boxd exec path never reads opts.signal, so an aborted exec runs to completion",
-  },
-  {
-    provider: "boxd",
-    op: "preview",
-    reason:
-      "known gap: the preview flow checks the signal only between steps, not during a request",
-  },
-  {
-    provider: "luxor",
-    op: "create",
-    reason:
-      "known gap: the Luxor create path never reads spec.signal, so an aborted boot runs to completion",
-  },
-  {
-    provider: "luxor",
-    op: "exec",
-    reason:
-      "known gap: the Luxor exec composes only its own timeout backstop into the client signal, so the caller's abort is dropped",
-  },
-  {
-    provider: "luxor",
-    op: "preview",
-    reason:
-      "known gap: the preview flow checks the signal only between steps, not during a request",
-  },
-  {
-    provider: "modal",
-    op: "create",
-    reason:
-      "known gap: the Modal create races only its deadline, and checks the caller's signal after the client call resolves, so an abort during the create waits for the call; the late sandbox is terminated once it reports",
-  },
-  {
-    provider: "vercel",
-    op: "create",
-    reason:
-      "known gap: the Vercel create races only its deadline, and checks the caller's signal after the client call resolves, so an abort during the create waits for the call; the late sandbox is stopped once it reports",
-  },
-  {
-    provider: "archil",
-    op: "preview",
-    reason:
-      "not enumerated here: the Archil preview exposes a port and reads usage over separate client calls whose cancellation this table does not yet model",
-  },
-  {
     provider: "boat",
     op: "preview",
     reason:
-      "not enumerated here: boat.dev previews route through the sandbox's own URL settings, whose cancellation this table does not yet model",
+      "unsupported: the boat.dev adapter implements no Preview URL and its descriptor declares no preview access, so the Session layer refuses before any request is made",
   },
   {
     provider: "docker",
     op: "preview",
     reason:
       "unsupported: local Docker publishes no preview URL, so the adapter reports preview_unsupported without a request",
-  },
-  {
-    provider: "instabox",
-    op: "preview",
-    reason:
-      "not enumerated here: the InstaBox preview exposes a port over the machine API, whose cancellation this table does not yet model",
-  },
-  {
-    provider: "modal",
-    op: "preview",
-    reason:
-      "not enumerated here: the Modal preview mints a connect token whose cancellation this table does not yet model",
-  },
-  {
-    provider: "smolmachines",
-    op: "preview",
-    reason:
-      "not enumerated here: the Smol Machines preview reads the machine's ports over the machine API, whose cancellation this table does not yet model",
-  },
-  {
-    provider: "sprites",
-    op: "preview",
-    reason:
-      "not enumerated here: the Sprites preview updates the sprite's services over its own API, whose cancellation this table does not yet model",
-  },
-  {
-    provider: "vercel",
-    op: "preview",
-    reason:
-      "not enumerated here: the Vercel preview lists sandbox routes over its own client, whose cancellation this table does not yet model",
   },
 ];
 
@@ -987,6 +986,15 @@ function instaboxWorld(
       if (url === `${INSTABOX_API}/v1/machines/m_1` && method === "DELETE") {
         return json({ ...INSTABOX_OP, id: "op_delete" }, 202);
       }
+      if (
+        url === `${INSTABOX_API}/v1/machines/m_1/ports` &&
+        method === "POST"
+      ) {
+        return json({
+          url: "https://preview.example.test",
+          token: "preview-token",
+        });
+      }
       if (url.endsWith("/exec") && method === "POST") {
         return json({ exitCode: 0, stdout: "done", stderr: "" });
       }
@@ -1096,6 +1104,23 @@ const instaboxCases: CancellationCase[] = [
     // and pinned here, not changed.
     expect: (error) => expectStatus(error, undefined),
   },
+  {
+    name: "instabox preview during the port publish request",
+    provider: "instabox",
+    async run(signal) {
+      const { adapter, gate } = instaboxWorld(signal, {
+        target: (url, method) =>
+          url === `${INSTABOX_API}/v1/machines/m_1/ports` && method === "POST",
+      });
+      const handle = await adapter.connectSessionSandbox!("m_1", {
+        instaboxApiKey: "instabox-test-key",
+      });
+      const pending = handle.getPreviewUrl!(3000, { signal });
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: expectPreviewAbort,
+  },
 ];
 
 // ---------------------------------------------------------------------------
@@ -1151,6 +1176,15 @@ function smolWorld(
       }
       if (url.endsWith("/exec") && method === "POST") {
         return json({ exitCode: 0 });
+      }
+      if (url.endsWith("/ports") && method === "PUT") {
+        return json({ updated: true });
+      }
+      if (url.endsWith("/port-links") && method === "POST") {
+        return json({
+          expiresAt: new Date(Date.now() + 300_000).toISOString(),
+          urls: { "3000": "https://link.example.test" },
+        });
       }
       if (url.startsWith(`${SMOL_API}/v1/machines/`) && method === "DELETE") {
         return new Response(null, { status: 204 });
@@ -1256,6 +1290,63 @@ const smolmachinesCases: CancellationCase[] = [
       return { pending, calls: () => gate.calls };
     },
     expect: (error) => expectStatus(error, 408),
+  },
+  {
+    name: "smolmachines preview during the machine read",
+    provider: "smolmachines",
+    async run(signal) {
+      const { adapter, gate } = smolWorld(signal, {
+        target: (url, method) =>
+          url.startsWith(`${SMOL_API}/v1/machines/`) &&
+          !url.includes("/exec") &&
+          !url.includes("/ports") &&
+          !url.includes("/port-links") &&
+          method === "GET",
+      });
+      const handle = await smolHandle(adapter);
+      const pending = handle.getPreviewUrl!(3000, {
+        signal,
+        ttlSeconds: 300,
+      });
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: expectPreviewAbort,
+  },
+  {
+    name: "smolmachines preview during the ports update",
+    provider: "smolmachines",
+    async run(signal) {
+      const { adapter, gate } = smolWorld(signal, {
+        target: (url, method) => url.endsWith("/ports") && method === "PUT",
+      });
+      const handle = await smolHandle(adapter);
+      const pending = handle.getPreviewUrl!(3000, {
+        signal,
+        ttlSeconds: 300,
+      });
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: expectPreviewAbort,
+  },
+  {
+    name: "smolmachines preview during the port link request",
+    provider: "smolmachines",
+    async run(signal) {
+      const { adapter, gate } = smolWorld(signal, {
+        target: (url, method) =>
+          url.endsWith("/port-links") && method === "POST",
+      });
+      const handle = await smolHandle(adapter);
+      const pending = handle.getPreviewUrl!(3000, {
+        signal,
+        ttlSeconds: 300,
+      });
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: expectPreviewAbort,
   },
 ];
 
@@ -1643,6 +1734,44 @@ function archilWorld(caller: AbortSignal, opts: { target: string }) {
   return { adapter, gate, sandbox };
 }
 
+/** A world whose only interesting call is the preview port exposure. */
+function archilPreviewWorld(caller: AbortSignal, landAfterAbort: boolean) {
+  const gate = gatedClient(caller, "sandbox.exposePort", landAfterAbort);
+  const sandbox = (): ArchilSandboxLike => ({
+    id: "sbx-archil",
+    name: "kubik-1",
+    status: "running",
+    files: {
+      uploadFile: async () => {},
+      downloadFile: async () => {},
+    },
+    run: (_command: string, _options: ArchilRunOptionsLike) => {
+      throw new Error("no exec in the preview world");
+    },
+    setTimeout: async () => sandbox(),
+    exposePort: () =>
+      gate.call("sandbox.exposePort", undefined, async () =>
+        String("3000-sandboxroute.archil.app"),
+      ),
+    unexposePort: () =>
+      gate.call("sandbox.unexposePort", undefined, async () => {}),
+    delete: () => gate.call("sandbox.delete", undefined, async () => {}),
+  });
+  const client: ArchilClientLike = {
+    sandboxes: {
+      create: async () => sandbox(),
+      list: async () => [sandbox()],
+      get: async () => sandbox(),
+    },
+  };
+  const adapter = createArchilAdapter(
+    async () => client,
+    {},
+    async () => json({}),
+  );
+  return { adapter, gate };
+}
+
 const archilCases: CancellationCase[] = [
   {
     name: "archil create during the sandbox create call",
@@ -1710,14 +1839,54 @@ const archilCases: CancellationCase[] = [
       expect((error as Error).message).toContain("aborted");
     },
   },
+  {
+    name: "archil preview during the exposePort call",
+    provider: "archil",
+    async run(signal) {
+      const { adapter, gate } = archilPreviewWorld(signal, false);
+      const handle = await adapter.connectSessionSandbox!("sbx-archil", {
+        archilApiKey: "archil-test-key",
+        archilRegion: "aws-us-east-1",
+      });
+      const pending = handle.getPreviewUrl!(3000, { signal });
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: expectPreviewAbort,
+  },
+  {
+    name: "archil preview unexposes a port that lands after the abort",
+    provider: "archil",
+    async run(signal) {
+      const { adapter, gate } = archilPreviewWorld(signal, true);
+      const handle = await adapter.connectSessionSandbox!("sbx-archil", {
+        archilApiKey: "archil-test-key",
+        archilRegion: "aws-us-east-1",
+      });
+      const pending = handle.getPreviewUrl!(3000, { signal });
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: expectPreviewAbort,
+    // A port that lands after the abort must not stay exposed.
+    after: (world) => {
+      expect(
+        world.calls().some((call) => call.label === "sandbox.unexposePort"),
+        "archil: a late exposed port was not unexposed",
+      ).toBe(true);
+    },
+  },
 ];
 
 // ---------------------------------------------------------------------------
 // Modal
 // ---------------------------------------------------------------------------
 
-function modalWorld(caller: AbortSignal, opts: { target: string }) {
-  const gate = gatedClient(caller, opts.target);
+function modalWorld(
+  caller: AbortSignal,
+  opts: { target: string; landAfterAbort?: boolean },
+) {
+  const gate = gatedClient(caller, opts.target, opts.landAfterAbort ?? false);
   const process = () => ({
     stdout: (async function* () {
       yield "partial\n";
@@ -1737,14 +1906,18 @@ function modalWorld(caller: AbortSignal, opts: { target: string }) {
       writeBytes: async () => {},
       readBytes: async () => new Uint8Array(),
     },
-    createConnectToken: async () => ({
-      url: "https://modal.example.test/",
-      token: "token",
-    }),
+    createConnectToken: () =>
+      gate.call("sandbox.createConnectToken", undefined, async () => ({
+        url: "https://modal.example.test/",
+        token: "token",
+      })),
     terminate: () => gate.call("sandbox.terminate", undefined, async () => {}),
   });
   const client = {
-    apps: { fromName: async () => ({}) },
+    apps: {
+      fromName: () =>
+        gate.call("apps.fromName", undefined, async () => ({})) as never,
+    },
     images: { fromRegistry: () => ({}) },
     sandboxes: {
       create: () =>
@@ -1784,14 +1957,100 @@ const modalCases: CancellationCase[] = [
       expect((error as Error).message).toContain("aborted");
     },
   },
+  {
+    name: "modal create during the app lookup call",
+    provider: "modal",
+    async run(signal) {
+      const { adapter, gate } = modalWorld(signal, {
+        target: "apps.fromName",
+      });
+      const pending = adapter.create(
+        { runId: "run-modal", attemptNumber: 1, timeoutSeconds: 30, signal },
+        { modalTokenId: "id", modalTokenSecret: "secret" },
+      );
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: (error) => {
+      expectStatus(error, 499);
+      expect((error as Error).message).toContain("cancelled");
+    },
+  },
+  {
+    name: "modal create during the sandbox create call",
+    provider: "modal",
+    async run(signal) {
+      const { adapter, gate } = modalWorld(signal, {
+        target: "sandboxes.create",
+      });
+      const pending = adapter.create(
+        { runId: "run-modal", attemptNumber: 1, timeoutSeconds: 30, signal },
+        { modalTokenId: "id", modalTokenSecret: "secret" },
+      );
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: (error) => {
+      expectStatus(error, 499);
+      expect((error as Error).message).toContain("cancelled");
+    },
+  },
+  {
+    name: "modal create terminates a sandbox that lands after the abort",
+    provider: "modal",
+    async run(signal) {
+      const { adapter, gate } = modalWorld(signal, {
+        target: "sandboxes.create",
+        landAfterAbort: true,
+      });
+      const pending = adapter.create(
+        { runId: "run-modal", attemptNumber: 1, timeoutSeconds: 30, signal },
+        { modalTokenId: "id", modalTokenSecret: "secret" },
+      );
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: (error) => {
+      expectStatus(error, 499);
+      expect((error as Error).message).toContain("cancelled");
+    },
+    // The whole create chain keeps running after the abort; a sandbox that
+    // lands late is still terminated.
+    after: (world) => {
+      expect(
+        world.calls().some((call) => call.label === "sandbox.terminate"),
+        "modal: a late sandbox was not terminated",
+      ).toBe(true);
+    },
+  },
+  {
+    name: "modal preview during the connect token call",
+    provider: "modal",
+    async run(signal) {
+      const { adapter, gate } = modalWorld(signal, {
+        target: "sandbox.createConnectToken",
+      });
+      const handle = await adapter.connectSessionSandbox!("sp-1", {
+        modalTokenId: "id",
+        modalTokenSecret: "secret",
+      });
+      const pending = handle.getPreviewUrl!(3000, { signal });
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: expectPreviewAbort,
+  },
 ];
 
 // ---------------------------------------------------------------------------
 // Vercel
 // ---------------------------------------------------------------------------
 
-function vercelWorld(caller: AbortSignal, opts: { target: string }) {
-  const gate = gatedClient(caller, opts.target);
+function vercelWorld(
+  caller: AbortSignal,
+  opts: { target: string; landAfterAbort?: boolean },
+) {
+  const gate = gatedClient(caller, opts.target, opts.landAfterAbort ?? false);
   const sandbox = (): VercelSandboxLike => ({
     name: "sandbox-1",
     status: "running",
@@ -1816,7 +2075,8 @@ function vercelWorld(caller: AbortSignal, opts: { target: string }) {
       readFileToBuffer: async () => null,
       domain: () => "sandbox-1.vercel.app",
     }),
-    update: () => gate.call<void>("sandbox.update", undefined, async () => {}),
+    update: (_params, updateOpts) =>
+      gate.call<void>("sandbox.update", updateOpts?.signal, async () => {}),
     stop: () => gate.call("sandbox.stop", undefined, async () => 0),
   });
   const client: VercelClientLike = {
@@ -1856,6 +2116,720 @@ const vercelCases: CancellationCase[] = [
       expect((error as Error).message).toContain("aborted");
     },
   },
+  {
+    name: "vercel create during the createSandbox call",
+    provider: "vercel",
+    async run(signal) {
+      const { adapter, gate } = vercelWorld(signal, {
+        target: "createSandbox",
+      });
+      const pending = adapter.create(
+        { runId: "run-vercel", attemptNumber: 1, timeoutSeconds: 30, signal },
+        {
+          vercelToken: "token",
+          vercelTeamId: "team",
+          vercelProjectId: "proj",
+        },
+      );
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: (error) => {
+      expectStatus(error, 499);
+      expect((error as Error).message).toContain("cancelled");
+    },
+  },
+  {
+    name: "vercel create stops a sandbox that lands after the abort",
+    provider: "vercel",
+    async run(signal) {
+      const { adapter, gate } = vercelWorld(signal, {
+        target: "createSandbox",
+        landAfterAbort: true,
+      });
+      const pending = adapter.create(
+        { runId: "run-vercel", attemptNumber: 1, timeoutSeconds: 30, signal },
+        {
+          vercelToken: "token",
+          vercelTeamId: "team",
+          vercelProjectId: "proj",
+        },
+      );
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: (error) => {
+      expectStatus(error, 499);
+      expect((error as Error).message).toContain("cancelled");
+    },
+    // The create keeps running after the abort; a sandbox that lands late is
+    // still stopped.
+    after: (world) => {
+      expect(
+        world.calls().some((call) => call.label === "sandbox.stop"),
+        "vercel: a late sandbox was not stopped",
+      ).toBe(true);
+    },
+  },
+  {
+    name: "vercel preview during the port update call",
+    provider: "vercel",
+    async run(signal) {
+      const { adapter, gate } = vercelWorld(signal, {
+        target: "sandbox.update",
+      });
+      const handle = await adapter.connectSessionSandbox!("sandbox-1", {
+        vercelToken: "token",
+        vercelTeamId: "team",
+        vercelProjectId: "proj",
+      });
+      const pending = handle.getPreviewUrl!(3000, { signal });
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: expectPreviewAbort,
+  },
+];
+
+// ---------------------------------------------------------------------------
+// Sprites
+// ---------------------------------------------------------------------------
+
+const SPRITES_API = "https://api.sprites.dev";
+
+function spritesWorld(
+  caller: AbortSignal,
+  opts: {
+    target: (url: string, method: string) => boolean;
+    landAfterAbort?: boolean;
+  },
+) {
+  const gate = gatedFetch(caller, {
+    target: opts.target,
+    landAfterAbort: opts.landAfterAbort,
+    reply: (url, method, body) => {
+      const parsed = JSON.parse(
+        typeof body === "string" ? body : "{}",
+      ) as Record<string, unknown>;
+      if (url === `${SPRITES_API}/v1/sprites` && method === "POST") {
+        return json(
+          { id: "id-sprite-1", name: String(parsed.name), status: "running" },
+          201,
+        );
+      }
+      if (url === `${SPRITES_API}/v1/sprites/sprite-1` && method === "GET") {
+        return json({ name: "sprite-1", status: "running" });
+      }
+      if (url === `${SPRITES_API}/v1/sprites/sprite-1` && method === "PUT") {
+        return json({
+          name: "sprite-1",
+          status: "running",
+          services: {
+            "kubik-3000": {
+              endpoint: { port: 3000, protocol: "http" },
+              exposure: "public",
+              public_url: "https://kubik-3000.example.test/",
+            },
+          },
+        });
+      }
+      if (url === `${SPRITES_API}/v1/sprites/sprite-1` && method === "DELETE") {
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith("/exec") && method === "POST") {
+        return new Response(
+          `${JSON.stringify({
+            type: "exec_status",
+            accepted: "exec",
+            status: "running",
+          })}\n${JSON.stringify({
+            type: "exec",
+            exit_status: 0,
+            stdout: "",
+            stderr: "",
+            truncated: false,
+          })}\n`,
+          { status: 200, headers: { "content-type": "application/x-ndjson" } },
+        );
+      }
+      if (url.includes("/services/kubik-3000") && method === "PUT") {
+        return new Response(
+          `${JSON.stringify({
+            type: "sprite",
+            name: "sprite-1",
+            status: "running",
+          })}\n`,
+          { status: 200, headers: { "content-type": "application/x-ndjson" } },
+        );
+      }
+      return json({}, 404);
+    },
+  });
+  const adapter = createSpritesAdapter(gate.fetch, {
+    SPRITES_TOKEN: "sprites-test-token",
+  });
+  return { adapter, gate };
+}
+
+const spritesCases: CancellationCase[] = [
+  {
+    name: "sprites create during the create POST",
+    provider: "sprites",
+    async run(signal) {
+      const { adapter, gate } = spritesWorld(signal, {
+        target: (url, method) =>
+          url === `${SPRITES_API}/v1/sprites` && method === "POST",
+        landAfterAbort: true,
+      });
+      const pending = adapter.create(
+        { runId: "run-sprites", attemptNumber: 1, timeoutSeconds: 30, signal },
+        { spritesToken: "sprites-test-token" },
+      );
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: (error) => {
+      expectStatus(error, 499);
+      expect((error as Error).message).toContain("cancelled");
+    },
+    // The create keeps running after the abort; a Sprite that lands late is
+    // still deleted by name.
+    after: (world) => {
+      expect(
+        world
+          .calls()
+          .some((call) =>
+            call.label.startsWith(`DELETE ${SPRITES_API}/v1/sprites/`),
+          ),
+        "sprites: a late Sprite was not deleted",
+      ).toBe(true);
+    },
+  },
+  {
+    name: "sprites exec during the exec POST",
+    provider: "sprites",
+    async run(signal, outputs) {
+      const { adapter, gate } = spritesWorld(signal, {
+        target: (url, method) =>
+          url === `${SPRITES_API}/v1/sprites/sprite-1/exec` &&
+          method === "POST",
+      });
+      const handle = await adapter.connectSessionSandbox!("sprite-1", {
+        spritesToken: "sprites-test-token",
+      });
+      const pending = handle.exec("sleep 30", {
+        timeoutSeconds: 30,
+        signal,
+        onStdout: (chunk) => outputs.stdout.push(chunk),
+        onStderr: (chunk) => outputs.stderr.push(chunk),
+      });
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: (error) => {
+      expectStatus(error, 408);
+      expect((error as Error).message).toContain("aborted");
+    },
+  },
+  {
+    name: "sprites preview during the service registration request",
+    provider: "sprites",
+    async run(signal) {
+      const { adapter, gate } = spritesWorld(signal, {
+        target: (url, method) =>
+          url.includes("/services/kubik-3000") && method === "PUT",
+      });
+      const handle = await adapter.connectSessionSandbox!("sprite-1", {
+        spritesToken: "sprites-test-token",
+      });
+      const pending = handle.getPreviewUrl!(3000, { signal });
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: expectPreviewAbort,
+  },
+  {
+    name: "sprites preview during the public access request",
+    provider: "sprites",
+    async run(signal) {
+      const { adapter, gate } = spritesWorld(signal, {
+        target: (url, method) =>
+          url === `${SPRITES_API}/v1/sprites/sprite-1` && method === "PUT",
+      });
+      const handle = await adapter.connectSessionSandbox!("sprite-1", {
+        spritesToken: "sprites-test-token",
+      });
+      const pending = handle.getPreviewUrl!(3000, { signal });
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: expectPreviewAbort,
+  },
+];
+
+// ---------------------------------------------------------------------------
+// Luxor
+// ---------------------------------------------------------------------------
+
+function luxorWorld(
+  caller: AbortSignal,
+  opts: { target: string; landAfterAbort?: boolean },
+) {
+  const gate = gatedClient(caller, opts.target, opts.landAfterAbort ?? false);
+  const session = (): LuxorSessionLike => ({
+    id: "lux-1",
+    timeoutAt: new Date(Date.now() + 3_600_000),
+    exec: (_command: string, options?: LuxorExecOptionsLike) =>
+      gate.call("session.exec", options?.signal, async () => ({
+        status: "completed",
+        exitCode: 0,
+        stdout: new Uint8Array(),
+        stderr: new Uint8Array(),
+        durationMs: 1,
+      })),
+    exposePort: (port: number) =>
+      gate.call("session.exposePort", undefined, async () => ({
+        port,
+        previewUrl: "https://preview.example.test",
+      })),
+    writeFile: async () => {},
+    readFile: async () => new Uint8Array(),
+    stat: async () => ({ size: 0 }),
+    extend: async () => {},
+    refresh: async () => {},
+    release: () => {},
+    close: () => gate.call("session.close", undefined, async () => {}),
+  });
+  const client: LuxorClientLike = {
+    create: () => gate.call("client.create", undefined, async () => session()),
+    get: async () => session(),
+    getSessionCost: async () => ({ status: "FINAL", billedRunningSeconds: 0 }),
+    close: () => {},
+  };
+  const adapter = createLuxorAdapter(async () => client, {});
+  return { adapter, gate };
+}
+
+const luxorCases: CancellationCase[] = [
+  {
+    name: "luxor create during the session create call",
+    provider: "luxor",
+    async run(signal) {
+      const { adapter, gate } = luxorWorld(signal, {
+        target: "client.create",
+      });
+      const pending = adapter.create(
+        { runId: "run-luxor", attemptNumber: 1, timeoutSeconds: 30, signal },
+        { luxorApiKey: "luxor-test-key" },
+      );
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: (error) => {
+      expectStatus(error, 499);
+      expect((error as Error).message).toContain("cancelled");
+    },
+  },
+  {
+    name: "luxor create closes a session that lands after the abort",
+    provider: "luxor",
+    async run(signal) {
+      const { adapter, gate } = luxorWorld(signal, {
+        target: "client.create",
+        landAfterAbort: true,
+      });
+      const pending = adapter.create(
+        { runId: "run-luxor", attemptNumber: 1, timeoutSeconds: 30, signal },
+        { luxorApiKey: "luxor-test-key" },
+      );
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: (error) => {
+      expectStatus(error, 499);
+      expect((error as Error).message).toContain("cancelled");
+    },
+    // The create keeps running after the abort; a session that lands late is
+    // still closed.
+    after: (world) => {
+      expect(
+        world.calls().some((call) => call.label === "session.close"),
+        "luxor: a late session was not closed",
+      ).toBe(true);
+    },
+  },
+  {
+    name: "luxor session create during the session create call",
+    provider: "luxor",
+    async run(signal) {
+      const { adapter, gate } = luxorWorld(signal, {
+        target: "client.create",
+      });
+      const pending = adapter.createSessionSandbox!(
+        {
+          sessionId: "sess-luxor",
+          ttlSeconds: 3600,
+          maxTtlSeconds: 14400,
+          attemptNumber: 1,
+          signal,
+        },
+        { luxorApiKey: "luxor-test-key" },
+      );
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: (error) => {
+      expectStatus(error, 499);
+      expect((error as Error).message).toContain("cancelled");
+    },
+  },
+  {
+    name: "luxor exec during the command call",
+    provider: "luxor",
+    async run(signal, outputs) {
+      const { adapter, gate } = luxorWorld(signal, {
+        target: "session.exec",
+      });
+      const handle = await adapter.connectSessionSandbox!("lux-1", {
+        luxorApiKey: "luxor-test-key",
+      });
+      const pending = handle.exec("sleep 30", {
+        timeoutSeconds: 30,
+        signal,
+        onStdout: (chunk) => outputs.stdout.push(chunk),
+        onStderr: (chunk) => outputs.stderr.push(chunk),
+      });
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: (error) => {
+      expectStatus(error, 408);
+      expect((error as Error).message).toContain("aborted");
+    },
+  },
+  {
+    name: "luxor preview during the exposePort call",
+    provider: "luxor",
+    async run(signal) {
+      const { adapter, gate } = luxorWorld(signal, {
+        target: "session.exposePort",
+      });
+      const handle = await adapter.connectSessionSandbox!("lux-1", {
+        luxorApiKey: "luxor-test-key",
+      });
+      const pending = handle.getPreviewUrl!(3000, { signal });
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: expectPreviewAbort,
+  },
+];
+
+// ---------------------------------------------------------------------------
+// Boxd
+// ---------------------------------------------------------------------------
+
+function boxdWorld(
+  caller: AbortSignal,
+  opts: { target: string; landAfterAbort?: boolean; streamExec?: boolean },
+) {
+  const gate = gatedClient(caller, opts.target, opts.landAfterAbort ?? false);
+  const machine = () => ({ id: "mach-1", name: "kubik-1" });
+  const emptyStream = (): AsyncIterable<Uint8Array> =>
+    (async function* () {})();
+  let proxyCreated = false;
+  const proxy = () => ({
+    name: "kubik-p-3000",
+    machineId: "mach-1",
+    machineName: "kubik-1",
+    domain: "proxy.example.test",
+    port: 3000,
+    portMode: "locked" as const,
+    isDefault: false,
+    auth: false,
+    authSetting: "off" as const,
+  });
+  const client: BoxdClientLike = {
+    machines: {
+      create: () =>
+        gate.call("machines.create", undefined, async () => machine()),
+      waitUntilReady: () =>
+        gate.call("machines.waitUntilReady", undefined, async () => ({})),
+      exec: () =>
+        gate.call("machines.exec", undefined, async () => ({
+          stdout: "",
+          stderr: "",
+          exitCode: 0,
+          success: true,
+        })),
+      ...(opts.streamExec === false
+        ? {}
+        : {
+            streamExec: () => ({
+              stdout: emptyStream(),
+              stderr: emptyStream(),
+              wait: () => gate.call("stream.wait", undefined, async () => 0),
+              close: () => {},
+            }),
+          }),
+      proxies: {
+        list: () =>
+          gate.call(
+            proxyCreated ? "proxies.confirm-list" : "proxies.list",
+            undefined,
+            async () => (proxyCreated ? [proxy()] : []),
+          ),
+        create: () =>
+          gate.call("proxies.create", undefined, async () => {
+            proxyCreated = true;
+            return {
+              name: "kubik-p-3000",
+              port: 3000,
+              auth: false,
+              authSetting: "off" as const,
+            };
+          }),
+        setPort: () => gate.call("proxies.setPort", undefined, async () => {}),
+        setAuth: () =>
+          gate.call("proxies.setAuth", undefined, async () => ({})),
+      },
+      delete: () => gate.call("machines.delete", undefined, async () => {}),
+    },
+    close: async () => {},
+  };
+  const adapter = createBoxdAdapter(async () => client, {});
+  return { adapter, gate };
+}
+
+const boxdCases: CancellationCase[] = [
+  {
+    name: "boxd create during the machine create call",
+    provider: "boxd",
+    async run(signal) {
+      const { adapter, gate } = boxdWorld(signal, {
+        target: "machines.create",
+      });
+      const pending = adapter.create(
+        { runId: "run-boxd", attemptNumber: 1, timeoutSeconds: 30, signal },
+        { boxdApiKey: "boxd-test-key" },
+      );
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: (error) => {
+      expectStatus(error, 499);
+      expect((error as Error).message).toContain("cancelled");
+    },
+  },
+  {
+    name: "boxd create deletes a machine that lands after the abort",
+    provider: "boxd",
+    async run(signal) {
+      const { adapter, gate } = boxdWorld(signal, {
+        target: "machines.create",
+        landAfterAbort: true,
+      });
+      const pending = adapter.create(
+        { runId: "run-boxd", attemptNumber: 1, timeoutSeconds: 30, signal },
+        { boxdApiKey: "boxd-test-key" },
+      );
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: (error) => {
+      expectStatus(error, 499);
+      expect((error as Error).message).toContain("cancelled");
+    },
+    // The create keeps running after the abort; a machine that lands late is
+    // still deleted.
+    after: (world) => {
+      expect(
+        world.calls().some((call) => call.label === "machines.delete"),
+        "boxd: a late machine was not deleted",
+      ).toBe(true);
+    },
+  },
+  {
+    name: "boxd create during the readiness wait",
+    provider: "boxd",
+    async run(signal) {
+      const { adapter, gate } = boxdWorld(signal, {
+        target: "machines.waitUntilReady",
+      });
+      const pending = adapter.create(
+        { runId: "run-boxd", attemptNumber: 1, timeoutSeconds: 30, signal },
+        { boxdApiKey: "boxd-test-key" },
+      );
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: (error) => {
+      expectStatus(error, 499);
+      expect((error as Error).message).toContain("cancelled");
+    },
+    // The machine exists when the wait is aborted, so it is deleted on the
+    // way out.
+    after: (world) => {
+      expect(
+        world.calls().some((call) => call.label === "machines.delete"),
+        "boxd: the aborted boot's machine was not deleted",
+      ).toBe(true);
+    },
+  },
+  {
+    name: "boxd session create during the machine create call",
+    provider: "boxd",
+    async run(signal) {
+      const { adapter, gate } = boxdWorld(signal, {
+        target: "machines.create",
+      });
+      const pending = adapter.createSessionSandbox!(
+        {
+          sessionId: "sess-boxd",
+          ttlSeconds: 3600,
+          maxTtlSeconds: 14400,
+          attemptNumber: 1,
+          signal,
+        },
+        { boxdApiKey: "boxd-test-key" },
+      );
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: (error) => {
+      expectStatus(error, 499);
+      expect((error as Error).message).toContain("cancelled");
+    },
+  },
+  {
+    name: "boxd session create deletes a machine that lands after the abort",
+    provider: "boxd",
+    async run(signal) {
+      const { adapter, gate } = boxdWorld(signal, {
+        target: "machines.create",
+        landAfterAbort: true,
+      });
+      const pending = adapter.createSessionSandbox!(
+        {
+          sessionId: "sess-boxd",
+          ttlSeconds: 3600,
+          maxTtlSeconds: 14400,
+          attemptNumber: 1,
+          signal,
+        },
+        { boxdApiKey: "boxd-test-key" },
+      );
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: (error) => {
+      expectStatus(error, 499);
+      expect((error as Error).message).toContain("cancelled");
+    },
+    after: (world) => {
+      expect(
+        world.calls().some((call) => call.label === "machines.delete"),
+        "boxd: a late machine was not deleted",
+      ).toBe(true);
+    },
+  },
+  {
+    name: "boxd exec during the streamed command",
+    provider: "boxd",
+    async run(signal, outputs) {
+      const { adapter, gate } = boxdWorld(signal, {
+        target: "stream.wait",
+      });
+      const handle = await adapter.connectSessionSandbox!("mach-1", {
+        boxdApiKey: "boxd-test-key",
+      });
+      const pending = handle.exec("sleep 30", {
+        timeoutSeconds: 30,
+        signal,
+        onStdout: (chunk) => outputs.stdout.push(chunk),
+        onStderr: (chunk) => outputs.stderr.push(chunk),
+      });
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: (error) => {
+      expectStatus(error, 408);
+      expect((error as Error).message).toContain("aborted");
+    },
+  },
+  {
+    name: "boxd exec during the unary command call",
+    provider: "boxd",
+    async run(signal, outputs) {
+      const { adapter, gate } = boxdWorld(signal, {
+        target: "machines.exec",
+        streamExec: false,
+      });
+      const handle = await adapter.connectSessionSandbox!("mach-1", {
+        boxdApiKey: "boxd-test-key",
+      });
+      const pending = handle.exec("sleep 30", {
+        timeoutSeconds: 30,
+        signal,
+        onStdout: (chunk) => outputs.stdout.push(chunk),
+        onStderr: (chunk) => outputs.stderr.push(chunk),
+      });
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: (error) => {
+      expectStatus(error, 408);
+      expect((error as Error).message).toContain("aborted");
+    },
+  },
+  {
+    name: "boxd preview during the proxy list call",
+    provider: "boxd",
+    async run(signal) {
+      const { adapter, gate } = boxdWorld(signal, {
+        target: "proxies.list",
+      });
+      const handle = await adapter.connectSessionSandbox!("mach-1", {
+        boxdApiKey: "boxd-test-key",
+      });
+      const pending = handle.getPreviewUrl!(3000, { signal });
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: expectPreviewAbort,
+  },
+  {
+    name: "boxd preview during the proxy create call",
+    provider: "boxd",
+    async run(signal) {
+      const { adapter, gate } = boxdWorld(signal, {
+        target: "proxies.create",
+      });
+      const handle = await adapter.connectSessionSandbox!("mach-1", {
+        boxdApiKey: "boxd-test-key",
+      });
+      const pending = handle.getPreviewUrl!(3000, { signal });
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: expectPreviewAbort,
+  },
+  {
+    name: "boxd preview during the confirmation list call",
+    provider: "boxd",
+    async run(signal) {
+      const { adapter, gate } = boxdWorld(signal, {
+        target: "proxies.confirm-list",
+      });
+      const handle = await adapter.connectSessionSandbox!("mach-1", {
+        boxdApiKey: "boxd-test-key",
+      });
+      const pending = handle.getPreviewUrl!(3000, { signal });
+      await gate.inFlight;
+      return { pending, calls: () => gate.calls };
+    },
+    expect: expectPreviewAbort,
+  },
 ];
 
 // ---------------------------------------------------------------------------
@@ -1872,6 +2846,9 @@ const CASES: CancellationCase[] = [
   ...archilCases,
   ...modalCases,
   ...vercelCases,
+  ...spritesCases,
+  ...luxorCases,
+  ...boxdCases,
 ];
 
 describe("Provider cancellation contract", () => {

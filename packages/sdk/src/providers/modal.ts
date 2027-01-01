@@ -28,6 +28,7 @@ import {
 } from "./adapter.js";
 import { assertSafeSandboxPath, shellQuote } from "./archive.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
+import { abortable, racePreviewAbort } from "./restClient.js";
 import {
   buildDetachedPidKillCommand,
   buildFileBackedDetachedPollScript,
@@ -428,10 +429,12 @@ async function createModalSandbox(
   let timedOut = false;
   let sandbox: ModalSandboxLike;
   try {
-    sandbox =
+    // A caller abort races the create the same way the deadline does; the
+    // SDK call itself keeps running either way.
+    sandbox = await abortable(
       opts.deadlineMs === undefined
-        ? await pending
-        : await Promise.race([
+        ? pending
+        : Promise.race([
             pending,
             new Promise<never>((_, reject) => {
               timer = setTimeout(
@@ -449,9 +452,20 @@ async function createModalSandbox(
                 Math.max(0, opts.deadlineMs!),
               );
             }),
-          ]);
+          ]),
+      opts.signal,
+      () =>
+        new ProviderAdapterError(
+          "modal",
+          "infra",
+          "Sandbox boot cancelled on Modal",
+          499,
+        ),
+    );
   } catch (error) {
-    if (timedOut) {
+    if (timedOut || opts.signal?.aborted) {
+      // The create keeps running; a sandbox that lands late is terminated,
+      // and the client closes once that settles either way.
       void pending
         .then(async (late) => {
           await terminateModalSandbox(late);
@@ -868,7 +882,13 @@ function buildModalSessionHandle(
         );
       }
       try {
-        const creds = await sandbox.createConnectToken({ port: validPort });
+        // The SDK call carries no signal, so the caller's abort races it
+        // here; a connect token that lands after the abort is never
+        // returned and expires on its own.
+        const creds = await racePreviewAbort(
+          sandbox.createConnectToken({ port: validPort }),
+          opts?.signal,
+        );
         throwIfPreviewAborted(opts?.signal);
         const url = new URL(assertHttpsPreviewUrl("modal", creds.url));
         url.searchParams.set("_modal_connect_token", creds.token);
