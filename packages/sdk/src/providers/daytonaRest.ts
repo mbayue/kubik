@@ -1125,6 +1125,7 @@ function buildDaytonaFs(
     async downloadFile(
       remotePath: string,
       timeout?: number,
+      signal?: AbortSignal,
     ): Promise<Uint8Array> {
       const { bytes, contentType } = await readRawReply(rest, redact, {
         path: toolbox.path("/files/bulk-download"),
@@ -1138,6 +1139,7 @@ function buildDaytonaFs(
             ? timeout * 1000
             : DOWNLOAD_FILE_TIMEOUT_MS,
         maxBodyBytes: MAX_DOWNLOAD_BYTES,
+        ...(signal === undefined ? {} : { signal }),
       });
       const parts = parseDaytonaMultipart(bytes, contentType);
       const filePart =

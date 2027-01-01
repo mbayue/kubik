@@ -108,6 +108,7 @@ export interface DaytonaFsLike {
   downloadFile(
     remotePath: string,
     timeout?: number,
+    signal?: AbortSignal,
   ): Promise<Uint8Array | ArrayBuffer | string>;
   uploadFile?(
     file: Uint8Array,
@@ -1138,17 +1139,20 @@ async function execViaCommandFallback(
     completed = true;
     let stderr = "";
     try {
-      const raw = await sbx.fs.downloadFile(
-        errFile,
-        // The toolbox request deadline in seconds: a temp stderr file is
-        // small, and an exec must not wait the whole-file download budget
-        // for it.
-        60,
-      );
+      // The caller's signal rides with the read, so an abort during it
+      // ends the request at once instead of parking the exec on it.
+      const raw = await sbx.fs.downloadFile(errFile, 60, opts.signal);
       stderr = decodeDownloadedBytes(raw);
-    } catch {
+    } catch (error) {
+      // An abort during the read is the command abort, never a missing
+      // temp file.
+      if (opts.signal?.aborted) throw daytonaCommandAborted();
       // Missing temp stderr file (e.g., /tmp deleted): treat as empty stderr.
     }
+    // An abort that raced the read is honored before any output is
+    // delivered, so a caller that gave up is told so, not handed the
+    // output of a command it no longer wants.
+    if (opts.signal?.aborted) throw daytonaCommandAborted();
 
     const stdout = res.result ?? res.artifacts?.stdout ?? "";
     if (stdout) {

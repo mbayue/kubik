@@ -808,6 +808,52 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
     }
   });
 
+  it("carries a caller signal into the file download request", async () => {
+    const controller = new AbortController();
+    const fileBytes = utf8.encode("stalled body");
+    const { fetch, requests } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox` && rec.method === "POST") {
+        return jsonReply(sandboxDto());
+      }
+      if (
+        rec.url === `${TOOLBOX}/files/bulk-download` &&
+        rec.method === "POST"
+      ) {
+        return stalledDownloadReply(
+          multipartFileBody("/tmp/stalled.txt", fileBytes),
+        );
+      }
+      return jsonReply({}, 404);
+    });
+    const client = createDaytonaRestClient(API_KEY, { fetcher: fetch });
+    const sandbox = await client.create();
+    const download = sandbox.fs
+      .downloadFile("/tmp/stalled.txt", undefined, controller.signal)
+      .catch((error: unknown) => error);
+    await new Promise<void>((resolve) => {
+      const wait = setInterval(() => {
+        if (
+          requests.some(
+            (rec) => rec.url === `${TOOLBOX}/files/bulk-download`,
+          )
+        ) {
+          clearInterval(wait);
+          resolve();
+        }
+      }, 5);
+    });
+    controller.abort();
+    const failure = (await download) as DaytonaError & {
+      statusCode?: number;
+    };
+    expect(failure.statusCode).toBe(499);
+    expect(failure.message).toBe("Daytona request aborted");
+    const request = requests.find(
+      (rec) => rec.url === `${TOOLBOX}/files/bulk-download`,
+    )!;
+    expect(request.signal.aborted).toBe(true);
+  });
+
   it("keeps the stderr read after an exec on the toolbox deadline", async () => {
     vi.useFakeTimers();
     try {
@@ -857,6 +903,72 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("fails a non-streaming exec with 499 when the caller aborts during the stderr read", async () => {
+    const controller = new AbortController();
+    const { fetch, requests } = world((rec) => {
+      if (rec.url === `${CONTROL}/sandbox/sbx-123` && rec.method === "GET") {
+        return jsonReply(sandboxDto());
+      }
+      if (rec.url === `${TOOLBOX}/process/execute` && rec.method === "POST") {
+        return jsonReply({ exitCode: 0, result: "done" });
+      }
+      if (
+        rec.url === `${TOOLBOX}/files/bulk-download` &&
+        rec.method === "POST"
+      ) {
+        // The stderr temp file read never completes.
+        return stalledDownloadReply(utf8.encode("stderr bytes"));
+      }
+      return jsonReply({}, 404);
+    });
+    const adapter = createDaytonaAdapter(fetch, {});
+    const handle = await adapter.connectSessionSandbox!("sbx-123", {
+      daytonaApiKey: API_KEY,
+    });
+    const outcome = handle
+      .exec("true", { timeoutSeconds: 5, signal: controller.signal })
+      .catch((error: unknown) => error);
+    await new Promise<void>((resolve) => {
+      const wait = setInterval(() => {
+        if (
+          requests.some(
+            (rec) => rec.url === `${TOOLBOX}/files/bulk-download`,
+          )
+        ) {
+          clearInterval(wait);
+          resolve();
+        }
+      }, 5);
+    });
+    controller.abort();
+    const failure = (await outcome) as ProviderAdapterError;
+    // The abort ends the read and the exec with the command abort, never
+    // a silent success with the stderr swallowed.
+    expect(failure).toMatchObject({ status: 499 });
+    expect(failure.message).toBe("Daytona command aborted");
+    // The caller's signal really rode with the stderr read.
+    const download = requests.find(
+      (rec) => rec.url === `${TOOLBOX}/files/bulk-download`,
+    )!;
+    expect(download.signal.aborted).toBe(true);
+    // The command completed, so its process group is not killed; the temp
+    // file is still removed, on a request without the aborted signal.
+    const commands = requests
+      .filter((rec) => rec.url === `${TOOLBOX}/process/execute`)
+      .map((rec) => String(bodyOf(rec).command));
+    expect(commands.some((command) => command.includes("kill"))).toBe(false);
+    const rm = commands.find((command) =>
+      command.startsWith("rm -f '/tmp/kubik-stderr"),
+    );
+    expect(rm).toBeDefined();
+    const rmRequest = requests.find(
+      (rec) =>
+        rec.url === `${TOOLBOX}/process/execute` &&
+        String(bodyOf(rec).command).startsWith("rm -f '/tmp/kubik-stderr"),
+    )!;
+    expect(rmRequest.signal?.aborted).toBeFalsy();
   });
 
   it("relays a guest archive through exec and the multipart endpoints", async () => {
