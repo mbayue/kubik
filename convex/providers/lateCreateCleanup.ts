@@ -106,6 +106,10 @@ export function createLateCreateCleanupTracker(options: {
           // A tracked report never rejects; a hook failure must not
           // replace the boot result.
         }
+        // Queueing from the bounded report, before the follow-up waits for
+        // the late delete, is deliberate: a retry that deletes a sandbox
+        // someone else already removed counts as done, and an early queue
+        // survives an action that dies while the follow-up is pending.
         if (report) await queueRetryForReport(report);
         if (!entry.followUp) continue;
         // The follow-up is uncapped, so the wait is bounded here: a vendor
