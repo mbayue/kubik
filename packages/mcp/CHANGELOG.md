@@ -28,7 +28,7 @@ All notable changes to `@kubik-dev/mcp` (`kubik-mcp-server`) are documented in t
 - **Redaction:** Fly `fm2_` tokens (bare and behind a `FlyV1` scheme), the `spritesToken` field and `X-Kubik-Sprites-Key` header values are scrubbed from tool output, Resources, progress notifications and error logs.
 - **Redaction:** Vercel token prefixes (`vcp_`, `vci_`, `vca_`, `vcr_`, `vck_`), Vercel credential fields and `X-Kubik-Vercel-Token`/`X-Kubik-Vercel-Team-Id`/`X-Kubik-Vercel-Project-Id` header values are scrubbed from tool output, Resources, progress notifications and error logs.
 - **Redaction:** Modal `ak-`/`as-` token pairs, `_modal_connect_token` preview values and `X-Kubik-Modal-Token-Id`/`X-Kubik-Modal-Token-Secret` header values are scrubbed from tool output, Resources, progress notifications and error logs.
-- **Shared redaction & BYOK schema:** Redaction rules and BYOK specs now come from `@kubik-dev/sdk/redaction` and `@kubik-dev/sdk/byok` (raise the `@kubik-dev/sdk` floor to `^0.10.0` before publishing), so tool output and error logs additionally scrub third-party auth headers, cookies, curl credentials and URL userinfo, and match secrets in their URI-encoded, JSON-escaped and base64 spellings.
+- **Shared redaction & BYOK schema:** Redaction rules and BYOK specs come from `@kubik-dev/sdk/redaction` and `@kubik-dev/sdk/byok` (raise the `@kubik-dev/sdk` floor to `^0.10.0` before publishing), so tool output, Resources, progress notifications and error logs additionally scrub third-party auth headers, cookies, curl credentials and URL userinfo.
 
 ## 0.6.0 - 2026-12-27
 
