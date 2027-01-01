@@ -6,6 +6,7 @@ import {
   reclassifySizeRejection,
   type ExecOptions,
   type SandboxCreateSpec,
+  type SandboxProviderAdapter,
 } from "./providers/adapter";
 import {
   PROVIDER_CATALOG,
@@ -610,5 +611,101 @@ describe("Mission Control tracer bullet", () => {
     expect(logText).not.toContain(byokSecret.slice(11));
     expect(logText).toContain("[REDACTED]");
     expect(logText).toContain("tail intact");
+  });
+});
+
+describe("Hosted run late-create cleanup tracking", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    resetProviderRegistryForTests();
+    vi.useRealTimers();
+  });
+
+  /** An adapter whose create registers the report a failed late delete leaves. */
+  function lateDeleteFailureAdapter(killByRefSpy: () => Promise<void>) {
+    const lateRef = "run-late-delete-1";
+    const mock = createMockProviderAdapter("instabox", { configured: true });
+    const adapter: SandboxProviderAdapter = {
+      ...mock.adapter,
+      async create(spec) {
+        spec.trackPendingCleanup?.(
+          Promise.resolve({
+            status: "incomplete" as const,
+            reason: "failed" as const,
+            found: 1,
+            deleted: 0,
+            foreign: 0,
+            lookupAttempts: 0,
+            failures: [
+              {
+                phase: "delete" as const,
+                target: lateRef,
+                error: new Error("vendor 503 during late delete"),
+              },
+            ],
+          }),
+          {
+            provider: "instabox",
+            target: lateRef,
+            followUp: Promise.resolve("unconfirmed" as const),
+          },
+        );
+        throw new ProviderAdapterError(
+          "instabox",
+          "infra",
+          "Sandbox boot cancelled on InstaBox",
+          499,
+        );
+      },
+      killByRef: killByRefSpy,
+    };
+    return { adapter, lateRef };
+  }
+
+  it("queues a durable kill retry when a tracked late-create delete fails for a hosted Run", async () => {
+    const killByRefSpy = vi.fn(async () => {});
+    const { adapter, lateRef } = lateDeleteFailureAdapter(killByRefSpy);
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["instabox"],
+        adapters: { instabox: adapter },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const runId = await t.mutation(api.runs.submitRun, {
+      command: "uname -a",
+      providerId: "instabox",
+      runtime: "bash",
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const detail = await t.query(api.runs.getRunDetail, { runId });
+    expect(detail?.run.status).toBe("failed");
+    expect(killByRefSpy).toHaveBeenCalledWith(lateRef);
+  });
+
+  it("queues no kill retry for a BYOK Run whose tracked late delete fails", async () => {
+    const killByRefSpy = vi.fn(async () => {});
+    const { adapter } = lateDeleteFailureAdapter(killByRefSpy);
+    setProviderRegistryForTests(
+      createMockProviderRegistry({
+        configured: ["instabox"],
+        adapters: { instabox: adapter },
+      }),
+    );
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    await t.action(api.byok.executeRunWithByok, {
+      command: "uname -a",
+      runtime: "bash",
+      ownerSecret: "byok-late-delete-owner",
+      credentials: { instaboxApiKey: "ib_byok_test_key" },
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(killByRefSpy).not.toHaveBeenCalled();
   });
 });
