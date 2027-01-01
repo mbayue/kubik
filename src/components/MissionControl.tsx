@@ -1106,6 +1106,8 @@ export function MissionControl({
                       </div>
 
                       <div
+                        role="region"
+                        aria-label="Run command"
                         tabIndex={0}
                         translate="no"
                         className="flex items-center gap-2 overflow-x-auto overscroll-x-contain rounded-[4px] bg-[var(--core-paper)] px-3.5 py-2.5 font-mono text-[13px] text-[var(--core-fg)]"

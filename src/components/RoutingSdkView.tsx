@@ -503,6 +503,8 @@ console.log("Exit:", done.command.exitCode);`;
                 </div>
 
                 <div
+                  role="region"
+                  aria-label="API key value"
                   tabIndex={0}
                   translate="no"
                   className="core-terminal overflow-x-auto overscroll-x-contain px-3.5 py-2.5 font-mono text-[13px] select-all"
