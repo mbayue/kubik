@@ -177,6 +177,7 @@ export function TopNav({
             type="button"
             aria-expanded={menuOpen}
             aria-controls="site-menu"
+            data-byok-drawer-trigger
             onClick={() => {
               setMenuOpen((open) => !open);
             }}

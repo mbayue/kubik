@@ -98,6 +98,9 @@ export default function App() {
   // the drawer itself can no longer recover the opener from document.activeElement.
   const byokTriggerRef = useRef<HTMLElement | null>(null);
   const byokWasOpenRef = useRef(false);
+  // Safari does not move focus to a button or link on click, so the click's
+  // target is remembered in the capture phase as a second opener source.
+  const lastActivatedRef = useRef<HTMLElement | null>(null);
 
   const activeView = useMemo(() => parsePathToView(pathname), [pathname]);
   const parsedDoc = useMemo(() => parseDocPath(pathname), [pathname]);
@@ -190,17 +193,34 @@ export default function App() {
   }
 
   function openByokDrawer() {
+    const activeElement = document.activeElement;
     byokTriggerRef.current =
-      document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null;
+      activeElement instanceof HTMLElement && activeElement !== document.body
+        ? activeElement
+        : lastActivatedRef.current;
     prefetchByokDrawer();
     setDrawerOpen(true);
   }
 
+  // Remember the closest button or link of every click before React handles
+  // it, so openers opened from browsers that do not focus on click (Safari)
+  // still get focus back. Keyboard activation and programmatic opens keep
+  // working through document.activeElement above.
+  useEffect(() => {
+    function captureActivatedControl(event: MouseEvent) {
+      if (!(event.target instanceof Element)) return;
+      lastActivatedRef.current = event.target.closest<HTMLElement>("button, a");
+    }
+    document.addEventListener("click", captureActivatedControl, true);
+    return () => {
+      document.removeEventListener("click", captureActivatedControl, true);
+    };
+  }, []);
+
   // Closing the drawer (close button, Escape, backdrop, save, or the loading
-  // skeleton) returns focus to the opener, falling back to the header keys
-  // trigger when the opener was removed or disabled while the drawer was open.
+  // skeleton) returns focus to the opener, falling back to the first visible
+  // header keys trigger (the desktop keys button, else the menu button) when
+  // the opener was removed or disabled while the drawer was open.
   useEffect(() => {
     if (drawerOpen) {
       byokWasOpenRef.current = true;
@@ -214,12 +234,10 @@ export default function App() {
       trigger?.focus();
       return;
     }
-    const fallback = document.querySelector<HTMLElement>(
-      "[data-byok-drawer-trigger]",
-    );
-    if (fallback && canReturnFocus(toFocusReturnCandidate(fallback))) {
-      fallback.focus();
-    }
+    const fallback = Array.from(
+      document.querySelectorAll<HTMLElement>("[data-byok-drawer-trigger]"),
+    ).find((element) => canReturnFocus(toFocusReturnCandidate(element)));
+    fallback?.focus();
   }, [drawerOpen]);
 
   return (
