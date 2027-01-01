@@ -25,7 +25,11 @@ import {
   type SessionByokCredentials,
 } from "@/lib/byok";
 import { parseDocPath, type DocSlug } from "@/lib/docsRoutes";
-import { canReturnFocus, toFocusReturnCandidate } from "@/lib/keyboard";
+import {
+  canReturnFocus,
+  resolveByokOpener,
+  toFocusReturnCandidate,
+} from "@/lib/keyboard";
 import { parsePathToView, viewToPath, type AppView } from "@/lib/navigation";
 import {
   loadByokDrawer,
@@ -194,26 +198,36 @@ export default function App() {
 
   function openByokDrawer() {
     const activeElement = document.activeElement;
-    byokTriggerRef.current =
-      activeElement instanceof HTMLElement && activeElement !== document.body
-        ? activeElement
-        : lastActivatedRef.current;
+    byokTriggerRef.current = resolveByokOpener({
+      clicked: lastActivatedRef.current,
+      activeElement:
+        activeElement instanceof HTMLElement && activeElement !== document.body
+          ? activeElement
+          : null,
+    });
     prefetchByokDrawer();
     setDrawerOpen(true);
   }
 
   // Remember the closest button or link of every click before React handles
   // it, so openers opened from browsers that do not focus on click (Safari)
-  // still get focus back. Keyboard activation and programmatic opens keep
-  // working through document.activeElement above.
+  // still get focus back, and clear it once the click's handlers have run, so
+  // a later programmatic open never reuses an old capture. Keyboard
+  // activation also fires a click, so it is covered the same way.
   useEffect(() => {
     function captureActivatedControl(event: MouseEvent) {
       if (!(event.target instanceof Element)) return;
       lastActivatedRef.current = event.target.closest<HTMLElement>("button, a");
     }
+    function clearActivatedControl() {
+      lastActivatedRef.current = null;
+    }
     document.addEventListener("click", captureActivatedControl, true);
+    // Bubble phase on the document: React's handlers at the root have run.
+    document.addEventListener("click", clearActivatedControl);
     return () => {
       document.removeEventListener("click", captureActivatedControl, true);
+      document.removeEventListener("click", clearActivatedControl);
     };
   }, []);
 

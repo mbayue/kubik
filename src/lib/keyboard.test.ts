@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   canReturnFocus,
   getRovingIndex,
+  resolveByokOpener,
   submitFormOnModEnter,
   type FocusReturnCandidate,
   type ModEnterKeyEvent,
@@ -140,5 +141,28 @@ describe("canReturnFocus", () => {
 
   it("rejects a missing snapshot", () => {
     expect(canReturnFocus(null)).toBe(false);
+  });
+});
+
+describe("resolveByokOpener", () => {
+  const button = { tagName: "BUTTON" } as HTMLElement;
+  const main = { tagName: "MAIN" } as HTMLElement;
+
+  it("prefers the control the current click named over a focused page container", () => {
+    expect(resolveByokOpener({ clicked: button, activeElement: main })).toBe(
+      button,
+    );
+  });
+
+  it("falls back to the active element when no click is in progress", () => {
+    expect(resolveByokOpener({ clicked: null, activeElement: button })).toBe(
+      button,
+    );
+  });
+
+  it("names no opener when neither source has a control", () => {
+    expect(
+      resolveByokOpener({ clicked: null, activeElement: null }),
+    ).toBeNull();
   });
 });

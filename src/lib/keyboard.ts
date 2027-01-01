@@ -132,3 +132,26 @@ export function canReturnFocus(
     !candidate.ariaDisabled
   );
 }
+
+/** The two sources that can name the control that opened the BYOK drawer. */
+export interface ByokOpenerSources {
+  /** The closest button or link of the click that is still in progress. */
+  clicked: HTMLElement | null;
+  /**
+   * The document's active element when the drawer opened, narrowed to a
+   * focusable element by the caller; browsers that do not move focus on
+   * click leave it on the page container or an input, not the opener.
+   */
+  activeElement: HTMLElement | null;
+}
+
+/**
+ * Resolves the control the BYOK drawer should return focus to. The control
+ * the current click named wins, and the active element only speaks when no
+ * click is in progress, such as a keyboard activation.
+ */
+export function resolveByokOpener(
+  sources: ByokOpenerSources,
+): HTMLElement | null {
+  return sources.clicked ?? sources.activeElement;
+}
