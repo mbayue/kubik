@@ -1885,11 +1885,14 @@ function buildSpritesSessionHandle(
               422,
             );
           }
-          // The requests carry no signal and run to completion; a service
-          // that lands after an abort stays until the Sprite is deleted
-          // at session close, and its public auth follows the second
-          // request all the same.
+          // The turn checks the caller's signal before each request, so a
+          // call that aborted while queued sends nothing at all, and one
+          // that aborted during the service request never publishes the
+          // port. A service whose request already started still lands and
+          // stays until the Sprite is deleted at session close.
+          throwIfPreviewAborted(opts?.signal);
           await putService(ctx, name, serviceName, validPort);
+          throwIfPreviewAborted(opts?.signal);
           // Public access is a separate request: the API refuses
           // `url_settings` combined with any other update.
           const updated = await readJson<SpritesSpriteRecord>(
