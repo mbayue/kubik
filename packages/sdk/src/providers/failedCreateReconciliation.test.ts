@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { TrackPendingCleanup } from "./adapter.js";
+import type { PendingCleanupMetadata, TrackPendingCleanup } from "./adapter.js";
 import {
   createPendingCleanupTracker,
   observeCleanupReport,
@@ -805,6 +805,80 @@ describe("createPendingCleanupTracker", () => {
       expect(drained.pendingCleanups).toEqual([
         { provider: "archil", target: "kubik-early-c", status: "incomplete" },
       ]);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      warn.mockRestore();
+    }
+  });
+
+  it("hands trackers a redacted final report and observes its rejection", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const apiKey = "dtn_test_final_secret_654321"; // secret-scan:allow
+      let captured: PendingCleanupMetadata | undefined;
+      observeCleanupReport(
+        Promise.resolve(settledReport),
+        (_cleanup, meta) => {
+          captured = meta;
+        },
+        [apiKey],
+        {
+          provider: "archil",
+          target: "kubik-final",
+          followUp: Promise.resolve("unconfirmed"),
+          finalReport: Promise.resolve({
+            status: "incomplete",
+            reason: "failed",
+            found: 1,
+            deleted: 0,
+            foreign: 0,
+            lookupAttempts: 0,
+            failures: [
+              {
+                phase: "delete",
+                target: "sb_kubik-final",
+                error: new Error(`delete failed for ${apiKey}`),
+              },
+            ],
+          } satisfies ReconcileReport),
+        },
+      );
+      expect(captured).toBeDefined();
+      const finalReport = await captured!.finalReport!;
+      const failure = finalReport.failures[0];
+      const errorText =
+        failure.error instanceof Error
+          ? failure.error.message
+          : String(failure.error);
+      expect(errorText).toContain("delete failed");
+      expect(errorText, "the delete error leaked the secret").not.toContain(
+        apiKey,
+      );
+      expect(failure.target, "the target must survive redaction").toBe(
+        "sb_kubik-final",
+      );
+
+      // A final report that rejects never becomes an unhandled rejection,
+      // whether the tracker consumes it or not.
+      const trackers: Array<TrackPendingCleanup | undefined> = [
+        (_cleanup, _meta) => {},
+        undefined,
+      ];
+      for (const track of trackers) {
+        observeCleanupReport(Promise.resolve(settledReport), track, undefined, {
+          provider: "archil",
+          target: "kubik-rejecting",
+          followUp: Promise.resolve("unconfirmed"),
+          finalReport: Promise.reject(new Error("final report failed")),
+        });
+      }
+      await vi.advanceTimersByTimeAsync(10);
       expect(unhandled).toEqual([]);
     } finally {
       process.off("unhandledRejection", onUnhandled);

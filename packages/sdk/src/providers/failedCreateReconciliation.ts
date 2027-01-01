@@ -357,6 +357,20 @@ export function observeCleanupReport(
   // absent or throws.
   void meta?.followUp?.catch(() => {});
   void meta?.finalReport?.catch(() => {});
+  // The final report carries the late delete's real failure, whose error
+  // text may hold Provider secrets; trackers are promised redacted reports,
+  // so it is redacted with the same secrets before it reaches them. The
+  // derived promise needs its own rejection observer, because a tracker
+  // may never await it.
+  const redactedFinalReport =
+    meta?.finalReport === undefined
+      ? undefined
+      : meta.finalReport.then((report) =>
+          redactReconcileReport(report, extraSecrets),
+        );
+  if (redactedFinalReport !== undefined) {
+    void redactedFinalReport.catch(() => {});
+  }
   const redacted = cleanup.then((report) =>
     redactReconcileReport(report, extraSecrets),
   );
@@ -366,6 +380,9 @@ export function observeCleanupReport(
         provider: redactSensitiveText(meta.provider, extraSecrets),
         ...(meta.target !== undefined
           ? { target: redactSensitiveText(meta.target, extraSecrets) }
+          : {}),
+        ...(redactedFinalReport !== undefined
+          ? { finalReport: redactedFinalReport }
           : {}),
       }
     : undefined;
