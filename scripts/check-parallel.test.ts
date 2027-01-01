@@ -46,6 +46,10 @@ describe("check-parallel step parity", () => {
       [],
     );
     expect(extra, "steps in check:parallel unknown to check:ci").toEqual([]);
+    expect(
+      PARALLEL_STEP_IDS.length,
+      "check:parallel runs a step twice or misses one",
+    ).toBe(ciIds.length);
   });
 
   it("runs the workers' install and build only after the lanes finish", () => {
