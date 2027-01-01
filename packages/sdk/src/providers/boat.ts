@@ -283,18 +283,20 @@ function makeClient(fetchImpl: BoatFetch, key: string) {
    * Finds the sandbox a failed create may have left behind and deletes it.
    * Replaying the POST with the same `Idempotency-Key` returns the original
    * sandbox (probed), so it stays authoritative after transport failures.
+   * Returns true when a sandbox was deleted, so a caller that still holds the
+   * original POST's reply knows whether that reply still owes a delete.
    */
   async function recoverCreated(
     post: () => Promise<Json>,
     name: string,
     token: string,
-  ) {
+  ): Promise<boolean> {
     // Bound recovery so a cancelled or timed-out create settles promptly; the
     // sandbox TTL still caps spend if recovery runs out of time.
     const deadline = Date.now() + RECOVERY_BUDGET_MS;
     for (const delay of [0, 1000, 3000]) {
       if (delay) await wait(delay);
-      if (Date.now() >= deadline) return;
+      if (Date.now() >= deadline) return false;
       try {
         const replayed = record((await post()).sandbox);
         if (
@@ -302,7 +304,7 @@ function makeClient(fetchImpl: BoatFetch, key: string) {
           DELETE_TARGET.test(replayed.id)
         ) {
           await remove(replayed.id);
-          return;
+          return true;
         }
         break;
       } catch (error) {
@@ -313,19 +315,39 @@ function makeClient(fetchImpl: BoatFetch, key: string) {
           break;
       }
     }
-    await removeIfCreated(name, token, deadline);
+    return await removeIfCreated(name, token, deadline);
+  }
+
+  /**
+   * The original POST may land after the recovery replay and the name lookup
+   * both missed it; its reply then names a billed sandbox nobody else would
+   * delete. The POST's own request timeout bounds this wait, and it runs only
+   * when recovery deleted nothing, so a sandbox the replay or lookup already
+   * handled is never deleted twice.
+   */
+  async function deleteLateOriginalPost(pending: Promise<Json>) {
+    let sandbox: Json;
+    try {
+      sandbox = record((await pending).sandbox);
+    } catch {
+      // The POST never landed, so it created nothing to delete.
+      return;
+    }
+    if (typeof sandbox.id === "string" && DELETE_TARGET.test(sandbox.id)) {
+      await remove(sandbox.id).catch(() => {});
+    }
   }
 
   async function removeIfCreated(
     name: string,
     token: string,
     deadline = Date.now() + RECOVERY_BUDGET_MS,
-  ) {
+  ): Promise<boolean> {
     // Transport failure may hide a completed POST. Match both the unique name
     // and our operation label before deleting anything.
     for (const delay of [0, 500, 1500]) {
       if (delay) await wait(delay);
-      if (Date.now() >= deadline) return;
+      if (Date.now() >= deadline) return false;
       // The list call can fail while the sandbox exists (5xx, 429); keep
       // looking while the deadline allows instead of abandoning the fallback.
       let result: Json;
@@ -345,9 +367,10 @@ function makeClient(fetchImpl: BoatFetch, key: string) {
         );
       if (owned && typeof owned.id === "string") {
         await remove(owned.id);
-        return;
+        return true;
       }
     }
+    return false;
   }
 
   async function create(
@@ -384,12 +407,16 @@ function makeClient(fetchImpl: BoatFetch, key: string) {
     // billed, so it is still deleted by its raw ID when that is URL-safe.
     let createdId: string | undefined;
     let accepted = false;
+    // The original POST, kept for the catch path: when recovery deletes
+    // nothing, its late reply may still name a billed sandbox.
+    let pendingPost: Promise<Json> | undefined;
     try {
       // The routing deadline may return before this POST settles. Keep this
       // promise pending through cleanup so the routing action can track it.
       // A caller abort stops waiting for the POST the same way: the create
       // itself keeps running, and the recovery below deletes what it lands.
-      const created = await abortable(post(), signal, aborted);
+      pendingPost = post();
+      const created = await abortable(pendingPost, signal, aborted);
       accepted = true;
       let sandbox = record(created.sandbox);
       const rawId = sandbox.id;
@@ -460,8 +487,16 @@ function makeClient(fetchImpl: BoatFetch, key: string) {
       if (id) await remove(id).catch(() => {});
       else if (createdId && DELETE_TARGET.test(createdId))
         await remove(createdId).catch(() => {});
-      else if (mayExist)
-        await recoverCreated(post, name, token).catch(() => {});
+      else if (mayExist) {
+        const recovered = await recoverCreated(post, name, token).catch(
+          () => false,
+        );
+        // Recovery confirmed nothing was left, so the original POST's own
+        // reply is the last thing that can still name a billed sandbox.
+        if (!recovered && pendingPost !== undefined) {
+          await deleteLateOriginalPost(pendingPost);
+        }
+      }
       if (composed.timedOut() && !callerSignal?.aborted) {
         throw boatError("boat.dev sandbox boot timed out", 504);
       }

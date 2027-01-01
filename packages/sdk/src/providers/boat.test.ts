@@ -114,6 +114,119 @@ describe("boat.dev adapter", () => {
     expect(mock.requests).toHaveLength(3);
   });
 
+  it("deletes the sandbox the original POST lands when recovery found nothing", async () => {
+    const lateId = "bx_late4821";
+    const controller = new AbortController();
+    let settleCreate!: (value: Response | PromiseLike<Response>) => void;
+    let requestStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      requestStarted = resolve;
+    });
+    let posts = 0;
+    const mock = makeFetchMock((req) => {
+      if (req.method === "POST") {
+        posts += 1;
+        if (posts === 1) {
+          requestStarted();
+          return new Promise<Response>((resolve) => {
+            settleCreate = resolve;
+          });
+        }
+        // The recovery replay fails outright, so recovery deletes nothing.
+        return jsonRes({ code: "create_refused", message: "no" }, 422);
+      }
+      if (req.method === "GET") {
+        // The name lookup finds no sandbox either.
+        return jsonRes({ sandboxes: [] }, 200);
+      }
+      return jsonRes({ ok: true }, 202);
+    });
+    const pending = createBoatAdapter(mock.fetchMock, env).create({
+      ...runSpec,
+      signal: controller.signal,
+    });
+    const cancelled = expect(pending).rejects.toMatchObject({ status: 499 });
+    await started;
+    controller.abort();
+    // The original POST lands after the recovery replay and the name lookup
+    // have both missed it (their retries take about two seconds).
+    setTimeout(
+      () =>
+        settleCreate(
+          jsonRes(
+            { ttlSeconds: 120, sandbox: { id: lateId, state: "provisioning" } },
+            202,
+          ),
+        ),
+      2_500,
+    );
+    await cancelled;
+    // Recovery ran: one replay and the empty name lookup.
+    expect(mock.requests[1]).toMatchObject({ method: "POST" });
+    expect(mock.requests[2]?.url).toContain("/sandboxes?limit=10&name=");
+    // The late reply names a billed sandbox; it is deleted exactly once, by
+    // its own ID.
+    const deletes = mock.requests.filter((req) => req.method === "DELETE");
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0]).toMatchObject({
+      headers: { "x-ascii-confirm-delete": lateId },
+    });
+  });
+
+  it("deletes nothing and stays quiet when the original POST rejects late and recovery found nothing", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandledRejection);
+    try {
+      const controller = new AbortController();
+      let rejectCreate!: (reason?: unknown) => void;
+      let requestStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        requestStarted = resolve;
+      });
+      let posts = 0;
+      const mock = makeFetchMock((req) => {
+        if (req.method === "POST") {
+          posts += 1;
+          if (posts === 1) {
+            requestStarted();
+            return new Promise<Response>((_resolve, reject) => {
+              rejectCreate = reject;
+            });
+          }
+          return jsonRes({ code: "create_refused", message: "no" }, 422);
+        }
+        if (req.method === "GET") {
+          return jsonRes({ sandboxes: [] }, 200);
+        }
+        return jsonRes({ ok: true }, 202);
+      });
+      const pending = createBoatAdapter(mock.fetchMock, env).create({
+        ...runSpec,
+        signal: controller.signal,
+      });
+      const cancelled = expect(pending).rejects.toMatchObject({ status: 499 });
+      await started;
+      controller.abort();
+      // The original POST rejects after recovery has missed it.
+      setTimeout(
+        () => rejectCreate(new Error("original POST transport died")),
+        2_500,
+      );
+      await cancelled;
+      expect(
+        mock.requests.filter((req) => req.method === "DELETE"),
+        "a rejected POST must not delete anything",
+      ).toEqual([]);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandledRejection);
+    }
+  });
+
   it("recovers a create the server answered with HTTP 499 without reading it as a caller abort", async () => {
     // nginx's own 499 (client closed request) can reach a client as an HTTP
     // status, and nothing promises boat.dev never sends one. The reply says
