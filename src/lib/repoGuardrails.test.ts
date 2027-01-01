@@ -5,6 +5,10 @@ import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { isInEmDashScope } from "../../scripts/em-dash-scope";
 import {
+  findOverlongUnreleasedBullets,
+  MAX_UNRELEASED_BULLET_CHARS,
+} from "../../scripts/changelog-bullets";
+import {
   DEFAULT_MAX_RETRIES,
   DEFAULT_POLL_INTERVAL_MS,
   DEFAULT_REQUEST_TIMEOUT_MS,
@@ -508,14 +512,25 @@ describe("repoGuardrails", () => {
 
   it("keeps every hand-written default routing chain equal to DEFAULT_ROUTING_CHAIN", () => {
     const chain = DEFAULT_ROUTING_CHAIN.join(",");
-    for (const readme of [
-      "packages/cli/README.md",
-      "packages/mcp/README.md",
-    ]) {
+    for (const readme of ["packages/cli/README.md", "packages/mcp/README.md"]) {
       expect(
         readRepoFile(readme),
         `${readme} must document the live default chain`,
       ).toContain(chain);
+    }
+  });
+
+  it("keeps unreleased changelog bullets at most 400 characters", () => {
+    for (const pkg of ["sdk", "mcp", "cli"]) {
+      const relPath = `packages/${pkg}/CHANGELOG.md`;
+      const overlong = findOverlongUnreleasedBullets(readRepoFile(relPath));
+      if (overlong === null) {
+        throw new Error(`${relPath} has no "## Unreleased" heading`);
+      }
+      expect(
+        overlong,
+        `${relPath} has unreleased bullets over ${MAX_UNRELEASED_BULLET_CHARS} characters (line, length): ${JSON.stringify(overlong)}`,
+      ).toEqual([]);
     }
   });
 
