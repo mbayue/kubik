@@ -1293,6 +1293,9 @@ function buildArchilSessionHandle(
   // the last holder to leave without success still has to close it. A later
   // call that succeeds clears its port's record: it wants the port public.
   const abandonedExposures = new Set<number>();
+  // The unexpose still in flight for a port, so a later expose on the same
+  // port waits for the close instead of racing it.
+  const pendingUnexposures = new Map<number, Promise<void>>();
   const acquirePreviewHold = (port: number): void => {
     previewHolders.set(port, (previewHolders.get(port) ?? 0) + 1);
   };
@@ -1301,6 +1304,26 @@ function buildArchilSessionHandle(
     if (remaining <= 0) previewHolders.delete(port);
     else previewHolders.set(port, remaining);
     return remaining <= 0;
+  };
+  /**
+   * Closes a port through the one path every call site takes: it clears the
+   * port's abandoned-landing record, remembers the close while it runs so a
+   * later expose waits for it, and swallows its own failure so no caller is
+   * disturbed.
+   */
+  const unexposeAbandonedPort = (port: number): Promise<void> => {
+    abandonedExposures.delete(port);
+    const pending = pendingUnexposures.get(port) ?? Promise.resolve();
+    const unexpose = pending
+      .then(() => sandbox.unexposePort(port))
+      .catch(() => {})
+      .finally(() => {
+        if (pendingUnexposures.get(port) === unexpose) {
+          pendingUnexposures.delete(port);
+        }
+      });
+    pendingUnexposures.set(port, unexpose);
+    return unexpose;
   };
 
   // User-facing exec wraps the command in a PID-file process group so caller
@@ -1597,32 +1620,37 @@ function buildArchilSessionHandle(
       try {
         // The SDK call carries no signal, so the caller's abort races it
         // here; a port that lands after the abort is unexposed at once, but
-        // only when no other call on this handle still holds it.
-        const hostname = await racePreviewAbort(
-          sandbox.exposePort(validPort),
-          opts?.signal,
-          () => {
-            // The late landing can run before this call's own release, so
-            // its hold is discounted either way: the port closes only when
-            // no other call on this handle still holds it.
-            const holders = previewHolders.get(validPort) ?? 0;
-            if (holders - (holdReleased ? 0 : 1) <= 0) {
-              abandonedExposures.delete(validPort);
-              void sandbox.unexposePort(validPort).catch(() => {});
-            } else {
-              // Another call still holds the port, but this landing's
-              // caller is gone: if that holder later leaves without
-              // success, the port must still close.
-              abandonedExposures.add(validPort);
-            }
-          },
-        );
+        // only when no other call on this handle still holds it. A port an
+        // unexpose is still closing is not exposed again until that close
+        // settles: the expose waits for it, and an abort during the wait
+        // rejects at once without ever exposing.
+        const expose = async (): Promise<string> => {
+          const closing = pendingUnexposures.get(validPort);
+          if (closing !== undefined) {
+            await closing;
+            throwIfPreviewAborted(opts?.signal);
+          }
+          return await sandbox.exposePort(validPort);
+        };
+        const hostname = await racePreviewAbort(expose(), opts?.signal, () => {
+          // The late landing can run before this call's own release, so
+          // its hold is discounted either way: the port closes only when
+          // no other call on this handle still holds it.
+          const holders = previewHolders.get(validPort) ?? 0;
+          if (holders - (holdReleased ? 0 : 1) <= 0) {
+            void unexposeAbandonedPort(validPort);
+          } else {
+            // Another call still holds the port, but this landing's
+            // caller is gone: if that holder later leaves without
+            // success, the port must still close.
+            abandonedExposures.add(validPort);
+          }
+        });
         if (opts?.signal?.aborted) {
           // A cancelled call must not leave a public port behind, unless a
           // sibling on this handle still holds it.
           if (releaseHold()) {
-            abandonedExposures.delete(validPort);
-            await sandbox.unexposePort(validPort).catch(() => {});
+            await unexposeAbandonedPort(validPort);
           } else {
             // The landing's caller is gone while a sibling still holds the
             // port; that sibling's own outcome now decides whether it stays.
@@ -1647,8 +1675,7 @@ function buildArchilSessionHandle(
         // A call that gave up or never confirmed a port holds none; a late
         // landing above decides the unexpose from the remaining holders.
         if (releaseHold() && abandonedExposures.has(validPort)) {
-          abandonedExposures.delete(validPort);
-          void sandbox.unexposePort(validPort).catch(() => {});
+          void unexposeAbandonedPort(validPort);
         }
         throw classifyArchilError(error, { context: "runtime" });
       }

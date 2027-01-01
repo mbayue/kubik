@@ -2055,6 +2055,135 @@ describe("Archil preview URLs", () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(fake.unexposePort).not.toHaveBeenCalled();
   });
+
+  it("waits for a pending unexpose before exposing the same port again", async () => {
+    const fake = makeFakeSandbox();
+    const handle = await connectHandle(fake.sandbox);
+    // The server-side port state the fake maintains.
+    let exposed = false;
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+    let rejectB!: (reason?: unknown) => void;
+    const gateB = new Promise<void>((_resolve, reject) => {
+      rejectB = reject;
+    });
+    let releaseUnexpose!: () => void;
+    const unexposeGate = new Promise<void>((resolve) => {
+      releaseUnexpose = resolve;
+    });
+    const exposes = [
+      // The aborted call's exposure lands late.
+      () =>
+        gateA.then(() => {
+          exposed = true;
+          return fake.state.hostname;
+        }),
+      // The sibling's exposure fails, so it starts an unexpose that settles
+      // slowly.
+      () =>
+        gateB.then(() => {
+          exposed = true;
+          return Promise.reject(new Error("archil expose failed"));
+        }),
+      // The third call's exposure lands at once.
+      async () => {
+        exposed = true;
+        return fake.state.hostname;
+      },
+    ] as Array<() => Promise<string>>;
+    fake.exposePort.mockImplementation(() => exposes.shift()!());
+    fake.unexposePort.mockImplementation(async () => {
+      await unexposeGate;
+      exposed = false;
+    });
+
+    const controller = new AbortController();
+    const aborted = handle.getPreviewUrl!(3000, {
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    const sibling = handle.getPreviewUrl!(3000).catch(
+      (error: unknown) => error,
+    );
+    controller.abort();
+    await expect(aborted).resolves.toMatchObject({ name: "AbortError" });
+    // The aborted call's exposure lands while the sibling still waits.
+    releaseA();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    // The sibling's exposure fails: it was the last holder, so its unexpose
+    // starts and holds the port closed only once it settles.
+    rejectB(new Error("archil expose failed"));
+    await expect(sibling).resolves.toMatchObject({ failureClass: "infra" });
+    await vi.waitFor(() => expect(fake.unexposePort).toHaveBeenCalledTimes(1));
+
+    // A third call exposes the same port while the unexpose is still in
+    // flight: its expose must wait for the close, so the URL it returns is
+    // not unexposed underneath it.
+    const third = handle.getPreviewUrl!(3000).catch((error: unknown) => error);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(
+      fake.exposePort,
+      "the third call exposed before the unexpose settled",
+    ).toHaveBeenCalledTimes(2);
+    releaseUnexpose();
+    await expect(third).resolves.toMatchObject({ access: "public" });
+    expect(exposed, "the third call's URL was unexposed away").toBe(true);
+  });
+
+  it("rejects a caller that aborts while waiting for a pending unexpose and never exposes", async () => {
+    const fake = makeFakeSandbox();
+    const handle = await connectHandle(fake.sandbox);
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+    let releaseUnexpose!: () => void;
+    const unexposeGate = new Promise<void>((resolve) => {
+      releaseUnexpose = resolve;
+    });
+    const exposes = [
+      // The aborted call's exposure lands late.
+      () => gateA.then(() => fake.state.hostname),
+      // The sibling's exposure fails, starting the slow unexpose.
+      () => Promise.reject(new Error("archil expose failed")),
+    ] as Array<() => Promise<string>>;
+    fake.exposePort.mockImplementation(() => exposes.shift()!());
+    fake.unexposePort.mockImplementation(async () => {
+      await unexposeGate;
+    });
+
+    const controller = new AbortController();
+    const aborted = handle.getPreviewUrl!(3000, {
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    const sibling = handle.getPreviewUrl!(3000).catch(
+      (error: unknown) => error,
+    );
+    controller.abort();
+    await expect(aborted).resolves.toMatchObject({ name: "AbortError" });
+    // The aborted call's exposure lands while the sibling still waits, and
+    // the sibling's failure then starts a slow unexpose.
+    releaseA();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await expect(sibling).resolves.toMatchObject({ failureClass: "infra" });
+    await vi.waitFor(() => expect(fake.unexposePort).toHaveBeenCalledTimes(1));
+
+    // The third call waits for the pending unexpose; its caller aborts
+    // during that wait, so it must reject at once and never expose.
+    const thirdController = new AbortController();
+    const third = handle.getPreviewUrl!(3000, {
+      signal: thirdController.signal,
+    }).catch((error: unknown) => error);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    thirdController.abort();
+    await expect(third).resolves.toMatchObject({ name: "AbortError" });
+    expect(
+      fake.exposePort,
+      "an aborted waiting call exposed the port",
+    ).toHaveBeenCalledTimes(2);
+    releaseUnexpose();
+  });
 });
 
 describe("Archil TTL renewal", () => {
