@@ -91,6 +91,8 @@ interface StepResult {
   readonly exitCode: number | null;
   readonly durationMs: number;
   readonly output: string;
+  /** Set when the step never ran because this dependency failed. */
+  readonly skippedAfter?: string;
 }
 
 const repoRoot = path.resolve(
@@ -151,6 +153,10 @@ function runStep(step: CheckStep): Promise<StepResult> {
 
 function report(result: StepResult): void {
   const seconds = (result.durationMs / 1000).toFixed(1);
+  if (result.skippedAfter !== undefined) {
+    console.log(`SKIP  ${result.id} (skipped: ${result.skippedAfter} failed)`);
+    return;
+  }
   if (result.exitCode === 0) {
     console.log(`PASS  ${result.id} (${seconds}s)`);
     return;
@@ -161,6 +167,17 @@ function report(result: StepResult): void {
   console.log(`----- ${result.id} output -----`);
   console.log(result.output.trimEnd());
   console.log(`----- end ${result.id} output -----`);
+}
+
+/** One summary line for a finished step; skips stay distinct from spawn failures. */
+export function summaryLine(result: StepResult): string {
+  const seconds = (result.durationMs / 1000).toFixed(1);
+  if (result.skippedAfter !== undefined) {
+    return `SKIP  ${result.id} (${seconds}s, skipped: ${result.skippedAfter} failed)`;
+  }
+  const code = result.exitCode === null ? "could not run" : result.exitCode;
+  const status = result.exitCode === 0 ? "PASS" : "FAIL";
+  return `${status}  ${result.id} (${seconds}s, exit ${code})`;
 }
 
 async function runLane(steps: readonly CheckStep[]): Promise<StepResult[]> {
@@ -209,6 +226,7 @@ export async function runPool(
               exitCode: null,
               durationMs: 0,
               output: `skipped: ${step.after} failed`,
+              skippedAfter: step.after,
             }
           : await runStep(step);
       results.push(result);
@@ -251,10 +269,7 @@ async function main(): Promise<number> {
       failed = true;
       continue;
     }
-    const seconds = (result.durationMs / 1000).toFixed(1);
-    const code = result.exitCode === null ? "could not run" : result.exitCode;
-    const status = result.exitCode === 0 ? "PASS" : "FAIL";
-    console.log(`${status}  ${id} (${seconds}s, exit ${code})`);
+    console.log(summaryLine(result));
     failed ||= result.exitCode !== 0;
   }
   return failed ? 1 : 0;

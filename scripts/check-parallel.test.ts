@@ -2,12 +2,13 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   PARALLEL_PLAN,
   PARALLEL_STEP_IDS,
   runPool,
   STEP_OUTPUT_CAP,
+  summaryLine,
   type CheckStep,
 } from "./check-parallel.ts";
 
@@ -122,16 +123,27 @@ describe("check-parallel step parity", () => {
   });
 
   it("waits for a step's dependency and skips it when that failed", async () => {
-    const results = await runPool(
-      [
-        { id: "slow", command: `node -e "setTimeout(() => {}, 700)"` },
-        { id: "after-slow", after: "slow", command: `node -e ""` },
-        { id: "fast", command: `node -e ""` },
-        { id: "fails", command: `node -e "process.exit(3)"` },
-        { id: "after-fails", after: "fails", command: `node -e ""` },
-      ],
-      3,
-    );
+    const printed: string[] = [];
+    const logSpy = vi
+      .spyOn(console, "log")
+      .mockImplementation((...args: unknown[]) => {
+        printed.push(args.join(" "));
+      });
+    let results: Awaited<ReturnType<typeof runPool>> = [];
+    try {
+      results = await runPool(
+        [
+          { id: "slow", command: `node -e "setTimeout(() => {}, 700)"` },
+          { id: "after-slow", after: "slow", command: `node -e ""` },
+          { id: "fast", command: `node -e ""` },
+          { id: "fails", command: `node -e "process.exit(3)"` },
+          { id: "after-fails", after: "fails", command: `node -e ""` },
+        ],
+        3,
+      );
+    } finally {
+      logSpy.mockRestore();
+    }
     const order = results.map((result) => result.id);
     expect(order.indexOf("after-slow")).toBeGreaterThan(order.indexOf("slow"));
     expect(order).toContain("fast");
@@ -139,7 +151,43 @@ describe("check-parallel step parity", () => {
     const skipped = results.find((result) => result.id === "after-fails");
     expect(skipped?.exitCode).toBe(null);
     expect(skipped?.output).toContain("skipped");
+    expect(skipped?.skippedAfter, "the skip names its failed dependency").toBe(
+      "fails",
+    );
+    expect(
+      printed.some(
+        (line) =>
+          /^SKIP\s+after-fails/.test(line) && line.includes("fails failed"),
+      ),
+      "the immediate report prints a SKIP line, not could-not-run",
+    ).toBe(true);
     expect(results.find((result) => result.id === "fails")?.exitCode).toBe(3);
+  });
+
+  it("tells skips and could-not-run steps apart in the summary", () => {
+    expect(
+      summaryLine({ id: "ok", exitCode: 0, durationMs: 1234, output: "" }),
+    ).toBe("PASS  ok (1.2s, exit 0)");
+    expect(
+      summaryLine({ id: "bad", exitCode: 3, durationMs: 999, output: "boom" }),
+    ).toBe("FAIL  bad (1.0s, exit 3)");
+    expect(
+      summaryLine({
+        id: "after",
+        exitCode: null,
+        durationMs: 0,
+        output: "skipped: bad failed",
+        skippedAfter: "bad",
+      }),
+    ).toBe("SKIP  after (0.0s, skipped: bad failed)");
+    expect(
+      summaryLine({
+        id: "broken",
+        exitCode: null,
+        durationMs: 5,
+        output: "spawn error",
+      }),
+    ).toBe("FAIL  broken (0.0s, exit could not run)");
   });
 
   it("bounds captured output, dropping success noise and keeping failure tails", async () => {
