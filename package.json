@@ -36,6 +36,7 @@
     "cli:smoke": "bun run --cwd packages/cli smoke",
     "cli:verify": "bun scripts/verify-cli-package.ts",
     "smoke:docker": "bun scripts/smoke-docker.ts",
+    "smoke:network": "bun --env-file=.env.convex scripts/smoke-provider-network.ts",
     "smoke:luxor": "bun --env-file=.env.convex scripts/smoke-luxor.ts",
     "smoke:modal": "bun --env-file=.env.convex scripts/smoke-modal.ts",
     "smoke:vercel": "node --env-file=.env.convex --import ./scripts/node-ts-resolve.mjs scripts/smoke-vercel.ts",
