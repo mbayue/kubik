@@ -107,7 +107,6 @@ export interface DaytonaProcessLike {
 export interface DaytonaFsLike {
   downloadFile(
     remotePath: string,
-    timeout?: number,
     signal?: AbortSignal,
   ): Promise<Uint8Array | ArrayBuffer | string>;
   uploadFile?(
@@ -1140,8 +1139,11 @@ async function execViaCommandFallback(
     let stderr = "";
     try {
       // The caller's signal rides with the read, so an abort during it
-      // ends the request at once instead of parking the exec on it.
-      const raw = await sbx.fs.downloadFile(errFile, 60, opts.signal);
+      // ends the request at once instead of parking the exec on it. The
+      // read runs on the file download's own budget like every download:
+      // a temp stderr file can hold megabytes on a slow connection, and
+      // a short limit here would swallow them as empty stderr.
+      const raw = await sbx.fs.downloadFile(errFile, opts.signal);
       stderr = decodeDownloadedBytes(raw);
     } catch (error) {
       // An abort during the read is the command abort, never a missing

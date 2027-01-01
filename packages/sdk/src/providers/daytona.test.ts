@@ -828,7 +828,7 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
     const client = createDaytonaRestClient(API_KEY, { fetcher: fetch });
     const sandbox = await client.create();
     const download = sandbox.fs
-      .downloadFile("/tmp/stalled.txt", undefined, controller.signal)
+      .downloadFile("/tmp/stalled.txt", controller.signal)
       .catch((error: unknown) => error);
     await new Promise<void>((resolve) => {
       const wait = setInterval(() => {
@@ -843,9 +843,7 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
       }, 5);
     });
     controller.abort();
-    const failure = (await download) as DaytonaError & {
-      statusCode?: number;
-    };
+    const failure = (await download) as Error & { statusCode?: number };
     expect(failure.statusCode).toBe(499);
     expect(failure.message).toBe("Daytona request aborted");
     const request = requests.find(
@@ -854,7 +852,7 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
     expect(request.signal.aborted).toBe(true);
   });
 
-  it("keeps the stderr read after an exec on the toolbox deadline", async () => {
+  it("ends the stderr read after an exec at the file download deadline", async () => {
     vi.useFakeTimers();
     try {
       const { fetch, requests } = world((rec) => {
@@ -880,17 +878,18 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
       const outcome = handle
         .exec("true", { timeoutSeconds: 5 })
         .catch((error: unknown) => error);
-      await vi.advanceTimersByTimeAsync(59_000);
+      // Past the old 60 s toolbox deadline the stderr read is still
+      // waiting, on the file download's own budget like every download.
+      await vi.advanceTimersByTimeAsync(60_500);
       let settled = false;
       void outcome.then(() => {
         settled = true;
       });
       for (let i = 0; i < 10; i += 1) await Promise.resolve();
       expect(settled).toBe(false);
-      // The toolbox deadline ends the stderr read at 60 s, so the exec
-      // finishes with empty stderr instead of waiting the whole-file
-      // download budget.
-      await vi.advanceTimersByTimeAsync(3_000);
+      // The file download deadline ends the read, and a read that fails
+      // is still just empty stderr.
+      await vi.advanceTimersByTimeAsync(540_000);
       const result = (await outcome) as {
         exitCode: number;
         stderr: string;

@@ -66,10 +66,9 @@ const CONTROL_TIMEOUT_MS = 60_000;
  * Deadline for one toolbox request that carries no timeout of its own.
  * Toolbox samples on 2026-12-31, docs/research/provider-request-timings.md:
  * 8 session creates slowest 300 ms, 20 command GETs slowest 836 ms,
- * 8 session deletes slowest 1,428 ms. The small stderr read an exec makes
- * after its command keeps this limit (a same-size 64 KiB whole download
- * took 2,711 ms at most, 6 samples, body included); a whole file
- * download carries DOWNLOAD_FILE_TIMEOUT_MS instead.
+ * 8 session deletes slowest 1,428 ms. A whole file download carries
+ * DOWNLOAD_FILE_TIMEOUT_MS instead, the small stderr read an exec makes
+ * after its command included.
  */
 const TOOLBOX_TIMEOUT_MS = 60_000;
 /**
@@ -103,13 +102,15 @@ const TRANSFER_BASE_TIMEOUT_MS = 120_000;
 const TRANSFER_TIMEOUT_MS_PER_MIB = 1_500;
 /**
  * Default deadline for one whole file download, headers and body
- * together, covering `readFile` and `downloadArchive`; the vendor SDK
- * 0.241.0 this transport replaced allowed 30 minutes by default. The
- * second live run on 2026-12-31 (docs/research/provider-request-timings.md),
- * on a slower connection, read 1 MiB in 23,411 ms at worst, so the
- * permitted 25 MiB needs about 585 s at that rate: 600 s only just
- * covers the slowest rate measured, and a slower connection can still
- * outrun it. Bulk downloads to headers were slowest 1,000 ms (15).
+ * together, covering `readFile`, `downloadArchive` and the small stderr
+ * read an exec makes after its command; the vendor SDK 0.241.0 this
+ * transport replaced allowed 30 minutes by default. The second live run
+ * on 2026-12-31 (docs/research/provider-request-timings.md), on a
+ * slower connection, read 1 MiB in 23,411 ms at worst, so the permitted
+ * 25 MiB needs about 585 s at that rate: 600 s only just covers the
+ * slowest rate measured, and a slower connection can still outrun it.
+ * Bulk downloads to headers were slowest 1,000 ms (15); a 64 KiB whole
+ * download took 2,711 ms at most (6, body included).
  */
 const DOWNLOAD_FILE_TIMEOUT_MS = 600_000;
 /** Longest control-plane JSON reply accepted. */
@@ -1124,7 +1125,6 @@ function buildDaytonaFs(
   return {
     async downloadFile(
       remotePath: string,
-      timeout?: number,
       signal?: AbortSignal,
     ): Promise<Uint8Array> {
       const { bytes, contentType } = await readRawReply(rest, redact, {
@@ -1132,12 +1132,9 @@ function buildDaytonaFs(
         method: "POST",
         json: { paths: [remotePath] },
         // A whole download spans headers and body, so it carries the
-        // file download's own budget; the small stderr read after an
-        // exec opts back down to the toolbox deadline.
-        timeoutMs:
-          timeout !== undefined && timeout > 0
-            ? timeout * 1000
-            : DOWNLOAD_FILE_TIMEOUT_MS,
+        // file download's own budget, the small stderr read after an
+        // exec included.
+        timeoutMs: DOWNLOAD_FILE_TIMEOUT_MS,
         maxBodyBytes: MAX_DOWNLOAD_BYTES,
         ...(signal === undefined ? {} : { signal }),
       });
