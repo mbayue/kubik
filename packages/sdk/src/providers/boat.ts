@@ -11,10 +11,12 @@ import {
   type SessionExecOptions,
   type SessionSandboxHandle,
   type SizeTableEntry,
+  type TrackPendingCleanup,
 } from "./adapter.js";
 import { assertSafeSandboxPath, shellQuote } from "./archive.js";
 import { PROVIDER_CATALOG_BY_ID } from "./catalog.js";
 import { getDefaultProcessEnv, type ProviderEnv } from "./env.js";
+import { observeLateCreateCleanup } from "./failedCreateReconciliation.js";
 import { downloadGuestArchive, uploadGuestArchive } from "./guestExec.js";
 import { redactSensitiveText } from "../redaction.js";
 import {
@@ -88,6 +90,14 @@ const planErrors = new Set([
  * burn start quota.
  */
 const refusalCodes = new Set(["no_ready_machine", "service_unavailable"]);
+
+/**
+ * A 4xx answer from the late POST proves the create was refused, so nothing
+ * was made; anything else (a timeout, a 5xx, a network drop, or a reply whose
+ * ID cannot be used) leaves the outcome unknown and reports incomplete.
+ */
+const isClearLateCreateRefusal = (error: unknown): boolean =>
+  error instanceof BoatRequestError && (error.status ?? 500) < 500;
 
 type Json = Record<string, unknown>;
 type BoatFetch = typeof globalThis.fetch;
@@ -378,6 +388,7 @@ function makeClient(fetchImpl: BoatFetch, key: string) {
     ttlSeconds: number,
     createTimeoutMs: number | undefined,
     callerSignal: AbortSignal | undefined,
+    track?: TrackPendingCleanup,
   ) {
     if (callerSignal?.aborted) throw aborted();
     const token = globalThis.crypto.randomUUID();
@@ -494,7 +505,34 @@ function makeClient(fetchImpl: BoatFetch, key: string) {
         // Recovery confirmed nothing was left, so the original POST's own
         // reply is the last thing that can still name a billed sandbox.
         if (!recovered && pendingPost !== undefined) {
-          await deleteLateOriginalPost(pendingPost);
+          if (track) {
+            // A tracked caller is released at once and learns the late
+            // delete's outcome from the report; a stalled POST must not
+            // hold it for its whole request timeout.
+            void observeLateCreateCleanup({
+              pendingCreate: pendingPost.then((reply): string => {
+                const sandbox = record(reply.sandbox);
+                if (
+                  typeof sandbox.id !== "string" ||
+                  !DELETE_TARGET.test(sandbox.id)
+                ) {
+                  // A reply that names no deletable sandbox may still have
+                  // billed one, so it reports incomplete, never settled.
+                  throw boatError("boat.dev returned an unusable sandbox ID");
+                }
+                return sandbox.id;
+              }),
+              refused: isClearLateCreateRefusal,
+              remove: (lateId) => remove(lateId),
+              describe: (lateId) => lateId,
+              track,
+              provider: "boat",
+              target: name,
+              secrets: [key],
+            });
+          } else {
+            await deleteLateOriginalPost(pendingPost);
+          }
         }
       }
       if (composed.timedOut() && !callerSignal?.aborted) {
@@ -1049,6 +1087,7 @@ export function createBoatAdapter(
         Math.max(120, spec.timeoutSeconds + 60),
         spec.createTimeoutMs,
         spec.signal,
+        spec.trackPendingCleanup,
       );
       return sessionHandle(client, id);
     },
@@ -1061,6 +1100,7 @@ export function createBoatAdapter(
         sessionTtlSeconds(spec.ttlSeconds, spec.createTimeoutMs),
         spec.createTimeoutMs,
         spec.signal,
+        spec.trackPendingCleanup,
       );
       return sessionHandle(client, id);
     },
