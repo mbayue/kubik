@@ -6,7 +6,10 @@ export default defineConfig({
     name: "kubik-mcp",
     entrypoint,
     compatibilityDate: "2026-12-18",
-    compatibilityFlags: ["nodejs_compat"],
+    // The SDK sends `redirect: "error"` on every remote request so Bearer and
+    // BYOK headers never leak across redirects. The Workers runtime only
+    // accepts that value when this flag is enabled.
+    compatibilityFlags: ["nodejs_compat", "fetch_redirect_error"],
     domains: ["mcp.kubik.my.id"],
     workersDev: false,
     previewUrls: false,
