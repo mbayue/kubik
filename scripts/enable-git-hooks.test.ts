@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 
 const scriptSource = fs.readFileSync(
   path.join(import.meta.dirname, "enable-git-hooks.mjs"),
@@ -20,6 +20,11 @@ const isolatedEnvDir = fs.mkdtempSync(
 );
 const emptyGlobalConfig = path.join(isolatedEnvDir, "gitconfig");
 fs.writeFileSync(emptyGlobalConfig, "");
+
+// The directory only needs to outlive the suite, never the machine.
+afterAll(() => {
+  fs.rmSync(isolatedEnvDir, { recursive: true, force: true });
+});
 
 const isolatedGitEnv = (): NodeJS.ProcessEnv => {
   const env = { ...process.env };
