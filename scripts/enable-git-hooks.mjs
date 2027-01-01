@@ -67,20 +67,27 @@ if (!samePath(topLevel, repoRoot)) {
 }
 
 let current;
+let unset;
 try {
   current = run(["config", "--get", "core.hooksPath"]);
 } catch (error) {
-  // Only git's own "key not set" (status 1) means unset; anything else is a
-  // failure that must be reported, never guessed past.
+  // Only git's own "key not set" (status 1) means the key is absent;
+  // anything else is a failure that must be reported, never guessed past.
   if (error.status !== 1) {
     reportGitFailure("read core.hooksPath", error);
     process.exit(0);
   }
   current = "";
+  unset = true;
 }
-if (current) {
+// --get returns an explicitly empty value with status 0: the user pinned
+// the default hooks folder on purpose, so it is just as off limits as any
+// other value.
+if (!unset) {
   console.log(
-    `enable-git-hooks: core.hooksPath is already set to "${current}"; leaving it unchanged.`,
+    `enable-git-hooks: core.hooksPath is already set ${
+      current ? `to "${current}"` : "to the empty value"
+    }; leaving it unchanged.`,
   );
   process.exit(0);
 }

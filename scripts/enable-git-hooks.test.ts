@@ -159,6 +159,24 @@ describe("enable-git-hooks", () => {
     }
   });
 
+  it("leaves an explicitly empty core.hooksPath alone", () => {
+    const temp = makeRepo();
+    try {
+      git(temp, ["config", "core.hooksPath", ""]);
+      const result = runPrepare(temp);
+      expect(result.exit).toBe(0);
+      expect(result.stdout).toContain("already set");
+      expect(result.stdout).toContain("empty");
+      // Still present and still empty, not overwritten with .githooks.
+      expect(hooksPath(temp)).toBe("");
+      expect(() =>
+        git(temp, ["config", "--get", "core.hooksPath"]),
+      ).not.toThrow();
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
   it("reports a repository it cannot inspect instead of calling it not a repository", () => {
     const temp = makeRepo();
     try {
