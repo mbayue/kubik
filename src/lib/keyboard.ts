@@ -98,14 +98,20 @@ export interface FocusReturnCandidate {
   ariaDisabled: boolean;
 }
 
-/** Snapshot a DOM element for a focus-return decision without holding it alive. */
+/**
+ * Snapshot a DOM element for a focus-return decision without holding it alive.
+ * Visibility reads layout boxes plus the computed style, because offsetParent
+ * is null for `position: fixed` elements even when they are on screen.
+ */
 export function toFocusReturnCandidate(
   element: HTMLElement | null,
 ): FocusReturnCandidate | null {
   if (!element) return null;
   return {
     connected: element.isConnected,
-    visible: element.offsetParent !== null,
+    visible:
+      element.getClientRects().length > 0 &&
+      window.getComputedStyle(element).visibility !== "hidden",
     tabIndex: element.tabIndex,
     disabled:
       "disabled" in element && Boolean((element as HTMLButtonElement).disabled),
