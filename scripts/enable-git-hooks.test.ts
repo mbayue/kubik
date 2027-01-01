@@ -177,6 +177,39 @@ describe("enable-git-hooks", () => {
     }
   });
 
+  it("warns and skips when the hooks folder cannot be inspected", () => {
+    const temp = makeRepo();
+    try {
+      fs.rmSync(path.join(temp, ".git", "hooks"), {
+        recursive: true,
+        force: true,
+      });
+      fs.writeFileSync(path.join(temp, ".git", "hooks"), "not a directory");
+      const result = runPrepare(temp);
+      expect(result.exit).toBe(0);
+      expect(result.stderr).toContain("could not inspect");
+      expect(result.stderr).toContain("git config core.hooksPath .githooks");
+      expect(hooksPath(temp)).toBe("");
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
+  it("treats a missing hooks folder as no hooks of the repository's own", () => {
+    const temp = makeRepo();
+    try {
+      fs.rmSync(path.join(temp, ".git", "hooks"), {
+        recursive: true,
+        force: true,
+      });
+      const result = runPrepare(temp);
+      expect(result.exit).toBe(0);
+      expect(hooksPath(temp)).toBe(".githooks");
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
   it("reports a repository it cannot inspect instead of calling it not a repository", () => {
     const temp = makeRepo();
     try {

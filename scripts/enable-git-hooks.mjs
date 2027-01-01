@@ -105,9 +105,25 @@ try {
   reportGitFailure("locate the repository's hooks", error);
   process.exit(0);
 }
-const activeHooks = fs.existsSync(defaultHooksDir)
-  ? fs.readdirSync(defaultHooksDir).filter((name) => !name.endsWith(".sample"))
-  : [];
+let activeHooks;
+try {
+  activeHooks = fs
+    .readdirSync(defaultHooksDir)
+    .filter((name) => !name.endsWith(".sample"));
+} catch (error) {
+  // A missing hooks folder just means the repository has no hooks of its
+  // own. One that cannot be read (or is not a folder) must not crash the
+  // install: skip the config change and say how to enable the scan by hand.
+  if (error.code !== "ENOENT") {
+    console.error(
+      `enable-git-hooks: could not inspect the repository's hooks folder (${error.message}); ` +
+        `leaving core.hooksPath alone. ` +
+        `Enable the pre-push scan by hand with: git config core.hooksPath ${HOOKS_PATH}`,
+    );
+    process.exit(0);
+  }
+  activeHooks = [];
+}
 if (activeHooks.length > 0) {
   console.log(
     `enable-git-hooks: the repository's own hooks are in use (${activeHooks.join(", ")}); ` +
