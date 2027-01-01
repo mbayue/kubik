@@ -17,6 +17,7 @@ import type {
   ReconcileReport,
   SandboxProviderAdapter,
   SessionSandboxHandle,
+  TrackPendingCleanup,
 } from "../packages/sdk/src/providers/adapter.ts";
 import { createBlaxelAdapter } from "../packages/sdk/src/providers/blaxel.ts";
 import { createDaytonaAdapter } from "../packages/sdk/src/providers/daytona.ts";
@@ -186,7 +187,13 @@ async function sandboxPhase(
  * nothing left behind.
  */
 async function cancelledCreatePhase(plan: ProviderPlan): Promise<void> {
-  const cleanups: Array<Promise<ReconcileReport>> = [];
+  const cleanups: Array<{
+    report: Promise<ReconcileReport>;
+    followUp: Promise<"settled" | "unconfirmed"> | undefined;
+  }> = [];
+  const track: TrackPendingCleanup = (report, meta) => {
+    cleanups.push({ report, followUp: meta?.followUp });
+  };
   const controller = new AbortController();
   const abortTimer = setTimeout(() => controller.abort(), ABORT_AFTER_MS);
   let created: SessionSandboxHandle | undefined;
@@ -198,9 +205,7 @@ async function cancelledCreatePhase(plan: ProviderPlan): Promise<void> {
         maxTtlSeconds: 14_400,
         attemptNumber: 1,
         signal: controller.signal,
-        trackPendingCleanup: (report) => {
-          cleanups.push(report);
-        },
+        trackPendingCleanup: track,
       },
       plan.creds,
     );
@@ -212,8 +217,8 @@ async function cancelledCreatePhase(plan: ProviderPlan): Promise<void> {
   }
   if (created) {
     // The provider finished before the abort landed, so the cancellation
-    // path was never exercised: delete, then fail the smoke.
-    await created.kill().catch(() => {});
+    // path was never exercised: delete, and a failed delete fails the run.
+    await created.kill();
     throw new Error(
       `${plan.id}: the create settled before the abort fired; nothing is left, but the cancellation was not exercised`,
     );
@@ -222,32 +227,55 @@ async function cancelledCreatePhase(plan: ProviderPlan): Promise<void> {
     throw new Error(`${plan.id}: the aborted create tracked no cleanup report`);
   }
   for (const cleanup of cleanups) {
-    let settleTimer: ReturnType<typeof setTimeout> | undefined;
-    const budget = new Promise<never>((_, reject) => {
-      settleTimer = setTimeout(
-        () =>
-          reject(
-            new Error(
-              `${plan.id}: the failed-create cleanup did not settle within ${CLEANUP_SETTLE_BUDGET_MS}ms`,
-            ),
-          ),
-        CLEANUP_SETTLE_BUDGET_MS,
-      );
-    });
-    let report: ReconcileReport;
-    try {
-      report = await Promise.race([cleanup, budget]);
-    } finally {
-      clearTimeout(settleTimer);
-    }
+    const report = await settleWithinBudget(plan, cleanup.report, "report");
     say(
       `${plan.id}: cleanup settled status=${report.status} found=${report.found} deleted=${report.deleted}`,
     );
-    if (report.status !== "settled") {
+    if (report.status === "settled") continue;
+    if (cleanup.followUp === undefined) {
       throw new Error(
-        `${plan.id}: the failed-create cleanup ended ${report.status}, so a sandbox may be left`,
+        `${plan.id}: the failed-create cleanup ended ${report.status} with no follow-up, so a sandbox may be left`,
       );
     }
+    const outcome = await settleWithinBudget(
+      plan,
+      cleanup.followUp,
+      "follow-up",
+    );
+    say(`${plan.id}: follow-up settled ${outcome}`);
+    if (outcome !== "settled") {
+      throw new Error(
+        `${plan.id}: the failed-create follow-up ended ${outcome}, so a sandbox may be left`,
+      );
+    }
+  }
+}
+
+/** Races one cleanup promise against the settle budget, so a vendor call that never settles cannot wedge the smoke. */
+async function settleWithinBudget<T>(
+  plan: ProviderPlan,
+  pending: Promise<T>,
+  label: string,
+): Promise<T> {
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
+  const budget = new Promise<never>((_, reject) => {
+    settleTimer = setTimeout(
+      () =>
+        reject(
+          new Error(
+            `${plan.id}: the failed-create ${label} did not settle within ${CLEANUP_SETTLE_BUDGET_MS}ms`,
+          ),
+        ),
+      CLEANUP_SETTLE_BUDGET_MS,
+    );
+  });
+  say(
+    `${plan.id}: waiting for the failed-create ${label} within ${CLEANUP_SETTLE_BUDGET_MS}ms`,
+  );
+  try {
+    return await Promise.race([pending, budget]);
+  } finally {
+    clearTimeout(settleTimer);
   }
 }
 
@@ -269,6 +297,7 @@ async function main(): Promise<void> {
 
   const startedAt = Date.now();
   let handle: SessionSandboxHandle | undefined;
+  let deleteFailed = false;
   try {
     const create = await timed(() =>
       plan.adapter.createSessionSandbox!(
@@ -286,12 +315,22 @@ async function main(): Promise<void> {
     await sandboxPhase(plan, handle);
   } finally {
     if (handle) {
-      await handle.kill().catch((error: unknown) => {
-        say(`${plan.id}: delete failed: ${errorText(error)}`);
+      try {
+        await handle.kill();
+        say(`${plan.id}: sandbox deleted`);
+      } catch (error) {
+        deleteFailed = true;
         process.exitCode = EXIT_FAILURE;
-      });
-      say(`${plan.id}: sandbox deleted`);
+        say(`${plan.id}: delete failed: ${errorText(error)}`);
+      }
     }
+  }
+  if (deleteFailed) {
+    // A sandbox the smoke cannot delete must fail the run before any
+    // second sandbox is started.
+    throw new Error(
+      `${plan.id}: the first sandbox was not deleted, so the cancelled-create phase was skipped`,
+    );
   }
 
   // The cancelled create runs only after the first sandbox is gone, so one
