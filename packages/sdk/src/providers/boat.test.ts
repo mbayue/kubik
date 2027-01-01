@@ -100,6 +100,9 @@ describe("boat.dev adapter", () => {
     expect(mock.requests[1]).toMatchObject({ method: "POST" });
     // The recovery replays under the first POST's idempotency key, so the
     // server answers with the sandbox the first POST lands.
+    expect(mock.requests[0]?.headers["idempotency-key"]).toMatch(
+      /^[0-9a-f-]{36}$/,
+    );
     expect(mock.requests[1]?.headers["idempotency-key"]).toBe(
       mock.requests[0]?.headers["idempotency-key"],
     );
@@ -257,6 +260,9 @@ describe("boat.dev adapter", () => {
     expect(mock.requests[1]).toMatchObject({ method: "POST" });
     // The recovery replays under the first POST's idempotency key, so the
     // server answers with the sandbox the first POST lands.
+    expect(mock.requests[0]?.headers["idempotency-key"]).toMatch(
+      /^[0-9a-f-]{36}$/,
+    );
     expect(mock.requests[1]?.headers["idempotency-key"]).toBe(
       mock.requests[0]?.headers["idempotency-key"],
     );
@@ -646,6 +652,7 @@ describe("boat.dev adapter", () => {
       createBoatAdapter(mock.fetchMock, env).create(runSpec),
     ).rejects.toMatchObject({ status: 503, failureClass: "infra" });
     const [first, replay, remove] = mock.requests;
+    expect(first?.headers["idempotency-key"]).toMatch(/^[0-9a-f-]{36}$/);
     expect(replay?.headers["idempotency-key"]).toBe(
       first?.headers["idempotency-key"],
     );
