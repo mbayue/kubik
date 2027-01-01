@@ -50,6 +50,10 @@ describe("check-parallel step parity", () => {
       PARALLEL_STEP_IDS.length,
       "check:parallel runs a step twice or misses one",
     ).toBe(ciIds.length);
+    expect(
+      new Set(PARALLEL_STEP_IDS).size,
+      "check:parallel lists a step id twice",
+    ).toBe(PARALLEL_STEP_IDS.length);
   });
 
   it("runs the workers' install and build only after the lanes finish", () => {
