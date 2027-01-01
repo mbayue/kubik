@@ -12,7 +12,7 @@ import {
   collectRepoScanFiles,
   formatSecretFindings,
   parsePushedRefs,
-  pushRangeArgs,
+  planPushedRef,
   remoteTrackingRefs,
   runPrePushScan,
   scanFilesForSecrets,
@@ -412,8 +412,8 @@ describe("pre-push range scan", () => {
     remoteName = "",
   ): (readonly string[])[] =>
     parsePushedRefs(input).flatMap((ref) => {
-      const args = pushRangeArgs(cwd, ref, remoteTrackingRefs(cwd, remoteName));
-      return args ? [args] : [];
+      const plan = planPushedRef(cwd, ref, remoteTrackingRefs(cwd, remoteName));
+      return plan?.range ? [plan.range] : [];
     });
 
   const silence = (): void => {
@@ -546,7 +546,7 @@ describe("pre-push range scan", () => {
       addCommit(temp, "base.ts", "const base = 1;\n", "base");
       const sha = shaOf(temp, "HEAD");
       expect(
-        pushRangeArgs(temp, {
+        planPushedRef(temp, {
           localRef: "refs/heads/gone",
           localSha: ZERO_SHA,
           remoteRef: "refs/heads/gone",
@@ -627,6 +627,185 @@ describe("pre-push range scan", () => {
         /Unrecognized pre-push ref line/,
       );
       expect(runPrePushScan(temp, malformed)).toBe(1);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("scans content a merge commit itself introduces", () => {
+    const temp = makeRepo();
+    try {
+      addCommit(temp, "base.ts", "const base = 1;\n", "base");
+      const base = shaOf(temp, "HEAD");
+      git(temp, ["checkout", "-q", "-b", "one"]);
+      addCommit(temp, "one.ts", "const one = 2;\n", "one");
+      git(temp, ["checkout", "-q", "-b", "side", base]);
+      addCommit(temp, "side.ts", "const side = 3;\n", "side");
+      git(temp, ["checkout", "-q", "one"]);
+      // The merge resolves cleanly and also adds a file no parent has, which
+      // only the merge commit's own diff can reveal.
+      git(temp, ["merge", "--no-commit", "--no-ff", "side"]);
+      fs.writeFileSync(
+        path.join(temp, "merged-only.ts"),
+        `const key = "${daytonaKey()}";\n`,
+      );
+      git(temp, ["add", "merged-only.ts"]);
+      commit(temp, "merge side and add merged-only");
+      const head = shaOf(temp, "HEAD");
+      const input = pushLine(head, base);
+      const findings = scanFilesForSecrets(
+        collectPushRangeScanFiles(temp, rangesFor(temp, input)),
+      );
+      expect(findings).toEqual([
+        expect.objectContaining({ file: "merged-only.ts", line: 1 }),
+      ]);
+      silence();
+      expect(runPrePushScan(temp, input)).toBe(1);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("scans a type change that turns a regular file into a symlink", () => {
+    const temp = makeRepo();
+    try {
+      addCommit(temp, "base.ts", "const base = 1;\n", "base");
+      const base = shaOf(temp, "HEAD");
+      addCommit(temp, "link.ts", "regular content\n", "regular");
+      const target = git(
+        temp,
+        ["hash-object", "-w", "--stdin"],
+        `${daytonaKey()}\n`,
+      ).trim();
+      git(temp, ["update-index", "--cacheinfo", `120000,${target},link.ts`]);
+      commit(temp, "turn link into a symlink");
+      const head = shaOf(temp, "HEAD");
+      const input = pushLine(head, base);
+      const findings = scanFilesForSecrets(
+        collectPushRangeScanFiles(temp, rangesFor(temp, input)),
+      );
+      expect(findings).toEqual([
+        expect.objectContaining({ file: "link.ts", line: 1 }),
+      ]);
+      silence();
+      expect(runPrePushScan(temp, input)).toBe(1);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("scans a tag that points directly at a blob", () => {
+    const temp = makeRepo();
+    try {
+      addCommit(temp, "base.ts", "const base = 1;\n", "base");
+      const clean = git(
+        temp,
+        ["hash-object", "-w", "--stdin"],
+        "clean content\n",
+      ).trim();
+      git(temp, ["tag", "cleanblob", clean]);
+      const leaked = git(
+        temp,
+        ["hash-object", "-w", "--stdin"],
+        `const key = "${daytonaKey()}";\n`,
+      ).trim();
+      git(temp, ["tag", "leakedblob", leaked]);
+      silence();
+      expect(
+        runPrePushScan(
+          temp,
+          `refs/tags/cleanblob ${clean} refs/tags/cleanblob ${ZERO_SHA}\n`,
+        ),
+      ).toBe(0);
+      expect(
+        runPrePushScan(
+          temp,
+          `refs/tags/leakedblob ${leaked} refs/tags/leakedblob ${ZERO_SHA}\n`,
+        ),
+      ).toBe(1);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("scans every file under a tag that points at a tree", () => {
+    const temp = makeRepo();
+    try {
+      addCommit(temp, "clean.ts", "const clean = 1;\n", "clean");
+      const cleanTree = shaOf(temp, "HEAD^{tree}");
+      addCommit(temp, "leaked.ts", `const key = "${daytonaKey()}";\n`, "leak");
+      const leakedTree = shaOf(temp, "HEAD^{tree}");
+      git(temp, ["tag", "cleantree", cleanTree]);
+      git(temp, ["tag", "leakedtree", leakedTree]);
+      silence();
+      expect(
+        runPrePushScan(
+          temp,
+          `refs/tags/cleantree ${cleanTree} refs/tags/cleantree ${ZERO_SHA}\n`,
+        ),
+      ).toBe(0);
+      expect(
+        runPrePushScan(
+          temp,
+          `refs/tags/leakedtree ${leakedTree} refs/tags/leakedtree ${ZERO_SHA}\n`,
+        ),
+      ).toBe(1);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("keeps scanning annotated tags on commits", () => {
+    const temp = makeRepo();
+    try {
+      addCommit(temp, "base.ts", "const base = 1;\n", "base");
+      const base = shaOf(temp, "HEAD");
+      git(temp, [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "tag",
+        "-a",
+        "-m",
+        "clean tag",
+        "clean",
+        base,
+      ]);
+      addCommit(temp, "leaked.ts", `const key = "${daytonaKey()}";\n`, "leak");
+      const head = shaOf(temp, "HEAD");
+      git(temp, [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "tag",
+        "-a",
+        "-m",
+        "leaked tag",
+        "leaked",
+        head,
+      ]);
+      const cleanTag = shaOf(temp, "refs/tags/clean");
+      const leakedTag = shaOf(temp, "refs/tags/leaked");
+      silence();
+      expect(
+        runPrePushScan(
+          temp,
+          `refs/tags/clean ${cleanTag} refs/tags/clean ${ZERO_SHA}\n`,
+        ),
+      ).toBe(0);
+      expect(
+        runPrePushScan(
+          temp,
+          `refs/tags/leaked ${leakedTag} refs/tags/leaked ${ZERO_SHA}\n`,
+        ),
+      ).toBe(1);
     } finally {
       fs.rmSync(temp, { recursive: true, force: true });
       vi.restoreAllMocks();
