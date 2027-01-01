@@ -7,6 +7,7 @@ import {
   PARALLEL_PLAN,
   PARALLEL_STEP_IDS,
   runPool,
+  STEP_OUTPUT_CAP,
   type CheckStep,
 } from "./check-parallel.ts";
 
@@ -139,5 +140,31 @@ describe("check-parallel step parity", () => {
     expect(skipped?.exitCode).toBe(null);
     expect(skipped?.output).toContain("skipped");
     expect(results.find((result) => result.id === "fails")?.exitCode).toBe(3);
+  });
+
+  it("bounds captured output, dropping success noise and keeping failure tails", async () => {
+    expect(
+      STEP_OUTPUT_CAP,
+      "the cap must be a declared constant",
+    ).toBeGreaterThan(0);
+    const bigWrite =
+      "node -e \"const c='x'.repeat(65536);for(let i=0;i<5;i++)console.log(c);console.log('TAIL-MARK')\"";
+    const results = await runPool(
+      [
+        { id: "big-ok", command: bigWrite },
+        { id: "big-fail", command: `${bigWrite} && node -e "process.exit(1)"` },
+      ],
+      2,
+    );
+    const ok = results.find((result) => result.id === "big-ok");
+    const fail = results.find((result) => result.id === "big-fail");
+    expect(ok?.exitCode).toBe(0);
+    expect(ok?.output, "successful output is discarded").toBe("");
+    expect(fail?.exitCode).toBe(1);
+    expect(fail?.output.length).toBeLessThanOrEqual(STEP_OUTPUT_CAP + 1000);
+    expect(fail?.output).toContain("output truncated");
+    expect(fail?.output, "the tail carries the diagnostics").toContain(
+      "TAIL-MARK",
+    );
   });
 });

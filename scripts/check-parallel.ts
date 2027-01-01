@@ -98,13 +98,29 @@ const repoRoot = path.resolve(
   "..",
 );
 
+/**
+ * Captured output per step is bounded to this many characters, keeping the
+ * tail where a failing step's diagnostics live; a notice records what was
+ * dropped. Successful steps keep nothing.
+ */
+export const STEP_OUTPUT_CAP = 128 * 1024;
+
+const truncatedNotice = (dropped: number): string =>
+  `[output truncated: ${dropped} earlier character(s) dropped]\n`;
+
 function runStep(step: CheckStep): Promise<StepResult> {
   const started = Date.now();
   return new Promise((resolve) => {
     const child = spawn(step.command, { shell: true, cwd: repoRoot });
     let output = "";
+    let dropped = 0;
     const collect = (chunk: Buffer): void => {
       output += chunk.toString();
+      if (output.length > STEP_OUTPUT_CAP) {
+        const kept = output.slice(-STEP_OUTPUT_CAP);
+        dropped += output.length - kept.length;
+        output = kept;
+      }
     };
     child.stdout.on("data", collect);
     child.stderr.on("data", collect);
@@ -113,7 +129,10 @@ function runStep(step: CheckStep): Promise<StepResult> {
         id: step.id,
         exitCode: null,
         durationMs: Date.now() - started,
-        output: output + String(error),
+        output:
+          (dropped > 0 ? truncatedNotice(dropped) : "") +
+          output +
+          String(error),
       });
     });
     child.on("close", (code) => {
@@ -121,7 +140,10 @@ function runStep(step: CheckStep): Promise<StepResult> {
         id: step.id,
         exitCode: code,
         durationMs: Date.now() - started,
-        output,
+        output:
+          code === 0
+            ? ""
+            : (dropped > 0 ? truncatedNotice(dropped) : "") + output,
       });
     });
   });
