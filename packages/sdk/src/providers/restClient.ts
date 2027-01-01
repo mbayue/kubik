@@ -133,7 +133,23 @@ export function abortable<T>(
 ): Promise<T> {
   if (!signal) return pending;
   const trackLate = (value: T): void => {
-    if (onLate) onLate(value);
+    if (!onLate) return;
+    try {
+      const observed = onLate(value) as unknown;
+      if (
+        typeof observed === "object" &&
+        observed !== null &&
+        typeof (observed as PromiseLike<unknown>).then === "function"
+      ) {
+        void (observed as PromiseLike<unknown>).then(
+          () => {},
+          () => {},
+        );
+      }
+    } catch {
+      // The caller already stopped waiting, so nobody would ever see a
+      // late observer fail; it must not become an unhandled rejection.
+    }
   };
   if (signal.aborted) {
     void pending.then(trackLate, () => {});
