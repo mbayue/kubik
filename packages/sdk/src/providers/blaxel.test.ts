@@ -657,7 +657,9 @@ describe("Blaxel control plane", () => {
       ...ENV,
       BL_REGION: "eu-lon-1",
     });
-    const handle = await adapter.create(RUN_SPEC, CREDS);
+    // No caller credentials, so the create runs on the server credential
+    // path and carries the deployment's region tag.
+    const handle = await adapter.create(RUN_SPEC);
     const create = first(fake.calls, "POST", "/v0/sandboxes");
     expect(create.url).toBe(`${BLAXEL_CONTROL_ORIGIN}/v0/sandboxes`);
     expect(create.redirect).toBe("error");
@@ -685,6 +687,36 @@ describe("Blaxel control plane", () => {
       },
     });
     expect(handle.nativeId).toBe(body.metadata.name);
+  });
+
+  it("keeps the deployment region off own-key creates and sends it on server credentials", async () => {
+    const fake = fakeBlaxel();
+    const adapter = createBlaxelAdapter(fake.fetcher, {
+      ...ENV,
+      BL_REGION: "eu-lon-1",
+    });
+    const regionOf = (call: Call | undefined): string => {
+      expect(call).toBeDefined();
+      const body = bodyOf(call!) as { spec: Json };
+      return String(body.spec.region);
+    };
+    const lastCreate = (): Call | undefined =>
+      between(fake.calls, "POST", "/v0/sandboxes").at(-1);
+
+    // A caller's own credentials never read the deployment's region tag, so
+    // the create carries Blaxel's own default region instead of BL_REGION.
+    await adapter.create(RUN_SPEC, BYOK);
+    expect(regionOf(first(fake.calls, "POST", "/v0/sandboxes"))).toBe(
+      "us-pdx-1",
+    );
+    await adapter.createSessionSandbox!(SESSION_SPEC, BYOK);
+    expect(regionOf(lastCreate())).toBe("us-pdx-1");
+
+    // Server credentials keep the deployment's region tag on both paths.
+    await adapter.create(RUN_SPEC);
+    expect(regionOf(lastCreate())).toBe("eu-lon-1");
+    await adapter.createSessionSandbox!(SESSION_SPEC);
+    expect(regionOf(lastCreate())).toBe("eu-lon-1");
   });
 
   it("sizes memory from the larger of memory and twice the vCPU, and honours image and TTL on Sessions", async () => {

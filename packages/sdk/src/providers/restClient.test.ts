@@ -138,11 +138,13 @@ describe("restClient origin pinning", () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 
-  it("refuses an origin that is not an http(s) origin", () => {
+  it("refuses an origin that is not an https origin, embedded credentials included", () => {
     for (const origin of [
       "api.example.test",
       "ftp://api.example.test",
       "not a url",
+      "http://api.example.test",
+      "https://key:secret@api.example.test",
     ]) {
       expect(() => makeClient({ origin })).toThrow(ProviderAdapterError);
       expect(() => makeClient({ origin })).toThrow("Invalid API origin");

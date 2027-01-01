@@ -55,22 +55,64 @@ const DAYTONA_SDK_VERSION = "0.241.0";
 /**
  * Deadline for one control-plane request. The vendor SDK set no per-request
  * deadline at all and gave its own create call a 60 second budget, so 60 s
- * never cuts a call the SDK allowed.
+ * never cuts a call the SDK allowed. Control-plane samples on 2026-12-31,
+ * docs/research/provider-request-timings.md: 8 sandbox deletes slowest
+ * 852 ms, 8 sandbox GETs after delete slowest 878 ms, 6 signed preview
+ * calls slowest 494 ms, 6 TTL calls slowest 526 ms. The create POST and
+ * its wait carry the create's own one-deadline budget instead.
  */
 const CONTROL_TIMEOUT_MS = 60_000;
-/** Deadline for one toolbox request that carries no timeout of its own. */
+/**
+ * Deadline for one toolbox request that carries no timeout of its own.
+ * Toolbox samples on 2026-12-31, docs/research/provider-request-timings.md:
+ * 8 session creates slowest 300 ms, 20 command GETs slowest 836 ms,
+ * 8 session deletes slowest 1,428 ms. A whole file download carries
+ * DOWNLOAD_FILE_TIMEOUT_MS instead, the small stderr read an exec makes
+ * after its command included.
+ */
 const TOOLBOX_TIMEOUT_MS = 60_000;
-/** Deadline for a `/process/execute` whose caller set no command timeout. */
+/**
+ * Deadline for a `/process/execute` whose caller set no command timeout.
+ * The slowest of 53 process execute requests on 2026-12-31,
+ * docs/research/provider-request-timings.md, request start to response
+ * headers, was 1,137 ms; the window exists for commands longer than any
+ * sampled.
+ */
 const EXEC_DEFAULT_TIMEOUT_MS = 120_000;
 /** Client-side slack the vendor SDK added on top of an exec deadline. */
 const EXEC_TIMEOUT_BUFFER_MS = 5_000;
-/** Default deadline for a session log follow loop whose caller set none. */
+/**
+ * Default deadline for a session log follow loop whose caller set none. The
+ * follow's polls, 20 session command GETs on 2026-12-31,
+ * docs/research/provider-request-timings.md, were slowest 836 ms; this
+ * budget covers a whole loop of them, not one poll.
+ */
 const DEFAULT_FOLLOW_TIMEOUT_MS = 120_000;
 /** Gap between state polls, the vendor SDK's own polling cadence. */
 const POLL_INTERVAL_MS = 1_000;
-/** Transfer deadlines scale with payload size at this base and per-MiB rate. */
+/**
+ * Upload deadlines scale with payload size at this base and per-MiB rate;
+ * downloads carry their own whole-file deadline (DOWNLOAD_FILE_TIMEOUT_MS)
+ * instead. Upload samples on 2026-12-31,
+ * docs/research/provider-request-timings.md: 7 bulk uploads slowest
+ * 2,658 ms to headers, 64 KiB writes slowest 1,487 ms (6, body included);
+ * one 6 MiB write took 2,967 ms (1 sample).
+ */
 const TRANSFER_BASE_TIMEOUT_MS = 120_000;
 const TRANSFER_TIMEOUT_MS_PER_MIB = 1_500;
+/**
+ * Default deadline for one whole file download, headers and body
+ * together, covering `readFile`, `downloadArchive` and the small stderr
+ * read an exec makes after its command; the vendor SDK 0.241.0 this
+ * transport replaced allowed 30 minutes by default. The second live run
+ * on 2026-12-31 (docs/research/provider-request-timings.md), on a
+ * slower connection, read 1 MiB in 23,411 ms at worst, so the permitted
+ * 25 MiB needs about 585 s at that rate: 600 s only just covers the
+ * slowest rate measured, and a slower connection can still outrun it.
+ * Bulk downloads to headers were slowest 1,000 ms (15); a 64 KiB whole
+ * download took 2,711 ms at most (6, body included).
+ */
+const DOWNLOAD_FILE_TIMEOUT_MS = 600_000;
 /** Longest control-plane JSON reply accepted. */
 const MAX_CONTROL_REPLY_BYTES = 4 * 1024 * 1024;
 /** Longest toolbox JSON reply accepted (session logs carry command output). */
@@ -994,12 +1036,16 @@ function buildDaytonaProcess(
       };
     },
 
-    async createSession(sessionId: string): Promise<void> {
+    async createSession(
+      sessionId: string,
+      signal?: AbortSignal,
+    ): Promise<void> {
       await readJsonReply(rest, {
         path: toolbox.path("/process/session"),
         method: "POST",
         json: { sessionId },
         maxBodyBytes: MAX_BRIEF_REPLY_BYTES,
+        ...(signal ? { signal } : {}),
       });
     },
 
@@ -1007,6 +1053,7 @@ function buildDaytonaProcess(
       sessionId: string,
       req: { command: string; runAsync?: boolean },
       timeout?: number,
+      signal?: AbortSignal,
     ): Promise<{
       cmdId?: string;
       stdout?: string;
@@ -1027,6 +1074,7 @@ function buildDaytonaProcess(
         },
         // The vendor SDK gave the exec POST exactly the caller's deadline.
         ...(timeout && timeout > 0 ? { timeoutMs: timeout * 1000 } : {}),
+        ...(signal ? { signal } : {}),
         maxBodyBytes: MAX_TOOLBOX_JSON_BYTES,
       });
       return {
@@ -1054,8 +1102,9 @@ function buildDaytonaProcess(
     async getSessionCommand(
       sessionId: string,
       commandId: string,
+      signal?: AbortSignal,
     ): Promise<{ exitCode?: number }> {
-      return getSessionCommand(sessionId, commandId);
+      return getSessionCommand(sessionId, commandId, signal ? { signal } : {});
     },
 
     async deleteSession(sessionId: string): Promise<void> {
@@ -1074,12 +1123,20 @@ function buildDaytonaFs(
 ): DaytonaFsLike {
   const rest = toolbox.rest;
   return {
-    async downloadFile(remotePath: string): Promise<Uint8Array> {
+    async downloadFile(
+      remotePath: string,
+      signal?: AbortSignal,
+    ): Promise<Uint8Array> {
       const { bytes, contentType } = await readRawReply(rest, redact, {
         path: toolbox.path("/files/bulk-download"),
         method: "POST",
         json: { paths: [remotePath] },
+        // A whole download spans headers and body, so it carries the
+        // file download's own budget, the small stderr read after an
+        // exec included.
+        timeoutMs: DOWNLOAD_FILE_TIMEOUT_MS,
         maxBodyBytes: MAX_DOWNLOAD_BYTES,
+        ...(signal === undefined ? {} : { signal }),
       });
       const parts = parseDaytonaMultipart(bytes, contentType);
       const filePart =
@@ -1221,21 +1278,24 @@ function buildDaytonaSandbox(
       });
     },
 
-    async setPublic(isPublic: boolean): Promise<void> {
+    async setPublic(isPublic: boolean, signal?: AbortSignal): Promise<void> {
       await readJsonReply(control, {
         path: `${controlPath("/public")}/${isPublic ? "true" : "false"}`,
         method: "POST",
         maxBodyBytes: MAX_BRIEF_REPLY_BYTES,
+        ...(signal ? { signal } : {}),
       });
     },
 
     async getPreviewLink(
       port: number,
+      signal?: AbortSignal,
     ): Promise<{ url: string; token?: string }> {
       const link = await readJsonReply<{ url?: string; token?: string }>(
         control,
         {
           path: `${controlPath("/ports")}/${daytonaPathSegment(String(port), "port")}/preview-url`,
+          ...(signal ? { signal } : {}),
         },
       );
       if (typeof link.url !== "string" || !link.url) {
@@ -1247,6 +1307,7 @@ function buildDaytonaSandbox(
     async getSignedPreviewUrl(
       port: number,
       expiresInSeconds?: number,
+      signal?: AbortSignal,
     ): Promise<{ url: string; token?: string }> {
       const query =
         expiresInSeconds !== undefined
@@ -1258,6 +1319,7 @@ function buildDaytonaSandbox(
         control,
         {
           path: `${controlPath("/ports")}/${daytonaPathSegment(String(port), "port")}/signed-preview-url${query}`,
+          ...(signal ? { signal } : {}),
         },
       );
       if (typeof signed.url !== "string" || !signed.url) {

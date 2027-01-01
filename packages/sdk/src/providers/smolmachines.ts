@@ -372,6 +372,29 @@ function client(fetcher: typeof fetch, key: string) {
   };
 }
 
+/** Longest unfinished SSE event accepted from an exec stream, in bytes. */
+export const SMOL_MAX_STREAM_EVENT_BYTES = 16 * 1024 * 1024;
+
+function streamEventTooLarge() {
+  return providerError(
+    `Exec event stream exceeded the ${SMOL_MAX_STREAM_EVENT_BYTES} byte limit`,
+    502,
+  );
+}
+
+function joinBytes(parts: readonly Uint8Array[], last: Uint8Array): Uint8Array {
+  let length = last.byteLength;
+  for (const part of parts) length += part.byteLength;
+  const joined = new Uint8Array(length);
+  let offset = 0;
+  for (const part of parts) {
+    joined.set(part, offset);
+    offset += part.byteLength;
+  }
+  joined.set(last, offset);
+  return joined;
+}
+
 async function readExecEvents(
   response: Response,
   emit: (stream: "stdout" | "stderr", text: string) => void,
@@ -379,9 +402,14 @@ async function readExecEvents(
   signal: AbortSignal,
 ): Promise<number> {
   if (!response.body) throw providerError("Missing exec event stream");
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  const reader = response.body.getReader();
   const finish = cancelReaderOnAbort(reader, signal);
-  let pending = "";
+  // The event byte cap counts the whole unfinished event: its partial line
+  // and every data line it has gathered so far, because a server that never
+  // sends the blank line grows the data array without a single long line.
+  const decoder = new TextDecoder();
+  let pending: Uint8Array[] = [];
+  let eventBytes = 0;
   let event = "";
   let data: string[] = [];
   function readLine(line: string) {
@@ -390,6 +418,7 @@ async function readExecEvents(
       const type = event;
       event = "";
       data = [];
+      eventBytes = 0;
       if (type === "stdout" || type === "stderr") emit(type, value);
       if (type === "error")
         throw providerError(redactSensitiveText(value, [key]));
@@ -405,16 +434,36 @@ async function readExecEvents(
     return undefined;
   }
   try {
-    while (true) {
+    for (;;) {
       const { value, done } = await reader.read();
       signal.throwIfAborted();
       if (done) break;
-      pending += value;
-      let end: number;
-      while ((end = pending.indexOf("\n")) !== -1) {
-        const exitCode = readLine(pending.slice(0, end).replace(/\r$/, ""));
+      let from = 0;
+      for (;;) {
+        const newline = value.indexOf(0x0a, from);
+        let segment: Uint8Array;
+        if (newline === -1) {
+          segment = value.subarray(from);
+        } else {
+          segment = value.subarray(from, newline);
+        }
+        // The delimiter that ended the line is part of the event's bytes,
+        // so a run of short lines cannot slip under the cap one newline at
+        // a time.
+        eventBytes += segment.byteLength + (newline === -1 ? 0 : 1);
+        if (eventBytes > SMOL_MAX_STREAM_EVENT_BYTES) {
+          throw streamEventTooLarge();
+        }
+        if (newline === -1) {
+          if (segment.byteLength > 0) pending.push(segment);
+          break;
+        }
+        const lineBytes =
+          pending.length === 0 ? segment : joinBytes(pending, segment);
+        pending = [];
+        const exitCode = readLine(decoder.decode(lineBytes).replace(/\r$/, ""));
         if (exitCode !== undefined) return exitCode;
-        pending = pending.slice(end + 1);
+        from = newline + 1;
       }
     }
     throw providerError("Exec event stream ended before exit");

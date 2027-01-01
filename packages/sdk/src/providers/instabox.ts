@@ -31,6 +31,7 @@ import {
   type SessionCreateSpec,
   type SessionExecOptions,
   type SessionSandboxHandle,
+  type TrackPendingCleanup,
 } from "./adapter.js";
 import {
   assertSafeSandboxPath,
@@ -42,6 +43,12 @@ import { PROVIDER_CATALOG } from "./catalog.js";
 import { getDefaultProcessEnv, type ProviderEnv } from "./env.js";
 import { redactSensitiveText } from "../redaction.js";
 import {
+  observeCleanupReport,
+  reconcileFailedCreate,
+  type LateCreate,
+} from "./failedCreateReconciliation.js";
+import {
+  composeAbortSignal,
   createRestClient,
   readBoundedBytes,
   type RestClient,
@@ -55,17 +62,56 @@ export const INSTABOX_DESCRIPTOR: ProviderDescriptor = PROVIDER_CATALOG.find(
 
 const DEFAULT_INSTABOX_API_URL = "https://api.instabox.sh";
 const MAX_EXEC_TIMEOUT_MS = 600_000;
+/**
+ * Deadline of the operation wait a create boots through. Create-to-ready on
+ * 2026-12-31, docs/research/provider-request-timings.md: 7 session creates,
+ * slowest 10,960 ms end to end, with 90 operation GETs in between, slowest
+ * 331 ms.
+ */
 const CREATE_OP_TIMEOUT_MS = 90_000;
+/**
+ * Deadline of one plain request; exec and file requests carry their own.
+ * Plain requests on 2026-12-31, docs/research/provider-request-timings.md:
+ * 10 create POSTs slowest 859 ms, 90 operation GETs slowest 331 ms,
+ * 13 delete requests slowest 641 ms.
+ */
 const REQUEST_TIMEOUT_MS = 30_000;
+/**
+ * The total time one delete may spend waiting out a 409 refusal: the API
+ * keeps a machine with an active operation undeletable, and a boot runs
+ * for seconds, so the wait is long enough to cover one and short enough
+ * to stay inside the failed-create recovery's budget. No direct duration
+ * sample: the 2 live 409 waits on 2026-12-31
+ * (docs/research/provider-request-timings.md) were not timed; the boot one
+ * covers ran to 10,960 ms end to end at the slowest.
+ */
+const KILL_CONFLICT_WAIT_MS = 30_000;
+/**
+ * The backoff between delete retries when no operation can be learned. Not
+ * measured: the pause is client-side and was never timed, and of the 4 live
+ * 409 refusals on 2026-12-31
+ * (docs/research/provider-request-timings.md) only 2 were met by this
+ * code's retry.
+ */
+const KILL_CONFLICT_BACKOFF_MS = 500;
 /** Longest JSON reply read from the API; an operation or lease reply is a few hundred bytes. */
 const MAX_REPLY_BYTES = 4 * 1024 * 1024;
 /** Added to a command's own timeout to get the request deadline, as the vendor SDK did. */
 const EXEC_DEADLINE_GRACE_MS = 30_000;
 /** Default command window used when a caller gives no timeout, as the vendor SDK did. */
 const EXEC_DEFAULT_SECONDS = 60;
-/** Deadline of one file-content read. */
+/**
+ * Deadline of one file-content read. File reads on 2026-12-31,
+ * docs/research/provider-request-timings.md: 8 file content GETs slowest
+ * 2,289 ms; one whole 6 MiB read took 24,072 ms (1 sample).
+ */
 const FILE_READ_TIMEOUT_MS = 300_000;
-/** Floor and ceiling for one file upload, plus the throughput a deadline assumes. */
+/**
+ * Floor and ceiling for one file upload, plus the throughput a deadline
+ * assumes. File writes on 2026-12-31,
+ * docs/research/provider-request-timings.md: 8 file PUTs slowest 4,194 ms;
+ * one whole 6 MiB write took 4,216 ms (1 sample).
+ */
 const FILE_WRITE_MIN_TIMEOUT_MS = 300_000;
 const FILE_WRITE_MAX_TIMEOUT_MS = 7_320_000;
 const FILE_WRITE_BYTES_PER_SECOND = 65_536;
@@ -211,8 +257,21 @@ function buildMachineName(runId: string, attemptNumber: number): string {
   return `kubik-${cleanRun}-${attemptNumber}-${suffix}`.slice(0, 48);
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason as Error);
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal!.reason as Error);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function isCommandExitErrorLike(
@@ -281,6 +340,15 @@ function isNotFoundError(err: unknown): boolean {
   return details.status === 404 || details.code === "not_found";
 }
 
+/**
+ * True when the API refused a delete because the machine has an operation
+ * still running. Matched on the status alone: the message text belongs to
+ * the server and may change.
+ */
+function isConflictError(err: unknown): boolean {
+  return extractErrorDetails(err).status === 409;
+}
+
 export function classifyInstaboxError(err: unknown): ProviderAdapterError {
   if (err instanceof ProviderAdapterError) {
     return err;
@@ -343,6 +411,8 @@ interface InstaboxContext {
   readonly rest: RestClient;
   /** Scrubs the API key out of any text an operation builds an error from. */
   readonly redact: (text: string) => string;
+  /** The key every request carries, reported as a cleanup secret. */
+  readonly apiKey: string;
 }
 
 /** The pinned transport for one key against the API, with its redaction. */
@@ -357,6 +427,7 @@ function instaboxRest(
   const redact = (text: string): string => redactSensitiveText(text, [apiKey]);
   return {
     redact,
+    apiKey,
     rest: createRestClient({
       providerId: "instabox",
       origin: apiUrl,
@@ -480,61 +551,88 @@ async function createInstaboxMachine(
 async function getInstaboxOperation(
   ctx: InstaboxContext,
   operationId: string,
+  signal?: AbortSignal,
+  timeoutMs?: number,
 ): Promise<InstaboxOperationLike> {
   return await fetchInstaboxJson<InstaboxOperationLike>(
     ctx,
     `/v1/operations/${encodeURIComponent(operationId)}`,
-    { method: "GET" },
+    {
+      method: "GET",
+      ...(signal === undefined ? {} : { signal }),
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    },
   );
 }
 
 /**
  * Polls an operation until it is `succeeded`, the vendor SDK's own loop:
  * 250 ms doubling up to 1.5 s, a failed operation thrown with its own error
- * code, and an expired deadline thrown as the timeout error.
+ * code, and an expired deadline thrown as the timeout error. A `signal`
+ * ends the wait and its in-flight poll at once.
  */
 async function waitForInstaboxOperation(
   ctx: InstaboxContext,
   initialOp: InstaboxOperationLike,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<InstaboxOperationLike> {
   const deadline = Date.now() + timeoutMs;
   let current = initialOp;
   let delay = 250;
+  const timedOut = (): Error =>
+    Object.assign(
+      new Error(
+        `InstaBox operation ${current.id} did not finish within ${timeoutMs}ms`,
+      ),
+      {
+        name: "InstaboxTimeoutError",
+        code: "operation_timeout",
+        status: 408,
+      },
+    );
 
   while (current.state !== "succeeded") {
     if (current.state === "failed") {
       // The operation record comes from the server, so its error can quote
-      // the key; both the message and the code are scrubbed.
-      throw Object.assign(
-        new Error(
-          ctx.redact(
-            current.error?.message || `InstaBox operation ${current.id} failed`,
-          ),
+      // the key; both the message and the code are scrubbed. The dedicated
+      // class is the only proof of "made nothing": an error from the poll
+      // request itself says nothing about the machine.
+      throw new InstaboxOperationFailedError(
+        ctx.redact(
+          current.error?.message || `InstaBox operation ${current.id} failed`,
         ),
-        {
-          code: ctx.redact(current.error?.code || "operation_failed"),
-          status: current.error?.status,
-        },
+        ctx.redact(current.error?.code || "operation_failed"),
+        current.error?.status,
       );
     }
 
     if (Date.now() + delay > deadline) {
-      throw Object.assign(
-        new Error(
-          `InstaBox operation ${current.id} did not finish within ${timeoutMs}ms`,
-        ),
-        {
-          name: "InstaboxTimeoutError",
-          code: "operation_timeout",
-          status: 408,
-        },
-      );
+      throw timedOut();
     }
 
-    await sleep(delay);
+    await sleep(delay, signal);
     delay = Math.min(Math.round(delay * 1.5), 1_500);
-    current = await getInstaboxOperation(ctx, current.id);
+    const left = deadline - Date.now();
+    if (left <= 0) throw timedOut();
+    // A poll never outlives the wait's own deadline: clamped to the time
+    // left it cannot hang past it on the default request deadline, and
+    // the min keeps every other wait on the same per-request limit as
+    // before. A poll the clamp cuts surfaces as the wait's own timeout,
+    // never as a bare request timeout; a poll that fails for any other
+    // reason keeps its error, as does a caller abort.
+    try {
+      current = await getInstaboxOperation(
+        ctx,
+        current.id,
+        signal,
+        Math.min(REQUEST_TIMEOUT_MS, left),
+      );
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (deadline - Date.now() <= 0) throw timedOut();
+      throw error;
+    }
   }
 
   return current;
@@ -544,32 +642,66 @@ async function waitForInstaboxOperation(
 async function getInstaboxMachine(
   ctx: InstaboxContext,
   machineId: string,
+  signal?: AbortSignal,
+  timeoutMs?: number,
 ): Promise<InstaboxMachineLike> {
   return await fetchInstaboxJson<InstaboxMachineLike>(
     ctx,
     machinePath(machineId),
-    { method: "GET" },
+    {
+      method: "GET",
+      ...(signal === undefined ? {} : { signal }),
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    },
   );
 }
 
 /**
  * Attaches to a machine the way the vendor SDK's `Sandbox.connect` did with
  * `resume: false`: read the machine, let an operation still recorded on it
- * settle, then hand back its id.
+ * settle, then hand back the id the caller asked for. The reply's own id
+ * must agree with that id: a record that names a different machine
+ * contradicts the create's own report, so attaching fails closed with a
+ * 502 rather than handing back, or acting on, an id the create never
+ * reported. The caller's named machine is then cleaned up the way any
+ * failed create is.
  */
 async function connectInstaboxMachine(
   ctx: InstaboxContext,
   machineId: string,
+  signal?: AbortSignal,
 ): Promise<string> {
-  let machine = await getInstaboxMachine(ctx, machineId);
+  let machine = await readNamedMachine(ctx, machineId, signal);
   if (machine.operationId) {
-    const op = await getInstaboxOperation(ctx, machine.operationId);
-    await waitForInstaboxOperation(ctx, op, CREATE_OP_TIMEOUT_MS).catch(
+    const op = await getInstaboxOperation(ctx, machine.operationId, signal);
+    await waitForInstaboxOperation(ctx, op, CREATE_OP_TIMEOUT_MS, signal).catch(
       () => {},
     );
-    machine = await getInstaboxMachine(ctx, machineId);
+    machine = await readNamedMachine(ctx, machineId, signal);
   }
-  return machine.id || machineId;
+  return machineId;
+}
+
+/**
+ * Reads the machine record under the id the create reported, refusing a
+ * reply that names a different machine: the create flow and its recovery
+ * act only on ids the create itself reported.
+ */
+async function readNamedMachine(
+  ctx: InstaboxContext,
+  machineId: string,
+  signal?: AbortSignal,
+): Promise<InstaboxMachineLike> {
+  const machine = await getInstaboxMachine(ctx, machineId, signal);
+  const id = asMachineId(machine.id);
+  if (id !== undefined && id !== machineId) {
+    throw instaboxError(
+      "InstaBox machine record names a different machine",
+      "invalid_response",
+      502,
+    );
+  }
+  return machine;
 }
 
 /**
@@ -580,10 +712,14 @@ async function connectInstaboxMachine(
 async function resolveInstaboxTemplateId(
   ctx: InstaboxContext,
   template: string,
+  signal?: AbortSignal,
 ): Promise<string> {
   const page = await fetchInstaboxJson<{
     templates?: Array<{ id?: string }>;
-  }>(ctx, "/v1/templates", { method: "GET" });
+  }>(ctx, "/v1/templates", {
+    method: "GET",
+    ...(signal === undefined ? {} : { signal }),
+  });
   const listed = (page.templates ?? []).some((t) => t?.id === template);
   if (!listed) {
     throw instaboxError(
@@ -596,34 +732,165 @@ async function resolveInstaboxTemplateId(
 }
 
 /**
+ * The operation the machine record names as active, when the caller does
+ * not already know it. A machine that is gone surfaces as its own 404,
+ * which the caller treats as deleted; an operation record that cannot be
+ * read resolves no operation, so the caller retries on the backoff. Each
+ * read is clamped to the time `deadline` has left when that read starts,
+ * and neither starts once the deadline has passed, so the two reads
+ * together cannot outlive it.
+ */
+async function readActiveInstaboxOperation(
+  ctx: InstaboxContext,
+  machineId: string,
+  deadline: number,
+  signal?: AbortSignal,
+): Promise<InstaboxOperationLike | undefined> {
+  const beforeMachine = deadline - Date.now();
+  if (beforeMachine <= 0) return undefined;
+  const machine = await getInstaboxMachine(
+    ctx,
+    machineId,
+    signal,
+    beforeMachine,
+  );
+  const operationId = asMachineId(machine.operationId);
+  if (operationId === undefined) return undefined;
+  const beforeOperation = deadline - Date.now();
+  if (beforeOperation <= 0) return undefined;
+  try {
+    return await getInstaboxOperation(
+      ctx,
+      operationId,
+      signal,
+      beforeOperation,
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * `DELETE /v1/machines/{id}` with the confirm header the API demands, then
  * the same operation wait the vendor SDK performed. A machine that is
  * already gone answers 404 and resolves `false`.
+ *
+ * The API refuses to delete a machine with an operation still running, so
+ * a 409 waits that operation out and deletes again. The bound covers
+ * exactly the machine read, the operation polls and the backoffs of that
+ * wait: the time it has left is recomputed before every one of them, and
+ * none of them starts once it is spent, so together they end at the
+ * bound and a hung status request cannot outlive it. A delete in flight
+ * when the bound passes keeps its own request deadline, because a
+ * cut-off delete has an unknown outcome; no delete starts once the
+ * bound is spent, and the API's own 409 is what travels then, never a
+ * timeout error. The
+ * operation is the one the caller knows (`activeOp`, the create's own),
+ * else the one the machine record names; an operation that ended failed
+ * may still leave the machine record, so the delete is retried then too.
+ * The `signal` is the failed-create recovery's stop signal, never the
+ * aborted create's: it ends the waits and the in-flight requests at once.
  */
 async function killInstaboxMachine(
   ctx: InstaboxContext,
   machineId: string,
+  opts: { activeOp?: InstaboxOperationLike; signal?: AbortSignal } = {},
 ): Promise<boolean> {
-  let op: InstaboxOperationLike;
-  try {
-    op = await fetchInstaboxJson<InstaboxOperationLike>(
-      ctx,
-      machinePath(machineId),
-      {
-        method: "DELETE",
-        headers: {
-          "X-Confirm-Delete": machineId,
-          ...idempotencyHeader(),
+  const signal = opts.signal;
+  const deadline = Date.now() + KILL_CONFLICT_WAIT_MS;
+  let activeOp = opts.activeOp;
+  let conflict: Error | undefined;
+  for (;;) {
+    if (conflict !== undefined && deadline - Date.now() <= 0) {
+      // The bound is spent and a refusal is on record: no further delete
+      // starts, and the API's own answer is the truthful thing to throw.
+      throw conflict;
+    }
+    let op: InstaboxOperationLike;
+    try {
+      op = await fetchInstaboxJson<InstaboxOperationLike>(
+        ctx,
+        machinePath(machineId),
+        {
+          method: "DELETE",
+          headers: {
+            "X-Confirm-Delete": machineId,
+            // A fresh Idempotency-Key on every attempt: the API stores
+            // its answer for a repeated key, so a retry that reused the
+            // key would replay the stored 409 instead of deleting.
+            ...idempotencyHeader(),
+          },
+          ...(signal === undefined ? {} : { signal }),
         },
-      },
-    );
-  } catch (error) {
-    if (isNotFoundError(error)) return false;
-    throw error;
+      );
+    } catch (error) {
+      if (isNotFoundError(error)) return false;
+      if (!isConflictError(error)) throw error;
+      conflict = error as Error;
+      if (deadline - Date.now() <= 0) {
+        // The refusal outlived the bound: it travels as itself, so no
+        // caller can read a leaked machine as deleted.
+        throw conflict;
+      }
+      if (activeOp === undefined) {
+        try {
+          activeOp = await readActiveInstaboxOperation(
+            ctx,
+            machineId,
+            deadline,
+            signal,
+          );
+        } catch (learnError) {
+          if (isNotFoundError(learnError)) return false;
+          if (signal?.aborted) throw learnError;
+        }
+      }
+      if (activeOp !== undefined) {
+        if (deadline - Date.now() <= 0) {
+          // The reads spent the whole bound: no wait starts, and the
+          // API's own refusal is what travels.
+          throw conflict;
+        }
+        try {
+          // The wait's budget is whatever the bound still has left once
+          // the reads above are done, never its full span again.
+          await waitForInstaboxOperation(
+            ctx,
+            activeOp,
+            deadline - Date.now(),
+            signal,
+          );
+        } catch (waitError) {
+          if (waitError instanceof InstaboxOperationFailedError) {
+            // The operation ended failed, but the machine record may
+            // still exist, so the delete is retried, not reported done.
+          } else if (signal?.aborted) {
+            throw waitError;
+          } else if (
+            extractErrorDetails(waitError).name === "InstaboxTimeoutError"
+          ) {
+            // The operation outlived the bound: the API's own refusal
+            // is the truthful thing to throw.
+            throw error;
+          }
+          // A poll that failed: the bound decides on the next round.
+        }
+        // The next round learns the machine's current operation instead
+        // of the one that may have settled already.
+        activeOp = undefined;
+      }
+      // Every round waits a little before its next delete, so a server
+      // that refuses without an operation to wait out cannot spin.
+      await sleep(
+        Math.max(0, Math.min(KILL_CONFLICT_BACKOFF_MS, deadline - Date.now())),
+        signal,
+      );
+      continue;
+    }
+    if (!op?.id) return true;
+    await waitForInstaboxOperation(ctx, op, CREATE_OP_TIMEOUT_MS, signal);
+    return true;
   }
-  if (!op?.id) return true;
-  await waitForInstaboxOperation(ctx, op, CREATE_OP_TIMEOUT_MS);
-  return true;
 }
 
 /**
@@ -1155,16 +1422,44 @@ function buildInstaboxPollScript(
   ].join("\n");
 }
 
+/** The infra error an unreadable poll reply fails closed with. */
+function instaboxPollReplyError(detail: string): ProviderAdapterError {
+  return new ProviderAdapterError(
+    "instabox",
+    "infra",
+    `InstaBox detached command poll reply is unreadable: ${detail}`,
+    502,
+  );
+}
+
+/** Base64 exactly as `base64 -w0` writes it: full groups, at most two pads. */
+const INSTABOX_POLL_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+
+/**
+ * Reads the reply of one detached command poll.
+ *
+ * Only the guest script's own explicit verdicts count: `STATUS lost` and
+ * `STATUS missing` report a lost job. An empty, truncated or malformed
+ * reply, a status the script never writes, a non-numeric exit code, an
+ * unreadable or base64-invalid `OUT` line, or a slice that reports unread
+ * bytes it did not deliver, fails closed as an infra error the caller's
+ * poll retry handles. No offset is advanced and no output is dropped, and
+ * no reply content reaches the error message: guest output can hold a
+ * secret in a spelling no pattern recognises, so every message is fixed
+ * text.
+ */
 export function parseInstaboxPollOutput(
   stdout: string,
   stdoutOffset: number,
   stderrOffset: number,
 ): DetachedPollResult {
   const lines = stdout.split(/\r?\n/);
-  const statusLine =
-    lines.find((line) => line.startsWith("STATUS ")) ?? "STATUS lost";
-  const outLine = lines.find((line) => line.startsWith("OUT ")) ?? "OUT 0 ";
+  const statusLine = lines.find((line) => line.startsWith("STATUS "));
+  const outLine = lines.find((line) => line.startsWith("OUT "));
 
+  if (!statusLine) {
+    throw instaboxPollReplyError("the reply carries no STATUS line");
+  }
   const statusBody = statusLine.slice("STATUS ".length).trim();
   if (statusBody === "missing" || statusBody === "lost") {
     return {
@@ -1176,16 +1471,51 @@ export function parseInstaboxPollOutput(
     };
   }
 
-  const outMatch = /^OUT\s+(\d+)\s*(.*)$/.exec(outLine);
-  const totalBytes = outMatch ? Number.parseInt(outMatch[1], 10) : stdoutOffset;
-  const rawB64 = outMatch ? outMatch[2].trim() : "";
-  const rawBytes = rawB64 ? base64ToUint8Array(rawB64) : new Uint8Array(0);
-
-  const exitedMatch = /^exited\s+(-?\d+)/.exec(statusBody);
+  const exitedMatch = /^exited\s+(-?\d+)$/.exec(statusBody);
+  if (statusBody !== "running" && !exitedMatch) {
+    throw instaboxPollReplyError(
+      "the STATUS line is not one the guest script writes",
+    );
+  }
   const cmdExited = exitedMatch !== null;
   const exitCode = exitedMatch
     ? Number.parseInt(exitedMatch[1], 10)
     : undefined;
+  if (exitCode !== undefined && !Number.isSafeInteger(exitCode)) {
+    throw instaboxPollReplyError(
+      "the STATUS line carries an out-of-range exit code",
+    );
+  }
+
+  if (!outLine) {
+    throw instaboxPollReplyError("the reply carries no OUT line");
+  }
+  const outMatch = /^OUT\s+(\d+)(?:\s+(.*))?$/.exec(outLine);
+  if (!outMatch) {
+    throw instaboxPollReplyError(
+      "the OUT line is not one the guest script writes",
+    );
+  }
+  const totalBytes = Number.parseInt(outMatch[1], 10);
+  if (!Number.isSafeInteger(totalBytes) || totalBytes < 0) {
+    throw instaboxPollReplyError(
+      "the OUT line carries an out-of-range byte count",
+    );
+  }
+  const rawB64 = (outMatch[2] ?? "").trim();
+  if (
+    rawB64 &&
+    (!INSTABOX_POLL_BASE64.test(rawB64) || rawB64.length % 4 !== 0)
+  ) {
+    throw instaboxPollReplyError("the OUT line is not valid base64");
+  }
+  const rawBytes = rawB64 ? base64ToUint8Array(rawB64) : new Uint8Array(0);
+  if (totalBytes > stdoutOffset && rawBytes.byteLength === 0) {
+    throw instaboxPollReplyError(
+      `the slice delivered no bytes while ${totalBytes - stdoutOffset} stayed unread`,
+    );
+  }
+
   const hasMoreBytes = stdoutOffset + rawBytes.length < totalBytes;
 
   const decoded = decodeUtf8BoundarySafe(rawBytes, cmdExited && !hasMoreBytes);
@@ -1570,22 +1900,197 @@ function buildInstaboxSessionHandle(
   };
 }
 
+/** Cancellation, deadline and cleanup-tracking hooks a create honors. */
+interface InstaboxProvisionSpec {
+  signal?: AbortSignal;
+  createTimeoutMs?: number;
+  trackPendingCleanup?: TrackPendingCleanup;
+}
+
+/**
+ * The operation record itself reported `state: "failed"`, so the create it
+ * belonged to made nothing. Thrown by no other path: a failed poll request
+ * carries its own error shape and proves nothing about the machine.
+ */
+class InstaboxOperationFailedError extends Error {
+  readonly code: string;
+  readonly status: number | undefined;
+
+  constructor(message: string, code: string, status: number | undefined) {
+    super(message);
+    this.name = "InstaboxOperationFailedError";
+    this.code = code;
+    this.status = status;
+  }
+}
+
+/**
+ * A machine id only when the reply carried a non-empty string. A JSON
+ * `null` or `""` is not an id, and must never become a "known" machine.
+ */
+function asMachineId(id: unknown): string | undefined {
+  return typeof id === "string" && id !== "" ? id : undefined;
+}
+
+/**
+ * The fixed-text error the recovery reports a create whose outcome it can
+ * learn nothing about: the machine may exist, so the report stays
+ * incomplete and the follow-up unconfirmed.
+ */
+function instaboxUnknownCreateOutcome(): Error {
+  return new Error(
+    "InstaBox create outcome unknown: no machine id was ever reported",
+  );
+}
+
+/**
+ * What the latest create POST itself proved: `none` is no POST sent,
+ * `refused` a definite 4xx answer from the API, `accepted` a reply that
+ * named an operation, `unknown` everything else.
+ */
+type InstaboxCreatePostOutcome = "none" | "refused" | "accepted" | "unknown";
+
+function instaboxCreateCancelled(): ProviderAdapterError {
+  return new ProviderAdapterError(
+    "instabox",
+    "infra",
+    "Sandbox boot cancelled on InstaBox",
+    499,
+  );
+}
+
+function instaboxCreateTimeout(ms: number): ProviderAdapterError {
+  return new ProviderAdapterError(
+    "instabox",
+    "infra",
+    `InstaBox sandbox create exceeded ${ms}ms`,
+    504,
+  );
+}
+
 /**
  * Creates a machine and attaches to it, the create both the Run and the
- * Session paths share. A create that fails after the machine exists is
- * deleted again before the error is thrown, so no machine is left behind.
+ * Session paths share.
+ *
+ * The create POST is sent without the caller's signal on purpose: an abort
+ * while it is in flight is ambiguous, because the machine may exist although
+ * no id came back. The request keeps running and reports what became of the
+ * machine, and the shared failed-create reconciliation deletes a machine
+ * that was made, through the pending-cleanup tracking. Every wait and poll
+ * after the POST answers the caller's signal at once, because the machine
+ * id is known by then. `createTimeoutMs` bounds the whole create, the
+ * reduced fallback create included, and never restarts the clock.
+ *
+ * The recovery may report settled only when it deleted a machine, or when
+ * the create provably made none: a POST the API definitely refused, or an
+ * operation record that itself reports failure. A POST whose outcome never
+ * arrived, an accepted create that has named no machine, and a poll that
+ * fails, all leave the machine unknown, reported incomplete and, through
+ * the follow-up, unconfirmed.
  */
 async function createInstaboxSandbox(
   ctx: InstaboxContext,
   name: string,
   metadata: Record<string, string>,
   deleteAfterSeconds: number,
+  spec?: InstaboxProvisionSpec,
 ): Promise<string> {
-  let machineId: string | undefined;
+  const signal = spec?.signal;
+  if (signal?.aborted) throw instaboxCreateCancelled();
 
-  try {
+  // One composed signal ends the waits after the create POST at the earlier
+  // of the caller's abort and the create deadline.
+  const composed = composeAbortSignal(
+    spec?.createTimeoutMs ?? Number.POSITIVE_INFINITY,
+    signal,
+  );
+  /** The machine id the create reported, captured the moment it is known. */
+  let machineId: string | undefined;
+  /**
+   * The outcome of the latest create POST, set from that POST's own result
+   * only: `refused` is a definite 4xx answer from the API (a 408 is a
+   * transport timeout, not an answer), `accepted` is a reply that named an
+   * operation, `unknown` is everything else, and a 2xx that names no
+   * operation is unknown, because there is nothing to poll. The latest POST
+   * decides: a refused hardened create followed by an unknown fallback
+   * create is unknown.
+   */
+  let postOutcome: InstaboxCreatePostOutcome = "none";
+  // Read through a call: the outcome is written by nested closures, which
+  // the flow analysis of the enclosing body does not observe.
+  const latestPostOutcome = (): InstaboxCreatePostOutcome => postOutcome;
+  /**
+   * The operation of the last create POST the API accepted. A machine it
+   * ends up creating can be learned from it even when the create flow was
+   * interrupted before the operation named one.
+   */
+  let acceptedOp: InstaboxOperationLike | undefined;
+  /** Machine ids this create itself reported; the recovery deletes only these. */
+  const namedMachineIds = new Set<string>();
+  const noteMachineId = (id: unknown): void => {
+    const known = asMachineId(id);
+    if (known !== undefined) {
+      machineId = known;
+      namedMachineIds.add(known);
+    }
+  };
+  let lateMachineId: string | undefined;
+  let lateDelete: Promise<void> | undefined;
+
+  /**
+   * Deletes a machine this create reported, handing the delete the create's
+   * own accepted operation to wait out a 409 refusal with, and the stop
+   * signal it is given, which is the recovery's, never the aborted
+   * create's.
+   */
+  const killNamed = (id: string, signal?: AbortSignal): Promise<void> => {
+    const knownCreate = acceptedOp !== undefined && namedMachineIds.has(id);
+    return killInstaboxMachine(ctx, id, {
+      ...(knownCreate ? { activeOp: acceptedOp } : {}),
+      ...(signal === undefined ? {} : { signal }),
+    }).then(() => undefined);
+  };
+  const remove = (id: string, signal?: AbortSignal): Promise<void> => {
+    if (id === lateMachineId) {
+      lateDelete ??= killNamed(id, signal);
+      return lateDelete;
+    }
+    return killNamed(id, signal);
+  };
+
+  /** Sends one create POST and records its own outcome, whatever it is. */
+  const sendCreate = async (
+    payload: InstaboxCreateMachinePayload | InstaboxFallbackCreatePayload,
+  ): Promise<InstaboxOperationLike> => {
     try {
-      const initialOp = await createInstaboxMachine(ctx, {
+      const op = await createInstaboxMachine(ctx, payload);
+      if (asMachineId(op.id) === undefined) {
+        postOutcome = "unknown";
+        throw instaboxError(
+          "InstaBox create reply named no operation",
+          "invalid_response",
+          502,
+        );
+      }
+      postOutcome = "accepted";
+      return op;
+    } catch (error) {
+      const details = extractErrorDetails(error);
+      postOutcome =
+        details.status !== undefined &&
+        details.status >= 400 &&
+        details.status < 500 &&
+        details.status !== 408
+          ? "refused"
+          : "unknown";
+      throw error;
+    }
+  };
+
+  const pending = (async (): Promise<string> => {
+    let op: InstaboxOperationLike;
+    try {
+      op = await sendCreate({
         name,
         templateId: "agent-browser",
         vault: false,
@@ -1595,52 +2100,226 @@ async function createInstaboxSandbox(
         archiveSeconds: deleteAfterSeconds,
         metadata,
       });
-      machineId = initialOp.machineId;
-      const settledOp = await waitForInstaboxOperation(
-        ctx,
-        initialOp,
-        CREATE_OP_TIMEOUT_MS,
-      );
-      machineId = settledOp.machineId || machineId;
     } catch (primaryErr) {
       const details = extractErrorDetails(primaryErr);
-      if (details.status === 400 && details.code === "unknown_field") {
-        // Older servers refuse fields the hardened payload sends, so the
-        // fallback create sends only what the vendor SDK's own create did.
-        const templateId = await resolveInstaboxTemplateId(
-          ctx,
-          "agent-browser",
-        );
-        const fallbackOp = await createInstaboxMachine(ctx, {
-          name,
-          templateId,
-          vault: false,
-          archiveSeconds: deleteAfterSeconds,
-          metadata,
-        });
-        machineId = fallbackOp.machineId;
-        const settledFallback = await waitForInstaboxOperation(
-          ctx,
-          fallbackOp,
-          CREATE_OP_TIMEOUT_MS,
-        );
-        machineId = settledFallback.machineId || machineId;
-      } else {
+      if (details.status !== 400 || details.code !== "unknown_field") {
         throw primaryErr;
       }
+      // Older servers refuse fields the hardened payload sends, so the
+      // fallback create sends only what the vendor SDK's own create did.
+      const templateId = await resolveInstaboxTemplateId(
+        ctx,
+        "agent-browser",
+        composed.signal,
+      );
+      op = await sendCreate({
+        name,
+        templateId,
+        vault: false,
+        archiveSeconds: deleteAfterSeconds,
+        metadata,
+      });
     }
+    acceptedOp = op;
+    noteMachineId(op.machineId);
+    const settledOp = await waitForInstaboxOperation(
+      ctx,
+      op,
+      CREATE_OP_TIMEOUT_MS,
+      composed.signal,
+    );
+    noteMachineId(settledOp.machineId);
     if (!machineId) {
       throw instaboxError(
         "InstaBox create did not report a machine id",
         "invalid_response",
       );
     }
-    return await connectInstaboxMachine(ctx, machineId);
+    return await connectInstaboxMachine(ctx, machineId, composed.signal);
+  })();
+
+  /**
+   * Runs the shared recovery for a create this adapter may have left a
+   * machine behind. InstaBox has no list route, so the only resource the
+   * recovery can name is a machine id this create itself reported: one that
+   * a reply already carried, or one its accepted operation still names.
+   * A create POST the API accepted names its machine through that
+   * operation, polled without the aborted signal and within the recovery
+   * budget; every other unknown outcome reports a fixed-text error, so the
+   * report stays incomplete and the follow-up unconfirmed, never settled.
+   */
+  const reconcile = (lateCreate?: Promise<LateCreate<string>>) => {
+    const cleanup = reconcileFailedCreate<string>({
+      lookup: async (lookupSignal) => {
+        if (postOutcome === "none" || postOutcome === "refused") {
+          // No POST ever left, or the API definitely refused it.
+          return [];
+        }
+        if (acceptedOp === undefined) {
+          throw instaboxUnknownCreateOutcome();
+        }
+        let settled: InstaboxOperationLike;
+        try {
+          settled = await waitForInstaboxOperation(
+            ctx,
+            acceptedOp,
+            CREATE_OP_TIMEOUT_MS,
+            lookupSignal,
+          );
+        } catch (error) {
+          // The operation record itself reported failure, so its create
+          // made nothing. Any other error says nothing about the machine.
+          if (error instanceof InstaboxOperationFailedError) return [];
+          throw error;
+        }
+        const learned =
+          asMachineId(settled.machineId) ?? asMachineId(acceptedOp.machineId);
+        if (learned === undefined) {
+          throw instaboxUnknownCreateOutcome();
+        }
+        // The id this recovery learned is recorded the way the create flow
+        // records its own, so the delete of it is the tracked late delete
+        // and the follow-up makes its promised fresh attempt when that
+        // delete fails.
+        noteMachineId(learned);
+        lateMachineId = learned;
+        return [learned];
+      },
+      owns: (id) => namedMachineIds.has(id),
+      remove,
+      describe: (id) => id,
+      lateCreate,
+      retry: { attempts: 1 },
+    });
+    const followUp: Promise<"settled" | "unconfirmed"> | undefined = lateCreate
+      ? cleanup.then(async (report) => {
+          if (report.status === "settled") return "settled";
+          // A delete the recovery's budget cut short must not read as
+          // final: one fresh attempt, free of its stop signal, runs before
+          // anything is called unconfirmed.
+          const retryDelete = async (
+            id: string,
+          ): Promise<"settled" | "unconfirmed"> => {
+            try {
+              await killNamed(id);
+              return "settled";
+            } catch {
+              return "unconfirmed";
+            }
+          };
+          if (lateDelete) {
+            try {
+              await lateDelete;
+              return "settled";
+            } catch {
+              return lateMachineId !== undefined
+                ? await retryDelete(lateMachineId)
+                : "unconfirmed";
+            }
+          }
+          // The recovery ran out of budget before the create reported its
+          // machine: the id, once it arrives, is deleted the same way.
+          const id = await pending.then(
+            () => machineId ?? null,
+            () => machineId ?? null,
+          );
+          if (id === null) return "unconfirmed";
+          return await retryDelete(id);
+        })
+      : undefined;
+    observeCleanupReport(cleanup, spec?.trackPendingCleanup, [ctx.apiKey], {
+      provider: "instabox",
+      target: name,
+      ...(followUp ? { followUp } : {}),
+    });
+    void followUp?.catch(() => {});
+    return cleanup;
+  };
+
+  let interruption: ProviderAdapterError | undefined;
+  let onComposedAbort: (() => void) | undefined;
+  const detach = () => {
+    if (onComposedAbort) {
+      composed.signal.removeEventListener("abort", onComposedAbort);
+    }
+  };
+
+  try {
+    const created = await Promise.race([
+      pending,
+      new Promise<never>((_, reject) => {
+        onComposedAbort = () => {
+          interruption = composed.timedOut()
+            ? instaboxCreateTimeout(spec?.createTimeoutMs ?? 0)
+            : instaboxCreateCancelled();
+          detach();
+          const lateCreate = pending.then(
+            (created): LateCreate<string> => {
+              lateMachineId = created;
+              return { kind: "owned", resource: created };
+            },
+            (): LateCreate<string> => {
+              if (machineId !== undefined) {
+                lateMachineId = machineId;
+                return { kind: "owned", resource: machineId };
+              }
+              // Only a create POST the API definitely refused can count
+              // as making nothing. A POST it accepted may still be naming
+              // its machine, and a POST whose outcome never arrived leaves
+              // the machine's fate unknown; both stay with the recovery,
+              // which reports them unconfirmed instead of settled. The
+              // error's own status says nothing about which request
+              // failed, and this adapter's 499 abort sits inside the range
+              // a refusal check would test.
+              return postOutcome === "refused" || postOutcome === "none"
+                ? { kind: "not-owned" }
+                : { kind: "failed" };
+            },
+          );
+          // Registered before returning control to the caller.
+          void reconcile(lateCreate);
+          reject(interruption);
+        };
+        composed.signal.addEventListener("abort", onComposedAbort, {
+          once: true,
+        });
+      }),
+    ]);
+    // The interrupt can land in the microtask window after the race has
+    // resolved with a machine but before this code resumes. Its recovery is
+    // already deleting that machine, so the caller is told the create was
+    // interrupted instead of being handed a machine that is going away.
+    if (interruption) throw interruption;
+    return created;
   } catch (error) {
-    if (machineId) {
-      await killInstaboxMachine(ctx, machineId).catch(() => {});
+    detach();
+    // An interrupted create already registered its recovery above. Any
+    // other failure runs the same tracked recovery: a machine it named is
+    // deleted before the error travels on, while an accepted-but-unnamed
+    // create, or one whose POST never answered, is recovered in the
+    // background, so the caller never waits for a machine that may not
+    // exist and its unknown outcome is still reported. A refused create,
+    // or an operation that itself reported failure, made nothing, so
+    // nothing is run for it.
+    if (!interruption) {
+      if (machineId !== undefined) {
+        lateMachineId = machineId;
+        const cleanup = reconcile(
+          Promise.resolve({ kind: "owned" as const, resource: machineId }),
+        );
+        if (!spec?.trackPendingCleanup) await cleanup;
+      } else if (
+        (latestPostOutcome() === "accepted" ||
+          latestPostOutcome() === "unknown") &&
+        !(error instanceof InstaboxOperationFailedError)
+      ) {
+        void reconcile(Promise.resolve({ kind: "failed" as const }));
+      }
     }
     throw error;
+  } finally {
+    detach();
+    composed.dispose();
   }
 }
 
@@ -1683,6 +2362,15 @@ export function createInstaboxAdapter(
             "kubik-attempt": String(spec.attemptNumber),
           },
           Math.min(86_400, Math.max(60, Math.ceil(spec.timeoutSeconds) + 60)),
+          {
+            ...(spec.signal ? { signal: spec.signal } : {}),
+            ...(spec.createTimeoutMs !== undefined
+              ? { createTimeoutMs: spec.createTimeoutMs }
+              : {}),
+            ...(spec.trackPendingCleanup
+              ? { trackPendingCleanup: spec.trackPendingCleanup }
+              : {}),
+          },
         );
       } catch (error) {
         throw classifyInstaboxError(error);
@@ -1801,6 +2489,15 @@ export function createInstaboxAdapter(
             "kubik-attempt": String(spec.attemptNumber),
           },
           deleteAfterSeconds,
+          {
+            ...(spec.signal ? { signal: spec.signal } : {}),
+            ...(spec.createTimeoutMs !== undefined
+              ? { createTimeoutMs: spec.createTimeoutMs }
+              : {}),
+            ...(spec.trackPendingCleanup
+              ? { trackPendingCleanup: spec.trackPendingCleanup }
+              : {}),
+          },
         );
       } catch (error) {
         throw classifyInstaboxError(error);

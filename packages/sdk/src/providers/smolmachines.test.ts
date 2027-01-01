@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { verifyImageSessionTools } from "../routing/engine.js";
 import { createTarGz, shellQuote } from "./archive.js";
 import { createSmolmachinesAdapter } from "./smolmachines.js";
+import { SMOL_MAX_STREAM_EVENT_BYTES } from "./smolmachines.js";
 import { createStreamRedactor } from "./streamRedactor.js";
 
 const key = "fake-smol-key";
@@ -412,6 +413,148 @@ describe("Smol Machines Run adapter", () => {
       origin + "/v1/machines/machine-1/exec/stream",
     );
     expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("rejects an SSE line that passes the event byte cap and cancels the reader", async () => {
+    let cancelled = false;
+    const { adapter, fetch } = fixture();
+    fetch
+      .mockResolvedValueOnce(machine())
+      .mockResolvedValueOnce(problem(501, "unsupported"))
+      .mockResolvedValueOnce(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              // One data line past the cap, still missing its newline.
+              controller.enqueue(
+                new Uint8Array(SMOL_MAX_STREAM_EVENT_BYTES + 1),
+              );
+            },
+            cancel() {
+              cancelled = true;
+            },
+          }),
+          { status: 200 },
+        ),
+      );
+    const handle = await adapter.create(spec, credentials);
+    await expect(
+      handle.exec("emit", { timeoutSeconds: 30 }),
+    ).rejects.toMatchObject({
+      failureClass: "infra",
+      status: 502,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(cancelled).toBe(true);
+  });
+
+  it("rejects an SSE event whose data lines together pass the event byte cap", async () => {
+    const { adapter, fetch } = fixture();
+    const utf8 = new TextEncoder();
+    // Each data line stays small; the event never reaches its blank line.
+    const line = utf8.encode(`data: ${"e".repeat(64 * 1024)}\n`);
+    let sent = 0;
+    fetch
+      .mockResolvedValueOnce(machine())
+      .mockResolvedValueOnce(problem(501, "unsupported"))
+      .mockResolvedValueOnce(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (sent < 300) {
+                controller.enqueue(line);
+                sent += 1;
+              } else {
+                controller.close();
+              }
+            },
+          }),
+          { status: 200 },
+        ),
+      );
+    const handle = await adapter.create(spec, credentials);
+    await expect(
+      handle.exec("emit", { timeoutSeconds: 30 }),
+    ).rejects.toMatchObject({
+      failureClass: "infra",
+      status: 502,
+    });
+  });
+
+  it("counts the newline each SSE data line ends with against the event byte cap", async () => {
+    const { adapter, fetch } = fixture();
+    const utf8 = new TextEncoder();
+    // Many short lines, no blank line: the payload bytes alone stay under
+    // the cap, and only the newline each line ends with pushes the event
+    // past it.
+    const line = utf8.encode(`data: ${"e".repeat(249)}\n`);
+    const lines = 65_600;
+    const body = new Uint8Array(line.byteLength * lines);
+    for (let i = 0; i < lines; i += 1) {
+      body.set(line, i * line.byteLength);
+    }
+    fetch
+      .mockResolvedValueOnce(machine())
+      .mockResolvedValueOnce(problem(501, "unsupported"))
+      .mockResolvedValueOnce(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(body);
+              controller.close();
+            },
+          }),
+          { status: 200 },
+        ),
+      );
+    const handle = await adapter.create(spec, credentials);
+    await expect(
+      handle.exec("emit", { timeoutSeconds: 30 }),
+    ).rejects.toMatchObject({
+      failureClass: "infra",
+      status: 502,
+      message: expect.stringContaining(
+        `Exec event stream exceeded the ${SMOL_MAX_STREAM_EVENT_BYTES} byte limit`,
+      ),
+    });
+  });
+
+  it("drains a total output past the cap when every SSE event stays small", async () => {
+    const { adapter, fetch } = fixture();
+    const utf8 = new TextEncoder();
+    // Complete events of 64 KiB, each closed by its blank line: the total
+    // crosses the cap while no unfinished event ever does.
+    const event = utf8.encode(
+      `event: stdout\ndata: ${"e".repeat(64 * 1024)}\n\n`,
+    );
+    const exit = utf8.encode(`event: exit\ndata: {"exitCode":0}\n\n`);
+    let sent = 0;
+    fetch
+      .mockResolvedValueOnce(machine())
+      .mockResolvedValueOnce(problem(501, "unsupported"))
+      .mockResolvedValueOnce(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (sent < 300) {
+                controller.enqueue(event);
+                sent += 1;
+              } else if (sent === 300) {
+                controller.enqueue(exit);
+                sent += 1;
+              } else {
+                controller.close();
+              }
+            },
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(noContent());
+    const handle = await adapter.create(spec, credentials);
+    const result = await handle.exec("emit", { timeoutSeconds: 30 });
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.length).toBeGreaterThan(SMOL_MAX_STREAM_EVENT_BYTES);
   });
 
   it("uses settled delete usage, falls back to GET after 404 and ignores zero usage", async () => {

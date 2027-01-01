@@ -73,11 +73,12 @@ export interface DaytonaProcessLike {
     result: string;
     artifacts?: { stdout?: string };
   }>;
-  createSession?(sessionId: string): Promise<void>;
+  createSession?(sessionId: string, signal?: AbortSignal): Promise<void>;
   executeSessionCommand?(
     sessionId: string,
     req: { command: string; runAsync?: boolean },
     timeout?: number,
+    signal?: AbortSignal,
   ): Promise<{
     cmdId?: string;
     stdout?: string;
@@ -98,12 +99,16 @@ export interface DaytonaProcessLike {
   getSessionCommand?(
     sessionId: string,
     commandId: string,
+    signal?: AbortSignal,
   ): Promise<{ exitCode?: number }>;
   deleteSession?(sessionId: string): Promise<void>;
 }
 
 export interface DaytonaFsLike {
-  downloadFile(remotePath: string): Promise<Uint8Array | ArrayBuffer | string>;
+  downloadFile(
+    remotePath: string,
+    signal?: AbortSignal,
+  ): Promise<Uint8Array | ArrayBuffer | string>;
   uploadFile?(
     file: Uint8Array,
     remotePath: string,
@@ -122,11 +127,15 @@ export interface DaytonaSandboxLike {
   fs: DaytonaFsLike;
   setTtl?(ttlMinutes: number): Promise<void>;
   refreshActivity?(): Promise<void>;
-  setPublic?(isPublic: boolean): Promise<void>;
-  getPreviewLink?(port: number): Promise<{ url: string; token?: string }>;
+  setPublic?(isPublic: boolean, signal?: AbortSignal): Promise<void>;
+  getPreviewLink?(
+    port: number,
+    signal?: AbortSignal,
+  ): Promise<{ url: string; token?: string }>;
   getSignedPreviewUrl?(
     port: number,
     expiresInSeconds?: number,
+    signal?: AbortSignal,
   ): Promise<{ url: string; token?: string }>;
   delete(timeout?: number, wait?: boolean): Promise<void>;
 }
@@ -761,9 +770,11 @@ function buildDaytonaSessionHandle(
             );
           }
           throwIfPreviewAborted(opts?.signal);
-          await sandbox.setPublic(true);
+          // The signal rides with each request, so an abort ends the
+          // in-flight request instead of only landing between the steps.
+          await sandbox.setPublic(true, opts?.signal);
           throwIfPreviewAborted(opts?.signal);
-          const link = await sandbox.getPreviewLink(validPort);
+          const link = await sandbox.getPreviewLink(validPort, opts?.signal);
           return {
             url: assertHttpsPreviewUrl("daytona", link.url),
             expiresAt: null,
@@ -778,7 +789,11 @@ function buildDaytonaSessionHandle(
           );
         }
         throwIfPreviewAborted(opts?.signal);
-        const signed = await sandbox.getSignedPreviewUrl(validPort, ttlSeconds);
+        const signed = await sandbox.getSignedPreviewUrl(
+          validPort,
+          ttlSeconds,
+          opts?.signal,
+        );
         return {
           url: assertHttpsPreviewUrl("daytona", signed.url),
           expiresAt: now + ttlSeconds * 1000,
@@ -1004,7 +1019,10 @@ async function execViaSession(
   );
 
   try {
-    await proc.createSession!(sessionId);
+    // The caller's signal rides with each request, so an abort ends the
+    // in-flight request at once. The cleanup in the finally block never
+    // reuses this signal.
+    await proc.createSession!(sessionId, opts.signal);
     sessionCreated = true;
     const executed = await proc.executeSessionCommand!(
       sessionId,
@@ -1013,6 +1031,7 @@ async function execViaSession(
         runAsync: true,
       },
       opts.timeoutSeconds,
+      opts.signal,
     );
     const cmdId = executed.cmdId ?? "";
     const logsPromise = proc.getSessionCommandLogs!(
@@ -1053,7 +1072,7 @@ async function execViaSession(
     }
 
     commandCompleted = true;
-    const done = await proc.getSessionCommand!(sessionId, cmdId);
+    const done = await proc.getSessionCommand!(sessionId, cmdId, opts.signal);
     return {
       exitCode: done.exitCode ?? 0,
       stdout,
@@ -1119,11 +1138,23 @@ async function execViaCommandFallback(
     completed = true;
     let stderr = "";
     try {
-      const raw = await sbx.fs.downloadFile(errFile);
+      // The caller's signal rides with the read, so an abort during it
+      // ends the request at once instead of parking the exec on it. The
+      // read runs on the file download's own budget like every download:
+      // a temp stderr file can hold megabytes on a slow connection, and
+      // a short limit here would swallow them as empty stderr.
+      const raw = await sbx.fs.downloadFile(errFile, opts.signal);
       stderr = decodeDownloadedBytes(raw);
     } catch {
+      // An abort during the read is the command abort, never a missing
+      // temp file.
+      if (opts.signal?.aborted) throw daytonaCommandAborted();
       // Missing temp stderr file (e.g., /tmp deleted): treat as empty stderr.
     }
+    // An abort that raced the read is honored before any output is
+    // delivered, so a caller that gave up is told so, not handed the
+    // output of a command it no longer wants.
+    if (opts.signal?.aborted) throw daytonaCommandAborted();
 
     const stdout = res.result ?? res.artifacts?.stdout ?? "";
     if (stdout) {

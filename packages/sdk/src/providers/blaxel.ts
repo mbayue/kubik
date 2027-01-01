@@ -104,7 +104,11 @@ const RECONCILE_ATTEMPTS = 4;
 const RECONCILE_DELAYS_MS: readonly number[] = [500, 1_500, 4_000];
 /** Slack for a command to report its result after its own timeout. */
 const EXEC_GRACE_SECONDS = 15;
-/** Bound on the best-effort stop of a command whose request ended early. */
+/**
+ * Bound on the best-effort stop of a command whose request ended early.
+ * 2 kill samples on 2026-12-31, docs/research/provider-request-timings.md,
+ * slowest 459 ms: too few for evidence, only the slowest seen.
+ */
 const PROCESS_STOP_BUDGET_MS = 3_000;
 const PROBE_EXEC_TIMEOUT_SECONDS = 15;
 const ARCHIVE_EXEC_TIMEOUT_SECONDS = 60;
@@ -202,6 +206,11 @@ function extractMessage(err: unknown): string {
 interface ResolvedBlaxelCredentials {
   apiKey: string;
   workspace: string;
+  /**
+   * Deployment region tag, read from `BL_REGION` on the server credential
+   * path only: a caller's own credentials never carry a deployment setting.
+   */
+  region?: string;
 }
 
 function resolveBlaxelCredentials(
@@ -227,7 +236,11 @@ function resolveBlaxelCredentials(
   const envKey = env.BL_API_KEY?.trim();
   const envWorkspace = env.BL_WORKSPACE?.trim();
   if (envKey && envWorkspace) {
-    return { apiKey: envKey, workspace: envWorkspace };
+    return {
+      apiKey: envKey,
+      workspace: envWorkspace,
+      region: env.BL_REGION?.trim() || undefined,
+    };
   }
   return null;
 }
@@ -1228,7 +1241,7 @@ export function createBlaxelAdapter(
         sandboxBody(requestedName, globalThis.crypto.randomUUID(), {
           image: DEFAULT_IMAGE,
           memoryGb: computeBlaxelMemoryGb(size.vcpu, size.memoryGb),
-          region: env.BL_REGION?.trim() || undefined,
+          region: resolved.region,
           ttl: RUN_TTL,
           labels: {
             "kubik-run": spec.runId,
@@ -1274,7 +1287,7 @@ export function createBlaxelAdapter(
         sandboxBody(requestedName, globalThis.crypto.randomUUID(), {
           image: spec.image ?? DEFAULT_IMAGE,
           memoryGb: computeBlaxelMemoryGb(size.vcpu, size.memoryGb),
-          region: env.BL_REGION?.trim() || undefined,
+          region: resolved.region,
           ttl: `${Math.max(MIN_TTL_SECONDS, Math.round(spec.ttlSeconds))}s`,
           labels: {
             "kubik-session": spec.sessionId,

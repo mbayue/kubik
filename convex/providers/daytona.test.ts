@@ -811,7 +811,7 @@ describe("Daytona preview URLs", () => {
     const { handle, signed, setPublic, getPreviewLink } = await makeHandle();
     const before = Date.now();
     const auto = await handle.getPreviewUrl!(8787);
-    expect(signed).toHaveBeenLastCalledWith(8787, 900);
+    expect(signed).toHaveBeenLastCalledWith(8787, 900, undefined);
     expect(auto).toMatchObject({
       url: "https://8787-dt.daytona.work/?token=signed_preview_token",
       access: "signed",
@@ -822,9 +822,9 @@ describe("Daytona preview URLs", () => {
     expect(auto.expiresAt!).toBeLessThanOrEqual(Date.now() + 900_000);
 
     await handle.getPreviewUrl!(8787, { access: "signed", ttlSeconds: 10 });
-    expect(signed).toHaveBeenLastCalledWith(8787, 60);
+    expect(signed).toHaveBeenLastCalledWith(8787, 60, undefined);
     await handle.getPreviewUrl!(8787, { access: "signed", ttlSeconds: 9000 });
-    expect(signed).toHaveBeenLastCalledWith(8787, 3600);
+    expect(signed).toHaveBeenLastCalledWith(8787, 3600, undefined);
     expect(setPublic).not.toHaveBeenCalled();
     expect(getPreviewLink).not.toHaveBeenCalled();
   });
@@ -870,7 +870,7 @@ describe("Daytona preview URLs", () => {
         ttlSeconds: 60,
         sessionExpiresAt,
       });
-      expect(signed).toHaveBeenCalledWith(8787, 30);
+      expect(signed).toHaveBeenCalledWith(8787, 30, undefined);
       expect(result.expiresAt).toBe(sessionExpiresAt - 500);
       clock.mockReturnValue(sessionExpiresAt);
       await expect(
@@ -885,8 +885,8 @@ describe("Daytona preview URLs", () => {
   it("public makes the sandbox public and returns the unsigned preview link", async () => {
     const { handle, signed, setPublic, getPreviewLink } = await makeHandle();
     const result = await handle.getPreviewUrl!(8787, { access: "public" });
-    expect(setPublic).toHaveBeenCalledWith(true);
-    expect(getPreviewLink).toHaveBeenCalledWith(8787);
+    expect(setPublic).toHaveBeenCalledWith(true, undefined);
+    expect(getPreviewLink).toHaveBeenCalledWith(8787, undefined);
     expect(signed).not.toHaveBeenCalled();
     expect(result).toEqual({
       url: "https://8787-dt.daytona.work/",

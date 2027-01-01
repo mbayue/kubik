@@ -487,11 +487,9 @@ export function createRestClient(cfg: RestClientConfig): RestClient {
   let origin: string | undefined;
   try {
     const parsed = new URL(cfg.origin);
-    if (
-      (parsed.protocol === "https:" || parsed.protocol === "http:") &&
-      !parsed.username &&
-      !parsed.password
-    ) {
+    // A Provider credential never travels over plain http, and an origin
+    // with embedded credentials is refused outright.
+    if (parsed.protocol === "https:" && !parsed.username && !parsed.password) {
       origin = parsed.origin;
     }
   } catch {
