@@ -952,6 +952,7 @@ describe("Fly Sprites runs", () => {
           ttlSeconds: 60,
           maxTtlSeconds: 60,
           createTimeoutMs: 20,
+          trackPendingCleanup: () => {},
         },
         CREDS,
       ),
@@ -1087,6 +1088,7 @@ describe("Fly Sprites runs", () => {
           timeoutSeconds: 30,
           ...(cancel === "deadline" ? { createTimeoutMs: 20 } : {}),
           ...(cancel === "abort" ? { signal: controller.signal } : {}),
+          trackPendingCleanup: () => {},
         },
         CREDS,
       );

@@ -58,7 +58,7 @@ import { createInstaboxAdapter } from "./instabox.js";
 import { createModalAdapter } from "./modal.js";
 import type { ModalSandboxLike } from "./modal.js";
 import { createSmolmachinesAdapter } from "./smolmachines.js";
-import { createSpritesAdapter } from "./sprites.js";
+import { createSpritesAdapter, type SpritesFetch } from "./sprites.js";
 import { createLuxorAdapter } from "./luxor.js";
 import type {
   LuxorClientLike,
@@ -2318,7 +2318,13 @@ const spritesCases: CancellationCase[] = [
         landAfterAbort: true,
       });
       const pending = adapter.create(
-        { runId: "run-sprites", attemptNumber: 1, timeoutSeconds: 30, signal },
+        {
+          runId: "run-sprites",
+          attemptNumber: 1,
+          timeoutSeconds: 30,
+          signal,
+          trackPendingCleanup: () => {},
+        },
         { spritesToken: "sprites-test-token" },
       );
       await gate.inFlight;
@@ -3833,4 +3839,215 @@ describe("Provider late-create cleanup budget", () => {
       await tracked[0].meta?.followUp;
     },
   );
+});
+
+describe("Sprites late-create cleanup tracking", () => {
+  function spritesLateCreateWorld() {
+    const create = gatedCall<{ id: string; name: string }>();
+    const remove = gatedCall<void>();
+    let removals = 0;
+    let createdName = "";
+    let refuseCreate = false;
+    const fetchImpl: SpritesFetch = async (input, init) => {
+      const url = input;
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url === `${SPRITES_API}/v1/sprites` && method === "POST") {
+        const parsed = JSON.parse(
+          typeof init?.body === "string" ? init.body : "{}",
+        ) as Record<string, unknown>;
+        createdName = String(parsed.name);
+        await create.call();
+        if (refuseCreate) return json({}, 422);
+        return json(
+          { id: "sprite-late-1", name: createdName, status: "running" },
+          201,
+        );
+      }
+      if (method === "DELETE") {
+        removals += 1;
+        await remove.call();
+        return new Response(null, { status: 204 });
+      }
+      return json({}, 404);
+    };
+    const world: LateCreateWorld = {
+      adapter: createSpritesAdapter(fetchImpl, {
+        SPRITES_TOKEN: "sprites-test-token",
+      }),
+      creds: { spritesToken: "sprites-test-token" },
+      create,
+      remove,
+      resource: () => ({ id: "sprite-late-1", name: "sprite-late-1" }),
+      removals: () => removals,
+      closes: () => 0,
+    };
+    return {
+      world,
+      createdName: () => createdName,
+      refuseCreate: () => {
+        refuseCreate = true;
+      },
+    };
+  }
+
+  async function expectSpritesCoveredLateCreate(
+    world: LateCreateWorld,
+    kind: "run" | "session",
+  ): Promise<void> {
+    const controller = new AbortController();
+    const kills: Array<Promise<void>> = [];
+    const pending = startRacedCreate(
+      "sprites",
+      "Fly Sprites",
+      world.adapter,
+      kind,
+      kind === "run" ? RUN_SPEC : SESSION_SPEC,
+      world.creds,
+      controller.signal,
+      (kill) => kills.push(kill),
+    );
+    await world.create.inFlight;
+    controller.abort();
+    const error = await rejectionOf(pending, `sprites ${kind}`);
+    expect(error).toMatchObject({ status: 499 });
+    expect(kills).toHaveLength(1);
+    const covered = settleFlag(kills[0]);
+    await drain();
+    expect(
+      covered.done(),
+      "sprites: the cleanup settled before the deletes",
+    ).toBe(false);
+    world.create.land(world.resource());
+    await drain();
+    expect(
+      covered.done(),
+      "sprites: the cleanup settled while the deletes were in flight",
+    ).toBe(false);
+    world.remove.land(undefined);
+    await covered.waited;
+    // The name is deleted right away and again once the create settles.
+    expect(world.removals()).toBe(2);
+  }
+
+  it("sprites keeps the raced cleanup pending through both deletes (run)", async () => {
+    const { world } = spritesLateCreateWorld();
+    await expectSpritesCoveredLateCreate(world, "run");
+  });
+
+  it("sprites keeps the raced cleanup pending through both deletes (session)", async () => {
+    const { world } = spritesLateCreateWorld();
+    await expectSpritesCoveredLateCreate(world, "session");
+  });
+
+  it("sprites registers the cleanup with a tracker", async () => {
+    const { world } = spritesLateCreateWorld();
+    const tracked: TrackedCleanup[] = [];
+    const controller = new AbortController();
+    const pending = startRacedCreate(
+      "sprites",
+      "Fly Sprites",
+      world.adapter,
+      "run",
+      {
+        ...RUN_SPEC,
+        trackPendingCleanup: (report, meta) => {
+          tracked.push({ report, meta });
+        },
+      },
+      world.creds,
+      controller.signal,
+      () => {},
+    );
+    await world.create.inFlight;
+    controller.abort();
+    await rejectionOf(pending, "sprites tracked");
+    expect(tracked).toHaveLength(1);
+    world.create.land(world.resource());
+    world.remove.land(undefined);
+    const report = await tracked[0].report;
+    expect(report).toMatchObject({
+      status: "settled",
+      found: 1,
+      deleted: 1,
+    });
+    expect(await tracked[0].meta?.followUp).toBe("settled");
+    expect(world.removals()).toBe(2);
+  });
+
+  it("sprites reports a failed late delete as incomplete with a tracker", async () => {
+    const { world, createdName } = spritesLateCreateWorld();
+    const tracked: TrackedCleanup[] = [];
+    const controller = new AbortController();
+    const pending = startRacedCreate(
+      "sprites",
+      "Fly Sprites",
+      world.adapter,
+      "run",
+      {
+        ...RUN_SPEC,
+        trackPendingCleanup: (report, meta) => {
+          tracked.push({ report, meta });
+        },
+      },
+      world.creds,
+      controller.signal,
+      () => {},
+    );
+    await world.create.inFlight;
+    controller.abort();
+    await rejectionOf(pending, "sprites failed delete");
+    expect(tracked).toHaveLength(1);
+    world.create.land(world.resource());
+    world.remove.fail(new Error("vendor delete failed"));
+    const report = await tracked[0].report;
+    expect(report).toMatchObject({
+      status: "incomplete",
+      reason: "failed",
+      found: 1,
+      deleted: 0,
+    });
+    expect(report.failures[0]).toMatchObject({
+      phase: "delete",
+      target: createdName(),
+    });
+    expect(await tracked[0].meta?.followUp).toBe("unconfirmed");
+  });
+
+  it("sprites settles with nothing found when a late create was refused", async () => {
+    const { world, refuseCreate } = spritesLateCreateWorld();
+    const tracked: TrackedCleanup[] = [];
+    const controller = new AbortController();
+    const pending = startRacedCreate(
+      "sprites",
+      "Fly Sprites",
+      world.adapter,
+      "run",
+      {
+        ...RUN_SPEC,
+        trackPendingCleanup: (report, meta) => {
+          tracked.push({ report, meta });
+        },
+      },
+      world.creds,
+      controller.signal,
+      () => {},
+    );
+    await world.create.inFlight;
+    controller.abort();
+    await rejectionOf(pending, "sprites refused");
+    expect(tracked).toHaveLength(1);
+    // The API answers the create with a 422 refusal: nothing was made.
+    refuseCreate();
+    world.create.land(world.resource());
+    world.remove.land(undefined);
+    const report = await tracked[0].report;
+    expect(report).toMatchObject({
+      status: "settled",
+      found: 0,
+      deleted: 0,
+    });
+    // Only the immediate just-in-case delete ran; nothing was created.
+    expect(world.removals()).toBe(1);
+    await tracked[0].meta?.followUp;
+  });
 });

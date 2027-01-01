@@ -29,6 +29,7 @@ import {
   type SandboxCreateSpec,
   type SandboxHandle,
   type SandboxProviderAdapter,
+  type TrackPendingCleanup,
   type SessionCreateSpec,
   type SessionExecOptions,
   type SessionSandboxHandle,
@@ -37,6 +38,7 @@ import {
 import { redactSensitiveText } from "../redaction.js";
 import { assertSafeSandboxPath, shellQuote } from "./archive.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
+import { observeLateCreateCleanup } from "./failedCreateReconciliation.js";
 import {
   buildDetachedPidKillCommand,
   buildFileBackedDetachedPollScript,
@@ -626,10 +628,26 @@ function cancelledError(): ProviderAdapterError {
  * listening. Every failure short of a 4xx rejection may have left a Sprite
  * behind, so its name is deleted, and deleted again if the answer arrives late.
  */
+/** True when the API refused the create, so no Sprite was made (408 is a timeout, not a refusal). */
+function isSpritesCreateRefusal(error: unknown): boolean {
+  return (
+    error instanceof ProviderAdapterError &&
+    error.status !== undefined &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408
+  );
+}
+
 async function createSprite(
   ctx: SpritesRequestContext,
   body: Record<string, unknown> & { name: string },
-  opts: { deadlineMs?: number; signal?: AbortSignal } = {},
+  opts: {
+    deadlineMs?: number;
+    signal?: AbortSignal;
+    track?: TrackPendingCleanup;
+    secrets?: readonly string[];
+  } = {},
 ): Promise<SpritesSpriteRecord> {
   const name = body.name;
   /** True once the API refused the request, so no Sprite was created. */
@@ -700,9 +718,33 @@ async function createSprite(
     ]);
   } catch (error) {
     if (timedOut || cancelled) {
-      // The caller is told at once; neither delete is awaited.
-      void discard();
-      void pending.then(discard, () => (rejected ? undefined : discard()));
+      // The create keeps running: the name is deleted right away, in case
+      // the Sprite already landed, and again once the create settles. A
+      // caller that tracks pending cleanups is told at once, and the create
+      // promise stays pending through the deletes for everyone else,
+      // within the shared budget, so the raced cleanup covers it. A 4xx
+      // refusal made nothing, so it is not chased.
+      const lateName = (async (): Promise<string> => {
+        await discard();
+        try {
+          await pending;
+        } catch (lateError) {
+          if (!isSpritesCreateRefusal(lateError)) return name;
+          throw lateError;
+        }
+        return name;
+      })();
+      const cleanup = observeLateCreateCleanup({
+        pendingCreate: lateName,
+        refused: isSpritesCreateRefusal,
+        remove: (lateNameToDelete) => deleteSprite(ctx, lateNameToDelete),
+        describe: (lateNameToDelete) => lateNameToDelete,
+        track: opts.track,
+        provider: "sprites",
+        target: name,
+        secrets: opts.secrets,
+      });
+      if (!opts.track) await cleanup;
     } else if (!rejected) {
       await discard();
     }
@@ -1956,7 +1998,12 @@ export function createSpritesAdapter(
               spec.timeoutSeconds + RUN_TIMEOUT_MARGIN_SECONDS,
             ),
           ),
-          { deadlineMs: spec.createTimeoutMs, signal: spec.signal },
+          {
+            deadlineMs: spec.createTimeoutMs,
+            signal: spec.signal,
+            track: spec.trackPendingCleanup,
+            secrets: [resolved.token],
+          },
         );
       } catch (error) {
         throw reclassifySizeRejection(
@@ -2013,6 +2060,8 @@ export function createSpritesAdapter(
               spec.createTimeoutMs ??
               (spec.image ? IMAGE_SESSION_CREATE_DEADLINE_MS : undefined),
             signal: spec.signal,
+            track: spec.trackPendingCleanup,
+            secrets: [resolved.token],
           },
         );
       } catch (error) {
