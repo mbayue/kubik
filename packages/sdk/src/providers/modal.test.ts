@@ -435,6 +435,7 @@ describe("Modal create failures", () => {
         BYOK,
       ),
     ).rejects.toMatchObject({ status: 499, failureClass: "infra" });
+    expect(client.apps.fromName).not.toHaveBeenCalled();
     expect(creates).toHaveLength(0);
     expect(sandbox.terminate).not.toHaveBeenCalled();
     expect(client.close).toHaveBeenCalled();
