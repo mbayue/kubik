@@ -481,6 +481,44 @@ describe("Smol Machines Run adapter", () => {
     });
   });
 
+  it("counts the newline each SSE data line ends with against the event byte cap", async () => {
+    const { adapter, fetch } = fixture();
+    const utf8 = new TextEncoder();
+    // Many short lines, no blank line: the payload bytes alone stay under
+    // the cap, and only the newline each line ends with pushes the event
+    // past it.
+    const line = utf8.encode(`data: ${"e".repeat(249)}\n`);
+    const lines = 65_600;
+    const body = new Uint8Array(line.byteLength * lines);
+    for (let i = 0; i < lines; i += 1) {
+      body.set(line, i * line.byteLength);
+    }
+    fetch
+      .mockResolvedValueOnce(machine())
+      .mockResolvedValueOnce(problem(501, "unsupported"))
+      .mockResolvedValueOnce(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(body);
+              controller.close();
+            },
+          }),
+          { status: 200 },
+        ),
+      );
+    const handle = await adapter.create(spec, credentials);
+    await expect(
+      handle.exec("emit", { timeoutSeconds: 30 }),
+    ).rejects.toMatchObject({
+      failureClass: "infra",
+      status: 502,
+      message: expect.stringContaining(
+        `Exec event stream exceeded the ${SMOL_MAX_STREAM_EVENT_BYTES} byte limit`,
+      ),
+    });
+  });
+
   it("drains a total output past the cap when every SSE event stays small", async () => {
     const { adapter, fetch } = fixture();
     const utf8 = new TextEncoder();

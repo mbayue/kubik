@@ -447,7 +447,10 @@ async function readExecEvents(
         } else {
           segment = value.subarray(from, newline);
         }
-        eventBytes += segment.byteLength;
+        // The delimiter that ended the line is part of the event's bytes,
+        // so a run of short lines cannot slip under the cap one newline at
+        // a time.
+        eventBytes += segment.byteLength + (newline === -1 ? 0 : 1);
         if (eventBytes > SMOL_MAX_STREAM_EVENT_BYTES) {
           throw streamEventTooLarge();
         }
