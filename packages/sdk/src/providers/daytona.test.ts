@@ -1671,12 +1671,7 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
     expect(String(bodyOf(kill[0]).command)).toContain(
       'kill -TERM -"$pid" "$pid"',
     );
-    expect(
-      requests.some(
-        (rec) =>
-          rec.method === "DELETE" && rec.url.includes("/process/session/"),
-      ),
-    ).toBe(true);
+    expectKillBeforeSessionDelete(requests);
     // The follow loop stopped at the abort: no logs poll runs after it.
     await vi.advanceTimersByTimeAsync(10_000);
     expect(logsReads).toBe(readsAtAbort);
@@ -1760,20 +1755,7 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
     // The follow loop stopped inside the status poll: no logs read ran.
     expect(logsReads).toBe(0);
     // The remote process group was killed before the session was deleted.
-    expect(
-      requests.some(
-        (rec) =>
-          rec.url === `${TOOLBOX}/process/execute` &&
-          rec.method === "POST" &&
-          String(bodyOf(rec).command).includes('kill -TERM -"$pid" "$pid"'),
-      ),
-    ).toBe(true);
-    expect(
-      requests.some(
-        (rec) =>
-          rec.method === "DELETE" && rec.url.includes("/process/session/"),
-      ),
-    ).toBe(true);
+    expectKillBeforeSessionDelete(requests);
   });
 
   it("sanitizes a caller abort of a direct executeCommand into a clean 499", async () => {
@@ -1933,14 +1915,14 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
     const truncated = new Uint8Array(head.length + payload.length);
     truncated.set(head);
     truncated.set(payload, head.length);
-    let truncatedError: unknown;
-    try {
-      parseDaytonaMultipart(truncated, "multipart/form-data; boundary=DTB");
-    } catch (failure) {
-      truncatedError = failure;
-    }
-    expect(truncatedError).toBeInstanceOf(Error);
-    expect((truncatedError as { statusCode?: number }).statusCode).toBe(502);
+    expect(() =>
+      parseDaytonaMultipart(truncated, "multipart/form-data; boundary=DTB"),
+    ).toThrow(
+      expect.objectContaining({
+        statusCode: 502,
+        name: "DaytonaBadGatewayError",
+      }),
+    );
 
     const whole = new Uint8Array(head.length + payload.length + closing.length);
     whole.set(head);
@@ -2092,6 +2074,25 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
     expect(execAt).toBeGreaterThanOrEqual(0);
     expect(killAt).toBeGreaterThan(execAt);
     expect(rmAt).toBeGreaterThan(killAt);
+  }
+
+  /**
+   * Pins the order the session path claims: the remote process group is
+   * killed before the session is deleted, so no command outlives its budget
+   * inside a session that is already gone.
+   */
+  function expectKillBeforeSessionDelete(requests: Recorded[]): void {
+    const killAt = requests.findIndex(
+      (rec) =>
+        rec.url === `${TOOLBOX}/process/execute` &&
+        rec.method === "POST" &&
+        String(bodyOf(rec).command).includes('kill -TERM -"$pid" "$pid"'),
+    );
+    const deleteAt = requests.findIndex(
+      (rec) => rec.method === "DELETE" && rec.url.includes("/process/session/"),
+    );
+    expect(killAt).toBeGreaterThanOrEqual(0);
+    expect(deleteAt).toBeGreaterThan(killAt);
   }
 
   it("rejects an exec whose caller already aborted before it starts", async () => {
