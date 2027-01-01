@@ -115,13 +115,14 @@ describe("Late-create cleanup tracker queueing", () => {
     const { tracker, enqueueKillRetry } = makeTracker();
     enqueueKillRetry.mockRejectedValueOnce(new Error("convex write failed"));
     tracker.track(Promise.resolve(deleteFailureReport("incomplete", "ref-x")));
-    await tracker.settle();
-    expect(enqueueKillRetry).toHaveBeenCalledTimes(1);
-    // The failed enqueue left the reference unmarked, so a later report
-    // naming the same sandbox can try again.
+    // Both reports are in place before one settle, so the second enqueue can
+    // only come from the later report, never from settle reprocessing the
+    // first entry: the first enqueue fails, the second succeeds.
     tracker.track(Promise.resolve(deleteFailureReport("incomplete", "ref-x")));
     await tracker.settle();
     expect(enqueueKillRetry).toHaveBeenCalledTimes(2);
+    expect(enqueueKillRetry).toHaveBeenNthCalledWith(1, "ref-x");
+    expect(enqueueKillRetry).toHaveBeenNthCalledWith(2, "ref-x");
   });
 
   it("bounds each follow-up wait at 120 s", async () => {
