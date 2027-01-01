@@ -96,13 +96,20 @@ describe("check-parallel step parity", () => {
       "phase 3 must run at the limit the plan declares",
     ).toBe(3);
     // Runtime proof, not just plan shape: run six steps that each hold for
-    // half a second and count how many actually overlap.
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kubik-pool-cap-"));
+    // half a second and count how many actually overlap. The folder name
+    // keeps an apostrophe on every machine, and its path travels base64
+    // encoded, because a raw apostrophe breaks the shell-quoted node -e
+    // script the same way it breaks on a user path like O'Brien.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kubik-pool-cap-it's-"));
     try {
-      const events = path.join(dir, "events.log").replace(/\\/g, "/");
-      fs.writeFileSync(events, "");
+      const eventsPath = path.join(dir, "events.log");
+      fs.writeFileSync(eventsPath, "");
+      const encodedEvents = Buffer.from(
+        eventsPath.replace(/\\/g, "/"),
+        "utf8",
+      ).toString("base64");
       const hold = (id: string): string =>
-        `node -e "const fs=require('fs');fs.appendFileSync('${events}','${id} start\\n');setTimeout(()=>fs.appendFileSync('${events}','${id} end\\n'),500)"`;
+        `node -e "const fs=require('fs');const p=Buffer.from('${encodedEvents}','base64').toString('utf8');fs.appendFileSync(p,'${id} start\\n');setTimeout(()=>fs.appendFileSync(p,'${id} end\\n'),500)"`;
       const steps: CheckStep[] = ["a", "b", "c", "d", "e", "f"].map((id) => ({
         id,
         command: hold(id),
@@ -110,7 +117,7 @@ describe("check-parallel step parity", () => {
       await runPool(steps, PARALLEL_PLAN.poolLimit);
       let running = 0;
       let peak = 0;
-      for (const line of fs.readFileSync(events, "utf8").split("\n")) {
+      for (const line of fs.readFileSync(eventsPath, "utf8").split("\n")) {
         if (!line) continue;
         running += line.endsWith("start") ? 1 : -1;
         peak = Math.max(peak, running);
