@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ProviderAdapterError, type ProviderCredentials } from "./adapter.js";
+import {
+  ProviderAdapterError,
+  type ProviderCredentials,
+  type PendingCleanupMetadata,
+} from "./adapter.js";
 import { createBlaxelAdapter } from "./blaxel.js";
 import {
   BLAXEL_API_VERSION,
@@ -597,6 +601,7 @@ function messageOf(pending: Promise<unknown>): Promise<string> {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe("Blaxel adapter configuration", () => {
@@ -1272,6 +1277,76 @@ describe("Blaxel control plane", () => {
       1,
     );
     expect(fake.sandboxes.size).toBe(0);
+  });
+
+  it("reports a delete that fails after the budget through the final report", async () => {
+    vi.useFakeTimers();
+    const fake = fakeBlaxel();
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fetcher: BlaxelFetch = async (input, init) => {
+      if (init.method === "POST" && input.endsWith("/v0/sandboxes")) {
+        const reply = await fake.fetcher(input, init);
+        await gate;
+        return reply;
+      }
+      if (init.method === "DELETE") {
+        return Response.json({ error: "unavailable" }, { status: 503 });
+      }
+      return fake.fetcher(input, init);
+    };
+    const tracked: Array<{
+      report: Promise<unknown>;
+      meta?: PendingCleanupMetadata;
+    }> = [];
+    const controller = new AbortController();
+    const pending = createBlaxelAdapter(fetcher, ENV, noWait).create(
+      {
+        ...RUN_SPEC,
+        signal: controller.signal,
+        trackPendingCleanup: (report, meta) => {
+          tracked.push({ report, meta });
+        },
+      },
+      CREDS,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(between(fake.calls, "POST", "/v0/sandboxes")).toHaveLength(1);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({
+      failureClass: "infra",
+      status: 499,
+    });
+    expect(tracked).toHaveLength(1);
+    // The budget report settles while the create is still gated.
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(tracked[0].report).resolves.toMatchObject({
+      status: "incomplete",
+      reason: "budget",
+    });
+    // The create lands late; its delete fails with a 503.
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    const final = (await tracked[0].meta!.finalReport!) as {
+      status: string;
+      reason?: string;
+      found: number;
+      deleted: number;
+      failures: Array<{ phase: string; target?: string }>;
+    };
+    expect(final).toMatchObject({
+      status: "incomplete",
+      reason: "failed",
+      found: 1,
+      deleted: 0,
+    });
+    expect(final.failures[0]).toMatchObject({
+      phase: "delete",
+      target: tracked[0].meta!.target,
+    });
+    await expect(tracked[0].meta!.followUp).resolves.toBe("unconfirmed");
   });
 
   it("makes no lookup for a create the API refused", async () => {

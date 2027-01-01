@@ -1,7 +1,10 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTarGz } from "./archive.js";
-import { ProviderAdapterError } from "./adapter.js";
+import {
+  ProviderAdapterError,
+  type PendingCleanupMetadata,
+} from "./adapter.js";
 import {
   createDaytonaAdapter,
   DAYTONA_STDERR_UNREADABLE_NOTICE,
@@ -89,6 +92,90 @@ it.each(["abort", "deadline", "rejection"] as const)(
     }
   },
 );
+
+it("reports a delete that fails after the budget through the final report", async () => {
+  vi.useFakeTimers();
+  const tracked: Array<{
+    report: Promise<unknown>;
+    meta?: PendingCleanupMetadata;
+  }> = [];
+  const controller = new AbortController();
+  const remove = vi.fn(async () => {
+    throw new Error("vendor delete failed");
+  });
+  const list = vi.fn((): AsyncIterable<DaytonaSandboxLike> => ({
+    [Symbol.asyncIterator]: () => ({
+      next: async () => ({ done: true, value: undefined }),
+    }),
+  }));
+  let resolveCreate!: (sandbox: DaytonaSandboxLike) => void;
+  const adapter = createDaytonaAdapter(
+    undefined,
+    {},
+    {
+      clientFactory: async () => ({
+        create: () =>
+          new Promise<DaytonaSandboxLike>((resolve) => {
+            resolveCreate = resolve;
+          }),
+        list,
+        get: vi.fn(),
+      }),
+    },
+  );
+  const pending = adapter
+    .create(
+      {
+        runId: "run-daytona-late",
+        attemptNumber: 1,
+        timeoutSeconds: 30,
+        signal: controller.signal,
+        trackPendingCleanup: (report, meta) => {
+          tracked.push({ report, meta });
+        },
+      },
+      { daytonaApiKey: "daytona-test-key" },
+    )
+    .catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(0);
+  controller.abort();
+  const error = (await pending) as ProviderAdapterError;
+  expect(error.status).toBe(499);
+  expect(tracked).toHaveLength(1);
+  // The budget report settles while the create is still pending.
+  await vi.advanceTimersByTimeAsync(60_000);
+  await expect(tracked[0].report).resolves.toMatchObject({
+    status: "incomplete",
+    reason: "budget",
+  });
+  // The create lands late; its delete fails.
+  resolveCreate({
+    id: "returned-sandbox",
+    process: { executeCommand: async () => ({ exitCode: 0, result: "" }) },
+    fs: { downloadFile: async () => "" },
+    delete: remove,
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  const final = (await tracked[0].meta!.finalReport!) as {
+    status: string;
+    reason?: string;
+    found: number;
+    deleted: number;
+    failures: Array<{ phase: string; target?: string }>;
+  };
+  expect(final).toMatchObject({
+    status: "incomplete",
+    reason: "failed",
+    found: 1,
+    deleted: 0,
+  });
+  expect(final.failures[0]).toMatchObject({
+    phase: "delete",
+    target: "returned-sandbox",
+  });
+  expect(remove).toHaveBeenCalledOnce();
+  await expect(tracked[0].meta!.followUp).resolves.toBe("unconfirmed");
+});
 
 /**
  * Fetch-mocked coverage of the pure REST transport: every request below is

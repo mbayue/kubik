@@ -3769,9 +3769,9 @@ describe("Provider late-create cleanup budget", () => {
         await microdrain();
         expect(
           tracked.length,
-          `${providerId}: the late work was not registered again after the budget`,
-        ).toBeGreaterThanOrEqual(2);
-        const final = await tracked[1].report;
+          `${providerId}: the after-budget outcome was registered a second time`,
+        ).toBe(1);
+        const final = await tracked[0].meta!.finalReport!;
         expect(final).toMatchObject({
           status: "settled",
           found: 1,
@@ -3807,9 +3807,9 @@ describe("Provider late-create cleanup budget", () => {
         await vi.advanceTimersByTimeAsync(5_000);
         expect(
           tracked.length,
-          `${providerId}: the failed late delete was not registered again`,
-        ).toBeGreaterThanOrEqual(2);
-        const final = await tracked[1].report;
+          `${providerId}: the failed late delete was registered a second time`,
+        ).toBe(1);
+        const final = await tracked[0].meta!.finalReport!;
         expect(final).toMatchObject({
           status: "incomplete",
           reason: "failed",
@@ -4244,6 +4244,59 @@ describe("Archil late-create cleanup tracking", () => {
       target: "sbx-archil-late",
     });
     expect(await tracked[0].meta?.followUp).toBe("unconfirmed");
+  });
+
+  it("archil reports a delete that fails after the budget through the final report", async () => {
+    const { world } = archilLateCreateWorld();
+    const tracked: TrackedCleanup[] = [];
+    const controller = new AbortController();
+    const pending = startRacedCreate(
+      "archil",
+      "Archil",
+      world.adapter,
+      "run",
+      {
+        ...RUN_SPEC,
+        trackPendingCleanup: (report, meta) => {
+          tracked.push({ report, meta });
+        },
+      },
+      world.creds,
+      controller.signal,
+      () => {},
+    );
+    await world.create.inFlight;
+    vi.useFakeTimers();
+    try {
+      controller.abort();
+      await rejectionOf(pending, "archil after-budget delete");
+      // The budget report settles while the create is still pending.
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(tracked[0].report).resolves.toMatchObject({
+        status: "incomplete",
+        reason: "budget",
+      });
+      // The create lands late; its delete fails.
+      world.create.land(world.resource());
+      await world.remove.inFlight;
+      world.remove.fail(new Error("vendor delete failed"));
+      await vi.advanceTimersByTimeAsync(0);
+      const final = await tracked[0].meta!.finalReport!;
+      expect(final).toMatchObject({
+        status: "incomplete",
+        reason: "failed",
+        found: 1,
+        deleted: 0,
+      });
+      expect(final.failures[0]).toMatchObject({
+        phase: "delete",
+        target: "sbx-archil-late",
+      });
+      expect(await tracked[0].meta!.followUp).toBe("unconfirmed");
+      expect(world.removals()).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("archil settles a late create failure through its lookup", async () => {

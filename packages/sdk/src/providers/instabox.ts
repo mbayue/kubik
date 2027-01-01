@@ -46,6 +46,8 @@ import {
   observeCleanupReport,
   reconcileFailedCreate,
   type LateCreate,
+  followUpFinalReport,
+  type MissedDelete,
 } from "./failedCreateReconciliation.js";
 import {
   composeAbortSignal,
@@ -2191,6 +2193,9 @@ async function createInstaboxSandbox(
       lateCreate,
       retry: { attempts: 1 },
     });
+    // The delete a follow-up could not finish, read only after the
+    // follow-up resolved, so the machine reference is never lost to it.
+    let missedDelete: MissedDelete | undefined;
     const followUp: Promise<"settled" | "unconfirmed"> | undefined = lateCreate
       ? cleanup.then(async (report) => {
           if (report.status === "settled") return "settled";
@@ -2203,7 +2208,8 @@ async function createInstaboxSandbox(
             try {
               await killNamed(id);
               return "settled";
-            } catch {
+            } catch (error) {
+              missedDelete = { target: id, error };
               return "unconfirmed";
             }
           };
@@ -2231,6 +2237,15 @@ async function createInstaboxSandbox(
       provider: "instabox",
       target: name,
       ...(followUp ? { followUp } : {}),
+      ...(followUp
+        ? {
+            finalReport: followUpFinalReport(
+              cleanup,
+              followUp,
+              () => missedDelete,
+            ),
+          }
+        : {}),
     });
     void followUp?.catch(() => {});
     return cleanup;

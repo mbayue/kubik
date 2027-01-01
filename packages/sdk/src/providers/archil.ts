@@ -73,6 +73,8 @@ import {
   type LateCreate,
   observeCleanupReport,
   type ReconcileReport,
+  followUpFinalReport,
+  type MissedDelete,
 } from "./failedCreateReconciliation.js";
 import {
   composeAbortSignal,
@@ -700,6 +702,9 @@ async function createArchilSandbox(
       mappedLate,
       remove,
     );
+    // The delete a follow-up could not finish, read only after the
+    // follow-up resolved, so the sandbox reference is never lost to it.
+    let missedDelete: MissedDelete | undefined;
     const followUp: Promise<"settled" | "unconfirmed"> = cleanup.then(
       async (report) => {
         if (report.status === "settled") return "settled";
@@ -707,7 +712,8 @@ async function createArchilSandbox(
           try {
             await lateDeletePromise;
             return "settled";
-          } catch {
+          } catch (error) {
+            missedDelete = { target: lateSandbox?.id, error };
             return "unconfirmed";
           }
         }
@@ -717,7 +723,13 @@ async function createArchilSandbox(
           await remove(sandbox);
           return "settled";
         } catch (error) {
-          return isArchilNameConflict(error) ? "settled" : "unconfirmed";
+          if (isArchilNameConflict(error)) return "settled";
+          // A create failure names nothing; only a failed delete leaves a
+          // reference a retry can target.
+          if (lateSandbox !== undefined) {
+            missedDelete = { target: lateSandbox.id, error };
+          }
+          return "unconfirmed";
         }
       },
     );
@@ -725,6 +737,7 @@ async function createArchilSandbox(
       provider: "archil",
       target: name,
       followUp,
+      finalReport: followUpFinalReport(cleanup, followUp, () => missedDelete),
     });
     void followUp.catch(() => {});
     backgroundCleanup = cleanup;

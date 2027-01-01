@@ -52,6 +52,8 @@ import {
   observeCleanupReport,
   reconcileFailedCreate,
   type LateCreate,
+  followUpFinalReport,
+  type MissedDelete,
 } from "./failedCreateReconciliation.js";
 import { decodeUtf8BoundarySafe } from "./utf8.js";
 
@@ -896,6 +898,9 @@ async function createDaytonaSandbox(
       retry,
       wait: sleep,
     });
+    // The delete a follow-up could not finish, read only after the
+    // follow-up resolved, so the sandbox reference is never lost to it.
+    let missedDelete: MissedDelete | undefined;
     const followUp: Promise<"settled" | "unconfirmed"> | undefined =
       withFollowUp
         ? cleanup.then(async (report) => {
@@ -904,7 +909,8 @@ async function createDaytonaSandbox(
               try {
                 await lateDeletePromise;
                 return "settled";
-              } catch {
+              } catch (error) {
+                missedDelete = { target: lateSandbox?.id, error };
                 return "unconfirmed";
               }
             }
@@ -913,7 +919,12 @@ async function createDaytonaSandbox(
               lateSandbox = sandbox;
               await remove(sandbox);
               return "settled";
-            } catch {
+            } catch (error) {
+              // A create failure names nothing; only a failed delete leaves a
+              // reference a retry can target.
+              if (lateSandbox !== undefined) {
+                missedDelete = { target: lateSandbox.id, error };
+              }
               return "unconfirmed";
             }
           })
@@ -922,6 +933,15 @@ async function createDaytonaSandbox(
       provider: "daytona",
       target,
       ...(followUp ? { followUp } : {}),
+      ...(followUp
+        ? {
+            finalReport: followUpFinalReport(
+              cleanup,
+              followUp,
+              () => missedDelete,
+            ),
+          }
+        : {}),
     });
     void followUp?.catch(() => {});
     return cleanup;

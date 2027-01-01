@@ -29,6 +29,8 @@ import {
   reconcileFailedCreate,
   type LateCreate,
   type ReconcileReport,
+  followUpFinalReport,
+  type MissedDelete,
 } from "./failedCreateReconciliation.js";
 import {
   buildBoundedLogSlicePollCommand,
@@ -429,6 +431,9 @@ async function provisionSandbox(
       retry,
       wait: sleep,
     });
+    // The delete a follow-up could not finish, read only after the
+    // follow-up resolved, so the sandbox reference is never lost to it.
+    let missedDelete: MissedDelete | undefined;
     const followUp: Promise<"settled" | "unconfirmed"> | undefined = lateCreate
       ? cleanup.then(async (report) => {
           if (report.status === "settled") return "settled";
@@ -436,7 +441,14 @@ async function provisionSandbox(
             try {
               await lateDelete;
               return "settled";
-            } catch {
+            } catch (error) {
+              missedDelete = {
+                target:
+                  lateRecord === undefined
+                    ? undefined
+                    : sandboxName(lateRecord, name),
+                error,
+              };
               return "unconfirmed";
             }
           }
@@ -445,7 +457,12 @@ async function provisionSandbox(
             lateRecord = record;
             await remove(record);
             return "settled";
-          } catch {
+          } catch (error) {
+            // A create failure names nothing; only a failed delete leaves a
+            // reference a retry can target.
+            if (lateRecord !== undefined) {
+              missedDelete = { target: sandboxName(lateRecord, name), error };
+            }
             return "unconfirmed";
           }
         })
@@ -454,6 +471,15 @@ async function provisionSandbox(
       provider: "blaxel",
       target: name,
       ...(followUp ? { followUp } : {}),
+      ...(followUp
+        ? {
+            finalReport: followUpFinalReport(
+              cleanup,
+              followUp,
+              () => missedDelete,
+            ),
+          }
+        : {}),
     });
     void followUp?.catch(() => {});
     return cleanup;

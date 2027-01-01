@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { TrackPendingCleanup } from "./adapter.js";
 import {
   createPendingCleanupTracker,
   observeCleanupReport,
+  observeLateCreateCleanup,
   reconcileFailedCreate,
   redactReconcileReport,
   type LateCreate,
@@ -1094,5 +1096,86 @@ describe("createPendingCleanupTracker", () => {
       vi.unstubAllEnvs();
       warn.mockRestore();
     }
+  });
+});
+
+describe("observeLateCreateCleanup", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  /** A late-create world whose create and delete are gated by hand. */
+  function lateCreateWorld(remove: (sandbox: { id: string }) => Promise<void>) {
+    const create = deferred<{ id: string }>();
+    const tracked: Array<{
+      report: Promise<ReconcileReport>;
+      meta?: Parameters<TrackPendingCleanup>[1];
+    }> = [];
+    const tracker = createPendingCleanupTracker();
+    const budgetReport = observeLateCreateCleanup({
+      pendingCreate: create.promise,
+      remove,
+      describe: (sandbox) => sandbox.id,
+      provider: "daytona",
+      target: "sbx-late-1",
+      track: (report, meta) => {
+        tracked.push({ report, meta });
+        tracker.track(report, undefined, meta);
+      },
+    });
+    return { create, tracked, tracker, budgetReport };
+  }
+
+  it("counts a sandbox whose late delete fails after the budget once", async () => {
+    const world = lateCreateWorld(() =>
+      Promise.reject(new Error("vendor delete failed")),
+    );
+    // The budget settles first while the create is still pending.
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(world.budgetReport).resolves.toMatchObject({
+      status: "incomplete",
+      reason: "budget",
+    });
+    // The create lands late; its delete fails.
+    world.create.resolve({ id: "sbx-late-1" });
+    await vi.advanceTimersByTimeAsync(0);
+    const drained = await world.tracker.drain({ timeoutMs: 0 });
+    expect(drained.unconfirmed).toBe(1);
+    expect(drained.pendingCleanups).toHaveLength(1);
+    expect(drained.reports).toHaveLength(1);
+    expect(drained.reports[0]).toMatchObject({
+      status: "incomplete",
+      reason: "failed",
+    });
+    expect(drained.reports[0].failures[0]).toMatchObject({
+      phase: "delete",
+      target: "sbx-late-1",
+    });
+  });
+
+  it("exposes the final report through the registration metadata", async () => {
+    const world = lateCreateWorld(() =>
+      Promise.reject(new Error("vendor delete failed")),
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(world.tracked).toHaveLength(1);
+    expect(
+      world.tracked[0].meta?.finalReport,
+      "the registration metadata has no final report",
+    ).toBeDefined();
+    world.create.resolve({ id: "sbx-late-1" });
+    await expect(world.tracked[0].meta!.finalReport!).resolves.toMatchObject({
+      status: "incomplete",
+      reason: "failed",
+      found: 1,
+      deleted: 0,
+    });
+    expect(
+      (await world.tracked[0].meta!.finalReport!).failures[0],
+    ).toMatchObject({
+      phase: "delete",
+      target: "sbx-late-1",
+    });
+    // The after-budget outcome must not be registered a second time.
+    expect(world.tracked).toHaveLength(1);
   });
 });
