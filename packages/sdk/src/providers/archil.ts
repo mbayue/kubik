@@ -1284,6 +1284,20 @@ function buildArchilSessionHandle(
   creds: ResolvedArchilCredentials,
   fetchImpl: ArchilFetch,
 ): SessionSandboxHandle {
+  // Calls that exposed a port hold it: one that returned a URL keeps it for
+  // the handle's lifetime, and one still waiting holds it until it settles.
+  // An aborted call unexposes only when it was the last holder.
+  const previewHolders = new Map<number, number>();
+  const acquirePreviewHold = (port: number): void => {
+    previewHolders.set(port, (previewHolders.get(port) ?? 0) + 1);
+  };
+  const releasePreviewHold = (port: number): boolean => {
+    const remaining = (previewHolders.get(port) ?? 1) - 1;
+    if (remaining <= 0) previewHolders.delete(port);
+    else previewHolders.set(port, remaining);
+    return remaining <= 0;
+  };
+
   // User-facing exec wraps the command in a PID-file process group so caller
   // abort and timeout kill the whole guest process tree.
   const execUser = async (
@@ -1566,19 +1580,38 @@ function buildArchilSessionHandle(
           'Archil preview URLs are public only; request access "public" or "auto"',
         );
       }
+      acquirePreviewHold(validPort);
+      // Exactly one release per call: the abort paths release at the moment
+      // the call stops waiting, and a late landing never releases twice.
+      let holdReleased = false;
+      const releaseHold = (): boolean => {
+        if (holdReleased) return false;
+        holdReleased = true;
+        return releasePreviewHold(validPort);
+      };
       try {
         // The SDK call carries no signal, so the caller's abort races it
-        // here; a port that lands after the abort is unexposed at once.
+        // here; a port that lands after the abort is unexposed at once, but
+        // only when no other call on this handle still holds it.
         const hostname = await racePreviewAbort(
           sandbox.exposePort(validPort),
           opts?.signal,
           () => {
-            void sandbox.unexposePort(validPort).catch(() => {});
+            // The late landing can run before this call's own release, so
+            // its hold is discounted either way: the port closes only when
+            // no other call on this handle still holds it.
+            const holders = previewHolders.get(validPort) ?? 0;
+            if (holders - (holdReleased ? 0 : 1) <= 0) {
+              void sandbox.unexposePort(validPort).catch(() => {});
+            }
           },
         );
         if (opts?.signal?.aborted) {
-          // A cancelled call must not leave a public port behind.
-          await sandbox.unexposePort(validPort).catch(() => {});
+          // A cancelled call must not leave a public port behind, unless a
+          // sibling on this handle still holds it.
+          if (releaseHold()) {
+            await sandbox.unexposePort(validPort).catch(() => {});
+          }
           throwIfPreviewAborted(opts.signal);
         }
         // Archil returns a bare hostname; every exposed port is served over TLS.
@@ -1592,6 +1625,9 @@ function buildArchilSessionHandle(
           expiresAt: null,
         };
       } catch (error) {
+        // A call that gave up or never confirmed a port holds none; a late
+        // landing above decides the unexpose from the remaining holders.
+        releaseHold();
         throw classifyArchilError(error, { context: "runtime" });
       }
     },
