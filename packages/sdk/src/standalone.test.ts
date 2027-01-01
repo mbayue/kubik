@@ -5057,7 +5057,13 @@ describe("standalone pending-cleanup tracking", () => {
         }),
       );
       await expect(waitPromise).resolves.toEqual([
-        { provider: "archil", target: createdName, status: "incomplete" },
+        {
+          provider: "archil",
+          // The final report carries the delete failure's native id target,
+          // composed with the registration's session name.
+          target: `sb_${createdName} (${createdName})`,
+          status: "incomplete",
+        },
       ]);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
@@ -5213,7 +5219,7 @@ describe("standalone pending-cleanup tracking", () => {
     }
   });
 
-  it("waitForPendingCleanups returns Daytona kubik-create target as incomplete when a late delete fails past 60 s", async () => {
+  it("waitForPendingCleanups returns the Daytona delete failure target as incomplete when a late delete fails past 60 s", async () => {
     vi.useFakeTimers();
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
@@ -5248,7 +5254,9 @@ describe("standalone pending-cleanup tracking", () => {
       await expect(waitPromise).resolves.toEqual([
         {
           provider: "daytona",
-          target: expect.stringMatching(/^kubik-create=/),
+          // The final report carries the delete failure's native id target,
+          // composed with the registration's kubik-create label target.
+          target: `daytona-late-2 (kubik-create=${createdLabels?.["kubik-create"]})`,
           status: "incomplete",
         },
       ]);
