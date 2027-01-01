@@ -406,6 +406,12 @@ function sandboxParams(
 }
 
 /**
+ * Thrown when a create stopped before it was submitted: the app lookup
+ * outlasted the caller, so nothing was made and no cleanup is owed.
+ */
+class ModalCreateNotStartedError extends Error {}
+
+/**
  * Creates a Sandbox. On failure the client is closed. The SDK takes no abort
  * signal or create timeout, so `deadlineMs` is enforced here and a Sandbox that
  * arrives late is terminated.
@@ -434,10 +440,18 @@ async function createModalSandbox(
     );
   }
 
+  let timedOut = false;
   const pending = (async () => {
     const app = await client.apps.fromName(MODAL_APP_NAME, {
       createIfMissing: true,
     });
+    // The app lookup can outlast the caller: a create submitted after the
+    // abort or the deadline is a sandbox start nobody waits for, and this
+    // path never submitted one, so it stops before the create and the
+    // cleanup reports a refusal that settles with nothing found.
+    if (opts.signal?.aborted || timedOut) {
+      throw new ModalCreateNotStartedError();
+    }
     return await client.sandboxes.create(
       app,
       client.images.fromRegistry(imageRef),
@@ -446,7 +460,6 @@ async function createModalSandbox(
   })();
 
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let timedOut = false;
   let sandbox: ModalSandboxLike;
   try {
     // A caller abort races the create the same way the deadline does; the
@@ -491,7 +504,11 @@ async function createModalSandbox(
       // either way.
       const cleanup = observeLateCreateCleanup({
         pendingCreate: pending,
+        // A not-started create made nothing, exactly like a setup refusal,
+        // so the report settles with nothing found instead of chasing a
+        // sandbox that was never submitted.
         refused: (lateError) =>
+          lateError instanceof ModalCreateNotStartedError ||
           classifyModalError(lateError).failureClass === "setup",
         remove: async (late) => {
           await terminateModalSandbox(late);

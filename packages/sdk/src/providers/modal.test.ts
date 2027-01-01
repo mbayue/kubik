@@ -439,6 +439,88 @@ describe("Modal create failures", () => {
     expect(sandbox.terminate).not.toHaveBeenCalled();
     expect(client.close).toHaveBeenCalled();
   });
+
+  it("submits no create when the caller aborts during the app lookup", async () => {
+    const { sandbox } = fakeSandbox();
+    let resolveApp!: (app: string) => void;
+    const { client, creates } = fakeClient(sandbox);
+    client.apps.fromName.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveApp = (app: string) => resolve(app);
+        }),
+    );
+    const adapter = createModalAdapter(() => client, {});
+    let trackedCleanup: Promise<unknown> | undefined;
+    const controller = new AbortController();
+    const outcome = adapter.createSessionSandbox!(
+      {
+        ...spec,
+        signal: controller.signal,
+        trackPendingCleanup: (cleanup) => {
+          trackedCleanup = cleanup;
+        },
+      },
+      BYOK,
+    ).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(resolveApp).toBeDefined());
+    controller.abort();
+    await expect(outcome).resolves.toMatchObject({
+      status: 499,
+      failureClass: "infra",
+    });
+    // The lookup finishes after the abort; no create may follow it.
+    resolveApp("app");
+    await vi.waitFor(() => expect(client.close).toHaveBeenCalled());
+    expect(creates).toHaveLength(0);
+    expect(sandbox.terminate).not.toHaveBeenCalled();
+    expect(trackedCleanup).toBeDefined();
+    await expect(trackedCleanup).resolves.toMatchObject({
+      status: "settled",
+      found: 0,
+      deleted: 0,
+    });
+  });
+
+  it("submits no create when the deadline passes during the app lookup", async () => {
+    const { sandbox } = fakeSandbox();
+    let resolveApp!: (app: string) => void;
+    const { client, creates } = fakeClient(sandbox);
+    client.apps.fromName.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveApp = (app: string) => resolve(app);
+        }),
+    );
+    const adapter = createModalAdapter(() => client, {});
+    let trackedCleanup: Promise<unknown> | undefined;
+    const outcome = adapter.createSessionSandbox!(
+      {
+        ...spec,
+        createTimeoutMs: 10,
+        trackPendingCleanup: (cleanup) => {
+          trackedCleanup = cleanup;
+        },
+      },
+      BYOK,
+    ).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(resolveApp).toBeDefined());
+    await expect(outcome).resolves.toMatchObject({
+      status: 504,
+      failureClass: "infra",
+    });
+    // The lookup finishes after the deadline; no create may follow it.
+    resolveApp("app");
+    await vi.waitFor(() => expect(client.close).toHaveBeenCalled());
+    expect(creates).toHaveLength(0);
+    expect(sandbox.terminate).not.toHaveBeenCalled();
+    expect(trackedCleanup).toBeDefined();
+    await expect(trackedCleanup).resolves.toMatchObject({
+      status: "settled",
+      found: 0,
+      deleted: 0,
+    });
+  });
 });
 
 describe("Modal exec", () => {
