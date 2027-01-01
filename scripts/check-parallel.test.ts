@@ -1,5 +1,7 @@
 // @vitest-environment node
-import { readFileSync } from "node:fs";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   PARALLEL_PLAN,
@@ -13,7 +15,7 @@ import {
  * so adding a step to one and not the other fails here.
  */
 describe("check-parallel step parity", () => {
-  const rootPackage = JSON.parse(readFileSync("package.json", "utf8"));
+  const rootPackage = JSON.parse(fs.readFileSync("package.json", "utf8"));
 
   const stepId = (command: string): string => {
     const bunRun = /^bun run (\S+)$/.exec(command);
@@ -85,13 +87,37 @@ describe("check-parallel step parity", () => {
     );
   });
 
-  it("never runs more than three steps at once", () => {
-    const limitOf = (steps: readonly CheckStep[]): number => steps.length;
+  it("never runs more than three steps at once", async () => {
     expect(PARALLEL_PLAN.lanes).toHaveLength(3);
     expect(
-      limitOf(PARALLEL_PLAN.afterLanes),
-      "the phase 3 pool keeps its cap inside runPool",
-    ).toBeGreaterThan(3);
+      PARALLEL_PLAN.poolLimit,
+      "phase 3 must run at the limit the plan declares",
+    ).toBe(3);
+    // Runtime proof, not just plan shape: run six steps that each hold for
+    // half a second and count how many actually overlap.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kubik-pool-cap-"));
+    try {
+      const events = path.join(dir, "events.log").replace(/\\/g, "/");
+      fs.writeFileSync(events, "");
+      const hold = (id: string): string =>
+        `node -e "const fs=require('fs');fs.appendFileSync('${events}','${id} start\\n');setTimeout(()=>fs.appendFileSync('${events}','${id} end\\n'),500)"`;
+      const steps: CheckStep[] = ["a", "b", "c", "d", "e", "f"].map((id) => ({
+        id,
+        command: hold(id),
+      }));
+      await runPool(steps, PARALLEL_PLAN.poolLimit);
+      let running = 0;
+      let peak = 0;
+      for (const line of fs.readFileSync(events, "utf8").split("\n")) {
+        if (!line) continue;
+        running += line.endsWith("start") ? 1 : -1;
+        peak = Math.max(peak, running);
+      }
+      expect(peak, "steps running at once").toBeLessThanOrEqual(3);
+      expect(peak, "the run must show real overlap").toBeGreaterThanOrEqual(2);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("waits for a step's dependency and skips it when that failed", async () => {

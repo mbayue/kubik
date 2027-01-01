@@ -75,6 +75,8 @@ export const PARALLEL_PLAN = {
   builds: BUILDS,
   lanes: LANES,
   afterLanes: AFTER_LANES,
+  /** runPool runs phase 3 with at most this many steps at once. */
+  poolLimit: 3,
 } as const;
 
 /** Every step, in plan order; the guard test compares this with check:ci. */
@@ -216,7 +218,7 @@ async function main(): Promise<number> {
   record(lanes.flat());
 
   console.log("phase 3: workers and package checks, at most three at once");
-  record(await runPool(AFTER_LANES, 3));
+  record(await runPool(AFTER_LANES, PARALLEL_PLAN.poolLimit));
 
   console.log("\ncheck:parallel summary:");
   let failed = false;
