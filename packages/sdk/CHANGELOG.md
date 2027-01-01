@@ -52,6 +52,7 @@ All notable changes to `@kubik-dev/sdk` are documented in this file.
 - **Prompt create and exec aborts on Boxd, Luxor, Modal and Vercel:** An aborted sandbox or session boot, readiness wait or command now rejects at once instead of running to completion, and a sandbox or session that lands after the abort is still deleted, closed, terminated or stopped. A sandbox that lands late is still deleted, and a boot that never settles now rejects within 60 seconds.
 - **Prompt preview aborts:** An aborted Preview URL request now stops waiting mid-request on Archil, Boxd, Luxor, Modal and Sprites; InstaBox, Smol Machines and Vercel already did. A port Archil exposes after the abort is unexposed again.
 - **boat.dev create aborts:** A caller abort is now read from the caller's own signal rather than from an HTTP status, so no boat.dev reply can be mistaken for a cancellation, and a create the server answers with its own 499 still deletes a sandbox that landed.
+- **boat.dev file transfer deadlines:** Signed file transfers now assume 128 KiB/s sustained throughput instead of 256 KiB/s, so a 25 MiB upload carries a 230 s budget instead of 130 s. The 2 MiB signed upload in the research notes ran at about 195 KiB/s, which the old budget did not cover.
 - **Rest client origin scheme:** `createRestClient` accepts an `https:` API origin only. A plain `http:` origin is refused the same way as any other invalid origin, with no opt-out, and embedded credentials in the origin stay refused, so a Provider credential can never travel unencrypted.
 
 ### Changed

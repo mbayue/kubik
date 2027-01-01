@@ -47,8 +47,17 @@ const API_TIMEOUT_MS = 30_000;
 const FALLBACK_CREATE_TIMEOUT_MS = 120_000;
 const MIN_FILE_TIMEOUT_MS = 120_000;
 const MAX_FILE_TIMEOUT_MS = 600_000;
-/** Assumed slowest sustained signed-URL throughput, in bytes per second. */
-const MIN_TRANSFER_BYTES_PER_SECOND = 256 * 1024;
+/**
+ * Assumed slowest sustained signed-URL throughput, in bytes per second. The
+ * 2 MiB signed upload measured on 2026-12-28,
+ * docs/research/boat-sandbox.md, took 10,491 ms, about 195 KiB/s (1 sample,
+ * far fewer than the six the standards ask for), and the concurrent
+ * five-provider run on 2027-01-01, docs/research/provider-request-timings.md,
+ * read 6 MiB in 32,296 ms, about 190 KiB/s (1 sample). 128 KiB/s sits below
+ * both, giving the 25 MiB session cap 230 s against the about 131 s that
+ * upload rate needs.
+ */
+const MIN_TRANSFER_BYTES_PER_SECOND = 128 * 1024;
 /** Extra native TTL so Kubik's own deadline is reached before boat stops the VM. */
 const TTL_GRACE_SECONDS = 120;
 /**

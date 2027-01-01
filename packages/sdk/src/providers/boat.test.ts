@@ -290,6 +290,21 @@ describe("boat.dev adapter", () => {
     expect(download?.body).toMatchObject({ ttlSeconds: 150 });
   });
 
+  it("grants a 25 MiB upload a deadline over the slowest measured rate", async () => {
+    const guest = guestMock({ payload: new Uint8Array(8) });
+    const session = await createBoatAdapter(guest.fetchMock, env)
+      .connectSessionSandbox!(id);
+    await session.writeFile("/tmp/big", new Uint8Array(25 * 1024 * 1024));
+    const upload = guest.requests.find((req) =>
+      req.url.endsWith("/files/upload-url"),
+    );
+    // The 2 MiB signed upload measured in docs/research/boat-sandbox.md
+    // took 10,491 ms, about 195 KiB/s (1 sample), so a 25 MiB upload needs
+    // about 131 s at that rate. The URL's TTL carries the transfer budget
+    // plus 30 s and must clear that need with room.
+    expect(upload?.body).toMatchObject({ ttlSeconds: 260 });
+  });
+
   it("uploads an archive through private staging and a signed URL", async () => {
     const guest = guestMock({ payload: new Uint8Array([3, 1, 4, 1, 5]) });
     const session = await createBoatAdapter(guest.fetchMock, env)
