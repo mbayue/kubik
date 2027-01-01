@@ -2,9 +2,10 @@
  * Runs the same steps as `check:ci` with at most three steps at a time,
  * because four concurrent lanes once made a test time out. The sdk, mcp and
  * cli builds run in order first; then three lanes side by side; then the
- * workers' installs and builds and the five package checks, at most three at
- * once, only after the lanes finish: a worker's `npm ci` replaces
- * node_modules while tests, typecheck or lint may still be reading it. A
+ * workers' installs, the api-proxy build, the mcp runtime check and the five
+ * package checks, at most three at once, only after the lanes finish: a
+ * worker's `npm ci` replaces node_modules while tests, typecheck or lint
+ * may still be reading it. A
  * failing step never hides the others: every lane runs to the end, each
  * failing step prints its output, the summary lists every step with its exit
  * code and duration, and the exit code is non-zero when any step failed.
@@ -26,14 +27,14 @@ export interface CheckStep {
 const bunRun = (id: string): CheckStep => ({ id, command: `bun run ${id}` });
 const npmWorker = (
   worker: string,
-  action: "ci" | "build",
+  script: "ci" | "build" | "verify:runtime",
   after?: string,
 ): CheckStep => ({
-  id: `workers/${worker} ${action}`,
+  id: `workers/${worker} ${script}`,
   command:
-    action === "ci"
+    script === "ci"
       ? `npm --prefix workers/${worker} ci`
-      : `npm --prefix workers/${worker} run build`,
+      : `npm --prefix workers/${worker} run ${script}`,
   ...(after === undefined ? {} : { after }),
 });
 
@@ -61,7 +62,7 @@ const AFTER_LANES: readonly CheckStep[] = [
   npmWorker("api-proxy", "ci"),
   npmWorker("api-proxy", "build", "workers/api-proxy ci"),
   npmWorker("mcp", "ci"),
-  npmWorker("mcp", "build", "workers/mcp ci"),
+  npmWorker("mcp", "verify:runtime", "workers/mcp ci"),
   bunRun("mcp:smoke"),
   bunRun("sdk:verify"),
   bunRun("mcp:verify"),

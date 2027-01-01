@@ -56,7 +56,7 @@ describe("check-parallel step parity", () => {
     ).toBe(PARALLEL_STEP_IDS.length);
   });
 
-  it("runs the workers' install and build only after the lanes finish", () => {
+  it("runs the workers' install, build and runtime check only after the lanes finish", () => {
     for (const lane of PARALLEL_PLAN.lanes) {
       for (const step of lane) {
         expect(step.id, `${step.id} runs inside a phase 2 lane`).not.toMatch(
@@ -69,7 +69,7 @@ describe("check-parallel step parity", () => {
       "workers/api-proxy ci",
       "workers/api-proxy build",
       "workers/mcp ci",
-      "workers/mcp build",
+      "workers/mcp verify:runtime",
     ]) {
       expect(afterLanes, `${id} must run after the lanes`).toContain(id);
     }
@@ -80,7 +80,9 @@ describe("check-parallel step parity", () => {
       byId.get("workers/api-proxy build")?.after,
       "a worker's build must wait for its install",
     ).toBe("workers/api-proxy ci");
-    expect(byId.get("workers/mcp build")?.after).toBe("workers/mcp ci");
+    expect(byId.get("workers/mcp verify:runtime")?.after).toBe(
+      "workers/mcp ci",
+    );
   });
 
   it("never runs more than three steps at once", () => {
