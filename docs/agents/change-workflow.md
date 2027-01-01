@@ -3,9 +3,9 @@
 The workflow for every code change and child agent run in this repository.
 
 1. **Child builds; parent names provider and model.** A child agent builds the change. Before starting each child, the parent names the provider and model to the user. Child models come from the user's model-preferences file (a personal file outside this repository). Never write absolute personal paths or model names into the repository.
-2. **Parent verifies.** The parent verifies the diff itself and runs `bun run check:ci` plus `bun run scan:secrets`. `bun run scan:secrets` runs inside `bun run check`, and `bun run check:ci` runs `bun run check`.
+2. **Parent verifies.** The parent verifies the diff itself and runs `bun run check:ci` plus `bun run scan:secrets`. `bun run scan:secrets` runs inside `bun run check`, and `bun run check:ci` runs `bun run check`. A bug-fix test counts only after it is seen failing on the old code.
    For UI or preview checks behind a login (for example Vercel previews), use the `browse` MCP server (the user's real browser, already signed in); never sign into the user's accounts.
-3. **Two-axis review.** Reviewers on different providers review along two axes: Standards (repo conventions and design rules) and Spec (matches the request). Fixes go to a child agent, not the parent.
+3. **Two-axis review.** Reviewers on different providers review along two axes: Standards (repo conventions and design rules) and Spec (matches the request). Fixes go to a child agent, not the parent. Give every review comment, human or bot, a verdict with its evidence (a failing test, or the file and line that proves it), including the comments you decline. When Provider network code changed, run the live check (`bun run smoke:network <provider>`, see `docs/agents/adding-a-provider.md`) before review.
 4. **Report, then ask.** Report the result and evidence to the user, then ask before any push and before opening a PR.
 5. **Open the PR and wait for CI.** Use Conventional Commits for commits and the PR title, and give the PR body `Summary`, `Evidence` and `Merge Danger` sections. Wait for CI to finish. Treat a skipped check as distinct from a pass; investigate it rather than reporting it as green.
 6. **Ask before merge.** Get an explicit yes from the user before merging.
