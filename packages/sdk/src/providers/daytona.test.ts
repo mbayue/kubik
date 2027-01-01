@@ -886,7 +886,8 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
       for (let i = 0; i < 10; i += 1) await Promise.resolve();
       expect(settled).toBe(false);
       // The file download deadline ends the read, and a read that fails
-      // is still just empty stderr.
+      // for any reason other than a caller abort is still just empty
+      // stderr.
       await vi.advanceTimersByTimeAsync(540_000);
       const result = (await outcome) as {
         exitCode: number;
