@@ -8,6 +8,7 @@ import {
   findOverlongUnreleasedBlocks,
   MAX_UNRELEASED_BLOCK_CHARS,
 } from "../../scripts/changelog-blocks";
+import { extractDocumentedRoutingChain } from "../../scripts/readmeRoutingChain";
 import {
   DEFAULT_MAX_RETRIES,
   DEFAULT_POLL_INTERVAL_MS,
@@ -513,10 +514,16 @@ describe("repoGuardrails", () => {
   it("keeps every hand-written default routing chain equal to DEFAULT_ROUTING_CHAIN", () => {
     const chain = DEFAULT_ROUTING_CHAIN.join(",");
     for (const readme of ["packages/cli/README.md", "packages/mcp/README.md"]) {
-      expect(
-        readRepoFile(readme),
-        `${readme} must document the live default chain`,
-      ).toContain(chain);
+      const documented = extractDocumentedRoutingChain(readRepoFile(readme));
+      if (documented === null) {
+        throw new Error(
+          `${readme} must document KUBIK_ROUTING_CHAIN as a backticked failover order chain`,
+        );
+      }
+      // Equality, not containment: an appended Provider must fail the check.
+      expect(documented, `${readme} must document the live default chain`).toBe(
+        chain,
+      );
     }
   });
 
