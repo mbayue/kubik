@@ -651,6 +651,12 @@ async function createSprite(
     secrets?: readonly string[];
   } = {},
 ): Promise<SpritesSpriteRecord> {
+  if (opts.signal?.aborted) {
+    // The create has not started, so no Sprite was made and there is
+    // nothing to clean up; the caller sees the same cancelled error the
+    // abort path reports.
+    throw classifySpritesError(cancelledError(), { context: "create" });
+  }
   const name = body.name;
   /** True once the API refused the request, so no Sprite was created. */
   let rejected = false;

@@ -680,6 +680,46 @@ describe("Fly Sprites runs", () => {
     ]);
   });
 
+  it("sends nothing when the caller is already aborted before the create", async () => {
+    for (const call of [
+      (adapter: ReturnType<typeof makeAdapter>, signal: AbortSignal) =>
+        adapter.create(
+          {
+            runId: "run-pre-aborted",
+            attemptNumber: 1,
+            timeoutSeconds: 30,
+            signal,
+          },
+          CREDS,
+        ),
+      (adapter: ReturnType<typeof makeAdapter>, signal: AbortSignal) =>
+        adapter.createSessionSandbox!(
+          {
+            sessionId: "session-pre-aborted",
+            attemptNumber: 1,
+            ttlSeconds: 60,
+            maxTtlSeconds: 60,
+            signal,
+          },
+          CREDS,
+        ),
+    ] as const) {
+      const api = makeFakeSpritesApi();
+      const adapter = makeAdapter(api);
+      const controller = new AbortController();
+      controller.abort();
+      await expect(call(adapter, controller.signal)).rejects.toMatchObject({
+        providerId: "sprites",
+        failureClass: "infra",
+        status: 499,
+        message: "Sandbox boot cancelled on Fly Sprites",
+      });
+      expect(api.requests, "an already-aborted caller sent a request").toEqual(
+        [],
+      );
+    }
+  });
+
   it("maps each size table entry to the Sprite's own limits", async () => {
     const api = makeFakeSpritesApi();
     const adapter = makeAdapter(api);
