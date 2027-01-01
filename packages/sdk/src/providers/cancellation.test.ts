@@ -33,9 +33,14 @@ import {
   type AdapterPreviewUrlOptions,
   type ProviderCredentials,
   type ProviderId,
+  type PendingCleanupMetadata,
   type SessionSandboxHandle,
   type SandboxProviderAdapter,
+  type SandboxCreateSpec,
+  type SessionCreateSpec,
 } from "./adapter.js";
+import { raceCreateWithDeadline } from "./deadline.js";
+import type { ReconcileReport } from "./failedCreateReconciliation.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
 import { createArchilAdapter } from "./archil.js";
 import type {
@@ -1965,7 +1970,13 @@ const modalCases: CancellationCase[] = [
         target: "apps.fromName",
       });
       const pending = adapter.create(
-        { runId: "run-modal", attemptNumber: 1, timeoutSeconds: 30, signal },
+        {
+          runId: "run-modal",
+          attemptNumber: 1,
+          timeoutSeconds: 30,
+          signal,
+          trackPendingCleanup: () => {},
+        },
         { modalTokenId: "id", modalTokenSecret: "secret" },
       );
       await gate.inFlight;
@@ -1984,7 +1995,13 @@ const modalCases: CancellationCase[] = [
         target: "sandboxes.create",
       });
       const pending = adapter.create(
-        { runId: "run-modal", attemptNumber: 1, timeoutSeconds: 30, signal },
+        {
+          runId: "run-modal",
+          attemptNumber: 1,
+          timeoutSeconds: 30,
+          signal,
+          trackPendingCleanup: () => {},
+        },
         { modalTokenId: "id", modalTokenSecret: "secret" },
       );
       await gate.inFlight;
@@ -2004,7 +2021,13 @@ const modalCases: CancellationCase[] = [
         landAfterAbort: true,
       });
       const pending = adapter.create(
-        { runId: "run-modal", attemptNumber: 1, timeoutSeconds: 30, signal },
+        {
+          runId: "run-modal",
+          attemptNumber: 1,
+          timeoutSeconds: 30,
+          signal,
+          trackPendingCleanup: () => {},
+        },
         { modalTokenId: "id", modalTokenSecret: "secret" },
       );
       await gate.inFlight;
@@ -2124,7 +2147,13 @@ const vercelCases: CancellationCase[] = [
         target: "createSandbox",
       });
       const pending = adapter.create(
-        { runId: "run-vercel", attemptNumber: 1, timeoutSeconds: 30, signal },
+        {
+          runId: "run-vercel",
+          attemptNumber: 1,
+          timeoutSeconds: 30,
+          signal,
+          trackPendingCleanup: () => {},
+        },
         {
           vercelToken: "token",
           vercelTeamId: "team",
@@ -2148,7 +2177,13 @@ const vercelCases: CancellationCase[] = [
         landAfterAbort: true,
       });
       const pending = adapter.create(
-        { runId: "run-vercel", attemptNumber: 1, timeoutSeconds: 30, signal },
+        {
+          runId: "run-vercel",
+          attemptNumber: 1,
+          timeoutSeconds: 30,
+          signal,
+          trackPendingCleanup: () => {},
+        },
         {
           vercelToken: "token",
           vercelTeamId: "team",
@@ -2419,7 +2454,13 @@ const luxorCases: CancellationCase[] = [
         target: "client.create",
       });
       const pending = adapter.create(
-        { runId: "run-luxor", attemptNumber: 1, timeoutSeconds: 30, signal },
+        {
+          runId: "run-luxor",
+          attemptNumber: 1,
+          timeoutSeconds: 30,
+          signal,
+          trackPendingCleanup: () => {},
+        },
         { luxorApiKey: "luxor-test-key" },
       );
       await gate.inFlight;
@@ -2439,7 +2480,13 @@ const luxorCases: CancellationCase[] = [
         landAfterAbort: true,
       });
       const pending = adapter.create(
-        { runId: "run-luxor", attemptNumber: 1, timeoutSeconds: 30, signal },
+        {
+          runId: "run-luxor",
+          attemptNumber: 1,
+          timeoutSeconds: 30,
+          signal,
+          trackPendingCleanup: () => {},
+        },
         { luxorApiKey: "luxor-test-key" },
       );
       await gate.inFlight;
@@ -2472,6 +2519,7 @@ const luxorCases: CancellationCase[] = [
           maxTtlSeconds: 14400,
           attemptNumber: 1,
           signal,
+          trackPendingCleanup: () => {},
         },
         { luxorApiKey: "luxor-test-key" },
       );
@@ -2610,7 +2658,13 @@ const boxdCases: CancellationCase[] = [
         target: "machines.create",
       });
       const pending = adapter.create(
-        { runId: "run-boxd", attemptNumber: 1, timeoutSeconds: 30, signal },
+        {
+          runId: "run-boxd",
+          attemptNumber: 1,
+          timeoutSeconds: 30,
+          signal,
+          trackPendingCleanup: () => {},
+        },
         { boxdApiKey: "boxd-test-key" },
       );
       await gate.inFlight;
@@ -2630,7 +2684,13 @@ const boxdCases: CancellationCase[] = [
         landAfterAbort: true,
       });
       const pending = adapter.create(
-        { runId: "run-boxd", attemptNumber: 1, timeoutSeconds: 30, signal },
+        {
+          runId: "run-boxd",
+          attemptNumber: 1,
+          timeoutSeconds: 30,
+          signal,
+          trackPendingCleanup: () => {},
+        },
         { boxdApiKey: "boxd-test-key" },
       );
       await gate.inFlight;
@@ -2657,7 +2717,13 @@ const boxdCases: CancellationCase[] = [
         target: "machines.waitUntilReady",
       });
       const pending = adapter.create(
-        { runId: "run-boxd", attemptNumber: 1, timeoutSeconds: 30, signal },
+        {
+          runId: "run-boxd",
+          attemptNumber: 1,
+          timeoutSeconds: 30,
+          signal,
+          trackPendingCleanup: () => {},
+        },
         { boxdApiKey: "boxd-test-key" },
       );
       await gate.inFlight;
@@ -2690,6 +2756,7 @@ const boxdCases: CancellationCase[] = [
           maxTtlSeconds: 14400,
           attemptNumber: 1,
           signal,
+          trackPendingCleanup: () => {},
         },
         { boxdApiKey: "boxd-test-key" },
       );
@@ -2716,6 +2783,7 @@ const boxdCases: CancellationCase[] = [
           maxTtlSeconds: 14400,
           attemptNumber: 1,
           signal,
+          trackPendingCleanup: () => {},
         },
         { boxdApiKey: "boxd-test-key" },
       );
@@ -2898,4 +2966,612 @@ describe("Provider cancellation contract", () => {
     );
     expect(blanket).toEqual(NO_SIGNAL_OPERATIONS);
   });
+});
+
+// ---------------------------------------------------------------------------
+// Late-create cleanup tracking through raceCreateWithDeadline
+// ---------------------------------------------------------------------------
+
+/**
+ * A vendor call the test controls: it reports itself in flight the moment
+ * the adapter invokes it, and the test decides when it lands or fails.
+ */
+interface Gate<T> {
+  call(): Promise<T>;
+  inFlight: Promise<void>;
+  land(value: T): void;
+  fail(error: unknown): void;
+}
+
+function gatedCall<T>(): Gate<T> {
+  let land!: (value: T) => void;
+  let fail!: (error: unknown) => void;
+  const promise = new Promise<T>((resolve, reject) => {
+    land = resolve;
+    fail = reject;
+  });
+  let mark!: () => void;
+  const inFlight = new Promise<void>((resolve) => {
+    mark = resolve;
+  });
+  return {
+    call: () => {
+      mark();
+      return promise;
+    },
+    inFlight,
+    land: (value) => {
+      land(value);
+    },
+    fail: (error) => {
+      fail(error);
+    },
+  };
+}
+
+/** Lets a promise that settled too early show up before the assertion. */
+async function drain(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+}
+
+/** Observes one promise, so an ordering assertion can see its settlement. */
+function settleFlag(promise: Promise<unknown>): {
+  done: () => boolean;
+  waited: Promise<void>;
+} {
+  let done = false;
+  const waited = promise.then(
+    () => {
+      done = true;
+    },
+    () => {
+      done = true;
+    },
+  );
+  return { done: () => done, waited };
+}
+
+/** One tracked cleanup, as the tracker hook receives it. */
+interface TrackedCleanup {
+  report: Promise<ReconcileReport>;
+  meta: PendingCleanupMetadata | undefined;
+}
+
+/**
+ * Runs one create through the same race the hosted Run and Session callers
+ * use, so the cleanup promise `onTimeoutKill` receives behaves exactly as
+ * the Convex actions see it.
+ */
+function startRacedCreate(
+  providerId: ProviderId,
+  providerName: string,
+  adapter: SandboxProviderAdapter,
+  kind: "run" | "session",
+  spec: SandboxCreateSpec | SessionCreateSpec,
+  creds: ProviderCredentials,
+  cancelSignal: AbortSignal,
+  onTimeoutKill: (promise: Promise<void>) => void,
+): Promise<unknown> {
+  return raceCreateWithDeadline({
+    providerId,
+    providerName,
+    spec,
+    quickFallbackMs: null,
+    timeoutLabel: kind === "run" ? "Sandbox boot" : "Session boot",
+    cancelSignal,
+    create: (specWithSignal) =>
+      kind === "run"
+        ? adapter.create(specWithSignal as SandboxCreateSpec, creds)
+        : adapter.createSessionSandbox!(
+            specWithSignal as SessionCreateSpec,
+            creds,
+          ),
+    onTimeoutKill,
+  });
+}
+
+/** A world with one held create call and one held removal call. */
+interface LateCreateWorld {
+  adapter: SandboxProviderAdapter;
+  creds: ProviderCredentials;
+  create: Gate<unknown>;
+  remove: Gate<unknown>;
+  resource: () => unknown;
+  removals: () => number;
+  closes: () => number;
+}
+
+function boxdLateCreateWorld(opts: { holdReadiness?: boolean } = {}) {
+  const create = gatedCall<{ id: string; name?: string }>();
+  const readiness = gatedCall<Record<string, never>>();
+  const remove = gatedCall<void>();
+  let removals = 0;
+  let closes = 0;
+  const client: BoxdClientLike = {
+    machines: {
+      create: () => create.call(),
+      waitUntilReady: () =>
+        opts.holdReadiness
+          ? readiness.call()
+          : Promise.resolve({} as Record<string, never>),
+      exec: async () => ({
+        stdout: "",
+        stderr: "",
+        exitCode: 0,
+        success: true,
+      }),
+      delete: () => {
+        removals += 1;
+        return remove.call();
+      },
+    },
+    close: async () => {
+      closes += 1;
+    },
+  };
+  const world: LateCreateWorld = {
+    adapter: createBoxdAdapter(async () => client, {}),
+    creds: { boxdApiKey: "boxd-test-key" },
+    create,
+    remove,
+    resource: () => ({ id: "mach-1" }),
+    removals: () => removals,
+    closes: () => closes,
+  };
+  return { world, readiness };
+}
+
+function luxorLateCreateWorld() {
+  const create = gatedCall<LuxorSessionLike>();
+  const remove = gatedCall<void>();
+  let removals = 0;
+  let closes = 0;
+  const session = (): LuxorSessionLike => ({
+    id: "lux-1",
+    timeoutAt: new Date(Date.now() + 3_600_000),
+    exec: async () => ({
+      status: "completed",
+      exitCode: 0,
+      stdout: new Uint8Array(),
+      stderr: new Uint8Array(),
+      durationMs: 1,
+    }),
+    exposePort: async () => ({
+      port: 3000,
+      previewUrl: "https://preview.example.test",
+    }),
+    writeFile: async () => {},
+    readFile: async () => new Uint8Array(),
+    stat: async () => ({ size: 0 }),
+    extend: async () => {},
+    refresh: async () => {},
+    release: () => {},
+    close: () => {
+      removals += 1;
+      return remove.call();
+    },
+  });
+  const client: LuxorClientLike = {
+    create: () => create.call(),
+    get: async () => session(),
+    getSessionCost: async () => ({ status: "FINAL", billedRunningSeconds: 0 }),
+    close: () => {
+      closes += 1;
+    },
+  };
+  const world: LateCreateWorld = {
+    adapter: createLuxorAdapter(async () => client, {}),
+    creds: { luxorApiKey: "luxor-test-key" },
+    create,
+    remove,
+    resource: session,
+    removals: () => removals,
+    closes: () => closes,
+  };
+  return { world };
+}
+
+function modalLateCreateWorld() {
+  const create = gatedCall<ModalSandboxLike>();
+  const remove = gatedCall<void>();
+  let removals = 0;
+  let closes = 0;
+  const sandbox = (): ModalSandboxLike => ({
+    sandboxId: "sp-1",
+    exec: async () => {
+      throw new Error("no exec in the cleanup world");
+    },
+    filesystem: {
+      writeBytes: async () => {},
+      readBytes: async () => new Uint8Array(),
+    },
+    createConnectToken: async () => ({
+      url: "https://modal.example.test/",
+      token: "token",
+    }),
+    terminate: () => {
+      removals += 1;
+      return remove.call();
+    },
+  });
+  const client = {
+    apps: { fromName: async () => ({}) },
+    images: { fromRegistry: () => ({}) },
+    sandboxes: {
+      create: () => create.call(),
+      fromId: async () => sandbox(),
+    },
+    close: () => {
+      closes += 1;
+    },
+  };
+  const world: LateCreateWorld = {
+    adapter: createModalAdapter(async () => client, {}),
+    creds: { modalTokenId: "id", modalTokenSecret: "secret" },
+    create,
+    remove,
+    resource: sandbox,
+    removals: () => removals,
+    closes: () => closes,
+  };
+  return { world };
+}
+
+function vercelLateCreateWorld() {
+  const create = gatedCall<VercelSandboxLike>();
+  const remove = gatedCall<unknown>();
+  let removals = 0;
+  const sandbox = (): VercelSandboxLike => ({
+    name: "sandbox-1",
+    status: "running",
+    expiresAt: new Date(Date.now() + 3_600_000),
+    totalActiveCpuDurationMs: 0,
+    currentSession: () => ({
+      status: "running",
+      vcpus: 2,
+      memory: 1024,
+      region: "us-east-1",
+      duration: 0,
+      activeCpuUsageMs: 0,
+      routes: [],
+      runCommand: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+      extendTimeout: async () => {},
+      writeFiles: async () => {},
+      readFileToBuffer: async () => null,
+      domain: () => "sandbox-1.vercel.app",
+    }),
+    update: async () => {},
+    stop: () => {
+      removals += 1;
+      return remove.call();
+    },
+  });
+  const client: VercelClientLike = {
+    createSandbox: () => create.call(),
+    getSandbox: async () => sandbox(),
+    createLogSink: () => ({}) as never,
+  };
+  const world: LateCreateWorld = {
+    adapter: createVercelAdapter(async () => client, {}),
+    creds: {
+      vercelToken: "token",
+      vercelTeamId: "team",
+      vercelProjectId: "proj",
+    },
+    create,
+    remove,
+    resource: sandbox,
+    removals: () => removals,
+    closes: () => 0,
+  };
+  return { world };
+}
+
+const RUN_SPEC: SandboxCreateSpec = {
+  runId: "run-cleanup",
+  attemptNumber: 1,
+  timeoutSeconds: 30,
+};
+const SESSION_SPEC: SessionCreateSpec = {
+  sessionId: "sess-cleanup",
+  ttlSeconds: 3600,
+  maxTtlSeconds: 14400,
+  attemptNumber: 1,
+};
+
+/**
+ * Aborts a raced create without a tracker and asserts the cleanup promise
+ * given to `onTimeoutKill` stays pending until the late removal settles,
+ * while the caller's rejection stays prompt.
+ */
+async function expectCoveredLateCreate(
+  world: LateCreateWorld,
+  providerId: ProviderId,
+  providerName: string,
+  kind: "run" | "session",
+): Promise<void> {
+  const controller = new AbortController();
+  const kills: Array<Promise<void>> = [];
+  const pending = startRacedCreate(
+    providerId,
+    providerName,
+    world.adapter,
+    kind,
+    kind === "run" ? RUN_SPEC : SESSION_SPEC,
+    world.creds,
+    controller.signal,
+    (kill) => kills.push(kill),
+  );
+  await world.create.inFlight;
+  controller.abort();
+  const error = await rejectionOf(pending, `${providerId} ${kind}`);
+  expect(error).toMatchObject({ status: 499 });
+  expect(kills).toHaveLength(1);
+  const covered = settleFlag(kills[0]);
+  await drain();
+  expect(
+    covered.done(),
+    `${providerId} ${kind}: the cleanup settled before the late delete`,
+  ).toBe(false);
+  world.create.land(world.resource());
+  await world.remove.inFlight;
+  await drain();
+  expect(
+    covered.done(),
+    `${providerId} ${kind}: the cleanup settled while the delete was in flight`,
+  ).toBe(false);
+  world.remove.land(undefined);
+  await covered.waited;
+  expect(world.removals()).toBe(1);
+}
+
+describe("Provider late-create cleanup tracking", () => {
+  it("boxd keeps the raced cleanup pending through the late delete (run)", async () => {
+    await expectCoveredLateCreate(
+      boxdLateCreateWorld().world,
+      "boxd",
+      "Boxd",
+      "run",
+    );
+  });
+
+  it("boxd keeps the raced cleanup pending through the late delete (session)", async () => {
+    await expectCoveredLateCreate(
+      boxdLateCreateWorld().world,
+      "boxd",
+      "Boxd",
+      "session",
+    );
+  });
+
+  it("boxd keeps the raced cleanup pending through a readiness-wait delete", async () => {
+    const { world, readiness } = boxdLateCreateWorld({ holdReadiness: true });
+    const controller = new AbortController();
+    const kills: Array<Promise<void>> = [];
+    const pending = startRacedCreate(
+      "boxd",
+      "Boxd",
+      world.adapter,
+      "run",
+      RUN_SPEC,
+      world.creds,
+      controller.signal,
+      (kill) => kills.push(kill),
+    );
+    world.create.land(world.resource());
+    await readiness.inFlight;
+    controller.abort();
+    const error = await rejectionOf(pending, "boxd readiness");
+    expect(error).toMatchObject({ status: 499 });
+    const covered = settleFlag(kills[0]);
+    await world.remove.inFlight;
+    await drain();
+    expect(
+      covered.done(),
+      "boxd: the readiness cleanup settled while the delete was in flight",
+    ).toBe(false);
+    world.remove.land(undefined);
+    await covered.waited;
+    expect(world.removals()).toBe(1);
+  });
+
+  it("luxor keeps the raced cleanup pending through the late delete (run)", async () => {
+    await expectCoveredLateCreate(
+      luxorLateCreateWorld().world,
+      "luxor",
+      "Luxor",
+      "run",
+    );
+  });
+
+  it("luxor keeps the raced cleanup pending through the late delete (session)", async () => {
+    await expectCoveredLateCreate(
+      luxorLateCreateWorld().world,
+      "luxor",
+      "Luxor",
+      "session",
+    );
+  });
+
+  it("modal keeps the raced cleanup pending through the late delete (run)", async () => {
+    await expectCoveredLateCreate(
+      modalLateCreateWorld().world,
+      "modal",
+      "Modal",
+      "run",
+    );
+  });
+
+  it("modal keeps the raced cleanup pending through the late delete (session)", async () => {
+    await expectCoveredLateCreate(
+      modalLateCreateWorld().world,
+      "modal",
+      "Modal",
+      "session",
+    );
+  });
+
+  it("vercel keeps the raced cleanup pending through the late delete (run)", async () => {
+    await expectCoveredLateCreate(
+      vercelLateCreateWorld().world,
+      "vercel",
+      "Vercel",
+      "run",
+    );
+  });
+
+  it("vercel keeps the raced cleanup pending through the late delete (session)", async () => {
+    await expectCoveredLateCreate(
+      vercelLateCreateWorld().world,
+      "vercel",
+      "Vercel",
+      "session",
+    );
+  });
+
+  it.each([
+    ["boxd", () => boxdLateCreateWorld().world],
+    ["luxor", () => luxorLateCreateWorld().world],
+    ["modal", () => modalLateCreateWorld().world],
+    ["vercel", () => vercelLateCreateWorld().world],
+  ] as const)(
+    "%s registers the late delete with a tracker and reports it settled",
+    async (providerId, makeWorld) => {
+      const world = makeWorld();
+      const tracked: TrackedCleanup[] = [];
+      const controller = new AbortController();
+      const kills: Array<Promise<void>> = [];
+      const pending = startRacedCreate(
+        providerId,
+        providerId,
+        world.adapter,
+        "run",
+        {
+          ...RUN_SPEC,
+          trackPendingCleanup: (report, meta) => {
+            tracked.push({ report, meta });
+          },
+        },
+        world.creds,
+        controller.signal,
+        (kill) => kills.push(kill),
+      );
+      await world.create.inFlight;
+      controller.abort();
+      // The tracked branch releases the caller at once.
+      await rejectionOf(pending, `${providerId} tracked`);
+      expect(tracked).toHaveLength(1);
+      expect(tracked[0].meta?.provider).toBe(providerId);
+      const reported = settleFlag(tracked[0].report);
+      await drain();
+      expect(
+        reported.done(),
+        `${providerId}: the report settled before the delete`,
+      ).toBe(false);
+      world.create.land(world.resource());
+      await world.remove.inFlight;
+      await drain();
+      expect(
+        reported.done(),
+        `${providerId}: the report settled while the delete was in flight`,
+      ).toBe(false);
+      world.remove.land(undefined);
+      const report = await tracked[0].report;
+      expect(report).toMatchObject({
+        status: "settled",
+        found: 1,
+        deleted: 1,
+      });
+      expect(world.removals()).toBe(1);
+    },
+  );
+
+  it.each([
+    ["boxd", () => boxdLateCreateWorld().world],
+    ["luxor", () => luxorLateCreateWorld().world],
+    ["modal", () => modalLateCreateWorld().world],
+    ["vercel", () => vercelLateCreateWorld().world],
+  ] as const)(
+    "%s reports a failed late delete as incomplete with a tracker",
+    async (providerId, makeWorld) => {
+      const world = makeWorld();
+      const tracked: TrackedCleanup[] = [];
+      const controller = new AbortController();
+      const pending = startRacedCreate(
+        providerId,
+        providerId,
+        world.adapter,
+        "run",
+        {
+          ...RUN_SPEC,
+          trackPendingCleanup: (report, meta) => {
+            tracked.push({ report, meta });
+          },
+        },
+        world.creds,
+        controller.signal,
+        () => {},
+      );
+      await world.create.inFlight;
+      controller.abort();
+      await rejectionOf(pending, `${providerId} failed delete`);
+      expect(tracked).toHaveLength(1);
+      world.create.land(world.resource());
+      await world.remove.inFlight;
+      world.remove.fail(new Error("delete refused"));
+      const report = await tracked[0].report;
+      expect(report).toMatchObject({
+        status: "incomplete",
+        reason: "failed",
+        found: 1,
+        deleted: 0,
+      });
+      expect(report.failures[0]?.phase).toBe("delete");
+    },
+  );
+
+  it.each([
+    ["boxd", () => boxdLateCreateWorld().world],
+    ["luxor", () => luxorLateCreateWorld().world],
+    ["modal", () => modalLateCreateWorld().world],
+    ["vercel", () => vercelLateCreateWorld().world],
+  ] as const)(
+    "%s settles with nothing found when the create fails after the abort",
+    async (providerId, makeWorld) => {
+      const world = makeWorld();
+      const tracked: TrackedCleanup[] = [];
+      const controller = new AbortController();
+      const kills: Array<Promise<void>> = [];
+      const pending = startRacedCreate(
+        providerId,
+        providerId,
+        world.adapter,
+        "run",
+        {
+          ...RUN_SPEC,
+          trackPendingCleanup: (report, meta) => {
+            tracked.push({ report, meta });
+          },
+        },
+        world.creds,
+        controller.signal,
+        (kill) => kills.push(kill),
+      );
+      await world.create.inFlight;
+      controller.abort();
+      await rejectionOf(pending, `${providerId} late failure`);
+      expect(tracked).toHaveLength(1);
+      world.create.fail(new Error("vendor create failed"));
+      const report = await tracked[0].report;
+      expect(report).toMatchObject({
+        status: "settled",
+        found: 0,
+        deleted: 0,
+      });
+      expect(world.removals()).toBe(0);
+      // The raced create settles too, so nothing is left hanging.
+      await kills[0];
+    },
+  );
 });

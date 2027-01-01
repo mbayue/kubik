@@ -415,7 +415,10 @@ describe("Modal create failures", () => {
     const adapter = createModalAdapter(() => client, {});
 
     await expect(
-      adapter.createSessionSandbox!({ ...spec, createTimeoutMs: 10 }, BYOK),
+      adapter.createSessionSandbox!(
+        { ...spec, createTimeoutMs: 10, trackPendingCleanup: () => {} },
+        BYOK,
+      ),
     ).rejects.toMatchObject({ failureClass: "infra", status: 504 });
     expect(client.close).not.toHaveBeenCalled();
 

@@ -370,6 +370,95 @@ export function observeCleanupReport(
   void redacted.then(logCleanupReport).catch(() => {});
 }
 
+export interface LateCreateCleanupOptions<R> {
+  /**
+   * The create that is still running after its caller stopped waiting; it
+   * resolves with the resource the create may yet make, or already made.
+   */
+  lateCreate: Promise<LateCreate<R>>;
+  remove(resource: R): Promise<void>;
+  describe(resource: R): string;
+  track?: TrackPendingCleanup;
+  provider: string;
+  target?: string;
+  secrets?: readonly string[];
+}
+
+function settledLateCreateReport(
+  found: number,
+  deleted: number,
+  failures: ReconcileFailure[] = [],
+): ReconcileReport {
+  return {
+    status: "settled",
+    found,
+    deleted,
+    foreign: 0,
+    lookupAttempts: 0,
+    failures,
+  };
+}
+
+/**
+ * Deletes the resource a create landed after its caller aborted, and reports
+ * the outcome through the caller's pending-cleanup tracker. The returned
+ * promise never rejects, so a caller that registered the cleanup with a tracker
+ * can detach it, and a caller without one can await it before rejecting: the
+ * create promise then stays pending until the delete settles. A failed delete
+ * is reported as incomplete, never swallowed as success.
+ */
+export function observeLateCreateCleanup<R>(
+  options: LateCreateCleanupOptions<R>,
+): Promise<ReconcileReport> {
+  const cleanup: Promise<ReconcileReport> = options.lateCreate.then(
+    async (late): Promise<ReconcileReport> => {
+      if (late.kind !== "owned") {
+        return settledLateCreateReport(0, 0);
+      }
+      const failures: ReconcileFailure[] = [];
+      let target: string | undefined;
+      try {
+        target = options.describe(late.resource);
+      } catch (error) {
+        failures.push({ phase: "delete", error });
+      }
+      try {
+        await options.remove(late.resource);
+        return settledLateCreateReport(1, 1, failures);
+      } catch (error) {
+        failures.push({
+          phase: "delete",
+          ...(target !== undefined ? { target } : {}),
+          error,
+        });
+        return {
+          status: "incomplete",
+          reason: "failed",
+          found: 1,
+          deleted: 0,
+          foreign: 0,
+          lookupAttempts: 0,
+          failures,
+        };
+      }
+    },
+    (error: unknown): ReconcileReport => ({
+      status: "incomplete",
+      reason: "failed",
+      found: 0,
+      deleted: 0,
+      foreign: 0,
+      lookupAttempts: 0,
+      failures: [{ phase: "late", error }],
+    }),
+  );
+  observeCleanupReport(cleanup, options.track, options.secrets, {
+    provider: options.provider,
+    ...(options.target !== undefined ? { target: options.target } : {}),
+  });
+  return cleanup;
+}
+
 interface InFlightCleanup {
   done: Promise<void>;
   readonly info: PendingCleanupInfo;

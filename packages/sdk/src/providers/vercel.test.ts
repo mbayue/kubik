@@ -699,7 +699,11 @@ describe("Vercel create failures", () => {
 
     await expect(
       adapter.createSessionSandbox!(
-        { ...SESSION_SPEC, createTimeoutMs: 10 },
+        {
+          ...SESSION_SPEC,
+          createTimeoutMs: 10,
+          trackPendingCleanup: () => {},
+        },
         BYOK,
       ),
     ).rejects.toMatchObject({ failureClass: "infra", status: 504 });

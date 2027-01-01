@@ -28,9 +28,14 @@ import {
   type SessionExecOptions,
   type SessionSandboxHandle,
   type SizeTableEntry,
+  type TrackPendingCleanup,
 } from "./adapter.js";
 import { assertSafeSandboxPath, shellQuote } from "./archive.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
+import {
+  observeLateCreateCleanup,
+  type LateCreate,
+} from "./failedCreateReconciliation.js";
 import { abortable } from "./restClient.js";
 import {
   buildDetachedPidKillCommand,
@@ -630,7 +635,12 @@ async function stopVercelSandbox(sandbox: VercelSandboxLike): Promise<void> {
 async function createVercelSandbox(
   client: VercelClientLike,
   params: VercelSandboxCreateParamsLike,
-  opts: { deadlineMs?: number; signal?: AbortSignal },
+  opts: {
+    deadlineMs?: number;
+    signal?: AbortSignal;
+    track?: TrackPendingCleanup;
+    secrets?: readonly string[];
+  },
 ): Promise<VercelSandboxLike> {
   const pending = client.createSandbox(params);
 
@@ -673,7 +683,24 @@ async function createVercelSandbox(
     );
   } catch (error) {
     if (timedOut || opts.signal?.aborted) {
-      void pending.then(stopVercelSandbox).catch(() => {});
+      // The create keeps running: a sandbox that lands late is stopped, a
+      // caller that tracks pending cleanups is told at once, and the create
+      // promise stays pending through the stop for everyone else, so the
+      // raced cleanup covers it.
+      const lateCreate: Promise<LateCreate<VercelSandboxLike>> = pending.then(
+        (late) => ({ kind: "owned", resource: late }),
+        (): LateCreate<VercelSandboxLike> => ({ kind: "failed" }),
+      );
+      const cleanup = observeLateCreateCleanup({
+        lateCreate,
+        remove: (late) => stopVercelSandbox(late),
+        describe: (late) => late.name,
+        track: opts.track,
+        provider: "vercel",
+        target: params.name,
+        secrets: opts.secrets,
+      });
+      if (!opts.track) await cleanup;
     }
     throw classifyVercelError(error);
   } finally {
@@ -1414,7 +1441,12 @@ export function createVercelAdapter(
               "kubik-attempt": tagValue(String(spec.attemptNumber)),
             },
           },
-          { deadlineMs: spec.createTimeoutMs, signal: spec.signal },
+          {
+            deadlineMs: spec.createTimeoutMs,
+            signal: spec.signal,
+            track: spec.trackPendingCleanup,
+            secrets: [resolved.token],
+          },
         );
       } catch (error) {
         throw reclassifySizeRejection(
@@ -1489,6 +1521,8 @@ export function createVercelAdapter(
               spec.createTimeoutMs ??
               (spec.image ? IMAGE_SESSION_CREATE_DEADLINE_MS : undefined),
             signal: spec.signal,
+            track: spec.trackPendingCleanup,
+            secrets: [resolved.token],
           },
         );
       } catch (error) {

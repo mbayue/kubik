@@ -25,6 +25,7 @@ import {
   type SessionCreateSpec,
   type SessionExecOptions,
   type SessionSandboxHandle,
+  type TrackPendingCleanup,
 } from "./adapter.js";
 import {
   assertSafeSandboxPath,
@@ -38,6 +39,10 @@ import {
   parseFileBackedDetachedPollOutput,
 } from "./guestExec.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
+import {
+  observeLateCreateCleanup,
+  type LateCreate,
+} from "./failedCreateReconciliation.js";
 import {
   abortable,
   composeAbortSignal,
@@ -380,21 +385,41 @@ async function buildClient(
 const ADMITTED_CLOSE_RETRY_DELAYS_MS = [100, 400];
 
 /**
+ * Closes a session with the same transient-failure retry ladder an admitted
+ * one gets, letting the last failure escape so it can be reported.
+ */
+async function closeSessionWithRetries(
+  session: LuxorSessionLike,
+): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await closeLuxorSession(session);
+      return;
+    } catch (error) {
+      const delay = ADMITTED_CLOSE_RETRY_DELAYS_MS[attempt];
+      if (delay === undefined) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+
+/**
  * Closes an admitted-but-not-ready sandbox, retrying transient failures so a
  * billing sandbox is not dropped on the first error. If every attempt fails,
  * the never-used sandbox is still terminated by Luxor at its `maxDurationMs`.
  */
 async function closeAdmittedSession(session: LuxorSessionLike): Promise<void> {
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      await closeLuxorSession(session);
-      return;
-    } catch {
-      const delay = ADMITTED_CLOSE_RETRY_DELAYS_MS[attempt];
-      if (delay === undefined) return;
-      await new Promise((resolve) => setTimeout(resolve, delay));
-    }
+  try {
+    await closeSessionWithRetries(session);
+  } catch {
+    // Luxor still terminates the never-used sandbox at its `maxDurationMs`.
   }
+}
+
+/** Options for reporting the cleanup of a create that outlives its caller. */
+interface LuxorCreateCleanupReport {
+  track?: TrackPendingCleanup;
+  secrets?: readonly string[];
 }
 
 /** Creates a sandbox; on failure closes any admitted-but-not-ready sandbox and the client, then throws classified. */
@@ -403,6 +428,7 @@ async function createLuxorSession(
   options: LuxorCreateOptionsLike,
   size: SizeTableEntry | undefined,
   signal: AbortSignal | undefined,
+  cleanupReport?: LuxorCreateCleanupReport,
 ): Promise<LuxorSessionLike> {
   // Checked before anything is sent: the SDK's create cannot be aborted.
   const cancelled = () =>
@@ -418,19 +444,34 @@ async function createLuxorSession(
     return await abortable(pending, signal, cancelled);
   } catch (error) {
     if (signal?.aborted) {
-      // The create keeps running after the abort; a session that lands late
-      // is closed, an admitted one a late failure reports is closed too, and
-      // the client closes once that settles either way.
-      void pending
-        .then(
-          (late) => closeLuxorSession(late),
-          (lateError) => {
-            const admitted = admittedSessionOf(lateError);
-            if (admitted) return closeAdmittedSession(admitted);
-          },
-        )
-        .catch(() => {})
-        .finally(() => closeClientQuietly(client));
+      // The create keeps running after the abort: a session that lands late
+      // is closed, an admitted one a late failure reports is closed too, a
+      // caller that tracks pending cleanups is told at once, and the create
+      // promise stays pending through the close for everyone else, so the
+      // raced cleanup covers it. The client closes once that settles either
+      // way.
+      const lateCreate: Promise<LateCreate<LuxorSessionLike>> = pending.then(
+        (late) => ({ kind: "owned", resource: late }),
+        (lateError): LateCreate<LuxorSessionLike> => {
+          const admitted = admittedSessionOf(lateError);
+          return admitted
+            ? { kind: "owned", resource: admitted }
+            : { kind: "failed" };
+        },
+      );
+      const cleanup = observeLateCreateCleanup({
+        lateCreate,
+        remove: (late) => closeSessionWithRetries(late),
+        describe: (late) => late.id,
+        track: cleanupReport?.track,
+        provider: "luxor",
+        target: options.name,
+        secrets: cleanupReport?.secrets,
+      });
+      const closed = cleanup.finally(() => {
+        closeClientQuietly(client);
+      });
+      if (!cleanupReport?.track) await closed;
     } else {
       // An admitted-but-not-ready sandbox bills until closed; close it
       // before reporting the failure.
@@ -909,6 +950,10 @@ export function createLuxorAdapter(
         },
         spec.size,
         spec.signal,
+        {
+          track: spec.trackPendingCleanup,
+          secrets: [resolved.apiKey],
+        },
       );
 
       return {
@@ -972,6 +1017,10 @@ export function createLuxorAdapter(
         },
         spec.size,
         spec.signal,
+        {
+          track: spec.trackPendingCleanup,
+          secrets: [resolved.apiKey],
+        },
       );
       return buildLuxorSessionHandle(client, session);
     },

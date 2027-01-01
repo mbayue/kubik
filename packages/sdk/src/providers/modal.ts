@@ -25,9 +25,14 @@ import {
   type SessionExecOptions,
   type SessionSandboxHandle,
   type SizeTableEntry,
+  type TrackPendingCleanup,
 } from "./adapter.js";
 import { assertSafeSandboxPath, shellQuote } from "./archive.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
+import {
+  observeLateCreateCleanup,
+  type LateCreate,
+} from "./failedCreateReconciliation.js";
 import { abortable, racePreviewAbort } from "./restClient.js";
 import {
   buildDetachedPidKillCommand,
@@ -412,7 +417,12 @@ async function createModalSandbox(
   client: ModalClientLike,
   imageRef: string,
   params: ModalSandboxCreateParamsLike,
-  opts: { deadlineMs?: number; signal?: AbortSignal },
+  opts: {
+    deadlineMs?: number;
+    signal?: AbortSignal;
+    track?: TrackPendingCleanup;
+    secrets?: readonly string[];
+  },
 ): Promise<ModalSandboxLike> {
   const pending = (async () => {
     const app = await client.apps.fromName(MODAL_APP_NAME, {
@@ -464,15 +474,30 @@ async function createModalSandbox(
     );
   } catch (error) {
     if (timedOut || opts.signal?.aborted) {
-      // The create keeps running; a sandbox that lands late is terminated,
-      // and the client closes once that settles either way.
-      void pending
-        .then(async (late) => {
+      // The create keeps running: a sandbox that lands late is terminated, a
+      // caller that tracks pending cleanups is told at once, and the create
+      // promise stays pending through the termination for everyone else, so
+      // the raced cleanup covers it. The client closes once that settles
+      // either way.
+      const lateCreate: Promise<LateCreate<ModalSandboxLike>> = pending.then(
+        (late) => ({ kind: "owned", resource: late }),
+        (): LateCreate<ModalSandboxLike> => ({ kind: "failed" }),
+      );
+      const cleanup = observeLateCreateCleanup({
+        lateCreate,
+        remove: async (late) => {
           await terminateModalSandbox(late);
           detachQuietly(late);
-        })
-        .catch(() => {})
-        .finally(() => closeClientQuietly(client));
+        },
+        describe: (late) => late.sandboxId,
+        track: opts.track,
+        provider: "modal",
+        secrets: opts.secrets,
+      });
+      const closed = cleanup.finally(() => {
+        closeClientQuietly(client);
+      });
+      if (!opts.track) await closed;
     } else {
       closeClientQuietly(client);
     }
@@ -942,7 +967,12 @@ export function createModalAdapter(
             "kubik-attempt": String(spec.attemptNumber),
           },
         ),
-        { deadlineMs: spec.createTimeoutMs, signal: spec.signal },
+        {
+          deadlineMs: spec.createTimeoutMs,
+          signal: spec.signal,
+          track: spec.trackPendingCleanup,
+          secrets: [resolved.tokenId, resolved.tokenSecret],
+        },
       );
 
       return {
@@ -1004,6 +1034,8 @@ export function createModalAdapter(
             spec.createTimeoutMs ??
             (spec.image ? IMAGE_SESSION_CREATE_DEADLINE_MS : undefined),
           signal: spec.signal,
+          track: spec.trackPendingCleanup,
+          secrets: [resolved.tokenId, resolved.tokenSecret],
         },
       );
       // Read from the same clamped timeout the Sandbox was created with, so
