@@ -22,8 +22,8 @@ import {
 import { redactSensitiveText } from "../packages/sdk/src/redaction.js";
 
 const STEP = "[smoke:cancel]";
-/** Abort delays that move the cancel across the create's own phases. */
-const ABORT_DELAYS_MS = [600, 250, 1500, 3000] as const;
+/** Abort delays that move the cancel across the create's own phases, each retry longer than the last. */
+const ABORT_DELAYS_MS = [250, 600, 1500, 3000] as const;
 /** Bound for one follow-up or final-report wait: a late delete must settle inside it. */
 const FOLLOW_UP_WAIT_MS = 90_000;
 
