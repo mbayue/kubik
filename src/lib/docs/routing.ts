@@ -1,3 +1,4 @@
+import { DEFAULT_ROUTING_CHAIN } from "@kubik-dev/sdk/routing";
 import type { DocPage } from "./types";
 
 export function getRoutingDocPage(): DocPage {
@@ -49,7 +50,7 @@ export function getRoutingDocPage(): DocPage {
               ],
               [
                 "failover_chain",
-                "Explicit ordered chain (default: daytona, blaxel, instabox, boxd, luxor, modal, vercel, sprites, archil, boat, smolmachines, docker)",
+                `Explicit ordered chain (default: ${DEFAULT_ROUTING_CHAIN.join(", ")})`,
                 "Boots the first candidate that fits the requested Sandbox Size with a quickFallbackMs timer (clamped 1500ms to 30000ms, default 2000ms). Late creates abort and clean up.",
               ],
             ],

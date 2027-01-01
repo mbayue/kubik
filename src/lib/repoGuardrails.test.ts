@@ -8,6 +8,7 @@ import {
   DEFAULT_MAX_RETRIES,
   DEFAULT_POLL_INTERVAL_MS,
   DEFAULT_REQUEST_TIMEOUT_MS,
+  DEFAULT_ROUTING_CHAIN,
   DEFAULT_SESSION_WAIT_TIMEOUT_MS,
   DEFAULT_WAIT_TIMEOUT_MS,
   PROVIDER_CATALOG,
@@ -502,6 +503,19 @@ describe("repoGuardrails", () => {
         mcpReadme,
         `packages/mcp/README.md must document ${envVar}`,
       ).toContain(envVar);
+    }
+  });
+
+  it("keeps every hand-written default routing chain equal to DEFAULT_ROUTING_CHAIN", () => {
+    const chain = DEFAULT_ROUTING_CHAIN.join(",");
+    for (const readme of [
+      "packages/cli/README.md",
+      "packages/mcp/README.md",
+    ]) {
+      expect(
+        readRepoFile(readme),
+        `${readme} must document the live default chain`,
+      ).toContain(chain);
     }
   });
 
