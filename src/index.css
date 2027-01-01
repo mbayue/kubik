@@ -1303,6 +1303,12 @@ html:not(.dark) .hour-dusk {
   color: var(--terminal-fg);
 }
 
+/* Horizontally scrollable terminal, for a command or key longer than the box. */
+.core-terminal[data-scroll="x"] {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
 .core-term-head {
   display: flex;
   flex-wrap: wrap;

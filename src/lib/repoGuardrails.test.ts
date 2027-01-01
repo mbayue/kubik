@@ -1884,6 +1884,27 @@ describe("repoGuardrails", () => {
     ).toBeUndefined();
   });
 
+  it("never combines core-terminal with a Tailwind overflow utility", () => {
+    // .core-terminal is unlayered and sets overflow: hidden, so a layered
+    // Tailwind overflow-* utility on the same element can never win
+    // (DESIGN.md, "CSS precedence"). Scrollable terminals use the
+    // data-scroll variant on .core-terminal instead.
+    const overflowUtility =
+      /(?:^|[\s"'`])overflow-(?:x-|y-)?(?:auto|hidden|scroll|visible|clip)\b/;
+    for (const relPath of collectSourceFiles("src")) {
+      const source = readRepoFile(relPath);
+      const stringLiterals =
+        source.match(/"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`/g) ?? [];
+      for (const literal of stringLiterals) {
+        if (!literal.includes("core-terminal")) continue;
+        expect(
+          overflowUtility.test(literal),
+          `${relPath} combines core-terminal with a Tailwind overflow utility; use the core-terminal data-scroll variant instead`,
+        ).toBe(false);
+      }
+    }
+  });
+
   it("keeps HarborScene wired to the tested canvas resize helpers", () => {
     const source = readRepoFile("src/components/HarborScene.tsx");
     expect(source).toContain("updateCanvasBackingStore(");
