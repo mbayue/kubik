@@ -88,3 +88,41 @@ export function focusOnFinePointer(element: HTMLElement | null): void {
     element.focus({ preventScroll: true });
   }
 }
+
+/** The element properties that decide whether keyboard focus can return to a dialog's opener. */
+export interface FocusReturnCandidate {
+  connected: boolean;
+  visible: boolean;
+  tabIndex: number;
+  disabled: boolean;
+  ariaDisabled: boolean;
+}
+
+/** Snapshot a DOM element for a focus-return decision without holding it alive. */
+export function toFocusReturnCandidate(
+  element: HTMLElement | null,
+): FocusReturnCandidate | null {
+  if (!element) return null;
+  return {
+    connected: element.isConnected,
+    visible: element.offsetParent !== null,
+    tabIndex: element.tabIndex,
+    disabled:
+      "disabled" in element && Boolean((element as HTMLButtonElement).disabled),
+    ariaDisabled: element.getAttribute("aria-disabled") === "true",
+  };
+}
+
+/** Whether keyboard focus can return to the element that opened a dialog: still in the document, visible, in tab order, and enabled. */
+export function canReturnFocus(
+  candidate: FocusReturnCandidate | null,
+): boolean {
+  return (
+    candidate !== null &&
+    candidate.connected &&
+    candidate.visible &&
+    candidate.tabIndex >= 0 &&
+    !candidate.disabled &&
+    !candidate.ariaDisabled
+  );
+}

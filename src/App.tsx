@@ -4,6 +4,7 @@ import {
   lazy,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useTransition,
 } from "react";
@@ -24,6 +25,7 @@ import {
   type SessionByokCredentials,
 } from "@/lib/byok";
 import { parseDocPath, type DocSlug } from "@/lib/docsRoutes";
+import { canReturnFocus, toFocusReturnCandidate } from "@/lib/keyboard";
 import { parsePathToView, viewToPath, type AppView } from "@/lib/navigation";
 import {
   loadByokDrawer,
@@ -91,6 +93,11 @@ export default function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isRoutePending, startRouteTransition] = useTransition();
   const showRouteProgress = useDelayedFlag(isRoutePending, 120);
+  // The element that opened the BYOK drawer, captured synchronously at click
+  // time: the loading skeleton focuses its own close button and unmounts, so
+  // the drawer itself can no longer recover the opener from document.activeElement.
+  const byokTriggerRef = useRef<HTMLElement | null>(null);
+  const byokWasOpenRef = useRef(false);
 
   const activeView = useMemo(() => parsePathToView(pathname), [pathname]);
   const parsedDoc = useMemo(() => parseDocPath(pathname), [pathname]);
@@ -182,6 +189,39 @@ export default function App() {
     setByokCredentials(cleared);
   }
 
+  function openByokDrawer() {
+    byokTriggerRef.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    prefetchByokDrawer();
+    setDrawerOpen(true);
+  }
+
+  // Closing the drawer (close button, Escape, backdrop, save, or the loading
+  // skeleton) returns focus to the opener, falling back to the header keys
+  // trigger when the opener was removed or disabled while the drawer was open.
+  useEffect(() => {
+    if (drawerOpen) {
+      byokWasOpenRef.current = true;
+      return;
+    }
+    if (!byokWasOpenRef.current) return;
+    byokWasOpenRef.current = false;
+    const trigger = byokTriggerRef.current;
+    byokTriggerRef.current = null;
+    if (canReturnFocus(toFocusReturnCandidate(trigger))) {
+      trigger?.focus();
+      return;
+    }
+    const fallback = document.querySelector<HTMLElement>(
+      "[data-byok-drawer-trigger]",
+    );
+    if (fallback && canReturnFocus(toFocusReturnCandidate(fallback))) {
+      fallback.focus();
+    }
+  }, [drawerOpen]);
+
   return (
     <LazyMotion features={loadMotionFeatures} strict>
       <MotionConfig reducedMotion="user">
@@ -203,10 +243,7 @@ export default function App() {
             onNavigate={handleNavigate}
             onPrefetchView={prefetchView}
             byokCount={byokProviders.length}
-            onOpenByok={() => {
-              prefetchByokDrawer();
-              setDrawerOpen(true);
-            }}
+            onOpenByok={openByokDrawer}
             onPrefetchByok={prefetchByokDrawer}
           />
 
@@ -221,10 +258,7 @@ export default function App() {
                   byokCredentials={byokCredentials}
                   onNavigate={handleNavigate}
                   onPrefetchView={prefetchView}
-                  onOpenByok={() => {
-                    prefetchByokDrawer();
-                    setDrawerOpen(true);
-                  }}
+                  onOpenByok={openByokDrawer}
                   onPrefetchByok={prefetchByokDrawer}
                 />
               </SectionErrorBoundary>
@@ -252,10 +286,7 @@ export default function App() {
                       notFoundSlug={parsedDoc.notFoundSlug}
                       onSelectDoc={handleSelectDoc}
                       onNavigate={(view) => handleNavigate(view)}
-                      onOpenByok={() => {
-                        prefetchByokDrawer();
-                        setDrawerOpen(true);
-                      }}
+                      onOpenByok={openByokDrawer}
                     />
                   ) : activeView === "not-found" ? (
                     <NotFoundPage
@@ -266,10 +297,7 @@ export default function App() {
                   ) : (
                     <MissionControl
                       byokCredentials={byokCredentials}
-                      onOpenByok={() => {
-                        prefetchByokDrawer();
-                        setDrawerOpen(true);
-                      }}
+                      onOpenByok={openByokDrawer}
                     />
                   )}
                 </Suspense>
@@ -281,10 +309,7 @@ export default function App() {
             activeView={activeView}
             onNavigate={handleNavigate}
             onPrefetchView={prefetchView}
-            onOpenByok={() => {
-              prefetchByokDrawer();
-              setDrawerOpen(true);
-            }}
+            onOpenByok={openByokDrawer}
             onPrefetchByok={prefetchByokDrawer}
             onSelectDoc={handleSelectDoc}
           />
