@@ -1799,8 +1799,7 @@ describe("InstaBox create outcome reconciliation", () => {
     let polls = 0;
     let deleteCalls = 0;
     const reports: Array<Promise<unknown>> = [];
-    const followUps: Array<Promise<"settled" | "unconfirmed"> | undefined> =
-      [];
+    const followUps: Array<Promise<"settled" | "unconfirmed"> | undefined> = [];
     const fetchMock = routedFetch([
       {
         method: "POST",
@@ -4040,8 +4039,7 @@ describe("InstaBox transport safety", () => {
                 hungPollSignals.push(init.signal as AbortSignal);
                 init.signal?.addEventListener(
                   "abort",
-                  () =>
-                    reject((init.signal as AbortSignal).reason as Error),
+                  () => reject((init.signal as AbortSignal).reason as Error),
                   { once: true },
                 );
               });

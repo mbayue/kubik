@@ -833,9 +833,7 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
     await new Promise<void>((resolve) => {
       const wait = setInterval(() => {
         if (
-          requests.some(
-            (rec) => rec.url === `${TOOLBOX}/files/bulk-download`,
-          )
+          requests.some((rec) => rec.url === `${TOOLBOX}/files/bulk-download`)
         ) {
           clearInterval(wait);
           resolve();
@@ -932,9 +930,7 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
     await new Promise<void>((resolve) => {
       const wait = setInterval(() => {
         if (
-          requests.some(
-            (rec) => rec.url === `${TOOLBOX}/files/bulk-download`,
-          )
+          requests.some((rec) => rec.url === `${TOOLBOX}/files/bulk-download`)
         ) {
           clearInterval(wait);
           resolve();
