@@ -3544,6 +3544,8 @@ describe("Provider late-create cleanup tracking", () => {
     ["CapacityUnavailableError", "no capacity available"],
     ["QuotaExceededError", "quota exceeded"],
     ["SessionTerminatedError", "session terminated"],
+    ["SessionExpiredError", "session expired"],
+    ["SessionNotFoundError", "session not found"],
   ] as const)(
     "luxor settles with nothing found for a clear refusal (%s)",
     async (errorName, message) => {

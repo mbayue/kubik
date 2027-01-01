@@ -353,17 +353,20 @@ function admittedSessionOf(err: unknown): LuxorSessionLike | null {
 /**
  * True when a late create rejection proves nothing was made: Luxor's setup
  * refusals, the capacity and quota refusals it answers before admitting a
- * session, and a session that has already terminated. Only WaitReadyFailedError
- * and TemplateRuntimeFailedError carry the session a create may have made;
- * any other rejection, such as a network error or a timeout on the create
- * RPC, proves nothing either way and is reported as incomplete.
+ * session, and a session that has already ended (terminated, expired, or
+ * not found). Only WaitReadyFailedError and TemplateRuntimeFailedError
+ * carry the session a create may have made; any other rejection, such as a
+ * network error or a timeout on the create RPC, proves nothing either way
+ * and is reported as incomplete.
  */
 function isClearLuxorCreateRefusal(error: unknown): boolean {
   const name = luxorErrorName(error);
   if (
     name === "CapacityUnavailableError" ||
     name === "QuotaExceededError" ||
-    name === "SessionTerminatedError"
+    name === "SessionTerminatedError" ||
+    name === "SessionExpiredError" ||
+    name === "SessionNotFoundError"
   ) {
     return true;
   }
@@ -455,7 +458,11 @@ async function createLuxorSession(
       "Sandbox boot cancelled on Luxor",
       499,
     );
-  if (signal?.aborted) throw cancelled();
+  if (signal?.aborted) {
+    // The client is already built: an already-aborted caller must not leak it.
+    closeClientQuietly(client);
+    throw cancelled();
+  }
   const pending = client.create(options);
   try {
     return await abortable(pending, signal, cancelled);
