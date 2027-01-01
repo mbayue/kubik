@@ -1977,6 +1977,84 @@ describe("Archil preview URLs", () => {
     ).rejects.toMatchObject({ name: "AbortError" });
     expect(fake.unexposePort).toHaveBeenCalledWith(3000);
   });
+
+  it("closes an abandoned landing when the last sibling leaves without success", async () => {
+    const fake = makeFakeSandbox();
+    const handle = await connectHandle(fake.sandbox);
+    // The aborted call's exposure lands while its sibling still waits on
+    // the same port; the sibling's own exposure then fails.
+    let resolveA!: () => void;
+    const exposeA = new Promise<string>((resolve) => {
+      resolveA = () => resolve(fake.state.hostname);
+    });
+    let rejectB!: (reason?: unknown) => void;
+    const exposeB = new Promise<string>((_resolve, reject) => {
+      rejectB = reject;
+    });
+    const landings = [exposeA, exposeB];
+    fake.exposePort.mockImplementation(() => landings.shift()!);
+
+    const controller = new AbortController();
+    const aborted = handle.getPreviewUrl!(3000, {
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    const sibling = handle.getPreviewUrl!(3000).catch(
+      (error: unknown) => error,
+    );
+    controller.abort();
+    await expect(aborted).resolves.toMatchObject({ name: "AbortError" });
+
+    // The aborted call's exposure lands late: the port is now public while
+    // only the still-waiting sibling wants it, so nothing unexposes yet.
+    resolveA();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(fake.unexposePort).not.toHaveBeenCalled();
+
+    // The sibling's exposure fails and it was the last holder: the landing
+    // nobody wanted must not stay public.
+    rejectB(new Error("archil expose failed"));
+    await expect(sibling).resolves.toMatchObject({
+      failureClass: "infra",
+    });
+    expect(fake.unexposePort).toHaveBeenCalledWith(3000);
+    expect(fake.unexposePort).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an abandoned landing public when a later sibling succeeds", async () => {
+    const fake = makeFakeSandbox();
+    const handle = await connectHandle(fake.sandbox);
+    let resolveA!: () => void;
+    const exposeA = new Promise<string>((resolve) => {
+      resolveA = () => resolve(fake.state.hostname);
+    });
+    let resolveB!: () => void;
+    const exposeB = new Promise<string>((resolve) => {
+      resolveB = () => resolve(fake.state.hostname);
+    });
+    const landings = [exposeA, exposeB];
+    fake.exposePort.mockImplementation(() => landings.shift()!);
+
+    const controller = new AbortController();
+    const aborted = handle.getPreviewUrl!(3000, {
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    const sibling = handle.getPreviewUrl!(3000).catch(
+      (error: unknown) => error,
+    );
+    controller.abort();
+    await expect(aborted).resolves.toMatchObject({ name: "AbortError" });
+
+    // The aborted call's exposure lands while the sibling still waits.
+    resolveA();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(fake.unexposePort).not.toHaveBeenCalled();
+
+    // The sibling succeeds and keeps its hold, so the port stays public.
+    resolveB();
+    await expect(sibling).resolves.toMatchObject({ access: "public" });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(fake.unexposePort).not.toHaveBeenCalled();
+  });
 });
 
 describe("Archil TTL renewal", () => {

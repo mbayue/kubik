@@ -1288,6 +1288,11 @@ function buildArchilSessionHandle(
   // the handle's lifetime, and one still waiting holds it until it settles.
   // An aborted call unexposes only when it was the last holder.
   const previewHolders = new Map<number, number>();
+  // Ports whose exposure landed after the call that wanted it had left, while
+  // another call still held the port: the port is public on the server, so
+  // the last holder to leave without success still has to close it. A later
+  // call that succeeds clears its port's record: it wants the port public.
+  const abandonedExposures = new Set<number>();
   const acquirePreviewHold = (port: number): void => {
     previewHolders.set(port, (previewHolders.get(port) ?? 0) + 1);
   };
@@ -1602,7 +1607,13 @@ function buildArchilSessionHandle(
             // no other call on this handle still holds it.
             const holders = previewHolders.get(validPort) ?? 0;
             if (holders - (holdReleased ? 0 : 1) <= 0) {
+              abandonedExposures.delete(validPort);
               void sandbox.unexposePort(validPort).catch(() => {});
+            } else {
+              // Another call still holds the port, but this landing's
+              // caller is gone: if that holder later leaves without
+              // success, the port must still close.
+              abandonedExposures.add(validPort);
             }
           },
         );
@@ -1610,10 +1621,18 @@ function buildArchilSessionHandle(
           // A cancelled call must not leave a public port behind, unless a
           // sibling on this handle still holds it.
           if (releaseHold()) {
+            abandonedExposures.delete(validPort);
             await sandbox.unexposePort(validPort).catch(() => {});
+          } else {
+            // The landing's caller is gone while a sibling still holds the
+            // port; that sibling's own outcome now decides whether it stays.
+            abandonedExposures.add(validPort);
           }
           throwIfPreviewAborted(opts.signal);
         }
+        // A success keeps its hold for the handle's lifetime and makes the
+        // port wanted again: an earlier landing nobody wanted stops counting.
+        abandonedExposures.delete(validPort);
         // Archil returns a bare hostname; every exposed port is served over TLS.
         const rawUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(hostname)
           ? hostname
@@ -1627,7 +1646,10 @@ function buildArchilSessionHandle(
       } catch (error) {
         // A call that gave up or never confirmed a port holds none; a late
         // landing above decides the unexpose from the remaining holders.
-        releaseHold();
+        if (releaseHold() && abandonedExposures.has(validPort)) {
+          abandonedExposures.delete(validPort);
+          void sandbox.unexposePort(validPort).catch(() => {});
+        }
         throw classifyArchilError(error, { context: "runtime" });
       }
     },
