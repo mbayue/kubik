@@ -429,14 +429,21 @@ function makeClient(fetchImpl: BoatFetch, key: string) {
         error instanceof BoatRequestError &&
         error.boatCode !== undefined &&
         refusalCodes.has(error.boatCode);
+      // A caller abort is read from the caller's own signal, never from the
+      // status: nginx's own 499 (client closed request) can reach a client
+      // as an HTTP status, and nothing promises boat.dev never sends one.
       // A caller abort leaves the POST in flight, so a sandbox may still
       // land: the recovery replay and lookup below must run for it.
-      const callerAborted =
-        error instanceof ProviderAdapterError && error.status === 499;
+      const callerAborted = callerSignal?.aborted === true;
+      const timedOut = composed.timedOut();
       const mayExist =
         !refused &&
         (accepted ||
           callerAborted ||
+          timedOut ||
+          // A server-sent 499 says as little about whether the create landed
+          // as a caller abort does, so it recovers the same way.
+          (error instanceof BoatRequestError && error.status === 499) ||
           !(error instanceof ProviderAdapterError) ||
           (error.status ?? 500) >= 500);
       // Cleanup failures must not replace the original error; the sandbox

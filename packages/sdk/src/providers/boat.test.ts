@@ -109,6 +109,40 @@ describe("boat.dev adapter", () => {
     expect(mock.requests).toHaveLength(3);
   });
 
+  it("recovers a create the server answered with HTTP 499 without reading it as a caller abort", async () => {
+    // nginx's own 499 (client closed request) can reach a client as an HTTP
+    // status, and nothing promises boat.dev never sends one. The reply says
+    // nothing about whether the create landed, so it recovers like an abort
+    // would, while the caller sees the server's own error instead of a
+    // cancellation the caller never made.
+    let posts = 0;
+    const mock = makeFetchMock((req) => {
+      if (req.method === "POST") {
+        posts += 1;
+        if (posts === 1) {
+          return jsonRes({ code: "client_closed" }, 499);
+        }
+        // The recovery replay under the same idempotency key: the create
+        // landed, so it is deleted by its own id.
+        return jsonRes(
+          { ttlSeconds: 120, sandbox: { id, state: "provisioning" } },
+          202,
+        );
+      }
+      return jsonRes({ ok: true }, 202);
+    });
+    const pending = createBoatAdapter(mock.fetchMock, env).create(runSpec);
+    await expect(pending).rejects.toMatchObject({
+      status: 499,
+      message: "boat.dev request failed: HTTP 499 (client_closed)",
+    });
+    expect(mock.requests[1]).toMatchObject({ method: "POST" });
+    expect(mock.requests[2]).toMatchObject({
+      method: "DELETE",
+      headers: { "x-ascii-confirm-delete": id },
+    });
+  });
+
   it("keeps native detached offsets byte-exact and drains output before reporting exit", async () => {
     const mock = makeFetchMock((req) => {
       expect(req.url).toContain(sandboxPath + "/commands/123");
