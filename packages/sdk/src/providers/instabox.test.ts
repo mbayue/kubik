@@ -1795,6 +1795,84 @@ describe("InstaBox create outcome reconciliation", () => {
     expect(callsOf(fetchMock, "DELETE", "/v1/machines/m_late")).toHaveLength(1);
   });
 
+  it("retries through the follow-up when the delete of a machine only a recovery poll named fails", async () => {
+    let polls = 0;
+    let deleteCalls = 0;
+    const reports: Array<Promise<unknown>> = [];
+    const followUps: Array<Promise<"settled" | "unconfirmed"> | undefined> =
+      [];
+    const fetchMock = routedFetch([
+      {
+        method: "POST",
+        path: "/v1/machines",
+        reply: () =>
+          Response.json({
+            id: "op_noid",
+            machineId: undefined,
+            state: "running",
+          }),
+      },
+      {
+        method: "GET",
+        path: "/v1/operations/op_noid",
+        reply: () => {
+          polls += 1;
+          if (polls === 1) {
+            return apiError(503, "service_unavailable", "upstream down");
+          }
+          return Response.json({
+            id: "op_noid",
+            machineId: "m_late",
+            state: "succeeded",
+          });
+        },
+      },
+      {
+        method: "DELETE",
+        path: "/v1/machines/m_late",
+        reply: () => {
+          deleteCalls += 1;
+          if (deleteCalls === 1) {
+            // The recovery's own delete fails; only the follow-up's fresh
+            // attempt can settle it.
+            return apiError(500, "internal_error", "delete failed");
+          }
+          return Response.json({
+            id: "op_delete",
+            machineId: "m_late",
+            state: "succeeded",
+          });
+        },
+      },
+    ]);
+    const adapter = createInstaboxAdapter(fetchMock, {});
+    const outcome = adapter
+      .create(
+        {
+          ...runSpec,
+          trackPendingCleanup: (report, meta) => {
+            reports.push(report);
+            followUps.push(meta?.followUp);
+          },
+        },
+        creds,
+      )
+      .catch((error: unknown) => error);
+    const error = (await outcome) as ProviderAdapterError;
+    expect(error.status).toBe(503);
+    // The recovery learned the machine and its delete failed, so the
+    // report is incomplete.
+    await expect(reports[0]).resolves.toMatchObject({
+      status: "incomplete",
+      found: 1,
+      deleted: 0,
+    });
+    // The follow-up knows the machine and makes the promised fresh
+    // attempt, which succeeds.
+    await expect(followUps[0]).resolves.toBe("settled");
+    expect(callsOf(fetchMock, "DELETE", "/v1/machines/m_late")).toHaveLength(2);
+  });
+
   it("returns the create error without waiting for an unnamed machine's recovery", async () => {
     let polls = 0;
     const fetchMock = routedFetch([

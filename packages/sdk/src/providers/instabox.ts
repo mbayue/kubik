@@ -2177,7 +2177,12 @@ async function createInstaboxSandbox(
         if (learned === undefined) {
           throw instaboxUnknownCreateOutcome();
         }
-        namedMachineIds.add(learned);
+        // The id this recovery learned is recorded the way the create flow
+        // records its own, so the delete of it is the tracked late delete
+        // and the follow-up makes its promised fresh attempt when that
+        // delete fails.
+        noteMachineId(learned);
+        lateMachineId = learned;
         return [learned];
       },
       owns: (id) => namedMachineIds.has(id),
