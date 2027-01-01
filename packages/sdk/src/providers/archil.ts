@@ -139,6 +139,11 @@ const EXEC_BACKSTOP_GRACE_MS = 5_000;
 const PROCESS_KILL_BUDGET_MS = 3_000;
 /** Bound for the best-effort guest process-group kill after abort or timeout. */
 const GUEST_KILL_BUDGET_MS = 3_000;
+/**
+ * How long a preview expose may wait for a pending unexpose on the same
+ * port: a close that never settles must not hang a caller without a signal.
+ */
+export const PREVIEW_CLOSE_WAIT_MS = GUEST_KILL_BUDGET_MS;
 const FILE_PROBE_TIMEOUT_SECONDS = 15;
 /** Exec budget for one archive pack or unpack. */
 const FILE_EXEC_TIMEOUT_SECONDS = 60;
@@ -408,6 +413,34 @@ export function isArchilSandboxGone(error: unknown): boolean {
     error.status === 404 &&
     error.failureClass === "infra"
   );
+}
+
+/**
+ * Waits for a port's pending unexpose before exposing it, with a bound: a
+ * close that never settles must not hang a caller without a signal. The
+ * stalled close stays registered, so the next caller waits for it rather
+ * than exposing against it.
+ */
+function waitForPendingUnexpose(
+  closing: Promise<void>,
+  port: number,
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const boundTimer = setTimeout(() => {
+      reject(
+        new ProviderAdapterError(
+          "archil",
+          "infra",
+          `Archil preview port ${port} close exceeded ${PREVIEW_CLOSE_WAIT_MS}ms`,
+          504,
+        ),
+      );
+    }, PREVIEW_CLOSE_WAIT_MS);
+    void closing.then(() => {
+      clearTimeout(boundTimer);
+      resolve();
+    });
+  });
 }
 
 /**
@@ -1627,12 +1660,12 @@ function buildArchilSessionHandle(
         // here; a port that lands after the abort is unexposed at once, but
         // only when no other call on this handle still holds it. A port an
         // unexpose is still closing is not exposed again until that close
-        // settles: the expose waits for it, and an abort during the wait
-        // rejects at once without ever exposing.
+        // settles: the expose waits for it within a bound, and an abort
+        // during the wait rejects at once without ever exposing.
         const expose = async (): Promise<string> => {
           const closing = pendingUnexposures.get(validPort);
           if (closing !== undefined) {
-            await closing;
+            await waitForPendingUnexpose(closing, validPort);
             throwIfPreviewAborted(opts?.signal);
           }
           return await sandbox.exposePort(validPort);
@@ -1654,10 +1687,11 @@ function buildArchilSessionHandle(
         landed = true;
         if (opts?.signal?.aborted) {
           // A cancelled call must not leave a public port behind, unless a
-          // sibling on this handle still holds it.
+          // sibling on this handle still holds it. The close starts but does
+          // not hold the caller: the rejection must be prompt.
           landingHandledByAbort = true;
           if (releaseHold()) {
-            await unexposeAbandonedPort(validPort);
+            void unexposeAbandonedPort(validPort);
           } else {
             // The landing's caller is gone while a sibling still holds the
             // port; that sibling's own outcome now decides whether it stays.

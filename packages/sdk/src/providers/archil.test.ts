@@ -25,6 +25,7 @@ import {
   createArchilAdapter,
   isArchilSandboxGone,
   isArchilSandboxRegion,
+  PREVIEW_CLOSE_WAIT_MS,
   type ArchilClientLike,
   type ArchilFetch,
   type ArchilRunOptionsLike,
@@ -2276,6 +2277,122 @@ describe("Archil preview URLs", () => {
       "an aborted waiting call exposed the port",
     ).toHaveBeenCalledTimes(2);
     releaseUnexpose();
+  });
+
+  it("bounds an expose's wait for a stalled close and keeps the close registered", async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = makeFakeSandbox();
+      const handle = await connectHandle(fake.sandbox);
+      let releaseUnexpose!: () => void;
+      const unexposeGate = new Promise<void>((resolve) => {
+        releaseUnexpose = resolve;
+      });
+      const controller = new AbortController();
+      const exposes = [
+        // The first call's exposure lands; the abort is noticed after it.
+        async () => {
+          controller.abort();
+          return fake.state.hostname;
+        },
+        // The sibling's exposure fails, starting the stalled close.
+        () => Promise.reject(new Error("archil expose failed")),
+        // The fourth call's exposure succeeds once the close settles.
+        async () => fake.state.hostname,
+      ] as Array<() => Promise<string>>;
+      fake.exposePort.mockImplementation(() => exposes.shift()!());
+      fake.unexposePort.mockImplementation(() => unexposeGate);
+
+      const aborted = handle.getPreviewUrl!(3000, {
+        signal: controller.signal,
+      }).catch((error: unknown) => error);
+      const sibling = handle.getPreviewUrl!(3000).catch(
+        (error: unknown) => error,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(aborted).resolves.toMatchObject({ name: "AbortError" });
+      await expect(sibling).resolves.toMatchObject({ failureClass: "infra" });
+      expect(fake.unexposePort).toHaveBeenCalledTimes(1);
+
+      // A third call without a signal waits for the stalled close; the wait
+      // is bounded, so the caller sees a 504 instead of hanging, and the
+      // port is never exposed behind the close.
+      const third = handle.getPreviewUrl!(3000).catch(
+        (error: unknown) => error,
+      );
+      let thirdOutcome: unknown = "pending";
+      void third.then(
+        (value) => {
+          thirdOutcome = value;
+        },
+        (error: unknown) => {
+          thirdOutcome = error;
+        },
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        fake.exposePort,
+        "the waiting call exposed before the close settled",
+      ).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(PREVIEW_CLOSE_WAIT_MS);
+      expect(
+        thirdOutcome,
+        "the stalled close hung a signal-less caller",
+      ).toMatchObject({ failureClass: "infra", status: 504 });
+      expect(fake.exposePort).toHaveBeenCalledTimes(2);
+
+      // The stalled close stays registered: the next expose still waits for
+      // it, and runs once the close finally settles.
+      const fourth = handle.getPreviewUrl!(3000).catch(
+        (error: unknown) => error,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        fake.exposePort,
+        "the stalled close was forgotten after the bound",
+      ).toHaveBeenCalledTimes(2);
+      releaseUnexpose();
+      await expect(fourth).resolves.toMatchObject({ access: "public" });
+      expect(fake.exposePort).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts the close and rejects at once when the abort is noticed after the landing", async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = makeFakeSandbox();
+      const handle = await connectHandle(fake.sandbox);
+      let releaseUnexpose!: () => void;
+      const unexposeGate = new Promise<void>((resolve) => {
+        releaseUnexpose = resolve;
+      });
+      const controller = new AbortController();
+      fake.exposePort.mockImplementation(async () => {
+        controller.abort();
+        return fake.state.hostname;
+      });
+      fake.unexposePort.mockImplementation(() => unexposeGate);
+
+      let settled: unknown = "pending";
+      const outcome = handle.getPreviewUrl!(3000, {
+        signal: controller.signal,
+      }).catch((error: unknown) => {
+        settled = error;
+        return error;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        settled,
+        "the caller waited for the close to finish",
+      ).toMatchObject({ name: "AbortError" });
+      await expect(outcome).resolves.toMatchObject({ name: "AbortError" });
+      expect(fake.unexposePort).toHaveBeenCalledTimes(1);
+      releaseUnexpose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
