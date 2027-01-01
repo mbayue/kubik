@@ -8,6 +8,10 @@
  * worktree copy and, for staged files, the index blob. Each copy keeps its own
  * line numbers, and identical findings are reported once.
  *
+ * `--pre-push` scans what a push would upload instead of the worktree: every
+ * blob the pushed commits add or modify, so a secret added in one commit and
+ * removed in the next is still caught. The `.githooks/pre-push` hook runs it.
+ *
  * Local secret env files (.env, .env.local, .env.convex, *.local) are never read.
  * If one is in the git index the scan fails, naming the path, without reading it.
  * Untracked copies of them are skipped silently.
@@ -581,10 +585,228 @@ export function runSecretScan(cwd = process.cwd()): number {
   return code;
 }
 
+/** One ref line from the pre-push hook: local and remote ref names and tips. */
+export interface PushedRef {
+  readonly localRef: string;
+  readonly localSha: string;
+  readonly remoteRef: string;
+  readonly remoteSha: string;
+}
+
+const NULL_SHA = /^0+$/;
+
+/**
+ * Parses the pre-push hook's stdin: one `<local-ref> <local-sha> <remote-ref>
+ * <remote-sha>` line per pushed ref. A malformed line throws, because an
+ * unparseable push must not pass as scanned.
+ */
+export function parsePushedRefs(input: string): PushedRef[] {
+  const refs: PushedRef[] = [];
+  for (const raw of input.split("\n")) {
+    const line = raw.trim();
+    if (!line) continue;
+    const sha = "[0-9a-f]{40}(?:[0-9a-f]{24})?";
+    const match = new RegExp(`^(\\S+) (${sha}) (\\S+) (${sha})$`).exec(line);
+    if (!match) {
+      throw new Error(`Unrecognized pre-push ref line: ${line}`);
+    }
+    refs.push({
+      localRef: match[1],
+      localSha: match[2],
+      remoteRef: match[3],
+      remoteSha: match[4],
+    });
+  }
+  return refs;
+}
+
+/**
+ * The rev-list selection whose commits one ref update pushes. A deleted
+ * remote ref pushes no content (null); a new remote branch has no remote tip
+ * to exclude, so it selects commits not on any remote-tracking ref; an
+ * update selects `remote..local`.
+ */
+export function pushRangeArgs(ref: PushedRef): readonly string[] | null {
+  if (NULL_SHA.test(ref.localSha)) return null;
+  if (NULL_SHA.test(ref.remoteSha)) {
+    return [ref.localSha, "--not", "--remotes"];
+  }
+  return [`${ref.remoteSha}..${ref.localSha}`];
+}
+
+/**
+ * Reads object blobs with one `git cat-file --batch` call, keyed by the sha
+ * requests. A sha git cannot produce throws; it is never skipped.
+ */
+function readBlobShas(
+  cwd: string,
+  shas: readonly string[],
+): Map<string, Buffer> {
+  const blobs = new Map<string, Buffer>();
+  if (shas.length === 0) return blobs;
+  const output = execFileSync("git", ["cat-file", "--batch"], {
+    cwd,
+    input: shas.map((sha) => `${sha}\n`).join(""),
+    maxBuffer: GIT_MAX_BUFFER,
+  });
+  let offset = 0;
+  for (const sha of shas) {
+    const headerEnd = output.indexOf(0x0a, offset);
+    const header =
+      headerEnd < 0 ? "" : output.subarray(offset, headerEnd).toString("utf8");
+    const match = /^\S+ blob (\d+)$/.exec(header);
+    if (!match) {
+      throw new Error(
+        `git could not read the blob ${sha} from the pushed commits; the scan fails closed instead of skipping it.`,
+      );
+    }
+    const start = headerEnd + 1;
+    const end = start + Number(match[1]);
+    blobs.set(sha, output.subarray(start, end));
+    offset = end + 1;
+  }
+  return blobs;
+}
+
+/**
+ * Collects every file copy the pushed ranges introduce: for each commit the
+ * ranges select, the blobs that commit adds or modifies. A secret added in
+ * one commit and removed in the next stays in the first commit's diff, so it
+ * is still scanned. Fails closed: a local secret env file a pushed commit
+ * adds or modifies, or a blob git cannot read, throws instead of being
+ * skipped.
+ */
+export function collectPushRangeScanFiles(
+  cwd: string,
+  ranges: readonly (readonly string[])[],
+): ScanSource[] {
+  if (ranges.length === 0) return [];
+  const gitText = (args: readonly string[]): string =>
+    execFileSync("git", [...args], {
+      cwd,
+      encoding: "utf8",
+      maxBuffer: GIT_MAX_BUFFER,
+    });
+
+  const commits = new Set<string>();
+  for (const rangeArgs of ranges) {
+    for (const sha of gitText(["rev-list", ...rangeArgs]).split("\n")) {
+      if (sha) commits.add(sha);
+    }
+  }
+  if (commits.size === 0) return [];
+
+  const raw = execFileSync(
+    "git",
+    [
+      "diff-tree",
+      "--stdin",
+      "-r",
+      "--root",
+      "--no-commit-id",
+      "-z",
+      "--diff-filter=AM",
+      "--no-renames",
+    ],
+    {
+      cwd,
+      input: [...commits].map((sha) => `${sha}\n`).join(""),
+      encoding: "utf8",
+      maxBuffer: GIT_MAX_BUFFER,
+    },
+  );
+
+  const changed = new Map<string, [blobSha: string, relPath: string]>();
+  const envPaths = new Set<string>();
+  const tokens = raw.split("\0");
+  for (let index = 0; index + 1 < tokens.length; index += 2) {
+    const header = tokens[index];
+    const relPath = normalizeRelPath(tokens[index + 1]);
+    const match = /^:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])$/.exec(
+      header,
+    );
+    if (!match) throw new Error("Unexpected output from git diff-tree.");
+    const newMode = match[2];
+    const blobSha = match[4];
+    if (newMode === GITLINK_MODE) continue;
+    if (isLocalSecretEnvFile(relPath)) {
+      envPaths.add(relPath);
+      continue;
+    }
+    changed.set(`${blobSha}\0${relPath}`, [blobSha, relPath]);
+  }
+  if (envPaths.size > 0) {
+    throw new Error(
+      `Local secret env file(s) are added or modified by the pushed commits: ${[...envPaths].join(", ")}. ` +
+        `Remove them from the pushed commits and rerun the scan. Their content was not read.`,
+    );
+  }
+
+  const blobs = readBlobShas(cwd, [
+    ...new Set([...changed.values()].map(([sha]) => sha)),
+  ]);
+  const sources: ScanSource[] = [];
+  for (const [blobSha, relPath] of changed.values()) {
+    const text = decodeScannableText(blobs.get(blobSha)!);
+    if (text !== undefined) sources.push([relPath, text]);
+  }
+  return sources;
+}
+
+export function runPrePushScan(cwd = process.cwd(), input: string): number {
+  try {
+    const ranges = parsePushedRefs(input).flatMap((ref) => {
+      const args = pushRangeArgs(ref);
+      return args ? [args] : [];
+    });
+    if (ranges.length === 0) {
+      console.log(
+        "Pre-push secret scan: no pushed ref carries new commits; nothing to scan.",
+      );
+      return 0;
+    }
+    const files = collectPushRangeScanFiles(cwd, ranges);
+    const findings = scanFilesForSecrets(files);
+    const code = secretScanExitCode(findings);
+    if (code !== 0) {
+      console.error(
+        `Pre-push secret scan failed (${findings.length} finding(s) in the pushed commits; matched values are never printed).`,
+      );
+      console.error(formatSecretFindings(findings));
+      console.error(
+        `Remove the secret from the pushed commits, or use an exact fake fixture value or the ${INLINE_ALLOW_MARKER} marker on one line.`,
+      );
+    } else {
+      console.log(
+        `Pre-push secret scan OK: ${new Set(files.map(([file]) => file)).size} file(s) changed by the pushed commits checked against ${SECRET_KEY_PATTERNS.length} key patterns.`,
+      );
+    }
+    return code;
+  } catch (error) {
+    console.error(
+      `Pre-push secret scan failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return 1;
+  }
+}
+
 const isDirectEntry =
   Boolean(process.argv[1]) &&
   path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isDirectEntry) {
-  process.exitCode = runSecretScan();
+  if (process.argv[2] === "--pre-push") {
+    process.exitCode = runPrePushScan(
+      process.cwd(),
+      fs.readFileSync(0, "utf8"),
+    );
+  } else if (process.argv.length === 2) {
+    process.exitCode = runSecretScan();
+  } else {
+    console.error(
+      `Unknown argument(s): ${process.argv.slice(2).join(" ")}. ` +
+        `Usage: bun scripts/scan-secrets.ts [--pre-push]`,
+    );
+    process.exitCode = 1;
+  }
 }

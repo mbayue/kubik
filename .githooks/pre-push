@@ -1,0 +1,23 @@
+#!/bin/sh
+# Pre-push secrets scan over the commits being pushed, not just the worktree,
+# so a secret added in one commit and removed in the next is still caught.
+# Fails closed: if the scan cannot run, the push is blocked.
+# Git passes one line per pushed ref on stdin:
+#   <local-ref> <local-sha> <remote-ref> <remote-sha>
+
+repo_dir=$(cd "$(dirname "$0")/.." && pwd) || {
+  echo "pre-push: cannot locate the repository root; blocking the push." >&2
+  exit 1
+}
+
+if ! command -v bun >/dev/null 2>&1; then
+  echo "pre-push: bun is not on PATH, so the secrets scan cannot run; blocking the push." >&2
+  exit 1
+fi
+
+if ! (cd "$repo_dir" && bun scripts/scan-secrets.ts --pre-push); then
+  echo "pre-push: the secrets scan blocked this push; see its report above." >&2
+  exit 1
+fi
+
+exit 0

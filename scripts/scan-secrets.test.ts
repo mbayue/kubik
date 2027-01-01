@@ -8,8 +8,12 @@ import { redactSensitiveText } from "../packages/sdk/src/redaction.ts";
 import {
   ALLOWED_LITERAL_VALUES,
   INLINE_ALLOW_MARKER,
+  collectPushRangeScanFiles,
   collectRepoScanFiles,
   formatSecretFindings,
+  parsePushedRefs,
+  pushRangeArgs,
+  runPrePushScan,
   scanFilesForSecrets,
   scanTextForSecrets,
   secretScanExitCode,
@@ -378,5 +382,214 @@ describe("scan-secrets", () => {
       (literal, index) => (corpus.includes(literal) ? [] : [index]),
     );
     expect(staleIndexes).toEqual([]);
+  });
+});
+
+describe("pre-push range scan", () => {
+  const ZERO_SHA = "0".repeat(40);
+
+  const addCommit = (
+    cwd: string,
+    rel: string,
+    text: string,
+    message: string,
+  ): void => {
+    fs.writeFileSync(path.join(cwd, rel), text);
+    git(cwd, ["add", rel]);
+    commit(cwd, message);
+  };
+
+  const shaOf = (cwd: string, ref: string): string =>
+    git(cwd, ["rev-parse", ref]).trim();
+
+  const pushLine = (localSha: string, remoteSha: string): string =>
+    `refs/heads/feat ${localSha} refs/heads/feat ${remoteSha}\n`;
+
+  const rangesFor = (input: string): (readonly string[])[] =>
+    parsePushedRefs(input).flatMap((ref) => {
+      const args = pushRangeArgs(ref);
+      return args ? [args] : [];
+    });
+
+  const silence = (): void => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  };
+
+  it("blocks a finding in an intermediate commit that a later commit removes", () => {
+    const temp = makeRepo();
+    try {
+      addCommit(temp, "base.ts", "const base = 1;\n", "base");
+      const base = shaOf(temp, "HEAD");
+      addCommit(temp, "leaked.ts", `const key = "${daytonaKey()}";\n`, "leak");
+      addCommit(temp, "leaked.ts", "const clean = 2;\n", "clean up");
+      const head = shaOf(temp, "HEAD");
+      const input = pushLine(head, base);
+      expect(rangesFor(input)).toEqual([[`${base}..${head}`]]);
+      const findings = scanFilesForSecrets(
+        collectPushRangeScanFiles(temp, rangesFor(input)),
+      );
+      expect(findings).toEqual([
+        expect.objectContaining({ file: "leaked.ts", line: 1 }),
+      ]);
+      silence();
+      expect(runPrePushScan(temp, input)).toBe(1);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("passes a clean pushed range and a clean new branch", () => {
+    const temp = makeRepo();
+    try {
+      addCommit(temp, "base.ts", "const base = 1;\n", "base");
+      const base = shaOf(temp, "HEAD");
+      addCommit(temp, "next.ts", "const next = 2;\n", "next");
+      const head = shaOf(temp, "HEAD");
+      silence();
+      expect(runPrePushScan(temp, pushLine(head, base))).toBe(0);
+      expect(runPrePushScan(temp, pushLine(head, ZERO_SHA))).toBe(0);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("scans only commits no remote-tracking ref already carries for a new branch", () => {
+    const temp = makeRepo();
+    try {
+      addCommit(
+        temp,
+        "on-remote.ts",
+        `const key = "${daytonaKey()}";\n`,
+        "already pushed",
+      );
+      git(temp, [
+        "update-ref",
+        "refs/remotes/origin/main",
+        shaOf(temp, "HEAD"),
+      ]);
+      addCommit(
+        temp,
+        "new-branch.ts",
+        `const key = "${kubikKey()}";\n`,
+        "new commit",
+      );
+      const head = shaOf(temp, "HEAD");
+      const input = pushLine(head, ZERO_SHA);
+      expect(rangesFor(input)).toEqual([[head, "--not", "--remotes"]]);
+      const findings = scanFilesForSecrets(
+        collectPushRangeScanFiles(temp, rangesFor(input)),
+      );
+      expect(findings).toEqual([
+        expect.objectContaining({ file: "new-branch.ts", line: 1 }),
+      ]);
+      silence();
+      expect(runPrePushScan(temp, input)).toBe(1);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("skips a deleted remote ref, which pushes no content", () => {
+    const temp = makeRepo();
+    try {
+      addCommit(temp, "base.ts", "const base = 1;\n", "base");
+      const sha = shaOf(temp, "HEAD");
+      expect(
+        pushRangeArgs({
+          localRef: "refs/heads/gone",
+          localSha: ZERO_SHA,
+          remoteRef: "refs/heads/gone",
+          remoteSha: sha,
+        }),
+      ).toBeNull();
+      silence();
+      expect(
+        runPrePushScan(
+          temp,
+          `refs/heads/gone ${ZERO_SHA} refs/heads/gone ${sha}\n`,
+        ),
+      ).toBe(0);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("blocks the push when the scanner itself fails", () => {
+    const temp = makeRepo();
+    try {
+      addCommit(temp, "base.ts", "const base = 1;\n", "base");
+      const head = shaOf(temp, "HEAD");
+      silence();
+      const missing = "1".repeat(40);
+      expect(runPrePushScan(temp, pushLine(head, missing))).toBe(1);
+      const malformed = `refs/heads/feat not-a-sha refs/heads/feat ${"2".repeat(40)}\n`;
+      expect(() => rangesFor(malformed)).toThrow(
+        /Unrecognized pre-push ref line/,
+      );
+      expect(runPrePushScan(temp, malformed)).toBe(1);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("scans every ref of a multi-ref push", () => {
+    const temp = makeRepo();
+    try {
+      addCommit(temp, "base.ts", "const base = 1;\n", "base");
+      const base = shaOf(temp, "HEAD");
+      addCommit(temp, "a.ts", `const key = "${daytonaKey()}";\n`, "a leak");
+      const a = shaOf(temp, "HEAD");
+      git(temp, ["checkout", "-q", "-b", "other", base]);
+      addCommit(temp, "b.ts", `const key = "${kubikKey()}";\n`, "b leak");
+      const b = shaOf(temp, "HEAD");
+      const input =
+        `refs/heads/main ${a} refs/heads/main ${base}\n` +
+        `refs/heads/other ${b} refs/heads/other ${base}\n`;
+      const findings = scanFilesForSecrets(
+        collectPushRangeScanFiles(temp, rangesFor(input)),
+      );
+      expect(findings.map((finding) => finding.file).sort()).toEqual([
+        "a.ts",
+        "b.ts",
+      ]);
+      silence();
+      expect(runPrePushScan(temp, input)).toBe(1);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("fails closed without reading a local env file the pushed commits add", () => {
+    const temp = makeRepo();
+    try {
+      addCommit(temp, "base.ts", "const base = 1;\n", "base");
+      const base = shaOf(temp, "HEAD");
+      const secret = daytonaKey();
+      fs.writeFileSync(path.join(temp, ".env.local"), `KEY=${secret}\n`);
+      git(temp, ["add", "-f", ".env.local"]);
+      commit(temp, "add env");
+      const head = shaOf(temp, "HEAD");
+      const input = pushLine(head, base);
+      let message = "";
+      try {
+        collectPushRangeScanFiles(temp, rangesFor(input));
+      } catch (error) {
+        message = String(error);
+      }
+      expect(message).toContain(".env.local");
+      expect(message).not.toContain(secret);
+      silence();
+      expect(runPrePushScan(temp, input)).toBe(1);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+      vi.restoreAllMocks();
+    }
   });
 });
