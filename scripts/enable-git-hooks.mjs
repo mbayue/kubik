@@ -110,7 +110,17 @@ if (activeHooks.length > 0) {
   process.exit(0);
 }
 
-run(["config", "core.hooksPath", HOOKS_PATH]);
+try {
+  run(["config", "core.hooksPath", HOOKS_PATH]);
+} catch (error) {
+  // A blocked config write (a stale .git/config.lock, a read-only checkout)
+  // must not fail the install; the scan just stays off until it is set.
+  reportGitFailure("set core.hooksPath", error);
+  console.log(
+    `Enable the pre-push scan by hand with: git config core.hooksPath ${HOOKS_PATH}`,
+  );
+  process.exit(0);
+}
 console.log(
   `enable-git-hooks: core.hooksPath set to "${HOOKS_PATH}" so the pre-push secrets scan runs.`,
 );

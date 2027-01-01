@@ -113,6 +113,20 @@ describe("enable-git-hooks", () => {
     }
   });
 
+  it("reports a core.hooksPath it cannot write and still exits 0", () => {
+    const temp = makeRepo();
+    try {
+      fs.writeFileSync(path.join(temp, ".git", "config.lock"), "");
+      const result = runPrepare(temp);
+      expect(result.exit).toBe(0);
+      expect(result.stderr).toContain("could not set core.hooksPath");
+      expect(result.stdout).toContain("git config core.hooksPath .githooks");
+      expect(hooksPath(temp)).toBe("");
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
   it("reports a repository it cannot inspect instead of calling it not a repository", () => {
     const temp = makeRepo();
     try {
