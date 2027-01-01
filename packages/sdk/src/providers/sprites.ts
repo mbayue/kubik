@@ -622,12 +622,6 @@ function cancelledError(): ProviderAdapterError {
   );
 }
 
-/**
- * Creates a Sprite and returns once it is running. The create request itself
- * is never aborted: the API creates the Sprite whether or not anyone is still
- * listening. Every failure short of a 4xx rejection may have left a Sprite
- * behind, so its name is deleted, and deleted again if the answer arrives late.
- */
 /** True when the API refused the create, so no Sprite was made (408 is a timeout, not a refusal). */
 function isSpritesCreateRefusal(error: unknown): boolean {
   return (
@@ -639,6 +633,14 @@ function isSpritesCreateRefusal(error: unknown): boolean {
   );
 }
 
+/**
+ * Creates a Sprite and returns once it is running. The create request itself
+ * is never aborted: the API creates the Sprite whether or not anyone is still
+ * listening. Every failure short of a 4xx refusal may have left a Sprite
+ * behind, so on an abort or a deadline its name is deleted at once and again
+ * once the answer arrives: a caller that tracks pending cleanups is told at
+ * once with the budgeted report, and everyone else waits within the budget.
+ */
 async function createSprite(
   ctx: SpritesRequestContext,
   body: Record<string, unknown> & { name: string },
@@ -667,12 +669,7 @@ async function createSprite(
     } catch (error) {
       // A 4xx refusal means the API acted on nothing. A timeout or a 5xx
       // may still have created the Sprite, which is then deleted by name.
-      rejected =
-        error instanceof ProviderAdapterError &&
-        error.status !== undefined &&
-        error.status >= 400 &&
-        error.status < 500 &&
-        error.status !== 408;
+      rejected = isSpritesCreateRefusal(error);
       throw error;
     }
   })();
