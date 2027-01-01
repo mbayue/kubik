@@ -406,12 +406,6 @@ function sandboxParams(
 }
 
 /**
- * Thrown when a create stopped before it was submitted: the app lookup
- * outlasted the caller, so nothing was made and no cleanup is owed.
- */
-class ModalCreateNotStartedError extends Error {}
-
-/**
  * Creates a Sandbox. On failure the client is closed. The SDK takes no abort
  * signal or create timeout, so `deadlineMs` is enforced here and a Sandbox that
  * arrives late is terminated.
@@ -441,6 +435,9 @@ async function createModalSandbox(
   }
 
   let timedOut = false;
+  // True once sandboxes.create was submitted: only then can a failure have
+  // made a Sandbox, and a rejection before it made nothing.
+  let createSubmitted = false;
   const pending = (async () => {
     const app = await client.apps.fromName(MODAL_APP_NAME, {
       createIfMissing: true,
@@ -450,8 +447,9 @@ async function createModalSandbox(
     // path never submitted one, so it stops before the create and the
     // cleanup reports a refusal that settles with nothing found.
     if (opts.signal?.aborted || timedOut) {
-      throw new ModalCreateNotStartedError();
+      throw new Error("Modal create stopped before it was submitted");
     }
+    createSubmitted = true;
     return await client.sandboxes.create(
       app,
       client.images.fromRegistry(imageRef),
@@ -504,11 +502,11 @@ async function createModalSandbox(
       // either way.
       const cleanup = observeLateCreateCleanup({
         pendingCreate: pending,
-        // A not-started create made nothing, exactly like a setup refusal,
-        // so the report settles with nothing found instead of chasing a
-        // sandbox that was never submitted.
+        // A create that was never submitted made nothing, exactly like a
+        // setup refusal, whatever the app lookup or the deadline did to
+        // the path before it; only a submitted create can report unclear.
         refused: (lateError) =>
-          lateError instanceof ModalCreateNotStartedError ||
+          !createSubmitted ||
           classifyModalError(lateError).failureClass === "setup",
         remove: async (late) => {
           await terminateModalSandbox(late);
