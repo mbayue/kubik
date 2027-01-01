@@ -38,7 +38,7 @@ Judgement-call engineering conventions and review rules that complement TypeScri
 
 ## Error handling
 
-- **Fail-closed catches:** A `catch` that turns a failure into an empty or default value names the one expected error it accepts and surfaces everything else.
+- **Fail-closed catches:** A `catch` that turns a failure into an empty or default value names the explicit, documented set of errors it accepts, whether that set is one error or several, and surfaces everything else.
 
 ## Tests & Runnable Docs
 
