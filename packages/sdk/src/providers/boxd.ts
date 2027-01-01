@@ -25,6 +25,7 @@ import {
   type SessionCreateSpec,
   type SessionExecOptions,
   type SessionSandboxHandle,
+  type TrackPendingCleanup,
 } from "./adapter.js";
 import { assertSafeSandboxPath, shellQuote } from "./archive.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
@@ -34,10 +35,7 @@ import {
   importOptionalPackage,
   type ProviderEnv,
 } from "./env.js";
-import {
-  observeLateCreateCleanup,
-  type LateCreate,
-} from "./failedCreateReconciliation.js";
+import { observeLateCreateCleanup } from "./failedCreateReconciliation.js";
 import {
   buildDetachedPidKillCommand,
   buildFileBackedDetachedPollScript,
@@ -318,6 +316,34 @@ function boxdBootCancelled(kind: "run" | "session"): ProviderAdapterError {
       : "Session boot cancelled on Boxd",
     499,
   );
+}
+
+/**
+ * Deletes a machine a create landed, or may yet land, after its caller
+ * stopped waiting, and closes the client only after that settles. A caller
+ * that tracks pending cleanups is told at once; everyone else's create
+ * promise stays pending through the delete, within the shared budget, so
+ * the raced cleanup covers it.
+ */
+async function cleanupLateBoxdMachine(
+  client: BoxdClientLike,
+  spec: { trackPendingCleanup?: TrackPendingCleanup },
+  resolved: ResolvedBoxdCredentials,
+  machineName: string,
+  pendingMachine: Promise<{ id: string; name?: string }>,
+): Promise<void> {
+  const cleanup = observeLateCreateCleanup({
+    pendingCreate: pendingMachine,
+    refused: (error) => classifyBoxdError(error).failureClass === "setup",
+    remove: (late) => client.machines.delete(late.id),
+    describe: (late) => late.id,
+    track: spec.trackPendingCleanup,
+    provider: "boxd",
+    target: machineName,
+    secrets: [resolved.apiKey],
+    onLateSettled: () => client.close?.().catch(() => {}),
+  });
+  if (!spec.trackPendingCleanup) await cleanup;
 }
 
 /** The abort a caller-cancelled command rejects with. */
@@ -1031,30 +1057,13 @@ export function createBoxdAdapter(
         );
       } catch (error) {
         if (spec.signal?.aborted) {
-          // A machine that lands after the abort is deleted: a caller that
-          // tracks pending cleanups is told at once, and the create promise
-          // stays pending through the delete for everyone else, so the raced
-          // cleanup covers it. The client closes once that settles either way.
-          const lateCreate: Promise<LateCreate<{ id: string; name?: string }>> =
-            pendingCreate.then(
-              (late) => ({ kind: "owned", resource: late }),
-              (): LateCreate<{ id: string; name?: string }> => ({
-                kind: "failed",
-              }),
-            );
-          const cleanup = observeLateCreateCleanup({
-            lateCreate,
-            remove: (late) => client.machines.delete(late.id),
-            describe: (late) => late.id,
-            track: spec.trackPendingCleanup,
-            provider: "boxd",
-            target: machineName,
-            secrets: [resolved.apiKey],
-          });
-          const closed = cleanup.finally(() =>
-            client.close?.().catch(() => {}),
+          await cleanupLateBoxdMachine(
+            client,
+            spec,
+            resolved,
+            machineName,
+            pendingCreate,
           );
-          if (!spec.trackPendingCleanup) await closed;
         } else {
           await client.close?.().catch(() => {});
         }
@@ -1078,25 +1087,14 @@ export function createBoxdAdapter(
         );
       } catch (error) {
         if (spec.signal?.aborted) {
-          // The machine exists: a caller that tracks pending cleanups is
-          // told at once, and the create promise stays pending through the
-          // delete for everyone else, so the raced cleanup covers it. The
-          // client closes once that settles either way.
-          const lateCreate: Promise<LateCreate<{ id: string; name?: string }>> =
-            Promise.resolve({ kind: "owned", resource: machine });
-          const cleanup = observeLateCreateCleanup({
-            lateCreate,
-            remove: (existing) => client.machines.delete(existing.id),
-            describe: (existing) => existing.id,
-            track: spec.trackPendingCleanup,
-            provider: "boxd",
-            target: machineName,
-            secrets: [resolved.apiKey],
-          });
-          const closed = cleanup.finally(() =>
-            client.close?.().catch(() => {}),
+          // The machine already exists.
+          await cleanupLateBoxdMachine(
+            client,
+            spec,
+            resolved,
+            machineName,
+            Promise.resolve(machine),
           );
-          if (!spec.trackPendingCleanup) await closed;
         } else {
           await client.machines.delete(machine.id).catch(() => {});
           await client.close?.().catch(() => {});
@@ -1201,30 +1199,13 @@ export function createBoxdAdapter(
         );
       } catch (error) {
         if (spec.signal?.aborted) {
-          // A machine that lands after the abort is deleted: a caller that
-          // tracks pending cleanups is told at once, and the create promise
-          // stays pending through the delete for everyone else, so the raced
-          // cleanup covers it. The client closes once that settles either way.
-          const lateCreate: Promise<LateCreate<{ id: string; name?: string }>> =
-            pendingCreate.then(
-              (late) => ({ kind: "owned", resource: late }),
-              (): LateCreate<{ id: string; name?: string }> => ({
-                kind: "failed",
-              }),
-            );
-          const cleanup = observeLateCreateCleanup({
-            lateCreate,
-            remove: (late) => client.machines.delete(late.id),
-            describe: (late) => late.id,
-            track: spec.trackPendingCleanup,
-            provider: "boxd",
-            target: machineName,
-            secrets: [resolved.apiKey],
-          });
-          const closed = cleanup.finally(() =>
-            client.close?.().catch(() => {}),
+          await cleanupLateBoxdMachine(
+            client,
+            spec,
+            resolved,
+            machineName,
+            pendingCreate,
           );
-          if (!spec.trackPendingCleanup) await closed;
         } else {
           await client.close?.().catch(() => {});
         }
@@ -1256,25 +1237,14 @@ export function createBoxdAdapter(
         );
       } catch (error) {
         if (spec.signal?.aborted) {
-          // The machine exists: a caller that tracks pending cleanups is
-          // told at once, and the create promise stays pending through the
-          // delete for everyone else, so the raced cleanup covers it. The
-          // client closes once that settles either way.
-          const lateCreate: Promise<LateCreate<{ id: string; name?: string }>> =
-            Promise.resolve({ kind: "owned", resource: machine });
-          const cleanup = observeLateCreateCleanup({
-            lateCreate,
-            remove: (existing) => client.machines.delete(existing.id),
-            describe: (existing) => existing.id,
-            track: spec.trackPendingCleanup,
-            provider: "boxd",
-            target: machineName,
-            secrets: [resolved.apiKey],
-          });
-          const closed = cleanup.finally(() =>
-            client.close?.().catch(() => {}),
+          // The machine already exists.
+          await cleanupLateBoxdMachine(
+            client,
+            spec,
+            resolved,
+            machineName,
+            Promise.resolve(machine),
           );
-          if (!spec.trackPendingCleanup) await closed;
         } else {
           await client.machines.delete(machine.id).catch(() => {});
           await client.close?.().catch(() => {});

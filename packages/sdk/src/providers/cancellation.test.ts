@@ -28,7 +28,7 @@
  * exceptions below, never skipped silently, and the completeness test fails
  * when a catalog Provider has neither cases nor an exception.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   type AdapterPreviewUrlOptions,
   type ProviderCredentials,
@@ -38,6 +38,7 @@ import {
   type SandboxProviderAdapter,
   type SandboxCreateSpec,
   type SessionCreateSpec,
+  ProviderAdapterError,
 } from "./adapter.js";
 import { raceCreateWithDeadline } from "./deadline.js";
 import type { ReconcileReport } from "./failedCreateReconciliation.js";
@@ -3531,13 +3532,8 @@ describe("Provider late-create cleanup tracking", () => {
     },
   );
 
-  it.each([
-    ["boxd", () => boxdLateCreateWorld().world],
-    ["luxor", () => luxorLateCreateWorld().world],
-    ["modal", () => modalLateCreateWorld().world],
-    ["vercel", () => vercelLateCreateWorld().world],
-  ] as const)(
-    "%s settles with nothing found when the create fails after the abort",
+  it.each([["luxor", () => luxorLateCreateWorld().world]] as const)(
+    "%s settles with nothing found when a late failure admitted no session",
     async (providerId, makeWorld) => {
       const world = makeWorld();
       const tracked: TrackedCleanup[] = [];
@@ -3572,6 +3568,269 @@ describe("Provider late-create cleanup tracking", () => {
       expect(world.removals()).toBe(0);
       // The raced create settles too, so nothing is left hanging.
       await kills[0];
+    },
+  );
+});
+
+describe("Provider late-create cleanup budget", () => {
+  const lateWorlds = [
+    ["boxd", () => boxdLateCreateWorld().world, "mach-1"],
+    ["luxor", () => luxorLateCreateWorld().world, "lux-1"],
+    ["modal", () => modalLateCreateWorld().world, "sp-1"],
+    ["vercel", () => vercelLateCreateWorld().world, "sandbox-1"],
+  ] as const;
+
+  /** Flushes microtasks without real timers while fake timers are active. */
+  async function microdrain(): Promise<void> {
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+  }
+
+  function beginTrackedRacedCreate(
+    world: LateCreateWorld,
+    providerId: ProviderId,
+  ) {
+    const controller = new AbortController();
+    const tracked: TrackedCleanup[] = [];
+    const kills: Array<Promise<void>> = [];
+    const pending = startRacedCreate(
+      providerId,
+      providerId,
+      world.adapter,
+      "run",
+      {
+        ...RUN_SPEC,
+        trackPendingCleanup: (report, meta) => {
+          tracked.push({ report, meta });
+        },
+      },
+      world.creds,
+      controller.signal,
+      (kill) => kills.push(kill),
+    );
+    return { controller, tracked, kills, pending };
+  }
+
+  it.each(lateWorlds)(
+    "%s bounds the no-tracker wait when the create never settles",
+    async (providerId, makeWorld) => {
+      const world = makeWorld();
+      const controller = new AbortController();
+      const kills: Array<Promise<void>> = [];
+      const pending = startRacedCreate(
+        providerId,
+        providerId,
+        world.adapter,
+        "run",
+        RUN_SPEC,
+        world.creds,
+        controller.signal,
+        (kill) => kills.push(kill),
+      );
+      await world.create.inFlight;
+      vi.useFakeTimers();
+      try {
+        controller.abort();
+        await rejectionOf(pending, `${providerId} never settles`);
+        expect(kills).toHaveLength(1);
+        const covered = settleFlag(kills[0]);
+        await microdrain();
+        expect(covered.done(), "settled before the budget").toBe(false);
+        vi.advanceTimersByTime(60_000);
+        await microdrain();
+        expect(
+          covered.done(),
+          `${providerId}: the cleanup did not settle within the budget`,
+        ).toBe(true);
+        await covered.waited;
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(lateWorlds)(
+    "%s settles the tracked report at the budget when the create never settles",
+    async (providerId, makeWorld) => {
+      const world = makeWorld();
+      const { controller, tracked, pending } = beginTrackedRacedCreate(
+        world,
+        providerId,
+      );
+      await world.create.inFlight;
+      vi.useFakeTimers();
+      try {
+        controller.abort();
+        await rejectionOf(pending, `${providerId} never settles`);
+        expect(tracked).toHaveLength(1);
+        const reportFlag = settleFlag(tracked[0].report);
+        await microdrain();
+        expect(reportFlag.done(), "settled before the budget").toBe(false);
+        vi.advanceTimersByTime(60_000);
+        await microdrain();
+        expect(
+          reportFlag.done(),
+          `${providerId}: the tracked report did not settle at the budget`,
+        ).toBe(true);
+        const report = await tracked[0].report;
+        expect(report).toMatchObject({
+          status: "incomplete",
+          reason: "budget",
+        });
+        expect(tracked).toHaveLength(1);
+        expect(tracked[0].meta?.followUp).toBeDefined();
+        const followUpFlag = settleFlag(tracked[0].meta!.followUp!);
+        await microdrain();
+        expect(
+          followUpFlag.done(),
+          "the follow-up settled although the create never landed",
+        ).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(lateWorlds)(
+    "%s still deletes a create that lands after the budget and settles the follow-up",
+    async (providerId, makeWorld) => {
+      const world = makeWorld();
+      const { controller, tracked, pending } = beginTrackedRacedCreate(
+        world,
+        providerId,
+      );
+      await world.create.inFlight;
+      vi.useFakeTimers();
+      try {
+        controller.abort();
+        await rejectionOf(pending, `${providerId} lands after the budget`);
+        vi.advanceTimersByTime(60_000);
+        await microdrain();
+        const budgeted = await tracked[0].report;
+        expect(budgeted).toMatchObject({
+          status: "incomplete",
+          reason: "budget",
+        });
+        world.create.land(world.resource());
+        await world.remove.inFlight;
+        world.remove.land(undefined);
+        await microdrain();
+        expect(
+          tracked.length,
+          `${providerId}: the late work was not registered again after the budget`,
+        ).toBeGreaterThanOrEqual(2);
+        const final = await tracked[1].report;
+        expect(final).toMatchObject({
+          status: "settled",
+          found: 1,
+          deleted: 1,
+        });
+        expect(await tracked[0].meta!.followUp).toBe("settled");
+        expect(world.removals()).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(lateWorlds)(
+    "%s reports an unconfirmed follow-up when a delete fails after the budget",
+    async (providerId, makeWorld, nativeId) => {
+      const world = makeWorld();
+      const { controller, tracked, pending } = beginTrackedRacedCreate(
+        world,
+        providerId,
+      );
+      await world.create.inFlight;
+      vi.useFakeTimers();
+      try {
+        controller.abort();
+        await rejectionOf(pending, `${providerId} failed late delete`);
+        vi.advanceTimersByTime(60_000);
+        await microdrain();
+        world.create.land(world.resource());
+        await world.remove.inFlight;
+        world.remove.fail(new Error("vendor delete failed"));
+        // Luxor retries a failed close with short delays; flush them.
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(
+          tracked.length,
+          `${providerId}: the failed late delete was not registered again`,
+        ).toBeGreaterThanOrEqual(2);
+        const final = await tracked[1].report;
+        expect(final).toMatchObject({
+          status: "incomplete",
+          reason: "failed",
+          found: 1,
+          deleted: 0,
+        });
+        expect(final.failures[0]).toMatchObject({
+          phase: "delete",
+          target: nativeId,
+        });
+        expect(await tracked[0].meta!.followUp).toBe("unconfirmed");
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([
+    ["boxd", () => boxdLateCreateWorld().world],
+    ["modal", () => modalLateCreateWorld().world],
+    ["vercel", () => vercelLateCreateWorld().world],
+  ] as const)(
+    "%s reports a create that fails unclearly after the abort as incomplete",
+    async (providerId, makeWorld) => {
+      const world = makeWorld();
+      const { controller, tracked, kills, pending } = beginTrackedRacedCreate(
+        world,
+        providerId,
+      );
+      await world.create.inFlight;
+      controller.abort();
+      await rejectionOf(pending, `${providerId} unclear failure`);
+      world.create.fail(new Error("vendor create failed"));
+      const report = await tracked[0].report;
+      expect(report).toMatchObject({
+        status: "incomplete",
+        reason: "failed",
+        found: 0,
+        deleted: 0,
+      });
+      expect(report.failures[0]?.phase).toBe("late");
+      expect(world.removals()).toBe(0);
+      // The raced create settles too, so nothing is left hanging.
+      await kills[0];
+    },
+  );
+
+  it.each(lateWorlds)(
+    "%s settles with nothing found when the late create was clearly refused",
+    async (providerId, makeWorld) => {
+      const world = makeWorld();
+      const { controller, tracked, pending } = beginTrackedRacedCreate(
+        world,
+        providerId,
+      );
+      await world.create.inFlight;
+      controller.abort();
+      await rejectionOf(pending, `${providerId} refused`);
+      world.create.fail(
+        new ProviderAdapterError(
+          providerId,
+          "setup",
+          "vendor refused the create",
+          401,
+        ),
+      );
+      const report = await tracked[0].report;
+      expect(report).toMatchObject({
+        status: "settled",
+        found: 0,
+        deleted: 0,
+      });
+      expect(world.removals()).toBe(0);
+      await tracked[0].meta?.followUp;
     },
   );
 });

@@ -32,10 +32,7 @@ import {
 } from "./adapter.js";
 import { assertSafeSandboxPath, shellQuote } from "./archive.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
-import {
-  observeLateCreateCleanup,
-  type LateCreate,
-} from "./failedCreateReconciliation.js";
+import { observeLateCreateCleanup } from "./failedCreateReconciliation.js";
 import { abortable } from "./restClient.js";
 import {
   buildDetachedPidKillCommand,
@@ -687,12 +684,10 @@ async function createVercelSandbox(
       // caller that tracks pending cleanups is told at once, and the create
       // promise stays pending through the stop for everyone else, so the
       // raced cleanup covers it.
-      const lateCreate: Promise<LateCreate<VercelSandboxLike>> = pending.then(
-        (late) => ({ kind: "owned", resource: late }),
-        (): LateCreate<VercelSandboxLike> => ({ kind: "failed" }),
-      );
       const cleanup = observeLateCreateCleanup({
-        lateCreate,
+        pendingCreate: pending,
+        refused: (lateError) =>
+          classifyVercelError(lateError).failureClass === "setup",
         remove: (late) => stopVercelSandbox(late),
         describe: (late) => late.name,
         track: opts.track,

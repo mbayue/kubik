@@ -39,10 +39,7 @@ import {
   parseFileBackedDetachedPollOutput,
 } from "./guestExec.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
-import {
-  observeLateCreateCleanup,
-  type LateCreate,
-} from "./failedCreateReconciliation.js";
+import { observeLateCreateCleanup } from "./failedCreateReconciliation.js";
 import {
   abortable,
   composeAbortSignal,
@@ -450,28 +447,23 @@ async function createLuxorSession(
       // promise stays pending through the close for everyone else, so the
       // raced cleanup covers it. The client closes once that settles either
       // way.
-      const lateCreate: Promise<LateCreate<LuxorSessionLike>> = pending.then(
-        (late) => ({ kind: "owned", resource: late }),
-        (lateError): LateCreate<LuxorSessionLike> => {
-          const admitted = admittedSessionOf(lateError);
-          return admitted
-            ? { kind: "owned", resource: admitted }
-            : { kind: "failed" };
-        },
-      );
       const cleanup = observeLateCreateCleanup({
-        lateCreate,
+        pendingCreate: pending,
+        lateResource: (lateError) => admittedSessionOf(lateError) ?? undefined,
+        // Luxor admits a session before it bills, and its errors carry the
+        // admitted one, so a rejection without an admission made nothing.
+        refused: (lateError) => admittedSessionOf(lateError) == null,
         remove: (late) => closeSessionWithRetries(late),
         describe: (late) => late.id,
         track: cleanupReport?.track,
         provider: "luxor",
         target: options.name,
         secrets: cleanupReport?.secrets,
+        onLateSettled: () => {
+          closeClientQuietly(client);
+        },
       });
-      const closed = cleanup.finally(() => {
-        closeClientQuietly(client);
-      });
-      if (!cleanupReport?.track) await closed;
+      if (!cleanupReport?.track) await cleanup;
     } else {
       // An admitted-but-not-ready sandbox bills until closed; close it
       // before reporting the failure.

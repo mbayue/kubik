@@ -29,10 +29,7 @@ import {
 } from "./adapter.js";
 import { assertSafeSandboxPath, shellQuote } from "./archive.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
-import {
-  observeLateCreateCleanup,
-  type LateCreate,
-} from "./failedCreateReconciliation.js";
+import { observeLateCreateCleanup } from "./failedCreateReconciliation.js";
 import { abortable, racePreviewAbort } from "./restClient.js";
 import {
   buildDetachedPidKillCommand,
@@ -479,12 +476,10 @@ async function createModalSandbox(
       // promise stays pending through the termination for everyone else, so
       // the raced cleanup covers it. The client closes once that settles
       // either way.
-      const lateCreate: Promise<LateCreate<ModalSandboxLike>> = pending.then(
-        (late) => ({ kind: "owned", resource: late }),
-        (): LateCreate<ModalSandboxLike> => ({ kind: "failed" }),
-      );
       const cleanup = observeLateCreateCleanup({
-        lateCreate,
+        pendingCreate: pending,
+        refused: (lateError) =>
+          classifyModalError(lateError).failureClass === "setup",
         remove: async (late) => {
           await terminateModalSandbox(late);
           detachQuietly(late);
@@ -493,11 +488,11 @@ async function createModalSandbox(
         track: opts.track,
         provider: "modal",
         secrets: opts.secrets,
+        onLateSettled: () => {
+          closeClientQuietly(client);
+        },
       });
-      const closed = cleanup.finally(() => {
-        closeClientQuietly(client);
-      });
-      if (!opts.track) await closed;
+      if (!opts.track) await cleanup;
     } else {
       closeClientQuietly(client);
     }
