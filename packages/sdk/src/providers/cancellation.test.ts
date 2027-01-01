@@ -3539,16 +3539,21 @@ describe("Provider late-create cleanup tracking", () => {
     },
   );
 
-  it.each([["luxor", () => luxorLateCreateWorld().world]] as const)(
-    "%s settles with nothing found when a late failure admitted no session",
-    async (providerId, makeWorld) => {
-      const world = makeWorld();
+  it.each([
+    ["InvalidArgumentError", "invalid argument"],
+    ["CapacityUnavailableError", "no capacity available"],
+    ["QuotaExceededError", "quota exceeded"],
+    ["SessionTerminatedError", "session terminated"],
+  ] as const)(
+    "luxor settles with nothing found for a clear refusal (%s)",
+    async (errorName, message) => {
+      const world = luxorLateCreateWorld().world;
       const tracked: TrackedCleanup[] = [];
       const controller = new AbortController();
       const kills: Array<Promise<void>> = [];
       const pending = startRacedCreate(
-        providerId,
-        providerId,
+        "luxor",
+        "luxor",
         world.adapter,
         "run",
         {
@@ -3563,9 +3568,9 @@ describe("Provider late-create cleanup tracking", () => {
       );
       await world.create.inFlight;
       controller.abort();
-      await rejectionOf(pending, `${providerId} late failure`);
+      await rejectionOf(pending, "luxor refusal");
       expect(tracked).toHaveLength(1);
-      world.create.fail(new Error("vendor create failed"));
+      world.create.fail(Object.assign(new Error(message), { name: errorName }));
       const report = await tracked[0].report;
       expect(report).toMatchObject({
         status: "settled",
@@ -3577,6 +3582,47 @@ describe("Provider late-create cleanup tracking", () => {
       await kills[0];
     },
   );
+
+  it("luxor reports a late network error as incomplete", async () => {
+    const world = luxorLateCreateWorld().world;
+    const tracked: TrackedCleanup[] = [];
+    const controller = new AbortController();
+    const kills: Array<Promise<void>> = [];
+    const pending = startRacedCreate(
+      "luxor",
+      "luxor",
+      world.adapter,
+      "run",
+      {
+        ...RUN_SPEC,
+        trackPendingCleanup: (report, meta) => {
+          tracked.push({ report, meta });
+        },
+      },
+      world.creds,
+      controller.signal,
+      (kill) => kills.push(kill),
+    );
+    await world.create.inFlight;
+    controller.abort();
+    await rejectionOf(pending, "luxor network error");
+    expect(tracked).toHaveLength(1);
+    world.create.fail(
+      Object.assign(new Error("connect unavailable"), {
+        name: "UnavailableError",
+      }),
+    );
+    const report = await tracked[0].report;
+    expect(report).toMatchObject({
+      status: "incomplete",
+      reason: "failed",
+      found: 0,
+      deleted: 0,
+    });
+    expect(report.failures[0]?.phase).toBe("late");
+    expect(world.removals()).toBe(0);
+    await kills[0];
+  });
 });
 
 describe("Provider late-create cleanup budget", () => {
@@ -3783,6 +3829,7 @@ describe("Provider late-create cleanup budget", () => {
 
   it.each([
     ["boxd", () => boxdLateCreateWorld().world],
+    ["luxor", () => luxorLateCreateWorld().world],
     ["modal", () => modalLateCreateWorld().world],
     ["vercel", () => vercelLateCreateWorld().world],
   ] as const)(

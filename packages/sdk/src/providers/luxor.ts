@@ -350,6 +350,26 @@ function admittedSessionOf(err: unknown): LuxorSessionLike | null {
     : null;
 }
 
+/**
+ * True when a late create rejection proves nothing was made: Luxor's setup
+ * refusals, the capacity and quota refusals it answers before admitting a
+ * session, and a session that has already terminated. Only WaitReadyFailedError
+ * and TemplateRuntimeFailedError carry the session a create may have made;
+ * any other rejection, such as a network error or a timeout on the create
+ * RPC, proves nothing either way and is reported as incomplete.
+ */
+function isClearLuxorCreateRefusal(error: unknown): boolean {
+  const name = luxorErrorName(error);
+  if (
+    name === "CapacityUnavailableError" ||
+    name === "QuotaExceededError" ||
+    name === "SessionTerminatedError"
+  ) {
+    return true;
+  }
+  return classifyLuxorError(error).failureClass === "setup";
+}
+
 function closeClientQuietly(client: LuxorClientLike): void {
   try {
     client.close();
@@ -450,9 +470,7 @@ async function createLuxorSession(
       const cleanup = observeLateCreateCleanup({
         pendingCreate: pending,
         lateResource: (lateError) => admittedSessionOf(lateError) ?? undefined,
-        // Luxor admits a session before it bills, and its errors carry the
-        // admitted one, so a rejection without an admission made nothing.
-        refused: (lateError) => admittedSessionOf(lateError) == null,
+        refused: isClearLuxorCreateRefusal,
         remove: (late) => closeSessionWithRetries(late),
         describe: (late) => late.id,
         track: cleanupReport?.track,
