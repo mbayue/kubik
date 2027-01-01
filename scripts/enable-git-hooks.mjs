@@ -1,8 +1,11 @@
 // Root "prepare" script: points core.hooksPath at the committed .githooks so
-// the pre-push secrets scan runs. Exits 0 without touching anything outside a
-// git repository, when the repository root is not this checkout, or when
-// core.hooksPath is already set, so installs, npm pack and CI are never broken.
+// the pre-push secrets scan runs. It never breaks an install: it exits 0
+// without touching anything outside a git repository, when this checkout sits
+// inside another repository, when core.hooksPath is already set, when the
+// repository's own hooks are in use (setting hooksPath would silence them),
+// or whenever git fails, and every one of those is reported.
 import { execFileSync } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -16,8 +19,15 @@ const run = (args) =>
   execFileSync("git", args, {
     cwd: repoRoot,
     encoding: "utf8",
-    stdio: ["ignore", "pipe", "ignore"],
+    stdio: ["ignore", "pipe", "pipe"],
   }).trim();
+
+const reportGitFailure = (what, error) => {
+  const detail = error.stderr ? String(error.stderr).trim() : error.message;
+  console.error(
+    `enable-git-hooks: could not ${what} (${detail}); the pre-push secrets scan was not enabled.`,
+  );
+};
 
 const samePath = (a, b) => {
   const left = path.resolve(a);
@@ -27,11 +37,26 @@ const samePath = (a, b) => {
     : left === right;
 };
 
+// Repo-ness without running git, so a repository git cannot inspect is
+// reported as a git failure instead of "not a git repository".
+const hasGitDirectory = (start) => {
+  for (let dir = start; ;) {
+    if (fs.existsSync(path.join(dir, ".git"))) return true;
+    const parent = path.dirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
+  }
+};
+
 let topLevel;
 try {
   topLevel = run(["rev-parse", "--show-toplevel"]);
-} catch {
-  console.log("enable-git-hooks: not a git repository; skipping hook setup.");
+} catch (error) {
+  if (hasGitDirectory(repoRoot)) {
+    reportGitFailure("read the repository root", error);
+  } else {
+    console.log("enable-git-hooks: not a git repository; skipping hook setup.");
+  }
   process.exit(0);
 }
 if (!samePath(topLevel, repoRoot)) {
@@ -44,12 +69,43 @@ if (!samePath(topLevel, repoRoot)) {
 let current;
 try {
   current = run(["config", "--get", "core.hooksPath"]);
-} catch {
+} catch (error) {
+  // Only git's own "key not set" (status 1) means unset; anything else is a
+  // failure that must be reported, never guessed past.
+  if (error.status !== 1) {
+    reportGitFailure("read core.hooksPath", error);
+    process.exit(0);
+  }
   current = "";
 }
 if (current) {
   console.log(
     `enable-git-hooks: core.hooksPath is already set to "${current}"; leaving it unchanged.`,
+  );
+  process.exit(0);
+}
+
+// Setting core.hooksPath silences the repository's own hooks, so leave it
+// alone when any are active, including a linked worktree's shared hooks.
+let defaultHooksDir;
+try {
+  defaultHooksDir = path.resolve(
+    repoRoot,
+    run(["rev-parse", "--git-common-dir"]),
+    "hooks",
+  );
+} catch (error) {
+  reportGitFailure("locate the repository's hooks", error);
+  process.exit(0);
+}
+const activeHooks = fs.existsSync(defaultHooksDir)
+  ? fs.readdirSync(defaultHooksDir).filter((name) => !name.endsWith(".sample"))
+  : [];
+if (activeHooks.length > 0) {
+  console.log(
+    `enable-git-hooks: the repository's own hooks are in use (${activeHooks.join(", ")}); ` +
+      `leaving core.hooksPath alone so they keep running. ` +
+      `Enable the pre-push scan by hand with: git config core.hooksPath ${HOOKS_PATH}`,
   );
   process.exit(0);
 }
