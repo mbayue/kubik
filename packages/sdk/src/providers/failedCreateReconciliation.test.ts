@@ -1171,6 +1171,168 @@ describe("createPendingCleanupTracker", () => {
       warn.mockRestore();
     }
   });
+
+  it("logs the final report after the at-once budget notice when no waiter held it", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubEnv("NODE_DEBUG", "");
+    try {
+      const secret = "synthetic-final-report-marker";
+      const tracker = createPendingCleanupTracker();
+      const report = deferred<ReconcileReport>();
+      const followUp = deferred<"settled" | "unconfirmed">();
+      const finalReport = deferred<ReconcileReport>();
+      tracker.track(report.promise, [secret], {
+        provider: "archil",
+        target: "kubik-no-waiter-final",
+        followUp: followUp.promise,
+        finalReport: finalReport.promise,
+      });
+      report.resolve({
+        status: "incomplete",
+        reason: "budget",
+        found: 0,
+        deleted: 0,
+        foreign: 0,
+        lookupAttempts: 0,
+        failures: [{ phase: "late", error: new Error("budget") }],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0][0])).toContain('"reason":"budget"');
+
+      finalReport.resolve({
+        status: "incomplete",
+        reason: "failed",
+        found: 1,
+        deleted: 0,
+        foreign: 0,
+        lookupAttempts: 1,
+        failures: [
+          {
+            phase: "delete",
+            target: "sb_kubik-final",
+            error: new Error(`delete failed ${secret}`),
+          },
+        ],
+      });
+      followUp.resolve("unconfirmed");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warn).toHaveBeenCalledTimes(2);
+      const logged = String(warn.mock.calls[1][0]);
+      expect(logged).toContain('"reason":"failed"');
+      expect(logged).toContain("sb_kubik-final");
+      expect(logged, "the delete error leaked the secret").not.toContain(
+        secret,
+      );
+
+      const drained = await tracker.drain({ timeoutMs: 0 });
+      expect(drained.unconfirmed).toBe(1);
+      expect(drained.pendingCleanups).toEqual([
+        {
+          provider: "archil",
+          target: "sb_kubik-final (kubik-no-waiter-final)",
+          status: "incomplete",
+        },
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+      warn.mockRestore();
+    }
+  });
+
+  it("keeps the held line to one when a waiter outlives an unconfirmed follow-up", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubEnv("NODE_DEBUG", "");
+    try {
+      const secret = "synthetic-held-final-marker";
+      const tracker = createPendingCleanupTracker();
+      const report = deferred<ReconcileReport>();
+      const followUp = deferred<"settled" | "unconfirmed">();
+      const finalReport = deferred<ReconcileReport>();
+      tracker.track(report.promise, [secret], {
+        provider: "archil",
+        target: "kubik-held-final",
+        followUp: followUp.promise,
+        finalReport: finalReport.promise,
+      });
+      const wait = tracker.drain({ timeoutMs: 120_000 });
+      report.resolve({
+        status: "incomplete",
+        reason: "budget",
+        found: 0,
+        deleted: 0,
+        foreign: 0,
+        lookupAttempts: 0,
+        failures: [{ phase: "late", error: new Error("budget") }],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warn).not.toHaveBeenCalled();
+
+      finalReport.resolve({
+        status: "incomplete",
+        reason: "failed",
+        found: 1,
+        deleted: 0,
+        foreign: 0,
+        lookupAttempts: 1,
+        failures: [
+          {
+            phase: "delete",
+            target: "sb_kubik-held",
+            error: new Error(`delete failed ${secret}`),
+          },
+        ],
+      });
+      followUp.resolve("unconfirmed");
+      const drained = await wait;
+      expect(drained.unconfirmed).toBe(1);
+      expect(warn).toHaveBeenCalledTimes(1);
+      const logged = String(warn.mock.calls[0][0]);
+      expect(logged).toContain('"reason":"failed"');
+      expect(logged).toContain("sb_kubik-held");
+      expect(logged, "the delete error leaked the secret").not.toContain(
+        secret,
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      warn.mockRestore();
+    }
+  });
+
+  it("does not repeat the notice when an unconfirmed follow-up has no final report", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubEnv("NODE_DEBUG", "");
+    try {
+      const tracker = createPendingCleanupTracker();
+      const report = deferred<ReconcileReport>();
+      const followUp = deferred<"settled" | "unconfirmed">();
+      tracker.track(report.promise, undefined, {
+        provider: "archil",
+        target: "kubik-no-final",
+        followUp: followUp.promise,
+      });
+      report.resolve({
+        status: "incomplete",
+        reason: "budget",
+        found: 0,
+        deleted: 0,
+        foreign: 0,
+        lookupAttempts: 0,
+        failures: [{ phase: "late", error: new Error("budget") }],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warn).toHaveBeenCalledTimes(1);
+
+      followUp.resolve("unconfirmed");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warn).toHaveBeenCalledTimes(1);
+      const drained = await tracker.drain({ timeoutMs: 0 });
+      expect(drained.unconfirmed).toBe(1);
+    } finally {
+      vi.unstubAllEnvs();
+      warn.mockRestore();
+    }
+  });
 });
 
 describe("observeLateCreateCleanup", () => {

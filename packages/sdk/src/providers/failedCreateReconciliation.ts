@@ -720,9 +720,10 @@ export function createPendingCleanupTracker(opts?: {
       let flushHeld: (() => void) | undefined;
       try {
         const redacted = await settledReport;
-        // The final report replaces the budget notice in the log once the
-        // follow-up proved the delete failed, so the recorded report and the
-        // logged line always agree.
+        // The final report joins the log once the follow-up proved the
+        // delete failed: a notice already logged while no waiter held it
+        // keeps its line and the final report adds its own, while a line
+        // still held by a waiter is logged once, carrying the final report.
         let toLog = redacted;
         const hasFollowUp = meta?.followUp !== undefined;
         let reportLogged = false;
@@ -783,10 +784,19 @@ export function createPendingCleanupTracker(opts?: {
                   await meta.finalReport,
                   extraSecrets,
                 );
-                toLog = recorded;
               } catch {
                 // The bounded report already says the delete never settled.
               }
+            }
+            if (reportLogged) {
+              // The budget notice already went out while no waiter held it,
+              // so the final report gets its own line when it differs from
+              // the one logged; the same report never logs twice.
+              if (JSON.stringify(recorded) !== JSON.stringify(toLog)) {
+                logCleanupReport(recorded);
+              }
+            } else {
+              toLog = recorded;
             }
             flushReportLog();
             if (recorded === redacted) {
