@@ -57,7 +57,7 @@ const MAX_FILE_TIMEOUT_MS = 600_000;
  * docs/research/provider-request-timings.md), about 195 and 190 KiB/s,
  * one sample each where the standards ask for six. boat.dev's other
  * signed transfers there (a 2 MiB read, 25 MiB writes and reads, a
- * 66 MiB archive) all ran faster per byte, and Daytona's slower about
+ * 63 MiB archive) all ran faster per byte, and Daytona's slower about
  * 45 KiB/s 1 MiB read (2026-12-31) is covered by the timing doc's own
  * 600 s download deadline. The 25 MiB session cap gets 230 s at this
  * rate, against about 131 s at boat.dev's upload rate.
