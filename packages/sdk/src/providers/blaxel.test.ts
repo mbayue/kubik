@@ -2751,6 +2751,54 @@ describe("Blaxel files", () => {
     });
   });
 
+  it("gives a 25 MiB-capped read a deadline with margin over the slowest measured transfer", async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = fakeBlaxel();
+      const handle = await createBlaxelAdapter(fake.fetcher, ENV)
+        .createSessionSandbox!(SESSION_SPEC, CREDS);
+      only(fake.sandboxes.get(handle.nativeId), "sandbox").files.set(
+        "/tmp/slow.dat",
+        encoder.encode("slow"),
+      );
+      // The body delivers one chunk every 25 s and closes at 100 s, past
+      // the 67.5 s the old constants gave a read capped at the 25 MiB
+      // session limit. The measured 6 MiB read (9,691 ms, one sample on
+      // 2026-12-31, docs/research/provider-request-timings.md) puts 25 MiB
+      // at about 40 s, and the deadline must clear that rate with room.
+      const slow = answering(
+        fake,
+        (call) => call.method === "GET" && call.url.includes("/filesystem/"),
+        () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start: (controller) => {
+                const send = (chunk: number) => {
+                  if (chunk === 4) {
+                    controller.close();
+                    return;
+                  }
+                  controller.enqueue(encoder.encode("slow"));
+                  setTimeout(() => send(chunk + 1), 25_000);
+                };
+                send(0);
+              },
+            }),
+            { status: 200 },
+          ),
+      );
+      const other = await createBlaxelAdapter(slow, ENV).connectSessionSandbox!(
+        handle.nativeId,
+        CREDS,
+      );
+      const read = other.readFile("/tmp/slow.dat", 25 * 1024 * 1024);
+      await vi.advanceTimersByTimeAsync(100_000);
+      await expect(read).resolves.toEqual(encoder.encode("slowslowslowslow"));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("scrubs a download that fails mid-read", async () => {
     const fake = fakeBlaxel();
     const handle = await createBlaxelAdapter(fake.fetcher, ENV)

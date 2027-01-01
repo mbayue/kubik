@@ -1157,7 +1157,7 @@ describe("Smol Machines Session adapter", () => {
       const download = expect(
         handle.readFile("stalled", 10),
       ).rejects.toMatchObject({ status: 408 });
-      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(60_000);
       expect(cancel).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       await download;
@@ -1235,17 +1235,40 @@ describe("Smol Machines Session adapter", () => {
         fetch.mock.calls
           .filter(([input]) => requestUrl(input).includes("/files/"))
           .at(-1)![1]!.signal!;
-      // 30 s + 64 * 1.5 s.
-      delayMs = 200_000;
+      // 60 s + 64 * 3 s.
+      delayMs = 300_000;
       const late = expect(
         handle.downloadArchive("/work", 64 * MIB),
       ).rejects.toMatchObject({ status: 408 });
-      await vi.advanceTimersByTimeAsync(125_999);
+      await vi.advanceTimersByTimeAsync(251_999);
       expect(signal().aborted).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(signal().aborted).toBe(true);
       await vi.advanceTimersByTimeAsync(delayMs);
       await late;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives a 25 MiB read a deadline with margin over the slowest measured transfer", async () => {
+    vi.useFakeTimers();
+    try {
+      // The body arrives at 100 s, past the 67.5 s the old constants gave
+      // the 25 MiB session cap. The measured 25 MiB download took 30,019 ms
+      // (one sample on 2026-12-28, docs/research/smolmachines-sandbox.md),
+      // and the deadline must clear that rate with room.
+      const { open } = sessionFixture({
+        shell: () => finished(`${25 * MIB}\n`),
+        file: () =>
+          new Promise((resolve) => {
+            setTimeout(() => resolve(new Response("payload")), 100_000);
+          }),
+      });
+      const handle = await open();
+      const read = handle.readFile("slow", 25 * MIB);
+      await vi.advanceTimersByTimeAsync(100_000);
+      await expect(read).resolves.toHaveLength(7);
     } finally {
       vi.useRealTimers();
     }
