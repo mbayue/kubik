@@ -591,6 +591,34 @@ describe("pre-push range scan", () => {
     }
   });
 
+  it("keeps scanning with many of the remote's tracking refs", () => {
+    const temp = makeRepo();
+    try {
+      addCommit(temp, "base.ts", "const base = 1;\n", "base");
+      const base = shaOf(temp, "HEAD");
+      // Hundreds of long tracking refs once overflowed the command line.
+      const refCount = 600;
+      const creates = Array.from({ length: refCount }, (_, index) => {
+        const name = `refs/remotes/origin/renovate-long-branch-name-for-the-command-line-${index}`;
+        return `create ${name} ${base}\n`;
+      });
+      git(temp, ["update-ref", "--stdin"], creates.join(""));
+      addCommit(temp, "clean.ts", "const clean = 2;\n", "clean");
+      const head = shaOf(temp, "HEAD");
+      const input = pushLine(head, ZERO_SHA);
+      silence();
+      expect(runPrePushScan(temp, input, "origin")).toBe(0);
+      addCommit(temp, "leaked.ts", `const key = "${daytonaKey()}";\n`, "leak");
+      const leaked = shaOf(temp, "HEAD");
+      expect(runPrePushScan(temp, pushLine(leaked, ZERO_SHA), "origin")).toBe(
+        1,
+      );
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+      vi.restoreAllMocks();
+    }
+  });
+
   it("skips a deleted remote ref, which pushes no content", () => {
     const temp = makeRepo();
     try {

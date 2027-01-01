@@ -802,9 +802,15 @@ export function collectPushRangeScanFiles(
 
   const parentsOf = new Map<string, string[]>();
   for (const rangeArgs of ranges) {
-    for (const line of gitText(["rev-list", "--parents", ...rangeArgs]).split(
-      "\n",
-    )) {
+    // Revisions go through stdin: hundreds of tracking refs on the command
+    // line exceed what Windows can spawn.
+    const listed = execFileSync("git", ["rev-list", "--parents", "--stdin"], {
+      cwd,
+      encoding: "utf8",
+      maxBuffer: GIT_MAX_BUFFER,
+      input: rangeArgs.map((revision) => `${revision}\n`).join(""),
+    });
+    for (const line of listed.split("\n")) {
       if (!line) continue;
       const [sha, ...parents] = line.split(" ");
       parentsOf.set(sha, parents);
