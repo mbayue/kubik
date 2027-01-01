@@ -427,15 +427,16 @@ describe("Modal create failures", () => {
     expect(sandbox.terminate).toHaveBeenCalledTimes(1);
   });
 
-  it("terminates a Sandbox whose boot was cancelled", async () => {
-    const { adapter, sandbox, client } = setup();
+  it("sends nothing and closes the client when the boot was already cancelled", async () => {
+    const { adapter, sandbox, client, creates } = setup();
     await expect(
       adapter.createSessionSandbox!(
         { ...spec, signal: AbortSignal.abort() },
         BYOK,
       ),
     ).rejects.toMatchObject({ status: 499, failureClass: "infra" });
-    expect(sandbox.terminate).toHaveBeenCalled();
+    expect(creates).toHaveLength(0);
+    expect(sandbox.terminate).not.toHaveBeenCalled();
     expect(client.close).toHaveBeenCalled();
   });
 });

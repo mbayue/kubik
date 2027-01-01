@@ -639,6 +639,17 @@ async function createVercelSandbox(
     secrets?: readonly string[];
   },
 ): Promise<VercelSandboxLike> {
+  // Checked before the request is sent: the SDK call carries no signal, so
+  // an already-aborted caller must not start a create nobody waits for.
+  if (opts.signal?.aborted) {
+    throw new ProviderAdapterError(
+      "vercel",
+      "infra",
+      "Sandbox boot cancelled on Vercel Sandbox",
+      499,
+    );
+  }
+
   const pending = client.createSandbox(params);
 
   let timer: ReturnType<typeof setTimeout> | undefined;

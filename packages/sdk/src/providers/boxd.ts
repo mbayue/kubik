@@ -1031,7 +1031,11 @@ export function createBoxdAdapter(
       const client = await clientFactory(resolved);
       const deleteAfter = Math.max(60, Math.ceil(spec.timeoutSeconds) + 60);
       const size = spec.size ?? BOXD_DESCRIPTOR.defaultSize;
-      if (spec.signal?.aborted) throw boxdBootCancelled("run");
+      if (spec.signal?.aborted) {
+        // The client is already built: an already-aborted caller must not leak it.
+        await client.close?.().catch(() => {});
+        throw boxdBootCancelled("run");
+      }
       let machine: { id: string; name?: string };
       const machineName = buildMachineName(spec.runId, spec.attemptNumber);
       // The client call carries no signal, so the caller's abort races it;
@@ -1172,7 +1176,11 @@ export function createBoxdAdapter(
       const client = await clientFactory(resolved);
       const deleteAfter = Math.max(60, Math.ceil(spec.ttlSeconds) + 120);
       const size = spec.size ?? BOXD_DESCRIPTOR.defaultSize;
-      if (spec.signal?.aborted) throw boxdBootCancelled("session");
+      if (spec.signal?.aborted) {
+        // The client is already built: an already-aborted caller must not leak it.
+        await client.close?.().catch(() => {});
+        throw boxdBootCancelled("session");
+      }
       let machine: { id: string; name?: string };
       const machineName = buildMachineName(spec.sessionId, spec.attemptNumber);
       // The client call carries no signal, so the caller's abort races it;

@@ -4335,3 +4335,87 @@ describe("Archil late-create cleanup tracking", () => {
     await tracked[0].meta?.followUp;
   });
 });
+
+describe("Already-aborted create signals", () => {
+  /** Resolves true once the gated call was invoked; settled within a tick. */
+  async function createWasSent(gate: Gate<unknown>): Promise<boolean> {
+    let sent = false;
+    void gate.inFlight.then(() => {
+      sent = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    return sent;
+  }
+
+  it.each([
+    ["luxor", () => luxorLateCreateWorld().world],
+    ["boxd", () => boxdLateCreateWorld().world],
+  ] as const)(
+    "%s closes the client and sends nothing when the caller is already aborted",
+    async (providerId, makeWorld) => {
+      const world = makeWorld();
+      const controller = new AbortController();
+      controller.abort();
+      const outcome = world.adapter
+        .create({ ...RUN_SPEC, signal: controller.signal }, world.creds)
+        .catch((error: unknown) => error);
+      expect(
+        await createWasSent(world.create),
+        `${providerId}: the create request was sent`,
+      ).toBe(false);
+      const error = (await outcome) as ProviderAdapterError;
+      expect(error.status).toBe(499);
+      expect(world.closes()).toBe(1);
+      expect(world.removals()).toBe(0);
+    },
+  );
+
+  it.each([
+    ["boxd session", () => boxdLateCreateWorld().world],
+    ["luxor session", () => luxorLateCreateWorld().world],
+  ] as const)(
+    "%s closes the client and sends nothing on an already-aborted session create",
+    async (label, makeWorld) => {
+      const world = makeWorld();
+      const controller = new AbortController();
+      controller.abort();
+      const outcome = world.adapter.createSessionSandbox!(
+        { ...SESSION_SPEC, signal: controller.signal },
+        world.creds,
+      ).catch((error: unknown) => error);
+      expect(
+        await createWasSent(world.create),
+        `${label}: the create request was sent`,
+      ).toBe(false);
+      const error = (await outcome) as ProviderAdapterError;
+      expect(error.status).toBe(499);
+      expect(world.closes()).toBe(1);
+      expect(world.removals()).toBe(0);
+    },
+  );
+
+  it.each([
+    ["vercel", () => vercelLateCreateWorld().world],
+    ["modal", () => modalLateCreateWorld().world],
+  ] as const)(
+    "%s sends nothing when the caller is already aborted",
+    async (providerId, makeWorld) => {
+      const world = makeWorld();
+      const controller = new AbortController();
+      controller.abort();
+      const outcome = world.adapter
+        .create({ ...RUN_SPEC, signal: controller.signal }, world.creds)
+        .catch((error: unknown) => error);
+      expect(
+        await createWasSent(world.create),
+        `${providerId}: the create request was sent`,
+      ).toBe(false);
+      const error = (await outcome) as ProviderAdapterError;
+      expect(error.status).toBe(499);
+      expect(world.removals()).toBe(0);
+      if (providerId === "modal") {
+        expect(world.closes()).toBe(1);
+      }
+    },
+  );
+});

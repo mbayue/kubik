@@ -713,15 +713,16 @@ describe("Vercel create failures", () => {
     await vi.waitFor(() => expect(sandbox.stop).toHaveBeenCalledTimes(1));
   });
 
-  it("stops a sandbox whose boot was cancelled", async () => {
-    const { adapter, sandbox } = setup();
+  it("sends nothing when the boot was already cancelled", async () => {
+    const { adapter, sandbox, creates } = setup();
     await expect(
       adapter.createSessionSandbox!(
         { ...SESSION_SPEC, signal: AbortSignal.abort() },
         BYOK,
       ),
     ).rejects.toMatchObject({ status: 499, failureClass: "infra" });
-    expect(sandbox.stop).toHaveBeenCalledTimes(1);
+    expect(creates).toHaveLength(0);
+    expect(sandbox.stop).not.toHaveBeenCalled();
   });
 });
 

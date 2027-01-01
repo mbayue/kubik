@@ -421,6 +421,19 @@ async function createModalSandbox(
     secrets?: readonly string[];
   },
 ): Promise<ModalSandboxLike> {
+  // Checked before the request is sent: the SDK call carries no signal, so
+  // an already-aborted caller must not start a create nobody waits for, and
+  // the client it already built must not leak.
+  if (opts.signal?.aborted) {
+    closeClientQuietly(client);
+    throw new ProviderAdapterError(
+      "modal",
+      "infra",
+      "Sandbox boot cancelled on Modal",
+      499,
+    );
+  }
+
   const pending = (async () => {
     const app = await client.apps.fromName(MODAL_APP_NAME, {
       createIfMissing: true,
