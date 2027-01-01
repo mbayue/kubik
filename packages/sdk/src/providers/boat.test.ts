@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { makeFetchMock, jsonRes } from "../testHelpers.js";
 import { redactSensitiveText } from "../redaction.js";
 import { createTarGz } from "./archive.js";
@@ -67,12 +67,22 @@ describe("boat.dev adapter", () => {
     const started = new Promise<void>((resolve) => {
       requestStarted = resolve;
     });
+    let posts = 0;
     const mock = makeFetchMock((req) => {
       if (req.method === "POST") {
-        requestStarted();
-        return new Promise<Response>((resolve) => {
-          resolveCreate = resolve;
-        });
+        posts += 1;
+        if (posts === 1) {
+          requestStarted();
+          return new Promise<Response>((resolve) => {
+            resolveCreate = resolve;
+          });
+        }
+        // The recovery replay: the idempotency key returns the sandbox the
+        // first POST lands, so it is deleted by its own id.
+        return jsonRes(
+          { ttlSeconds: 120, sandbox: { id, state: "provisioning" } },
+          202,
+        );
       }
       return jsonRes({ ok: true }, 202);
     });
@@ -83,15 +93,20 @@ describe("boat.dev adapter", () => {
     const cancelled = expect(pending).rejects.toMatchObject({ status: 499 });
     await started;
     controller.abort();
-    expect(mock.requests).toHaveLength(1);
-    resolveCreate(
-      jsonRes({ ttlSeconds: 120, sandbox: { id, state: "provisioning" } }, 202),
-    );
+    // The rejection no longer waits for the in-flight POST: the recovery
+    // replays the create under the same idempotency key and deletes the
+    // sandbox that reply names.
     await cancelled;
-    expect(mock.requests[1]).toMatchObject({
+    expect(mock.requests[1]).toMatchObject({ method: "POST" });
+    expect(mock.requests[2]).toMatchObject({
       method: "DELETE",
       headers: { "x-ascii-confirm-delete": id },
     });
+    // The original POST settles late; nothing is left to clean up after it.
+    resolveCreate(
+      jsonRes({ ttlSeconds: 120, sandbox: { id, state: "provisioning" } }, 202),
+    );
+    expect(mock.requests).toHaveLength(3);
   });
 
   it("keeps native detached offsets byte-exact and drains output before reporting exit", async () => {
@@ -294,11 +309,15 @@ describe("boat.dev adapter", () => {
     controller.abort();
     resolveStart(jsonRes({ processId: 123, pid: 123 }));
     await cancelled;
-    expect(
-      mock.requests.find(
-        (req) => req.method === "DELETE" && req.url.includes("/commands/123"),
-      ),
-    ).toMatchObject({ method: "DELETE" });
+    // The kill is detached: it runs once the start reply names the command,
+    // after the exec already rejected.
+    await vi.waitFor(() => {
+      expect(
+        mock.requests.find(
+          (req) => req.method === "DELETE" && req.url.includes("/commands/123"),
+        ),
+      ).toMatchObject({ method: "DELETE" });
+    });
   });
 
   it("keeps polling while the provider reports more output pages", async () => {

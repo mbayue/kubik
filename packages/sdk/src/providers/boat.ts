@@ -378,7 +378,9 @@ function makeClient(fetchImpl: BoatFetch, key: string) {
     try {
       // The routing deadline may return before this POST settles. Keep this
       // promise pending through cleanup so the routing action can track it.
-      const created = await post();
+      // A caller abort stops waiting for the POST the same way: the create
+      // itself keeps running, and the recovery below deletes what it lands.
+      const created = await abortable(post(), signal, aborted);
       accepted = true;
       let sandbox = record(created.sandbox);
       const rawId = sandbox.id;
@@ -427,9 +429,14 @@ function makeClient(fetchImpl: BoatFetch, key: string) {
         error instanceof BoatRequestError &&
         error.boatCode !== undefined &&
         refusalCodes.has(error.boatCode);
+      // A caller abort leaves the POST in flight, so a sandbox may still
+      // land: the recovery replay and lookup below must run for it.
+      const callerAborted =
+        error instanceof ProviderAdapterError && error.status === 499;
       const mayExist =
         !refused &&
         (accepted ||
+          callerAborted ||
           !(error instanceof ProviderAdapterError) ||
           (error.status ?? 500) >= 500);
       // Cleanup failures must not replace the original error; the sandbox
@@ -808,7 +815,10 @@ function sessionHandle(
     } catch (error) {
       if (ref) await killDetached(ref).catch(() => {});
       else
-        await pending
+        // The start never resolved, so its ref is unknown until it does: the
+        // kill is detached instead of blocking the rejection, the way a
+        // caller abort must reject promptly while late cleanup runs.
+        void pending
           .then((started) => killDetached(started.remoteCommandRef))
           .catch(() => {});
       if (composed.timedOut() && !opts.signal?.aborted)
