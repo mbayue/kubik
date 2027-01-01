@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  canReturnFocus,
   getRovingIndex,
+  resolveByokOpener,
   submitFormOnModEnter,
+  type FocusReturnCandidate,
   type ModEnterKeyEvent,
 } from "./keyboard";
 
@@ -100,5 +103,66 @@ describe("getRovingIndex", () => {
     expect(getRovingIndex("Enter", 1, 3)).toBeNull();
     expect(getRovingIndex(" ", 1, 3)).toBeNull();
     expect(getRovingIndex("ArrowRight", 0, 0)).toBeNull();
+  });
+});
+
+describe("canReturnFocus", () => {
+  function candidate(
+    overrides: Partial<FocusReturnCandidate> = {},
+  ): FocusReturnCandidate {
+    return {
+      connected: true,
+      visible: true,
+      tabIndex: 0,
+      disabled: false,
+      ariaDisabled: false,
+      ...overrides,
+    };
+  }
+
+  it("accepts a connected, visible, enabled opener", () => {
+    expect(canReturnFocus(candidate())).toBe(true);
+    expect(canReturnFocus(candidate({ tabIndex: 2 }))).toBe(true);
+  });
+
+  it("rejects an opener that left the document, such as a closed menu item", () => {
+    expect(canReturnFocus(candidate({ connected: false }))).toBe(false);
+  });
+
+  it("rejects a hidden opener, such as one inside a closed menu", () => {
+    expect(canReturnFocus(candidate({ visible: false }))).toBe(false);
+  });
+
+  it("rejects a disabled, aria-disabled or programmatic-only opener", () => {
+    expect(canReturnFocus(candidate({ disabled: true }))).toBe(false);
+    expect(canReturnFocus(candidate({ ariaDisabled: true }))).toBe(false);
+    expect(canReturnFocus(candidate({ tabIndex: -1 }))).toBe(false);
+  });
+
+  it("rejects a missing snapshot", () => {
+    expect(canReturnFocus(null)).toBe(false);
+  });
+});
+
+describe("resolveByokOpener", () => {
+  const button = { tagName: "BUTTON" } as HTMLElement;
+  const main = { tagName: "MAIN" } as HTMLElement;
+
+  it("prefers the control the current click named over a focused page container", () => {
+    expect(resolveByokOpener({ clicked: button, activeElement: main })).toBe(
+      button,
+    );
+  });
+
+  it("falls back to the active element when no click is in progress", () => {
+    expect(resolveByokOpener({ clicked: null, activeElement: button })).toBe(
+      button,
+    );
+  });
+
+  it("names no opener when neither source has a control", () => {
+    expect(
+      resolveByokOpener({ clicked: null, activeElement: null }),
+    ).toBeNull();
   });
 });

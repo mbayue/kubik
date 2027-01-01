@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PendingCleanupMetadata, TrackPendingCleanup } from "./adapter.js";
 import {
   createPendingCleanupTracker,
   observeCleanupReport,
+  observeLateCreateCleanup,
   reconcileFailedCreate,
   redactReconcileReport,
   type LateCreate,
@@ -810,6 +812,80 @@ describe("createPendingCleanupTracker", () => {
     }
   });
 
+  it("hands trackers a redacted final report and observes its rejection", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const apiKey = "opaque-probe-value-6f4wm9zt-final";
+      let captured: PendingCleanupMetadata | undefined;
+      observeCleanupReport(
+        Promise.resolve(settledReport),
+        (_cleanup, meta) => {
+          captured = meta;
+        },
+        [apiKey],
+        {
+          provider: "archil",
+          target: "kubik-final",
+          followUp: Promise.resolve("unconfirmed"),
+          finalReport: Promise.resolve({
+            status: "incomplete",
+            reason: "failed",
+            found: 1,
+            deleted: 0,
+            foreign: 0,
+            lookupAttempts: 0,
+            failures: [
+              {
+                phase: "delete",
+                target: "sb_kubik-final",
+                error: new Error(`delete failed for ${apiKey}`),
+              },
+            ],
+          } satisfies ReconcileReport),
+        },
+      );
+      expect(captured).toBeDefined();
+      const finalReport = await captured!.finalReport!;
+      const failure = finalReport.failures[0];
+      const errorText =
+        failure.error instanceof Error
+          ? failure.error.message
+          : String(failure.error);
+      expect(errorText).toContain("delete failed");
+      expect(errorText, "the delete error leaked the secret").not.toContain(
+        apiKey,
+      );
+      expect(failure.target, "the target must survive redaction").toBe(
+        "sb_kubik-final",
+      );
+
+      // A final report that rejects never becomes an unhandled rejection,
+      // whether the tracker consumes it or not.
+      const trackers: Array<TrackPendingCleanup | undefined> = [
+        (_cleanup, _meta) => {},
+        undefined,
+      ];
+      for (const track of trackers) {
+        observeCleanupReport(Promise.resolve(settledReport), track, undefined, {
+          provider: "archil",
+          target: "kubik-rejecting",
+          followUp: Promise.resolve("unconfirmed"),
+          finalReport: Promise.reject(new Error("final report failed")),
+        });
+      }
+      await vi.advanceTimersByTimeAsync(10);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      warn.mockRestore();
+    }
+  });
+
   it("treats timeoutMs: Infinity as unbounded (clamped) rather than falling back to defaultWaitMs", async () => {
     const tracker = createPendingCleanupTracker({ waitMs: 1_000 });
     const hanging = deferred<ReconcileReport>();
@@ -1094,5 +1170,288 @@ describe("createPendingCleanupTracker", () => {
       vi.unstubAllEnvs();
       warn.mockRestore();
     }
+  });
+
+  it("logs the final report after the at-once budget notice when no waiter held it", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubEnv("NODE_DEBUG", "");
+    try {
+      const secret = "synthetic-final-report-marker";
+      const tracker = createPendingCleanupTracker();
+      const report = deferred<ReconcileReport>();
+      const followUp = deferred<"settled" | "unconfirmed">();
+      const finalReport = deferred<ReconcileReport>();
+      tracker.track(report.promise, [secret], {
+        provider: "archil",
+        target: "kubik-no-waiter-final",
+        followUp: followUp.promise,
+        finalReport: finalReport.promise,
+      });
+      report.resolve({
+        status: "incomplete",
+        reason: "budget",
+        found: 0,
+        deleted: 0,
+        foreign: 0,
+        lookupAttempts: 0,
+        failures: [{ phase: "late", error: new Error("budget") }],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0][0])).toContain('"reason":"budget"');
+
+      finalReport.resolve({
+        status: "incomplete",
+        reason: "failed",
+        found: 1,
+        deleted: 0,
+        foreign: 0,
+        lookupAttempts: 1,
+        failures: [
+          {
+            phase: "delete",
+            target: "sb_kubik-final",
+            error: new Error(`delete failed ${secret}`),
+          },
+        ],
+      });
+      followUp.resolve("unconfirmed");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warn).toHaveBeenCalledTimes(2);
+      const logged = String(warn.mock.calls[1][0]);
+      expect(logged).toContain('"reason":"failed"');
+      expect(logged).toContain("sb_kubik-final");
+      expect(logged, "the delete error leaked the secret").not.toContain(
+        secret,
+      );
+
+      const drained = await tracker.drain({ timeoutMs: 0 });
+      expect(drained.unconfirmed).toBe(1);
+      expect(drained.pendingCleanups).toEqual([
+        {
+          provider: "archil",
+          target: "sb_kubik-final (kubik-no-waiter-final)",
+          status: "incomplete",
+        },
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+      warn.mockRestore();
+    }
+  });
+
+  it("keeps the held line to one when a waiter outlives an unconfirmed follow-up", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubEnv("NODE_DEBUG", "");
+    try {
+      const secret = "synthetic-held-final-marker";
+      const tracker = createPendingCleanupTracker();
+      const report = deferred<ReconcileReport>();
+      const followUp = deferred<"settled" | "unconfirmed">();
+      const finalReport = deferred<ReconcileReport>();
+      tracker.track(report.promise, [secret], {
+        provider: "archil",
+        target: "kubik-held-final",
+        followUp: followUp.promise,
+        finalReport: finalReport.promise,
+      });
+      const wait = tracker.drain({ timeoutMs: 120_000 });
+      report.resolve({
+        status: "incomplete",
+        reason: "budget",
+        found: 0,
+        deleted: 0,
+        foreign: 0,
+        lookupAttempts: 0,
+        failures: [{ phase: "late", error: new Error("budget") }],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warn).not.toHaveBeenCalled();
+
+      finalReport.resolve({
+        status: "incomplete",
+        reason: "failed",
+        found: 1,
+        deleted: 0,
+        foreign: 0,
+        lookupAttempts: 1,
+        failures: [
+          {
+            phase: "delete",
+            target: "sb_kubik-held",
+            error: new Error(`delete failed ${secret}`),
+          },
+        ],
+      });
+      followUp.resolve("unconfirmed");
+      const drained = await wait;
+      expect(drained.unconfirmed).toBe(1);
+      expect(warn).toHaveBeenCalledTimes(1);
+      const logged = String(warn.mock.calls[0][0]);
+      expect(logged).toContain('"reason":"failed"');
+      expect(logged).toContain("sb_kubik-held");
+      expect(logged, "the delete error leaked the secret").not.toContain(
+        secret,
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      warn.mockRestore();
+    }
+  });
+
+  it("does not repeat the notice when an unconfirmed follow-up has no final report", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubEnv("NODE_DEBUG", "");
+    try {
+      const tracker = createPendingCleanupTracker();
+      const report = deferred<ReconcileReport>();
+      const followUp = deferred<"settled" | "unconfirmed">();
+      tracker.track(report.promise, undefined, {
+        provider: "archil",
+        target: "kubik-no-final",
+        followUp: followUp.promise,
+      });
+      report.resolve({
+        status: "incomplete",
+        reason: "budget",
+        found: 0,
+        deleted: 0,
+        foreign: 0,
+        lookupAttempts: 0,
+        failures: [{ phase: "late", error: new Error("budget") }],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warn).toHaveBeenCalledTimes(1);
+
+      followUp.resolve("unconfirmed");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warn).toHaveBeenCalledTimes(1);
+      const drained = await tracker.drain({ timeoutMs: 0 });
+      expect(drained.unconfirmed).toBe(1);
+    } finally {
+      vi.unstubAllEnvs();
+      warn.mockRestore();
+    }
+  });
+});
+
+describe("observeLateCreateCleanup", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  /** A late-create world whose create and delete are gated by hand. */
+  function lateCreateWorld(remove: (sandbox: { id: string }) => Promise<void>) {
+    const create = deferred<{ id: string }>();
+    const tracked: Array<{
+      report: Promise<ReconcileReport>;
+      meta?: Parameters<TrackPendingCleanup>[1];
+    }> = [];
+    const tracker = createPendingCleanupTracker();
+    const budgetReport = observeLateCreateCleanup({
+      pendingCreate: create.promise,
+      remove,
+      describe: (sandbox) => sandbox.id,
+      provider: "daytona",
+      target: "sbx-late-1",
+      track: (report, meta) => {
+        tracked.push({ report, meta });
+        tracker.track(report, undefined, meta);
+      },
+    });
+    return { create, tracked, tracker, budgetReport };
+  }
+
+  it("counts a sandbox whose late delete fails after the budget once", async () => {
+    const world = lateCreateWorld(() =>
+      Promise.reject(new Error("vendor delete failed")),
+    );
+    // The budget settles first while the create is still pending.
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(world.budgetReport).resolves.toMatchObject({
+      status: "incomplete",
+      reason: "budget",
+    });
+    // The create lands late; its delete fails.
+    world.create.resolve({ id: "sbx-late-1" });
+    await vi.advanceTimersByTimeAsync(0);
+    const drained = await world.tracker.drain({ timeoutMs: 0 });
+    expect(drained.unconfirmed).toBe(1);
+    expect(drained.pendingCleanups).toHaveLength(1);
+    expect(drained.reports).toHaveLength(1);
+    expect(drained.reports[0]).toMatchObject({
+      status: "incomplete",
+      reason: "failed",
+    });
+    expect(drained.reports[0].failures[0]).toMatchObject({
+      phase: "delete",
+      target: "sbx-late-1",
+    });
+  });
+
+  it("still logs a post-budget delete on stderr when the tracker throws", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const apiKey = "opaque-probe-value-6f4wm9zt-throws";
+      const create = deferred<{ id: string }>();
+      const budgetReport = observeLateCreateCleanup({
+        pendingCreate: create.promise,
+        remove: () => Promise.reject(new Error(`delete failed for ${apiKey}`)),
+        describe: (sandbox) => sandbox.id,
+        provider: "daytona",
+        target: "sbx-late-1",
+        secrets: [apiKey],
+        track: () => {
+          throw new Error("tracker exploded");
+        },
+      });
+      // The budget settles first while the create is still pending; the
+      // throwing tracker falls back to stderr for the bounded report.
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(budgetReport).resolves.toMatchObject({
+        status: "incomplete",
+        reason: "budget",
+      });
+      expect(warn).toHaveBeenCalledTimes(1);
+      // The create lands late and its delete fails after the budget: the
+      // final report reaches stderr too, redacted, naming the target.
+      create.resolve({ id: "sbx-late-1" });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(2));
+      const finalLine = String(warn.mock.calls[1]?.[0]);
+      expect(finalLine).toContain("sbx-late-1");
+      expect(finalLine).toContain("delete failed");
+      expect(finalLine, "the stderr report leaked the secret").not.toContain(
+        apiKey,
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("exposes the final report through the registration metadata", async () => {
+    const world = lateCreateWorld(() =>
+      Promise.reject(new Error("vendor delete failed")),
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(world.tracked).toHaveLength(1);
+    expect(
+      world.tracked[0].meta?.finalReport,
+      "the registration metadata has no final report",
+    ).toBeDefined();
+    world.create.resolve({ id: "sbx-late-1" });
+    await expect(world.tracked[0].meta!.finalReport!).resolves.toMatchObject({
+      status: "incomplete",
+      reason: "failed",
+      found: 1,
+      deleted: 0,
+    });
+    expect(
+      (await world.tracked[0].meta!.finalReport!).failures[0],
+    ).toMatchObject({
+      phase: "delete",
+      target: "sbx-late-1",
+    });
+    // The after-budget outcome must not be registered a second time.
+    expect(world.tracked).toHaveLength(1);
   });
 });

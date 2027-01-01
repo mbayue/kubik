@@ -11,10 +11,12 @@ import {
   type SessionExecOptions,
   type SessionSandboxHandle,
   type SizeTableEntry,
+  type TrackPendingCleanup,
 } from "./adapter.js";
 import { assertSafeSandboxPath, shellQuote } from "./archive.js";
 import { PROVIDER_CATALOG_BY_ID } from "./catalog.js";
 import { getDefaultProcessEnv, type ProviderEnv } from "./env.js";
+import { observeLateCreateCleanup } from "./failedCreateReconciliation.js";
 import { downloadGuestArchive, uploadGuestArchive } from "./guestExec.js";
 import { redactSensitiveText } from "../redaction.js";
 import {
@@ -47,8 +49,19 @@ const API_TIMEOUT_MS = 30_000;
 const FALLBACK_CREATE_TIMEOUT_MS = 120_000;
 const MIN_FILE_TIMEOUT_MS = 120_000;
 const MAX_FILE_TIMEOUT_MS = 600_000;
-/** Assumed slowest sustained signed-URL throughput, in bytes per second. */
-const MIN_TRANSFER_BYTES_PER_SECOND = 256 * 1024;
+/**
+ * Assumed slowest sustained signed-URL throughput, in bytes per second. The
+ * one boat.dev sample, the 2 MiB signed upload measured on 2026-12-28,
+ * docs/research/boat-sandbox.md, took 10,491 ms, about 195 KiB/s (far fewer
+ * than the six the standards ask for). The slowest read of the 2027-01-01
+ * concurrent run, docs/research/provider-request-timings.md, is Blaxel's
+ * 6 MiB in 32,296 ms, about 190 KiB/s (1 sample); slower rates exist
+ * outside that run, such as Daytona's 1 MiB read in its 2026-12-31 second
+ * run, about 45 KiB/s, which that doc's own 600 s download deadline
+ * covers. 128 KiB/s sits below both samples, giving the 25 MiB session
+ * cap 230 s against the about 131 s that boat.dev upload rate needs.
+ */
+const MIN_TRANSFER_BYTES_PER_SECOND = 128 * 1024;
 /** Extra native TTL so Kubik's own deadline is reached before boat stops the VM. */
 const TTL_GRACE_SECONDS = 120;
 /**
@@ -79,6 +92,20 @@ const planErrors = new Set([
  * burn start quota.
  */
 const refusalCodes = new Set(["no_ready_machine", "service_unavailable"]);
+
+/**
+ * A 4xx answer from the late POST proves the create was refused, so nothing
+ * was made, except a 499: nginx's own 499 (client closed request) can reach
+ * a client as an HTTP status and says as little about whether the create
+ * landed as a caller abort does, so the main create path recovers it the
+ * same way. Anything else (a timeout, a 5xx, a network drop, or a reply
+ * whose ID cannot be used) leaves the outcome unknown and reports
+ * incomplete.
+ */
+const isClearLateCreateRefusal = (error: unknown): boolean =>
+  error instanceof BoatRequestError &&
+  error.status !== 499 &&
+  (error.status ?? 500) < 500;
 
 type Json = Record<string, unknown>;
 type BoatFetch = typeof globalThis.fetch;
@@ -274,18 +301,20 @@ function makeClient(fetchImpl: BoatFetch, key: string) {
    * Finds the sandbox a failed create may have left behind and deletes it.
    * Replaying the POST with the same `Idempotency-Key` returns the original
    * sandbox (probed), so it stays authoritative after transport failures.
+   * Returns true when a sandbox was deleted, so a caller that still holds the
+   * original POST's reply knows whether that reply still owes a delete.
    */
   async function recoverCreated(
     post: () => Promise<Json>,
     name: string,
     token: string,
-  ) {
+  ): Promise<boolean> {
     // Bound recovery so a cancelled or timed-out create settles promptly; the
     // sandbox TTL still caps spend if recovery runs out of time.
     const deadline = Date.now() + RECOVERY_BUDGET_MS;
     for (const delay of [0, 1000, 3000]) {
       if (delay) await wait(delay);
-      if (Date.now() >= deadline) return;
+      if (Date.now() >= deadline) return false;
       try {
         const replayed = record((await post()).sandbox);
         if (
@@ -293,7 +322,7 @@ function makeClient(fetchImpl: BoatFetch, key: string) {
           DELETE_TARGET.test(replayed.id)
         ) {
           await remove(replayed.id);
-          return;
+          return true;
         }
         break;
       } catch (error) {
@@ -304,19 +333,39 @@ function makeClient(fetchImpl: BoatFetch, key: string) {
           break;
       }
     }
-    await removeIfCreated(name, token, deadline);
+    return await removeIfCreated(name, token, deadline);
+  }
+
+  /**
+   * The original POST may land after the recovery replay and the name lookup
+   * both missed it; its reply then names a billed sandbox nobody else would
+   * delete. The POST's own request timeout bounds this wait, and it runs only
+   * when recovery deleted nothing, so a sandbox the replay or lookup already
+   * handled is never deleted twice.
+   */
+  async function deleteLateOriginalPost(pending: Promise<Json>) {
+    let sandbox: Json;
+    try {
+      sandbox = record((await pending).sandbox);
+    } catch {
+      // The POST never landed, so it created nothing to delete.
+      return;
+    }
+    if (typeof sandbox.id === "string" && DELETE_TARGET.test(sandbox.id)) {
+      await remove(sandbox.id).catch(() => {});
+    }
   }
 
   async function removeIfCreated(
     name: string,
     token: string,
     deadline = Date.now() + RECOVERY_BUDGET_MS,
-  ) {
+  ): Promise<boolean> {
     // Transport failure may hide a completed POST. Match both the unique name
     // and our operation label before deleting anything.
     for (const delay of [0, 500, 1500]) {
       if (delay) await wait(delay);
-      if (Date.now() >= deadline) return;
+      if (Date.now() >= deadline) return false;
       // The list call can fail while the sandbox exists (5xx, 429); keep
       // looking while the deadline allows instead of abandoning the fallback.
       let result: Json;
@@ -336,9 +385,10 @@ function makeClient(fetchImpl: BoatFetch, key: string) {
         );
       if (owned && typeof owned.id === "string") {
         await remove(owned.id);
-        return;
+        return true;
       }
     }
+    return false;
   }
 
   async function create(
@@ -346,6 +396,7 @@ function makeClient(fetchImpl: BoatFetch, key: string) {
     ttlSeconds: number,
     createTimeoutMs: number | undefined,
     callerSignal: AbortSignal | undefined,
+    track?: TrackPendingCleanup,
   ) {
     if (callerSignal?.aborted) throw aborted();
     const token = globalThis.crypto.randomUUID();
@@ -375,10 +426,16 @@ function makeClient(fetchImpl: BoatFetch, key: string) {
     // billed, so it is still deleted by its raw ID when that is URL-safe.
     let createdId: string | undefined;
     let accepted = false;
+    // The original POST, kept for the catch path: when recovery deletes
+    // nothing, its late reply may still name a billed sandbox.
+    let pendingPost: Promise<Json> | undefined;
     try {
       // The routing deadline may return before this POST settles. Keep this
       // promise pending through cleanup so the routing action can track it.
-      const created = await post();
+      // A caller abort stops waiting for the POST the same way: the create
+      // itself keeps running, and the recovery below deletes what it lands.
+      pendingPost = post();
+      const created = await abortable(pendingPost, signal, aborted);
       accepted = true;
       let sandbox = record(created.sandbox);
       const rawId = sandbox.id;
@@ -427,9 +484,21 @@ function makeClient(fetchImpl: BoatFetch, key: string) {
         error instanceof BoatRequestError &&
         error.boatCode !== undefined &&
         refusalCodes.has(error.boatCode);
+      // A caller abort is read from the caller's own signal, never from the
+      // status: nginx's own 499 (client closed request) can reach a client
+      // as an HTTP status, and nothing promises boat.dev never sends one.
+      // A caller abort leaves the POST in flight, so a sandbox may still
+      // land: the recovery replay and lookup below must run for it.
+      const callerAborted = callerSignal?.aborted === true;
+      const timedOut = composed.timedOut();
       const mayExist =
         !refused &&
         (accepted ||
+          callerAborted ||
+          timedOut ||
+          // A server-sent 499 says as little about whether the create landed
+          // as a caller abort does, so it recovers the same way.
+          (error instanceof BoatRequestError && error.status === 499) ||
           !(error instanceof ProviderAdapterError) ||
           (error.status ?? 500) >= 500);
       // Cleanup failures must not replace the original error; the sandbox
@@ -437,8 +506,43 @@ function makeClient(fetchImpl: BoatFetch, key: string) {
       if (id) await remove(id).catch(() => {});
       else if (createdId && DELETE_TARGET.test(createdId))
         await remove(createdId).catch(() => {});
-      else if (mayExist)
-        await recoverCreated(post, name, token).catch(() => {});
+      else if (mayExist) {
+        const recovered = await recoverCreated(post, name, token).catch(
+          () => false,
+        );
+        // Recovery confirmed nothing was left, so the original POST's own
+        // reply is the last thing that can still name a billed sandbox.
+        if (!recovered && pendingPost !== undefined) {
+          if (track) {
+            // A tracked caller is released at once and learns the late
+            // delete's outcome from the report; a stalled POST must not
+            // hold it for its whole request timeout.
+            void observeLateCreateCleanup({
+              pendingCreate: pendingPost.then((reply): string => {
+                const sandbox = record(reply.sandbox);
+                if (
+                  typeof sandbox.id !== "string" ||
+                  !DELETE_TARGET.test(sandbox.id)
+                ) {
+                  // A reply that names no deletable sandbox may still have
+                  // billed one, so it reports incomplete, never settled.
+                  throw boatError("boat.dev returned an unusable sandbox ID");
+                }
+                return sandbox.id;
+              }),
+              refused: isClearLateCreateRefusal,
+              remove: (lateId) => remove(lateId),
+              describe: (lateId) => lateId,
+              track,
+              provider: "boat",
+              target: name,
+              secrets: [key],
+            });
+          } else {
+            await deleteLateOriginalPost(pendingPost);
+          }
+        }
+      }
       if (composed.timedOut() && !callerSignal?.aborted) {
         throw boatError("boat.dev sandbox boot timed out", 504);
       }
@@ -808,7 +912,10 @@ function sessionHandle(
     } catch (error) {
       if (ref) await killDetached(ref).catch(() => {});
       else
-        await pending
+        // The start never resolved, so its ref is unknown until it does: the
+        // kill is detached instead of blocking the rejection, the way a
+        // caller abort must reject promptly while late cleanup runs.
+        void pending
           .then((started) => killDetached(started.remoteCommandRef))
           .catch(() => {});
       if (composed.timedOut() && !opts.signal?.aborted)
@@ -988,6 +1095,7 @@ export function createBoatAdapter(
         Math.max(120, spec.timeoutSeconds + 60),
         spec.createTimeoutMs,
         spec.signal,
+        spec.trackPendingCleanup,
       );
       return sessionHandle(client, id);
     },
@@ -1000,6 +1108,7 @@ export function createBoatAdapter(
         sessionTtlSeconds(spec.ttlSeconds, spec.createTimeoutMs),
         spec.createTimeoutMs,
         spec.signal,
+        spec.trackPendingCleanup,
       );
       return sessionHandle(client, id);
     },

@@ -1,8 +1,15 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTarGz } from "./archive.js";
-import { ProviderAdapterError } from "./adapter.js";
-import { createDaytonaAdapter, type DaytonaSandboxLike } from "./daytona.js";
+import {
+  ProviderAdapterError,
+  type PendingCleanupMetadata,
+} from "./adapter.js";
+import {
+  createDaytonaAdapter,
+  DAYTONA_STDERR_UNREADABLE_NOTICE,
+  type DaytonaSandboxLike,
+} from "./daytona.js";
 import {
   assertDaytonaToolboxTarget,
   createDaytonaRestClient,
@@ -85,6 +92,84 @@ it.each(["abort", "deadline", "rejection"] as const)(
     }
   },
 );
+
+it("reports a delete that fails after the budget through the final report", async () => {
+  vi.useFakeTimers();
+  const tracked: Array<{
+    report: Promise<unknown>;
+    meta?: PendingCleanupMetadata;
+  }> = [];
+  const controller = new AbortController();
+  const remove = vi.fn(async () => {
+    throw new Error("vendor delete failed");
+  });
+  const list = vi.fn((): AsyncIterable<DaytonaSandboxLike> => ({
+    [Symbol.asyncIterator]: () => ({
+      next: async () => ({ done: true, value: undefined }),
+    }),
+  }));
+  let resolveCreate!: (sandbox: DaytonaSandboxLike) => void;
+  const adapter = createDaytonaAdapter(
+    undefined,
+    {},
+    {
+      clientFactory: async () => ({
+        create: () =>
+          new Promise<DaytonaSandboxLike>((resolve) => {
+            resolveCreate = resolve;
+          }),
+        list,
+        get: vi.fn(),
+      }),
+    },
+  );
+  const pending = adapter
+    .create(
+      {
+        runId: "run-daytona-late",
+        attemptNumber: 1,
+        timeoutSeconds: 30,
+        signal: controller.signal,
+        trackPendingCleanup: (report, meta) => {
+          tracked.push({ report, meta });
+        },
+      },
+      { daytonaApiKey: "daytona-test-key" },
+    )
+    .catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(0);
+  controller.abort();
+  const error = (await pending) as ProviderAdapterError;
+  expect(error.status).toBe(499);
+  expect(tracked).toHaveLength(1);
+  // The budget report settles while the create is still pending.
+  await vi.advanceTimersByTimeAsync(60_000);
+  await expect(tracked[0].report).resolves.toMatchObject({
+    status: "incomplete",
+    reason: "budget",
+  });
+  // The create lands late; its delete fails.
+  resolveCreate({
+    id: "returned-sandbox",
+    process: { executeCommand: async () => ({ exitCode: 0, result: "" }) },
+    fs: { downloadFile: async () => "" },
+    delete: remove,
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  const final = await tracked[0].meta!.finalReport!;
+  expect(final).toMatchObject({
+    status: "incomplete",
+    reason: "failed",
+    found: 1,
+    deleted: 0,
+  });
+  expect(final.failures[0]).toMatchObject({
+    phase: "delete",
+    target: "returned-sandbox",
+  });
+  expect(remove).toHaveBeenCalledOnce();
+  await expect(tracked[0].meta!.followUp).resolves.toBe("unconfirmed");
+});
 
 /**
  * Fetch-mocked coverage of the pure REST transport: every request below is
@@ -886,14 +971,17 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
       for (let i = 0; i < 10; i += 1) await Promise.resolve();
       expect(settled).toBe(false);
       // The file download deadline ends the read, and a read that fails
-      // for any reason other than a caller abort is still just empty
-      // stderr.
+      // for any reason other than a not-found reply reports the fixed
+      // stderr notice instead of pretending the stderr was empty.
       await vi.advanceTimersByTimeAsync(540_000);
       const result = (await outcome) as {
         exitCode: number;
         stderr: string;
       };
-      expect(result).toMatchObject({ exitCode: 0, stderr: "" });
+      expect(result).toMatchObject({
+        exitCode: 0,
+        stderr: DAYTONA_STDERR_UNREADABLE_NOTICE,
+      });
       const download = requests.find(
         (rec) => rec.url === `${TOOLBOX}/files/bulk-download`,
       );
@@ -965,6 +1053,103 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
         String(bodyOf(rec).command).startsWith("rm -f '/tmp/kubik-stderr"),
     )!;
     expect(rmRequest.signal?.aborted).toBeFalsy();
+  });
+
+  /**
+   * A sandbox without session methods keeps every exec on the fallback
+   * path, even one with output callbacks, which the REST client's session
+   * methods would otherwise divert to the streaming path.
+   */
+  function fallbackSandboxWorld(
+    download: (
+      path: string,
+      signal?: AbortSignal,
+    ) => Promise<Uint8Array | ArrayBuffer | string>,
+  ): ReturnType<typeof createDaytonaAdapter> {
+    const sandbox: DaytonaSandboxLike = {
+      id: "sbx-fallback",
+      process: {
+        executeCommand: async (command) =>
+          command.startsWith("rm -f ")
+            ? { exitCode: 0, result: "" }
+            : { exitCode: 0, result: "done" },
+      },
+      fs: { downloadFile: download },
+      delete: async () => {},
+    };
+    return createDaytonaAdapter(
+      undefined,
+      {},
+      {
+        clientFactory: async () => ({
+          create: async () => sandbox,
+          get: async () => sandbox,
+          list: async function* () {},
+        }),
+      },
+    );
+  }
+
+  it.each([
+    {
+      cause: "server error",
+      failure: () =>
+        Object.assign(
+          new Error("toolbox exploded with key sk-live-daytona-leak"),
+          { statusCode: 500 },
+        ),
+    },
+    {
+      cause: "connection failure",
+      failure: () => new Error("socket hang up"),
+    },
+    {
+      cause: "read deadline",
+      failure: () =>
+        Object.assign(new Error("HTTP request timed out"), { statusCode: 408 }),
+    },
+  ])(
+    "keeps the command result and reports a fixed stderr notice after the stderr read fails with a %s",
+    async ({ failure }) => {
+      const stderrChunks: string[] = [];
+      const adapter = fallbackSandboxWorld(async () => {
+        throw failure();
+      });
+      const handle = await adapter.connectSessionSandbox!("sbx-fallback", {
+        daytonaApiKey: API_KEY,
+      });
+      const result = await handle.exec("true", {
+        timeoutSeconds: 5,
+        onStderr: (chunk) => stderrChunks.push(chunk),
+      });
+      // The command already ran, so its result survives; no infra error
+      // is thrown, which could fail the Run over and execute it twice.
+      expect(result).toMatchObject({ exitCode: 0, stdout: "done" });
+      // One fixed notice line replaces the unreadable stderr, without the
+      // read's own error text, which can hold secrets.
+      expect(result.stderr).toBe(DAYTONA_STDERR_UNREADABLE_NOTICE);
+      expect(result.stderr).not.toContain("sk-live-daytona-leak");
+      expect(result.stderr).not.toContain("socket hang up");
+      expect(stderrChunks).toEqual([DAYTONA_STDERR_UNREADABLE_NOTICE]);
+    },
+  );
+
+  it("still treats a not-found stderr file as empty stderr", async () => {
+    const stderrChunks: string[] = [];
+    const adapter = fallbackSandboxWorld(async () => {
+      throw Object.assign(new Error("Daytona resource not found"), {
+        statusCode: 404,
+      });
+    });
+    const handle = await adapter.connectSessionSandbox!("sbx-fallback", {
+      daytonaApiKey: API_KEY,
+    });
+    const result = await handle.exec("true", {
+      timeoutSeconds: 5,
+      onStderr: (chunk) => stderrChunks.push(chunk),
+    });
+    expect(result).toMatchObject({ exitCode: 0, stdout: "done", stderr: "" });
+    expect(stderrChunks).toEqual([]);
   });
 
   it("relays a guest archive through exec and the multipart endpoints", async () => {
@@ -1567,12 +1752,7 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
     expect(String(bodyOf(kill[0]).command)).toContain(
       'kill -TERM -"$pid" "$pid"',
     );
-    expect(
-      requests.some(
-        (rec) =>
-          rec.method === "DELETE" && rec.url.includes("/process/session/"),
-      ),
-    ).toBe(true);
+    expectKillBeforeSessionDelete(requests);
     // The follow loop stopped at the abort: no logs poll runs after it.
     await vi.advanceTimersByTimeAsync(10_000);
     expect(logsReads).toBe(readsAtAbort);
@@ -1656,20 +1836,7 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
     // The follow loop stopped inside the status poll: no logs read ran.
     expect(logsReads).toBe(0);
     // The remote process group was killed before the session was deleted.
-    expect(
-      requests.some(
-        (rec) =>
-          rec.url === `${TOOLBOX}/process/execute` &&
-          rec.method === "POST" &&
-          String(bodyOf(rec).command).includes('kill -TERM -"$pid" "$pid"'),
-      ),
-    ).toBe(true);
-    expect(
-      requests.some(
-        (rec) =>
-          rec.method === "DELETE" && rec.url.includes("/process/session/"),
-      ),
-    ).toBe(true);
+    expectKillBeforeSessionDelete(requests);
   });
 
   it("sanitizes a caller abort of a direct executeCommand into a clean 499", async () => {
@@ -1829,14 +1996,14 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
     const truncated = new Uint8Array(head.length + payload.length);
     truncated.set(head);
     truncated.set(payload, head.length);
-    let truncatedError: unknown;
-    try {
-      parseDaytonaMultipart(truncated, "multipart/form-data; boundary=DTB");
-    } catch (failure) {
-      truncatedError = failure;
-    }
-    expect(truncatedError).toBeInstanceOf(Error);
-    expect((truncatedError as { statusCode?: number }).statusCode).toBe(502);
+    expect(() =>
+      parseDaytonaMultipart(truncated, "multipart/form-data; boundary=DTB"),
+    ).toThrow(
+      expect.objectContaining({
+        statusCode: 502,
+        name: "DaytonaBadGatewayError",
+      }),
+    );
 
     const whole = new Uint8Array(head.length + payload.length + closing.length);
     whole.set(head);
@@ -1988,6 +2155,25 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
     expect(execAt).toBeGreaterThanOrEqual(0);
     expect(killAt).toBeGreaterThan(execAt);
     expect(rmAt).toBeGreaterThan(killAt);
+  }
+
+  /**
+   * Pins the order the session path claims: the remote process group is
+   * killed before the session is deleted, so no command outlives its budget
+   * inside a session that is already gone.
+   */
+  function expectKillBeforeSessionDelete(requests: Recorded[]): void {
+    const killAt = requests.findIndex(
+      (rec) =>
+        rec.url === `${TOOLBOX}/process/execute` &&
+        rec.method === "POST" &&
+        String(bodyOf(rec).command).includes('kill -TERM -"$pid" "$pid"'),
+    );
+    const deleteAt = requests.findIndex(
+      (rec) => rec.method === "DELETE" && rec.url.includes("/process/session/"),
+    );
+    expect(killAt).toBeGreaterThanOrEqual(0);
+    expect(deleteAt).toBeGreaterThan(killAt);
   }
 
   it("rejects an exec whose caller already aborted before it starts", async () => {

@@ -88,3 +88,70 @@ export function focusOnFinePointer(element: HTMLElement | null): void {
     element.focus({ preventScroll: true });
   }
 }
+
+/** The element properties that decide whether keyboard focus can return to a dialog's opener. */
+export interface FocusReturnCandidate {
+  connected: boolean;
+  visible: boolean;
+  tabIndex: number;
+  disabled: boolean;
+  ariaDisabled: boolean;
+}
+
+/**
+ * Snapshot a DOM element for a focus-return decision without holding it alive.
+ * Visibility reads layout boxes plus the computed style, because offsetParent
+ * is null for `position: fixed` elements even when they are on screen.
+ */
+export function toFocusReturnCandidate(
+  element: HTMLElement | null,
+): FocusReturnCandidate | null {
+  if (!element) return null;
+  return {
+    connected: element.isConnected,
+    visible:
+      element.getClientRects().length > 0 &&
+      window.getComputedStyle(element).visibility !== "hidden",
+    tabIndex: element.tabIndex,
+    disabled:
+      "disabled" in element && Boolean((element as HTMLButtonElement).disabled),
+    ariaDisabled: element.getAttribute("aria-disabled") === "true",
+  };
+}
+
+/** Whether keyboard focus can return to the element that opened a dialog: still in the document, visible, in tab order, and enabled. */
+export function canReturnFocus(
+  candidate: FocusReturnCandidate | null,
+): boolean {
+  return (
+    candidate !== null &&
+    candidate.connected &&
+    candidate.visible &&
+    candidate.tabIndex >= 0 &&
+    !candidate.disabled &&
+    !candidate.ariaDisabled
+  );
+}
+
+/** The two sources that can name the control that opened the BYOK drawer. */
+export interface ByokOpenerSources {
+  /** The closest button or link of the click that is still in progress. */
+  clicked: HTMLElement | null;
+  /**
+   * The document's active element when the drawer opened, narrowed to a
+   * focusable element by the caller; browsers that do not move focus on
+   * click leave it on the page container or an input, not the opener.
+   */
+  activeElement: HTMLElement | null;
+}
+
+/**
+ * Resolves the control the BYOK drawer should return focus to. The control
+ * the current click named wins, and the active element only speaks when no
+ * click is in progress, such as a keyboard activation.
+ */
+export function resolveByokOpener(
+  sources: ByokOpenerSources,
+): HTMLElement | null {
+  return sources.clicked ?? sources.activeElement;
+}

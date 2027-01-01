@@ -31,6 +31,7 @@ import type * as providers_daytona from "../providers/daytona.js";
 import type * as providers_docker from "../providers/docker.js";
 import type * as providers_executor from "../providers/executor.js";
 import type * as providers_instabox from "../providers/instabox.js";
+import type * as providers_lateCreateCleanup from "../providers/lateCreateCleanup.js";
 import type * as providers_luxor from "../providers/luxor.js";
 import type * as providers_modal from "../providers/modal.js";
 import type * as providers_nodeRegistry from "../providers/nodeRegistry.js";
@@ -81,6 +82,7 @@ declare const fullApi: ApiFromModules<{
   "providers/docker": typeof providers_docker;
   "providers/executor": typeof providers_executor;
   "providers/instabox": typeof providers_instabox;
+  "providers/lateCreateCleanup": typeof providers_lateCreateCleanup;
   "providers/luxor": typeof providers_luxor;
   "providers/modal": typeof providers_modal;
   "providers/nodeRegistry": typeof providers_nodeRegistry;

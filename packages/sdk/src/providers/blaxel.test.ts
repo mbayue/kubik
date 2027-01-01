@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ProviderAdapterError, type ProviderCredentials } from "./adapter.js";
+import {
+  ProviderAdapterError,
+  type ProviderCredentials,
+  type PendingCleanupMetadata,
+} from "./adapter.js";
 import { createBlaxelAdapter } from "./blaxel.js";
 import {
   BLAXEL_API_VERSION,
@@ -597,6 +601,7 @@ function messageOf(pending: Promise<unknown>): Promise<string> {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe("Blaxel adapter configuration", () => {
@@ -1272,6 +1277,70 @@ describe("Blaxel control plane", () => {
       1,
     );
     expect(fake.sandboxes.size).toBe(0);
+  });
+
+  it("reports a delete that fails after the budget through the final report", async () => {
+    vi.useFakeTimers();
+    const fake = fakeBlaxel();
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fetcher: BlaxelFetch = async (input, init) => {
+      if (init.method === "POST" && input.endsWith("/v0/sandboxes")) {
+        const reply = await fake.fetcher(input, init);
+        await gate;
+        return reply;
+      }
+      if (init.method === "DELETE") {
+        return Response.json({ error: "unavailable" }, { status: 503 });
+      }
+      return fake.fetcher(input, init);
+    };
+    const tracked: Array<{
+      report: Promise<unknown>;
+      meta?: PendingCleanupMetadata;
+    }> = [];
+    const controller = new AbortController();
+    const pending = createBlaxelAdapter(fetcher, ENV, noWait).create(
+      {
+        ...RUN_SPEC,
+        signal: controller.signal,
+        trackPendingCleanup: (report, meta) => {
+          tracked.push({ report, meta });
+        },
+      },
+      CREDS,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(between(fake.calls, "POST", "/v0/sandboxes")).toHaveLength(1);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({
+      failureClass: "infra",
+      status: 499,
+    });
+    expect(tracked).toHaveLength(1);
+    // The budget report settles while the create is still gated.
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(tracked[0].report).resolves.toMatchObject({
+      status: "incomplete",
+      reason: "budget",
+    });
+    // The create lands late; its delete fails with a 503.
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    const final = await tracked[0].meta!.finalReport!;
+    expect(final).toMatchObject({
+      status: "incomplete",
+      reason: "failed",
+      found: 1,
+      deleted: 0,
+    });
+    expect(final.failures[0]).toMatchObject({
+      phase: "delete",
+      target: tracked[0].meta!.target,
+    });
+    await expect(tracked[0].meta!.followUp).resolves.toBe("unconfirmed");
   });
 
   it("makes no lookup for a create the API refused", async () => {
@@ -2749,6 +2818,90 @@ describe("Blaxel files", () => {
       failureClass: "setup",
       status: 413,
     });
+  });
+
+  it("gives a 25 MiB-capped read a deadline with margin over the slowest measured transfer", async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = fakeBlaxel();
+      const handle = await createBlaxelAdapter(fake.fetcher, ENV)
+        .createSessionSandbox!(SESSION_SPEC, CREDS);
+      only(fake.sandboxes.get(handle.nativeId), "sandbox").files.set(
+        "/tmp/slow.dat",
+        encoder.encode("slow"),
+      );
+      // The body delivers one chunk every 25 s and closes at 300 s, past
+      // the 67.5 s the previous constants gave a read capped at the 25 MiB
+      // session limit. The concurrent five-provider run on 2027-01-01
+      // (docs/research/provider-request-timings.md) read 6 MiB in 32,296 ms
+      // (1 sample), which puts 25 MiB at about 135 s, and the deadline must
+      // clear twice that rate with room.
+      const slow = answering(
+        fake,
+        (call) => call.method === "GET" && call.url.includes("/filesystem/"),
+        () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start: (controller) => {
+                const send = (chunk: number) => {
+                  if (chunk === 12) {
+                    controller.close();
+                    return;
+                  }
+                  controller.enqueue(encoder.encode("slow"));
+                  setTimeout(() => send(chunk + 1), 25_000);
+                };
+                send(0);
+              },
+            }),
+            { status: 200 },
+          ),
+      );
+      const other = await createBlaxelAdapter(slow, ENV).connectSessionSandbox!(
+        handle.nativeId,
+        CREDS,
+      );
+      const read = other.readFile("/tmp/slow.dat", 25 * 1024 * 1024);
+      await vi.advanceTimersByTimeAsync(300_000);
+      await expect(read).resolves.toEqual(encoder.encode("slow".repeat(12)));
+
+      // The upper edge: a transfer that never finishes is still pending
+      // just before the 310 s deadline and is aborted at it.
+      const hanging = answering(
+        fake,
+        (call) => call.method === "GET" && call.url.includes("/filesystem/"),
+        () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start: (controller) => {
+                controller.enqueue(encoder.encode("slow"));
+              },
+            }),
+            { status: 200 },
+          ),
+      );
+      const waiting = await createBlaxelAdapter(hanging, ENV)
+        .connectSessionSandbox!(handle.nativeId, CREDS);
+      const stalled = waiting.readFile("/tmp/slow.dat", 25 * 1024 * 1024);
+      let settled = false;
+      void stalled.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        },
+      );
+      await vi.advanceTimersByTimeAsync(309_900);
+      expect(settled, "the read settled before its deadline").toBe(false);
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(stalled).rejects.toMatchObject({
+        failureClass: "infra",
+        status: 504,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("scrubs a download that fails mid-read", async () => {

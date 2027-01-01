@@ -127,6 +127,7 @@ export function TopNav({
                 ? `Keys (${byokCount}), Provider keys (BYOK)`
                 : "Provider keys (BYOK)"
             }
+            data-byok-drawer-trigger
             className="core-sign-btn core-from-md"
           >
             <KeyRoundIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -176,6 +177,7 @@ export function TopNav({
             type="button"
             aria-expanded={menuOpen}
             aria-controls="site-menu"
+            data-byok-drawer-trigger
             onClick={() => {
               setMenuOpen((open) => !open);
             }}
@@ -215,7 +217,10 @@ export function TopNav({
         <button
           type="button"
           onClick={() => {
+            // Hide the menu first, then hand focus to the menu button so the
+            // BYOK drawer has a still-mounted opener to return focus to.
             setMenuOpen(false);
+            menuButtonRef.current?.focus();
             onOpenByok();
           }}
         >

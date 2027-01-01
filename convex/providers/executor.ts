@@ -18,6 +18,10 @@ import {
   estimateRunCostUsd,
   settleRunCostUsd,
 } from "./adapter";
+import {
+  createLateCreateCleanupTracker,
+  type LateCreateCleanupTracker,
+} from "./lateCreateCleanup";
 import { getNodeProviderAdapter } from "./nodeRegistry";
 import {
   collectSecrets,
@@ -168,7 +172,7 @@ export async function executeRunCandidates(
 ): Promise<null> {
   const redact = (value: string) => redactByokSecrets(value, args.credentials);
   const pendingTimeoutKills: Array<Promise<void>> = [];
-  const pendingCleanups: Array<Promise<unknown>> = [];
+  const lateCleanups: LateCreateCleanupTracker[] = [];
 
   try {
     for (let index = 0; index < args.candidateProviders.length; index++) {
@@ -353,6 +357,16 @@ export async function executeRunCandidates(
         );
         const attemptTtlDeadlineAt = Date.now() + timeoutSeconds * 1000;
 
+        const lateCleanup = createLateCreateCleanupTracker({
+          providerId,
+          byokOnly: args.credentials?.byokOnly === true,
+          enqueueKillRetry: (sandboxRef) =>
+            ctx.runMutation(internal.sessions.internalEnqueueKillRetry, {
+              providerId,
+              sandboxRef,
+            }),
+        });
+        lateCleanups.push(lateCleanup);
         handle = await createWithOptionalDeadline(
           adapter,
           {
@@ -363,9 +377,7 @@ export async function executeRunCandidates(
             ...(sizeEntry ? { size: sizeEntry } : {}),
             faultMode: faultDoc.faultMode,
             faultSlowBootMs: faultDoc.faultSlowBootMs,
-            trackPendingCleanup: (cleanup) => {
-              pendingCleanups.push(cleanup);
-            },
+            trackPendingCleanup: lateCleanup.track,
           },
           hasMoreCandidates ? args.quickFallbackMs : null,
           args.credentials,
@@ -586,9 +598,10 @@ export async function executeRunCandidates(
     if (pendingTimeoutKills.length > 0) {
       await Promise.allSettled(pendingTimeoutKills);
     }
-    if (pendingCleanups.length > 0) {
-      await Promise.allSettled(pendingCleanups);
-    }
+    // Concurrently: one slow follow-up must not serialize the rest.
+    await Promise.allSettled(
+      lateCleanups.map((lateCleanup) => lateCleanup.settle()),
+    );
   }
 
   return null;

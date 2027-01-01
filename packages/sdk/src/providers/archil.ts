@@ -73,8 +73,14 @@ import {
   type LateCreate,
   observeCleanupReport,
   type ReconcileReport,
+  followUpFinalReport,
+  type MissedDelete,
 } from "./failedCreateReconciliation.js";
-import { composeAbortSignal, readBoundedBytes } from "./restClient.js";
+import {
+  composeAbortSignal,
+  racePreviewAbort,
+  readBoundedBytes,
+} from "./restClient.js";
 
 export const ARCHIL_DESCRIPTOR: ProviderDescriptor = PROVIDER_CATALOG.find(
   (p) => p.id === "archil",
@@ -133,6 +139,13 @@ const EXEC_BACKSTOP_GRACE_MS = 5_000;
 const PROCESS_KILL_BUDGET_MS = 3_000;
 /** Bound for the best-effort guest process-group kill after abort or timeout. */
 const GUEST_KILL_BUDGET_MS = 3_000;
+/**
+ * How long a preview expose may wait for a pending unexpose on the same
+ * port: a close that never settles must not hang a caller without a signal.
+ */
+export const PREVIEW_CLOSE_WAIT_MS = GUEST_KILL_BUDGET_MS;
+/** Waits between the attempts of one best-effort preview port close. */
+const UNEXPOSE_RETRY_DELAYS_MS = [0, 500, 1500];
 const FILE_PROBE_TIMEOUT_SECONDS = 15;
 /** Exec budget for one archive pack or unpack. */
 const FILE_EXEC_TIMEOUT_SECONDS = 60;
@@ -405,6 +418,38 @@ export function isArchilSandboxGone(error: unknown): boolean {
 }
 
 /**
+ * Waits for a port's pending unexpose before exposing it, with a bound: a
+ * close that never settles must not hang a caller without a signal. The
+ * stalled close stays registered, so the next caller waits for it rather
+ * than exposing against it.
+ */
+function waitForPendingUnexpose(
+  closing: Promise<void>,
+  port: number,
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const boundTimer = setTimeout(() => {
+      reject(
+        new ProviderAdapterError(
+          "archil",
+          "infra",
+          `Archil preview port ${port} close exceeded ${PREVIEW_CLOSE_WAIT_MS}ms`,
+          504,
+        ),
+      );
+    }, PREVIEW_CLOSE_WAIT_MS);
+    void closing.then(() => {
+      clearTimeout(boundTimer);
+      resolve();
+    });
+  });
+}
+
+function wait(ms: number) {
+  return new Promise<void>((resolve) => setTimeout(resolve, ms));
+}
+
+/**
  * Classifies an Archil failure. `context: "runtime"` treats a 404 as a
  * sandbox that is gone; on create a 404 is a rejected request.
  */
@@ -666,11 +711,10 @@ async function createArchilSandbox(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
   let cancelled = false;
-  let cleanupStarted = false;
   let onAbort: (() => void) | undefined;
-  const startBackgroundCleanup = () => {
-    if (cleanupStarted) return;
-    cleanupStarted = true;
+  let backgroundCleanup: Promise<ReconcileReport> | undefined;
+  const startBackgroundCleanup = (): Promise<ReconcileReport> => {
+    if (backgroundCleanup) return backgroundCleanup;
     // Register synchronously so a closeAll() abort never misses this cleanup.
     let lateSandbox: ArchilSandboxLike | undefined;
     let lateDeletePromise: Promise<void> | undefined;
@@ -697,6 +741,9 @@ async function createArchilSandbox(
       mappedLate,
       remove,
     );
+    // The delete a follow-up could not finish, read only after the
+    // follow-up resolved, so the sandbox reference is never lost to it.
+    let missedDelete: MissedDelete | undefined;
     const followUp: Promise<"settled" | "unconfirmed"> = cleanup.then(
       async (report) => {
         if (report.status === "settled") return "settled";
@@ -704,7 +751,8 @@ async function createArchilSandbox(
           try {
             await lateDeletePromise;
             return "settled";
-          } catch {
+          } catch (error) {
+            missedDelete = { target: lateSandbox?.id, error };
             return "unconfirmed";
           }
         }
@@ -714,7 +762,13 @@ async function createArchilSandbox(
           await remove(sandbox);
           return "settled";
         } catch (error) {
-          return isArchilNameConflict(error) ? "settled" : "unconfirmed";
+          if (isArchilNameConflict(error)) return "settled";
+          // A create failure names nothing; only a failed delete leaves a
+          // reference a retry can target.
+          if (lateSandbox !== undefined) {
+            missedDelete = { target: lateSandbox.id, error };
+          }
+          return "unconfirmed";
         }
       },
     );
@@ -722,8 +776,11 @@ async function createArchilSandbox(
       provider: "archil",
       target: name,
       followUp,
+      finalReport: followUpFinalReport(cleanup, followUp, () => missedDelete),
     });
     void followUp.catch(() => {});
+    backgroundCleanup = cleanup;
+    return cleanup;
   };
   const detachCreateListeners = () => {
     clearTimeout(timer);
@@ -737,13 +794,13 @@ async function createArchilSandbox(
         if (opts.signal) {
           if (opts.signal.aborted) {
             cancelled = true;
-            startBackgroundCleanup();
+            void startBackgroundCleanup();
             reject(cancelledBootError());
             return;
           }
           onAbort = () => {
             cancelled = true;
-            startBackgroundCleanup();
+            void startBackgroundCleanup();
             reject(cancelledBootError());
           };
           opts.signal.addEventListener("abort", onAbort, { once: true });
@@ -769,8 +826,11 @@ async function createArchilSandbox(
   } catch (error) {
     detachCreateListeners();
     if (timedOut || cancelled) {
-      // The caller is told at once; the cleanup is not awaited.
-      startBackgroundCleanup();
+      // A caller that tracks pending cleanups is told at once; everyone
+      // else's create promise stays pending through the bounded cleanup,
+      // within the shared budget, so the raced cleanup covers it.
+      const cleanup = startBackgroundCleanup();
+      if (!opts.trackPendingCleanup) await cleanup;
     } else if (!isArchilNameConflict(error)) {
       const cleanup = reconcileArchilFailedCreate(client, name);
       observeCleanupReport(
@@ -787,7 +847,8 @@ async function createArchilSandbox(
   }
 
   if (opts.signal?.aborted) {
-    startBackgroundCleanup();
+    const cleanup = startBackgroundCleanup();
+    if (!opts.trackPendingCleanup) await cleanup;
     throw cancelledBootError();
   }
   return sandbox;
@@ -1262,6 +1323,77 @@ function buildArchilSessionHandle(
   creds: ResolvedArchilCredentials,
   fetchImpl: ArchilFetch,
 ): SessionSandboxHandle {
+  // Calls that exposed a port hold it: one that returned a URL keeps it for
+  // the handle's lifetime, and one still waiting holds it until it settles.
+  // An aborted call unexposes only when it was the last holder.
+  const previewHolders = new Map<number, number>();
+  // Ports whose exposure landed after the call that wanted it had left, while
+  // another call still held the port: the port is public on the server, so
+  // the last holder to leave without success still has to close it. A later
+  // call that succeeds clears its port's record: it wants the port public.
+  const abandonedExposures = new Set<number>();
+  // The unexpose still in flight for a port, so a later expose on the same
+  // port waits for the close instead of racing it.
+  const pendingUnexposures = new Map<number, Promise<void>>();
+  const acquirePreviewHold = (port: number): void => {
+    previewHolders.set(port, (previewHolders.get(port) ?? 0) + 1);
+  };
+  const releasePreviewHold = (port: number): boolean => {
+    const remaining = (previewHolders.get(port) ?? 1) - 1;
+    if (remaining <= 0) previewHolders.delete(port);
+    else previewHolders.set(port, remaining);
+    return remaining <= 0;
+  };
+  /**
+   * One close of a public port: a transient refusal is retried a few times
+   * with short waits, inside the pending entry a later expose waits on. A
+   * sandbox that is already gone cannot have a public port, which counts
+   * as closed.
+   */
+  const closePortWithRetries = async (port: number): Promise<void> => {
+    for (const delayMs of UNEXPOSE_RETRY_DELAYS_MS) {
+      if (delayMs > 0) await wait(delayMs);
+      try {
+        await sandbox.unexposePort(port);
+        return;
+      } catch (error) {
+        if (
+          isArchilSandboxGone(
+            classifyArchilError(error, { context: "runtime" }),
+          )
+        ) {
+          return;
+        }
+      }
+    }
+    throw new Error(`archil preview port ${port} close failed after retries`);
+  };
+  /**
+   * Closes a port through the one path every call site takes: it clears
+   * the port's abandoned-landing record, remembers the close while it runs
+   * so a later expose waits for it, and swallows its own failure so no
+   * caller is disturbed. A close whose every attempt failed is recorded
+   * again, so the next failing last holder tries once more.
+   */
+  const unexposeAbandonedPort = (port: number): Promise<void> => {
+    abandonedExposures.delete(port);
+    const pending = pendingUnexposures.get(port) ?? Promise.resolve();
+    const unexpose = pending
+      .then(() => closePortWithRetries(port))
+      .catch(() => {
+        // Every attempt failed: the port is still public and nothing is
+        // closing it, so a later failing last holder must try again.
+        abandonedExposures.add(port);
+      })
+      .finally(() => {
+        if (pendingUnexposures.get(port) === unexpose) {
+          pendingUnexposures.delete(port);
+        }
+      });
+    pendingUnexposures.set(port, unexpose);
+    return unexpose;
+  };
+
   // User-facing exec wraps the command in a PID-file process group so caller
   // abort and timeout kill the whole guest process tree.
   const execUser = async (
@@ -1544,24 +1676,95 @@ function buildArchilSessionHandle(
           'Archil preview URLs are public only; request access "public" or "auto"',
         );
       }
+      acquirePreviewHold(validPort);
+      // Exactly one release per call: the abort paths release at the moment
+      // the call stops waiting, and a late landing never releases twice.
+      let holdReleased = false;
+      const releaseHold = (): boolean => {
+        if (holdReleased) return false;
+        holdReleased = true;
+        return releasePreviewHold(validPort);
+      };
+      // True once this call's own exposure landed, whatever it did after.
+      let landed = false;
+      // True once the after-abort branch already closed or recorded this
+      // call's landing, so the catch does not decide for it a second time.
+      let landingHandledByAbort = false;
       try {
-        const hostname = await sandbox.exposePort(validPort);
+        // The SDK call carries no signal, so the caller's abort races it
+        // here; a port that lands after the abort is unexposed at once, but
+        // only when no other call on this handle still holds it. A port an
+        // unexpose is still closing is not exposed again until that close
+        // settles: the expose waits for it within a bound, and an abort
+        // during the wait rejects at once without ever exposing.
+        const expose = async (): Promise<string> => {
+          const closing = pendingUnexposures.get(validPort);
+          if (closing !== undefined) {
+            await waitForPendingUnexpose(closing, validPort);
+            throwIfPreviewAborted(opts?.signal);
+          }
+          return await sandbox.exposePort(validPort);
+        };
+        const hostname = await racePreviewAbort(expose(), opts?.signal, () => {
+          // The late landing can run before this call's own release, so
+          // its hold is discounted either way: the port closes only when
+          // no other call on this handle still holds it.
+          const holders = previewHolders.get(validPort) ?? 0;
+          if (holders - (holdReleased ? 0 : 1) <= 0) {
+            void unexposeAbandonedPort(validPort);
+          } else {
+            // Another call still holds the port, but this landing's
+            // caller is gone: if that holder later leaves without
+            // success, the port must still close.
+            abandonedExposures.add(validPort);
+          }
+        });
+        landed = true;
         if (opts?.signal?.aborted) {
-          // A cancelled call must not leave a public port behind.
-          await sandbox.unexposePort(validPort).catch(() => {});
+          // A cancelled call must not leave a public port behind, unless a
+          // sibling on this handle still holds it. The close starts but does
+          // not hold the caller: the rejection must be prompt.
+          landingHandledByAbort = true;
+          if (releaseHold()) {
+            void unexposeAbandonedPort(validPort);
+          } else {
+            // The landing's caller is gone while a sibling still holds the
+            // port; that sibling's own outcome now decides whether it stays.
+            abandonedExposures.add(validPort);
+          }
           throwIfPreviewAborted(opts.signal);
         }
         // Archil returns a bare hostname; every exposed port is served over TLS.
         const rawUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(hostname)
           ? hostname
           : `https://${hostname}`;
+        const url = assertHttpsPreviewUrl("archil", rawUrl);
+        // Only a URL this call accepted makes the landing wanted: the record
+        // of an earlier landing nobody wanted stops counting now, and this
+        // call keeps its hold for the handle's lifetime.
+        abandonedExposures.delete(validPort);
         return {
-          url: assertHttpsPreviewUrl("archil", rawUrl),
+          url,
           access: "public",
           port: validPort,
           expiresAt: null,
         };
       } catch (error) {
+        // A call that gave up or never confirmed a port holds none; a late
+        // landing above decides the unexpose from the remaining holders.
+        const wasLastHolder = releaseHold();
+        if (!landingHandledByAbort && landed) {
+          // This call's own landing produced no URL it accepted, so the port
+          // is public and unwanted: the last holder closes it, and a port
+          // other calls still hold is recorded for its last holder to close.
+          if (wasLastHolder) {
+            void unexposeAbandonedPort(validPort);
+          } else {
+            abandonedExposures.add(validPort);
+          }
+        } else if (wasLastHolder && abandonedExposures.has(validPort)) {
+          void unexposeAbandonedPort(validPort);
+        }
         throw classifyArchilError(error, { context: "runtime" });
       }
     },

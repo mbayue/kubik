@@ -3453,6 +3453,181 @@ describe("Session env and secrets wiring (ADR-0012 zero-persistence)", () => {
     }
   });
 
+  it("queues a durable kill retry when a tracked late-create delete fails (and skips retry for BYOK)", async () => {
+    for (const isByok of [false, true]) {
+      const lateRef = "insta-late-delete-1";
+      const killByRefSpy = vi.fn(async () => {});
+      const mock = createMockProviderAdapter("instabox", { configured: true });
+      const adapter: SandboxProviderAdapter = {
+        ...mock.adapter,
+        async createSessionSandbox(input) {
+          // The report shape the Boxd, Luxor, Modal, Vercel and Sprites
+          // adapters register after an aborted boot whose late delete failed.
+          input.trackPendingCleanup?.(
+            Promise.resolve({
+              status: "incomplete" as const,
+              reason: "failed" as const,
+              found: 1,
+              deleted: 0,
+              foreign: 0,
+              lookupAttempts: 0,
+              failures: [
+                {
+                  phase: "delete" as const,
+                  target: lateRef,
+                  error: new Error("vendor 503 during late delete"),
+                },
+              ],
+            }),
+            {
+              provider: "instabox",
+              target: lateRef,
+              followUp: Promise.resolve("unconfirmed" as const),
+            },
+          );
+          throw new ProviderAdapterError(
+            "instabox",
+            "infra",
+            "Session boot cancelled on InstaBox",
+            499,
+          );
+        },
+        killByRef: killByRefSpy,
+      };
+      setProviderRegistryForTests(createTestRegistry({ instabox: adapter }));
+
+      const t = createKubikConvexTest();
+      await t.mutation(internal.providers.seedProviders, {});
+      const ownerSecret = `late-delete-retry-secret-${isByok ? "byok" : "shared"}`;
+      const ownerId = `anon:${await sha256Hex(ownerSecret)}`;
+      const plan = await t.mutation(
+        internal.sessions.internalPlanAndCreateSession,
+        {
+          source: "sdk",
+          ownerId,
+          visibility: "private",
+          providerId: "instabox",
+          isByok,
+          ...(isByok ? { byokProviders: ["instabox"] } : {}),
+          demoOnly: false,
+        },
+      );
+
+      const boot = await t.action(internal.sessionRunner.bootSession, {
+        sessionId: plan.sessionId,
+        candidateProviders: ["instabox"],
+        quickFallbackMs: null,
+        ttlSeconds: 600,
+        maxTtlSeconds: 14400,
+        skipReaper: true,
+        ...(isByok
+          ? {
+              credentials: {
+                instaboxApiKey: "ib_byok_test_key",
+                byokOnly: true,
+              },
+            }
+          : {}),
+      });
+      expect(boot.status).toBe("failed");
+
+      vi.useFakeTimers();
+      try {
+        await t.finishAllScheduledFunctions(vi.runAllTimers);
+      } finally {
+        vi.useRealTimers();
+      }
+
+      if (isByok) {
+        expect(killByRefSpy).not.toHaveBeenCalled();
+      } else {
+        expect(killByRefSpy).toHaveBeenCalledWith(lateRef);
+      }
+      resetProviderRegistryForTests();
+    }
+  });
+
+  it("does not let the boot action finish before the tracked late delete settles", async () => {
+    let releaseDelete!: () => void;
+    const deleteGate = new Promise<void>((resolve) => {
+      releaseDelete = resolve;
+    });
+    let lateDeletes = 0;
+    const mock = createMockProviderAdapter("instabox", { configured: true });
+    const adapter: SandboxProviderAdapter = {
+      ...mock.adapter,
+      async createSessionSandbox(input) {
+        input.trackPendingCleanup?.(
+          (async () => {
+            await deleteGate;
+            lateDeletes += 1;
+            return {
+              status: "settled" as const,
+              found: 1,
+              deleted: 1,
+              foreign: 0,
+              lookupAttempts: 0,
+              failures: [],
+            };
+          })(),
+          {
+            provider: "instabox",
+            followUp: (async () => {
+              await deleteGate;
+              return "settled" as const;
+            })(),
+          },
+        );
+        throw new ProviderAdapterError(
+          "instabox",
+          "infra",
+          "Session boot cancelled on InstaBox",
+          499,
+        );
+      },
+    };
+    setProviderRegistryForTests(createTestRegistry({ instabox: adapter }));
+
+    const t = createKubikConvexTest();
+    await t.mutation(internal.providers.seedProviders, {});
+    const ownerSecret = "boot-waits-for-late-delete-secret";
+    const ownerId = `anon:${await sha256Hex(ownerSecret)}`;
+    const plan = await t.mutation(
+      internal.sessions.internalPlanAndCreateSession,
+      {
+        source: "sdk",
+        ownerId,
+        visibility: "private",
+        providerId: "instabox",
+        isByok: false,
+        demoOnly: false,
+      },
+    );
+
+    let bootDone = false;
+    const bootPromise = (async () => {
+      const boot = await t.action(internal.sessionRunner.bootSession, {
+        sessionId: plan.sessionId,
+        candidateProviders: ["instabox"],
+        quickFallbackMs: null,
+        ttlSeconds: 600,
+        maxTtlSeconds: 14400,
+        skipReaper: true,
+      });
+      bootDone = true;
+      return boot;
+    })();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(bootDone, "the boot action finished before the late delete").toBe(
+      false,
+    );
+    expect(lateDeletes).toBe(0);
+    releaseDelete();
+    await bootPromise;
+    expect(bootDone).toBe(true);
+    expect(lateDeletes).toBe(1);
+  });
+
   it("routes shared Sessions to local docker when remaining cloud session budget cannot fit worst-case cloud cost", async () => {
     vi.stubEnv("KUBIK_DOCKER_ENABLED", "1");
     setProviderRegistryForTests(

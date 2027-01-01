@@ -29,6 +29,7 @@ import {
   type SandboxCreateSpec,
   type SandboxHandle,
   type SandboxProviderAdapter,
+  type TrackPendingCleanup,
   type SessionCreateSpec,
   type SessionExecOptions,
   type SessionSandboxHandle,
@@ -37,6 +38,7 @@ import {
 import { redactSensitiveText } from "../redaction.js";
 import { assertSafeSandboxPath, shellQuote } from "./archive.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
+import { observeLateCreateCleanup } from "./failedCreateReconciliation.js";
 import {
   buildDetachedPidKillCommand,
   buildFileBackedDetachedPollScript,
@@ -55,6 +57,7 @@ import { getDefaultProcessEnv, type ProviderEnv } from "./env.js";
 import { base64ToUint8Array, decodeUtf8BoundarySafe } from "./utf8.js";
 import {
   createRestClient,
+  racePreviewAbort,
   readBoundedBytes,
   type RestClient,
   type RestRawResponse,
@@ -619,17 +622,41 @@ function cancelledError(): ProviderAdapterError {
   );
 }
 
+/** True when the API refused the create, so no Sprite was made (408 is a timeout, not a refusal). */
+function isSpritesCreateRefusal(error: unknown): boolean {
+  return (
+    error instanceof ProviderAdapterError &&
+    error.status !== undefined &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408
+  );
+}
+
 /**
  * Creates a Sprite and returns once it is running. The create request itself
  * is never aborted: the API creates the Sprite whether or not anyone is still
- * listening. Every failure short of a 4xx rejection may have left a Sprite
- * behind, so its name is deleted, and deleted again if the answer arrives late.
+ * listening. Every failure short of a 4xx refusal may have left a Sprite
+ * behind, so on an abort or a deadline its name is deleted at once and again
+ * once the answer arrives: a caller that tracks pending cleanups is told at
+ * once with the budgeted report, and everyone else waits within the budget.
  */
 async function createSprite(
   ctx: SpritesRequestContext,
   body: Record<string, unknown> & { name: string },
-  opts: { deadlineMs?: number; signal?: AbortSignal } = {},
+  opts: {
+    deadlineMs?: number;
+    signal?: AbortSignal;
+    track?: TrackPendingCleanup;
+    secrets?: readonly string[];
+  } = {},
 ): Promise<SpritesSpriteRecord> {
+  if (opts.signal?.aborted) {
+    // The create has not started, so no Sprite was made and there is
+    // nothing to clean up; the caller sees the same cancelled error the
+    // abort path reports.
+    throw classifySpritesError(cancelledError(), { context: "create" });
+  }
   const name = body.name;
   /** True once the API refused the request, so no Sprite was created. */
   let rejected = false;
@@ -648,12 +675,7 @@ async function createSprite(
     } catch (error) {
       // A 4xx refusal means the API acted on nothing. A timeout or a 5xx
       // may still have created the Sprite, which is then deleted by name.
-      rejected =
-        error instanceof ProviderAdapterError &&
-        error.status !== undefined &&
-        error.status >= 400 &&
-        error.status < 500 &&
-        error.status !== 408;
+      rejected = isSpritesCreateRefusal(error);
       throw error;
     }
   })();
@@ -699,9 +721,33 @@ async function createSprite(
     ]);
   } catch (error) {
     if (timedOut || cancelled) {
-      // The caller is told at once; neither delete is awaited.
-      void discard();
-      void pending.then(discard, () => (rejected ? undefined : discard()));
+      // The create keeps running: the name is deleted right away, in case
+      // the Sprite already landed, and again once the create settles. A
+      // caller that tracks pending cleanups is told at once, and the create
+      // promise stays pending through the deletes for everyone else,
+      // within the shared budget, so the raced cleanup covers it. A 4xx
+      // refusal made nothing, so it is not chased.
+      const lateName = (async (): Promise<string> => {
+        await discard();
+        try {
+          await pending;
+        } catch (lateError) {
+          if (!isSpritesCreateRefusal(lateError)) return name;
+          throw lateError;
+        }
+        return name;
+      })();
+      const cleanup = observeLateCreateCleanup({
+        pendingCreate: lateName,
+        refused: isSpritesCreateRefusal,
+        remove: (lateNameToDelete) => deleteSprite(ctx, lateNameToDelete),
+        describe: (lateNameToDelete) => lateNameToDelete,
+        track: opts.track,
+        provider: "sprites",
+        target: name,
+        secrets: opts.secrets,
+      });
+      if (!opts.track) await cleanup;
     } else if (!rejected) {
       await discard();
     }
@@ -1829,69 +1875,85 @@ function buildSpritesSessionHandle(
         );
       }
       const serviceName = `kubik-${validPort}`;
-      const registration = previewQueue.then(async (): Promise<PreviewUrl> => {
-        if (
-          !previewServices.has(serviceName) &&
-          previewServices.size - 1 >= SPRITES_MAX_PREVIEW_PORTS
-        ) {
-          throw new ProviderAdapterError(
-            "sprites",
-            "setup",
-            `Fly Sprites exposes at most ${SPRITES_MAX_PREVIEW_PORTS} preview ports and ${previewServices.size - 1} are already registered`,
-            422,
+      // The queued turn builds the whole request chain and hands it back;
+      // the queue stays chained to those requests, so a call that aborts
+      // never starts the next one early.
+      const turn = previewQueue.then((): Promise<PreviewUrl> =>
+        (async (): Promise<PreviewUrl> => {
+          if (
+            !previewServices.has(serviceName) &&
+            previewServices.size - 1 >= SPRITES_MAX_PREVIEW_PORTS
+          ) {
+            throw new ProviderAdapterError(
+              "sprites",
+              "setup",
+              `Fly Sprites exposes at most ${SPRITES_MAX_PREVIEW_PORTS} preview ports and ${previewServices.size - 1} are already registered`,
+              422,
+            );
+          }
+          // The turn checks the caller's signal before each request, so a
+          // call that aborted while queued sends nothing at all, and one
+          // that aborted during the service request never publishes the
+          // port. A service whose request already started still lands and
+          // stays until the Sprite is deleted at session close.
+          throwIfPreviewAborted(opts?.signal);
+          await putService(ctx, name, serviceName, validPort);
+          throwIfPreviewAborted(opts?.signal);
+          // Public access is a separate request: the API refuses
+          // `url_settings` combined with any other update.
+          const updated = await readJson<SpritesSpriteRecord>(
+            ctx,
+            "PUT",
+            `/v1/sprites/${encodePathSegment(name)}`,
+            {
+              url_settings: {
+                services: { [serviceName]: { auth: "public" } },
+              },
+            },
+            { context: "runtime" },
           );
-        }
-        throwIfPreviewAborted(opts?.signal);
-        await putService(ctx, name, serviceName, validPort);
-        throwIfPreviewAborted(opts?.signal);
-        // Public access is a separate request: the API refuses `url_settings`
-        // combined with any other update.
-        const updated = await readJson<SpritesSpriteRecord>(
-          ctx,
-          "PUT",
-          `/v1/sprites/${encodePathSegment(name)}`,
-          { url_settings: { services: { [serviceName]: { auth: "public" } } } },
-          { context: "runtime" },
-        );
-        const service = updated.services
-          ? updated.services[serviceName]
-          : undefined;
-        const publicUrl =
-          service && typeof service.public_url === "string"
-            ? service.public_url
-            : "";
-        if (!service || service.exposure !== "public" || !publicUrl) {
-          throw new ProviderAdapterError(
-            "sprites",
-            "infra",
-            "Fly Sprites did not return a public preview URL for the port",
-            502,
-          );
-        }
-        if (service.endpoint && service.endpoint.port !== validPort) {
-          throw new ProviderAdapterError(
-            "sprites",
-            "infra",
-            "Fly Sprites returned a preview URL for a different port",
-            502,
-          );
-        }
-        previewServices.add(serviceName);
-        throwIfPreviewAborted(opts?.signal);
-        return {
-          url: assertHttpsPreviewUrl("sprites", publicUrl),
-          access: "public",
-          port: validPort,
-          expiresAt: null,
-        };
-      });
-      // A failed registration must not hold up the ones queued behind it.
-      previewQueue = registration.then(
+          const service = updated.services
+            ? updated.services[serviceName]
+            : undefined;
+          const publicUrl =
+            service && typeof service.public_url === "string"
+              ? service.public_url
+              : "";
+          if (!service || service.exposure !== "public" || !publicUrl) {
+            throw new ProviderAdapterError(
+              "sprites",
+              "infra",
+              "Fly Sprites did not return a public preview URL for the port",
+              502,
+            );
+          }
+          if (service.endpoint && service.endpoint.port !== validPort) {
+            throw new ProviderAdapterError(
+              "sprites",
+              "infra",
+              "Fly Sprites returned a preview URL for a different port",
+              502,
+            );
+          }
+          previewServices.add(serviceName);
+          return {
+            url: assertHttpsPreviewUrl("sprites", publicUrl),
+            access: "public",
+            port: validPort,
+            expiresAt: null,
+          };
+        })(),
+      );
+      // A failed registration must not hold up the ones queued behind it,
+      // and the chain moves only when the underlying requests settle.
+      previewQueue = turn.then(
         () => undefined,
         () => undefined,
       );
       try {
-        return await registration;
+        // Only the caller's wait races the abort, at every stage of the
+        // queue: a queued call that aborts rejects at once.
+        return await racePreviewAbort(turn, opts?.signal);
       } catch (error) {
         // The service request reports failures inside a 200 stream, so they
         // arrive as unclassified API errors.
@@ -1943,7 +2005,12 @@ export function createSpritesAdapter(
               spec.timeoutSeconds + RUN_TIMEOUT_MARGIN_SECONDS,
             ),
           ),
-          { deadlineMs: spec.createTimeoutMs, signal: spec.signal },
+          {
+            deadlineMs: spec.createTimeoutMs,
+            signal: spec.signal,
+            track: spec.trackPendingCleanup,
+            secrets: [resolved.token],
+          },
         );
       } catch (error) {
         throw reclassifySizeRejection(
@@ -2000,6 +2067,8 @@ export function createSpritesAdapter(
               spec.createTimeoutMs ??
               (spec.image ? IMAGE_SESSION_CREATE_DEADLINE_MS : undefined),
             signal: spec.signal,
+            track: spec.trackPendingCleanup,
+            secrets: [resolved.token],
           },
         );
       } catch (error) {

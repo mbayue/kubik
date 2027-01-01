@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { makeFetchMock, jsonRes } from "../testHelpers.js";
 import { redactSensitiveText } from "../redaction.js";
 import { createTarGz } from "./archive.js";
+import type { PendingCleanupMetadata, ReconcileReport } from "./adapter.js";
 import { createBoatAdapter } from "./boat.js";
 
 const id = "bx_23456789";
@@ -67,12 +68,22 @@ describe("boat.dev adapter", () => {
     const started = new Promise<void>((resolve) => {
       requestStarted = resolve;
     });
+    let posts = 0;
     const mock = makeFetchMock((req) => {
       if (req.method === "POST") {
-        requestStarted();
-        return new Promise<Response>((resolve) => {
-          resolveCreate = resolve;
-        });
+        posts += 1;
+        if (posts === 1) {
+          requestStarted();
+          return new Promise<Response>((resolve) => {
+            resolveCreate = resolve;
+          });
+        }
+        // The recovery replay: the idempotency key returns the sandbox the
+        // first POST lands, so it is deleted by its own id.
+        return jsonRes(
+          { ttlSeconds: 120, sandbox: { id, state: "provisioning" } },
+          202,
+        );
       }
       return jsonRes({ ok: true }, 202);
     });
@@ -83,12 +94,401 @@ describe("boat.dev adapter", () => {
     const cancelled = expect(pending).rejects.toMatchObject({ status: 499 });
     await started;
     controller.abort();
-    expect(mock.requests).toHaveLength(1);
+    // The rejection no longer waits for the in-flight POST: the recovery
+    // replays the create under the same idempotency key and deletes the
+    // sandbox that reply names.
+    await cancelled;
+    expect(mock.requests[1]).toMatchObject({ method: "POST" });
+    // The recovery replays under the first POST's idempotency key, so the
+    // server answers with the sandbox the first POST lands.
+    expect(mock.requests[0]?.headers["idempotency-key"]).toMatch(
+      /^[0-9a-f-]{36}$/,
+    );
+    expect(mock.requests[1]?.headers["idempotency-key"]).toBe(
+      mock.requests[0]?.headers["idempotency-key"],
+    );
+    expect(mock.requests[2]).toMatchObject({
+      method: "DELETE",
+      headers: { "x-ascii-confirm-delete": id },
+    });
+    // The original POST settles late; nothing is left to clean up after it.
     resolveCreate(
       jsonRes({ ttlSeconds: 120, sandbox: { id, state: "provisioning" } }, 202),
     );
+    expect(mock.requests).toHaveLength(3);
+  });
+
+  it("deletes the sandbox the original POST lands when recovery found nothing", async () => {
+    const lateId = "bx_late4821";
+    const controller = new AbortController();
+    let settleCreate!: (value: Response | PromiseLike<Response>) => void;
+    let requestStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      requestStarted = resolve;
+    });
+    let posts = 0;
+    const mock = makeFetchMock((req) => {
+      if (req.method === "POST") {
+        posts += 1;
+        if (posts === 1) {
+          requestStarted();
+          return new Promise<Response>((resolve) => {
+            settleCreate = resolve;
+          });
+        }
+        // The recovery replay fails outright, so recovery deletes nothing.
+        return jsonRes({ code: "create_refused", message: "no" }, 422);
+      }
+      if (req.method === "GET") {
+        // The name lookup finds no sandbox either.
+        return jsonRes({ sandboxes: [] }, 200);
+      }
+      return jsonRes({ ok: true }, 202);
+    });
+    const pending = createBoatAdapter(mock.fetchMock, env).create({
+      ...runSpec,
+      signal: controller.signal,
+    });
+    const cancelled = expect(pending).rejects.toMatchObject({ status: 499 });
+    await started;
+    controller.abort();
+    // The original POST lands after the recovery replay and the name lookup
+    // have both missed it (their retries take about two seconds).
+    setTimeout(
+      () =>
+        settleCreate(
+          jsonRes(
+            { ttlSeconds: 120, sandbox: { id: lateId, state: "provisioning" } },
+            202,
+          ),
+        ),
+      2_500,
+    );
     await cancelled;
-    expect(mock.requests[1]).toMatchObject({
+    // Recovery ran: one replay and the empty name lookup.
+    expect(mock.requests[1]).toMatchObject({ method: "POST" });
+    expect(mock.requests[2]?.url).toContain("/sandboxes?limit=10&name=");
+    // The late reply names a billed sandbox; it is deleted exactly once, by
+    // its own ID.
+    const deletes = mock.requests.filter((req) => req.method === "DELETE");
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0]).toMatchObject({
+      headers: { "x-ascii-confirm-delete": lateId },
+    });
+  });
+
+  it("deletes nothing and stays quiet when the original POST rejects late and recovery found nothing", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandledRejection);
+    try {
+      const controller = new AbortController();
+      let rejectCreate!: (reason?: unknown) => void;
+      let requestStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        requestStarted = resolve;
+      });
+      let posts = 0;
+      const mock = makeFetchMock((req) => {
+        if (req.method === "POST") {
+          posts += 1;
+          if (posts === 1) {
+            requestStarted();
+            return new Promise<Response>((_resolve, reject) => {
+              rejectCreate = reject;
+            });
+          }
+          return jsonRes({ code: "create_refused", message: "no" }, 422);
+        }
+        if (req.method === "GET") {
+          return jsonRes({ sandboxes: [] }, 200);
+        }
+        return jsonRes({ ok: true }, 202);
+      });
+      const pending = createBoatAdapter(mock.fetchMock, env).create({
+        ...runSpec,
+        signal: controller.signal,
+      });
+      const cancelled = expect(pending).rejects.toMatchObject({ status: 499 });
+      await started;
+      controller.abort();
+      // The original POST rejects after recovery has missed it; the
+      // unhandled-rejection judgement must run after that rejection fired.
+      const rejected = new Promise<void>((resolve) => {
+        setTimeout(() => {
+          rejectCreate(new Error("original POST transport died"));
+          resolve();
+        }, 2_500);
+      });
+      await cancelled;
+      await rejected;
+      expect(
+        mock.requests.filter((req) => req.method === "DELETE"),
+        "a rejected POST must not delete anything",
+      ).toEqual([]);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandledRejection);
+    }
+  });
+
+  it("releases a tracked caller at once and reports the late delete it lands", async () => {
+    const lateId = "bx_tracked9001";
+    const controller = new AbortController();
+    let settleCreate!: (value: Response | PromiseLike<Response>) => void;
+    let postResolved = false;
+    let requestStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      requestStarted = resolve;
+    });
+    let posts = 0;
+    const mock = makeFetchMock((req) => {
+      if (req.method === "POST") {
+        posts += 1;
+        if (posts === 1) {
+          requestStarted();
+          return new Promise<Response>((resolve) => {
+            settleCreate = (value: Response | PromiseLike<Response>) => {
+              postResolved = true;
+              resolve(value);
+            };
+          });
+        }
+        // The recovery replay fails outright, so recovery deletes nothing.
+        return jsonRes({ code: "create_refused", message: "no" }, 422);
+      }
+      if (req.method === "GET") {
+        return jsonRes({ sandboxes: [] }, 200);
+      }
+      return jsonRes({ ok: true }, 202);
+    });
+    const tracked: Array<{
+      report: Promise<ReconcileReport>;
+      meta?: PendingCleanupMetadata;
+    }> = [];
+    const pending = createBoatAdapter(mock.fetchMock, env).create({
+      ...runSpec,
+      signal: controller.signal,
+      trackPendingCleanup: (report, meta) => {
+        tracked.push({ report, meta });
+      },
+    });
+    const cancelled = expect(pending).rejects.toMatchObject({ status: 499 });
+    await started;
+    controller.abort();
+    // The POST stays in flight long past the recovery retries; a tracked
+    // caller must be released before it ever settles.
+    setTimeout(
+      () =>
+        settleCreate(
+          jsonRes(
+            { ttlSeconds: 120, sandbox: { id: lateId, state: "provisioning" } },
+            202,
+          ),
+        ),
+      8_000,
+    );
+    await cancelled;
+    expect(tracked, "the late delete was never registered").toHaveLength(1);
+    expect(postResolved, "the caller waited for the stalled POST").toBe(false);
+    const report = await tracked[0].report;
+    expect(report).toMatchObject({ status: "settled", found: 1, deleted: 1 });
+    const deletes = mock.requests.filter((req) => req.method === "DELETE");
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0]).toMatchObject({
+      headers: { "x-ascii-confirm-delete": lateId },
+    });
+  });
+
+  it("reports a late POST refusal as settled with nothing found", async () => {
+    const controller = new AbortController();
+    let settleCreate!: (value: Response | PromiseLike<Response>) => void;
+    let requestStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      requestStarted = resolve;
+    });
+    let posts = 0;
+    const mock = makeFetchMock((req) => {
+      if (req.method === "POST") {
+        posts += 1;
+        if (posts === 1) {
+          requestStarted();
+          return new Promise<Response>((resolve) => {
+            settleCreate = resolve;
+          });
+        }
+        return jsonRes({ code: "create_refused", message: "no" }, 422);
+      }
+      if (req.method === "GET") {
+        return jsonRes({ sandboxes: [] }, 200);
+      }
+      return jsonRes({ ok: true }, 202);
+    });
+    const tracked: Array<{ report: Promise<ReconcileReport> }> = [];
+    const pending = createBoatAdapter(mock.fetchMock, env).create({
+      ...runSpec,
+      signal: controller.signal,
+      trackPendingCleanup: (report) => {
+        tracked.push({ report });
+      },
+    });
+    const cancelled = expect(pending).rejects.toMatchObject({ status: 499 });
+    await started;
+    controller.abort();
+    // The late POST is answered with the server's own refusal, which proves
+    // nothing was created.
+    setTimeout(
+      () =>
+        settleCreate(jsonRes({ code: "create_refused", message: "no" }, 422)),
+      2_500,
+    );
+    await cancelled;
+    expect(tracked, "the late delete was never registered").toHaveLength(1);
+    const report = await tracked[0].report;
+    expect(report).toMatchObject({ status: "settled", found: 0, deleted: 0 });
+    expect(mock.requests.filter((req) => req.method === "DELETE")).toEqual([]);
+  });
+
+  it("reports a late reply the server answered with HTTP 499 as incomplete", async () => {
+    // nginx's own 499 (client closed request) can reach a client as an HTTP
+    // status, and nothing promises boat.dev never sends one; on the main
+    // create path it says as little about whether the create landed as a
+    // caller abort does, so a late 499 must not read as a clear refusal
+    // either.
+    const controller = new AbortController();
+    let settleCreate!: (value: Response | PromiseLike<Response>) => void;
+    let requestStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      requestStarted = resolve;
+    });
+    let posts = 0;
+    const mock = makeFetchMock((req) => {
+      if (req.method === "POST") {
+        posts += 1;
+        if (posts === 1) {
+          requestStarted();
+          return new Promise<Response>((resolve) => {
+            settleCreate = resolve;
+          });
+        }
+        return jsonRes({ code: "create_refused", message: "no" }, 422);
+      }
+      if (req.method === "GET") {
+        return jsonRes({ sandboxes: [] }, 200);
+      }
+      return jsonRes({ ok: true }, 202);
+    });
+    const tracked: Array<{ report: Promise<ReconcileReport> }> = [];
+    const pending = createBoatAdapter(mock.fetchMock, env).create({
+      ...runSpec,
+      signal: controller.signal,
+      trackPendingCleanup: (report) => {
+        tracked.push({ report });
+      },
+    });
+    const cancelled = expect(pending).rejects.toMatchObject({ status: 499 });
+    await started;
+    controller.abort();
+    setTimeout(
+      () => settleCreate(jsonRes({ code: "client_closed" }, 499)),
+      2_500,
+    );
+    await cancelled;
+    expect(tracked, "the late delete was never registered").toHaveLength(1);
+    const report = await tracked[0].report;
+    expect(report).toMatchObject({ status: "incomplete", found: 0 });
+    expect(mock.requests.filter((req) => req.method === "DELETE")).toEqual([]);
+  });
+
+  it("reports a late reply with no usable sandbox ID as incomplete", async () => {
+    const controller = new AbortController();
+    let settleCreate!: (value: Response | PromiseLike<Response>) => void;
+    let requestStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      requestStarted = resolve;
+    });
+    let posts = 0;
+    const mock = makeFetchMock((req) => {
+      if (req.method === "POST") {
+        posts += 1;
+        if (posts === 1) {
+          requestStarted();
+          return new Promise<Response>((resolve) => {
+            settleCreate = resolve;
+          });
+        }
+        return jsonRes({ code: "create_refused", message: "no" }, 422);
+      }
+      if (req.method === "GET") {
+        return jsonRes({ sandboxes: [] }, 200);
+      }
+      return jsonRes({ ok: true }, 202);
+    });
+    const tracked: Array<{ report: Promise<ReconcileReport> }> = [];
+    const pending = createBoatAdapter(mock.fetchMock, env).create({
+      ...runSpec,
+      signal: controller.signal,
+      trackPendingCleanup: (report) => {
+        tracked.push({ report });
+      },
+    });
+    const cancelled = expect(pending).rejects.toMatchObject({ status: 499 });
+    await started;
+    controller.abort();
+    setTimeout(
+      () =>
+        settleCreate(
+          jsonRes({ ttlSeconds: 120, sandbox: { id: "bad id!" } }, 202),
+        ),
+      2_500,
+    );
+    await cancelled;
+    expect(tracked, "the late delete was never registered").toHaveLength(1);
+    const report = await tracked[0].report;
+    expect(report).toMatchObject({ status: "incomplete", found: 0 });
+    expect(mock.requests.filter((req) => req.method === "DELETE")).toEqual([]);
+  });
+
+  it("recovers a create the server answered with HTTP 499 without reading it as a caller abort", async () => {
+    // nginx's own 499 (client closed request) can reach a client as an HTTP
+    // status, and nothing promises boat.dev never sends one. The reply says
+    // nothing about whether the create landed, so it recovers like an abort
+    // would, while the caller sees the server's own error instead of a
+    // cancellation the caller never made.
+    let posts = 0;
+    const mock = makeFetchMock((req) => {
+      if (req.method === "POST") {
+        posts += 1;
+        if (posts === 1) {
+          return jsonRes({ code: "client_closed" }, 499);
+        }
+        // The recovery replay under the same idempotency key: the create
+        // landed, so it is deleted by its own id.
+        return jsonRes(
+          { ttlSeconds: 120, sandbox: { id, state: "provisioning" } },
+          202,
+        );
+      }
+      return jsonRes({ ok: true }, 202);
+    });
+    const pending = createBoatAdapter(mock.fetchMock, env).create(runSpec);
+    await expect(pending).rejects.toMatchObject({
+      status: 499,
+      message: "boat.dev request failed: HTTP 499 (client_closed)",
+    });
+    expect(mock.requests[1]).toMatchObject({ method: "POST" });
+    // The recovery replays under the first POST's idempotency key, so the
+    // server answers with the sandbox the first POST lands.
+    expect(mock.requests[0]?.headers["idempotency-key"]).toMatch(
+      /^[0-9a-f-]{36}$/,
+    );
+    expect(mock.requests[1]?.headers["idempotency-key"]).toBe(
+      mock.requests[0]?.headers["idempotency-key"],
+    );
+    expect(mock.requests[2]).toMatchObject({
       method: "DELETE",
       headers: { "x-ascii-confirm-delete": id },
     });
@@ -231,6 +631,21 @@ describe("boat.dev adapter", () => {
     expect(download?.body).toMatchObject({ ttlSeconds: 150 });
   });
 
+  it("grants a 25 MiB upload a deadline over the slowest measured rate", async () => {
+    const guest = guestMock({ payload: new Uint8Array(8) });
+    const session = await createBoatAdapter(guest.fetchMock, env)
+      .connectSessionSandbox!(id);
+    await session.writeFile("/tmp/big", new Uint8Array(25 * 1024 * 1024));
+    const upload = guest.requests.find((req) =>
+      req.url.endsWith("/files/upload-url"),
+    );
+    // The 2 MiB signed upload measured in docs/research/boat-sandbox.md
+    // took 10,491 ms, about 195 KiB/s (1 sample), so a 25 MiB upload needs
+    // about 131 s at that rate. The URL's TTL carries the transfer budget
+    // plus 30 s and must clear that need with room.
+    expect(upload?.body).toMatchObject({ ttlSeconds: 260 });
+  });
+
   it("uploads an archive through private staging and a signed URL", async () => {
     const guest = guestMock({ payload: new Uint8Array([3, 1, 4, 1, 5]) });
     const session = await createBoatAdapter(guest.fetchMock, env)
@@ -294,11 +709,15 @@ describe("boat.dev adapter", () => {
     controller.abort();
     resolveStart(jsonRes({ processId: 123, pid: 123 }));
     await cancelled;
-    expect(
-      mock.requests.find(
-        (req) => req.method === "DELETE" && req.url.includes("/commands/123"),
-      ),
-    ).toMatchObject({ method: "DELETE" });
+    // The kill is detached: it runs once the start reply names the command,
+    // after the exec already rejected.
+    await vi.waitFor(() => {
+      expect(
+        mock.requests.find(
+          (req) => req.method === "DELETE" && req.url.includes("/commands/123"),
+        ),
+      ).toMatchObject({ method: "DELETE" });
+    });
   });
 
   it("keeps polling while the provider reports more output pages", async () => {
@@ -455,6 +874,7 @@ describe("boat.dev adapter", () => {
       createBoatAdapter(mock.fetchMock, env).create(runSpec),
     ).rejects.toMatchObject({ status: 503, failureClass: "infra" });
     const [first, replay, remove] = mock.requests;
+    expect(first?.headers["idempotency-key"]).toMatch(/^[0-9a-f-]{36}$/);
     expect(replay?.headers["idempotency-key"]).toBe(
       first?.headers["idempotency-key"],
     );

@@ -257,6 +257,14 @@ export interface PendingCleanupMetadata {
    * sandbox may still exist.
    */
   followUp?: Promise<"settled" | "unconfirmed">;
+  /**
+   * The uncapped report the same late work leaves behind once it settles,
+   * past the budget if it must: it carries the real delete outcome, with the
+   * failure and sandbox reference a delete that failed after the budget
+   * leaves. Trackers read it only after the follow-up resolved
+   * `"unconfirmed"`, so it never duplicates the bounded report.
+   */
+  finalReport?: Promise<ReconcileReport>;
 }
 
 /** Receives the redacted report promise as soon as failed-create recovery starts. */

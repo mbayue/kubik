@@ -25,9 +25,12 @@ import {
   type SessionExecOptions,
   type SessionSandboxHandle,
   type SizeTableEntry,
+  type TrackPendingCleanup,
 } from "./adapter.js";
 import { assertSafeSandboxPath, shellQuote } from "./archive.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
+import { observeLateCreateCleanup } from "./failedCreateReconciliation.js";
+import { abortable, racePreviewAbort } from "./restClient.js";
 import {
   buildDetachedPidKillCommand,
   buildFileBackedDetachedPollScript,
@@ -411,12 +414,42 @@ async function createModalSandbox(
   client: ModalClientLike,
   imageRef: string,
   params: ModalSandboxCreateParamsLike,
-  opts: { deadlineMs?: number; signal?: AbortSignal },
+  opts: {
+    deadlineMs?: number;
+    signal?: AbortSignal;
+    track?: TrackPendingCleanup;
+    secrets?: readonly string[];
+  },
 ): Promise<ModalSandboxLike> {
+  // Checked before the request is sent: the SDK call carries no signal, so
+  // an already-aborted caller must not start a create nobody waits for, and
+  // the client it already built must not leak.
+  if (opts.signal?.aborted) {
+    closeClientQuietly(client);
+    throw new ProviderAdapterError(
+      "modal",
+      "infra",
+      "Sandbox boot cancelled on Modal",
+      499,
+    );
+  }
+
+  let timedOut = false;
+  // True once sandboxes.create was submitted: only then can a failure have
+  // made a Sandbox, and a rejection before it made nothing.
+  let createSubmitted = false;
   const pending = (async () => {
     const app = await client.apps.fromName(MODAL_APP_NAME, {
       createIfMissing: true,
     });
+    // The app lookup can outlast the caller: a create submitted after the
+    // abort or the deadline is a sandbox start nobody waits for, and this
+    // path never submitted one, so it stops before the create and the
+    // cleanup reports a refusal that settles with nothing found.
+    if (opts.signal?.aborted || timedOut) {
+      throw new Error("Modal create stopped before it was submitted");
+    }
+    createSubmitted = true;
     return await client.sandboxes.create(
       app,
       client.images.fromRegistry(imageRef),
@@ -425,13 +458,14 @@ async function createModalSandbox(
   })();
 
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let timedOut = false;
   let sandbox: ModalSandboxLike;
   try {
-    sandbox =
+    // A caller abort races the create the same way the deadline does; the
+    // SDK call itself keeps running either way.
+    sandbox = await abortable(
       opts.deadlineMs === undefined
-        ? await pending
-        : await Promise.race([
+        ? pending
+        : Promise.race([
             pending,
             new Promise<never>((_, reject) => {
               timer = setTimeout(
@@ -449,16 +483,44 @@ async function createModalSandbox(
                 Math.max(0, opts.deadlineMs!),
               );
             }),
-          ]);
+          ]),
+      opts.signal,
+      () =>
+        new ProviderAdapterError(
+          "modal",
+          "infra",
+          "Sandbox boot cancelled on Modal",
+          499,
+        ),
+    );
   } catch (error) {
-    if (timedOut) {
-      void pending
-        .then(async (late) => {
+    if (timedOut || opts.signal?.aborted) {
+      // The create keeps running: a sandbox that lands late is terminated, a
+      // caller that tracks pending cleanups is told at once, and the create
+      // promise stays pending through the termination for everyone else, so
+      // the raced cleanup covers it. The client closes once that settles
+      // either way.
+      const cleanup = observeLateCreateCleanup({
+        pendingCreate: pending,
+        // A create that was never submitted made nothing, exactly like a
+        // setup refusal, whatever the app lookup or the deadline did to
+        // the path before it; only a submitted create can report unclear.
+        refused: (lateError) =>
+          !createSubmitted ||
+          classifyModalError(lateError).failureClass === "setup",
+        remove: async (late) => {
           await terminateModalSandbox(late);
           detachQuietly(late);
-        })
-        .catch(() => {})
-        .finally(() => closeClientQuietly(client));
+        },
+        describe: (late) => late.sandboxId,
+        track: opts.track,
+        provider: "modal",
+        secrets: opts.secrets,
+        onLateSettled: () => {
+          closeClientQuietly(client);
+        },
+      });
+      if (!opts.track) await cleanup;
     } else {
       closeClientQuietly(client);
     }
@@ -868,7 +930,13 @@ function buildModalSessionHandle(
         );
       }
       try {
-        const creds = await sandbox.createConnectToken({ port: validPort });
+        // The SDK call carries no signal, so the caller's abort races it
+        // here; a connect token that lands after the abort is never
+        // returned and expires on its own.
+        const creds = await racePreviewAbort(
+          sandbox.createConnectToken({ port: validPort }),
+          opts?.signal,
+        );
         throwIfPreviewAborted(opts?.signal);
         const url = new URL(assertHttpsPreviewUrl("modal", creds.url));
         url.searchParams.set("_modal_connect_token", creds.token);
@@ -922,7 +990,12 @@ export function createModalAdapter(
             "kubik-attempt": String(spec.attemptNumber),
           },
         ),
-        { deadlineMs: spec.createTimeoutMs, signal: spec.signal },
+        {
+          deadlineMs: spec.createTimeoutMs,
+          signal: spec.signal,
+          track: spec.trackPendingCleanup,
+          secrets: [resolved.tokenId, resolved.tokenSecret],
+        },
       );
 
       return {
@@ -984,6 +1057,8 @@ export function createModalAdapter(
             spec.createTimeoutMs ??
             (spec.image ? IMAGE_SESSION_CREATE_DEADLINE_MS : undefined),
           signal: spec.signal,
+          track: spec.trackPendingCleanup,
+          secrets: [resolved.tokenId, resolved.tokenSecret],
         },
       );
       // Read from the same clamped timeout the Sandbox was created with, so

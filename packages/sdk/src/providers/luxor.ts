@@ -25,6 +25,7 @@ import {
   type SessionCreateSpec,
   type SessionExecOptions,
   type SessionSandboxHandle,
+  type TrackPendingCleanup,
 } from "./adapter.js";
 import {
   assertSafeSandboxPath,
@@ -38,6 +39,12 @@ import {
   parseFileBackedDetachedPollOutput,
 } from "./guestExec.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
+import { observeLateCreateCleanup } from "./failedCreateReconciliation.js";
+import {
+  abortable,
+  composeAbortSignal,
+  racePreviewAbort,
+} from "./restClient.js";
 import {
   getDefaultProcessEnv,
   importOptionalPackage,
@@ -343,6 +350,29 @@ function admittedSessionOf(err: unknown): LuxorSessionLike | null {
     : null;
 }
 
+/**
+ * True when a late create rejection proves nothing was made: Luxor's setup
+ * refusals, the capacity and quota refusals it answers before admitting a
+ * session, and a session that has already ended (terminated, expired, or
+ * not found). Only WaitReadyFailedError and TemplateRuntimeFailedError
+ * carry the session a create may have made; any other rejection, such as a
+ * network error or a timeout on the create RPC, proves nothing either way
+ * and is reported as incomplete.
+ */
+function isClearLuxorCreateRefusal(error: unknown): boolean {
+  const name = luxorErrorName(error);
+  if (
+    name === "CapacityUnavailableError" ||
+    name === "QuotaExceededError" ||
+    name === "SessionTerminatedError" ||
+    name === "SessionExpiredError" ||
+    name === "SessionNotFoundError"
+  ) {
+    return true;
+  }
+  return classifyLuxorError(error).failureClass === "setup";
+}
+
 function closeClientQuietly(client: LuxorClientLike): void {
   try {
     client.close();
@@ -375,40 +405,101 @@ async function buildClient(
 const ADMITTED_CLOSE_RETRY_DELAYS_MS = [100, 400];
 
 /**
+ * Closes a session with the same transient-failure retry ladder an admitted
+ * one gets, letting the last failure escape so it can be reported.
+ */
+async function closeSessionWithRetries(
+  session: LuxorSessionLike,
+): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await closeLuxorSession(session);
+      return;
+    } catch (error) {
+      const delay = ADMITTED_CLOSE_RETRY_DELAYS_MS[attempt];
+      if (delay === undefined) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+
+/**
  * Closes an admitted-but-not-ready sandbox, retrying transient failures so a
  * billing sandbox is not dropped on the first error. If every attempt fails,
  * the never-used sandbox is still terminated by Luxor at its `maxDurationMs`.
  */
 async function closeAdmittedSession(session: LuxorSessionLike): Promise<void> {
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      await closeLuxorSession(session);
-      return;
-    } catch {
-      const delay = ADMITTED_CLOSE_RETRY_DELAYS_MS[attempt];
-      if (delay === undefined) return;
-      await new Promise((resolve) => setTimeout(resolve, delay));
-    }
+  try {
+    await closeSessionWithRetries(session);
+  } catch {
+    // Luxor still terminates the never-used sandbox at its `maxDurationMs`.
   }
+}
+
+/** Options for reporting the cleanup of a create that outlives its caller. */
+interface LuxorCreateCleanupReport {
+  track?: TrackPendingCleanup;
+  secrets?: readonly string[];
 }
 
 /** Creates a sandbox; on failure closes any admitted-but-not-ready sandbox and the client, then throws classified. */
 async function createLuxorSession(
   client: LuxorClientLike,
   options: LuxorCreateOptionsLike,
-  size?: SizeTableEntry,
+  size: SizeTableEntry | undefined,
+  signal: AbortSignal | undefined,
+  cleanupReport?: LuxorCreateCleanupReport,
 ): Promise<LuxorSessionLike> {
-  try {
-    return await client.create(options);
-  } catch (error) {
-    // An admitted-but-not-ready sandbox bills until closed; close it before reporting the failure.
-    const admitted = admittedSessionOf(error);
-    if (admitted) await closeAdmittedSession(admitted);
+  // Checked before anything is sent: the SDK's create cannot be aborted.
+  const cancelled = () =>
+    new ProviderAdapterError(
+      "luxor",
+      "infra",
+      "Sandbox boot cancelled on Luxor",
+      499,
+    );
+  if (signal?.aborted) {
+    // The client is already built: an already-aborted caller must not leak it.
     closeClientQuietly(client);
+    throw cancelled();
+  }
+  const pending = client.create(options);
+  try {
+    return await abortable(pending, signal, cancelled);
+  } catch (error) {
+    if (signal?.aborted) {
+      // The create keeps running after the abort: a session that lands late
+      // is closed, an admitted one a late failure reports is closed too, a
+      // caller that tracks pending cleanups is told at once, and the create
+      // promise stays pending through the close for everyone else, so the
+      // raced cleanup covers it. The client closes once that settles either
+      // way.
+      const cleanup = observeLateCreateCleanup({
+        pendingCreate: pending,
+        lateResource: (lateError) => admittedSessionOf(lateError) ?? undefined,
+        refused: isClearLuxorCreateRefusal,
+        remove: (late) => closeSessionWithRetries(late),
+        describe: (late) => late.id,
+        track: cleanupReport?.track,
+        provider: "luxor",
+        target: options.name,
+        secrets: cleanupReport?.secrets,
+        onLateSettled: () => {
+          closeClientQuietly(client);
+        },
+      });
+      if (!cleanupReport?.track) await cleanup;
+    } else {
+      // An admitted-but-not-ready sandbox bills until closed; close it
+      // before reporting the failure.
+      const admitted = admittedSessionOf(error);
+      if (admitted) await closeAdmittedSession(admitted);
+      closeClientQuietly(client);
+    }
     throw reclassifySizeRejection(
       "luxor",
       classifyLuxorError(error),
-      admitted ? undefined : size,
+      signal?.aborted ? undefined : size,
     );
   }
 }
@@ -445,10 +536,18 @@ async function execLuxorCommand(
 ): Promise<ExecResult> {
   const startedAt = Date.now();
   const timeoutMs = Math.max(1, Math.ceil(opts.timeoutSeconds * 1000));
-  const backstop = new AbortController();
-  const timer = setTimeout(
-    () => backstop.abort(),
+  const commandAborted = () =>
+    new ProviderAdapterError(
+      "luxor",
+      "command",
+      "Luxor command was aborted",
+      408,
+    );
+  if (opts.signal?.aborted) throw commandAborted();
+  // One signal ends the command: the timeout backstop or the caller's abort.
+  const composed = composeAbortSignal(
     timeoutMs + EXEC_ABORT_GRACE_MS,
+    opts.signal,
   );
   const stdoutDecoder = new TextDecoder();
   const stderrDecoder = new TextDecoder();
@@ -458,7 +557,7 @@ async function execLuxorCommand(
       args: ["-lc", command],
       ...(opts.cwd ? { cwd: opts.cwd } : {}),
       timeoutMs,
-      signal: backstop.signal,
+      signal: composed.signal,
       onOutput: (output) => {
         if (output.isStderr) {
           const text = stderrDecoder.decode(output.data, { stream: true });
@@ -484,12 +583,15 @@ async function execLuxorCommand(
       durationMs: Math.max(1, Date.now() - startedAt),
     };
   } catch (error) {
-    if (backstop.signal.aborted) {
+    if (composed.timedOut()) {
       throw commandTimeoutError(opts.timeoutSeconds);
+    }
+    if (opts.signal?.aborted) {
+      throw commandAborted();
     }
     throw classifyLuxorError(error);
   } finally {
-    clearTimeout(timer);
+    composed.dispose();
   }
 }
 
@@ -773,9 +875,15 @@ function buildLuxorSessionHandle(
       const ttlSeconds = resolveSessionPreviewTtlSeconds("luxor", opts, now);
       try {
         throwIfPreviewAborted(opts?.signal);
-        const exposed = await session.exposePort(validPort, {
-          ttlMs: ttlSeconds * 1000,
-        });
+        // The SDK call carries no signal, so the caller's abort races it
+        // here; an exposure that lands after the abort carries its own TTL
+        // and expires by itself.
+        const exposed = await racePreviewAbort(
+          session.exposePort(validPort, {
+            ttlMs: ttlSeconds * 1000,
+          }),
+          opts?.signal,
+        );
         const exposedExpiry = exposed.expiresAt?.getTime();
         const expiresAt =
           typeof exposedExpiry === "number" && Number.isFinite(exposedExpiry)
@@ -858,6 +966,11 @@ export function createLuxorAdapter(
           },
         },
         spec.size,
+        spec.signal,
+        {
+          track: spec.trackPendingCleanup,
+          secrets: [resolved.apiKey],
+        },
       );
 
       return {
@@ -920,6 +1033,11 @@ export function createLuxorAdapter(
           },
         },
         spec.size,
+        spec.signal,
+        {
+          track: spec.trackPendingCleanup,
+          secrets: [resolved.apiKey],
+        },
       );
       return buildLuxorSessionHandle(client, session);
     },

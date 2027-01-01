@@ -25,6 +25,7 @@ import {
   createArchilAdapter,
   isArchilSandboxGone,
   isArchilSandboxRegion,
+  PREVIEW_CLOSE_WAIT_MS,
   type ArchilClientLike,
   type ArchilFetch,
   type ArchilRunOptionsLike,
@@ -672,6 +673,7 @@ describe("Archil create failures never leak a sandbox", () => {
       ...SESSION_SPEC,
       image: "node:22-bookworm-slim",
       createTimeoutMs: 1000,
+      trackPendingCleanup: () => {},
     });
     const rejection = expect(pending).rejects.toMatchObject({
       providerId: "archil",
@@ -724,6 +726,7 @@ describe("Archil create failures never leak a sandbox", () => {
       attemptNumber: 2,
       timeoutSeconds: 10,
       signal: inFlight.signal,
+      trackPendingCleanup: () => {},
     });
     await vi.waitFor(() => expect(hanging.create).toHaveBeenCalledTimes(1));
     inFlight.abort();
@@ -753,6 +756,7 @@ describe("Archil create failures never leak a sandbox", () => {
           ...SESSION_SPEC,
           createTimeoutMs: 1000,
           signal: controller.signal,
+          trackPendingCleanup: () => {},
         }),
       ).rejects.toMatchObject({ status: cause === "abort" ? 499 : 504 });
       await vi.advanceTimersByTimeAsync(0);
@@ -785,6 +789,7 @@ describe("Archil create failures never leak a sandbox", () => {
       adapter.createSessionSandbox!({
         ...SESSION_SPEC,
         createTimeoutMs: 1000,
+        trackPendingCleanup: () => {},
       }),
     ).rejects.toMatchObject({ status: 504 });
     await vi.advanceTimersByTimeAsync(1000);
@@ -1872,6 +1877,99 @@ describe("Archil preview URLs", () => {
     expect(fake.exposePort).toHaveBeenCalledTimes(1);
   });
 
+  it("unexposes a landing whose URL failed validation", async () => {
+    const fake = makeFakeSandbox();
+    const handle = await connectHandle(fake.sandbox);
+    fake.exposePort.mockImplementation(async () => "http://insecure.example");
+    await expect(handle.getPreviewUrl!(3000)).rejects.toMatchObject({
+      failureClass: "infra",
+      status: 502,
+    });
+    expect(
+      fake.unexposePort,
+      "a landing whose URL failed validation stayed public",
+    ).toHaveBeenCalledWith(3000);
+  });
+
+  it("unexposes an abandoned landing a sibling's invalid URL leaves behind", async () => {
+    const fake = makeFakeSandbox();
+    const handle = await connectHandle(fake.sandbox);
+    let releaseA!: () => void;
+    const exposeA = new Promise<string>((resolve) => {
+      releaseA = () => resolve(fake.state.hostname);
+    });
+    let releaseB!: () => void;
+    const gateB = new Promise<void>((resolve) => {
+      releaseB = resolve;
+    });
+    const exposes = [
+      // The aborted call's exposure lands late.
+      () => exposeA,
+      // The sibling's own exposure lands with a URL that fails validation.
+      () => gateB.then(() => "http://insecure.example"),
+    ] as Array<() => Promise<string>>;
+    fake.exposePort.mockImplementation(() => exposes.shift()!());
+
+    const controller = new AbortController();
+    const aborted = handle.getPreviewUrl!(3000, {
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    const sibling = handle.getPreviewUrl!(3000).catch(
+      (error: unknown) => error,
+    );
+    controller.abort();
+    await expect(aborted).resolves.toMatchObject({ name: "AbortError" });
+    // The aborted call's landing is recorded while the sibling still waits.
+    releaseA();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(fake.unexposePort).not.toHaveBeenCalled();
+    // The sibling's own landing then fails validation as the last holder,
+    // so the port it leaves behind must be closed, not left public.
+    releaseB();
+    await expect(sibling).resolves.toMatchObject({
+      failureClass: "infra",
+      status: 502,
+    });
+    expect(
+      fake.unexposePort,
+      "the abandoned landing stayed public behind a failed validation",
+    ).toHaveBeenCalledWith(3000);
+  });
+
+  it("keeps an abandoned landing public for a sibling whose URL is valid", async () => {
+    const fake = makeFakeSandbox();
+    const handle = await connectHandle(fake.sandbox);
+    let releaseA!: () => void;
+    const exposeA = new Promise<string>((resolve) => {
+      releaseA = () => resolve(fake.state.hostname);
+    });
+    const exposes = [
+      // The aborted call's exposure lands late.
+      () => exposeA,
+      // The sibling's exposure lands with a valid URL.
+      () => Promise.resolve(fake.state.hostname),
+      // A later call fails while the sibling still holds the port.
+      () => Promise.reject(new Error("archil expose failed")),
+    ] as Array<() => Promise<string>>;
+    fake.exposePort.mockImplementation(() => exposes.shift()!());
+
+    const controller = new AbortController();
+    const aborted = handle.getPreviewUrl!(3000, {
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    const sibling = handle.getPreviewUrl!(3000).catch(
+      (error: unknown) => error,
+    );
+    controller.abort();
+    await expect(aborted).resolves.toMatchObject({ name: "AbortError" });
+    releaseA();
+    await expect(sibling).resolves.toMatchObject({ access: "public" });
+    // A later failure behind the live sibling must not close the port.
+    const later = handle.getPreviewUrl!(3000).catch((error: unknown) => error);
+    await expect(later).resolves.toMatchObject({ failureClass: "infra" });
+    expect(fake.unexposePort).not.toHaveBeenCalled();
+  });
+
   it("keeps a scheme the SDK already includes and rejects one that is not HTTPS", async () => {
     const https = makeFakeSandbox(undefined, {
       hostname: "https://3000-sandboxroute.prod-aws-us-east-1-green.archil.app",
@@ -1903,6 +2001,61 @@ describe("Archil preview URLs", () => {
     expect(fake.exposePort).not.toHaveBeenCalled();
   });
 
+  it("keeps the port exposed while a sibling on the same handle still waits", async () => {
+    const fake = makeFakeSandbox();
+    const handle = await connectHandle(fake.sandbox);
+    const resolvers: Array<() => void> = [];
+    fake.exposePort.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvers.push(() => resolve(fake.state.hostname));
+        }),
+    );
+    const controller = new AbortController();
+    const aborted = handle.getPreviewUrl!(3000, {
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    const sibling = handle.getPreviewUrl!(3000).catch(
+      (error: unknown) => error,
+    );
+    await vi.waitFor(() => expect(resolvers).toHaveLength(2));
+    controller.abort();
+    await expect(aborted).resolves.toMatchObject({ name: "AbortError" });
+    // The aborted call's port lands late; its sibling still waits on it.
+    resolvers[0]();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(fake.unexposePort).not.toHaveBeenCalled();
+    resolvers[1]();
+    await expect(sibling).resolves.toMatchObject({ access: "public" });
+    expect(fake.unexposePort).not.toHaveBeenCalled();
+  });
+
+  it("keeps the port exposed for a sibling that already holds its URL", async () => {
+    const fake = makeFakeSandbox();
+    const handle = await connectHandle(fake.sandbox);
+    // The first call returns a URL and keeps holding the port.
+    await expect(handle.getPreviewUrl!(3000)).resolves.toMatchObject({
+      access: "public",
+    });
+    const controller = new AbortController();
+    let resolveExpose!: () => void;
+    fake.exposePort.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveExpose = () => resolve(fake.state.hostname);
+        }),
+    );
+    const aborted = handle.getPreviewUrl!(3000, {
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(resolveExpose).toBeDefined());
+    controller.abort();
+    await expect(aborted).resolves.toMatchObject({ name: "AbortError" });
+    resolveExpose();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(fake.unexposePort).not.toHaveBeenCalled();
+  });
+
   it("closes the port again when the caller aborts while it is opening", async () => {
     const fake = makeFakeSandbox();
     const controller = new AbortController();
@@ -1917,6 +2070,470 @@ describe("Archil preview URLs", () => {
       handle.getPreviewUrl!(3000, { signal: controller.signal }),
     ).rejects.toMatchObject({ name: "AbortError" });
     expect(fake.unexposePort).toHaveBeenCalledWith(3000);
+  });
+
+  it("closes an abandoned landing when the last sibling leaves without success", async () => {
+    const fake = makeFakeSandbox();
+    const handle = await connectHandle(fake.sandbox);
+    // The aborted call's exposure lands while its sibling still waits on
+    // the same port; the sibling's own exposure then fails.
+    let resolveA!: () => void;
+    const exposeA = new Promise<string>((resolve) => {
+      resolveA = () => resolve(fake.state.hostname);
+    });
+    let rejectB!: (reason?: unknown) => void;
+    const exposeB = new Promise<string>((_resolve, reject) => {
+      rejectB = reject;
+    });
+    const landings = [exposeA, exposeB];
+    fake.exposePort.mockImplementation(() => landings.shift()!);
+
+    const controller = new AbortController();
+    const aborted = handle.getPreviewUrl!(3000, {
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    const sibling = handle.getPreviewUrl!(3000).catch(
+      (error: unknown) => error,
+    );
+    controller.abort();
+    await expect(aborted).resolves.toMatchObject({ name: "AbortError" });
+
+    // The aborted call's exposure lands late: the port is now public while
+    // only the still-waiting sibling wants it, so nothing unexposes yet.
+    resolveA();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(fake.unexposePort).not.toHaveBeenCalled();
+
+    // The sibling's exposure fails and it was the last holder: the landing
+    // nobody wanted must not stay public.
+    rejectB(new Error("archil expose failed"));
+    await expect(sibling).resolves.toMatchObject({
+      failureClass: "infra",
+    });
+    expect(fake.unexposePort).toHaveBeenCalledWith(3000);
+    expect(fake.unexposePort).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an abandoned landing public when a later sibling succeeds", async () => {
+    const fake = makeFakeSandbox();
+    const handle = await connectHandle(fake.sandbox);
+    let resolveA!: () => void;
+    const exposeA = new Promise<string>((resolve) => {
+      resolveA = () => resolve(fake.state.hostname);
+    });
+    let resolveB!: () => void;
+    const exposeB = new Promise<string>((resolve) => {
+      resolveB = () => resolve(fake.state.hostname);
+    });
+    const landings = [exposeA, exposeB];
+    fake.exposePort.mockImplementation(() => landings.shift()!);
+
+    const controller = new AbortController();
+    const aborted = handle.getPreviewUrl!(3000, {
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    const sibling = handle.getPreviewUrl!(3000).catch(
+      (error: unknown) => error,
+    );
+    controller.abort();
+    await expect(aborted).resolves.toMatchObject({ name: "AbortError" });
+
+    // The aborted call's exposure lands while the sibling still waits.
+    resolveA();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(fake.unexposePort).not.toHaveBeenCalled();
+
+    // The sibling succeeds and keeps its hold, so the port stays public.
+    resolveB();
+    await expect(sibling).resolves.toMatchObject({ access: "public" });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(fake.unexposePort).not.toHaveBeenCalled();
+  });
+
+  it("waits for a pending unexpose before exposing the same port again", async () => {
+    const fake = makeFakeSandbox();
+    const handle = await connectHandle(fake.sandbox);
+    // The server-side port state the fake maintains.
+    let exposed = false;
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+    let rejectB!: (reason?: unknown) => void;
+    const gateB = new Promise<void>((_resolve, reject) => {
+      rejectB = reject;
+    });
+    let releaseUnexpose!: () => void;
+    const unexposeGate = new Promise<void>((resolve) => {
+      releaseUnexpose = resolve;
+    });
+    const exposes = [
+      // The aborted call's exposure lands late.
+      () =>
+        gateA.then(() => {
+          exposed = true;
+          return fake.state.hostname;
+        }),
+      // The sibling's exposure fails, so it starts an unexpose that settles
+      // slowly.
+      () =>
+        gateB.then(() => {
+          exposed = true;
+          return Promise.reject(new Error("archil expose failed"));
+        }),
+      // The third call's exposure lands at once.
+      async () => {
+        exposed = true;
+        return fake.state.hostname;
+      },
+    ] as Array<() => Promise<string>>;
+    fake.exposePort.mockImplementation(() => exposes.shift()!());
+    fake.unexposePort.mockImplementation(async () => {
+      await unexposeGate;
+      exposed = false;
+    });
+
+    const controller = new AbortController();
+    const aborted = handle.getPreviewUrl!(3000, {
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    const sibling = handle.getPreviewUrl!(3000).catch(
+      (error: unknown) => error,
+    );
+    controller.abort();
+    await expect(aborted).resolves.toMatchObject({ name: "AbortError" });
+    // The aborted call's exposure lands while the sibling still waits.
+    releaseA();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    // The sibling's exposure fails: it was the last holder, so its unexpose
+    // starts and holds the port closed only once it settles.
+    rejectB(new Error("archil expose failed"));
+    await expect(sibling).resolves.toMatchObject({ failureClass: "infra" });
+    await vi.waitFor(() => expect(fake.unexposePort).toHaveBeenCalledTimes(1));
+
+    // A third call exposes the same port while the unexpose is still in
+    // flight: its expose must wait for the close, so the URL it returns is
+    // not unexposed underneath it.
+    const third = handle.getPreviewUrl!(3000).catch((error: unknown) => error);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(
+      fake.exposePort,
+      "the third call exposed before the unexpose settled",
+    ).toHaveBeenCalledTimes(2);
+    releaseUnexpose();
+    await expect(third).resolves.toMatchObject({ access: "public" });
+    expect(exposed, "the third call's URL was unexposed away").toBe(true);
+  });
+
+  it("rejects a caller that aborts while waiting for a pending unexpose and never exposes", async () => {
+    const fake = makeFakeSandbox();
+    const handle = await connectHandle(fake.sandbox);
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+    let releaseUnexpose!: () => void;
+    const unexposeGate = new Promise<void>((resolve) => {
+      releaseUnexpose = resolve;
+    });
+    const exposes = [
+      // The aborted call's exposure lands late.
+      () => gateA.then(() => fake.state.hostname),
+      // The sibling's exposure fails, starting the slow unexpose.
+      () => Promise.reject(new Error("archil expose failed")),
+    ] as Array<() => Promise<string>>;
+    fake.exposePort.mockImplementation(() => exposes.shift()!());
+    fake.unexposePort.mockImplementation(async () => {
+      await unexposeGate;
+    });
+
+    const controller = new AbortController();
+    const aborted = handle.getPreviewUrl!(3000, {
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    const sibling = handle.getPreviewUrl!(3000).catch(
+      (error: unknown) => error,
+    );
+    controller.abort();
+    await expect(aborted).resolves.toMatchObject({ name: "AbortError" });
+    // The aborted call's exposure lands while the sibling still waits, and
+    // the sibling's failure then starts a slow unexpose.
+    releaseA();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await expect(sibling).resolves.toMatchObject({ failureClass: "infra" });
+    await vi.waitFor(() => expect(fake.unexposePort).toHaveBeenCalledTimes(1));
+
+    // The third call waits for the pending unexpose; its caller aborts
+    // during that wait, so it must reject at once and never expose.
+    const thirdController = new AbortController();
+    const third = handle.getPreviewUrl!(3000, {
+      signal: thirdController.signal,
+    }).catch((error: unknown) => error);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    thirdController.abort();
+    await expect(third).resolves.toMatchObject({ name: "AbortError" });
+    expect(
+      fake.exposePort,
+      "an aborted waiting call exposed the port",
+    ).toHaveBeenCalledTimes(2);
+    releaseUnexpose();
+  });
+
+  it("bounds an expose's wait for a stalled close and keeps the close registered", async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = makeFakeSandbox();
+      const handle = await connectHandle(fake.sandbox);
+      let releaseUnexpose!: () => void;
+      const unexposeGate = new Promise<void>((resolve) => {
+        releaseUnexpose = resolve;
+      });
+      const controller = new AbortController();
+      const exposes = [
+        // The first call's exposure lands; the abort is noticed after it.
+        async () => {
+          controller.abort();
+          return fake.state.hostname;
+        },
+        // The sibling's exposure fails, starting the stalled close.
+        () => Promise.reject(new Error("archil expose failed")),
+        // The fourth call's exposure succeeds once the close settles.
+        async () => fake.state.hostname,
+      ] as Array<() => Promise<string>>;
+      fake.exposePort.mockImplementation(() => exposes.shift()!());
+      fake.unexposePort.mockImplementation(() => unexposeGate);
+
+      const aborted = handle.getPreviewUrl!(3000, {
+        signal: controller.signal,
+      }).catch((error: unknown) => error);
+      const sibling = handle.getPreviewUrl!(3000).catch(
+        (error: unknown) => error,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(aborted).resolves.toMatchObject({ name: "AbortError" });
+      await expect(sibling).resolves.toMatchObject({ failureClass: "infra" });
+      expect(fake.unexposePort).toHaveBeenCalledTimes(1);
+
+      // A third call without a signal waits for the stalled close; the wait
+      // is bounded, so the caller sees a 504 instead of hanging, and the
+      // port is never exposed behind the close.
+      const third = handle.getPreviewUrl!(3000).catch(
+        (error: unknown) => error,
+      );
+      let thirdOutcome: unknown = "pending";
+      void third.then(
+        (value) => {
+          thirdOutcome = value;
+        },
+        (error: unknown) => {
+          thirdOutcome = error;
+        },
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        fake.exposePort,
+        "the waiting call exposed before the close settled",
+      ).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(PREVIEW_CLOSE_WAIT_MS);
+      expect(
+        thirdOutcome,
+        "the stalled close hung a signal-less caller",
+      ).toMatchObject({ failureClass: "infra", status: 504 });
+      expect(fake.exposePort).toHaveBeenCalledTimes(2);
+
+      // The stalled close stays registered: the next expose still waits for
+      // it, and runs once the close finally settles.
+      const fourth = handle.getPreviewUrl!(3000).catch(
+        (error: unknown) => error,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        fake.exposePort,
+        "the stalled close was forgotten after the bound",
+      ).toHaveBeenCalledTimes(2);
+      releaseUnexpose();
+      await expect(fourth).resolves.toMatchObject({ access: "public" });
+      expect(fake.exposePort).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts the close and rejects at once when the abort is noticed after the landing", async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = makeFakeSandbox();
+      const handle = await connectHandle(fake.sandbox);
+      let releaseUnexpose!: () => void;
+      const unexposeGate = new Promise<void>((resolve) => {
+        releaseUnexpose = resolve;
+      });
+      const controller = new AbortController();
+      fake.exposePort.mockImplementation(async () => {
+        controller.abort();
+        return fake.state.hostname;
+      });
+      fake.unexposePort.mockImplementation(() => unexposeGate);
+
+      let settled: unknown = "pending";
+      const outcome = handle.getPreviewUrl!(3000, {
+        signal: controller.signal,
+      }).catch((error: unknown) => {
+        settled = error;
+        return error;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        settled,
+        "the caller waited for the close to finish",
+      ).toMatchObject({ name: "AbortError" });
+      await expect(outcome).resolves.toMatchObject({ name: "AbortError" });
+      expect(fake.unexposePort).toHaveBeenCalledTimes(1);
+      releaseUnexpose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries a transient preview port close failure and clears the record", async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = makeFakeSandbox();
+      const handle = await connectHandle(fake.sandbox);
+      const controller = new AbortController();
+      // The call's own exposure lands while its caller is already gone, so
+      // the handle is the last holder and closes the port.
+      fake.exposePort.mockImplementation(async () => {
+        controller.abort();
+        return fake.state.hostname;
+      });
+      fake.unexposePort
+        .mockImplementationOnce(() =>
+          Promise.reject(new Error("transient close failure")),
+        )
+        .mockImplementation(async () => {});
+      const outcome = handle.getPreviewUrl!(3000, {
+        signal: controller.signal,
+      }).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(outcome).resolves.toMatchObject({ name: "AbortError" });
+      expect(fake.unexposePort).toHaveBeenCalledTimes(1);
+      // The first attempt failed; the close retries after a short wait.
+      await vi.advanceTimersByTimeAsync(500);
+      expect(
+        fake.unexposePort,
+        "the transient close failure was not retried",
+      ).toHaveBeenCalledTimes(2);
+      // A successful close clears the port's record: a later last holder
+      // that gives up without landing must not close the port a second
+      // time on the strength of the old record.
+      fake.exposePort.mockImplementationOnce(
+        () => new Promise<string>(() => {}),
+      );
+      const laterController = new AbortController();
+      const later = handle.getPreviewUrl!(3000, {
+        signal: laterController.signal,
+      }).catch((error: unknown) => error);
+      laterController.abort();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(later).resolves.toMatchObject({ name: "AbortError" });
+      expect(
+        fake.unexposePort,
+        "a cleared record closed the port again",
+      ).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("records a preview port whose every close attempt failed for the next last holder", async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = makeFakeSandbox();
+      const handle = await connectHandle(fake.sandbox);
+      const controller = new AbortController();
+      fake.exposePort.mockImplementation(async () => {
+        controller.abort();
+        return fake.state.hostname;
+      });
+      let attempts = 0;
+      fake.unexposePort.mockImplementation(() => {
+        attempts += 1;
+        if (attempts < 4) return Promise.reject(new Error("close failed"));
+        return Promise.resolve();
+      });
+      const outcome = handle.getPreviewUrl!(3000, {
+        signal: controller.signal,
+      }).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(outcome).resolves.toMatchObject({ name: "AbortError" });
+      // Every attempt of the first close fails, spread over its waits.
+      await vi.advanceTimersByTimeAsync(500 + 1500);
+      expect(fake.unexposePort).toHaveBeenCalledTimes(3);
+      // The failed close left the port recorded, so a later call that
+      // gives up without landing as the last holder closes it again, and
+      // this time an attempt succeeds.
+      fake.exposePort.mockImplementationOnce(
+        () => new Promise<string>(() => {}),
+      );
+      const laterController = new AbortController();
+      const later = handle.getPreviewUrl!(3000, {
+        signal: laterController.signal,
+      }).catch((error: unknown) => error);
+      laterController.abort();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(later).resolves.toMatchObject({ name: "AbortError" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        fake.unexposePort,
+        "the recorded port was not closed by the next last holder",
+      ).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("treats an already-gone sandbox as a closed preview port", async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = makeFakeSandbox();
+      const handle = await connectHandle(fake.sandbox);
+      const controller = new AbortController();
+      fake.exposePort.mockImplementation(async () => {
+        controller.abort();
+        return fake.state.hostname;
+      });
+      const gone = Object.assign(new Error("sandbox is gone"), {
+        status: 404,
+      });
+      fake.unexposePort.mockImplementationOnce(() => Promise.reject(gone));
+      const outcome = handle.getPreviewUrl!(3000, {
+        signal: controller.signal,
+      }).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(outcome).resolves.toMatchObject({ name: "AbortError" });
+      expect(fake.unexposePort).toHaveBeenCalledTimes(1);
+      // The sandbox is gone, so the port cannot be public: the close is
+      // done at once, with no retries and no record left behind.
+      await vi.advanceTimersByTimeAsync(500 + 1500);
+      expect(fake.unexposePort).toHaveBeenCalledTimes(1);
+      fake.exposePort.mockImplementationOnce(
+        () => new Promise<string>(() => {}),
+      );
+      const laterController = new AbortController();
+      const later = handle.getPreviewUrl!(3000, {
+        signal: laterController.signal,
+      }).catch((error: unknown) => error);
+      laterController.abort();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(later).resolves.toMatchObject({ name: "AbortError" });
+      expect(
+        fake.unexposePort,
+        "a closed port was closed again",
+      ).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

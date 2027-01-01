@@ -25,14 +25,17 @@ import {
   type SessionCreateSpec,
   type SessionExecOptions,
   type SessionSandboxHandle,
+  type TrackPendingCleanup,
 } from "./adapter.js";
 import { assertSafeSandboxPath, shellQuote } from "./archive.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
+import { abortable, racePreviewAbort } from "./restClient.js";
 import {
   getDefaultProcessEnv,
   importOptionalPackage,
   type ProviderEnv,
 } from "./env.js";
+import { observeLateCreateCleanup } from "./failedCreateReconciliation.js";
 import {
   buildDetachedPidKillCommand,
   buildFileBackedDetachedPollScript,
@@ -303,6 +306,56 @@ function isBoxdConflict(err: unknown): boolean {
   );
 }
 
+/** The abort a Run or Session boot rejects with. */
+function boxdBootCancelled(kind: "run" | "session"): ProviderAdapterError {
+  return new ProviderAdapterError(
+    "boxd",
+    "infra",
+    kind === "run"
+      ? "Sandbox boot cancelled on Boxd"
+      : "Session boot cancelled on Boxd",
+    499,
+  );
+}
+
+/**
+ * Deletes a machine a create landed, or may yet land, after its caller
+ * stopped waiting, and closes the client only after that settles. A caller
+ * that tracks pending cleanups is told at once; everyone else's create
+ * promise stays pending through the delete, within the shared budget, so
+ * the raced cleanup covers it.
+ */
+async function cleanupLateBoxdMachine(
+  client: BoxdClientLike,
+  spec: { trackPendingCleanup?: TrackPendingCleanup },
+  resolved: ResolvedBoxdCredentials,
+  machineName: string,
+  pendingMachine: Promise<{ id: string; name?: string }>,
+): Promise<void> {
+  const cleanup = observeLateCreateCleanup({
+    pendingCreate: pendingMachine,
+    refused: (error) => classifyBoxdError(error).failureClass === "setup",
+    remove: (late) => client.machines.delete(late.id),
+    describe: (late) => late.id,
+    track: spec.trackPendingCleanup,
+    provider: "boxd",
+    target: machineName,
+    secrets: [resolved.apiKey],
+    onLateSettled: () => client.close?.().catch(() => {}),
+  });
+  if (!spec.trackPendingCleanup) await cleanup;
+}
+
+/** The abort a caller-cancelled command rejects with. */
+function boxdCommandAborted(): ProviderAdapterError {
+  return new ProviderAdapterError(
+    "boxd",
+    "command",
+    "Boxd command was aborted",
+    408,
+  );
+}
+
 export function classifyBoxdError(err: unknown): ProviderAdapterError {
   if (isPreviewAbortError(err)) throw err;
   if (err instanceof ProviderAdapterError) {
@@ -465,6 +518,7 @@ async function execViaStream(
   const safeCwd = opts.cwd?.trim()
     ? assertSafeSandboxPath(opts.cwd)
     : undefined;
+  if (opts.signal?.aborted) throw boxdCommandAborted();
   const stream = client.machines.streamExec!(machineId, {
     command,
     ...(safeCwd ? { cwd: safeCwd } : {}),
@@ -500,10 +554,20 @@ async function execViaStream(
   });
 
   try {
-    const [stdout, stderr, exitCode] = await Promise.race([
-      execAll,
-      timeoutPromise,
-    ]);
+    // A caller abort races the stream: closing it ends the drains, while the
+    // remote command keeps running until the machine is deleted.
+    const [stdout, stderr, exitCode] = await abortable(
+      Promise.race([execAll, timeoutPromise]),
+      opts.signal,
+      () => {
+        try {
+          stream.close();
+        } catch {
+          // Ignore stream close errors during abort teardown.
+        }
+        return boxdCommandAborted();
+      },
+    );
     return {
       exitCode: exitCode ?? 0,
       stdout,
@@ -538,12 +602,19 @@ async function execViaUnaryFallback(
   const safeCwd = opts.cwd?.trim()
     ? assertSafeSandboxPath(opts.cwd)
     : undefined;
+  if (opts.signal?.aborted) throw boxdCommandAborted();
   try {
-    const res = await client.machines.exec(machineId, {
-      command,
-      ...(safeCwd ? { cwd: safeCwd } : {}),
-      timeout: Math.max(1, opts.timeoutSeconds) * 1000,
-    });
+    // The client call carries no signal, so the caller's abort races it; the
+    // command itself keeps running until the machine is deleted.
+    const res = await abortable(
+      client.machines.exec(machineId, {
+        command,
+        ...(safeCwd ? { cwd: safeCwd } : {}),
+        timeout: Math.max(1, opts.timeoutSeconds) * 1000,
+      }),
+      opts.signal,
+      () => boxdCommandAborted(),
+    );
     const stdout = res.stdout ?? "";
     const stderr = res.stderr ?? "";
     if (stdout) {
@@ -830,7 +901,14 @@ function buildBoxdSessionHandle(
       }
       const name = `kubik-p-${validPort}`;
       try {
-        const proxiesOnMachine = await proxies.list(machineId);
+        // The SDK calls carry no signal, so the caller's abort races each
+        // one; a proxy that lands after the abort stays until the machine is
+        // deleted at session close, and serves nothing the caller did not
+        // already ask to expose.
+        const proxiesOnMachine = await racePreviewAbort(
+          proxies.list(machineId),
+          opts?.signal,
+        );
         throwIfPreviewAborted(opts?.signal);
         const existing = proxiesOnMachine.find((proxy) => proxy.name === name);
         if (existing) {
@@ -842,7 +920,10 @@ function buildBoxdSessionHandle(
               );
             }
             throwIfPreviewAborted(opts?.signal);
-            await proxies.setPort(machineId, validPort, { name });
+            await racePreviewAbort(
+              proxies.setPort(machineId, validPort, { name }),
+              opts?.signal,
+            );
           }
           if (existing.authSetting !== "off") {
             if (typeof proxies.setAuth !== "function") {
@@ -852,18 +933,27 @@ function buildBoxdSessionHandle(
               );
             }
             throwIfPreviewAborted(opts?.signal);
-            await proxies.setAuth(machineId, "off", { name });
+            await racePreviewAbort(
+              proxies.setAuth(machineId, "off", { name }),
+              opts?.signal,
+            );
           }
         } else {
           try {
             throwIfPreviewAborted(opts?.signal);
-            await proxies.create(machineId, name, validPort, { auth: "off" });
+            await racePreviewAbort(
+              proxies.create(machineId, name, validPort, { auth: "off" }),
+              opts?.signal,
+            );
           } catch (error) {
             if (!isBoxdConflict(error)) throw error;
           }
         }
         throwIfPreviewAborted(opts?.signal);
-        const listed = await proxies.list(machineId);
+        const listed = await racePreviewAbort(
+          proxies.list(machineId),
+          opts?.signal,
+        );
         const resolved = listed.find((proxy) => proxy.name === name);
         const domain = resolved?.domain?.trim();
         if (!resolved || !domain) {
@@ -941,42 +1031,78 @@ export function createBoxdAdapter(
       const client = await clientFactory(resolved);
       const deleteAfter = Math.max(60, Math.ceil(spec.timeoutSeconds) + 60);
       const size = spec.size ?? BOXD_DESCRIPTOR.defaultSize;
+      if (spec.signal?.aborted) {
+        // The client is already built: an already-aborted caller must not leak it.
+        await client.close?.().catch(() => {});
+        throw boxdBootCancelled("run");
+      }
       let machine: { id: string; name?: string };
+      const machineName = buildMachineName(spec.runId, spec.attemptNumber);
+      // The client call carries no signal, so the caller's abort races it;
+      // the create itself keeps running after the abort.
+      const pendingCreate = client.machines.create({
+        name: machineName,
+        config: {
+          vcpu: size.vcpu,
+          memory: `${size.memoryGb}G`,
+          ssh: false,
+        },
+        isolated: true,
+        deleteAfter,
+        labels: {
+          "kubik-run": spec.runId,
+          "kubik-attempt": String(spec.attemptNumber),
+        },
+      });
 
       try {
-        machine = await client.machines.create({
-          name: buildMachineName(spec.runId, spec.attemptNumber),
-          config: {
-            vcpu: size.vcpu,
-            memory: `${size.memoryGb}G`,
-            ssh: false,
-          },
-          isolated: true,
-          deleteAfter,
-          labels: {
-            "kubik-run": spec.runId,
-            "kubik-attempt": String(spec.attemptNumber),
-          },
-        });
+        machine = await abortable(pendingCreate, spec.signal, () =>
+          boxdBootCancelled("run"),
+        );
       } catch (error) {
-        await client.close?.().catch(() => {});
+        if (spec.signal?.aborted) {
+          await cleanupLateBoxdMachine(
+            client,
+            spec,
+            resolved,
+            machineName,
+            pendingCreate,
+          );
+        } else {
+          await client.close?.().catch(() => {});
+        }
         throw reclassifySizeRejection(
           "boxd",
           classifyBoxdError(error),
-          spec.size,
+          spec.signal?.aborted ? undefined : spec.size,
         );
       }
 
       try {
-        await client.machines.waitUntilReady(machine.id, {
-          timeout: Math.min(
-            90_000,
-            Math.max(15_000, spec.timeoutSeconds * 1000),
-          ),
-        });
+        await abortable(
+          client.machines.waitUntilReady(machine.id, {
+            timeout: Math.min(
+              90_000,
+              Math.max(15_000, spec.timeoutSeconds * 1000),
+            ),
+          }),
+          spec.signal,
+          () => boxdBootCancelled("run"),
+        );
       } catch (error) {
-        await client.machines.delete(machine.id).catch(() => {});
-        await client.close?.().catch(() => {});
+        if (spec.signal?.aborted) {
+          // The machine already exists.
+          await cleanupLateBoxdMachine(
+            client,
+            spec,
+            resolved,
+            machineName,
+            Promise.resolve(machine),
+          );
+        } else {
+          await client.machines.delete(machine.id).catch(() => {});
+          await client.close?.().catch(() => {});
+        }
         throw classifyBoxdError(error);
       }
 
@@ -1050,54 +1176,87 @@ export function createBoxdAdapter(
       const client = await clientFactory(resolved);
       const deleteAfter = Math.max(60, Math.ceil(spec.ttlSeconds) + 120);
       const size = spec.size ?? BOXD_DESCRIPTOR.defaultSize;
+      if (spec.signal?.aborted) {
+        // The client is already built: an already-aborted caller must not leak it.
+        await client.close?.().catch(() => {});
+        throw boxdBootCancelled("session");
+      }
       let machine: { id: string; name?: string };
+      const machineName = buildMachineName(spec.sessionId, spec.attemptNumber);
+      // The client call carries no signal, so the caller's abort races it;
+      // the create itself keeps running after the abort.
+      const pendingCreate = client.machines.create({
+        name: machineName,
+        ...(spec.image ? { image: spec.image } : {}),
+        config: {
+          vcpu: size.vcpu,
+          memory: `${size.memoryGb}G`,
+          ssh: false,
+        },
+        isolated: true,
+        deleteAfter,
+        labels: {
+          "kubik-session": spec.sessionId,
+          "kubik-attempt": String(spec.attemptNumber),
+        },
+      });
 
       try {
-        machine = await client.machines.create({
-          name: buildMachineName(spec.sessionId, spec.attemptNumber),
-          ...(spec.image ? { image: spec.image } : {}),
-          config: {
-            vcpu: size.vcpu,
-            memory: `${size.memoryGb}G`,
-            ssh: false,
-          },
-          isolated: true,
-          deleteAfter,
-          labels: {
-            "kubik-session": spec.sessionId,
-            "kubik-attempt": String(spec.attemptNumber),
-          },
-        });
+        machine = await abortable(pendingCreate, spec.signal, () =>
+          boxdBootCancelled("session"),
+        );
       } catch (error) {
-        await client.close?.().catch(() => {});
+        if (spec.signal?.aborted) {
+          await cleanupLateBoxdMachine(
+            client,
+            spec,
+            resolved,
+            machineName,
+            pendingCreate,
+          );
+        } else {
+          await client.close?.().catch(() => {});
+        }
         throw reclassifySizeRejection(
           "boxd",
           classifyBoxdError(error),
-          spec.size,
+          spec.signal?.aborted ? undefined : spec.size,
           spec.image,
         );
       }
 
       if (spec.signal?.aborted) {
+        // A create that resolved while its caller was aborting: the
+        // machine exists, so it is deleted before the caller is told.
         await client.machines.delete(machine.id).catch(() => {});
         await client.close?.().catch(() => {});
-        throw new ProviderAdapterError(
-          "boxd",
-          "infra",
-          "Session boot cancelled on Boxd",
-          499,
-        );
+        throw boxdBootCancelled("session");
       }
 
       try {
-        await client.machines.waitUntilReady(machine.id, {
-          timeout: spec.image
-            ? (spec.createTimeoutMs ?? IMAGE_SESSION_CREATE_DEADLINE_MS)
-            : Math.min(90_000, Math.max(30_000, spec.ttlSeconds * 1000)),
-        });
+        await abortable(
+          client.machines.waitUntilReady(machine.id, {
+            timeout: spec.image
+              ? (spec.createTimeoutMs ?? IMAGE_SESSION_CREATE_DEADLINE_MS)
+              : Math.min(90_000, Math.max(30_000, spec.ttlSeconds * 1000)),
+          }),
+          spec.signal,
+          () => boxdBootCancelled("session"),
+        );
       } catch (error) {
-        await client.machines.delete(machine.id).catch(() => {});
-        await client.close?.().catch(() => {});
+        if (spec.signal?.aborted) {
+          // The machine already exists.
+          await cleanupLateBoxdMachine(
+            client,
+            spec,
+            resolved,
+            machineName,
+            Promise.resolve(machine),
+          );
+        } else {
+          await client.machines.delete(machine.id).catch(() => {});
+          await client.close?.().catch(() => {});
+        }
         throw classifyBoxdError(error);
       }
 

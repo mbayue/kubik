@@ -2480,6 +2480,7 @@ describe("InstaBox delete conflicts with an active operation", () => {
       const reports: Array<Promise<unknown>> = [];
       const followUps: Array<Promise<"settled" | "unconfirmed"> | undefined> =
         [];
+      const finalReports: Array<Promise<unknown> | undefined> = [];
       let opPolls = 0;
       const fetchMock = routedFetch([
         {
@@ -2541,6 +2542,7 @@ describe("InstaBox delete conflicts with an active operation", () => {
             trackPendingCleanup: (report, meta) => {
               reports.push(report);
               followUps.push(meta?.followUp);
+              finalReports.push(meta?.finalReport);
             },
           },
           creds,
@@ -2569,6 +2571,25 @@ describe("InstaBox delete conflicts with an active operation", () => {
         "machine has an active create operation",
       );
       await expect(followUps[0]).resolves.toBe("unconfirmed");
+      // The final report keeps the reference the follow-up could not
+      // delete, so a durable retry can still target it.
+      const final = (await finalReports[0]) as {
+        status: string;
+        reason?: string;
+        found: number;
+        deleted: number;
+        failures: Array<{ phase: string; target?: string }>;
+      };
+      expect(final).toMatchObject({
+        status: "incomplete",
+        reason: "failed",
+        found: 1,
+        deleted: 0,
+      });
+      expect(final.failures[0]).toMatchObject({
+        phase: "delete",
+        target: "m_stuck",
+      });
       // The recovery and its follow-up each made their own attempts.
       expect(
         callsOf(fetchMock, "DELETE", "/v1/machines/m_stuck").length,

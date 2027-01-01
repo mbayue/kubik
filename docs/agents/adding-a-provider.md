@@ -1,6 +1,8 @@
 # Adding a Provider
 
-Template: copy the adapter whose SDK is closest. Prefer one with per-client credentials and no global SDK state (not Blaxel), an exact cost API for `getUsageByRef` (Boxd, InstaBox, Luxor), and a VM-by-id lifecycle with an extendable deadline (Boxd, Luxor). Every adapter has the same shape: a pure adapter in `packages/sdk/src/providers/<id>.ts` with an injectable client factory, plus a thin Convex wrapper `convex/providers/<id>.ts` that statically imports the SDK so Convex esbuild bundles it. For detached Session Commands and guest archives, reuse the helpers exported from `packages/sdk/src/providers/guestExec.ts`.
+Template: copy the adapter whose transport is closest, either plain `fetch` through the shared `restClient` (`daytonaRest.ts`, `blaxelRest.ts`, `instabox.ts`, `sprites.ts`, `boat.ts`, `smolmachines.ts`) or a vendor SDK (`boxd.ts`, `luxor.ts`, `modal.ts`, `vercel.ts`, `archil.ts`). Prefer per-client credentials with no global SDK state, an exact cost API for `getUsageByRef` (Boxd, InstaBox, Luxor), and a VM-by-id lifecycle with an extendable deadline (Boxd, Luxor). Every adapter has the same shape: a pure adapter in `packages/sdk/src/providers/<id>.ts` with an injectable client factory, plus a thin Convex wrapper `convex/providers/<id>.ts` that statically imports the adapter; for a vendor-SDK Provider that import is what Convex esbuild bundles, while a REST adapter has no vendor SDK to bundle. For detached Session Commands and guest archives, reuse the helpers exported from `packages/sdk/src/providers/guestExec.ts`.
+
+Any change to a Provider's network code runs its live smoke before review. `bun run smoke:network <provider>` covers `daytona`, `blaxel`, `instabox` and `smolmachines`: it downloads a 6 MiB file and cancels a create, because a 60 s download limit once reached production after nobody had downloaded a large file live. Every other Provider runs its own `bun run smoke:<id>` script. `bun run smoke:cancel <provider>` cancels a create mid-flight for exactly `boxd`, `luxor`, `modal`, `vercel`, `sprites`, `archil` and `boat`: when one of those seven changes its create or cleanup code, also run it so a leaked sandbox is caught live. Docker has no `smoke:cancel`; it has only its local `bun run smoke:docker`. InstaBox's free plan allows 1 sandbox at a time and 3 starts a minute, so run its live checks one at a time.
 
 Find every hardcoded provider list with `git grep -i -w <existing provider>` and update each hit. For any list of Providers or BYOK fields, prefer deriving from `PROVIDER_CATALOG` / `PROVIDER_CATALOG_BY_ID` (`packages/sdk/src/providers/catalog.ts`) or `PROVIDER_BYOK_SPECS` (`packages/sdk/src/byok.ts`) rather than typing provider ids out. The lists below are the known touchpoints. `src/lib/repoGuardrails.test.ts` fails if a catalog Provider lacks its `byok.ts` entry or a surface keeps its own BYOK table, a Race example lists an unknown id or more than 4, or the redaction regex copies drift.
 
@@ -105,7 +107,7 @@ Add one entry to `SPEC_TABLE` in `packages/sdk/src/byok.ts`: credential keys, he
 - Data-driven, no edit: fleet grid and Race lane picker (`providers:listProviders`, alphabetical by id). The Race picker preselects only the first four providers by id. The fleet grid auto-fills its columns; after adding, screenshot the `/console` fleet at 1600 and 1280 px and check the wrapped row keeps its hairlines.
 - `components/ByokDrawer.tsx`: inputs for the new fields.
 - `components/RoutingSdkView.tsx`, `LandingPage.tsx`, `MissionControl.tsx`: copy. Do not hardcode a provider count.
-- `lib/sentry.ts` and `lib/sentry.test.ts`: key and header regexes.
+- `lib/sentry.ts` and `lib/sentry.test.ts`: the hand-rolled `HEADER_REDACT_PATTERN` header pattern; key prefixes come from `@kubik-dev/sdk/redaction`.
 - `lib/docs/{providers,quickstart,routing,sdk,mcp,security,api}.ts`.
 
 ## MCP and Workers
@@ -138,7 +140,7 @@ Each prod step needs fresh explicit consent (see `AGENTS.md` production deploy p
 ## Mistakes caught in review
 
 - Races accept only 2 to 4 distinct providers (`convex/races.ts`). Race examples in `src/lib/docs/sdk.ts`, `src/components/RoutingSdkView.tsx` and landing copy must not list all providers once there are more than 4.
-- The key-prefix redaction regex is duplicated in `convex/http.ts`, `convex/providers/sentry.ts`, `src/lib/sentry.ts`, `packages/mcp/src/redact.ts`. Keep all four identical. MCP redaction also runs over Session file contents.
+- Key-prefix redaction lives in `@kubik-dev/sdk/redaction`; `convex/http.ts`, `convex/providers/sentry.ts`, `src/lib/sentry.ts` and `packages/mcp/src/redact.ts` import it, and `src/lib/repoGuardrails.test.ts` fails on a hand-copied pattern. MCP redaction also runs over Session file contents.
 - A short or generic prefix (e.g. `tk_`) redacts ordinary identifiers like `tk_size`. Match credential-length values for such prefixes.
 - Test the field-name redaction rule with a value that has no known prefix, or the prefix rule hides a broken field rule.
 - README BYOK header lists show Blaxel as `X-Kubik-Blaxel-Key` + `X-Kubik-Blaxel-Workspace` (both required).

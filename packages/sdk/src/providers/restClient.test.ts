@@ -462,6 +462,60 @@ describe("abortable", () => {
     expect(onAbortError).toHaveBeenCalledTimes(1);
   });
 
+  it("never leaves a throwing or rejecting late observer unhandled", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandledRejection);
+    try {
+      const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+      // An observer that throws while observing the late value.
+      let settleThrow!: (value: number) => void;
+      const pendingThrow = new Promise<number>((resolve) => {
+        settleThrow = resolve;
+      });
+      const controllerA = new AbortController();
+      const thrown = abortable(
+        pendingThrow,
+        controllerA.signal,
+        () => new Error("aborted"),
+        () => {
+          throw new Error("late observer threw");
+        },
+      );
+      controllerA.abort();
+      await expect(thrown).rejects.toThrow("aborted");
+      settleThrow(42);
+      await flush();
+
+      // An observer that answers with a rejected promise.
+      let settleReject!: (value: number) => void;
+      const pendingReject = new Promise<number>((resolve) => {
+        settleReject = resolve;
+      });
+      const controllerB = new AbortController();
+      const rejected = abortable(
+        pendingReject,
+        controllerB.signal,
+        () => new Error("aborted"),
+        // A mis-typed observer answering with a rejected promise: the
+        // helper still must not leave it unhandled.
+        // eslint-disable-next-line @typescript-eslint/no-misused-promises
+        () => Promise.reject(new Error("late observer rejected")),
+      );
+      controllerB.abort();
+      await expect(rejected).rejects.toThrow("aborted");
+      settleReject(42);
+      await flush();
+
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandledRejection);
+    }
+  });
+
   it("passes a rejection of the pending promise through", async () => {
     const controller = new AbortController();
     const remove = vi.spyOn(controller.signal, "removeEventListener");

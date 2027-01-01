@@ -55,9 +55,17 @@ const DEFAULT_IMAGE =
 const API_TIMEOUT_MS = 30_000;
 const CREATE_TIMEOUT_MS = 60_000;
 const RUN_TTL_GRACE_SECONDS = 60;
-// 64 MiB downloads took about 69 s on 2026-12-28, so transfers scale by size.
-const TRANSFER_BASE_TIMEOUT_MS = 30_000;
-const TRANSFER_TIMEOUT_MS_PER_MIB = 1_500;
+// Transfers scale by size. Whole transfers on 2026-12-28,
+// docs/research/smolmachines-sandbox.md: 25 MiB download 30,019 ms and
+// 64 MiB download 68,737 ms (one sample each, fewer than the six the
+// standards ask for). The concurrent five-provider run on 2027-01-01,
+// docs/research/provider-request-timings.md, read 6 MiB in 23,883 ms
+// (1 sample, all providers at once on one home connection), which puts
+// the 64 MiB archive cap at about 255 s. These deadlines give that cap
+// 540 s, more than twice the slowest rate, and the 25 MiB session cap
+// 247.5 s against its about 100 s need.
+const TRANSFER_BASE_TIMEOUT_MS = 60_000;
+const TRANSFER_TIMEOUT_MS_PER_MIB = 7_500;
 const MAX_ARCHIVE_TRANSFER_BYTES = 64 * 1024 * 1024;
 // A detached output poll carries at most 1 MiB of output as base64, so this
 // caps a runaway reply rather than any real one.

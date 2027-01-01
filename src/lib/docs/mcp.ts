@@ -1,3 +1,4 @@
+import { DEFAULT_ROUTING_CHAIN } from "@kubik-dev/sdk/routing";
 import {
   providerCredentialsTable,
   remoteByokHeadersTable,
@@ -298,7 +299,7 @@ npx cf deploy
               ],
               [
                 "KUBIK_ROUTING_CHAIN",
-                "daytona,blaxel,instabox,boxd,luxor,modal,vercel,sprites,archil,boat,smolmachines,docker",
+                DEFAULT_ROUTING_CHAIN.join(","),
                 "Comma-separated Standalone Provider failover order",
               ],
               [

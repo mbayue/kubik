@@ -39,6 +39,10 @@ import {
 } from "./providers/adapter";
 import { assertSafeSandboxPath } from "./providers/archive";
 import {
+  createLateCreateCleanupTracker,
+  type LateCreateCleanupTracker,
+} from "./providers/lateCreateCleanup";
+import {
   raceCreateWithDeadline,
   redactByokSecrets,
 } from "./providers/executor";
@@ -431,6 +435,7 @@ async function executeBootSession(
     initialSession?.ownerId ?? null,
   );
   const pendingTimeoutKills: Array<Promise<void>> = [];
+  const lateCleanups: LateCreateCleanupTracker[] = [];
   let lastAttemptProviderId: ProviderId | null = null;
   let lastAttemptBootMs = 1;
   // One total create budget shared by every candidate of an image boot.
@@ -520,6 +525,16 @@ async function executeBootSession(
             `Provider "${providerId}" does not support size "${initialSession?.size}"`,
           );
         }
+        const lateCleanup = createLateCreateCleanupTracker({
+          providerId,
+          byokOnly: creds?.byokOnly === true,
+          enqueueKillRetry: (sandboxRef) =>
+            ctx.runMutation(internal.sessions.internalEnqueueKillRetry, {
+              providerId,
+              sandboxRef,
+            }),
+        });
+        lateCleanups.push(lateCleanup);
         handle = await createSessionWithOptionalDeadline(
           adapter,
           {
@@ -532,6 +547,7 @@ async function executeBootSession(
             ...(remainingMs !== null ? { createTimeoutMs: remainingMs } : {}),
             faultMode: faultDoc.faultMode,
             faultSlowBootMs: faultDoc.faultSlowBootMs,
+            trackPendingCleanup: lateCleanup.track,
           },
           // Image boots share one shared create deadline across candidates and
           // no quick fallback; only an `infra` failure fails over.
@@ -752,6 +768,10 @@ async function executeBootSession(
     if (pendingTimeoutKills.length > 0) {
       await Promise.allSettled(pendingTimeoutKills);
     }
+    // Concurrently: one slow follow-up must not serialize the rest.
+    await Promise.allSettled(
+      lateCleanups.map((lateCleanup) => lateCleanup.settle()),
+    );
   }
 
   const latest = await ctx.runQuery(internal.sessions.internalGetSession, {

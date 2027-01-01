@@ -28,9 +28,12 @@ import {
   type SessionExecOptions,
   type SessionSandboxHandle,
   type SizeTableEntry,
+  type TrackPendingCleanup,
 } from "./adapter.js";
 import { assertSafeSandboxPath, shellQuote } from "./archive.js";
 import { PROVIDER_CATALOG } from "./catalog.js";
+import { observeLateCreateCleanup } from "./failedCreateReconciliation.js";
+import { abortable } from "./restClient.js";
 import {
   buildDetachedPidKillCommand,
   buildFileBackedDetachedPollScript,
@@ -629,18 +632,36 @@ async function stopVercelSandbox(sandbox: VercelSandboxLike): Promise<void> {
 async function createVercelSandbox(
   client: VercelClientLike,
   params: VercelSandboxCreateParamsLike,
-  opts: { deadlineMs?: number; signal?: AbortSignal },
+  opts: {
+    deadlineMs?: number;
+    signal?: AbortSignal;
+    track?: TrackPendingCleanup;
+    secrets?: readonly string[];
+  },
 ): Promise<VercelSandboxLike> {
+  // Checked before the request is sent: the SDK call carries no signal, so
+  // an already-aborted caller must not start a create nobody waits for.
+  if (opts.signal?.aborted) {
+    throw new ProviderAdapterError(
+      "vercel",
+      "infra",
+      "Sandbox boot cancelled on Vercel Sandbox",
+      499,
+    );
+  }
+
   const pending = client.createSandbox(params);
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
   let sandbox: VercelSandboxLike;
   try {
-    sandbox =
+    // A caller abort races the create the same way the deadline does; the
+    // SDK call itself keeps running either way.
+    sandbox = await abortable(
       opts.deadlineMs === undefined
-        ? await pending
-        : await Promise.race([
+        ? pending
+        : Promise.race([
             pending,
             new Promise<never>((_, reject) => {
               timer = setTimeout(
@@ -658,10 +679,34 @@ async function createVercelSandbox(
                 Math.max(0, opts.deadlineMs!),
               );
             }),
-          ]);
+          ]),
+      opts.signal,
+      () =>
+        new ProviderAdapterError(
+          "vercel",
+          "infra",
+          "Sandbox boot cancelled on Vercel Sandbox",
+          499,
+        ),
+    );
   } catch (error) {
-    if (timedOut) {
-      void pending.then(stopVercelSandbox).catch(() => {});
+    if (timedOut || opts.signal?.aborted) {
+      // The create keeps running: a sandbox that lands late is stopped, a
+      // caller that tracks pending cleanups is told at once, and the create
+      // promise stays pending through the stop for everyone else, so the
+      // raced cleanup covers it.
+      const cleanup = observeLateCreateCleanup({
+        pendingCreate: pending,
+        refused: (lateError) =>
+          classifyVercelError(lateError).failureClass === "setup",
+        remove: (late) => stopVercelSandbox(late),
+        describe: (late) => late.name,
+        track: opts.track,
+        provider: "vercel",
+        target: params.name,
+        secrets: opts.secrets,
+      });
+      if (!opts.track) await cleanup;
     }
     throw classifyVercelError(error);
   } finally {
@@ -1402,7 +1447,12 @@ export function createVercelAdapter(
               "kubik-attempt": tagValue(String(spec.attemptNumber)),
             },
           },
-          { deadlineMs: spec.createTimeoutMs, signal: spec.signal },
+          {
+            deadlineMs: spec.createTimeoutMs,
+            signal: spec.signal,
+            track: spec.trackPendingCleanup,
+            secrets: [resolved.token],
+          },
         );
       } catch (error) {
         throw reclassifySizeRejection(
@@ -1477,6 +1527,8 @@ export function createVercelAdapter(
               spec.createTimeoutMs ??
               (spec.image ? IMAGE_SESSION_CREATE_DEADLINE_MS : undefined),
             signal: spec.signal,
+            track: spec.trackPendingCleanup,
+            secrets: [resolved.token],
           },
         );
       } catch (error) {

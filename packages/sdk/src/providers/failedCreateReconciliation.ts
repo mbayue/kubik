@@ -36,12 +36,20 @@ export interface ReconcileReport {
   failures: readonly ReconcileFailure[];
 }
 
+/**
+ * The default time a failed-create reconciliation report may take before it
+ * settles as incomplete with reason `budget`. Shared by the lookup-based
+ * reconciliation and the late-create cleanup so every bounded cleanup stops
+ * on the same clock.
+ */
+export const DEFAULT_RECONCILE_BUDGET_MS = 60_000;
+
 /** Best-effort recovery. Redact the report before logging it. */
 export async function reconcileFailedCreate<R>(
   options: ReconcileOptions<R>,
 ): Promise<ReconcileReport> {
   const { lateCreate, retry, signal: external } = options;
-  const budgetMs = options.budgetMs ?? 60_000;
+  const budgetMs = options.budgetMs ?? DEFAULT_RECONCILE_BUDGET_MS;
   const deadline = performance.now() + budgetMs;
   const controller = new AbortController();
   const signal = controller.signal;
@@ -343,10 +351,26 @@ export function observeCleanupReport(
   track: TrackPendingCleanup | undefined,
   extraSecrets?: readonly string[],
   meta?: PendingCleanupMetadata,
-): void {
-  // Attach a rejection observer synchronously so an early followUp failure can
-  // never become an unhandled rejection when `track` is absent or throws.
+): boolean {
+  // Attach a rejection observer synchronously so an early followUp or final
+  // report failure can never become an unhandled rejection when `track` is
+  // absent or throws.
   void meta?.followUp?.catch(() => {});
+  void meta?.finalReport?.catch(() => {});
+  // The final report carries the late delete's real failure, whose error
+  // text may hold Provider secrets; trackers are promised redacted reports,
+  // so it is redacted with the same secrets before it reaches them. The
+  // derived promise needs its own rejection observer, because a tracker
+  // may never await it.
+  const redactedFinalReport =
+    meta?.finalReport === undefined
+      ? undefined
+      : meta.finalReport.then((report) =>
+          redactReconcileReport(report, extraSecrets),
+        );
+  if (redactedFinalReport !== undefined) {
+    void redactedFinalReport.catch(() => {});
+  }
   const redacted = cleanup.then((report) =>
     redactReconcileReport(report, extraSecrets),
   );
@@ -357,17 +381,263 @@ export function observeCleanupReport(
         ...(meta.target !== undefined
           ? { target: redactSensitiveText(meta.target, extraSecrets) }
           : {}),
+        ...(redactedFinalReport !== undefined
+          ? { finalReport: redactedFinalReport }
+          : {}),
       }
     : undefined;
   if (track) {
     try {
       track(redacted, redactedMeta);
-      return;
+      return true;
     } catch {
       // A reporting hook must not replace the create error or interrupt cleanup.
     }
   }
   void redacted.then(logCleanupReport).catch(() => {});
+  return false;
+}
+
+export interface LateCreateCleanupOptions<R> {
+  /**
+   * The vendor create that is still running after its caller stopped waiting;
+   * it resolves with the resource the create may yet make, or already made.
+   */
+  pendingCreate: Promise<R>;
+  /**
+   * Reads a resource a create rejection still made and named, when the vendor
+   * error carries one (an admitted-but-errored session).
+   */
+  lateResource?(error: unknown): R | undefined;
+  /**
+   * True when a create rejection clearly made nothing: the vendor refused the
+   * create. A rejection that is not a clear refusal is reported as incomplete,
+   * because the vendor may still have made a sandbox nobody can identify.
+   */
+  refused?(error: unknown): boolean;
+  remove(resource: R): Promise<void>;
+  describe(resource: R): string;
+  track?: TrackPendingCleanup;
+  provider: string;
+  target?: string;
+  secrets?: readonly string[];
+  /** The report budget; defaults to the shared reconciliation budget. */
+  budgetMs?: number;
+  /**
+   * Runs once the late work settles, even past the budget; its failures are
+   * swallowed. Adapters close their vendor client here.
+   */
+  onLateSettled?(): void | Promise<unknown>;
+}
+
+function settledLateCreateReport(
+  found: number,
+  deleted: number,
+  failures: ReconcileFailure[] = [],
+): ReconcileReport {
+  return {
+    status: "settled",
+    found,
+    deleted,
+    foreign: 0,
+    lookupAttempts: 0,
+    failures,
+  };
+}
+
+function incompleteLateCreateReport(
+  reason: "budget" | "failed",
+  found: number,
+  deleted: number,
+  failures: ReconcileFailure[],
+): ReconcileReport {
+  return {
+    status: "incomplete",
+    reason,
+    found,
+    deleted,
+    foreign: 0,
+    lookupAttempts: 0,
+    failures,
+  };
+}
+
+/** The delete a follow-up could not finish, with the reference it leaves. */
+export interface MissedDelete {
+  target?: string;
+  error: unknown;
+}
+
+/**
+ * Builds the final report a follow-up leaves behind: the bounded report,
+ * settled, when the follow-up confirms the delete, and an incomplete report
+ * carrying the delete failure and its sandbox reference when it does not.
+ * Adapters record the delete error their follow-up swallows into a slot the
+ * `missedDelete` reader returns, so the reference a failed delete leaves is
+ * never lost to the follow-up's `"unconfirmed"`.
+ */
+export function followUpFinalReport(
+  base: Promise<ReconcileReport>,
+  followUp: Promise<"settled" | "unconfirmed">,
+  missedDelete: () => MissedDelete | undefined,
+): Promise<ReconcileReport> {
+  return Promise.all([base, followUp]).then(([report, outcome]) => {
+    if (outcome === "settled") {
+      if (report.status === "settled") return report;
+      const settled = { ...report, status: "settled" as const };
+      delete settled.reason;
+      return settled;
+    }
+    const missed = missedDelete();
+    if (missed === undefined) {
+      // The follow-up never ran a delete it could name, so the bounded
+      // report already says everything that is known.
+      return report;
+    }
+    return incompleteLateCreateReport("failed", 1, 0, [
+      {
+        phase: "delete",
+        ...(missed.target !== undefined ? { target: missed.target } : {}),
+        error: missed.error,
+      },
+    ]);
+  });
+}
+
+/**
+ * Deletes the resource a create landed after its caller stopped waiting, and
+ * reports the outcome through the caller's pending-cleanup tracker. The
+ * returned promise settles within `budgetMs` even when the vendor create
+ * never settles, so a caller without a tracker waits at most the budget
+ * before rejecting; a caller that registered the cleanup can detach it.
+ * The late work keeps running past the budget and is exposed through the
+ * registration's `followUp` and `finalReport`, so a delete that fails after
+ * the budget still reaches trackers that queue durable retries while the
+ * cleanup is counted once. A failed delete is reported as incomplete, never
+ * swallowed as success.
+ */
+export function observeLateCreateCleanup<R>(
+  options: LateCreateCleanupOptions<R>,
+): Promise<ReconcileReport> {
+  const budgetMs = options.budgetMs ?? DEFAULT_RECONCILE_BUDGET_MS;
+  const failures: ReconcileFailure[] = [];
+  /** True once the create resolved or its rejection named a resource. */
+  let landed = false;
+
+  const deleteLateResource = async (resource: R): Promise<ReconcileReport> => {
+    let target: string | undefined;
+    try {
+      target = options.describe(resource);
+    } catch (error) {
+      failures.push({ phase: "delete", error });
+    }
+    try {
+      await options.remove(resource);
+      return settledLateCreateReport(1, 1, failures);
+    } catch (error) {
+      failures.push({
+        phase: "delete",
+        ...(target !== undefined ? { target } : {}),
+        error,
+      });
+      return incompleteLateCreateReport("failed", 1, 0, failures);
+    }
+  };
+
+  // The full, uncapped late work. It never rejects, so it can also be
+  // detached behind a tracker.
+  const lateWork: Promise<ReconcileReport> = options.pendingCreate.then(
+    async (resource): Promise<ReconcileReport> => {
+      landed = true;
+      return await deleteLateResource(resource);
+    },
+    async (error: unknown): Promise<ReconcileReport> => {
+      let named: R | undefined;
+      try {
+        named = options.lateResource?.(error);
+      } catch {
+        // A hook that throws cannot name a resource; treat it as nameless.
+      }
+      if (named !== undefined) {
+        landed = true;
+        return await deleteLateResource(named);
+      }
+      let refused = false;
+      try {
+        refused = options.refused?.(error) === true;
+      } catch {
+        // A classifier that throws cannot prove a refusal.
+      }
+      if (refused) {
+        return settledLateCreateReport(0, 0, failures);
+      }
+      failures.push({ phase: "late", error });
+      return incompleteLateCreateReport("failed", 0, 0, failures);
+    },
+  );
+
+  // The follow-up settles only once the late create is confirmed deleted or
+  // proven not owned, past the budget if it must.
+  const followUp: Promise<"settled" | "unconfirmed"> = lateWork.then(
+    (report) =>
+      report.status === "incomplete" && report.reason === "failed"
+        ? "unconfirmed"
+        : "settled",
+    () => "unconfirmed" as const,
+  );
+
+  let budgetWon = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const budgetReport: Promise<ReconcileReport> = Promise.race([
+    lateWork,
+    new Promise<ReconcileReport>((resolve) => {
+      timer = setTimeout(() => {
+        budgetWon = true;
+        resolve(
+          incompleteLateCreateReport("budget", landed ? 1 : 0, 0, failures),
+        );
+      }, budgetMs);
+      // On Node a pending timer keeps the process alive until it fires, so a
+      // detached budget must not hold the event loop open.
+      (timer as { unref?: () => void }).unref?.();
+    }),
+  ]).finally(() => {
+    clearTimeout(timer);
+  });
+
+  const registered = observeCleanupReport(
+    budgetReport,
+    options.track,
+    options.secrets,
+    {
+      provider: options.provider,
+      ...(options.target !== undefined ? { target: options.target } : {}),
+      followUp,
+      finalReport: lateWork,
+    },
+  );
+
+  // When the budget settles first, the late work keeps running; its final
+  // report rides on the same registration, so a tracker sees one cleanup
+  // while still learning about a delete that failed after the budget. A
+  // caller whose registration never landed (no tracker, or one that threw)
+  // has no registration to read it from, so its final report still reaches
+  // stderr.
+  void lateWork.then((finalReport) => {
+    if (!budgetWon || registered) return;
+    logCleanupReport(redactReconcileReport(finalReport, options.secrets));
+  });
+
+  // The vendor client closes only after the late work is fully done.
+  void lateWork.then(async () => {
+    try {
+      await options.onLateSettled?.();
+    } catch {
+      // Tearing down after late work never surfaces to the caller.
+    }
+  });
+
+  return budgetReport;
 }
 
 interface InFlightCleanup {
@@ -407,8 +677,10 @@ export function createPendingCleanupTracker(opts?: {
     extraSecrets?: readonly string[],
     meta?: PendingCleanupMetadata,
   ): void {
-    // Observe followUp rejections synchronously before awaiting `cleanup`.
+    // Observe followUp and finalReport rejections synchronously before
+    // awaiting `cleanup`.
     void meta?.followUp?.catch(() => {});
+    void meta?.finalReport?.catch(() => {});
     const provider = redactSensitiveText(
       meta?.provider ?? "unknown",
       extraSecrets,
@@ -448,13 +720,18 @@ export function createPendingCleanupTracker(opts?: {
       let flushHeld: (() => void) | undefined;
       try {
         const redacted = await settledReport;
+        // The final report joins the log once the follow-up proved the
+        // delete failed: a notice already logged while no waiter held it
+        // keeps its line and the final report adds its own, while a line
+        // still held by a waiter is logged once, carrying the final report.
+        let toLog = redacted;
         const hasFollowUp = meta?.followUp !== undefined;
         let reportLogged = false;
         const flushReportLog = (): void => {
           if (reportLogged) return;
           reportLogged = true;
           heldLogs.delete(flushReportLog);
-          logCleanupReport(redacted);
+          logCleanupReport(toLog);
         };
         flushHeld = flushReportLog;
 
@@ -500,8 +777,46 @@ export function createPendingCleanupTracker(opts?: {
               logCleanupReport(settledCopy);
             }
           } else {
+            let recorded = redacted;
+            if (meta?.finalReport !== undefined) {
+              try {
+                recorded = redactReconcileReport(
+                  await meta.finalReport,
+                  extraSecrets,
+                );
+              } catch {
+                // The bounded report already says the delete never settled.
+              }
+            }
+            if (reportLogged) {
+              // The budget notice already went out while no waiter held it,
+              // so the final report gets its own line when it differs from
+              // the one logged; the same report never logs twice.
+              if (JSON.stringify(recorded) !== JSON.stringify(toLog)) {
+                logCleanupReport(recorded);
+              }
+            } else {
+              toLog = recorded;
+            }
             flushReportLog();
-            recordIncomplete(redacted, incompleteInfo);
+            if (recorded === redacted) {
+              recordIncomplete(recorded, incompleteInfo);
+            } else {
+              const finalTarget = recorded.failures.find(
+                (failure) => failure.target !== undefined,
+              )?.target;
+              const resolvedFinalTarget = formatCleanupTarget(
+                target,
+                finalTarget,
+              );
+              recordIncomplete(recorded, {
+                provider,
+                ...(resolvedFinalTarget !== undefined
+                  ? { target: resolvedFinalTarget }
+                  : {}),
+                status: "incomplete",
+              });
+            }
           }
         } else {
           pending.delete(entry);
