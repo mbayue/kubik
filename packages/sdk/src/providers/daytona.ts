@@ -207,6 +207,18 @@ function extractHttpStatus(err: unknown): number | undefined {
   return match ? Number(match[1]) : undefined;
 }
 
+/**
+ * A not-found reply is the only download failure that means the target file
+ * is gone: the REST transport derives it from a 404 status, and alternative
+ * transports name the error after the vendor SDK's `DaytonaNotFoundError`.
+ */
+function isDaytonaNotFoundReply(err: unknown): boolean {
+  if (extractHttpStatus(err) === 404) return true;
+  const record =
+    err && typeof err === "object" ? (err as Record<string, unknown>) : {};
+  return typeof record.name === "string" && /not\s*found/i.test(record.name);
+}
+
 export function classifyDaytonaError(err: unknown): ProviderAdapterError {
   if (err instanceof ProviderAdapterError) {
     return err;
@@ -991,6 +1003,15 @@ function daytonaCommandAborted(): ProviderAdapterError {
   );
 }
 
+/**
+ * The one fixed line a non-streaming exec reports in place of stderr when the
+ * temp stderr file could not be read for any reason other than the file being
+ * gone. The read's own error text is never included, because it can hold
+ * secrets.
+ */
+export const DAYTONA_STDERR_UNREADABLE_NOTICE =
+  "[kubik] command stderr could not be read from the sandbox";
+
 async function execViaSession(
   sbx: DaytonaSandboxLike,
   command: string,
@@ -1145,11 +1166,20 @@ async function execViaCommandFallback(
       // a short limit here would swallow them as empty stderr.
       const raw = await sbx.fs.downloadFile(errFile, opts.signal);
       stderr = decodeDownloadedBytes(raw);
-    } catch {
+    } catch (error) {
       // An abort during the read is the command abort, never a missing
       // temp file.
       if (opts.signal?.aborted) throw daytonaCommandAborted();
-      // Missing temp stderr file (e.g., /tmp deleted): treat as empty stderr.
+      // Only a not-found reply means the temp file is gone (e.g., /tmp
+      // deleted), so empty stderr stays reserved for that. Any other
+      // read failure keeps the command's real exit code and stdout, with
+      // one fixed notice in place of the stderr: the read's own error
+      // text is dropped because it can hold secrets, and no infra error
+      // is thrown, because the command already ran and an infra failure
+      // could fail the Run over and execute it twice.
+      if (!isDaytonaNotFoundReply(error)) {
+        stderr = DAYTONA_STDERR_UNREADABLE_NOTICE;
+      }
     }
     // An abort that raced the read is honored before any output is
     // delivered, so a caller that gave up is told so, not handed the

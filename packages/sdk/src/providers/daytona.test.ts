@@ -2,7 +2,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTarGz } from "./archive.js";
 import { ProviderAdapterError } from "./adapter.js";
-import { createDaytonaAdapter, type DaytonaSandboxLike } from "./daytona.js";
+import {
+  createDaytonaAdapter,
+  DAYTONA_STDERR_UNREADABLE_NOTICE,
+  type DaytonaSandboxLike,
+} from "./daytona.js";
 import {
   assertDaytonaToolboxTarget,
   createDaytonaRestClient,
@@ -886,14 +890,17 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
       for (let i = 0; i < 10; i += 1) await Promise.resolve();
       expect(settled).toBe(false);
       // The file download deadline ends the read, and a read that fails
-      // for any reason other than a caller abort is still just empty
-      // stderr.
+      // for any reason other than a not-found reply reports the fixed
+      // stderr notice instead of pretending the stderr was empty.
       await vi.advanceTimersByTimeAsync(540_000);
       const result = (await outcome) as {
         exitCode: number;
         stderr: string;
       };
-      expect(result).toMatchObject({ exitCode: 0, stderr: "" });
+      expect(result).toMatchObject({
+        exitCode: 0,
+        stderr: DAYTONA_STDERR_UNREADABLE_NOTICE,
+      });
       const download = requests.find(
         (rec) => rec.url === `${TOOLBOX}/files/bulk-download`,
       );
@@ -965,6 +972,103 @@ describe("Daytona pure REST transport (Ticket 05)", () => {
         String(bodyOf(rec).command).startsWith("rm -f '/tmp/kubik-stderr"),
     )!;
     expect(rmRequest.signal?.aborted).toBeFalsy();
+  });
+
+  /**
+   * A sandbox without session methods keeps every exec on the fallback
+   * path, even one with output callbacks, which the REST client's session
+   * methods would otherwise divert to the streaming path.
+   */
+  function fallbackSandboxWorld(
+    download: (
+      path: string,
+      signal?: AbortSignal,
+    ) => Promise<Uint8Array | ArrayBuffer | string>,
+  ): ReturnType<typeof createDaytonaAdapter> {
+    const sandbox: DaytonaSandboxLike = {
+      id: "sbx-fallback",
+      process: {
+        executeCommand: async (command) =>
+          command.startsWith("rm -f ")
+            ? { exitCode: 0, result: "" }
+            : { exitCode: 0, result: "done" },
+      },
+      fs: { downloadFile: download },
+      delete: async () => {},
+    };
+    return createDaytonaAdapter(
+      undefined,
+      {},
+      {
+        clientFactory: async () => ({
+          create: async () => sandbox,
+          get: async () => sandbox,
+          list: async function* () {},
+        }),
+      },
+    );
+  }
+
+  it.each([
+    {
+      cause: "server error",
+      failure: () =>
+        Object.assign(
+          new Error("toolbox exploded with key sk-live-daytona-leak"),
+          { statusCode: 500 },
+        ),
+    },
+    {
+      cause: "connection failure",
+      failure: () => new Error("socket hang up"),
+    },
+    {
+      cause: "read deadline",
+      failure: () =>
+        Object.assign(new Error("HTTP request timed out"), { statusCode: 408 }),
+    },
+  ])(
+    "keeps the command result and reports a fixed stderr notice after the stderr read fails with a %s",
+    async ({ failure }) => {
+      const stderrChunks: string[] = [];
+      const adapter = fallbackSandboxWorld(async () => {
+        throw failure();
+      });
+      const handle = await adapter.connectSessionSandbox!("sbx-fallback", {
+        daytonaApiKey: API_KEY,
+      });
+      const result = await handle.exec("true", {
+        timeoutSeconds: 5,
+        onStderr: (chunk) => stderrChunks.push(chunk),
+      });
+      // The command already ran, so its result survives; no infra error
+      // is thrown, which could fail the Run over and execute it twice.
+      expect(result).toMatchObject({ exitCode: 0, stdout: "done" });
+      // One fixed notice line replaces the unreadable stderr, without the
+      // read's own error text, which can hold secrets.
+      expect(result.stderr).toBe(DAYTONA_STDERR_UNREADABLE_NOTICE);
+      expect(result.stderr).not.toContain("sk-live-daytona-leak");
+      expect(result.stderr).not.toContain("socket hang up");
+      expect(stderrChunks).toEqual([DAYTONA_STDERR_UNREADABLE_NOTICE]);
+    },
+  );
+
+  it("still treats a not-found stderr file as empty stderr", async () => {
+    const stderrChunks: string[] = [];
+    const adapter = fallbackSandboxWorld(async () => {
+      throw Object.assign(new Error("Daytona resource not found"), {
+        statusCode: 404,
+      });
+    });
+    const handle = await adapter.connectSessionSandbox!("sbx-fallback", {
+      daytonaApiKey: API_KEY,
+    });
+    const result = await handle.exec("true", {
+      timeoutSeconds: 5,
+      onStderr: (chunk) => stderrChunks.push(chunk),
+    });
+    expect(result).toMatchObject({ exitCode: 0, stdout: "done", stderr: "" });
+    expect(stderrChunks).toEqual([]);
   });
 
   it("relays a guest archive through exec and the multipart endpoints", async () => {
