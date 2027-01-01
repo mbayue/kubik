@@ -53,11 +53,13 @@ const MAX_FILE_TIMEOUT_MS = 600_000;
  * Assumed slowest sustained signed-URL throughput, in bytes per second. The
  * one boat.dev sample, the 2 MiB signed upload measured on 2026-12-28,
  * docs/research/boat-sandbox.md, took 10,491 ms, about 195 KiB/s (far fewer
- * than the six the standards ask for). The slowest rate recorded for any
- * Provider is Blaxel's, the concurrent 6 MiB read of 2027-01-01 in
- * docs/research/provider-request-timings.md, about 190 KiB/s (1 sample).
- * 128 KiB/s sits below both, giving the 25 MiB session cap 230 s against
- * the about 131 s that boat.dev upload rate needs.
+ * than the six the standards ask for). The slowest read of the 2027-01-01
+ * concurrent run, docs/research/provider-request-timings.md, is Blaxel's
+ * 6 MiB in 32,296 ms, about 190 KiB/s (1 sample); slower rates exist
+ * outside that run, such as Daytona's 1 MiB read in its 2026-12-31 second
+ * run, about 45 KiB/s, which that doc's own 600 s download deadline
+ * covers. 128 KiB/s sits below both samples, giving the 25 MiB session
+ * cap 230 s against the about 131 s that boat.dev upload rate needs.
  */
 const MIN_TRANSFER_BYTES_PER_SECOND = 128 * 1024;
 /** Extra native TTL so Kubik's own deadline is reached before boat stops the VM. */
