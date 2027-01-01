@@ -2761,11 +2761,12 @@ describe("Blaxel files", () => {
         "/tmp/slow.dat",
         encoder.encode("slow"),
       );
-      // The body delivers one chunk every 25 s and closes at 100 s, past
-      // the 67.5 s the old constants gave a read capped at the 25 MiB
-      // session limit. The measured 6 MiB read (9,691 ms, one sample on
-      // 2026-12-31, docs/research/provider-request-timings.md) puts 25 MiB
-      // at about 40 s, and the deadline must clear that rate with room.
+      // The body delivers one chunk every 25 s and closes at 300 s, past
+      // the 135 s the previous constants gave a read capped at the 25 MiB
+      // session limit. The concurrent five-provider run on 2027-01-01
+      // (docs/research/provider-request-timings.md) read 6 MiB in 32,296 ms
+      // (1 sample), which puts 25 MiB at about 135 s, and the deadline must
+      // clear twice that rate with room.
       const slow = answering(
         fake,
         (call) => call.method === "GET" && call.url.includes("/filesystem/"),
@@ -2774,7 +2775,7 @@ describe("Blaxel files", () => {
             new ReadableStream<Uint8Array>({
               start: (controller) => {
                 const send = (chunk: number) => {
-                  if (chunk === 4) {
+                  if (chunk === 12) {
                     controller.close();
                     return;
                   }
@@ -2792,8 +2793,8 @@ describe("Blaxel files", () => {
         CREDS,
       );
       const read = other.readFile("/tmp/slow.dat", 25 * 1024 * 1024);
-      await vi.advanceTimersByTimeAsync(100_000);
-      await expect(read).resolves.toEqual(encoder.encode("slowslowslowslow"));
+      await vi.advanceTimersByTimeAsync(300_000);
+      await expect(read).resolves.toEqual(encoder.encode("slow".repeat(12)));
     } finally {
       vi.useRealTimers();
     }

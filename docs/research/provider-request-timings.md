@@ -98,3 +98,14 @@ Counts and slowest values combine the three runs; the per-run medians are listed
 The per-run median column marks `(1)` where a run contributed a single call, so that call is its own median.
 
 **Notes:** with this branch's code, both cancelled creates met one live 409 on delete, waited the create operation out and settled (found 1, deleted 1): 2 samples of the 409 wait in total. The wait's length was not timed separately, so the delete conflict wait budget has no direct duration sample; the closest evidence is the boot it covers, whose session create ran to 10,960 ms end to end at the slowest. The free plan's single sandbox forces the one-at-a-time creation cadence, so the InstaBox counts are smaller and the runs cannot show concurrent-boot behaviour.
+
+## Concurrent provider run (2027-01-01)
+
+**Method:** the repository's own network smoke (`bun run smoke:network <provider>`, `scripts/smoke-provider-network.ts`) recorded its whole-operation 6 MiB file read and write times, body included. All five provider checks ran at the same time on one home connection, so concurrent load inflates every number: read the table as a worst-case picture of one loaded connection, not as independent per-provider medians. One sample per cell, far fewer than the six the standards ask for, and no per-request breakdown was recorded. The SHA-256 comparison matched on every read. The Smol Machines sample joins the 2026-12-28 samples in `docs/research/smolmachines-sandbox.md`.
+
+| Request kind       | Daytona   | Blaxel    | InstaBox  | Smol Machines |
+| ------------------ | --------- | --------- | --------- | ------------- |
+| Read 6 MiB, whole  | 13,926 ms | 32,296 ms | 17,317 ms | 23,883 ms     |
+| Write 6 MiB, whole | 3,482 ms  | 2,945 ms  | 4,096 ms  | 5,989 ms      |
+
+**Notes:** earlier Blaxel 6 MiB reads the same day took 9.3 to 14.8 s, but their count was not recorded, so the concurrent 32,296 ms read stands as the slowest transfer sample recorded for any provider. At that rate a 25 MiB read needs about 135 s and a 64 MiB archive about 344 s. The boat.dev check ran in the same window but its smoke recorded no 6 MiB transfer timing, so boat.dev keeps its assumed-throughput budget until a sample exists.

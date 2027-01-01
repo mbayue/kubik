@@ -137,13 +137,15 @@ export const BLAXEL_MAX_STREAM_LINE_BYTES = 16 * 1024 * 1024;
  * Transfer deadlines scale with payload size at this base and per-MiB rate.
  * Whole transfers on 2026-12-31, docs/research/provider-request-timings.md:
  * 64 KiB reads slowest 1,297 ms (6), 64 KiB writes slowest 451 ms (6); one
- * 6 MiB read took 9,691 ms (1 sample, so the per-MiB rate rests on a single
- * call). That rate puts a 25 MiB read at about 40 s, and these deadlines
- * give the 25 MiB session cap 135 s, so a transfer well past the sampled
- * rate still completes instead of racing the clock.
+ * 6 MiB read took 9,691 ms (1 sample). The concurrent five-provider run on
+ * 2027-01-01, same doc, read 6 MiB in 32,296 ms (1 sample, all providers at
+ * once on one home connection; earlier same-day reads took 9.3 to 14.8 s),
+ * which puts a 25 MiB read at about 135 s. These deadlines give the 25 MiB
+ * session cap 310 s, more than twice that slowest rate, and the 64 MiB guest
+ * archive cap 700 s against its about 344 s need.
  */
 const TRANSFER_BASE_TIMEOUT_MS = 60_000;
-const TRANSFER_TIMEOUT_MS_PER_MIB = 3_000;
+const TRANSFER_TIMEOUT_MS_PER_MIB = 10_000;
 const MAX_RETRY_DELAY_MS = 2_000;
 const CREATE_AUTH_RETRY_BASE_DELAY_MS = 500;
 const CREATE_AUTH_RETRY_MAX_DELAY_MS = 2_000;
