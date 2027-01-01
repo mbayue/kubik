@@ -54,13 +54,19 @@ export function createLateCreateCleanupTracker(options: {
   enqueueKillRetry: (sandboxRef: string) => Promise<unknown>;
 }): LateCreateCleanupTracker {
   const entries: LateCreateCleanupEntry[] = [];
+  /** One queueing per sandbox reference, even across several reports. */
+  const queuedRefs = new Set<string>();
 
   const queueRetryForReport = async (report: ReconcileReport) => {
     if (options.byokOnly) return;
+    // A settled report means a later delete attempt already succeeded.
+    if (report.status !== "incomplete") return;
     for (const failure of report.failures) {
       if (failure.phase !== "delete" || failure.target === undefined) {
         continue;
       }
+      if (queuedRefs.has(failure.target)) continue;
+      queuedRefs.add(failure.target);
       try {
         await options.enqueueKillRetry(failure.target);
       } catch {
