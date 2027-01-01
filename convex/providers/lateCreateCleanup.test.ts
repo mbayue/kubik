@@ -34,6 +34,19 @@ function makeTracker(byokOnly = false) {
   return { tracker, enqueueKillRetry };
 }
 
+/** The budget report a delete that fails after the budget leaves behind. */
+function budgetReport(): ReconcileReport {
+  return {
+    status: "incomplete",
+    reason: "budget",
+    found: 0,
+    deleted: 0,
+    foreign: 0,
+    lookupAttempts: 2,
+    failures: [{ phase: "late", error: new Error("budget stopped") }],
+  };
+}
+
 describe("Late-create cleanup tracker queueing", () => {
   it("queues nothing for a settled report whose earlier delete failed", async () => {
     const { tracker, enqueueKillRetry } = makeTracker();
@@ -66,5 +79,74 @@ describe("Late-create cleanup tracker queueing", () => {
     tracker.track(Promise.resolve(deleteFailureReport("incomplete", "ref-1")));
     await tracker.settle();
     expect(enqueueKillRetry).not.toHaveBeenCalled();
+  });
+
+  it("queues a kill retry from the final report a delete fails after the budget", async () => {
+    const { tracker, enqueueKillRetry } = makeTracker();
+    const followUp = Promise.resolve("unconfirmed" as const);
+    tracker.track(Promise.resolve(budgetReport()), {
+      provider: "daytona",
+      target: "kubik-create=tag-1",
+      followUp,
+      finalReport: Promise.resolve(
+        deleteFailureReport("incomplete", "sbx-late-1"),
+      ),
+    });
+    await tracker.settle();
+    expect(enqueueKillRetry).toHaveBeenCalledTimes(1);
+    expect(enqueueKillRetry).toHaveBeenCalledWith("sbx-late-1");
+  });
+
+  it("queues nothing from a final report that settled", async () => {
+    const { tracker, enqueueKillRetry } = makeTracker();
+    tracker.track(Promise.resolve(budgetReport()), {
+      provider: "daytona",
+      target: "kubik-create=tag-1",
+      followUp: Promise.resolve("settled" as const),
+      finalReport: Promise.resolve(
+        deleteFailureReport("settled", "sbx-late-1"),
+      ),
+    });
+    await tracker.settle();
+    expect(enqueueKillRetry).not.toHaveBeenCalled();
+  });
+
+  it("retries a reference whose enqueue failed when a later report names it again", async () => {
+    const { tracker, enqueueKillRetry } = makeTracker();
+    enqueueKillRetry.mockRejectedValueOnce(new Error("convex write failed"));
+    tracker.track(Promise.resolve(deleteFailureReport("incomplete", "ref-x")));
+    await tracker.settle();
+    expect(enqueueKillRetry).toHaveBeenCalledTimes(1);
+    // The failed enqueue left the reference unmarked, so a later report
+    // naming the same sandbox can try again.
+    tracker.track(Promise.resolve(deleteFailureReport("incomplete", "ref-x")));
+    await tracker.settle();
+    expect(enqueueKillRetry).toHaveBeenCalledTimes(2);
+  });
+
+  it("bounds each follow-up wait at 120 s", async () => {
+    vi.useFakeTimers();
+    try {
+      const { tracker } = makeTracker();
+      const followUp = new Promise<"settled" | "unconfirmed">(() => {});
+      tracker.track(Promise.resolve(budgetReport()), {
+        provider: "daytona",
+        target: "kubik-create=tag-1",
+        followUp,
+      });
+      const settle = tracker.settle();
+      await vi.advanceTimersByTimeAsync(0);
+      vi.advanceTimersByTime(119_999);
+      let settled = false;
+      void settle.then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled, "the follow-up wait ended before 120 s").toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(settle).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

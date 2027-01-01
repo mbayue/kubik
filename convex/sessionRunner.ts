@@ -768,9 +768,10 @@ async function executeBootSession(
     if (pendingTimeoutKills.length > 0) {
       await Promise.allSettled(pendingTimeoutKills);
     }
-    for (const lateCleanup of lateCleanups) {
-      await lateCleanup.settle();
-    }
+    // Concurrently: one slow follow-up must not serialize the rest.
+    await Promise.allSettled(
+      lateCleanups.map((lateCleanup) => lateCleanup.settle()),
+    );
   }
 
   const latest = await ctx.runQuery(internal.sessions.internalGetSession, {

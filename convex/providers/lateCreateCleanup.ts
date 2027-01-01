@@ -6,16 +6,22 @@ import {
 } from "@kubik-dev/sdk/providers/adapter";
 
 /**
- * The same 30-second teardown budget the SDK's waitForPendingCleanups uses
- * (its DEFAULT_PENDING_CLEANUP_WAIT_MS); kept local because the
- * reconciliation module is not a public SDK subpath.
+ * How long one follow-up may keep a hosted boot waiting. Before the tracked
+ * cleanup, a boot whose create was cut short waited for the vendor create
+ * itself to land, which its provider's create timeout could hold for two
+ * minutes or more, so 120 s bounds a follow-up without shortening any boot
+ * that would have waited anyway.
  */
-const PENDING_CLEANUP_FOLLOW_UP_WAIT_MS = 30_000;
+const PENDING_CLEANUP_FOLLOW_UP_WAIT_MS = 120_000;
 
-/** One tracked late-create cleanup: its bounded report and uncapped follow-up. */
+/**
+ * One tracked late-create cleanup: its bounded report, its uncapped
+ * follow-up, and the final report the same late work leaves behind.
+ */
 interface LateCreateCleanupEntry {
   report: Promise<ReconcileReport>;
   followUp: Promise<"settled" | "unconfirmed"> | undefined;
+  finalReport: Promise<ReconcileReport> | undefined;
 }
 
 export interface LateCreateCleanupTracker {
@@ -41,10 +47,10 @@ export interface LateCreateCleanupTracker {
  * the durable killRetrier. BYOK credentials never queue retries, and a
  * failed enqueue is swallowed: the sandbox TTL still caps the spend.
  *
- * A delete that fails after the report budget reaches this tracker as a
- * second registration (the SDK helper re-registers the final report), and
- * is queued the same way because the follow-up await keeps the action open
- * until the late work settles.
+ * A delete that fails after the report budget reaches this tracker through
+ * the registration's `finalReport`, which the follow-up await precedes, so
+ * the action stays open until the late work settles and the retry is
+ * queued from the report that names the sandbox.
  */
 export function createLateCreateCleanupTracker(options: {
   providerId: ProviderId;
@@ -66,9 +72,11 @@ export function createLateCreateCleanupTracker(options: {
         continue;
       }
       if (queuedRefs.has(failure.target)) continue;
-      queuedRefs.add(failure.target);
       try {
         await options.enqueueKillRetry(failure.target);
+        // Marked only once the enqueue succeeded, so a later report that
+        // names the same sandbox can try again.
+        queuedRefs.add(failure.target);
       } catch {
         // A failed enqueue must not replace the boot result.
       }
@@ -83,6 +91,7 @@ export function createLateCreateCleanupTracker(options: {
       entries.push({
         report: Promise.resolve(cleanup),
         followUp: meta?.followUp,
+        finalReport: meta?.finalReport,
       });
     },
     settle: async () => {
@@ -99,22 +108,36 @@ export function createLateCreateCleanupTracker(options: {
         }
         if (report) await queueRetryForReport(report);
         if (!entry.followUp) continue;
-        // The follow-up is uncapped; the same teardown budget the SDK's
-        // waitForPendingCleanups uses bounds it here so a vendor call that
-        // never settles cannot wedge the action.
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, PENDING_CLEANUP_FOLLOW_UP_WAIT_MS);
+        // The follow-up is uncapped, so the wait is bounded here: a vendor
+        // call that never settles cannot wedge the action. A follow-up that
+        // settles within the bound is followed by its final report, which
+        // settles in the same turn and carries the delete failure a retry
+        // needs.
+        const followUpSettled = await new Promise<boolean>((resolve) => {
+          const timer = setTimeout(
+            () => resolve(false),
+            PENDING_CLEANUP_FOLLOW_UP_WAIT_MS,
+          );
           entry.followUp!.then(
             () => {
               clearTimeout(timer);
-              resolve();
+              resolve(true);
             },
             () => {
               clearTimeout(timer);
-              resolve();
+              resolve(true);
             },
           );
         });
+        if (!followUpSettled || !entry.finalReport) continue;
+        let finalReport: ReconcileReport | undefined;
+        try {
+          finalReport = await entry.finalReport;
+        } catch {
+          // A tracked final report never rejects; a hook failure must not
+          // replace the boot result.
+        }
+        if (finalReport) await queueRetryForReport(finalReport);
       }
     },
   };
