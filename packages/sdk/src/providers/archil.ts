@@ -144,6 +144,8 @@ const GUEST_KILL_BUDGET_MS = 3_000;
  * port: a close that never settles must not hang a caller without a signal.
  */
 export const PREVIEW_CLOSE_WAIT_MS = GUEST_KILL_BUDGET_MS;
+/** Waits between the attempts of one best-effort preview port close. */
+const UNEXPOSE_RETRY_DELAYS_MS = [0, 500, 1500];
 const FILE_PROBE_TIMEOUT_SECONDS = 15;
 /** Exec budget for one archive pack or unpack. */
 const FILE_EXEC_TIMEOUT_SECONDS = 60;
@@ -441,6 +443,10 @@ function waitForPendingUnexpose(
       resolve();
     });
   });
+}
+
+function wait(ms: number) {
+  return new Promise<void>((resolve) => setTimeout(resolve, ms));
 }
 
 /**
@@ -1339,17 +1345,46 @@ function buildArchilSessionHandle(
     return remaining <= 0;
   };
   /**
-   * Closes a port through the one path every call site takes: it clears the
-   * port's abandoned-landing record, remembers the close while it runs so a
-   * later expose waits for it, and swallows its own failure so no caller is
-   * disturbed.
+   * One close of a public port: a transient refusal is retried a few times
+   * with short waits, inside the pending entry a later expose waits on. A
+   * sandbox that is already gone cannot have a public port, which counts
+   * as closed.
+   */
+  const closePortWithRetries = async (port: number): Promise<void> => {
+    for (const delayMs of UNEXPOSE_RETRY_DELAYS_MS) {
+      if (delayMs > 0) await wait(delayMs);
+      try {
+        await sandbox.unexposePort(port);
+        return;
+      } catch (error) {
+        if (
+          isArchilSandboxGone(
+            classifyArchilError(error, { context: "runtime" }),
+          )
+        ) {
+          return;
+        }
+      }
+    }
+    throw new Error(`archil preview port ${port} close failed after retries`);
+  };
+  /**
+   * Closes a port through the one path every call site takes: it clears
+   * the port's abandoned-landing record, remembers the close while it runs
+   * so a later expose waits for it, and swallows its own failure so no
+   * caller is disturbed. A close whose every attempt failed is recorded
+   * again, so the next failing last holder tries once more.
    */
   const unexposeAbandonedPort = (port: number): Promise<void> => {
     abandonedExposures.delete(port);
     const pending = pendingUnexposures.get(port) ?? Promise.resolve();
     const unexpose = pending
-      .then(() => sandbox.unexposePort(port))
-      .catch(() => {})
+      .then(() => closePortWithRetries(port))
+      .catch(() => {
+        // Every attempt failed: the port is still public and nothing is
+        // closing it, so a later failing last holder must try again.
+        abandonedExposures.add(port);
+      })
       .finally(() => {
         if (pendingUnexposures.get(port) === unexpose) {
           pendingUnexposures.delete(port);

@@ -2394,6 +2394,147 @@ describe("Archil preview URLs", () => {
       vi.useRealTimers();
     }
   });
+
+  it("retries a transient preview port close failure and clears the record", async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = makeFakeSandbox();
+      const handle = await connectHandle(fake.sandbox);
+      const controller = new AbortController();
+      // The call's own exposure lands while its caller is already gone, so
+      // the handle is the last holder and closes the port.
+      fake.exposePort.mockImplementation(async () => {
+        controller.abort();
+        return fake.state.hostname;
+      });
+      fake.unexposePort
+        .mockImplementationOnce(() =>
+          Promise.reject(new Error("transient close failure")),
+        )
+        .mockImplementation(async () => {});
+      const outcome = handle.getPreviewUrl!(3000, {
+        signal: controller.signal,
+      }).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(outcome).resolves.toMatchObject({ name: "AbortError" });
+      expect(fake.unexposePort).toHaveBeenCalledTimes(1);
+      // The first attempt failed; the close retries after a short wait.
+      await vi.advanceTimersByTimeAsync(500);
+      expect(
+        fake.unexposePort,
+        "the transient close failure was not retried",
+      ).toHaveBeenCalledTimes(2);
+      // A successful close clears the port's record: a later last holder
+      // that gives up without landing must not close the port a second
+      // time on the strength of the old record.
+      fake.exposePort.mockImplementationOnce(
+        () => new Promise<string>(() => {}),
+      );
+      const laterController = new AbortController();
+      const later = handle.getPreviewUrl!(3000, {
+        signal: laterController.signal,
+      }).catch((error: unknown) => error);
+      laterController.abort();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(later).resolves.toMatchObject({ name: "AbortError" });
+      expect(
+        fake.unexposePort,
+        "a cleared record closed the port again",
+      ).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("records a preview port whose every close attempt failed for the next last holder", async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = makeFakeSandbox();
+      const handle = await connectHandle(fake.sandbox);
+      const controller = new AbortController();
+      fake.exposePort.mockImplementation(async () => {
+        controller.abort();
+        return fake.state.hostname;
+      });
+      let attempts = 0;
+      fake.unexposePort.mockImplementation(() => {
+        attempts += 1;
+        if (attempts < 4) return Promise.reject(new Error("close failed"));
+        return Promise.resolve();
+      });
+      const outcome = handle.getPreviewUrl!(3000, {
+        signal: controller.signal,
+      }).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(outcome).resolves.toMatchObject({ name: "AbortError" });
+      // Every attempt of the first close fails, spread over its waits.
+      await vi.advanceTimersByTimeAsync(500 + 1500);
+      expect(fake.unexposePort).toHaveBeenCalledTimes(3);
+      // The failed close left the port recorded, so a later call that
+      // gives up without landing as the last holder closes it again, and
+      // this time an attempt succeeds.
+      fake.exposePort.mockImplementationOnce(
+        () => new Promise<string>(() => {}),
+      );
+      const laterController = new AbortController();
+      const later = handle.getPreviewUrl!(3000, {
+        signal: laterController.signal,
+      }).catch((error: unknown) => error);
+      laterController.abort();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(later).resolves.toMatchObject({ name: "AbortError" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        fake.unexposePort,
+        "the recorded port was not closed by the next last holder",
+      ).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("treats an already-gone sandbox as a closed preview port", async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = makeFakeSandbox();
+      const handle = await connectHandle(fake.sandbox);
+      const controller = new AbortController();
+      fake.exposePort.mockImplementation(async () => {
+        controller.abort();
+        return fake.state.hostname;
+      });
+      const gone = Object.assign(new Error("sandbox is gone"), {
+        status: 404,
+      });
+      fake.unexposePort.mockImplementationOnce(() => Promise.reject(gone));
+      const outcome = handle.getPreviewUrl!(3000, {
+        signal: controller.signal,
+      }).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(outcome).resolves.toMatchObject({ name: "AbortError" });
+      expect(fake.unexposePort).toHaveBeenCalledTimes(1);
+      // The sandbox is gone, so the port cannot be public: the close is
+      // done at once, with no retries and no record left behind.
+      await vi.advanceTimersByTimeAsync(500 + 1500);
+      expect(fake.unexposePort).toHaveBeenCalledTimes(1);
+      fake.exposePort.mockImplementationOnce(
+        () => new Promise<string>(() => {}),
+      );
+      const laterController = new AbortController();
+      const later = handle.getPreviewUrl!(3000, {
+        signal: laterController.signal,
+      }).catch((error: unknown) => error);
+      laterController.abort();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(later).resolves.toMatchObject({ name: "AbortError" });
+      expect(
+        fake.unexposePort,
+        "a closed port was closed again",
+      ).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("Archil TTL renewal", () => {
