@@ -1869,81 +1869,82 @@ function buildSpritesSessionHandle(
         );
       }
       const serviceName = `kubik-${validPort}`;
-      const registration = previewQueue.then(async (): Promise<PreviewUrl> => {
-        if (
-          !previewServices.has(serviceName) &&
-          previewServices.size - 1 >= SPRITES_MAX_PREVIEW_PORTS
-        ) {
-          throw new ProviderAdapterError(
-            "sprites",
-            "setup",
-            `Fly Sprites exposes at most ${SPRITES_MAX_PREVIEW_PORTS} preview ports and ${previewServices.size - 1} are already registered`,
-            422,
-          );
-        }
-        throwIfPreviewAborted(opts?.signal);
-        // The requests carry no signal, so the caller's abort races each one;
-        // a service that lands after the abort stays until the Sprite is
-        // deleted at session close, and its public auth only follows the
-        // second request, which the race already abandoned.
-        await racePreviewAbort(
-          putService(ctx, name, serviceName, validPort),
-          opts?.signal,
-        );
-        throwIfPreviewAborted(opts?.signal);
-        // Public access is a separate request: the API refuses `url_settings`
-        // combined with any other update.
-        const updated = await racePreviewAbort(
-          readJson<SpritesSpriteRecord>(
+      // The queued turn builds the whole request chain and hands it back;
+      // the queue stays chained to those requests, so a call that aborts
+      // never starts the next one early.
+      const turn = previewQueue.then((): Promise<PreviewUrl> =>
+        (async (): Promise<PreviewUrl> => {
+          if (
+            !previewServices.has(serviceName) &&
+            previewServices.size - 1 >= SPRITES_MAX_PREVIEW_PORTS
+          ) {
+            throw new ProviderAdapterError(
+              "sprites",
+              "setup",
+              `Fly Sprites exposes at most ${SPRITES_MAX_PREVIEW_PORTS} preview ports and ${previewServices.size - 1} are already registered`,
+              422,
+            );
+          }
+          // The requests carry no signal and run to completion; a service
+          // that lands after an abort stays until the Sprite is deleted
+          // at session close, and its public auth follows the second
+          // request all the same.
+          await putService(ctx, name, serviceName, validPort);
+          // Public access is a separate request: the API refuses
+          // `url_settings` combined with any other update.
+          const updated = await readJson<SpritesSpriteRecord>(
             ctx,
             "PUT",
             `/v1/sprites/${encodePathSegment(name)}`,
             {
-              url_settings: { services: { [serviceName]: { auth: "public" } } },
+              url_settings: {
+                services: { [serviceName]: { auth: "public" } },
+              },
             },
             { context: "runtime" },
-          ),
-          opts?.signal,
-        );
-        const service = updated.services
-          ? updated.services[serviceName]
-          : undefined;
-        const publicUrl =
-          service && typeof service.public_url === "string"
-            ? service.public_url
-            : "";
-        if (!service || service.exposure !== "public" || !publicUrl) {
-          throw new ProviderAdapterError(
-            "sprites",
-            "infra",
-            "Fly Sprites did not return a public preview URL for the port",
-            502,
           );
-        }
-        if (service.endpoint && service.endpoint.port !== validPort) {
-          throw new ProviderAdapterError(
-            "sprites",
-            "infra",
-            "Fly Sprites returned a preview URL for a different port",
-            502,
-          );
-        }
-        previewServices.add(serviceName);
-        throwIfPreviewAborted(opts?.signal);
-        return {
-          url: assertHttpsPreviewUrl("sprites", publicUrl),
-          access: "public",
-          port: validPort,
-          expiresAt: null,
-        };
-      });
-      // A failed registration must not hold up the ones queued behind it.
-      previewQueue = registration.then(
+          const service = updated.services
+            ? updated.services[serviceName]
+            : undefined;
+          const publicUrl =
+            service && typeof service.public_url === "string"
+              ? service.public_url
+              : "";
+          if (!service || service.exposure !== "public" || !publicUrl) {
+            throw new ProviderAdapterError(
+              "sprites",
+              "infra",
+              "Fly Sprites did not return a public preview URL for the port",
+              502,
+            );
+          }
+          if (service.endpoint && service.endpoint.port !== validPort) {
+            throw new ProviderAdapterError(
+              "sprites",
+              "infra",
+              "Fly Sprites returned a preview URL for a different port",
+              502,
+            );
+          }
+          previewServices.add(serviceName);
+          return {
+            url: assertHttpsPreviewUrl("sprites", publicUrl),
+            access: "public",
+            port: validPort,
+            expiresAt: null,
+          };
+        })(),
+      );
+      // A failed registration must not hold up the ones queued behind it,
+      // and the chain moves only when the underlying requests settle.
+      previewQueue = turn.then(
         () => undefined,
         () => undefined,
       );
       try {
-        return await registration;
+        // Only the caller's wait races the abort, at every stage of the
+        // queue: a queued call that aborts rejects at once.
+        return await racePreviewAbort(turn, opts?.signal);
       } catch (error) {
         // The service request reports failures inside a 200 stream, so they
         // arrive as unclassified API errors.

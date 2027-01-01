@@ -78,7 +78,7 @@ interface FakeHandlers {
     name: string,
     service: string,
     body: Record<string, unknown>,
-  ) => FakeResult;
+  ) => FakeResult | Promise<FakeResult>;
   usage: (name: string, query: URLSearchParams) => FakeResult;
 }
 
@@ -300,7 +300,11 @@ function makeFakeSpritesApi() {
     const serviceMatch = /^\/services\/([^/]+)$/.exec(rest);
     if (serviceMatch && method === "PUT") {
       return toResponse(
-        handlers.service(name, decodeURIComponent(serviceMatch[1]), bodyJson),
+        await handlers.service(
+          name,
+          decodeURIComponent(serviceMatch[1]),
+          bodyJson,
+        ),
       );
     }
     throw new Error(`unexpected request ${method} ${url.pathname}`);
@@ -2091,6 +2095,83 @@ describe("Fly Sprites preview URLs", () => {
     await expect(
       handle.getPreviewUrl!(3000, { signal: controller.signal }),
     ).rejects.toMatchObject({ name: "AbortError" });
+  });
+});
+
+describe("Fly Sprites preview queue", () => {
+  const serviceReply = () => ({
+    contentType: "application/x-ndjson",
+    text: `${JSON.stringify({ type: "sprite", name: "sprite", status: "running" })}
+`,
+  });
+
+  it("keeps the queue chained to the underlying request when a call aborts", async () => {
+    const api = makeFakeSpritesApi();
+    const handle = await connectedHandle(api);
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let servicePuts = 0;
+    api.handlers.service = () => {
+      servicePuts += 1;
+      if (servicePuts === 1) {
+        return new Promise((resolve) => {
+          void gate.then(() => resolve(serviceReply()));
+        });
+      }
+      return serviceReply();
+    };
+    const controller = new AbortController();
+    const first = handle.getPreviewUrl!(3000, {
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(servicePuts).toBe(1));
+    const second = handle.getPreviewUrl!(8080).catch((error: unknown) => error);
+    controller.abort();
+    await expect(first).resolves.toMatchObject({ name: "AbortError" });
+    // The first call stopped waiting, but its service request still holds
+    // the queue: the second call must not start under it.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(servicePuts, "the queue started the second call early").toBe(1);
+    releaseFirst();
+    await vi.waitFor(() => expect(servicePuts).toBe(2));
+    await expect(second).resolves.toMatchObject({ port: 8080 });
+  });
+
+  it("rejects a queued call promptly when its caller aborts", async () => {
+    const api = makeFakeSpritesApi();
+    const handle = await connectedHandle(api);
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let servicePuts = 0;
+    api.handlers.service = () => {
+      servicePuts += 1;
+      return new Promise((resolve) => {
+        void gate.then(() => resolve(serviceReply()));
+      });
+    };
+    const first = handle.getPreviewUrl!(3000).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(servicePuts).toBe(1));
+    const controller = new AbortController();
+    const second = handle.getPreviewUrl!(8080, {
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    controller.abort();
+    // The queued call must reject now, not when its turn finally arrives.
+    const outcome = await Promise.race([
+      second.then(() => "settled" as const),
+      new Promise<"pending">((resolve) =>
+        setTimeout(() => resolve("pending"), 50),
+      ),
+    ]);
+    expect(outcome, "the queued aborted call is still waiting").toBe("settled");
+    await expect(second).resolves.toMatchObject({ name: "AbortError" });
+    expect(servicePuts).toBe(1);
+    releaseFirst();
+    await expect(first).resolves.toMatchObject({ port: 3000 });
   });
 });
 
