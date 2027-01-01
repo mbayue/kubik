@@ -13,6 +13,7 @@ import {
   formatSecretFindings,
   parsePushedRefs,
   pushRangeArgs,
+  remoteTrackingRefs,
   runPrePushScan,
   scanFilesForSecrets,
   scanTextForSecrets,
@@ -405,9 +406,13 @@ describe("pre-push range scan", () => {
   const pushLine = (localSha: string, remoteSha: string): string =>
     `refs/heads/feat ${localSha} refs/heads/feat ${remoteSha}\n`;
 
-  const rangesFor = (input: string): (readonly string[])[] =>
+  const rangesFor = (
+    cwd: string,
+    input: string,
+    remoteName = "",
+  ): (readonly string[])[] =>
     parsePushedRefs(input).flatMap((ref) => {
-      const args = pushRangeArgs(ref);
+      const args = pushRangeArgs(ref, remoteTrackingRefs(cwd, remoteName));
       return args ? [args] : [];
     });
 
@@ -425,9 +430,9 @@ describe("pre-push range scan", () => {
       addCommit(temp, "leaked.ts", "const clean = 2;\n", "clean up");
       const head = shaOf(temp, "HEAD");
       const input = pushLine(head, base);
-      expect(rangesFor(input)).toEqual([[`${base}..${head}`]]);
+      expect(rangesFor(temp, input)).toEqual([[`${base}..${head}`]]);
       const findings = scanFilesForSecrets(
-        collectPushRangeScanFiles(temp, rangesFor(input)),
+        collectPushRangeScanFiles(temp, rangesFor(temp, input)),
       );
       expect(findings).toEqual([
         expect.objectContaining({ file: "leaked.ts", line: 1 }),
@@ -456,7 +461,7 @@ describe("pre-push range scan", () => {
     }
   });
 
-  it("scans only commits no remote-tracking ref already carries for a new branch", () => {
+  it("scopes a new branch to the destination remote's tracking refs", () => {
     const temp = makeRepo();
     try {
       addCommit(
@@ -478,15 +483,57 @@ describe("pre-push range scan", () => {
       );
       const head = shaOf(temp, "HEAD");
       const input = pushLine(head, ZERO_SHA);
-      expect(rangesFor(input)).toEqual([[head, "--not", "--remotes"]]);
+      expect(rangesFor(temp, input, "origin")).toEqual([
+        [head, "^refs/remotes/origin/main"],
+      ]);
       const findings = scanFilesForSecrets(
-        collectPushRangeScanFiles(temp, rangesFor(input)),
+        collectPushRangeScanFiles(temp, rangesFor(temp, input, "origin")),
       );
       expect(findings).toEqual([
         expect.objectContaining({ file: "new-branch.ts", line: 1 }),
       ]);
       silence();
-      expect(runPrePushScan(temp, input)).toBe(1);
+      expect(runPrePushScan(temp, input, "origin")).toBe(1);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("scans a new branch whose commits another remote already tracks", () => {
+    const temp = makeRepo();
+    try {
+      addCommit(temp, "base.ts", "const base = 1;\n", "base");
+      git(temp, ["update-ref", "refs/remotes/other/main", shaOf(temp, "HEAD")]);
+      addCommit(temp, "leaked.ts", `const key = "${daytonaKey()}";\n`, "leak");
+      const head = shaOf(temp, "HEAD");
+      // The origin remote tracks the leaked commit, but the push targets the
+      // other remote, which has never seen it.
+      git(temp, ["update-ref", "refs/remotes/origin/main", head]);
+      const input = pushLine(head, ZERO_SHA);
+      silence();
+      expect(runPrePushScan(temp, input, "origin")).toBe(0);
+      expect(runPrePushScan(temp, input, "other")).toBe(1);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("treats the remote name as data, including glob characters", () => {
+    const temp = makeRepo();
+    try {
+      addCommit(temp, "base.ts", "const base = 1;\n", "base");
+      addCommit(temp, "leaked.ts", `const key = "${daytonaKey()}";\n`, "leak");
+      const head = shaOf(temp, "HEAD");
+      git(temp, ["update-ref", "refs/remotes/origin/main", head]);
+      const input = pushLine(head, ZERO_SHA);
+      // A destination with no tracking refs of its own scans everything, and
+      // a glob-shaped name must not swallow origin's refs.
+      expect(rangesFor(temp, input, "or*")).toEqual([[head]]);
+      silence();
+      expect(runPrePushScan(temp, input, "or*")).toBe(1);
+      expect(runPrePushScan(temp, input, "origin")).toBe(0);
     } finally {
       fs.rmSync(temp, { recursive: true, force: true });
       vi.restoreAllMocks();
@@ -528,7 +575,7 @@ describe("pre-push range scan", () => {
       const missing = "1".repeat(40);
       expect(runPrePushScan(temp, pushLine(head, missing))).toBe(1);
       const malformed = `refs/heads/feat not-a-sha refs/heads/feat ${"2".repeat(40)}\n`;
-      expect(() => rangesFor(malformed)).toThrow(
+      expect(() => rangesFor(temp, malformed)).toThrow(
         /Unrecognized pre-push ref line/,
       );
       expect(runPrePushScan(temp, malformed)).toBe(1);
@@ -552,7 +599,7 @@ describe("pre-push range scan", () => {
         `refs/heads/main ${a} refs/heads/main ${base}\n` +
         `refs/heads/other ${b} refs/heads/other ${base}\n`;
       const findings = scanFilesForSecrets(
-        collectPushRangeScanFiles(temp, rangesFor(input)),
+        collectPushRangeScanFiles(temp, rangesFor(temp, input)),
       );
       expect(findings.map((finding) => finding.file).sort()).toEqual([
         "a.ts",
@@ -579,7 +626,7 @@ describe("pre-push range scan", () => {
       const input = pushLine(head, base);
       let message = "";
       try {
-        collectPushRangeScanFiles(temp, rangesFor(input));
+        collectPushRangeScanFiles(temp, rangesFor(temp, input));
       } catch (error) {
         message = String(error);
       }

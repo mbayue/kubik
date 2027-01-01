@@ -8,9 +8,11 @@
  * worktree copy and, for staged files, the index blob. Each copy keeps its own
  * line numbers, and identical findings are reported once.
  *
- * `--pre-push` scans what a push would upload instead of the worktree: every
- * blob the pushed commits add or modify, so a secret added in one commit and
- * removed in the next is still caught. The `.githooks/pre-push` hook runs it.
+ * `--pre-push <remote>` scans what a push would upload instead of the
+ * worktree: every blob the pushed commits add or modify, so a secret added in
+ * one commit and removed in the next is still caught. The destination
+ * remote's name scopes what a new branch may skip to that remote's tracking
+ * refs. The `.githooks/pre-push` hook runs it.
  *
  * Local secret env files (.env, .env.local, .env.convex, *.local) are never read.
  * If one is in the git index the scan fails, naming the path, without reading it.
@@ -621,15 +623,40 @@ export function parsePushedRefs(input: string): PushedRef[] {
 }
 
 /**
+ * The destination remote's tracking refs, used to exclude commits that
+ * remote already has when a new branch names no remote tip. The remote name
+ * is data: refs are enumerated once and matched by literal prefix, so glob
+ * characters in a name never glob other remotes, and a name with no tracking
+ * refs of its own (a bare URL target, an unfetched remote) excludes nothing,
+ * so everything reachable is scanned.
+ */
+export function remoteTrackingRefs(cwd: string, remoteName: string): string[] {
+  if (!remoteName) return [];
+  const output = execFileSync(
+    "git",
+    ["for-each-ref", "--format=%(refname)", "refs/remotes/"],
+    { cwd, encoding: "utf8", maxBuffer: GIT_MAX_BUFFER },
+  );
+  const prefix = `refs/remotes/${remoteName}/`;
+  return output
+    .split("\n")
+    .filter(Boolean)
+    .filter((ref) => ref.startsWith(prefix));
+}
+
+/**
  * The rev-list selection whose commits one ref update pushes. A deleted
  * remote ref pushes no content (null); a new remote branch has no remote tip
- * to exclude, so it selects commits not on any remote-tracking ref; an
- * update selects `remote..local`.
+ * to exclude, so it selects the local tip minus the destination remote's
+ * tracking refs; an update selects `remote..local`.
  */
-export function pushRangeArgs(ref: PushedRef): readonly string[] | null {
+export function pushRangeArgs(
+  ref: PushedRef,
+  remoteRefs: readonly string[] = [],
+): readonly string[] | null {
   if (NULL_SHA.test(ref.localSha)) return null;
   if (NULL_SHA.test(ref.remoteSha)) {
-    return [ref.localSha, "--not", "--remotes"];
+    return [ref.localSha, ...remoteRefs.map((refName) => `^${refName}`)];
   }
   return [`${ref.remoteSha}..${ref.localSha}`];
 }
@@ -753,10 +780,15 @@ export function collectPushRangeScanFiles(
   return sources;
 }
 
-export function runPrePushScan(cwd = process.cwd(), input: string): number {
+export function runPrePushScan(
+  cwd = process.cwd(),
+  input: string,
+  remoteName = "",
+): number {
   try {
+    const remoteRefs = remoteTrackingRefs(cwd, remoteName);
     const ranges = parsePushedRefs(input).flatMap((ref) => {
-      const args = pushRangeArgs(ref);
+      const args = pushRangeArgs(ref, remoteRefs);
       return args ? [args] : [];
     });
     if (ranges.length === 0) {
@@ -796,16 +828,25 @@ const isDirectEntry =
 
 if (isDirectEntry) {
   if (process.argv[2] === "--pre-push") {
-    process.exitCode = runPrePushScan(
-      process.cwd(),
-      fs.readFileSync(0, "utf8"),
-    );
+    if (process.argv.length > 4) {
+      console.error(
+        `Unexpected argument(s): ${process.argv.slice(4).join(" ")}. ` +
+          `Usage: bun scripts/scan-secrets.ts --pre-push <remote>`,
+      );
+      process.exitCode = 1;
+    } else {
+      process.exitCode = runPrePushScan(
+        process.cwd(),
+        fs.readFileSync(0, "utf8"),
+        process.argv[3] ?? "",
+      );
+    }
   } else if (process.argv.length === 2) {
     process.exitCode = runSecretScan();
   } else {
     console.error(
       `Unknown argument(s): ${process.argv.slice(2).join(" ")}. ` +
-        `Usage: bun scripts/scan-secrets.ts [--pre-push]`,
+        `Usage: bun scripts/scan-secrets.ts [--pre-push <remote>]`,
     );
     process.exitCode = 1;
   }
