@@ -48,3 +48,6 @@ jobs:
       - name: Build Cloudflare MCP Worker
         working-directory: workers/mcp
         run: npm ci && npm run build
+      - name: Run MCP Worker runtime redirect check
+        working-directory: workers/mcp
+        run: npm run verify:runtime
