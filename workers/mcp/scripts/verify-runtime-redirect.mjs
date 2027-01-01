@@ -138,8 +138,21 @@ function closeServer(server) {
 let miniflare;
 const closeServerSteps = [];
 
-/** Runs every cleanup step independently and never throws. */
-async function cleanup() {
+/**
+ * Runs every cleanup step independently and never throws. Memoized so the
+ * deadline path and the normal exit share one cleanup (one disposal and one
+ * server teardown) instead of racing each other; the deadline path waits on
+ * the same promise and the forced exit bounds it.
+ */
+let cleanupPromise;
+function runCleanup() {
+  if (cleanupPromise === undefined) {
+    cleanupPromise = performCleanup();
+  }
+  return cleanupPromise;
+}
+
+async function performCleanup() {
   const failures = [];
   if (miniflare !== undefined) {
     const instance = miniflare;
@@ -161,7 +174,10 @@ async function cleanup() {
 }
 
 // A stall in workerd startup, dispatch, a response body read, or cleanup must
-// fail the check instead of hanging CI: dispose what exists, then exit.
+// fail the check instead of hanging CI: wait on any cleanup already in
+// flight, then dispose what exists and exit. Miniflare registers its own
+// process exit hook that synchronously kills workerd, so the forced exit
+// cannot leave the runtime process behind.
 const deadlineTimer = setTimeout(() => {
   console.error(
     `MCP Worker runtime redirect check stalled for over ` +
@@ -169,7 +185,7 @@ const deadlineTimer = setTimeout(() => {
       "response read, or cleanup. Disposing the runtime and failing.",
   );
   const forceExitTimer = setTimeout(() => process.exit(1), 5_000);
-  cleanup()
+  runCleanup()
     .catch(() => {})
     .finally(() => {
       clearTimeout(forceExitTimer);
@@ -180,7 +196,7 @@ const deadlineTimer = setTimeout(() => {
 let failure;
 try {
   // Second local origin that must never receive a request when the stub
-  // redirects: any hit here would mean the Authorization header leaked.
+  // redirects: any hit here would mean the Worker followed the redirect.
   const redirectSinkRequests = [];
   const redirectSink = http.createServer((req, res) => {
     redirectSinkRequests.push(req.url);
@@ -381,8 +397,8 @@ try {
   assert.equal(
     redirectSinkRequests.length,
     0,
-    "the redirect sink received a request: the Worker followed the 302 and " +
-      "leaked the Authorization header across origins",
+    "the redirect sink received a request: the Worker followed the 302 to " +
+      "another origin",
   );
   console.log(
     "302 redirect rejected: tool call failed and the redirect target received " +
@@ -393,7 +409,7 @@ try {
   failure = error;
 }
 
-const cleanupFailures = await cleanup();
+const cleanupFailures = await runCleanup();
 clearTimeout(deadlineTimer);
 if (failure !== undefined) {
   throw failure;
