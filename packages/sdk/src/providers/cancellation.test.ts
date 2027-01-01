@@ -1808,6 +1808,7 @@ const archilCases: CancellationCase[] = [
           maxTtlSeconds: 14400,
           attemptNumber: 1,
           signal,
+          trackPendingCleanup: () => {},
         },
         { archilApiKey: "archil-test-key", archilRegion: "aws-us-east-1" },
       );
@@ -4048,6 +4049,187 @@ describe("Sprites late-create cleanup tracking", () => {
     });
     // Only the immediate just-in-case delete ran; nothing was created.
     expect(world.removals()).toBe(1);
+    await tracked[0].meta?.followUp;
+  });
+});
+
+describe("Archil late-create cleanup tracking", () => {
+  function archilLateCreateWorld() {
+    const create = gatedCall<ArchilSandboxLike>();
+    const remove = gatedCall<void>();
+    let removals = 0;
+    let requestedName = "kubik-archil-late";
+    const sandbox = (): ArchilSandboxLike => ({
+      id: "sbx-archil-late",
+      name: requestedName,
+      status: "running",
+      files: {
+        uploadFile: async () => {},
+        downloadFile: async () => {},
+      },
+      run: async () => {
+        throw new Error("no run in the cleanup world");
+      },
+      setTimeout: async () => sandbox(),
+      exposePort: async () => "3000-sandboxroute.archil.app",
+      unexposePort: async () => {},
+      delete: () => {
+        removals += 1;
+        return remove.call();
+      },
+    });
+    const client: ArchilClientLike = {
+      sandboxes: {
+        create: (request) => {
+          requestedName = request.name;
+          return create.call();
+        },
+        list: async () => [],
+        get: async () => sandbox(),
+      },
+    };
+    const world: LateCreateWorld = {
+      adapter: createArchilAdapter(
+        async () => client,
+        {},
+        async () => json({}),
+      ),
+      creds: {
+        archilApiKey: "archil-test-key",
+        archilRegion: "aws-us-east-1",
+      },
+      create,
+      remove,
+      resource: sandbox,
+      removals: () => removals,
+      closes: () => 0,
+    };
+    return { world };
+  }
+
+  it("archil keeps the raced cleanup pending through the late delete (run)", async () => {
+    await expectCoveredLateCreate(
+      archilLateCreateWorld().world,
+      "archil",
+      "Archil",
+      "run",
+    );
+  });
+
+  it("archil keeps the raced cleanup pending through the late delete (session)", async () => {
+    await expectCoveredLateCreate(
+      archilLateCreateWorld().world,
+      "archil",
+      "Archil",
+      "session",
+    );
+  });
+
+  it("archil registers the cleanup with a tracker", async () => {
+    const { world } = archilLateCreateWorld();
+    const tracked: TrackedCleanup[] = [];
+    const controller = new AbortController();
+    const pending = startRacedCreate(
+      "archil",
+      "Archil",
+      world.adapter,
+      "run",
+      {
+        ...RUN_SPEC,
+        trackPendingCleanup: (report, meta) => {
+          tracked.push({ report, meta });
+        },
+      },
+      world.creds,
+      controller.signal,
+      () => {},
+    );
+    await world.create.inFlight;
+    controller.abort();
+    await rejectionOf(pending, "archil tracked");
+    expect(tracked).toHaveLength(1);
+    world.create.land(world.resource());
+    world.remove.land(undefined);
+    const report = await tracked[0].report;
+    expect(report).toMatchObject({
+      status: "settled",
+      found: 1,
+      deleted: 1,
+    });
+    expect(await tracked[0].meta?.followUp).toBe("settled");
+    expect(world.removals()).toBe(1);
+  });
+
+  it("archil reports a failed late delete as incomplete with a tracker", async () => {
+    const { world } = archilLateCreateWorld();
+    const tracked: TrackedCleanup[] = [];
+    const controller = new AbortController();
+    const pending = startRacedCreate(
+      "archil",
+      "Archil",
+      world.adapter,
+      "run",
+      {
+        ...RUN_SPEC,
+        trackPendingCleanup: (report, meta) => {
+          tracked.push({ report, meta });
+        },
+      },
+      world.creds,
+      controller.signal,
+      () => {},
+    );
+    await world.create.inFlight;
+    controller.abort();
+    await rejectionOf(pending, "archil failed delete");
+    expect(tracked).toHaveLength(1);
+    world.create.land(world.resource());
+    world.remove.fail(new Error("vendor delete failed"));
+    const report = await tracked[0].report;
+    expect(report).toMatchObject({
+      status: "incomplete",
+      reason: "failed",
+      found: 1,
+      deleted: 0,
+    });
+    expect(report.failures[0]).toMatchObject({
+      phase: "delete",
+      target: "sbx-archil-late",
+    });
+    expect(await tracked[0].meta?.followUp).toBe("unconfirmed");
+  });
+
+  it("archil settles a late create failure through its lookup", async () => {
+    const { world } = archilLateCreateWorld();
+    const tracked: TrackedCleanup[] = [];
+    const controller = new AbortController();
+    const pending = startRacedCreate(
+      "archil",
+      "Archil",
+      world.adapter,
+      "run",
+      {
+        ...RUN_SPEC,
+        trackPendingCleanup: (report, meta) => {
+          tracked.push({ report, meta });
+        },
+      },
+      world.creds,
+      controller.signal,
+      () => {},
+    );
+    await world.create.inFlight;
+    controller.abort();
+    await rejectionOf(pending, "archil late failure");
+    expect(tracked).toHaveLength(1);
+    world.create.fail(new Error("vendor create failed"));
+    const report = await tracked[0].report;
+    expect(report).toMatchObject({
+      status: "settled",
+      found: 0,
+      deleted: 0,
+    });
+    expect(world.removals()).toBe(0);
     await tracked[0].meta?.followUp;
   });
 });

@@ -672,6 +672,7 @@ describe("Archil create failures never leak a sandbox", () => {
       ...SESSION_SPEC,
       image: "node:22-bookworm-slim",
       createTimeoutMs: 1000,
+      trackPendingCleanup: () => {},
     });
     const rejection = expect(pending).rejects.toMatchObject({
       providerId: "archil",
@@ -724,6 +725,7 @@ describe("Archil create failures never leak a sandbox", () => {
       attemptNumber: 2,
       timeoutSeconds: 10,
       signal: inFlight.signal,
+      trackPendingCleanup: () => {},
     });
     await vi.waitFor(() => expect(hanging.create).toHaveBeenCalledTimes(1));
     inFlight.abort();
@@ -753,6 +755,7 @@ describe("Archil create failures never leak a sandbox", () => {
           ...SESSION_SPEC,
           createTimeoutMs: 1000,
           signal: controller.signal,
+          trackPendingCleanup: () => {},
         }),
       ).rejects.toMatchObject({ status: cause === "abort" ? 499 : 504 });
       await vi.advanceTimersByTimeAsync(0);
@@ -785,6 +788,7 @@ describe("Archil create failures never leak a sandbox", () => {
       adapter.createSessionSandbox!({
         ...SESSION_SPEC,
         createTimeoutMs: 1000,
+        trackPendingCleanup: () => {},
       }),
     ).rejects.toMatchObject({ status: 504 });
     await vi.advanceTimersByTimeAsync(1000);

@@ -670,11 +670,10 @@ async function createArchilSandbox(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
   let cancelled = false;
-  let cleanupStarted = false;
   let onAbort: (() => void) | undefined;
-  const startBackgroundCleanup = () => {
-    if (cleanupStarted) return;
-    cleanupStarted = true;
+  let backgroundCleanup: Promise<ReconcileReport> | undefined;
+  const startBackgroundCleanup = (): Promise<ReconcileReport> => {
+    if (backgroundCleanup) return backgroundCleanup;
     // Register synchronously so a closeAll() abort never misses this cleanup.
     let lateSandbox: ArchilSandboxLike | undefined;
     let lateDeletePromise: Promise<void> | undefined;
@@ -728,6 +727,8 @@ async function createArchilSandbox(
       followUp,
     });
     void followUp.catch(() => {});
+    backgroundCleanup = cleanup;
+    return cleanup;
   };
   const detachCreateListeners = () => {
     clearTimeout(timer);
@@ -741,13 +742,13 @@ async function createArchilSandbox(
         if (opts.signal) {
           if (opts.signal.aborted) {
             cancelled = true;
-            startBackgroundCleanup();
+            void startBackgroundCleanup();
             reject(cancelledBootError());
             return;
           }
           onAbort = () => {
             cancelled = true;
-            startBackgroundCleanup();
+            void startBackgroundCleanup();
             reject(cancelledBootError());
           };
           opts.signal.addEventListener("abort", onAbort, { once: true });
@@ -773,8 +774,11 @@ async function createArchilSandbox(
   } catch (error) {
     detachCreateListeners();
     if (timedOut || cancelled) {
-      // The caller is told at once; the cleanup is not awaited.
-      startBackgroundCleanup();
+      // A caller that tracks pending cleanups is told at once; everyone
+      // else's create promise stays pending through the bounded cleanup,
+      // within the shared budget, so the raced cleanup covers it.
+      const cleanup = startBackgroundCleanup();
+      if (!opts.trackPendingCleanup) await cleanup;
     } else if (!isArchilNameConflict(error)) {
       const cleanup = reconcileArchilFailedCreate(client, name);
       observeCleanupReport(
@@ -791,7 +795,8 @@ async function createArchilSandbox(
   }
 
   if (opts.signal?.aborted) {
-    startBackgroundCleanup();
+    const cleanup = startBackgroundCleanup();
+    if (!opts.trackPendingCleanup) await cleanup;
     throw cancelledBootError();
   }
   return sandbox;
