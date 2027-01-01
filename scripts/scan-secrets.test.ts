@@ -723,8 +723,19 @@ describe("pre-push range scan", () => {
       addCommit(temp, "side.ts", "const side = 3;\n", "side");
       git(temp, ["checkout", "-q", "one"]);
       // The merge resolves cleanly and also adds a file no parent has, which
-      // only the merge commit's own diff can reveal.
-      git(temp, ["merge", "--no-commit", "--no-ff", "side"]);
+      // only the merge commit's own diff can reveal. The scoped identity
+      // matters: git merge wants a committer even with --no-commit, and CI
+      // has no global identity to inherit.
+      git(temp, [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "merge",
+        "--no-commit",
+        "--no-ff",
+        "side",
+      ]);
       fs.writeFileSync(
         path.join(temp, "merged-only.ts"),
         `const key = "${daytonaKey()}";\n`,
