@@ -352,6 +352,57 @@ describe("boat.dev adapter", () => {
     expect(mock.requests.filter((req) => req.method === "DELETE")).toEqual([]);
   });
 
+  it("reports a late reply the server answered with HTTP 499 as incomplete", async () => {
+    // nginx's own 499 (client closed request) can reach a client as an HTTP
+    // status, and nothing promises boat.dev never sends one; on the main
+    // create path it says as little about whether the create landed as a
+    // caller abort does, so a late 499 must not read as a clear refusal
+    // either.
+    const controller = new AbortController();
+    let settleCreate!: (value: Response | PromiseLike<Response>) => void;
+    let requestStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      requestStarted = resolve;
+    });
+    let posts = 0;
+    const mock = makeFetchMock((req) => {
+      if (req.method === "POST") {
+        posts += 1;
+        if (posts === 1) {
+          requestStarted();
+          return new Promise<Response>((resolve) => {
+            settleCreate = resolve;
+          });
+        }
+        return jsonRes({ code: "create_refused", message: "no" }, 422);
+      }
+      if (req.method === "GET") {
+        return jsonRes({ sandboxes: [] }, 200);
+      }
+      return jsonRes({ ok: true }, 202);
+    });
+    const tracked: Array<{ report: Promise<ReconcileReport> }> = [];
+    const pending = createBoatAdapter(mock.fetchMock, env).create({
+      ...runSpec,
+      signal: controller.signal,
+      trackPendingCleanup: (report) => {
+        tracked.push({ report });
+      },
+    });
+    const cancelled = expect(pending).rejects.toMatchObject({ status: 499 });
+    await started;
+    controller.abort();
+    setTimeout(
+      () => settleCreate(jsonRes({ code: "client_closed" }, 499)),
+      2_500,
+    );
+    await cancelled;
+    expect(tracked, "the late delete was never registered").toHaveLength(1);
+    const report = await tracked[0].report;
+    expect(report).toMatchObject({ status: "incomplete", found: 0 });
+    expect(mock.requests.filter((req) => req.method === "DELETE")).toEqual([]);
+  });
+
   it("reports a late reply with no usable sandbox ID as incomplete", async () => {
     const controller = new AbortController();
     let settleCreate!: (value: Response | PromiseLike<Response>) => void;

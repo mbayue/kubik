@@ -93,11 +93,17 @@ const refusalCodes = new Set(["no_ready_machine", "service_unavailable"]);
 
 /**
  * A 4xx answer from the late POST proves the create was refused, so nothing
- * was made; anything else (a timeout, a 5xx, a network drop, or a reply whose
- * ID cannot be used) leaves the outcome unknown and reports incomplete.
+ * was made, except a 499: nginx's own 499 (client closed request) can reach
+ * a client as an HTTP status and says as little about whether the create
+ * landed as a caller abort does, so the main create path recovers it the
+ * same way. Anything else (a timeout, a 5xx, a network drop, or a reply
+ * whose ID cannot be used) leaves the outcome unknown and reports
+ * incomplete.
  */
 const isClearLateCreateRefusal = (error: unknown): boolean =>
-  error instanceof BoatRequestError && (error.status ?? 500) < 500;
+  error instanceof BoatRequestError &&
+  error.status !== 499 &&
+  (error.status ?? 500) < 500;
 
 type Json = Record<string, unknown>;
 type BoatFetch = typeof globalThis.fetch;
