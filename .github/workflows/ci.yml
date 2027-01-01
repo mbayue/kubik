@@ -45,9 +45,7 @@ jobs:
       - name: Build Cloudflare API proxy Worker
         working-directory: workers/api-proxy
         run: npm ci && npm run build
-      - name: Build Cloudflare MCP Worker
+      - name: Build and check Cloudflare MCP Worker
         working-directory: workers/mcp
-        run: npm ci && npm run build
-      - name: Run MCP Worker runtime redirect check
-        working-directory: workers/mcp
-        run: npm run verify:runtime
+        run: npm ci && npm run verify:runtime
+        timeout-minutes: 10
