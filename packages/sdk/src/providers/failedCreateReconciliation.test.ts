@@ -1226,6 +1226,46 @@ describe("observeLateCreateCleanup", () => {
     });
   });
 
+  it("still logs a post-budget delete on stderr when the tracker throws", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const apiKey = "dtn_test_tracker_throws_424242"; // secret-scan:allow
+      const create = deferred<{ id: string }>();
+      const budgetReport = observeLateCreateCleanup({
+        pendingCreate: create.promise,
+        remove: () => Promise.reject(new Error(`delete failed for ${apiKey}`)),
+        describe: (sandbox) => sandbox.id,
+        provider: "daytona",
+        target: "sbx-late-1",
+        secrets: [apiKey],
+        track: () => {
+          throw new Error("tracker exploded");
+        },
+      });
+      // The budget settles first while the create is still pending; the
+      // throwing tracker falls back to stderr for the bounded report.
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(budgetReport).resolves.toMatchObject({
+        status: "incomplete",
+        reason: "budget",
+      });
+      expect(warn).toHaveBeenCalledTimes(1);
+      // The create lands late and its delete fails after the budget: the
+      // final report reaches stderr too, redacted, naming the target.
+      create.resolve({ id: "sbx-late-1" });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(2));
+      const finalLine = String(warn.mock.calls[1]?.[0]);
+      expect(finalLine).toContain("sbx-late-1");
+      expect(finalLine).toContain("delete failed");
+      expect(finalLine, "the stderr report leaked the secret").not.toContain(
+        apiKey,
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("exposes the final report through the registration metadata", async () => {
     const world = lateCreateWorld(() =>
       Promise.reject(new Error("vendor delete failed")),

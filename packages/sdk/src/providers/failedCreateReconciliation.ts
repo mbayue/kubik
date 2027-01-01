@@ -351,7 +351,7 @@ export function observeCleanupReport(
   track: TrackPendingCleanup | undefined,
   extraSecrets?: readonly string[],
   meta?: PendingCleanupMetadata,
-): void {
+): boolean {
   // Attach a rejection observer synchronously so an early followUp or final
   // report failure can never become an unhandled rejection when `track` is
   // absent or throws.
@@ -389,12 +389,13 @@ export function observeCleanupReport(
   if (track) {
     try {
       track(redacted, redactedMeta);
-      return;
+      return true;
     } catch {
       // A reporting hook must not replace the create error or interrupt cleanup.
     }
   }
   void redacted.then(logCleanupReport).catch(() => {});
+  return false;
 }
 
 export interface LateCreateCleanupOptions<R> {
@@ -604,20 +605,26 @@ export function observeLateCreateCleanup<R>(
     clearTimeout(timer);
   });
 
-  observeCleanupReport(budgetReport, options.track, options.secrets, {
-    provider: options.provider,
-    ...(options.target !== undefined ? { target: options.target } : {}),
-    followUp,
-    finalReport: lateWork,
-  });
+  const registered = observeCleanupReport(
+    budgetReport,
+    options.track,
+    options.secrets,
+    {
+      provider: options.provider,
+      ...(options.target !== undefined ? { target: options.target } : {}),
+      followUp,
+      finalReport: lateWork,
+    },
+  );
 
   // When the budget settles first, the late work keeps running; its final
   // report rides on the same registration, so a tracker sees one cleanup
   // while still learning about a delete that failed after the budget. A
-  // caller without a tracker has no registration to read it from, so its
-  // final report still reaches stderr.
+  // caller whose registration never landed (no tracker, or one that threw)
+  // has no registration to read it from, so its final report still reaches
+  // stderr.
   void lateWork.then((finalReport) => {
-    if (!budgetWon || options.track) return;
+    if (!budgetWon || registered) return;
     logCleanupReport(redactReconcileReport(finalReport, options.secrets));
   });
 
