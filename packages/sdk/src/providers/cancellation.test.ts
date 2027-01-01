@@ -2987,6 +2987,8 @@ describe("Provider cancellation contract", () => {
 interface Gate<T> {
   call(): Promise<T>;
   inFlight: Promise<void>;
+  /** How many times the gated call was invoked, read directly. */
+  calls(): number;
   land(value: T): void;
   fail(error: unknown): void;
 }
@@ -3002,12 +3004,15 @@ function gatedCall<T>(): Gate<T> {
   const inFlight = new Promise<void>((resolve) => {
     mark = resolve;
   });
+  let invoked = 0;
   return {
     call: () => {
+      invoked += 1;
       mark();
       return promise;
     },
     inFlight,
+    calls: () => invoked,
     land: (value) => {
       land(value);
     },
@@ -4337,16 +4342,6 @@ describe("Archil late-create cleanup tracking", () => {
 });
 
 describe("Already-aborted create signals", () => {
-  /** Resolves true once the gated call was invoked; settled within a tick. */
-  async function createWasSent(gate: Gate<unknown>): Promise<boolean> {
-    let sent = false;
-    void gate.inFlight.then(() => {
-      sent = true;
-    });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    return sent;
-  }
-
   it.each([
     ["luxor", () => luxorLateCreateWorld().world],
     ["boxd", () => boxdLateCreateWorld().world],
@@ -4359,11 +4354,15 @@ describe("Already-aborted create signals", () => {
       const outcome = world.adapter
         .create({ ...RUN_SPEC, signal: controller.signal }, world.creds)
         .catch((error: unknown) => error);
-      expect(
-        await createWasSent(world.create),
-        `${providerId}: the create request was sent`,
-      ).toBe(false);
       const error = (await outcome) as ProviderAdapterError;
+      // The outcome settled first, so nothing that would still reach the
+      // create can hide behind the wait: flush the queued work, then read
+      // the gate's own invocation count.
+      await drain();
+      expect(
+        world.create.calls(),
+        `${providerId}: the create request was sent`,
+      ).toBe(0);
       expect(error.status).toBe(499);
       expect(world.closes()).toBe(1);
       expect(world.removals()).toBe(0);
@@ -4383,11 +4382,12 @@ describe("Already-aborted create signals", () => {
         { ...SESSION_SPEC, signal: controller.signal },
         world.creds,
       ).catch((error: unknown) => error);
-      expect(
-        await createWasSent(world.create),
-        `${label}: the create request was sent`,
-      ).toBe(false);
       const error = (await outcome) as ProviderAdapterError;
+      await drain();
+      expect(
+        world.create.calls(),
+        `${label}: the create request was sent`,
+      ).toBe(0);
       expect(error.status).toBe(499);
       expect(world.closes()).toBe(1);
       expect(world.removals()).toBe(0);
@@ -4406,11 +4406,12 @@ describe("Already-aborted create signals", () => {
       const outcome = world.adapter
         .create({ ...RUN_SPEC, signal: controller.signal }, world.creds)
         .catch((error: unknown) => error);
-      expect(
-        await createWasSent(world.create),
-        `${providerId}: the create request was sent`,
-      ).toBe(false);
       const error = (await outcome) as ProviderAdapterError;
+      await drain();
+      expect(
+        world.create.calls(),
+        `${providerId}: the create request was sent`,
+      ).toBe(0);
       expect(error.status).toBe(499);
       expect(world.removals()).toBe(0);
       if (providerId === "modal") {
