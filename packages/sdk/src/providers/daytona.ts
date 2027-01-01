@@ -1145,7 +1145,7 @@ async function execViaCommandFallback(
       // a short limit here would swallow them as empty stderr.
       const raw = await sbx.fs.downloadFile(errFile, opts.signal);
       stderr = decodeDownloadedBytes(raw);
-    } catch (error) {
+    } catch {
       // An abort during the read is the command abort, never a missing
       // temp file.
       if (opts.signal?.aborted) throw daytonaCommandAborted();
