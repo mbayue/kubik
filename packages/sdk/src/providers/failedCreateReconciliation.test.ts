@@ -820,7 +820,7 @@ describe("createPendingCleanupTracker", () => {
     };
     process.on("unhandledRejection", onUnhandled);
     try {
-      const apiKey = "dtn_test_final_secret_654321"; // secret-scan:allow
+      const apiKey = "opaque-probe-value-6f4wm9zt-final";
       let captured: PendingCleanupMetadata | undefined;
       observeCleanupReport(
         Promise.resolve(settledReport),
@@ -1229,7 +1229,7 @@ describe("observeLateCreateCleanup", () => {
   it("still logs a post-budget delete on stderr when the tracker throws", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
-      const apiKey = "dtn_test_tracker_throws_424242"; // secret-scan:allow
+      const apiKey = "opaque-probe-value-6f4wm9zt-throws";
       const create = deferred<{ id: string }>();
       const budgetReport = observeLateCreateCleanup({
         pendingCreate: create.promise,
