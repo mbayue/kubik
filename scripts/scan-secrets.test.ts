@@ -430,7 +430,7 @@ describe("pre-push range scan", () => {
       addCommit(temp, "leaked.ts", "const clean = 2;\n", "clean up");
       const head = shaOf(temp, "HEAD");
       const input = pushLine(head, base);
-      expect(rangesFor(temp, input)).toEqual([[`${base}..${head}`]]);
+      expect(rangesFor(temp, input)).toEqual([[head, `^${base}`]]);
       const findings = scanFilesForSecrets(
         collectPushRangeScanFiles(temp, rangesFor(temp, input)),
       );
@@ -534,6 +534,57 @@ describe("pre-push range scan", () => {
       silence();
       expect(runPrePushScan(temp, input, "or*")).toBe(1);
       expect(runPrePushScan(temp, input, "origin")).toBe(0);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("lets an update push skip commits the remote already has on another branch", () => {
+    const temp = makeRepo();
+    try {
+      addCommit(temp, "base.ts", "const base = 1;\n", "base");
+      const base = shaOf(temp, "HEAD");
+      git(temp, ["checkout", "-q", "-b", "feat", base]);
+      addCommit(temp, "feat.ts", "const feat = 2;\n", "feat");
+      const featTip = shaOf(temp, "HEAD");
+      git(temp, ["update-ref", "refs/remotes/origin/feat", featTip]);
+      // main moves ahead with a finding that origin has already published.
+      git(temp, ["checkout", "-q", base]);
+      addCommit(
+        temp,
+        "published.ts",
+        `const key = "${daytonaKey()}";\n`,
+        "published leak",
+      );
+      const published = shaOf(temp, "HEAD");
+      git(temp, ["update-ref", "refs/remotes/origin/main", published]);
+      // The branch merges published main and adds one clean commit.
+      git(temp, ["checkout", "-q", "feat"]);
+      git(temp, [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "merge",
+        "-q",
+        "--no-edit",
+        published,
+      ]);
+      addCommit(temp, "clean.ts", "const clean = 3;\n", "clean");
+      const head = shaOf(temp, "HEAD");
+      const input = pushLine(head, featTip);
+      silence();
+      // The already published finding is not rescanned for this branch.
+      expect(runPrePushScan(temp, input, "origin")).toBe(0);
+      expect(rangesFor(temp, input, "origin")).toEqual([
+        [
+          head,
+          `^${featTip}`,
+          "^refs/remotes/origin/feat",
+          "^refs/remotes/origin/main",
+        ],
+      ]);
     } finally {
       fs.rmSync(temp, { recursive: true, force: true });
       vi.restoreAllMocks();

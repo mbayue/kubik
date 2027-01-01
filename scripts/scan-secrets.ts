@@ -11,8 +11,9 @@
  * `--pre-push <remote>` scans what a push would upload instead of the
  * worktree: every blob the pushed commits add or modify, so a secret added in
  * one commit and removed in the next is still caught. The destination
- * remote's name scopes what a new branch may skip to that remote's tracking
- * refs. The `.githooks/pre-push` hook runs it.
+ * remote's name scopes what a push may skip to that remote's tracking refs,
+ * so commits that remote already published are not rescanned. The
+ * `.githooks/pre-push` hook runs it.
  *
  * Local secret env files (.env, .env.local, .env.convex, *.local) are never read.
  * If one is in the git index the scan fails, naming the path, without reading it.
@@ -711,12 +712,13 @@ function tagTargetOf(
 
 /**
  * Plans what one ref update pushes. A deleted remote ref pushes no content
- * (null). A commit tip selects a rev-list range: a new remote branch, and a
- * force push whose remote tip this checkout never fetched, take the local
- * tip minus the destination remote's tracking refs; an update takes
- * `remote..local`. A tag pointing past a commit carries its blob or tree
- * target instead. A local tip git cannot read throws, because an
- * unscannable push must not pass as scanned.
+ * (null). A commit tip selects one rev-list range: the local tip, minus the
+ * remote tip when this checkout has it (a new branch, and a force push onto
+ * an unseen history, name none), minus the destination remote's tracking
+ * refs, so commits that remote already published on any branch are not
+ * rescanned when another branch merges them in. A tag pointing past a
+ * commit carries its blob or tree target instead. A local tip git cannot
+ * read throws, because an unscannable push must not pass as scanned.
  */
 export function planPushedRef(
   cwd: string,
@@ -731,17 +733,16 @@ export function planPushedRef(
   }
   const tagTarget = tagTargetOf(cwd, ref);
   if (tagTarget) return { range: null, tagTarget };
-  const withoutRemoteTip = (): readonly string[] => [
-    ref.localSha,
-    ...remoteRefs.map((refName) => `^${refName}`),
-  ];
-  if (NULL_SHA.test(ref.remoteSha)) {
-    return { range: withoutRemoteTip(), tagTarget: null };
-  }
-  if (!objectExists(cwd, ref.remoteSha)) {
-    return { range: withoutRemoteTip(), tagTarget: null };
-  }
-  return { range: [`${ref.remoteSha}..${ref.localSha}`], tagTarget: null };
+  const hasRemoteTip =
+    !NULL_SHA.test(ref.remoteSha) && objectExists(cwd, ref.remoteSha);
+  return {
+    range: [
+      ref.localSha,
+      ...(hasRemoteTip ? [`^${ref.remoteSha}`] : []),
+      ...remoteRefs.map((refName) => `^${refName}`),
+    ],
+    tagTarget: null,
+  };
 }
 
 /**
