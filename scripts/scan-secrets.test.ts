@@ -945,4 +945,35 @@ describe("pre-push range scan", () => {
       vi.restoreAllMocks();
     }
   });
+
+  it("runs the scanner under bun without loading any env file", () => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), "kubik-hook-env-"));
+    try {
+      // The hook's bun run must load no .env: the scanner promises never to
+      // read them. Bun only keeps that promise with --no-env-file.
+      fs.writeFileSync(
+        path.join(temp, "package.json"),
+        '{"name":"kubik-hook-env-probe"}\n',
+      );
+      fs.writeFileSync(
+        path.join(temp, ".env"),
+        "KUBIK_HOOK_ENV_PROBE=loaded\n",
+      );
+      fs.writeFileSync(
+        path.join(temp, "probe.ts"),
+        'console.log(process.env.KUBIK_HOOK_ENV_PROBE ?? "absent");\n',
+      );
+      const runBun = (args: readonly string[]): string =>
+        execFileSync("bun", [...args], { cwd: temp, encoding: "utf8" }).trim();
+      expect(runBun(["probe.ts"])).toBe("loaded");
+      expect(runBun(["--no-env-file", "probe.ts"])).toBe("absent");
+      const hook = fs.readFileSync(
+        path.join(import.meta.dirname, "..", ".githooks", "pre-push"),
+        "utf8",
+      );
+      expect(hook).toMatch(/bun --no-env-file scripts\/scan-secrets\.ts/);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
+  });
 });

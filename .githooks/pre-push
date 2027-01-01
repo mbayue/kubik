@@ -15,7 +15,9 @@ if ! command -v bun >/dev/null 2>&1; then
   exit 1
 fi
 
-if ! (cd "$repo_dir" && bun scripts/scan-secrets.ts --pre-push "$1"); then
+# Bun auto-loads .env files from the repository, which the scan must never
+# read, so the scanner runs with automatic env loading turned off.
+if ! (cd "$repo_dir" && bun --no-env-file scripts/scan-secrets.ts --pre-push "$1"); then
   echo "pre-push: the secrets scan blocked this push; see its report above." >&2
   exit 1
 fi
