@@ -11,8 +11,39 @@ const scriptSource = fs.readFileSync(
   "utf8",
 );
 
+// Every git and node subprocess must run isolated from this machine's global
+// and system git config, and from config injected through the environment:
+// a developer or CI with core.hooksPath set globally would otherwise change
+// what the script sees, and so would the tests' own verdicts.
+const isolatedEnvDir = fs.mkdtempSync(
+  path.join(os.tmpdir(), "kubik-hooks-env-"),
+);
+const emptyGlobalConfig = path.join(isolatedEnvDir, "gitconfig");
+fs.writeFileSync(emptyGlobalConfig, "");
+
+const isolatedGitEnv = (): NodeJS.ProcessEnv => {
+  const env = { ...process.env };
+  delete env.GIT_CONFIG_COUNT;
+  for (const key of Object.keys(env)) {
+    if (
+      key.startsWith("GIT_CONFIG_KEY_") ||
+      key.startsWith("GIT_CONFIG_VALUE_")
+    ) {
+      delete env[key];
+    }
+  }
+  env.GIT_CONFIG_NOSYSTEM = "1";
+  env.GIT_CONFIG_GLOBAL = emptyGlobalConfig;
+  return env;
+};
+
 const git = (cwd: string, args: readonly string[], input?: string): string =>
-  execFileSync("git", [...args], { cwd, encoding: "utf8", input });
+  execFileSync("git", [...args], {
+    cwd,
+    encoding: "utf8",
+    input,
+    env: isolatedGitEnv(),
+  });
 
 function makeRepo(): string {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "kubik-hooks-"));
@@ -34,6 +65,7 @@ function runPrepare(cwd: string): {
   const result = spawnSync("node", ["scripts/enable-git-hooks.mjs"], {
     cwd,
     encoding: "utf8",
+    env: isolatedGitEnv(),
   });
   return {
     stdout: result.stdout ?? "",
