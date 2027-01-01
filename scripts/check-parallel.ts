@@ -1,12 +1,15 @@
 /**
  * Runs the same steps as `check:ci` with at most three steps at a time,
  * because four concurrent lanes once made a test time out. The sdk, mcp and
- * cli builds run in order first; then three lanes side by side; then the five
- * package checks, at most three at once. A failing step never hides the
- * others: every lane runs to the end, each failing step prints its output,
- * the summary lists every step with its exit code and duration, and the exit
- * code is non-zero when any step failed. scripts/check-parallel.test.ts fails
- * when a step exists in `check:ci` but not here, so the two cannot drift.
+ * cli builds run in order first; then three lanes side by side; then the
+ * workers' installs and builds and the five package checks, at most three at
+ * once, only after the lanes finish: a worker's `npm ci` replaces
+ * node_modules while tests, typecheck or lint may still be reading it. A
+ * failing step never hides the others: every lane runs to the end, each
+ * failing step prints its output, the summary lists every step with its exit
+ * code and duration, and the exit code is non-zero when any step failed.
+ * scripts/check-parallel.test.ts fails when a step exists in `check:ci` but
+ * not here, so the two cannot drift.
  */
 import { spawn } from "node:child_process";
 import path from "node:path";
@@ -16,15 +19,22 @@ export interface CheckStep {
   /** Matches the step's `bun run <id>` / `npm --prefix ...` command in check:ci. */
   readonly id: string;
   readonly command: string;
+  /** Run only after this step id finished; skipped when it failed. */
+  readonly after?: string;
 }
 
 const bunRun = (id: string): CheckStep => ({ id, command: `bun run ${id}` });
-const npmWorker = (worker: string, action: "ci" | "build"): CheckStep => ({
+const npmWorker = (
+  worker: string,
+  action: "ci" | "build",
+  after?: string,
+): CheckStep => ({
   id: `workers/${worker} ${action}`,
   command:
     action === "ci"
       ? `npm --prefix workers/${worker} ci`
       : `npm --prefix workers/${worker} run build`,
+  ...(after === undefined ? {} : { after }),
 });
 
 /** Phase 1: the sdk, mcp and cli builds in order, before anything else. */
@@ -36,25 +46,22 @@ const BUILDS: readonly CheckStep[] = [
 
 /** Phase 2: three lanes side by side, each step in order inside its lane. */
 const LANES: readonly (readonly CheckStep[])[] = [
-  [
-    bunRun("test"),
-    bunRun("build:vite"),
-    bunRun("verify:build"),
-    npmWorker("api-proxy", "ci"),
-    npmWorker("api-proxy", "build"),
-  ],
+  [bunRun("test"), bunRun("build:vite"), bunRun("verify:build")],
   [bunRun("typecheck"), bunRun("typecheck:convex"), bunRun("lint:eslint")],
-  [
-    bunRun("scan:secrets"),
-    bunRun("check:em-dash"),
-    bunRun("format:check"),
-    npmWorker("mcp", "ci"),
-    npmWorker("mcp", "build"),
-  ],
+  [bunRun("scan:secrets"), bunRun("check:em-dash"), bunRun("format:check")],
 ];
 
-/** Phase 3: the five package checks, at most three at once. */
-const PACKAGE_CHECKS: readonly CheckStep[] = [
+/**
+ * Phase 3: the workers' installs and builds and the five package checks, at
+ * most three at once, only after the lanes finish, because a worker's
+ * `npm ci` replaces node_modules while a lane may still be reading it. Each
+ * worker's build waits for its own install.
+ */
+const AFTER_LANES: readonly CheckStep[] = [
+  npmWorker("api-proxy", "ci"),
+  npmWorker("api-proxy", "build", "workers/api-proxy ci"),
+  npmWorker("mcp", "ci"),
+  npmWorker("mcp", "build", "workers/mcp ci"),
   bunRun("mcp:smoke"),
   bunRun("sdk:verify"),
   bunRun("mcp:verify"),
@@ -62,11 +69,18 @@ const PACKAGE_CHECKS: readonly CheckStep[] = [
   bunRun("cli:verify"),
 ];
 
+/** The whole plan, exported for the guard tests in check-parallel.test.ts. */
+export const PARALLEL_PLAN = {
+  builds: BUILDS,
+  lanes: LANES,
+  afterLanes: AFTER_LANES,
+} as const;
+
 /** Every step, in plan order; the guard test compares this with check:ci. */
 export const PARALLEL_STEP_IDS: readonly string[] = [
-  ...BUILDS,
-  ...LANES.flat(),
-  ...PACKAGE_CHECKS,
+  ...PARALLEL_PLAN.builds,
+  ...PARALLEL_PLAN.lanes.flat(),
+  ...PARALLEL_PLAN.afterLanes,
 ].map((step) => step.id);
 
 interface StepResult {
@@ -134,21 +148,50 @@ async function runLane(steps: readonly CheckStep[]): Promise<StepResult[]> {
   return results;
 }
 
-async function runPool(
+/**
+ * Runs steps with at most `limit` at a time. A step with an `after` dependency
+ * waits for it and is skipped, with a synthetic failed result, when the
+ * dependency failed; a step whose dependency never runs (or does not exist)
+ * never starts, and the summary reports it as never run.
+ */
+export async function runPool(
   steps: readonly CheckStep[],
   limit: number,
 ): Promise<StepResult[]> {
   const results: StepResult[] = [];
-  let next = 0;
+  const started = new Set<string>();
+  const finished = new Set<string>();
+
+  const nextStartable = (): CheckStep | undefined =>
+    steps.find(
+      (step) =>
+        !started.has(step.id) &&
+        (step.after === undefined || finished.has(step.after)),
+    );
+
   const worker = async (): Promise<void> => {
-    while (next < steps.length) {
-      const step = steps[next];
-      next += 1;
-      const result = await runStep(step);
+    for (;;) {
+      const step = nextStartable();
+      if (step === undefined) return;
+      started.add(step.id);
+      const dependency = results.find((result) => result.id === step.after);
+      const result =
+        step.after !== undefined &&
+        dependency !== undefined &&
+        dependency.exitCode !== 0
+          ? {
+              id: step.id,
+              exitCode: null,
+              durationMs: 0,
+              output: `skipped: ${step.after} failed`,
+            }
+          : await runStep(step);
       results.push(result);
+      finished.add(step.id);
       report(result);
     }
   };
+
   await Promise.all(
     Array.from({ length: Math.min(limit, steps.length) }, worker),
   );
@@ -171,8 +214,8 @@ async function main(): Promise<number> {
   const lanes = await Promise.all(LANES.map((lane) => runLane(lane)));
   record(lanes.flat());
 
-  console.log("phase 3: five package checks, at most three at once");
-  record(await runPool(PACKAGE_CHECKS, 3));
+  console.log("phase 3: workers and package checks, at most three at once");
+  record(await runPool(AFTER_LANES, 3));
 
   console.log("\ncheck:parallel summary:");
   let failed = false;

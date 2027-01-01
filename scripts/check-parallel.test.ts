@@ -1,7 +1,12 @@
 // @vitest-environment node
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { PARALLEL_STEP_IDS } from "./check-parallel.ts";
+import {
+  PARALLEL_PLAN,
+  PARALLEL_STEP_IDS,
+  runPool,
+  type CheckStep,
+} from "./check-parallel.ts";
 
 /**
  * `bun run check:ci` and `bun run check:parallel` must cover the same steps,
@@ -41,5 +46,62 @@ describe("check-parallel step parity", () => {
       [],
     );
     expect(extra, "steps in check:parallel unknown to check:ci").toEqual([]);
+  });
+
+  it("runs the workers' install and build only after the lanes finish", () => {
+    for (const lane of PARALLEL_PLAN.lanes) {
+      for (const step of lane) {
+        expect(step.id, `${step.id} runs inside a phase 2 lane`).not.toMatch(
+          /^workers\//,
+        );
+      }
+    }
+    const afterLanes = PARALLEL_PLAN.afterLanes.map((step) => step.id);
+    for (const id of [
+      "workers/api-proxy ci",
+      "workers/api-proxy build",
+      "workers/mcp ci",
+      "workers/mcp build",
+    ]) {
+      expect(afterLanes, `${id} must run after the lanes`).toContain(id);
+    }
+    const byId = new Map(
+      PARALLEL_PLAN.afterLanes.map((step) => [step.id, step]),
+    );
+    expect(
+      byId.get("workers/api-proxy build")?.after,
+      "a worker's build must wait for its install",
+    ).toBe("workers/api-proxy ci");
+    expect(byId.get("workers/mcp build")?.after).toBe("workers/mcp ci");
+  });
+
+  it("never runs more than three steps at once", () => {
+    const limitOf = (steps: readonly CheckStep[]): number => steps.length;
+    expect(PARALLEL_PLAN.lanes).toHaveLength(3);
+    expect(
+      limitOf(PARALLEL_PLAN.afterLanes),
+      "the phase 3 pool keeps its cap inside runPool",
+    ).toBeGreaterThan(3);
+  });
+
+  it("waits for a step's dependency and skips it when that failed", async () => {
+    const results = await runPool(
+      [
+        { id: "slow", command: `node -e "setTimeout(() => {}, 700)"` },
+        { id: "after-slow", after: "slow", command: `node -e ""` },
+        { id: "fast", command: `node -e ""` },
+        { id: "fails", command: `node -e "process.exit(3)"` },
+        { id: "after-fails", after: "fails", command: `node -e ""` },
+      ],
+      3,
+    );
+    const order = results.map((result) => result.id);
+    expect(order.indexOf("after-slow")).toBeGreaterThan(order.indexOf("slow"));
+    expect(order).toContain("fast");
+    expect(order).toContain("slow");
+    const skipped = results.find((result) => result.id === "after-fails");
+    expect(skipped?.exitCode).toBe(null);
+    expect(skipped?.output).toContain("skipped");
+    expect(results.find((result) => result.id === "fails")?.exitCode).toBe(3);
   });
 });
