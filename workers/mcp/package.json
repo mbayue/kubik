@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "cf dev",
     "build": "cf build",
+    "verify:runtime": "node scripts/verify-runtime-redirect.mjs",
     "deploy": "cf deploy",
     "deploy:dry-run": "cf deploy --dry-run"
   },
