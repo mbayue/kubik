@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { expectSameBytes } from "../testHelpers.js";
 import {
   ProviderAdapterError,
   type ProviderCredentials,
@@ -2617,11 +2618,12 @@ describe("Blaxel files", () => {
         etag: `etag-${partNumber}`,
       })),
     });
-    expect(
+    expectSameBytes(
       only(fake.sandboxes.get(handle.nativeId), "sandbox").files.get(
         "/tmp/big.bin",
       ),
-    ).toEqual(larger);
+      larger,
+    );
     expect(fake.uploads.size).toBe(0);
     expect(BLAXEL_FS_MULTIPART_THRESHOLD_BYTES).toBe(5 * 1024 * 1024);
   });

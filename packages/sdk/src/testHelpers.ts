@@ -268,3 +268,24 @@ export async function captureKubikError(
   }
   throw new Error("Expected KubikError to be thrown");
 }
+
+/**
+ * Asserts two byte buffers hold identical content. `toEqual` on two
+ * multi-MiB `Uint8Array`s walks vitest's structural equality and costs
+ * seconds per comparison; this checks every byte in tens of milliseconds.
+ */
+export function expectSameBytes(
+  actual: Uint8Array | undefined,
+  expected: Uint8Array,
+): void {
+  expect(actual).toBeInstanceOf(Uint8Array);
+  if (actual === undefined) return;
+  expect(actual.byteLength).toBe(expected.byteLength);
+  for (let index = 0; index < expected.byteLength; index += 1) {
+    if (actual[index] !== expected[index]) {
+      throw new Error(
+        `buffers differ at byte ${index}: ${actual[index]} != ${expected[index]}`,
+      );
+    }
+  }
+}

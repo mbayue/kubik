@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { expectSameBytes } from "../testHelpers.js";
 import {
   ProviderAdapterError,
   type SessionSandboxHandle,
@@ -1791,7 +1792,7 @@ describe("Fly Sprites files and archives", () => {
     expect(execCommands(api).at(-1)).toContain(
       `[ "$n" = '${SPRITES_FS_WRITE_MAX_BYTES}' ]`,
     );
-    expect(files.get("/tmp/big.bin")).toEqual(payload);
+    expectSameBytes(files.get("/tmp/big.bin"), payload);
 
     await handle.writeFile("/tmp/empty.txt", new Uint8Array(0));
     expect(fsWrites(api)).toHaveLength(2);
