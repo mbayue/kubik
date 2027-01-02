@@ -29,7 +29,7 @@ All notable changes to `@kubik-dev/mcp` (`kubik-mcp-server`) are documented in t
 - **Redaction:** Vercel token prefixes (`vcp_`, `vci_`, `vca_`, `vcr_`, `vck_`), Vercel credential fields and `X-Kubik-Vercel-Token`/`X-Kubik-Vercel-Team-Id`/`X-Kubik-Vercel-Project-Id` header values are scrubbed from tool output, Resources, progress notifications and error logs.
 - **Redaction:** Modal `ak-`/`as-` token pairs, `_modal_connect_token` preview values and `X-Kubik-Modal-Token-Id`/`X-Kubik-Modal-Token-Secret` header values are scrubbed from tool output, Resources, progress notifications and error logs.
 - **Shared redaction & BYOK schema:** Redaction rules and BYOK specs come from `@kubik-dev/sdk/redaction` and `@kubik-dev/sdk/byok`, so tool output, Resources, progress notifications and error logs additionally scrub third-party auth headers, cookies, curl credentials and URL userinfo.
-- Updated `@kubik-dev/sdk` dependency to `^0.10.0`, bringing the zero-peer Daytona, Blaxel and InstaBox REST adapters, BYOK Runs, Provider Session hard deadlines, and pending failed-create cleanup tracking into Standalone MCP execution.
+- Updated `@kubik-dev/sdk` dependency to `^0.10.0`, bringing the zero-peer Daytona, Blaxel and InstaBox REST adapters, Provider Session hard deadlines, and pending failed-create cleanup tracking into Standalone MCP execution, and BYOK Runs into Remote MCP execution.
 
 ### Fixed
 

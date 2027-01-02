@@ -29,7 +29,7 @@ All notable changes to `@kubik-dev/cli` (`kubik`) are documented in this file.
 - **Redaction:** error envelopes redact Vercel token prefixes (`vcp_`, `vci_`, `vca_`, `vcr_`, `vck_`), Vercel credential fields and `X-Kubik-Vercel-Token`/`X-Kubik-Vercel-Team-Id`/`X-Kubik-Vercel-Project-Id` header values.
 - **Redaction:** error envelopes redact Modal `ak-`/`as-` token pairs, `_modal_connect_token` preview values and `X-Kubik-Modal-Token-Id`/`X-Kubik-Modal-Token-Secret` header values.
 - **Shared redaction & BYOK schema:** Redaction rules and BYOK specs now come from `@kubik-dev/sdk/redaction` and `@kubik-dev/sdk/byok`, so error envelopes additionally scrub third-party auth headers, cookies, curl credentials and URL userinfo, and match secrets in their URI-encoded, JSON-escaped and base64 spellings.
-- Updated `@kubik-dev/sdk` dependency to `^0.10.0`, bringing the zero-peer Daytona, Blaxel and InstaBox REST adapters, BYOK Runs, Provider Session hard deadlines, and pending failed-create cleanup tracking into Standalone CLI execution.
+- Updated `@kubik-dev/sdk` dependency to `^0.10.0`, bringing the zero-peer Daytona, Blaxel and InstaBox REST adapters and pending failed-create cleanup tracking into Standalone CLI execution, and BYOK Runs into Remote CLI execution.
 
 ### Fixed
 
