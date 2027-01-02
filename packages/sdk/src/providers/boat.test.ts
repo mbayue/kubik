@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeFetchMock, jsonRes } from "../testHelpers.js";
 import { redactSensitiveText } from "../redaction.js";
 import { createTarGz } from "./archive.js";
@@ -12,6 +12,11 @@ const env = { BOAT_API_KEY: "ambient-boat-key" };
 const runSpec = { runId: "run-boat", attemptNumber: 1, timeoutSeconds: 10 };
 
 describe("boat.dev adapter", () => {
+  // Recovery waits run on faked time in the tests below, so a failed
+  // assertion can never leak fake timers into the next test.
+  afterEach(() => {
+    vi.useRealTimers();
+  });
   it("uses the caller's key, privacy flags, and a confirmed delete", async () => {
     const mock = makeFetchMock((req) =>
       req.method === "POST"
@@ -150,10 +155,13 @@ describe("boat.dev adapter", () => {
       signal: controller.signal,
     });
     const cancelled = expect(pending).rejects.toMatchObject({ status: 499 });
+    vi.useFakeTimers();
     await started;
     controller.abort();
     // The original POST lands after the recovery replay and the name lookup
-    // have both missed it (their retries take about two seconds).
+    // have both missed it (their retries take about two seconds). Advancing
+    // faked time fires those waits and then the late landing, in order,
+    // without spending the two and a half real seconds.
     setTimeout(
       () =>
         settleCreate(
@@ -164,6 +172,7 @@ describe("boat.dev adapter", () => {
         ),
       2_500,
     );
+    await vi.advanceTimersByTimeAsync(2_500);
     await cancelled;
     // Recovery ran: one replay and the empty name lookup.
     expect(mock.requests[1]).toMatchObject({ method: "POST" });
@@ -212,6 +221,7 @@ describe("boat.dev adapter", () => {
         signal: controller.signal,
       });
       const cancelled = expect(pending).rejects.toMatchObject({ status: 499 });
+      vi.useFakeTimers();
       await started;
       controller.abort();
       // The original POST rejects after recovery has missed it; the
@@ -222,12 +232,16 @@ describe("boat.dev adapter", () => {
           resolve();
         }, 2_500);
       });
+      await vi.advanceTimersByTimeAsync(2_500);
       await cancelled;
       await rejected;
       expect(
         mock.requests.filter((req) => req.method === "DELETE"),
         "a rejected POST must not delete anything",
       ).toEqual([]);
+      // The unhandled-rejection judgement needs a real event loop turn, so
+      // it waits on the real clock, not the faked one.
+      vi.useRealTimers();
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(unhandled).toEqual([]);
     } finally {
@@ -277,6 +291,7 @@ describe("boat.dev adapter", () => {
       },
     });
     const cancelled = expect(pending).rejects.toMatchObject({ status: 499 });
+    vi.useFakeTimers();
     await started;
     controller.abort();
     // The POST stays in flight long past the recovery retries; a tracked
@@ -291,9 +306,15 @@ describe("boat.dev adapter", () => {
         ),
       8_000,
     );
+    // Two seconds of faked time finish the recovery replay and the name
+    // lookup, releasing the caller and registering the late delete while
+    // the POST is still stalled.
+    await vi.advanceTimersByTimeAsync(2_000);
     await cancelled;
     expect(tracked, "the late delete was never registered").toHaveLength(1);
     expect(postResolved, "the caller waited for the stalled POST").toBe(false);
+    // The stalled POST then lands, and its sandbox is deleted.
+    await vi.advanceTimersByTimeAsync(6_000);
     const report = await tracked[0].report;
     expect(report).toMatchObject({ status: "settled", found: 1, deleted: 1 });
     const deletes = mock.requests.filter((req) => req.method === "DELETE");
@@ -337,6 +358,7 @@ describe("boat.dev adapter", () => {
     });
     const cancelled = expect(pending).rejects.toMatchObject({ status: 499 });
     await started;
+    vi.useFakeTimers();
     controller.abort();
     // The late POST is answered with the server's own refusal, which proves
     // nothing was created.
@@ -345,6 +367,7 @@ describe("boat.dev adapter", () => {
         settleCreate(jsonRes({ code: "create_refused", message: "no" }, 422)),
       2_500,
     );
+    await vi.advanceTimersByTimeAsync(2_500);
     await cancelled;
     expect(tracked, "the late delete was never registered").toHaveLength(1);
     const report = await tracked[0].report;
@@ -391,11 +414,13 @@ describe("boat.dev adapter", () => {
     });
     const cancelled = expect(pending).rejects.toMatchObject({ status: 499 });
     await started;
+    vi.useFakeTimers();
     controller.abort();
     setTimeout(
       () => settleCreate(jsonRes({ code: "client_closed" }, 499)),
       2_500,
     );
+    await vi.advanceTimersByTimeAsync(2_500);
     await cancelled;
     expect(tracked, "the late delete was never registered").toHaveLength(1);
     const report = await tracked[0].report;
@@ -437,6 +462,7 @@ describe("boat.dev adapter", () => {
     });
     const cancelled = expect(pending).rejects.toMatchObject({ status: 499 });
     await started;
+    vi.useFakeTimers();
     controller.abort();
     setTimeout(
       () =>
@@ -445,6 +471,7 @@ describe("boat.dev adapter", () => {
         ),
       2_500,
     );
+    await vi.advanceTimersByTimeAsync(2_500);
     await cancelled;
     expect(tracked, "the late delete was never registered").toHaveLength(1);
     const report = await tracked[0].report;
@@ -826,9 +853,13 @@ describe("boat.dev adapter", () => {
     });
     const session = await createBoatAdapter(mock.fetchMock, env)
       .connectSessionSandbox!(id);
-    await expect(
+    vi.useFakeTimers();
+    const deadline = expect(
       session.exec("sleep 10", { timeoutSeconds: 1 }),
     ).rejects.toMatchObject({ status: 408, failureClass: "command" });
+    // The 250 ms polls and the 1 s deadline all run on faked time.
+    await vi.advanceTimersByTimeAsync(1_000);
+    await deadline;
     expect(mock.requests.at(-1)).toMatchObject({
       method: "DELETE",
       url: "https://boat.dev" + sandboxPath + "/commands/123",
@@ -988,9 +1019,14 @@ describe("boat.dev adapter", () => {
         ? jsonRes({ ttlSeconds: 120, sandbox: { id, state: "error" } }, 202)
         : jsonRes({}, 503),
     );
-    await expect(
+    const failed = expect(
       createBoatAdapter(mock.fetchMock, env).create(runSpec),
     ).rejects.toThrow("did not reach a usable state");
+    // Cleanup retries the failed delete through two seconds of waits, which
+    // run on faked time.
+    vi.useFakeTimers();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await failed;
     expect(mock.requests.filter((req) => req.method === "DELETE")).toHaveLength(
       3,
     );

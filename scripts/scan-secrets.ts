@@ -8,6 +8,13 @@
  * worktree copy and, for staged files, the index blob. Each copy keeps its own
  * line numbers, and identical findings are reported once.
  *
+ * `--pre-push <remote>` scans what a push would upload instead of the
+ * worktree: every blob the pushed commits add or modify, so a secret added in
+ * one commit and removed in the next is still caught. The destination
+ * remote's name scopes what a push may skip to that remote's tracking refs,
+ * so commits that remote already published are not rescanned. The
+ * `.githooks/pre-push` hook runs it.
+ *
  * Local secret env files (.env, .env.local, .env.convex, *.local) are never read.
  * If one is in the git index the scan fails, naming the path, without reading it.
  * Untracked copies of them are skipped silently.
@@ -581,10 +588,454 @@ export function runSecretScan(cwd = process.cwd()): number {
   return code;
 }
 
+/** One ref line from the pre-push hook: local and remote ref names and tips. */
+export interface PushedRef {
+  readonly localRef: string;
+  readonly localSha: string;
+  readonly remoteRef: string;
+  readonly remoteSha: string;
+}
+
+const NULL_SHA = /^0+$/;
+
+/**
+ * Parses the pre-push hook's stdin: one `<local-ref> <local-sha> <remote-ref>
+ * <remote-sha>` line per pushed ref. A malformed line throws, because an
+ * unparseable push must not pass as scanned.
+ */
+export function parsePushedRefs(input: string): PushedRef[] {
+  const refs: PushedRef[] = [];
+  for (const raw of input.split("\n")) {
+    const line = raw.trim();
+    if (!line) continue;
+    const sha = "[0-9a-f]{40}(?:[0-9a-f]{24})?";
+    const match = new RegExp(`^(\\S+) (${sha}) (\\S+) (${sha})$`).exec(line);
+    if (!match) {
+      throw new Error(`Unrecognized pre-push ref line: ${line}`);
+    }
+    refs.push({
+      localRef: match[1],
+      localSha: match[2],
+      remoteRef: match[3],
+      remoteSha: match[4],
+    });
+  }
+  return refs;
+}
+
+/**
+ * The destination remote's tracking refs, used to exclude commits that
+ * remote already has when a new branch names no remote tip. The remote name
+ * is data: refs are enumerated once and matched by literal prefix, so glob
+ * characters in a name never glob other remotes, and a name with no tracking
+ * refs of its own (a bare URL target, an unfetched remote) excludes nothing,
+ * so everything reachable is scanned.
+ */
+export function remoteTrackingRefs(cwd: string, remoteName: string): string[] {
+  if (!remoteName) return [];
+  const output = execFileSync(
+    "git",
+    ["for-each-ref", "--format=%(refname)", "refs/remotes/"],
+    { cwd, encoding: "utf8", maxBuffer: GIT_MAX_BUFFER },
+  );
+  const prefix = `refs/remotes/${remoteName}/`;
+  return output
+    .split("\n")
+    .filter(Boolean)
+    .filter((ref) => ref.startsWith(prefix));
+}
+
+/** True when git can read the object a pushed sha names. */
+function objectExists(cwd: string, sha: string): boolean {
+  try {
+    execFileSync("git", ["cat-file", "-e", sha], {
+      cwd,
+      stdio: ["ignore", "ignore", "ignore"],
+      maxBuffer: GIT_MAX_BUFFER,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** What one pushed ref update carries for the scan. */
+export interface PushedRefPlan {
+  /** The rev-list selection of commits; null when the tip is not commit-ish. */
+  readonly range: readonly string[] | null;
+  /** The blob or tree a non-commit tag points at; null otherwise. */
+  readonly tagTarget: {
+    ref: string;
+    sha: string;
+    type: "blob" | "tree";
+  } | null;
+}
+
+/**
+ * The blob or tree a tag's tip points at, when it is not commit-ish
+ * (annotated tags are peeled). Any other target fails closed.
+ */
+function tagTargetOf(
+  cwd: string,
+  ref: PushedRef,
+): { ref: string; sha: string; type: "blob" | "tree" } | null {
+  const gitText = (args: readonly string[]): string =>
+    execFileSync("git", [...args], {
+      cwd,
+      encoding: "utf8",
+      maxBuffer: GIT_MAX_BUFFER,
+    });
+  try {
+    execFileSync(
+      "git",
+      ["rev-parse", "--verify", "--quiet", `${ref.localSha}^{commit}`],
+      {
+        cwd,
+        encoding: "utf8",
+        maxBuffer: GIT_MAX_BUFFER,
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    return null;
+  } catch {
+    // The tip is not commit-ish; peel tags to the object they name.
+  }
+  const peeled = gitText(["rev-parse", `${ref.localSha}^{}`]).trim();
+  const type = gitText(["cat-file", "-t", peeled]).trim();
+  if (type !== "blob" && type !== "tree") {
+    throw new Error(
+      `The pushed ref ${ref.localRef} points at a ${type}, which the pre-push scan cannot scan; the push is blocked.`,
+    );
+  }
+  return { ref: ref.localRef, sha: peeled, type };
+}
+
+/**
+ * Plans what one ref update pushes. A deleted remote ref pushes no content
+ * (null). A commit tip selects one rev-list range: the local tip, minus the
+ * remote tip when this checkout has it (a new branch, and a force push onto
+ * an unseen history, name none), minus the destination remote's tracking
+ * refs, so commits that remote already published on any branch are not
+ * rescanned when another branch merges them in. A tag pointing past a
+ * commit carries its blob or tree target instead. A local tip git cannot
+ * read throws, because an unscannable push must not pass as scanned.
+ */
+export function planPushedRef(
+  cwd: string,
+  ref: PushedRef,
+  remoteRefs: readonly string[] = [],
+): PushedRefPlan | null {
+  if (NULL_SHA.test(ref.localSha)) return null;
+  if (!objectExists(cwd, ref.localSha)) {
+    throw new Error(
+      `git could not read the pushed tip ${ref.localSha}; the scan fails closed instead of skipping it.`,
+    );
+  }
+  const tagTarget = tagTargetOf(cwd, ref);
+  if (tagTarget) return { range: null, tagTarget };
+  const hasRemoteTip =
+    !NULL_SHA.test(ref.remoteSha) && objectExists(cwd, ref.remoteSha);
+  return {
+    range: [
+      ref.localSha,
+      ...(hasRemoteTip ? [`^${ref.remoteSha}`] : []),
+      ...remoteRefs.map((refName) => `^${refName}`),
+    ],
+    tagTarget: null,
+  };
+}
+
+/**
+ * Reads object blobs with one `git cat-file --batch` call, keyed by the sha
+ * requests. A sha git cannot produce throws; it is never skipped.
+ */
+function readBlobShas(
+  cwd: string,
+  shas: readonly string[],
+): Map<string, Buffer> {
+  const blobs = new Map<string, Buffer>();
+  if (shas.length === 0) return blobs;
+  const output = execFileSync("git", ["cat-file", "--batch"], {
+    cwd,
+    input: shas.map((sha) => `${sha}\n`).join(""),
+    maxBuffer: GIT_MAX_BUFFER,
+  });
+  let offset = 0;
+  for (const sha of shas) {
+    const headerEnd = output.indexOf(0x0a, offset);
+    const header =
+      headerEnd < 0 ? "" : output.subarray(offset, headerEnd).toString("utf8");
+    const match = /^\S+ blob (\d+)$/.exec(header);
+    if (!match) {
+      throw new Error(
+        `git could not read the blob ${sha} from the pushed commits; the scan fails closed instead of skipping it.`,
+      );
+    }
+    const start = headerEnd + 1;
+    const end = start + Number(match[1]);
+    blobs.set(sha, output.subarray(start, end));
+    offset = end + 1;
+  }
+  return blobs;
+}
+
+/**
+ * Collects every file copy the pushed ranges introduce: for each plain commit
+ * the ranges select, the blobs that commit adds, modifies or re-types, and
+ * for each merge commit the content the merge itself introduces, which
+ * differs from every parent. A secret added in one commit and removed in the
+ * next stays in the first commit's diff, so it is still scanned. Fails
+ * closed: a local secret env file a pushed commit adds or modifies, or a
+ * blob git cannot read, throws instead of being skipped.
+ */
+export function collectPushRangeScanFiles(
+  cwd: string,
+  ranges: readonly (readonly string[])[],
+): ScanSource[] {
+  if (ranges.length === 0) return [];
+  const gitText = (args: readonly string[]): string =>
+    execFileSync("git", [...args], {
+      cwd,
+      encoding: "utf8",
+      maxBuffer: GIT_MAX_BUFFER,
+    });
+
+  const parentsOf = new Map<string, string[]>();
+  for (const rangeArgs of ranges) {
+    // Revisions go through stdin: hundreds of tracking refs on the command
+    // line exceed what Windows can spawn.
+    const listed = execFileSync("git", ["rev-list", "--parents", "--stdin"], {
+      cwd,
+      encoding: "utf8",
+      maxBuffer: GIT_MAX_BUFFER,
+      input: rangeArgs.map((revision) => `${revision}\n`).join(""),
+    });
+    for (const line of listed.split("\n")) {
+      if (!line) continue;
+      const [sha, ...parents] = line.split(" ");
+      parentsOf.set(sha, parents);
+    }
+  }
+  if (parentsOf.size === 0) return [];
+
+  const changed = new Map<string, [blobSha: string, relPath: string]>();
+  const envPaths = new Set<string>();
+  const record = (relPath: string, mode: string, blobSha: string): void => {
+    if (mode === GITLINK_MODE) return;
+    if (isLocalSecretEnvFile(relPath)) {
+      envPaths.add(relPath);
+      return;
+    }
+    changed.set(`${blobSha}\0${relPath}`, [blobSha, relPath]);
+  };
+
+  const linear = [...parentsOf]
+    .filter(([, parents]) => parents.length < 2)
+    .map(([sha]) => sha);
+  if (linear.length > 0) {
+    const raw = execFileSync(
+      "git",
+      [
+        "diff-tree",
+        "--stdin",
+        "-r",
+        "--root",
+        "--no-commit-id",
+        "-z",
+        "--diff-filter=AMT",
+        "--no-renames",
+      ],
+      {
+        cwd,
+        input: linear.map((sha) => `${sha}\n`).join(""),
+        encoding: "utf8",
+        maxBuffer: GIT_MAX_BUFFER,
+      },
+    );
+    const tokens = raw.split("\0");
+    for (let index = 0; index + 1 < tokens.length; index += 2) {
+      const header = tokens[index];
+      const relPath = normalizeRelPath(tokens[index + 1]);
+      const match = /^:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])$/.exec(
+        header,
+      );
+      if (!match) throw new Error("Unexpected output from git diff-tree.");
+      record(relPath, match[2], match[4]);
+    }
+  }
+
+  const treeEntries = (
+    sha: string,
+  ): Map<string, [mode: string, blobSha: string]> => {
+    const entries = new Map<string, [mode: string, blobSha: string]>();
+    for (const entry of gitText(["ls-tree", "-r", "-z", sha]).split("\0")) {
+      if (!entry) continue;
+      const match = /^(\d{6}) (\w+) ([0-9a-f]+)\t([\s\S]+)$/.exec(entry);
+      if (!match) throw new Error("Unexpected output from git ls-tree.");
+      entries.set(normalizeRelPath(match[4]), [match[1], match[3]]);
+    }
+    return entries;
+  };
+  for (const [sha, parents] of parentsOf) {
+    if (parents.length < 2) continue;
+    const own = treeEntries(sha);
+    const parentTrees = parents.map((parent) => treeEntries(parent));
+    for (const [relPath, [mode, blobSha]] of own) {
+      if (parentTrees.every((tree) => tree.get(relPath)?.[1] !== blobSha)) {
+        record(relPath, mode, blobSha);
+      }
+    }
+  }
+
+  if (envPaths.size > 0) {
+    throw new Error(
+      `Local secret env file(s) are added or modified by the pushed commits: ${[...envPaths].join(", ")}. ` +
+        `Remove them from the pushed commits and rerun the scan. Their content was not read.`,
+    );
+  }
+
+  const blobs = readBlobShas(cwd, [
+    ...new Set([...changed.values()].map(([sha]) => sha)),
+  ]);
+  const sources: ScanSource[] = [];
+  for (const [blobSha, relPath] of changed.values()) {
+    const text = decodeScannableText(blobs.get(blobSha)!);
+    if (text !== undefined) sources.push([relPath, text]);
+  }
+  return sources;
+}
+
+/**
+ * Collects what a tag pointing past a commit pushes: a blob tag's own
+ * content, or every blob under a tree tag, each named by its ref. Fails
+ * closed on a local secret env file a tree names, without reading it.
+ */
+export function collectTagTargetScanFiles(
+  cwd: string,
+  targets: readonly {
+    ref: string;
+    sha: string;
+    type: "blob" | "tree";
+  }[],
+): ScanSource[] {
+  if (targets.length === 0) return [];
+  const gitText = (args: readonly string[]): string =>
+    execFileSync("git", [...args], {
+      cwd,
+      encoding: "utf8",
+      maxBuffer: GIT_MAX_BUFFER,
+    });
+
+  const entries: [blobSha: string, label: string][] = [];
+  const envPaths = new Set<string>();
+  for (const { ref, sha, type } of targets) {
+    if (type === "blob") {
+      entries.push([sha, ref]);
+      continue;
+    }
+    for (const entry of gitText(["ls-tree", "-r", "-z", sha]).split("\0")) {
+      if (!entry) continue;
+      const match = /^(\d{6}) (\w+) ([0-9a-f]+)\t([\s\S]+)$/.exec(entry);
+      if (!match) throw new Error("Unexpected output from git ls-tree.");
+      const relPath = normalizeRelPath(match[4]);
+      if (match[1] === GITLINK_MODE) continue;
+      if (isLocalSecretEnvFile(relPath)) {
+        envPaths.add(relPath);
+        continue;
+      }
+      entries.push([match[3], `${ref}/${relPath}`]);
+    }
+  }
+  if (envPaths.size > 0) {
+    throw new Error(
+      `Local secret env file(s) are reachable from a pushed tag: ${[...envPaths].join(", ")}. Their content was not read.`,
+    );
+  }
+  const blobs = readBlobShas(cwd, [
+    ...new Set(entries.map(([blobSha]) => blobSha)),
+  ]);
+  const sources: ScanSource[] = [];
+  for (const [blobSha, label] of entries) {
+    const text = decodeScannableText(blobs.get(blobSha)!);
+    if (text !== undefined) sources.push([label, text]);
+  }
+  return sources;
+}
+
+export function runPrePushScan(
+  cwd = process.cwd(),
+  input: string,
+  remoteName = "",
+): number {
+  try {
+    const remoteRefs = remoteTrackingRefs(cwd, remoteName);
+    const plans = parsePushedRefs(input)
+      .map((ref) => planPushedRef(cwd, ref, remoteRefs))
+      .filter((plan): plan is PushedRefPlan => plan !== null);
+    const ranges = plans.flatMap((plan) => (plan.range ? [plan.range] : []));
+    const tagTargets = plans.flatMap((plan) =>
+      plan.tagTarget ? [plan.tagTarget] : [],
+    );
+    if (ranges.length === 0 && tagTargets.length === 0) {
+      console.log(
+        "Pre-push secret scan: no pushed ref carries new commits; nothing to scan.",
+      );
+      return 0;
+    }
+    const files = [
+      ...collectPushRangeScanFiles(cwd, ranges),
+      ...collectTagTargetScanFiles(cwd, tagTargets),
+    ];
+    const findings = scanFilesForSecrets(files);
+    const code = secretScanExitCode(findings);
+    if (code !== 0) {
+      console.error(
+        `Pre-push secret scan failed (${findings.length} finding(s) in the pushed commits; matched values are never printed).`,
+      );
+      console.error(formatSecretFindings(findings));
+      console.error(
+        `Remove the secret from the pushed commits, or use an exact fake fixture value or the ${INLINE_ALLOW_MARKER} marker on one line.`,
+      );
+    } else {
+      console.log(
+        `Pre-push secret scan OK: ${new Set(files.map(([file]) => file)).size} file(s) changed by the pushed commits checked against ${SECRET_KEY_PATTERNS.length} key patterns.`,
+      );
+    }
+    return code;
+  } catch (error) {
+    console.error(
+      `Pre-push secret scan failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return 1;
+  }
+}
+
 const isDirectEntry =
   Boolean(process.argv[1]) &&
   path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isDirectEntry) {
-  process.exitCode = runSecretScan();
+  if (process.argv[2] === "--pre-push") {
+    if (process.argv.length > 4) {
+      console.error(
+        `Unexpected argument(s): ${process.argv.slice(4).join(" ")}. ` +
+          `Usage: bun scripts/scan-secrets.ts --pre-push <remote>`,
+      );
+      process.exitCode = 1;
+    } else {
+      process.exitCode = runPrePushScan(
+        process.cwd(),
+        fs.readFileSync(0, "utf8"),
+        process.argv[3] ?? "",
+      );
+    }
+  } else if (process.argv.length === 2) {
+    process.exitCode = runSecretScan();
+  } else {
+    console.error(
+      `Unknown argument(s): ${process.argv.slice(2).join(" ")}. ` +
+        `Usage: bun scripts/scan-secrets.ts [--pre-push <remote>]`,
+    );
+    process.exitCode = 1;
+  }
 }
