@@ -7,7 +7,7 @@ export { CAPABILITIES, SANDBOX_SIZES } from "@kubik-dev/sdk";
 export const CLI_NAME = "kubik";
 
 /** Current `@kubik-dev/cli` package version. */
-export const CLI_VERSION = "0.3.0";
+export const CLI_VERSION = "0.4.0";
 
 /** Default Kubik Remote API origin (hosted SaaS). */
 export const DEFAULT_KUBIK_HTTP_URL = "https://api.kubik.my.id";
