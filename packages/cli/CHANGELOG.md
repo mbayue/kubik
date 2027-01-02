@@ -4,13 +4,7 @@ All notable changes to `@kubik-dev/cli` (`kubik`) are documented in this file.
 
 ## Unreleased
 
-- **Daytona zero-peer Standalone:** `kubik run --provider daytona` in Standalone mode needs no `@daytonaio/sdk` install; the SDK's pure REST adapter reaches Daytona with plain `fetch` on Node 20+.
-- **Blaxel without a Provider package:** Standalone mode reaches Blaxel over its REST API, so the optional `@blaxel/core` peer dependency is removed. `KUBIK_BYOK_BL_API_KEY` + `KUBIK_BYOK_BL_WORKSPACE` (or `BL_API_KEY` + `BL_WORKSPACE`) work as before.
-- **InstaBox:** Standalone InstaBox runs on the SDK's plain `fetch` REST adapter. The optional `@insforge/instabox-sdk` peer package is removed, so `INSTABOX_API_KEY` needs no extra install.
-- **Plan output:** `kubik plan` no longer formats the removed `sessions_unsupported` skip reason in its Provider walk. Every Provider supports Sessions, so no walk entry could carry it.
-- **BYOK Runs:** `kubik run`, `kubik plan run` and `kubik status` now send configured Remote BYOK credentials and route only to the Providers they unlock. Previously they used shared keys. `--byok` is accepted for run plans. With BYOK, `kubik run` prints output when the Run ends and rejects `--no-wait` with `bad_request`, because Kubik never stores the credentials. Races still use shared keys.
-- **Standalone shutdown:** The CLI shares the SDK's 30-second teardown-and-recovery deadline. When cleanup is still pending after `closeAll()`, Standalone mode prints one waiting line to stderr, then waits up to 120 seconds via `client.waitForPendingCleanups()` and stops when everything settles; Ctrl-C or `SIGTERM` skips it. Leftovers are named on stderr; under `--json` stdout stays strictly JSON.
-- **Failed creates:** Recovery reports are capped at 60 seconds. Late Archil creates are still deleted in the background, and Archil deletes run one at a time. Daytona recovery deletes only exact `kubik-create` label matches from lookup results.
+## 0.4.0 - 2027-01-02
 
 ### Added
 
@@ -20,15 +14,26 @@ All notable changes to `@kubik-dev/cli` (`kubik`) are documented in this file.
 - **Fly.io Sprites Provider:** `sprites` is accepted by `--provider` and `--providers` and joins the default Standalone chain (after Vercel Sandbox, before Docker). Standalone mode recognizes `SPRITES_TOKEN`; the adapter calls the Sprites REST API with plain `fetch`, so no extra peer package is needed. Remote BYOK adds `KUBIK_BYOK_SPRITES_KEY`.
 - **Vercel Sandbox Provider:** `vercel` is accepted by `--provider` and `--providers`. Standalone mode recognizes `VERCEL_TOKEN` + `VERCEL_TEAM_ID` + `VERCEL_PROJECT_ID` together through the optional `@vercel/sandbox@^5.4.1` peer SDK (requires Node 22.19+, not Bun). Remote BYOK adds `KUBIK_BYOK_VERCEL_TOKEN`, `KUBIK_BYOK_VERCEL_TEAM_ID` and `KUBIK_BYOK_VERCEL_PROJECT_ID` (all three required).
 - **Modal Provider:** `modal` is accepted by `--provider` and `--providers`. Standalone mode recognizes `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET` (with optional `MODAL_ENVIRONMENT`) through the optional `modal` peer SDK (Node 22+ or Bun). Remote BYOK adds `KUBIK_BYOK_MODAL_TOKEN_ID` + `KUBIK_BYOK_MODAL_TOKEN_SECRET` with optional `KUBIK_BYOK_MODAL_ENVIRONMENT`.
+- **BYOK Runs:** `kubik run`, `kubik plan run` and `kubik status` now send configured Remote BYOK credentials and route only to the Providers they unlock. Previously they used shared keys. `--byok` is accepted for run plans. With BYOK, `kubik run` prints output when the Run ends and rejects `--no-wait` with `bad_request`, because Kubik never stores the credentials. Races still use shared keys.
 
 ### Changed
 
+- **Daytona zero-peer Standalone:** `kubik run --provider daytona` in Standalone mode needs no `@daytonaio/sdk` install; the SDK's pure REST adapter reaches Daytona with plain `fetch` on Node 20+.
+- **Blaxel without a Provider package:** Standalone mode reaches Blaxel over its REST API, so the optional `@blaxel/core` peer dependency is removed. `KUBIK_BYOK_BL_API_KEY` + `KUBIK_BYOK_BL_WORKSPACE` (or `BL_API_KEY` + `BL_WORKSPACE`) work as before.
+- **InstaBox:** Standalone InstaBox runs on the SDK's plain `fetch` REST adapter. The optional `@insforge/instabox-sdk` peer package is removed, so `INSTABOX_API_KEY` needs no extra install.
+- **Plan output:** `kubik plan` no longer formats the removed `sessions_unsupported` skip reason in its Provider walk. Every Provider supports Sessions, so no walk entry could carry it.
+- **Standalone shutdown:** The CLI shares the SDK's 30-second teardown-and-recovery deadline. When cleanup is still pending after `closeAll()`, Standalone mode prints one waiting line to stderr, then waits up to 120 seconds via `client.waitForPendingCleanups()` and stops when everything settles; Ctrl-C or `SIGTERM` skips it. Leftovers are named on stderr; under `--json` stdout stays strictly JSON.
 - **Redaction:** error envelopes redact Smol Machines `smk_*` keys, the `smolmachinesApiKey` field, `X-Kubik-Smolmachines-Key` header values and Smol Machines signed port links.
 - **Redaction:** error envelopes redact Archil `key-` keys (length-guarded), the `archilApiKey` field, `X-Kubik-Archil-Key` header values and Archil's `X-Archil-Token` port tokens.
 - **Redaction:** error envelopes redact Fly `fm2_` tokens (bare and behind a `FlyV1` scheme), the `spritesToken` field and `X-Kubik-Sprites-Key` header values.
 - **Redaction:** error envelopes redact Vercel token prefixes (`vcp_`, `vci_`, `vca_`, `vcr_`, `vck_`), Vercel credential fields and `X-Kubik-Vercel-Token`/`X-Kubik-Vercel-Team-Id`/`X-Kubik-Vercel-Project-Id` header values.
 - **Redaction:** error envelopes redact Modal `ak-`/`as-` token pairs, `_modal_connect_token` preview values and `X-Kubik-Modal-Token-Id`/`X-Kubik-Modal-Token-Secret` header values.
-- **Shared redaction & BYOK schema:** Redaction rules and BYOK specs now come from `@kubik-dev/sdk/redaction` and `@kubik-dev/sdk/byok` (raise the `@kubik-dev/sdk` floor to `^0.10.0` before publishing), so error envelopes additionally scrub third-party auth headers, cookies, curl credentials and URL userinfo, and match secrets in their URI-encoded, JSON-escaped and base64 spellings.
+- **Shared redaction & BYOK schema:** Redaction rules and BYOK specs now come from `@kubik-dev/sdk/redaction` and `@kubik-dev/sdk/byok`, so error envelopes additionally scrub third-party auth headers, cookies, curl credentials and URL userinfo, and match secrets in their URI-encoded, JSON-escaped and base64 spellings.
+- Updated `@kubik-dev/sdk` dependency to `^0.10.0`, bringing the zero-peer Daytona, Blaxel and InstaBox REST adapters, BYOK Runs, Provider Session hard deadlines, and pending failed-create cleanup tracking into Standalone CLI execution.
+
+### Fixed
+
+- **Failed creates:** Recovery reports are capped at 60 seconds. Late Archil creates are still deleted in the background, and Archil deletes run one at a time. Daytona recovery deletes only exact `kubik-create` label matches from lookup results.
 
 ## 0.3.0 - 2026-12-27
 

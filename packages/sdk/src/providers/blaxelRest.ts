@@ -41,7 +41,7 @@ export const BLAXEL_API_VERSION = "2026-09-22";
  * `@kubik-dev/sdk` package version; `scripts/verify-sdk-package.ts` checks
  * that the two agree.
  */
-export const BLAXEL_USER_AGENT = "kubik-sdk/0.9.0";
+export const BLAXEL_USER_AGENT = "kubik-sdk/0.10.0";
 
 /**
  * True for a host a sandbox data-plane URL may point to: the run host, or a
